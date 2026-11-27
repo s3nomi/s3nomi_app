@@ -167,7 +167,7 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('desktop_drop'), null);
   });
 
-  group('29.2 / 29.18 / 29.19 / 29.20: iOS & macOS Storage Bridge, Streaming Export, Security Scope & Drop Cleanup', () {
+  group('iOS & macOS Storage Bridge, Streaming Export, Security Scope & Drop Cleanup', () {
     test('initAppleDownloadsDirBridge registers iOS Documents/ and macOS ~/Downloads for downloadObjectToDownloadsFolder', () async {
       final tempDir = Directory.systemTemp.createTempSync(
         's3nomi_apple_bridge_dl_',
@@ -639,7 +639,7 @@ void main() {
     );
 
     testWidgets(
-      'Cupertino upload action sheet on narrow 375dp iPhone under 2.0x text scaling renders with zero RenderFlex overflow (29.24)',
+      'Cupertino upload action sheet on narrow 375dp iPhone under 2.0x text scaling renders with zero RenderFlex overflow',
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
       (tester) async {
         tester.view.physicalSize = const Size(375 * 2.0, 812 * 2.0);
@@ -673,7 +673,7 @@ void main() {
     );
 
     testWidgets(
-      'iOS UploadDialog Browse File scrubs cleartext flutter_file_picker copy and uploads round-trip (29.23)',
+      'iOS UploadDialog Browse File scrubs cleartext flutter_file_picker copy and uploads round-trip',
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync(

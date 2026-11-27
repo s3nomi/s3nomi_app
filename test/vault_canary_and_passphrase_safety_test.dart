@@ -42,8 +42,8 @@ void main() {
     AppPersistenceService.debugSetInstance(null);
   });
 
-  group('Section 29.5 & 29.33-29.35: Vault Canary, Passphrase Confirmation, Visibility Toggles & Split-Key Prevention', () {
-    test('FFI: per-bucket v3 vault canary creation, Day-2 mismatch rejection, pre-canary v3 object upgrade, cross-bucket split-key guard, sentinel isolation, and whitespace passphrase rules (29.5, 29.33-29.35)', () async {
+  group('Vault Canary, Passphrase Confirmation, Visibility Toggles & Split-Key Prevention', () {
+    test('FFI: per-bucket v3 vault canary creation, Day-2 mismatch rejection, pre-canary v3 object upgrade, cross-bucket split-key guard, sentinel isolation, and whitespace passphrase rules', () async {
       // 1. 29.33: Multi-space whitespace-only strings must rate Weak / unacceptable
       final spacesStrength = evaluatePassphraseStrength(
         passphrase: '                ',
@@ -567,7 +567,7 @@ void main() {
       },
     );
 
-    test('FFI (29.6, 29.37-29.40): authoritative x-s3nomi-tenant-id & <Owner><ID> verification, local-server tenant/bucket defaults, and salted vault canary wrong-tenant vs wrong-passphrase diagnostics', () async {
+    test('FFI: authoritative x-s3nomi-tenant-id & <Owner><ID> verification, local-server tenant/bucket defaults, and salted vault canary wrong-tenant vs wrong-passphrase diagnostics', () async {
       // 1. Canonical local-server default constants & Rust tenant validator
       expect(defaultLocalServerTenant(), equals('dev-tenant'));
       expect(defaultLocalServerBucket(), equals('dev-bucket'));
@@ -731,7 +731,7 @@ void main() {
     });
 
     testWidgets(
-      'UI (29.6, 29.39-29.41): ConnectionView rejects invalid/mismatched Tenant ID, auto-populates canonical gateway tenant, and recovers stale Keychain keys on tenant mismatch',
+      'UI: ConnectionView rejects invalid/mismatched Tenant ID, auto-populates canonical gateway tenant, and recovers stale Keychain keys on tenant mismatch',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 960));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -947,7 +947,7 @@ void main() {
     );
 
     testWidgets(
-      '29.8, 29.47, 29.50: ConnectionView blocks cleartext non-loopback HTTP before any network I/O, avoids false warning on HTTPS inputs, and validates local server u16 port bounds at 2.0x text scale',
+      'ConnectionView blocks cleartext non-loopback HTTP before any network I/O, avoids false warning on HTTPS inputs, and validates local server u16 port bounds at 2.0x text scale',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(375, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));

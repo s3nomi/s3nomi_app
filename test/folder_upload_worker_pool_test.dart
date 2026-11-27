@@ -696,7 +696,7 @@ void main() {
     });
 
     testWidgets(
-      'StorageExplorerView folder picker upload executes a single gateway sync on completion instead of duplicate back-to-back syncs (29.44)',
+      'StorageExplorerView folder picker upload executes a single gateway sync on completion instead of duplicate back-to-back syncs',
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync(
           's3nomi_29_44_single_sync_',

@@ -360,7 +360,7 @@ void main() {
     await mockServer.stop();
   });
 
-  group('ARB Hygiene & Static Localization Invariants (30.20)', () {
+  group('ARB Hygiene & Static Localization Invariants', () {
     test('EN & ES ARBs maintain 100% key parity/order, 100% @key descriptions, placeholder parity, guardrails, and zero dead keys', () {
       // Self-check member-access scanner: bare vars, parameters, spreads, AppKeys.*, cascade assignments, enums, comments, and literals MUST NOT mask dead ARB keys
       final sampleRefs = _extractL10nMemberReferences('''
@@ -575,7 +575,7 @@ void main() {
     });
   });
 
-  group('Typed FolderTransferPhase & Newly Localized UI Widget Coverage (30.20)', () {
+  group('Typed FolderTransferPhase & Localized Transfer Tile Widget Coverage', () {
     testWidgets(
       'UploadingFolderTile, DownloadingFolderTile, and DeletingFolderTile localize all FolderTransferPhase variants in EN & ES across Material/Cupertino/Fluent at 375dp 2.0x text scale',
       (tester) async {

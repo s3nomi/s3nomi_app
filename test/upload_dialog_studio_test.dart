@@ -612,7 +612,7 @@ void main() {
     );
 
     testWidgets(
-      'UploadDialog one-click Commit Upload encrypts unencrypted high-entropy loaded file on first click, rejects trailing-slash/canary keys, and scales cleanly at 2.0x (29.7, 29.42, 29.43, 29.45)',
+      'UploadDialog one-click Commit Upload encrypts unencrypted high-entropy loaded file on first click, rejects trailing-slash/canary keys, and scales cleanly at 2.0x',
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync(
           's3nomi_29_7_regression_',
@@ -808,7 +808,7 @@ void main() {
     );
 
     testWidgets(
-      'UploadDialog Browse File button handles cancel, pre-read 64 MiB cap, pathless stream files, keyboard Enter, and mid-pick unmount cleanly (29.23, 29.67)',
+      'UploadDialog Browse File button handles cancel, pre-read 64 MiB cap, pathless stream files, keyboard Enter, and mid-pick unmount cleanly',
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync(
           's3nomi_29_23_browse_',

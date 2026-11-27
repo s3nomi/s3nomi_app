@@ -807,6 +807,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       return;
     }
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _catalog.bucketSwitchGeneration;
     final confirmed = await confirmDeleteFolderDialog(
       context: context,
       isCupertino: _isCupertino,
@@ -817,7 +818,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           _focusRegistry.lastTriggerFocusNode ??
           _explorerFocusNode,
     );
-    if (!mounted || widget.session.currentBucket() != initialBucket) return;
+    if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+      return;
+    }
     if (confirmed) {
       _focusRegistry.clearFocusedFolderIfEquals(folder);
       await _singleFileTransfers.deleteFolder(context, folder);
@@ -840,6 +843,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       return;
     }
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _catalog.bucketSwitchGeneration;
     final confirmed = await confirmDeleteFileDialog(
       context: context,
       isCupertino: _isCupertino,
@@ -850,7 +854,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           _focusRegistry.lastTriggerFocusNode ??
           _explorerFocusNode,
     );
-    if (!mounted || widget.session.currentBucket() != initialBucket) return;
+    if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+      return;
+    }
     if (confirmed) {
       _focusRegistry.clearFocusedObjectIfEquals(item.key);
       await _singleFileTransfers.deleteObject(

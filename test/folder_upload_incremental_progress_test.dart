@@ -857,7 +857,7 @@ void main() {
     );
 
     testWidgets(
-      'Section 26.8-26.15 regressions: nested prefix scanDirectoryWorker, notifyWaiters abort wakeup, error status preservation, Cupertino dialog snackbar, ConnectionView/SettingsView session swap, and breadcrumb theme color',
+      'Nested prefix scanDirectoryWorker scoping, notifyWaiters abort wakeup, error status preservation, Cupertino dialog snackbar, ConnectionView/SettingsView session swap, and breadcrumb theme color',
       (tester) async {
         // 1. Section 26.8: scanDirectoryWorker under nested currentPrefix with trailing dirPath slash
         final tempScanDir = Directory.systemTemp.createTempSync(

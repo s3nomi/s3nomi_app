@@ -39,7 +39,7 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  group('29.63: Windows Drive-Prefix, NTFS ADS, Wildcard & DOS Device Download Sanitization', () {
+  group('Windows Drive-Prefix, NTFS ADS, Wildcard & DOS Device Download Sanitization', () {
     test('sanitizeDownloadPathForOs neutralizes Win32 drive-prefix traversal, NTFS ADS colons, wildcards, trailing dots, and DOS devices on Windows while preserving valid Linux paths', () {
       expect(
         sanitizeDownloadPathForOs(relPath: 'D:escape.exe', osName: 'windows'),
@@ -159,7 +159,7 @@ void main() {
       );
     });
 
-    test('s3nomi_ffi_validators & prefix helpers run without StateError in uninitialized isolates with 100% Rust FFI parity (30.8)', () async {
+    test('s3nomi_ffi_validators & prefix helpers run without StateError in uninitialized isolates with 100% Rust FFI parity', () async {
       expect(isRustFfiReady, isTrue);
 
       final loneHighSurrogate = String.fromCharCodes(<int>[
@@ -315,7 +315,7 @@ void main() {
     });
 
     testWidgets(
-      'DurabilityInspectorView renders committed autonomi:// vs spooled and legacy DataMaps accurately (30.8)',
+      'DurabilityInspectorView renders committed autonomi:// vs spooled and legacy DataMaps accurately',
       (tester) async {
         Widget wrapInspector(String dataMap) {
           return MaterialApp(

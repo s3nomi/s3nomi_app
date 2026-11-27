@@ -1324,7 +1324,7 @@ List<String> collectBrokenMarkdownDocPaths({
 
 void main() {
   group('Build, FRB Codegen, SDK/Import Rules & CI/CD Hygiene', () {
-    test('1. Hermetic rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
+    test('Hermetic rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
       final buildRs = File('rust/build.rs').readAsStringSync();
       expect(buildRs, isNot(contains('src/frb_generated.rs')));
       expect(buildRs, isNot(contains('.frb_generated.rs.tmp')));
@@ -1403,7 +1403,7 @@ void main() {
     });
 
     test(
-      '1b. Standalone cargo check --lib compiles hermetically without ../../s3nomi or S3NOMI_ALLOW_FALLBACK_VAULT and never mutates frb_generated.rs',
+      'Standalone cargo check --lib compiles hermetically without ../../s3nomi or S3NOMI_ALLOW_FALLBACK_VAULT and never mutates frb_generated.rs',
       tags: const ['build-smoke'],
       () async {
         final isolatedTarget = Directory.systemTemp.createTempSync(
@@ -1449,7 +1449,7 @@ void main() {
       timeout: const Timeout(Duration(minutes: 3)),
     );
 
-    test('2. pubspec.yaml targets stable SDK, pins collection/material_ui/cupertino_ui, analysis_options.yaml avoids blanket deprecation suppression, and decoupled UI imports are enforced everywhere', () {
+    test('pubspec.yaml targets stable SDK, pins collection/material_ui/cupertino_ui, analysis_options.yaml avoids blanket deprecation suppression, and decoupled UI imports are enforced everywhere', () {
       final pubspecDoc =
           loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
       final description = (pubspecDoc['description'] as String?) ?? '';
@@ -1525,7 +1525,7 @@ void main() {
       }
     });
 
-    test('3. GitHub Actions CI workflow (.github/workflows/ci.yml) and tool/dev.sh enforce Rust, WASM, Dart, caching, freshness gates, and all 6 release targets', () async {
+    test('GitHub Actions CI workflow (.github/workflows/ci.yml) and tool/dev.sh enforce Rust, WASM, Dart, caching, freshness gates, and all 6 release targets', () async {
       final ciFile = File('.github/workflows/ci.yml');
       expect(ciFile.existsSync(), isTrue);
       final raw = ciFile.readAsStringSync();
@@ -2757,7 +2757,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(vaultRsSource, contains('check_preload_env_vars'));
     });
 
-    test('29.11 & 29.52: SECURITY.md, PRIVACY.md, COMPLIANCE.md, THREAT_MODEL.md, DISCLAIMER.md, ACCESSIBILITY.md, README.md, and AGENT.md enforce v3 crypto, cleartext metadata disclosure, qualified HIPAA/SOC2/DRM scope, and ExcludeSemantics documentation', () {
+    test('SECURITY.md, PRIVACY.md, COMPLIANCE.md, THREAT_MODEL.md, DISCLAIMER.md, ACCESSIBILITY.md, README.md, and AGENT.md enforce v3 crypto, cleartext metadata disclosure, qualified HIPAA/SOC2/DRM scope, and ExcludeSemantics documentation', () {
       final securityDoc = File('SECURITY.md').readAsStringSync();
       final privacyDoc = File('PRIVACY.md').readAsStringSync();
       final complianceDoc = File('COMPLIANCE.md').readAsStringSync();
@@ -2880,7 +2880,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(agentDoc, contains('`maximum: 4096` WASM pages = `256 MiB`'));
     });
 
-    test('30.22: AGENT.md, README.md, CONTRIBUTING.md, SETUP.md, and SPECIFICATION.md contain zero broken Markdown links or nonexistent repo paths', () {
+    test('AGENT.md, README.md, CONTRIBUTING.md, SETUP.md, and SPECIFICATION.md contain zero broken Markdown links or nonexistent repo paths', () {
       final repoRoot = Directory.current;
       const docsToVerify = <String>[
         'AGENT.md',

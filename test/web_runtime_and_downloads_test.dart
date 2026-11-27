@@ -7,8 +7,8 @@ import 'package:s3nomi_app/src/utils/web_runtime_config.dart';
 import 'package:s3nomi_app/src/utils/zip_stream_writer.dart';
 
 void main() {
-  group('29.3, 29.17 & 29.25-29.28: Web Worker Caps, FSA Error Classification & ZIP Streaming', () {
-    test('Mobile Safari / iPadOS / low-memory Web worker concurrency cap & File System Access error classification (29.3 #2, 29.17)', () {
+  group('Web Worker Caps, File System Access Error Classification & ZIP Streaming', () {
+    test('Mobile Safari / iPadOS / low-memory Web worker concurrency cap & File System Access error classification', () {
       // iPhone Safari (6 cores) -> capped to 2
       expect(
         resolveRecommendedWebWorkerCount(

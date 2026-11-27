@@ -1169,7 +1169,7 @@ Map<String, String> _parseAndVerifyAppKeysSource(String rawSrc) {
 }
 
 void main() {
-  group('AppKeys Centralization & Hygiene Guardrails (30.7)', () {
+  group('AppKeys Centralization & Hygiene Guardrails', () {
     test('Dart lexer & string evaluator catch nested comments, shebangs, multiline newline stripping, record generics, subclassing/extension types, and operator-spoofed strings', () {
       const sample = r"""#! /usr/bin/env dart -- don't break on shebang quotes!
 /* outer comment

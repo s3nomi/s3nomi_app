@@ -467,7 +467,7 @@ void main() {
       );
 
       testWidgets(
-        '29.53: ConnectionView and UploadDialog display localized EN/ES cleartext S3 metadata warnings against PII/PHI in filenames',
+        'ConnectionView and UploadDialog display localized EN/ES cleartext S3 metadata warnings against PII/PHI in filenames',
         (tester) async {
           final session = S3NomiSession(config: mockServer.config());
           addTearDown(session.dispose);

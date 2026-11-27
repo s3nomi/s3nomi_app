@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,7 +9,9 @@ import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
+
 import 'test_helpers/mock_s3_timeout_server.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
@@ -29,7 +32,7 @@ void main() {
   });
 
   group('Folder Upload RequestTimeout Driver Tests (no-std-http)', () {
-    test('1. Pure-Rust S3 upload of no-std-http catches and surfaces Bad Request RequestTimeout error', () async {
+    test('Pure-Rust S3 upload of no-std-http catches and surfaces Bad Request RequestTimeout error', () async {
       mockServer.setMode(timeout: true);
 
       final session = S3NomiSession(
@@ -44,7 +47,11 @@ void main() {
       );
 
       final testFilePath = '$noStdHttpDirPath/Cargo.toml';
-      expect(localFileExistsSync(testFilePath), isTrue, reason: 'no-std-http/Cargo.toml must exist');
+      expect(
+        localFileExistsSync(testFilePath),
+        isTrue,
+        reason: 'no-std-http/Cargo.toml must exist',
+      );
 
       final rawBytes = readLocalFileBytesSync(testFilePath);
       expect(rawBytes, isNotEmpty);
@@ -61,7 +68,9 @@ void main() {
             return msg.contains('400') &&
                 msg.contains('Bad Request') &&
                 msg.contains('RequestTimeout') &&
-                msg.contains('timed out waiting for decentralized Autonomi commit');
+                msg.contains(
+                  'timed out waiting for decentralized Autonomi commit',
+                );
           }),
         ),
       );
@@ -71,95 +80,119 @@ void main() {
       expect(session.listBuckets(), contains('driver-bucket'));
     });
 
-    testWidgets('2. UI Driver Walkthrough: Dropping no-std-http surfaces timeout error SnackBar without freezing UI', (tester) async {
-      await binding.setSurfaceSize(const Size(1280, 800));
-      addTearDown(() async {
-        await binding.setSurfaceSize(null);
-      });
-      mockServer.setMode(timeout: true);
+    testWidgets(
+      'UI Driver Walkthrough: Dropping no-std-http surfaces timeout error SnackBar without freezing UI',
+      (tester) async {
+        await binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() async {
+          await binding.setSurfaceSize(null);
+        });
+        mockServer.setMode(timeout: true);
 
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      await tester.pumpWidget(S3nomiApp(session: session));
-      await tester.pumpAndSettle();
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        await tester.pumpWidget(S3nomiApp(session: session));
+        await tester.pumpAndSettle();
 
-      // Step 1: Connect to Mock S3 Timeout Endpoint
-      expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
-      await tester.enterText(find.byKey(AppKeys.inputEndpoint), mockServer.endpoint);
-      await tester.enterText(find.byKey(AppKeys.inputTenant), 'driver-tenant');
-      await tester.enterText(find.byKey(AppKeys.inputBucket), 'driver-bucket');
-      await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_DRIVER_TEST_KEY');
-      await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_DRIVER_TEST_KEY_S3NOMI');
-      await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'MasterVaultPassphrase!2026');
-      await tester.pumpAndSettle();
-
-      final connectBtn = find.byKey(AppKeys.btnConnect);
-      await tester.ensureVisible(connectBtn);
-      await tester.tap(connectBtn);
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pumpAndSettle();
-      if (find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isNotEmpty) {
+        // Step 1: Connect to Mock S3 Timeout Endpoint
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
         await tester.enterText(
-          find.byKey(AppKeys.inputConfirmPassphrase),
+          find.byKey(AppKeys.inputEndpoint),
+          mockServer.endpoint,
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputTenant),
+          'driver-tenant',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputBucket),
+          'driver-bucket',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputAccessKey),
+          'AKIA_DRIVER_TEST_KEY',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputSecretKey),
+          'SECRET_DRIVER_TEST_KEY_S3NOMI',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputPassphrase),
           'MasterVaultPassphrase!2026',
         );
+        await tester.pumpAndSettle();
+
+        final connectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
-      }
+        if (find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isNotEmpty) {
+          await tester.enterText(
+            find.byKey(AppKeys.inputConfirmPassphrase),
+            'MasterVaultPassphrase!2026',
+          );
+          await tester.ensureVisible(connectBtn);
+          await tester.tap(connectBtn);
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+        }
 
-      // Step 2: Storage Explorer View is active
-      expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
-      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
+        // Step 2: Storage Explorer View is active
+        expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
+        expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
-      // Step 3: Trigger folder drop of no-std-http on DropTarget
-      final dropTargetFinder = find.byType(DropTarget);
-      expect(dropTargetFinder, findsOneWidget);
+        // Step 3: Trigger folder drop of no-std-http on DropTarget
+        final dropTargetFinder = find.byType(DropTarget);
+        expect(dropTargetFinder, findsOneWidget);
 
-      final dropTarget = tester.widget<DropTarget>(dropTargetFinder);
-      expect(dropTarget.onDragDone, isNotNull);
+        final dropTarget = tester.widget<DropTarget>(dropTargetFinder);
+        expect(dropTarget.onDragDone, isNotNull);
 
-      // Simulate dropping the no-std-http directory
-      dropTarget.onDragDone!(
-        DropDoneDetails(
-          files: [DropItemDirectory(noStdHttpDirPath, const [])],
-          localPosition: const Offset(200, 200),
-          globalPosition: const Offset(200, 200),
-        ),
-      );
+        // Simulate dropping the no-std-http directory
+        dropTarget.onDragDone!(
+          DropDoneDetails(
+            files: [DropItemDirectory(noStdHttpDirPath, const [])],
+            localPosition: const Offset(200, 200),
+            globalPosition: const Offset(200, 200),
+          ),
+        );
 
-      // Step 4: Advance timer and frames during recursive upload
-      // S3nomi returns 400 Bad Request: RequestTimeout for PUT
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pumpAndSettle();
+        // Step 4: Advance timer and frames during recursive upload
+        // S3nomi returns 400 Bad Request: RequestTimeout for PUT
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
 
-      // Step 5: Verify the timeout error was surfaced to the user in a red SnackBar
-      final errorSnackBarFinder = find.byKey(AppKeys.snackbarDropError);
-      expect(errorSnackBarFinder, findsOneWidget);
-      expect(find.textContaining('Upload failed:'), findsOneWidget);
-      expect(find.textContaining('400 Bad Request'), findsOneWidget);
-      expect(find.textContaining('RequestTimeout'), findsOneWidget);
+        // Step 5: Verify the timeout error was surfaced to the user in a red SnackBar
+        final errorSnackBarFinder = find.byKey(AppKeys.snackbarDropError);
+        expect(errorSnackBarFinder, findsOneWidget);
+        expect(find.textContaining('Upload failed:'), findsOneWidget);
+        expect(find.textContaining('400 Bad Request'), findsOneWidget);
+        expect(find.textContaining('RequestTimeout'), findsOneWidget);
 
-      // Step 6: Verify the uploading progress indicator is cleanly removed (no lingering / pulsing tiles)
-      expect(find.byKey(AppKeys.uploadingFolderTile('no-std-http/')), findsNothing);
+        // Step 6: Verify the uploading progress indicator is cleanly removed (no lingering / pulsing tiles)
+        expect(
+          find.byKey(AppKeys.uploadingFolderTile('no-std-http/')),
+          findsNothing,
+        );
 
-      // Step 7: Verify zero unhandled exceptions and full UI responsiveness
-      expect(tester.takeException(), isNull);
+        // Step 7: Verify zero unhandled exceptions and full UI responsiveness
+        expect(tester.takeException(), isNull);
 
-      // Able to tap and interact with other controls (e.g. New Folder button)
-      final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
-      expect(newFolderBtn, findsOneWidget);
-      await tester.tap(newFolderBtn);
-      await tester.pumpAndSettle();
+        // Able to tap and interact with other controls (e.g. New Folder button)
+        final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
+        expect(newFolderBtn, findsOneWidget);
+        await tester.tap(newFolderBtn);
+        await tester.pumpAndSettle();
 
-      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-    });
+        expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      },
+    );
 
-    test('3. UI Recovery: Upload succeeds after switching from timeout mode to normal mode', () async {
+    test('UI Recovery: Upload succeeds after switching from timeout mode to normal mode', () async {
       mockServer.setMode(timeout: false);
 
       final session = S3NomiSession(
@@ -175,15 +208,20 @@ void main() {
 
       final meta = await session.uploadObject(
         key: 'no-std-http/Cargo.toml',
-        rawBytes: Uint8List.fromList(utf8.encode('[package]\nname = "no-std-http"\n')),
+        rawBytes: Uint8List.fromList(
+          utf8.encode('[package]\nname = "no-std-http"\n'),
+        ),
       );
 
       expect(meta.key, equals('no-std-http/Cargo.toml'));
       expect(meta.dataMap, startsWith('autonomi://mock-datamap/'));
-      expect(session.listObjects().any((o) => o.key == 'no-std-http/Cargo.toml'), isTrue);
+      expect(
+        session.listObjects().any((o) => o.key == 'no-std-http/Cargo.toml'),
+        isTrue,
+      );
     });
 
-    test('4. Sync Mode (x-s3nomi-sync: true) upload downgrades RequestTimeout to spooled and resolves via polling', () async {
+    test('Sync Mode (x-s3nomi-sync: true) upload downgrades RequestTimeout to spooled and resolves via polling', () async {
       mockServer.setMode(timeout: true);
 
       final session = S3NomiSession(
@@ -200,7 +238,9 @@ void main() {
 
       final spooledMeta = await session.uploadObject(
         key: 'no-std-http/Cargo.toml',
-        rawBytes: Uint8List.fromList(utf8.encode('[package]\nname = "no-std-http"\n')),
+        rawBytes: Uint8List.fromList(
+          utf8.encode('[package]\nname = "no-std-http"\n'),
+        ),
       );
       expect(spooledMeta.key, equals('no-std-http/Cargo.toml'));
       expect(spooledMeta.dataMap, equals('spooled'));
@@ -212,11 +252,14 @@ void main() {
       expect(updates, isNotEmpty);
       final applied = session.applyDatamapUpdates(updates: updates);
       expect(applied, equals(BigInt.one));
-      expect(session.listObjects().single.dataMap, startsWith('autonomi://mock-datamap/'));
+      expect(
+        session.listObjects().single.dataMap,
+        startsWith('autonomi://mock-datamap/'),
+      );
     });
 
     testWidgets(
-      '5. UI Driver Walkthrough (Sync Mode): Dropping no-std-http under RequestTimeout spools files and confirms datamaps on refresh',
+      'UI Driver Walkthrough (Sync Mode): Dropping no-std-http under RequestTimeout spools files and confirms datamaps on refresh',
       (tester) async {
         await binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() async {
@@ -266,7 +309,10 @@ void main() {
         expect(find.byKey(AppKeys.snackbarDropSuccess), findsOneWidget);
         expect(find.byKey(AppKeys.snackbarDropError), findsNothing);
         expect(session.listObjects(), isNotEmpty);
-        expect(session.listObjects().every((o) => o.dataMap == 'spooled'), isTrue);
+        expect(
+          session.listObjects().every((o) => o.dataMap == 'spooled'),
+          isTrue,
+        );
 
         // Navigate into no-std-http/ and verify On Disk (Spooled) badges are shown
         await tester.tap(find.byKey(AppKeys.folderTile(0)));
@@ -281,7 +327,9 @@ void main() {
 
         expect(find.text('On Disk (Spooled)'), findsNothing);
         expect(
-          session.listObjects().every((o) => o.dataMap.startsWith('autonomi://mock-datamap/')),
+          session.listObjects().every(
+            (o) => o.dataMap.startsWith('autonomi://mock-datamap/'),
+          ),
           isTrue,
         );
       },

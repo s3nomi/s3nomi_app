@@ -2367,7 +2367,7 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
 }
 
 #[test]
-fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnostics() {
+fn test_gateway_tenant_verification_canary_salted_tags_and_download_diagnostics() {
     use crate::api::payload::S3nomiPayload;
     use crate::crypto_v3::{
         build_vault_canary_v3, verify_vault_canary_v3, VAULT_CANARY_TRAILER_LEN,
@@ -2643,7 +2643,7 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
 }
 
 #[test]
-fn test_insecure_endpoint_blocked_across_connect_probe_session_and_uploads_29_8() {
+fn test_insecure_endpoint_blocked_across_connect_probe_session_and_uploads() {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
     use std::sync::Arc;
 

@@ -1015,7 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn test_endpoint_ssrf_and_secure_transport_validators_30_10() {
+    fn test_endpoint_ssrf_and_secure_transport_validators() {
         use crate::errors::S3nomiErrorCode;
 
         // Positive: HTTPS remote endpoints and HTTP/HTTPS loopback endpoints pass both validators

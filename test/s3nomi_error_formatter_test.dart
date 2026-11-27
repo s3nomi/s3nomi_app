@@ -14,6 +14,7 @@ import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
@@ -28,7 +29,7 @@ void main() {
     await mockServer.stop();
   });
 
-  group('S3nomiError FFI & S3nomiErrorFormatter Structured Error Tests (30.6)', () {
+  group('S3nomiError FFI & S3nomiErrorFormatter Structured Error Tests', () {
     test('Rust FFI throws structured S3nomiError with exact S3nomiErrorCode and clean toString()', () async {
       void expectSyncCode(void Function() fn, S3nomiErrorCode expectedCode) {
         Object? caught;

@@ -114,7 +114,7 @@ void main() {
     AppPersistenceService.debugSetInstance(null);
   });
 
-  group('Item 30.14: AdaptiveShellStyle, Dialogs, Menus & Triple-Shell Chrome', () {
+  group('AdaptiveShellStyle, Dialogs, Menus & Triple-Shell Chrome', () {
     testWidgets(
       'AdaptiveShellStyle resolves mixed-brightness hierarchies, scope-free CupertinoApp/FluentTheme, partial overrides, disposed sessions, and file icons',
       (tester) async {

@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/main.dart';
@@ -10,8 +11,10 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
+
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/test_rust_lib.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
@@ -34,7 +37,7 @@ void main() {
     AppPersistenceService.debugSetInstance(null);
   });
 
-  group('Item 29.9 & 29.68-29.70: Dev Server Gating & Local Fjall Persistence', () {
+  group('Local Dev Server Sandbox Gating & Fjall Database Persistence', () {
     test('resolveShowDevLocalServerLauncher strictly blocks Web, mobile, and end-user releases', () {
       // 1. Web is ALWAYS false regardless of flags, overrides, or debug mode
       for (final p in TargetPlatform.values) {
@@ -272,9 +275,12 @@ void main() {
             greaterThanOrEqualTo(48.0),
           );
           // Connect button appears above the developer sandbox card
-          final connectDy = tester.getTopLeft(find.byKey(AppKeys.btnConnect)).dy;
-          final devCardDy =
-              tester.getTopLeft(find.byKey(AppKeys.cardDevLocalServerSandbox)).dy;
+          final connectDy = tester
+              .getTopLeft(find.byKey(AppKeys.btnConnect))
+              .dy;
+          final devCardDy = tester
+              .getTopLeft(find.byKey(AppKeys.cardDevLocalServerSandbox))
+              .dy;
           expect(connectDy, lessThan(devCardDy));
         }
 
@@ -308,23 +314,28 @@ void main() {
 
           runDir = Directory('${Directory.systemTemp.path}/s3nomi_srv_$port')
             ..createSync(recursive: true);
-          dbDir = Directory('${runDir.path}/s3nomi.db')..createSync(recursive: true);
-          spoolDir = Directory('${runDir.path}/spool')..createSync(recursive: true);
+          dbDir = Directory('${runDir.path}/s3nomi.db')
+            ..createSync(recursive: true);
+          spoolDir = Directory('${runDir.path}/spool')
+            ..createSync(recursive: true);
           File('${dbDir.path}/version').writeAsStringSync('2\n');
           File('${spoolDir.path}/important_spooled_chunk.bin')
               .writeAsBytesSync(const <int>[10, 20, 30, 40, 50]);
 
-          final p = await Process.start(
-            'sh',
-            ['-c', 'sleep 60 # --db ${runDir.path}'],
-          );
+          final p = await Process.start('sh', [
+            '-c',
+            'sleep 60 # --db ${runDir.path}',
+          ]);
           spawnedProcs.add(p);
           File('${runDir.path}/server.pid').writeAsStringSync('${p.pid}\n');
           return p;
         });
         expect(proc, isNotNull);
         final daemonPid = proc!.pid;
-        expect(Process.runSync('kill', ['-0', '$daemonPid']).exitCode, equals(0));
+        expect(
+          Process.runSync('kill', ['-0', '$daemonPid']).exitCode,
+          equals(0),
+        );
 
         final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
         session.setSpawnedServer(
@@ -351,12 +362,16 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // Daemon must be stopped, server.pid removed, AND s3nomi.db + spool/ MUST survive!
-        expect(Process.runSync('kill', ['-0', '$daemonPid']).exitCode, isNot(equals(0)));
+        expect(
+          Process.runSync('kill', ['-0', '$daemonPid']).exitCode,
+          isNot(equals(0)),
+        );
         expect(session.getSpawnedServer(), isNull);
         expect(File('${runDir.path}/server.pid').existsSync(), isFalse);
         expect(File('${dbDir.path}/version').existsSync(), isTrue);
         expect(
-          File('${spoolDir.path}/important_spooled_chunk.bin').readAsBytesSync(),
+          File('${spoolDir.path}/important_spooled_chunk.bin')
+              .readAsBytesSync(),
           equals(const <int>[10, 20, 30, 40, 50]),
         );
 
@@ -383,7 +398,9 @@ void main() {
         session.stopSpawnedServer();
 
         // Also verify unmounting S3nomiApp after session.dispose() never throws StateError (29.69)
-        final disposedSession = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        final disposedSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
         await tester.pumpWidget(S3nomiApp(session: disposedSession));
         await tester.pumpAndSettleAsync();
         disposedSession.dispose();
@@ -431,7 +448,8 @@ void main() {
         expect(
           File('${spoolDir.path}/important_spooled_chunk.bin').existsSync(),
           isTrue,
-          reason: 'Startup validation/launch error must not wipe existing spool/',
+          reason:
+              'Startup validation/launch error must not wipe existing spool/',
         );
 
         // Verify explicit Reset Dev Sandbox DB button cancels safely, then deletes only upon confirmation

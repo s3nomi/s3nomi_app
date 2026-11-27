@@ -30,7 +30,7 @@ void main() {
     standaloneVault = isVaultStandaloneFallback();
     primaryVaultFile = standaloneVault ? 'src/s3_client.rs' : 'src/gateway.rs';
     primaryVaultBasename = standaloneVault ? 's3_client.rs' : 'gateway.rs';
-    secondaryVaultFile = standaloneVault ? 'src/lib.rs' : 'src/main.rs';
+    secondaryVaultFile = standaloneVault ? 'src/s3_utils.rs' : 'src/main.rs';
     defaultVaultFile = standaloneVault
         ? listVaultFiles().first.path
         : 'src/gateway.rs';
@@ -523,11 +523,17 @@ void main() {
         await tester.pumpAndSettleAsync();
         expect(find.textContaining('Line 1 of'), findsNothing);
 
+        final vaultPaths = listVaultFiles().map((f) => f.path).toList();
+        final dropdownDelta =
+            vaultPaths.indexOf(secondaryVaultFile) >=
+                vaultPaths.indexOf(primaryVaultFile)
+            ? 300.0
+            : -300.0;
         await tester.tap(find.byKey(AppKeys.vaultFileDropdown));
         await tester.pumpAndSettleAsync();
         await tester.scrollUntilVisible(
           find.text(secondaryVaultFile),
-          300.0,
+          dropdownDelta,
           scrollable: find.byType(Scrollable).last,
         );
         await tester.pumpAndSettleAsync();
@@ -906,6 +912,22 @@ void main() {
         await tester.pump();
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
         await tester.pump();
+        // Ensure pane 1 holds a multi-page file (in standalone fallback mode,
+        // `_vaultFiles[1]` is the 25-line `src/api/client.rs` barrel).
+        final pane1InitialLabel =
+            tester.widget<Text>(find.byKey(AppKeys.drmPaneLineLabel(1))).data ??
+            '';
+        if (pane1InitialLabel == 'L1/25') {
+          tester
+              .widget<DropdownButton<String>>(
+                find.byKey(AppKeys.drmPaneVaultFileDropdown(1)),
+              )
+              .onChanged!(secondaryVaultFile);
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+          });
+          await tester.pumpAndSettleAsync();
+        }
         await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
         await tester.runAsync(() async {
           await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -1151,7 +1173,7 @@ void main() {
     );
 
     testWidgets(
-      '29.54: SecureCodeView exposes drm_viewport_semantics without leaking code text, announces zoom/split/pane/jump events, and renders 1-4 split panes at 375dp width under 2.0x text scale with zero overflow (EN & ES)',
+      'SecureCodeView exposes drm_viewport_semantics without leaking code text, announces zoom/split/pane/jump events, and renders 1-4 split panes at 375dp width under 2.0x text scale with zero overflow (EN & ES)',
       (tester) async {
         final semanticsHandle = tester.ensureSemantics();
         try {

@@ -2046,7 +2046,7 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
 }
 
 #[test]
-fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48() {
+fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects() {
     use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
 
     // 1. Defense-in-depth: direct S3HttpClient network calls reject remote cleartext HTTP & SSRF
@@ -2446,7 +2446,7 @@ fn test_s3_http_error_classification_eliminates_404_substring_false_positives() 
 }
 
 #[test]
-fn test_30_10_work_queue_commit_headers_bounded_range_and_xml_walker_invariants() {
+fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invariants() {
     use crate::errors::{S3nomiError, S3nomiErrorCode};
     use crate::s3_client::types::parse_s3nomi_commit_headers;
     use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};

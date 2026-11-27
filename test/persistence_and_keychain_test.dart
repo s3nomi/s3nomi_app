@@ -7,9 +7,11 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/apple_storage_bridge.dart';
+
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
@@ -28,7 +30,7 @@ void main() {
     AppPersistenceService.debugSetInstance(null);
   });
 
-  group('29.4 & 29.30-29.32: Connection Profile, OS Keychain & UI Preference Persistence', () {
+  group('Connection Profile, OS Keychain & UI Preference Persistence', () {
     test('SharedPreferences persists non-sensitive preferences, rejects tampered values, and never stores secrets', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final keychain = InMemoryKeychainBackend(isSupported: true);
@@ -53,7 +55,9 @@ void main() {
       s1.setDesignSystem(system: AppDesignSystem.fluent);
       s1.setThemeMode(mode: AppThemeMode.dark);
       s1.setColorPreset(preset: AppColorPreset.forestEmerald);
-      s1.setScreenLayoutPreference(pref: AppScreenLayoutPreference.desktopTablet);
+      s1.setScreenLayoutPreference(
+        pref: AppScreenLayoutPreference.desktopTablet,
+      );
       s1.setFastMode(enabled: false);
 
       final status = await s1.verifyAndConnect();
@@ -75,10 +79,21 @@ void main() {
         expect(val, isNot(contains('Correct-Horse-Battery-Staple')));
       }
       // Verify OS Keychain stores S3 credentials and derived 256-bit key (never cleartext passphrase!)
-      expect(keychain.debugSecrets.containsKey(AppPersistenceService.keychainAccountS3Credentials), isTrue);
-      expect(keychain.debugSecrets.containsKey(AppPersistenceService.keychainAccountVaultDerivedKey), isTrue);
       expect(
-        keychain.debugSecrets[AppPersistenceService.keychainAccountVaultDerivedKey],
+        keychain.debugSecrets.containsKey(
+          AppPersistenceService.keychainAccountS3Credentials,
+        ),
+        isTrue,
+      );
+      expect(
+        keychain.debugSecrets.containsKey(
+          AppPersistenceService.keychainAccountVaultDerivedKey,
+        ),
+        isTrue,
+      );
+      expect(
+        keychain.debugSecrets[AppPersistenceService
+            .keychainAccountVaultDerivedKey],
         isNot(contains('Correct-Horse-Battery-Staple')),
       );
 
@@ -91,7 +106,10 @@ void main() {
       expect(s2.getDesignSystem(), equals(AppDesignSystem.fluent));
       expect(s2.getThemeMode(), equals(AppThemeMode.dark));
       expect(s2.getColorPreset(), equals(AppColorPreset.forestEmerald));
-      expect(s2.getScreenLayoutPreference(), equals(AppScreenLayoutPreference.desktopTablet));
+      expect(
+        s2.getScreenLayoutPreference(),
+        equals(AppScreenLayoutPreference.desktopTablet),
+      );
       expect(s2.isFastMode(), isFalse);
 
       final cfg2 = s2.getConfig();
@@ -107,14 +125,26 @@ void main() {
       expect(s2.isGatewaySessionActive(), isFalse);
 
       // Tamper SharedPreferences with SSRF metadata IP, reserved tenant, and traversal bucket -> rejected safely
-      await rawPrefs.setString(AppPersistenceService.prefKeyEndpoint, 'http://169.254.169.254');
-      await rawPrefs.setString(AppPersistenceService.prefKeyTenant, '__system__');
-      await rawPrefs.setString(AppPersistenceService.prefKeyBucket, '../escape');
+      await rawPrefs.setString(
+        AppPersistenceService.prefKeyEndpoint,
+        'http://169.254.169.254',
+      );
+      await rawPrefs.setString(
+        AppPersistenceService.prefKeyTenant,
+        '__system__',
+      );
+      await rawPrefs.setString(
+        AppPersistenceService.prefKeyBucket,
+        '../escape',
+      );
 
       final s3 = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(s3.dispose);
       await service.restoreIntoSession(s3);
-      expect(s3.getConfig().endpoint, equals(ConnectionConfig.defaultConfig().endpoint));
+      expect(
+        s3.getConfig().endpoint,
+        equals(ConnectionConfig.defaultConfig().endpoint),
+      );
       expect(s3.getConfig().tenant, isEmpty);
       expect(s3.getConfig().bucket, isEmpty);
       // Cross-endpoint/cross-tenant vault key must NOT be imported when endpoint/tenant changed!
@@ -133,16 +163,21 @@ void main() {
       final s4 = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(s4.dispose);
       await service.restoreIntoSession(s4);
-      expect(s4.getConfig().endpoint, equals(ConnectionConfig.defaultConfig().endpoint));
+      expect(
+        s4.getConfig().endpoint,
+        equals(ConnectionConfig.defaultConfig().endpoint),
+      );
       expect(s4.getConfig().accessKey, isEmpty);
       expect(s4.getConfig().secretKey, isEmpty);
       expect(
-        keychain.debugSecrets.containsKey(AppPersistenceService.keychainAccountS3Credentials),
+        keychain.debugSecrets.containsKey(
+          AppPersistenceService.keychainAccountS3Credentials,
+        ),
         isFalse,
       );
     });
 
-    test('Web mode strictly forbids secret persistence even when remember flags are passed (29.4)', () async {
+    test('Web mode strictly forbids secret persistence even when remember flags are passed', () async {
       final prefs = InMemoryPreferencesBackend();
       final keychain = InMemoryKeychainBackend(isSupported: true);
       final webService = AppPersistenceService(
@@ -174,12 +209,30 @@ void main() {
       );
 
       // Non-sensitive preferences ARE saved on Web, but ZERO secrets touch prefs or keychain!
-      expect(prefs.debugEntries[AppPersistenceService.prefKeyEndpoint], equals(mockServer.endpoint));
-      expect(prefs.debugEntries[AppPersistenceService.prefKeyTenant], equals('web-tenant'));
-      expect(prefs.debugEntries[AppPersistenceService.prefKeyBucket], equals('web-bucket'));
-      expect(prefs.debugEntries[AppPersistenceService.prefKeyThemeMode], equals('dark'));
-      expect(prefs.debugEntries[AppPersistenceService.prefKeyRememberCredentials], isFalse);
-      expect(prefs.debugEntries[AppPersistenceService.prefKeyRememberVaultKey], isFalse);
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyEndpoint],
+        equals(mockServer.endpoint),
+      );
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyTenant],
+        equals('web-tenant'),
+      );
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyBucket],
+        equals('web-bucket'),
+      );
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyThemeMode],
+        equals('dark'),
+      );
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyRememberCredentials],
+        isFalse,
+      );
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyRememberVaultKey],
+        isFalse,
+      );
       expect(keychain.debugSecrets, isEmpty);
     });
 
@@ -189,35 +242,40 @@ void main() {
       final androidStore = <String, String>{};
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(AppleStorageBridge.channel, (MethodCall call) async {
-        final args = (call.arguments as Map?) ?? const {};
-        switch (call.method) {
-          case 'keychainWrite':
-            appleStore[args['account'] as String] = args['value'] as String;
-            return true;
-          case 'keychainRead':
-            return appleStore[args['account'] as String];
-          case 'keychainDelete':
-            return appleStore.remove(args['account'] as String) != null;
-          default:
-            return null;
-        }
-      });
+          .setMockMethodCallHandler(AppleStorageBridge.channel, (
+            MethodCall call,
+          ) async {
+            final args = (call.arguments as Map?) ?? const {};
+            switch (call.method) {
+              case 'keychainWrite':
+                appleStore[args['account'] as String] = args['value'] as String;
+                return true;
+              case 'keychainRead':
+                return appleStore[args['account'] as String];
+              case 'keychainDelete':
+                return appleStore.remove(args['account'] as String) != null;
+              default:
+                return null;
+            }
+          });
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(AndroidSafBridge.channel, (MethodCall call) async {
-        final args = (call.arguments as Map?) ?? const {};
-        switch (call.method) {
-          case 'keystoreWrite':
-            androidStore[args['account'] as String] = args['value'] as String;
-            return true;
-          case 'keystoreRead':
-            return androidStore[args['account'] as String];
-          case 'keystoreDelete':
-            return androidStore.remove(args['account'] as String) != null;
-          default:
-            return null;
-        }
-      });
+          .setMockMethodCallHandler(AndroidSafBridge.channel, (
+            MethodCall call,
+          ) async {
+            final args = (call.arguments as Map?) ?? const {};
+            switch (call.method) {
+              case 'keystoreWrite':
+                androidStore[args['account'] as String] =
+                    args['value'] as String;
+                return true;
+              case 'keystoreRead':
+                return androidStore[args['account'] as String];
+              case 'keystoreDelete':
+                return androidStore.remove(args['account'] as String) != null;
+              default:
+                return null;
+            }
+          });
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(AppleStorageBridge.channel, null);
@@ -225,19 +283,43 @@ void main() {
             .setMockMethodCallHandler(AndroidSafBridge.channel, null);
       });
 
-      await AppleStorageBridge.keychainWrite(account: 's3_credentials_v1', value: '{"ak":"1"}');
-      expect(await AppleStorageBridge.keychainRead(account: 's3_credentials_v1'), equals('{"ak":"1"}'));
-      expect(await AppleStorageBridge.keychainDelete(account: 's3_credentials_v1'), isTrue);
-      expect(await AppleStorageBridge.keychainRead(account: 's3_credentials_v1'), isNull);
+      await AppleStorageBridge.keychainWrite(
+        account: 's3_credentials_v1',
+        value: '{"ak":"1"}',
+      );
+      expect(
+        await AppleStorageBridge.keychainRead(account: 's3_credentials_v1'),
+        equals('{"ak":"1"}'),
+      );
+      expect(
+        await AppleStorageBridge.keychainDelete(account: 's3_credentials_v1'),
+        isTrue,
+      );
+      expect(
+        await AppleStorageBridge.keychainRead(account: 's3_credentials_v1'),
+        isNull,
+      );
 
-      await AndroidSafBridge.keystoreWrite(account: 'vault_derived_key_v1', value: '{"k":"hex"}');
-      expect(await AndroidSafBridge.keystoreRead(account: 'vault_derived_key_v1'), equals('{"k":"hex"}'));
-      expect(await AndroidSafBridge.keystoreDelete(account: 'vault_derived_key_v1'), isTrue);
-      expect(await AndroidSafBridge.keystoreRead(account: 'vault_derived_key_v1'), isNull);
+      await AndroidSafBridge.keystoreWrite(
+        account: 'vault_derived_key_v1',
+        value: '{"k":"hex"}',
+      );
+      expect(
+        await AndroidSafBridge.keystoreRead(account: 'vault_derived_key_v1'),
+        equals('{"k":"hex"}'),
+      );
+      expect(
+        await AndroidSafBridge.keystoreDelete(account: 'vault_derived_key_v1'),
+        isTrue,
+      );
+      expect(
+        await AndroidSafBridge.keystoreRead(account: 'vault_derived_key_v1'),
+        isNull,
+      );
     });
 
     testWidgets(
-      'E2E UI: Opt-in Keychain save, restart with Vault Key Ready badge, Lock Vault from Settings, Forget Credentials, and 29.30 badge/sync guard',
+      'E2E UI: Opt-in Keychain save, restart with Vault Key Ready badge, Lock Vault from Settings, Forget Credentials, and inactive gateway badge and sync guard',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -251,7 +333,9 @@ void main() {
         );
         AppPersistenceService.debugSetInstance(service);
 
-        final session1 = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        final session1 = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
         addTearDown(session1.dispose);
 
         await tester.pumpWidget(S3nomiApp(session: session1));
@@ -263,12 +347,24 @@ void main() {
         // 29.30: Devnet Active badge must NOT appear before connecting
         expect(find.textContaining('Devnet Active'), findsNothing);
 
-        await tester.enterText(find.byKey(AppKeys.inputEndpoint), mockServer.endpoint);
+        await tester.enterText(
+          find.byKey(AppKeys.inputEndpoint),
+          mockServer.endpoint,
+        );
         await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
         await tester.enterText(find.byKey(AppKeys.inputBucket), 'test-bucket');
-        await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_MOCK_TEST');
-        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'WRONG_SECRET');
-        await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'VaultMasterPass!2026');
+        await tester.enterText(
+          find.byKey(AppKeys.inputAccessKey),
+          'AKIA_MOCK_TEST',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputSecretKey),
+          'WRONG_SECRET',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputPassphrase),
+          'VaultMasterPass!2026',
+        );
         await tester.pumpAndSettleAsync();
 
         // Failed connection must NOT activate the Devnet Active badge (29.30)
@@ -283,8 +379,13 @@ void main() {
         expect(find.textContaining('Devnet Active'), findsNothing);
 
         // Fix secret key, enable both opt-in OS Keychain switches, and connect
-        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_MOCK_TEST_KEY');
-        await tester.ensureVisible(find.byKey(AppKeys.switchRememberCredentials));
+        await tester.enterText(
+          find.byKey(AppKeys.inputSecretKey),
+          'SECRET_MOCK_TEST_KEY',
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.switchRememberCredentials),
+        );
         await tester.tap(find.byKey(AppKeys.switchRememberCredentials));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(find.byKey(AppKeys.switchRememberVaultKey));
@@ -295,10 +396,12 @@ void main() {
         await tester.tap(connectBtn);
         await tester.pump();
         await tester.runAsync(() async {
-          for (int i = 0;
-              i < 60 &&
-                  find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isEmpty;
-              i++) {
+          for (
+            int i = 0;
+            i < 60 &&
+                find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isEmpty;
+            i++
+          ) {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           }
           await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -336,8 +439,14 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.settingsFastModeToggle));
         await tester.tap(find.byKey(AppKeys.settingsFastModeToggle));
         await tester.pumpAndSettleAsync();
-        expect(prefs.debugEntries[AppPersistenceService.prefKeyThemeMode], equals('dark'));
-        expect(prefs.debugEntries[AppPersistenceService.prefKeyFastMode], isFalse);
+        expect(
+          prefs.debugEntries[AppPersistenceService.prefKeyThemeMode],
+          equals('dark'),
+        );
+        expect(
+          prefs.debugEntries[AppPersistenceService.prefKeyFastMode],
+          isFalse,
+        );
 
         // Close Settings and verify BucketExplorerView synced _fastMode = false (29.31)
         final closeSettingsBtn = find.byKey(AppKeys.closeSettingsButton);
@@ -347,7 +456,9 @@ void main() {
         expect(session1.isFastMode(), isFalse);
 
         // Simulate app restart with a brand-new S3NomiSession restored from persistence
-        final session2 = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        final session2 = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
         addTearDown(session2.dispose);
         await tester.runAsync(() => service.restoreIntoSession(session2));
 
@@ -388,12 +499,20 @@ void main() {
         await tester.pumpAndSettleAsync();
         final settingsLockBtn = find.byKey(AppKeys.btnSettingsLockVault);
         await tester.ensureVisible(settingsLockBtn);
-        expect(tester.getSize(settingsLockBtn).height, greaterThanOrEqualTo(48.0));
+        expect(
+          tester.getSize(settingsLockBtn).height,
+          greaterThanOrEqualTo(48.0),
+        );
         await tester.tap(settingsLockBtn);
         await tester.pumpAndSettleAsync();
 
         expect(session2.hasVaultKey(), isFalse);
-        expect(keychain.debugSecrets.containsKey(AppPersistenceService.keychainAccountVaultDerivedKey), isFalse);
+        expect(
+          keychain.debugSecrets.containsKey(
+            AppPersistenceService.keychainAccountVaultDerivedKey,
+          ),
+          isFalse,
+        );
         expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
         expect(find.textContaining('Devnet Active'), findsNothing);
         expect(find.text('Weak Passphrase'), findsOneWidget);
@@ -409,11 +528,17 @@ void main() {
         expect(session2.getConfig().accessKey, isEmpty);
         expect(session2.getConfig().secretKey, isEmpty);
         expect(
-          tester.widget<TextField>(find.byKey(AppKeys.inputAccessKey)).controller?.text,
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
+              .controller
+              ?.text,
           isEmpty,
         );
         expect(
-          tester.widget<TextField>(find.byKey(AppKeys.inputSecretKey)).controller?.text,
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
+              .controller
+              ?.text,
           isEmpty,
         );
       },

@@ -55,633 +55,639 @@ void main() {
     AppPersistenceService.debugSetInstance(null);
   });
 
-  group(
-    '30.18: PayloadStudioController widget-free unit lifecycle & ingestion',
-    () {
-      test('defers S3NomiPayload disposal when disposed mid-warmVaultKey and disposes once idle', () async {
-        final session = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: mockServer.endpoint,
-            tenant: 'studio-tenant',
-            bucket: 'studio-bucket',
-            accessKey: 'AKIA_MOCK_TEST',
-            secretKey: 'SECRET_MOCK_TEST_KEY',
-            passphrase: 'StudioUnitPassphrase!2026',
-          ),
-        );
-        addTearDown(session.dispose);
-
-        final warmCompleter = Completer<void>();
-        final controller = PayloadStudioController(
-          session: session,
+  group('PayloadStudioController widget-free unit lifecycle & ingestion', () {
+    test('defers S3NomiPayload disposal when disposed mid-warmVaultKey and disposes once idle', () async {
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: mockServer.endpoint,
+          tenant: 'studio-tenant',
           bucket: 'studio-bucket',
-          prefix: 'docs/',
-          initialPlaintext: 'Confidential studio payload before warmVaultKey',
-          warmVaultKeyOverride: () => warmCompleter.future,
-        );
+          accessKey: 'AKIA_MOCK_TEST',
+          secretKey: 'SECRET_MOCK_TEST_KEY',
+          passphrase: 'StudioUnitPassphrase!2026',
+        ),
+      );
+      addTearDown(session.dispose);
 
-        expect(
-          controller.defaultObjectKey(),
-          equals('docs/confidential_document.txt'),
-        );
-        final initialHandle = controller.debugPayload;
-        expect(initialHandle, isNotNull);
-        expect(initialHandle!.isDisposed, isFalse);
+      final warmCompleter = Completer<void>();
+      final controller = PayloadStudioController(
+        session: session,
+        bucket: 'studio-bucket',
+        prefix: 'docs/',
+        initialPlaintext: 'Confidential studio payload before warmVaultKey',
+        warmVaultKeyOverride: () => warmCompleter.future,
+      );
 
-        // Begin async encryption and dispose controller before warmVaultKey resolves
-        final encryptFuture = controller.encryptInPlace();
-        expect(controller.isPreparingCrypto, isTrue);
-        expect(controller.isBusy, isTrue);
+      expect(
+        controller.defaultObjectKey(),
+        equals('docs/confidential_document.txt'),
+      );
+      final initialHandle = controller.debugPayload;
+      expect(initialHandle, isNotNull);
+      expect(initialHandle!.isDisposed, isFalse);
 
-        controller.dispose();
-        expect(controller.isDisposed, isTrue);
-        // Handle MUST stay alive until the in-flight async operation exits!
-        expect(
-          initialHandle.isDisposed,
-          isFalse,
-          reason: 'S3NomiPayload must not dispose while warmVaultKey is still in flight',
-        );
+      // Begin async encryption and dispose controller before warmVaultKey resolves
+      final encryptFuture = controller.encryptInPlace();
+      expect(controller.isPreparingCrypto, isTrue);
+      expect(controller.isBusy, isTrue);
 
-        warmCompleter.complete();
-        final result = await encryptFuture;
-        expect(result, isA<PayloadStudioCryptoAborted>());
-        expect(
-          initialHandle.isDisposed,
-          isTrue,
-          reason: 'S3NomiPayload must dispose deterministically once in-flight crypto exits',
-        );
-        expect(controller.hasPayload, isFalse);
-      });
+      controller.dispose();
+      expect(controller.isDisposed, isTrue);
+      // Handle MUST stay alive until the in-flight async operation exits!
+      expect(
+        initialHandle.isDisposed,
+        isFalse,
+        reason: 'S3NomiPayload must not dispose while warmVaultKey is still in flight',
+      );
 
-      test('defers S3NomiPayload disposal and scrubs mobile picker temp copy even when disposed mid-pick', () async {
-        final tempDir = Directory.systemTemp.createTempSync(
-          's3nomi_studio_unit_',
-        );
-        addTearDown(() {
-          if (tempDir.existsSync()) {
-            tempDir.deleteSync(recursive: true);
-          }
-        });
-        final pickedFile = File('${tempDir.path}/picked_secret.txt')
-          ..writeAsStringSync('Picked secret file contents');
+      warmCompleter.complete();
+      final result = await encryptFuture;
+      expect(result, isA<PayloadStudioCryptoAborted>());
+      expect(
+        initialHandle.isDisposed,
+        isTrue,
+        reason: 'S3NomiPayload must dispose deterministically once in-flight crypto exits',
+      );
+      expect(controller.hasPayload, isFalse);
+    });
 
-        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-        addTearDown(session.dispose);
-
-        final pickCompleter = Completer<PlatformFile?>();
-        final scrubCompleter = Completer<void>();
-        final scrubbedPaths = <String>[];
-
-        final controller = PayloadStudioController(
-          session: session,
-          bucket: 'studio-bucket',
-          initialPlaintext: 'Initial buffer alive during picker',
-          isWebOverride: () => false,
-          pickNativeFileOverride: (_) => pickCompleter.future,
-          scrubPickedTempPathOverride: (path) async {
-            scrubbedPaths.add(path);
-            await scrubCompleter.future;
-          },
-        );
-
-        final initialHandle = controller.debugPayload!;
-        final pickFuture = controller.browseLocalFile(
-          dialogTitle: 'Select File',
-        );
-        expect(controller.isPickingFile, isTrue);
-
-        // Unmount/dispose while native OS file picker is still open
-        controller.dispose();
-        expect(initialHandle.isDisposed, isFalse);
-
-        pickCompleter.complete(
-          _UnitStubPlatformFile(
-            name: 'picked_secret.txt',
-            uri: Uri.file(pickedFile.path),
-            syncLength: pickedFile.lengthSync(),
-          ),
-        );
-        await Future<void>.delayed(Duration.zero);
-
-        // Temp copy scrub MUST still be invoked and payload must wait until scrub finishes
-        expect(scrubbedPaths, equals(<String>[pickedFile.path]));
-        expect(initialHandle.isDisposed, isFalse);
-
-        scrubCompleter.complete();
-        final res = await pickFuture;
-        expect(res, isA<PayloadStudioLoadCancelled>());
-        expect(initialHandle.isDisposed, isTrue);
-
-        // Also verify normal (mounted) pick keeps isBusy/isPickingFile true until scrub finishes,
-        // and returns PayloadStudioLoadCancelled if disposed mid-scrub after fromFile succeeded!
-        final scrubGate2 = Completer<void>();
-        final controller2 = PayloadStudioController(
-          session: session,
-          bucket: 'studio-bucket',
-          initialPlaintext: 'Initial buffer before mid-scrub dispose',
-          isWebOverride: () => false,
-          pickNativeFileOverride: (_) async => _UnitStubPlatformFile(
-            name: 'picked_secret.txt',
-            uri: Uri.file(pickedFile.path),
-            syncLength: pickedFile.lengthSync(),
-          ),
-          scrubPickedTempPathOverride: (_) => scrubGate2.future,
-        );
-        final pickFuture2 = controller2.browseLocalFile(dialogTitle: 'Pick 2');
-        await Future<void>.delayed(Duration.zero);
-        expect(
-          controller2.isPickingFile,
-          isTrue,
-          reason: 'isPickingFile must remain true while temp-copy scrub is still pending',
-        );
-        expect(controller2.isBusy, isTrue);
-        expect(controller2.isExternalPayloadLoaded, isFalse);
-
-        controller2.dispose();
-        scrubGate2.complete();
-        final res2 = await pickFuture2;
-        expect(res2, isA<PayloadStudioLoadCancelled>());
-        expect(controller2.hasPayload, isFalse);
-      });
-
-      test('enforces bounded stream cap, preserves filename whitespace, slices chunks, and uploads end-to-end without widgets', () async {
-        final tempDir = Directory.systemTemp.createTempSync(
-          's3nomi_studio_e2e_',
-        );
-        addTearDown(() {
-          if (tempDir.existsSync()) {
-            tempDir.deleteSync(recursive: true);
-          }
-        });
-
-        final session = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: mockServer.endpoint,
-            tenant: 'studio-tenant',
-            bucket: 'studio-bucket',
-            accessKey: 'AKIA_MOCK_TEST',
-            secretKey: 'SECRET_MOCK_TEST_KEY',
-            passphrase: 'StudioUnitPassphrase!2026',
-          ),
-        );
-        addTearDown(session.dispose);
-        expect((await session.verifyAndConnect()).isConnected, isTrue);
-
-        final controller = PayloadStudioController(
-          session: session,
-          bucket: 'studio-bucket',
-          prefix: 'reports',
-          initialPlaintext:
-              'Low entropy repeating text AAAAAAAAAAAAAAAAAAAAAAAAAA',
-          isWebOverride: () => false,
-          maxPayloadBytesOverride: 4 * 1024 * 1024, // 4 MiB test cap
-        );
-        addTearDown(controller.dispose);
-
-        // 1. Bounded stream halts immediately once > 4 MiB is observed and scrubs intermediate chunks
-        var emitted = 0;
-        final sourceChunk = Uint8List.fromList(
-          List<int>.filled(1024 * 1024, 0x42),
-        );
-        final (merged, tooLarge) = await controller.readBoundedStreamBytes(
-          Stream<List<int>>.fromIterable(
-            Iterable<List<int>>.generate(10, (_) {
-              emitted++;
-              return sourceChunk;
-            }),
-          ),
-          fileName: 'oversized.bin',
-        );
-        expect(merged, isNull);
-        expect(tooLarge, isNotNull);
-        expect(tooLarge!.maxMb, equals(4));
-        expect(tooLarge.effectiveMb, equals(5));
-        expect(emitted, equals(5));
-
-        // 2. Low-entropy upload rejected prior to network I/O
-        expect(
-          await controller.submitUpload('reports/low_entropy.txt'),
-          isA<PayloadStudioSubmitLowEntropy>(),
-        );
-
-        // 3. Whitespace-padded local filename loads intact, slices preview chunk, and clears sliceInfo on encrypt
-        final spacedPath = '${tempDir.path}/ spaced report .txt';
-        final spacedPayload = List<int>.generate(
-          512,
-          (i) => (i * 37 + 11) & 0xFF,
-        );
-        File(spacedPath).writeAsBytesSync(spacedPayload, flush: true);
-
-        final loaded = controller.loadLocalFileFromPath(spacedPath);
-        expect(loaded, isA<PayloadStudioFileLoaded>());
-        final loadedOk = loaded as PayloadStudioFileLoaded;
-        expect(loadedOk.displayPathOrName, equals(spacedPath));
-        expect(loadedOk.objectKey, equals('reports/ spaced report .txt'));
-
-        final sliced = controller.slicePreviewChunk(
-          formatSliceInfo: (prefix) => 'Chunk:$prefix',
-        );
-        expect(sliced, isA<PayloadStudioSliced>());
-        expect(controller.sliceInfo, startsWith('Chunk:'));
-
-        final encrypted = await controller.encryptInPlace();
-        expect(encrypted, isA<PayloadStudioEncrypted>());
-        expect(controller.isEncrypted, isTrue);
-        expect(controller.isEntropyValid, isTrue);
-        expect(
-          controller.sliceInfo,
-          isNull,
-          reason: 'Encrypting payload must clear stale slice preview info',
-        );
-
-        // 4. Invalid object key rejected before upload
-        expect(
-          await controller.submitUpload('.s3nomi-vault-canary.v3'),
-          isA<PayloadStudioSubmitInvalidKey>(),
-        );
-
-        // 5. Valid upload round-trips cleanly
-        final uploaded = await controller.submitUpload(loadedOk.objectKey);
-        expect(uploaded, isA<PayloadStudioSubmitUploaded>());
-        final item = (uploaded as PayloadStudioSubmitUploaded).item;
-        expect(item.key, equals('reports/ spaced report .txt'));
-
-        final downloaded = await session.downloadObjectToPayload(
-          key: item.key,
-          bucket: 'studio-bucket',
-        );
-        try {
-          expect(
-            downloaded.intoBytes(),
-            equals(Uint8List.fromList(spacedPayload)),
-          );
-        } finally {
-          if (!downloaded.isDisposed) {
-            downloaded.dispose();
-          }
+    test('defers S3NomiPayload disposal and scrubs mobile picker temp copy even when disposed mid-pick', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_studio_unit_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
         }
-
-        // 6. High-entropy unencrypted file auto-seals via submitUpload and fires onAutoEncrypted once
-        final highEntropyBytes = Uint8List.fromList(
-          List<int>.generate(8192, (i) => i & 0xFF),
-        );
-        final highEntropyPath = '${tempDir.path}/raw_random.bin';
-        File(highEntropyPath).writeAsBytesSync(highEntropyBytes, flush: true);
-        expect(
-          controller.loadLocalFileFromPath(highEntropyPath),
-          isA<PayloadStudioFileLoaded>(),
-        );
-        expect(controller.isEncrypted, isFalse);
-        expect(controller.isEntropyValid, isTrue);
-
-        final autoEncryptedEntropies = <double>[];
-        final autoUploaded = await controller.submitUpload(
-          'reports/raw_random.bin',
-          onAutoEncrypted: autoEncryptedEntropies.add,
-        );
-        expect(autoUploaded, isA<PayloadStudioSubmitUploaded>());
-        expect(autoEncryptedEntropies.length, equals(1));
-        expect(autoEncryptedEntropies.single, greaterThanOrEqualTo(7.9));
-
-        // 7. Mid-upload syncTarget session swap aborts cleanly and resets isUploading/isBusy to false
-        expect(
-          controller.loadLocalFileFromPath(highEntropyPath),
-          isA<PayloadStudioFileLoaded>(),
-        );
-        final swappedSession = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        addTearDown(swappedSession.dispose);
-
-        final inFlightUpload = controller.submitUpload(
-          'reports/mid_swap_upload.bin',
-        );
-        expect(controller.isUploading, isTrue);
-        controller.syncTarget(
-          session: swappedSession,
-          bucket: 'other-bucket',
-          prefix: 'other/',
-        );
-        final swapUploadRes = await inFlightUpload;
-        expect(swapUploadRes, isA<PayloadStudioSubmitAborted>());
-        expect(
-          controller.isUploading,
-          isFalse,
-          reason: 'Mid-upload session swap must never wedge isUploading/isBusy',
-        );
-        expect(controller.isBusy, isFalse);
-        expect(
-          controller.isEncrypted,
-          isFalse,
-          reason: 'Old-session in-place ciphertext must be invalidated on session swap',
-        );
-        expect(
-          await controller.submitUpload('other/contaminated.bin'),
-          isA<PayloadStudioSubmitLowEntropy>(),
-        );
       });
-    },
-  );
+      final pickedFile = File('${tempDir.path}/picked_secret.txt')
+        ..writeAsStringSync('Picked secret file contents');
 
-  group('30.18: ConnectionAuthController & ConnectionView scoped per-field rebuilds', () {
-    test('ConnectionAuthController performs zero structural notifications or FFI calls on unrelated field edits', () {
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(session.dispose);
 
-      final auth = ConnectionAuthController(
+      final pickCompleter = Completer<PlatformFile?>();
+      final scrubCompleter = Completer<void>();
+      final scrubbedPaths = <String>[];
+
+      final controller = PayloadStudioController(
         session: session,
-        areDevBinariesAvailableOverride: () => false,
+        bucket: 'studio-bucket',
+        initialPlaintext: 'Initial buffer alive during picker',
+        isWebOverride: () => false,
+        pickNativeFileOverride: (_) => pickCompleter.future,
+        scrubPickedTempPathOverride: (path) async {
+          scrubbedPaths.add(path);
+          await scrubCompleter.future;
+        },
       );
-      addTearDown(auth.dispose);
 
-      var structuralNotifications = 0;
-      auth.addListener(() => structuralNotifications++);
+      final initialHandle = controller.debugPayload!;
+      final pickFuture = controller.browseLocalFile(dialogTitle: 'Select File');
+      expect(controller.isPickingFile, isTrue);
 
-      auth.tenantCtrl.text = 'tenant-one';
-      auth.tenantCtrl.text = 'tenant-two';
-      auth.bucketCtrl.text = 'bucket-alpha';
-      auth.accessKeyCtrl.text = 'AKIA_123';
-      auth.secretKeyCtrl.text = 'SK_456';
-      auth.confirmPassphraseCtrl.text = 'confirm-typing';
+      // Unmount/dispose while native OS file picker is still open
+      controller.dispose();
+      expect(initialHandle.isDisposed, isFalse);
 
-      expect(
-        structuralNotifications,
-        equals(0),
-        reason: 'Typing into form controllers must not trigger full-form ChangeNotifier rebuilds',
-      );
-      expect(auth.debugEndpointValidationCalls, equals(0));
-      expect(auth.debugPassphraseStrengthCalls, equals(0));
-      expect(auth.hasCredentialTextListenable.value, isTrue);
-      expect(auth.hasPassphraseTextListenable.value, isFalse);
-
-      // Repeated queries with unchanged text (e.g. cursor movement) hit memoized result
-      expect(
-        auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
-        isTrue,
-      );
-      expect(
-        auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
-        isTrue,
-      );
-      expect(auth.debugEndpointValidationCalls, equals(1));
-
-      final s1 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
-      final s2 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
-      expect(s1.rating, equals(PassphraseRating.strong));
-      expect(s2.rating, equals(s1.rating));
-      expect(auth.debugPassphraseStrengthCalls, equals(1));
-
-      // Mid-flight session swap isolates stale sessionA verifyConnection from clobbering sessionB
-      final sessionB = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: mockServer.endpoint,
-          tenant: 'tenant-b',
-          bucket: 'bucket-b',
-          accessKey: 'AKIA_B',
-          secretKey: 'SK_B',
-          passphrase: 'PassphraseSessionB!2026',
+      pickCompleter.complete(
+        _UnitStubPlatformFile(
+          name: 'picked_secret.txt',
+          uri: Uri.file(pickedFile.path),
+          syncLength: pickedFile.lengthSync(),
         ),
       );
-      addTearDown(sessionB.dispose);
+      await Future<void>.delayed(Duration.zero);
 
-      auth.endpointCtrl.text = mockServer.endpoint;
-      auth.tenantCtrl.text = 'test-tenant';
-      auth.bucketCtrl.text = 'swap-race-bucket';
-      auth.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
-      auth.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
-      auth.passphraseCtrl.text = 'SwapRacePass!2026';
+      // Temp copy scrub MUST still be invoked and payload must wait until scrub finishes
+      expect(scrubbedPaths, equals(<String>[pickedFile.path]));
+      expect(initialHandle.isDisposed, isFalse);
 
-      var connectedCallbacks = 0;
-      final inFlightConnect = auth.verifyConnection(
-        resolveL10n: () => lookupAppLocalizations(const Locale('en')),
-        isMounted: () => true,
-        announce: (_) {},
-        onConnected: () => connectedCallbacks++,
+      scrubCompleter.complete();
+      final res = await pickFuture;
+      expect(res, isA<PayloadStudioLoadCancelled>());
+      expect(initialHandle.isDisposed, isTrue);
+
+      // Also verify normal (mounted) pick keeps isBusy/isPickingFile true until scrub finishes,
+      // and returns PayloadStudioLoadCancelled if disposed mid-scrub after fromFile succeeded!
+      final scrubGate2 = Completer<void>();
+      final controller2 = PayloadStudioController(
+        session: session,
+        bucket: 'studio-bucket',
+        initialPlaintext: 'Initial buffer before mid-scrub dispose',
+        isWebOverride: () => false,
+        pickNativeFileOverride: (_) async => _UnitStubPlatformFile(
+          name: 'picked_secret.txt',
+          uri: Uri.file(pickedFile.path),
+          syncLength: pickedFile.lengthSync(),
+        ),
+        scrubPickedTempPathOverride: (_) => scrubGate2.future,
       );
-      expect(auth.isConnecting, isTrue);
-
-      // Swap sessionA -> sessionB before inFlightConnect resolves
-      auth.syncWithWidgetUpdate(
-        nextSession: sessionB,
-        sessionOrRevisionChanged: true,
+      final pickFuture2 = controller2.browseLocalFile(dialogTitle: 'Pick 2');
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        controller2.isPickingFile,
+        isTrue,
+        reason: 'isPickingFile must remain true while temp-copy scrub is still pending',
       );
-      expect(auth.isConnecting, isFalse);
-      expect(auth.tenantCtrl.text, equals('tenant-b'));
-      expect(auth.bucketCtrl.text, equals('bucket-b'));
+      expect(controller2.isBusy, isTrue);
+      expect(controller2.isExternalPayloadLoaded, isFalse);
 
-      return inFlightConnect.then((_) async {
-        expect(connectedCallbacks, equals(0));
-        expect(auth.tenantCtrl.text, equals('tenant-b'));
-        expect(auth.bucketCtrl.text, equals('bucket-b'));
-        expect(sessionB.getConfig().tenant, equals('tenant-b'));
-        expect(sessionB.getConfig().bucket, equals('bucket-b'));
-        expect(sessionB.getConfig().accessKey, equals('AKIA_B'));
+      controller2.dispose();
+      scrubGate2.complete();
+      final res2 = await pickFuture2;
+      expect(res2, isA<PayloadStudioLoadCancelled>());
+      expect(controller2.hasPayload, isFalse);
+    });
 
-        // Same-session securityRevision bump mid-flight also clears isConnecting without wedging isBusy
+    test('enforces bounded stream cap, preserves filename whitespace, slices chunks, and uploads end-to-end without widgets', () async {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_studio_e2e_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: mockServer.endpoint,
+          tenant: 'studio-tenant',
+          bucket: 'studio-bucket',
+          accessKey: 'AKIA_MOCK_TEST',
+          secretKey: 'SECRET_MOCK_TEST_KEY',
+          passphrase: 'StudioUnitPassphrase!2026',
+        ),
+      );
+      addTearDown(session.dispose);
+      expect((await session.verifyAndConnect()).isConnected, isTrue);
+
+      final controller = PayloadStudioController(
+        session: session,
+        bucket: 'studio-bucket',
+        prefix: 'reports',
+        initialPlaintext:
+            'Low entropy repeating text AAAAAAAAAAAAAAAAAAAAAAAAAA',
+        isWebOverride: () => false,
+        maxPayloadBytesOverride: 4 * 1024 * 1024, // 4 MiB test cap
+      );
+      addTearDown(controller.dispose);
+
+      // 1. Bounded stream halts immediately once > 4 MiB is observed and scrubs intermediate chunks
+      var emitted = 0;
+      final sourceChunk = Uint8List.fromList(
+        List<int>.filled(1024 * 1024, 0x42),
+      );
+      final (merged, tooLarge) = await controller.readBoundedStreamBytes(
+        Stream<List<int>>.fromIterable(
+          Iterable<List<int>>.generate(10, (_) {
+            emitted++;
+            return sourceChunk;
+          }),
+        ),
+        fileName: 'oversized.bin',
+      );
+      expect(merged, isNull);
+      expect(tooLarge, isNotNull);
+      expect(tooLarge!.maxMb, equals(4));
+      expect(tooLarge.effectiveMb, equals(5));
+      expect(emitted, equals(5));
+
+      // 2. Low-entropy upload rejected prior to network I/O
+      expect(
+        await controller.submitUpload('reports/low_entropy.txt'),
+        isA<PayloadStudioSubmitLowEntropy>(),
+      );
+
+      // 3. Whitespace-padded local filename loads intact, slices preview chunk, and clears sliceInfo on encrypt
+      final spacedPath = '${tempDir.path}/ spaced report .txt';
+      final spacedPayload = List<int>.generate(
+        512,
+        (i) => (i * 37 + 11) & 0xFF,
+      );
+      File(spacedPath).writeAsBytesSync(spacedPayload, flush: true);
+
+      final loaded = controller.loadLocalFileFromPath(spacedPath);
+      expect(loaded, isA<PayloadStudioFileLoaded>());
+      final loadedOk = loaded as PayloadStudioFileLoaded;
+      expect(loadedOk.displayPathOrName, equals(spacedPath));
+      expect(loadedOk.objectKey, equals('reports/ spaced report .txt'));
+
+      final sliced = controller.slicePreviewChunk(
+        formatSliceInfo: (prefix) => 'Chunk:$prefix',
+      );
+      expect(sliced, isA<PayloadStudioSliced>());
+      expect(controller.sliceInfo, startsWith('Chunk:'));
+
+      final encrypted = await controller.encryptInPlace();
+      expect(encrypted, isA<PayloadStudioEncrypted>());
+      expect(controller.isEncrypted, isTrue);
+      expect(controller.isEntropyValid, isTrue);
+      expect(
+        controller.sliceInfo,
+        isNull,
+        reason: 'Encrypting payload must clear stale slice preview info',
+      );
+
+      // 4. Invalid object key rejected before upload
+      expect(
+        await controller.submitUpload('.s3nomi-vault-canary.v3'),
+        isA<PayloadStudioSubmitInvalidKey>(),
+      );
+
+      // 5. Valid upload round-trips cleanly
+      final uploaded = await controller.submitUpload(loadedOk.objectKey);
+      expect(uploaded, isA<PayloadStudioSubmitUploaded>());
+      final item = (uploaded as PayloadStudioSubmitUploaded).item;
+      expect(item.key, equals('reports/ spaced report .txt'));
+
+      final downloaded = await session.downloadObjectToPayload(
+        key: item.key,
+        bucket: 'studio-bucket',
+      );
+      try {
+        expect(
+          downloaded.intoBytes(),
+          equals(Uint8List.fromList(spacedPayload)),
+        );
+      } finally {
+        if (!downloaded.isDisposed) {
+          downloaded.dispose();
+        }
+      }
+
+      // 6. High-entropy unencrypted file auto-seals via submitUpload and fires onAutoEncrypted once
+      final highEntropyBytes = Uint8List.fromList(
+        List<int>.generate(8192, (i) => i & 0xFF),
+      );
+      final highEntropyPath = '${tempDir.path}/raw_random.bin';
+      File(highEntropyPath).writeAsBytesSync(highEntropyBytes, flush: true);
+      expect(
+        controller.loadLocalFileFromPath(highEntropyPath),
+        isA<PayloadStudioFileLoaded>(),
+      );
+      expect(controller.isEncrypted, isFalse);
+      expect(controller.isEntropyValid, isTrue);
+
+      final autoEncryptedEntropies = <double>[];
+      final autoUploaded = await controller.submitUpload(
+        'reports/raw_random.bin',
+        onAutoEncrypted: autoEncryptedEntropies.add,
+      );
+      expect(autoUploaded, isA<PayloadStudioSubmitUploaded>());
+      expect(autoEncryptedEntropies.length, equals(1));
+      expect(autoEncryptedEntropies.single, greaterThanOrEqualTo(7.9));
+
+      // 7. Mid-upload syncTarget session swap aborts cleanly and resets isUploading/isBusy to false
+      expect(
+        controller.loadLocalFileFromPath(highEntropyPath),
+        isA<PayloadStudioFileLoaded>(),
+      );
+      final swappedSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(swappedSession.dispose);
+
+      final inFlightUpload = controller.submitUpload(
+        'reports/mid_swap_upload.bin',
+      );
+      expect(controller.isUploading, isTrue);
+      controller.syncTarget(
+        session: swappedSession,
+        bucket: 'other-bucket',
+        prefix: 'other/',
+      );
+      final swapUploadRes = await inFlightUpload;
+      expect(swapUploadRes, isA<PayloadStudioSubmitAborted>());
+      expect(
+        controller.isUploading,
+        isFalse,
+        reason: 'Mid-upload session swap must never wedge isUploading/isBusy',
+      );
+      expect(controller.isBusy, isFalse);
+      expect(
+        controller.isEncrypted,
+        isFalse,
+        reason: 'Old-session in-place ciphertext must be invalidated on session swap',
+      );
+      expect(
+        await controller.submitUpload('other/contaminated.bin'),
+        isA<PayloadStudioSubmitLowEntropy>(),
+      );
+    });
+  });
+
+  group(
+    'ConnectionAuthController & ConnectionView scoped per-field rebuilds',
+    () {
+      test('ConnectionAuthController performs zero structural notifications or FFI calls on unrelated field edits', () {
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+
+        final auth = ConnectionAuthController(
+          session: session,
+          areDevBinariesAvailableOverride: () => false,
+        );
+        addTearDown(auth.dispose);
+
+        var structuralNotifications = 0;
+        auth.addListener(() => structuralNotifications++);
+
+        auth.tenantCtrl.text = 'tenant-one';
+        auth.tenantCtrl.text = 'tenant-two';
+        auth.bucketCtrl.text = 'bucket-alpha';
+        auth.accessKeyCtrl.text = 'AKIA_123';
+        auth.secretKeyCtrl.text = 'SK_456';
+        auth.confirmPassphraseCtrl.text = 'confirm-typing';
+
+        expect(
+          structuralNotifications,
+          equals(0),
+          reason: 'Typing into form controllers must not trigger full-form ChangeNotifier rebuilds',
+        );
+        expect(auth.debugEndpointValidationCalls, equals(0));
+        expect(auth.debugPassphraseStrengthCalls, equals(0));
+        expect(auth.hasCredentialTextListenable.value, isTrue);
+        expect(auth.hasPassphraseTextListenable.value, isFalse);
+
+        // Repeated queries with unchanged text (e.g. cursor movement) hit memoized result
+        expect(
+          auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
+          isTrue,
+        );
+        expect(
+          auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
+          isTrue,
+        );
+        expect(auth.debugEndpointValidationCalls, equals(1));
+
+        final s1 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
+        final s2 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
+        expect(s1.rating, equals(PassphraseRating.strong));
+        expect(s2.rating, equals(s1.rating));
+        expect(auth.debugPassphraseStrengthCalls, equals(1));
+
+        // Mid-flight session swap isolates stale sessionA verifyConnection from clobbering sessionB
+        final sessionB = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'tenant-b',
+            bucket: 'bucket-b',
+            accessKey: 'AKIA_B',
+            secretKey: 'SK_B',
+            passphrase: 'PassphraseSessionB!2026',
+          ),
+        );
+        addTearDown(sessionB.dispose);
+
         auth.endpointCtrl.text = mockServer.endpoint;
         auth.tenantCtrl.text = 'test-tenant';
-        auth.bucketCtrl.text = 'same-session-rev-bucket';
+        auth.bucketCtrl.text = 'swap-race-bucket';
         auth.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
         auth.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
-        auth.passphraseCtrl.text = 'SameSessionRevPass!2026';
+        auth.passphraseCtrl.text = 'SwapRacePass!2026';
 
-        final sameSessionConnect = auth.verifyConnection(
+        var connectedCallbacks = 0;
+        final inFlightConnect = auth.verifyConnection(
           resolveL10n: () => lookupAppLocalizations(const Locale('en')),
           isMounted: () => true,
           announce: (_) {},
           onConnected: () => connectedCallbacks++,
         );
         expect(auth.isConnecting, isTrue);
+
+        // Swap sessionA -> sessionB before inFlightConnect resolves
         auth.syncWithWidgetUpdate(
           nextSession: sessionB,
           sessionOrRevisionChanged: true,
         );
         expect(auth.isConnecting, isFalse);
-        expect(auth.isBusy, isFalse);
-        await sameSessionConnect;
-        expect(auth.isConnecting, isFalse);
-        expect(auth.isBusy, isFalse);
-        expect(connectedCallbacks, equals(0));
+        expect(auth.tenantCtrl.text, equals('tenant-b'));
+        expect(auth.bucketCtrl.text, equals('bucket-b'));
 
-        // Stale-epoch completeResetLocalDevSandbox refuses to wipe swapped session
-        expect(
-          auth.completeResetLocalDevSandbox(
-            expectedSession: session,
-            expectedEpoch: auth.sessionEpoch - 1,
-            port: 59999,
-            l10n: lookupAppLocalizations(const Locale('en')),
-          ),
-          isFalse,
-        );
+        return inFlightConnect.then((_) async {
+          expect(connectedCallbacks, equals(0));
+          expect(auth.tenantCtrl.text, equals('tenant-b'));
+          expect(auth.bucketCtrl.text, equals('bucket-b'));
+          expect(sessionB.getConfig().tenant, equals('tenant-b'));
+          expect(sessionB.getConfig().bucket, equals('bucket-b'));
+          expect(sessionB.getConfig().accessKey, equals('AKIA_B'));
+
+          // Same-session securityRevision bump mid-flight also clears isConnecting without wedging isBusy
+          auth.endpointCtrl.text = mockServer.endpoint;
+          auth.tenantCtrl.text = 'test-tenant';
+          auth.bucketCtrl.text = 'same-session-rev-bucket';
+          auth.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
+          auth.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
+          auth.passphraseCtrl.text = 'SameSessionRevPass!2026';
+
+          final sameSessionConnect = auth.verifyConnection(
+            resolveL10n: () => lookupAppLocalizations(const Locale('en')),
+            isMounted: () => true,
+            announce: (_) {},
+            onConnected: () => connectedCallbacks++,
+          );
+          expect(auth.isConnecting, isTrue);
+          auth.syncWithWidgetUpdate(
+            nextSession: sessionB,
+            sessionOrRevisionChanged: true,
+          );
+          expect(auth.isConnecting, isFalse);
+          expect(auth.isBusy, isFalse);
+          await sameSessionConnect;
+          expect(auth.isConnecting, isFalse);
+          expect(auth.isBusy, isFalse);
+          expect(connectedCallbacks, equals(0));
+
+          // Stale-epoch completeResetLocalDevSandbox refuses to wipe swapped session
+          expect(
+            auth.completeResetLocalDevSandbox(
+              expectedSession: session,
+              expectedEpoch: auth.sessionEpoch - 1,
+              port: 59999,
+              l10n: lookupAppLocalizations(const Locale('en')),
+            ),
+            isFalse,
+          );
+        });
       });
-    });
 
-    testWidgets(
-      'ConnectionView incurs zero full-form rebuilds across keystrokes while updating endpoint, strength, match, and keychain buttons',
-      (tester) async {
-        await tester.binding.setSurfaceSize(const Size(1024, 900));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
+      testWidgets(
+        'ConnectionView incurs zero full-form rebuilds across keystrokes while updating endpoint, strength, match, and keychain buttons',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(1024, 900));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final session = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: mockServer.endpoint,
-            tenant: '',
-            bucket: '',
-            accessKey: '',
-            secretKey: '',
-            passphrase: '',
-          ),
-        );
-        addTearDown(session.dispose);
+          final session = S3NomiSession(
+            config: ConnectionConfig(
+              endpoint: mockServer.endpoint,
+              tenant: '',
+              bucket: '',
+              accessKey: '',
+              secretKey: '',
+              passphrase: '',
+            ),
+          );
+          addTearDown(session.dispose);
 
-        var formBuilds = 0;
-        final theme = ThemeColors.buildMaterialTheme(
-          getPresetDetails(preset: AppColorPreset.oceanBlue),
-          Brightness.light,
-        );
+          var formBuilds = 0;
+          final theme = ThemeColors.buildMaterialTheme(
+            getPresetDetails(preset: AppColorPreset.oceanBlue),
+            Brightness.light,
+          );
 
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: theme,
-            localizationsDelegates: s3nomiLocalizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(
-              body: ConnectionView(
-                session: session,
-                enableDevServerOverride: false,
-                onFormBuilt: () => formBuilds++,
-                onConnected: () {},
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ConnectionView(
+                  session: session,
+                  enableDevServerOverride: false,
+                  onFormBuilt: () => formBuilds++,
+                  onConnected: () {},
+                ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettleAsync();
+          );
+          await tester.pumpAndSettleAsync();
 
-        final baselineBuilds = formBuilds;
-        expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
-        expect(
-          tester
-              .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
-              .onPressed,
-          isNull,
-        );
-        expect(
-          tester
-              .widget<OutlinedButton>(find.byKey(AppKeys.btnForgetCredentials))
-              .onPressed,
-          isNull,
-        );
+          final baselineBuilds = formBuilds;
+          expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
+          expect(
+            tester
+                .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
+                .onPressed,
+            isNull,
+          );
+          expect(
+            tester
+                .widget<OutlinedButton>(
+                  find.byKey(AppKeys.btnForgetCredentials),
+                )
+                .onPressed,
+            isNull,
+          );
 
-        // Type cleartext remote HTTP endpoint -> warning appears with ZERO full-form rebuilds!
-        await tester.enterText(
-          find.byKey(AppKeys.inputEndpoint),
-          'http://198.51.100.25:9000',
-        );
-        await tester.pump();
-        expect(find.byKey(AppKeys.insecureEndpointWarning), findsOneWidget);
-        expect(formBuilds, equals(baselineBuilds));
+          // Type cleartext remote HTTP endpoint -> warning appears with ZERO full-form rebuilds!
+          await tester.enterText(
+            find.byKey(AppKeys.inputEndpoint),
+            'http://198.51.100.25:9000',
+          );
+          await tester.pump();
+          expect(find.byKey(AppKeys.insecureEndpointWarning), findsOneWidget);
+          expect(formBuilds, equals(baselineBuilds));
 
-        // Type secure HTTPS endpoint -> warning disappears with ZERO full-form rebuilds!
-        await tester.enterText(
-          find.byKey(AppKeys.inputEndpoint),
-          mockServer.endpoint,
-        );
-        await tester.pump();
-        expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
-        expect(formBuilds, equals(baselineBuilds));
+          // Type secure HTTPS endpoint -> warning disappears with ZERO full-form rebuilds!
+          await tester.enterText(
+            find.byKey(AppKeys.inputEndpoint),
+            mockServer.endpoint,
+          );
+          await tester.pump();
+          expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
+          expect(formBuilds, equals(baselineBuilds));
 
-        // Type tenant, bucket, accessKey, secretKey, and strong passphrase -> ZERO full-form rebuilds!
-        await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
-        await tester.pump();
-        await tester.enterText(
-          find.byKey(AppKeys.inputBucket),
-          'fresh-modular-vault',
-        );
-        await tester.pump();
-        await tester.enterText(
-          find.byKey(AppKeys.inputAccessKey),
-          'AKIA_MOCK_TEST',
-        );
-        await tester.pump();
-        await tester.enterText(
-          find.byKey(AppKeys.inputSecretKey),
-          'SECRET_MOCK_TEST_KEY',
-        );
-        await tester.pump();
-        await tester.enterText(
-          find.byKey(AppKeys.inputPassphrase),
-          'Modular-Strong-Passphrase!2026',
-        );
-        await tester.pump();
+          // Type tenant, bucket, accessKey, secretKey, and strong passphrase -> ZERO full-form rebuilds!
+          await tester.enterText(
+            find.byKey(AppKeys.inputTenant),
+            'test-tenant',
+          );
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(AppKeys.inputBucket),
+            'fresh-modular-vault',
+          );
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(AppKeys.inputAccessKey),
+            'AKIA_MOCK_TEST',
+          );
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(AppKeys.inputSecretKey),
+            'SECRET_MOCK_TEST_KEY',
+          );
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(AppKeys.inputPassphrase),
+            'Modular-Strong-Passphrase!2026',
+          );
+          await tester.pump();
 
-        expect(
-          formBuilds,
-          equals(baselineBuilds),
-          reason: 'Keystrokes across all 6 fields must cause zero full-form ConnectionView rebuilds',
-        );
-        expect(
-          find.descendant(
-            of: find.byKey(AppKeys.passphraseStrengthBadge),
-            matching: find.text('Strong Zero-Knowledge Vault'),
-          ),
-          findsOneWidget,
-        );
-        // Keychain Lock Vault & Forget Credentials buttons dynamically enabled without full-form rebuild!
-        expect(
-          tester
-              .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
-              .onPressed,
-          isNotNull,
-        );
-        expect(
-          tester
-              .widget<OutlinedButton>(find.byKey(AppKeys.btnForgetCredentials))
-              .onPressed,
-          isNotNull,
-        );
+          expect(
+            formBuilds,
+            equals(baselineBuilds),
+            reason: 'Keystrokes across all 6 fields must cause zero full-form ConnectionView rebuilds',
+          );
+          expect(
+            find.descendant(
+              of: find.byKey(AppKeys.passphraseStrengthBadge),
+              matching: find.text('Strong Zero-Knowledge Vault'),
+            ),
+            findsOneWidget,
+          );
+          // Keychain Lock Vault & Forget Credentials buttons dynamically enabled without full-form rebuild!
+          expect(
+            tester
+                .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
+                .onPressed,
+            isNotNull,
+          );
+          expect(
+            tester
+                .widget<OutlinedButton>(
+                  find.byKey(AppKeys.btnForgetCredentials),
+                )
+                .onPressed,
+            isNotNull,
+          );
 
-        // Connect to uninitialized bucket -> structural transition renders confirm field
-        await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
-        await tester.tap(find.byKey(AppKeys.btnConnect));
-        await tester.pumpAndSettleAsync();
+          // Connect to uninitialized bucket -> structural transition renders confirm field
+          await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+          await tester.tap(find.byKey(AppKeys.btnConnect));
+          await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(AppKeys.inputConfirmPassphrase), findsOneWidget);
-        expect(find.byKey(AppKeys.passphraseConfirmMatchBadge), findsOneWidget);
-        final confirmPhaseBuilds = formBuilds;
+          expect(find.byKey(AppKeys.inputConfirmPassphrase), findsOneWidget);
+          expect(
+            find.byKey(AppKeys.passphraseConfirmMatchBadge),
+            findsOneWidget,
+          );
+          final confirmPhaseBuilds = formBuilds;
 
-        // Typing mismatch then exact match into confirm field -> badge updates with ZERO full-form rebuilds!
-        await tester.enterText(
-          find.byKey(AppKeys.inputConfirmPassphrase),
-          'Wrong-Pass',
-        );
-        await tester.pump();
-        expect(formBuilds, equals(confirmPhaseBuilds));
-        expect(
-          find.descendant(
-            of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
-            matching: find.text('Passphrases Do Not Match'),
-          ),
-          findsOneWidget,
-        );
+          // Typing mismatch then exact match into confirm field -> badge updates with ZERO full-form rebuilds!
+          await tester.enterText(
+            find.byKey(AppKeys.inputConfirmPassphrase),
+            'Wrong-Pass',
+          );
+          await tester.pump();
+          expect(formBuilds, equals(confirmPhaseBuilds));
+          expect(
+            find.descendant(
+              of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
+              matching: find.text('Passphrases Do Not Match'),
+            ),
+            findsOneWidget,
+          );
 
-        await tester.enterText(
-          find.byKey(AppKeys.inputConfirmPassphrase),
-          'Modular-Strong-Passphrase!2026',
-        );
-        await tester.pump();
-        expect(formBuilds, equals(confirmPhaseBuilds));
-        expect(
-          find.descendant(
-            of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
-            matching: find.text('Passphrases Match'),
-          ),
-          findsOneWidget,
-        );
-      },
-    );
-  });
+          await tester.enterText(
+            find.byKey(AppKeys.inputConfirmPassphrase),
+            'Modular-Strong-Passphrase!2026',
+          );
+          await tester.pump();
+          expect(formBuilds, equals(confirmPhaseBuilds));
+          expect(
+            find.descendant(
+              of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
+              matching: find.text('Passphrases Match'),
+            ),
+            findsOneWidget,
+          );
+        },
+      );
+    },
+  );
 
-  group('30.18: SettingsView modular sub-cards, VaultSessionActions parity & 2.0x narrow responsiveness', () {
+  group('SettingsView modular sub-cards, VaultSessionActions parity & 2.0x narrow responsiveness', () {
     testWidgets(
       'SettingsQuotaCard, SettingsRadioTile, SettingsDiagnosticsCard, and VaultSessionActions work across shells without overflow at 375dp / 2.0x in EN & ES',
       (tester) async {

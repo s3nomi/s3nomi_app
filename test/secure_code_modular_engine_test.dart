@@ -60,7 +60,7 @@ void main() {
     await mockServer.stop();
   });
 
-  group('30.17: SecureCodeTarget & Deterministic Target Resolution', () {
+  group('SecureCodeTarget & Deterministic Target Resolution', () {
     test('SecureCodeTarget value equality, scrollOffsetKey isolation, and zero-listObjects explicit target resolution', () {
       const v1 = VaultFileTarget('src/gateway.rs');
       const v2 = VaultFileTarget('src/gateway.rs');
@@ -178,312 +178,301 @@ void main() {
     });
   });
 
-  group(
-    '30.17: DrmPaneController Scroll Math, Queue Coalescing & Disposal',
-    () {
-      test('consumeScrollDelta, computeJumpTargetOffset, and shouldTriggerLayoutRender enforce exact bounds and carry semantics', () {
-        final pane = DrmPaneController(
-          target: VaultFileTarget(primaryVaultFile),
-          isPrimary: true,
+  group('DrmPaneController Scroll Math, Queue Coalescing & Disposal', () {
+    test('consumeScrollDelta, computeJumpTargetOffset, and shouldTriggerLayoutRender enforce exact bounds and carry semantics', () {
+      final pane = DrmPaneController(
+        target: VaultFileTarget(primaryVaultFile),
+        isPrimary: true,
+      );
+      addTearDown(pane.dispose);
+
+      expect(pane.consumeScrollDelta(100), isNull);
+      expect(pane.computeJumpTargetOffset(toEnd: true), isNull);
+      expect(pane.displayLine, equals(0));
+      expect(pane.totalLinesLabel, equals('0'));
+
+      expect(pane.shouldTriggerLayoutRender(const Size(800, 600)), isFalse);
+      expect(pane.lastSize, equals(const Size(800, 600)));
+
+      pane.isLoading = false;
+      pane.currentFrame = _syntheticFrame(
+        totalLines: 100,
+        visibleLines: 20,
+        lineHeight: 20,
+      );
+      expect(pane.displayLine, equals(1));
+      expect(pane.totalLinesLabel, equals('100'));
+
+      expect(pane.shouldTriggerLayoutRender(const Size(803, 598)), isFalse);
+      expect(pane.shouldTriggerLayoutRender(const Size(806, 600)), isTrue);
+      expect(pane.lastSize, equals(const Size(806, 600)));
+      expect(
+        pane.shouldTriggerLayoutRender(
+          const Size(900, 600),
+          hasGlobalError: true,
+        ),
+        isFalse,
+      );
+
+      expect(pane.consumeScrollDelta(8), isNull);
+      expect(pane.consumeScrollDelta(7), isNull);
+      expect(pane.consumeScrollDelta(10), equals(1));
+      expect(pane.lineOffset, equals(1));
+      expect(pane.scrollPixelCarry, closeTo(5.0, 0.001));
+
+      expect(pane.computeJumpTargetOffset(toEnd: true), equals(81));
+      expect(pane.scrollPixelCarry, equals(0.0));
+      expect(pane.computeJumpTargetOffset(toEnd: true), isNull);
+
+      expect(pane.consumeScrollDelta(40), isNull);
+      expect(pane.scrollPixelCarry, equals(0.0));
+
+      expect(pane.computeJumpTargetOffset(toEnd: false), equals(0));
+      expect(pane.computeJumpTargetOffset(toEnd: false), isNull);
+      expect(pane.consumeScrollDelta(-50), isNull);
+      expect(pane.scrollPixelCarry, equals(0.0));
+    });
+
+    test('renderViewport coalesces dynamic fontSize/preset/isDark updates, clears pending state on error before retry, and disposes superseded ui.Image textures', () async {
+      final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+
+      var liveFontSize = 14.0;
+      var livePreset = AppColorPreset.oceanBlue;
+      var liveIsDark = true;
+
+      DrmRenderEnvironment readEnv() => (
+        session: session,
+        tenantId: 'unit-tenant',
+        fontSize: liveFontSize,
+        preset: livePreset,
+        isDark: liveIsDark,
+      );
+
+      final observedVaultCalls =
+          <
+            ({
+              int offset,
+              double fontSize,
+              AppColorPreset? preset,
+              bool? isDark,
+              int width,
+            })
+          >[];
+      final pendingVaultRenders = <Completer<DrmViewportFrame>>[];
+      final realDecodedImages = <ui.Image>[];
+
+      var failNextVaultCall = false;
+      final pane = DrmPaneController(
+        target: VaultFileTarget(primaryVaultFile),
+        isPrimary: true,
+        renderVaultFrame:
+            ({
+              required filePath,
+              required tenantId,
+              required lineOffset,
+              required viewportWidth,
+              required viewportHeight,
+              required fontSize,
+              preset,
+              isDark,
+            }) {
+              observedVaultCalls.add((
+                offset: lineOffset.toInt(),
+                fontSize: fontSize,
+                preset: preset,
+                isDark: isDark,
+                width: viewportWidth,
+              ));
+              if (failNextVaultCall) {
+                failNextVaultCall = false;
+                return Future<DrmViewportFrame>.error('simulated vault error');
+              }
+              final c = Completer<DrmViewportFrame>();
+              pendingVaultRenders.add(c);
+              return c.future;
+            },
+        decodeImage: (frame) async {
+          final img = await defaultDecodeDrmFrameImage(frame);
+          realDecodedImages.add(img);
+          return img;
+        },
+      );
+
+      final remembered = <String, int>{};
+      var stateCount = 0;
+
+      // 1. Start Call #1 at 14.0px / oceanBlue / dark
+      final render1 = pane.renderViewport(
+        readEnvironment: readEnv,
+        isPaneActive: () => !pane.isDisposed,
+        formatRenderError: (e) => '$e',
+        onRememberScrollOffset: (k, v) => remembered[k] = v,
+        onStateChanged: () => stateCount++,
+        newOffset: 0,
+        size: const Size(640, 360),
+      );
+      expect(pendingVaultRenders.length, equals(1));
+      expect(observedVaultCalls.first.fontSize, equals(14.0));
+      expect(observedVaultCalls.first.preset, equals(AppColorPreset.oceanBlue));
+      expect(observedVaultCalls.first.isDark, isTrue);
+
+      // Mutate live zoom, preset, and brightness while Call #1 is in flight and queue coalesced renders
+      liveFontSize = 18.2;
+      livePreset = AppColorPreset.sunsetAmber;
+      liveIsDark = false;
+      await pane.renderViewport(
+        readEnvironment: readEnv,
+        isPaneActive: () => !pane.isDisposed,
+        formatRenderError: (e) => '$e',
+        onRememberScrollOffset: (k, v) => remembered[k] = v,
+        onStateChanged: () => stateCount++,
+        newOffset: 5,
+        size: const Size(800, 360),
+      );
+      expect(pane.hasPendingRender, isTrue);
+
+      // Complete Frame #1 -> coalesced Frame #2 MUST sample updated liveFontSize/livePreset/liveIsDark/pendingSize!
+      pendingVaultRenders[0].complete(
+        _syntheticFrame(totalLines: 50, visibleLines: 10, lineOffset: 0),
+      );
+      while (pendingVaultRenders.length < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(observedVaultCalls[1].offset, equals(5));
+      expect(observedVaultCalls[1].fontSize, equals(18.2));
+      expect(observedVaultCalls[1].preset, equals(AppColorPreset.sunsetAmber));
+      expect(observedVaultCalls[1].isDark, isFalse);
+      expect(observedVaultCalls[1].width, equals(800));
+
+      // 2. Queue another pending offset (99) during Frame #2, then fail Frame #2 -> pending state must be wiped!
+      await pane.renderViewport(
+        readEnvironment: readEnv,
+        isPaneActive: () => !pane.isDisposed,
+        formatRenderError: (e) => '$e',
+        onRememberScrollOffset: (k, v) => remembered[k] = v,
+        onStateChanged: () => stateCount++,
+        newOffset: 99,
+      );
+      expect(pane.hasPendingRender, isTrue);
+      pendingVaultRenders[1].completeError('mid-stream failure');
+      await render1;
+
+      expect(pane.isRenderingFrame, isFalse);
+      expect(pane.hasPendingRender, isFalse);
+      expect(pane.pendingOffset, isNull);
+      expect(pane.errorMessage, contains('mid-stream failure'));
+
+      // Retry at current lineOffset (5) must NOT jump to stale pre-error pendingOffset (99) or run a phantom extra loop!
+      pane.prepareRetry();
+      final retryFuture = pane.renderViewport(
+        readEnvironment: readEnv,
+        isPaneActive: () => !pane.isDisposed,
+        formatRenderError: (e) => '$e',
+        onRememberScrollOffset: (k, v) => remembered[k] = v,
+        onStateChanged: () => stateCount++,
+        size: const Size(800, 360),
+      );
+      expect(pendingVaultRenders.length, equals(3));
+      expect(observedVaultCalls[2].offset, equals(5));
+      pendingVaultRenders[2].complete(
+        _syntheticFrame(totalLines: 50, visibleLines: 10, lineOffset: 5),
+      );
+      await retryFuture;
+      expect(pane.lineOffset, equals(5));
+      expect(pane.errorMessage, isNull);
+      expect(observedVaultCalls.length, equals(3));
+      expect(realDecodedImages[0].debugDisposed, isTrue);
+      expect(realDecodedImages[1].debugDisposed, isFalse);
+
+      // Dispose disposes active image and is idempotent
+      pane.dispose();
+      pane.dispose();
+      expect(realDecodedImages[1].debugDisposed, isTrue);
+      expect(stateCount, greaterThanOrEqualTo(3));
+    });
+
+    test('S3 payload lease prevents mid-flight RustAutoOpaque disposal when pane disposes during renderPayloadFrame and disposes immediately on completion', () async {
+      final session = S3NomiSession(
+        config: mockServer.config(
+          bucket: 'lease-bucket',
+          passphrase: 'LeaseGuardPass!2026',
+        ),
+      );
+      addTearDown(session.dispose);
+
+      final srcPayload = S3NomiPayload(
+        data: Uint8List.fromList(utf8.encode('pub fn lease_guard() {}')),
+      );
+      try {
+        await session.uploadPayload(
+          key: 'lease_guard.rs',
+          payload: srcPayload,
+          bucket: 'lease-bucket',
         );
-        addTearDown(pane.dispose);
+      } finally {
+        srcPayload.dispose();
+      }
 
-        expect(pane.consumeScrollDelta(100), isNull);
-        expect(pane.computeJumpTargetOffset(toEnd: true), isNull);
-        expect(pane.displayLine, equals(0));
-        expect(pane.totalLinesLabel, equals('0'));
+      S3NomiPayload? observedBorrowedPayload;
+      final enteredPayloadRender = Completer<void>();
+      final releasePayloadRender = Completer<DrmViewportFrame>();
 
-        expect(pane.shouldTriggerLayoutRender(const Size(800, 600)), isFalse);
-        expect(pane.lastSize, equals(const Size(800, 600)));
+      final pane = DrmPaneController(
+        target: const S3ObjectTarget(
+          bucket: 'lease-bucket',
+          key: 'lease_guard.rs',
+        ),
+        isPrimary: true,
+        renderPayloadFrame:
+            ({
+              required payload,
+              required tenantId,
+              required lineOffset,
+              required viewportWidth,
+              required viewportHeight,
+              required fontSize,
+              preset,
+              isDark,
+            }) {
+              observedBorrowedPayload = payload;
+              enteredPayloadRender.complete();
+              return releasePayloadRender.future;
+            },
+      );
 
-        pane.isLoading = false;
-        pane.currentFrame = _syntheticFrame(
-          totalLines: 100,
-          visibleLines: 20,
-          lineHeight: 20,
-        );
-        expect(pane.displayLine, equals(1));
-        expect(pane.totalLinesLabel, equals('100'));
-
-        expect(pane.shouldTriggerLayoutRender(const Size(803, 598)), isFalse);
-        expect(pane.shouldTriggerLayoutRender(const Size(806, 600)), isTrue);
-        expect(pane.lastSize, equals(const Size(806, 600)));
-        expect(
-          pane.shouldTriggerLayoutRender(
-            const Size(900, 600),
-            hasGlobalError: true,
-          ),
-          isFalse,
-        );
-
-        expect(pane.consumeScrollDelta(8), isNull);
-        expect(pane.consumeScrollDelta(7), isNull);
-        expect(pane.consumeScrollDelta(10), equals(1));
-        expect(pane.lineOffset, equals(1));
-        expect(pane.scrollPixelCarry, closeTo(5.0, 0.001));
-
-        expect(pane.computeJumpTargetOffset(toEnd: true), equals(81));
-        expect(pane.scrollPixelCarry, equals(0.0));
-        expect(pane.computeJumpTargetOffset(toEnd: true), isNull);
-
-        expect(pane.consumeScrollDelta(40), isNull);
-        expect(pane.scrollPixelCarry, equals(0.0));
-
-        expect(pane.computeJumpTargetOffset(toEnd: false), equals(0));
-        expect(pane.computeJumpTargetOffset(toEnd: false), isNull);
-        expect(pane.consumeScrollDelta(-50), isNull);
-        expect(pane.scrollPixelCarry, equals(0.0));
-      });
-
-      test('renderViewport coalesces dynamic fontSize/preset/isDark updates, clears pending state on error before retry, and disposes superseded ui.Image textures', () async {
-        final session = S3NomiSession(config: mockServer.config());
-        addTearDown(session.dispose);
-
-        var liveFontSize = 14.0;
-        var livePreset = AppColorPreset.oceanBlue;
-        var liveIsDark = true;
-
-        DrmRenderEnvironment readEnv() => (
+      final renderFuture = pane.renderViewport(
+        readEnvironment: () => (
           session: session,
-          tenantId: 'unit-tenant',
-          fontSize: liveFontSize,
-          preset: livePreset,
-          isDark: liveIsDark,
-        );
+          tenantId: 'lease-tenant',
+          fontSize: 14.0,
+          preset: AppColorPreset.oceanBlue,
+          isDark: true,
+        ),
+        isPaneActive: () => !pane.isDisposed,
+        formatRenderError: (e) => '$e',
+        onRememberScrollOffset: (_, _) {},
+        onStateChanged: () {},
+        size: const Size(640, 360),
+      );
 
-        final observedVaultCalls =
-            <
-              ({
-                int offset,
-                double fontSize,
-                AppColorPreset? preset,
-                bool? isDark,
-                int width,
-              })
-            >[];
-        final pendingVaultRenders = <Completer<DrmViewportFrame>>[];
-        final realDecodedImages = <ui.Image>[];
+      await enteredPayloadRender.future;
+      expect(observedBorrowedPayload, isNotNull);
+      expect(observedBorrowedPayload!.isDisposed, isFalse);
 
-        var failNextVaultCall = false;
-        final pane = DrmPaneController(
-          target: VaultFileTarget(primaryVaultFile),
-          isPrimary: true,
-          renderVaultFrame:
-              ({
-                required filePath,
-                required tenantId,
-                required lineOffset,
-                required viewportWidth,
-                required viewportHeight,
-                required fontSize,
-                preset,
-                isDark,
-              }) {
-                observedVaultCalls.add((
-                  offset: lineOffset.toInt(),
-                  fontSize: fontSize,
-                  preset: preset,
-                  isDark: isDark,
-                  width: viewportWidth,
-                ));
-                if (failNextVaultCall) {
-                  failNextVaultCall = false;
-                  return Future<DrmViewportFrame>.error(
-                    'simulated vault error',
-                  );
-                }
-                final c = Completer<DrmViewportFrame>();
-                pendingVaultRenders.add(c);
-                return c.future;
-              },
-          decodeImage: (frame) async {
-            final img = await defaultDecodeDrmFrameImage(frame);
-            realDecodedImages.add(img);
-            return img;
-          },
-        );
+      pane.dispose();
+      expect(observedBorrowedPayload!.isDisposed, isFalse);
 
-        final remembered = <String, int>{};
-        var stateCount = 0;
-
-        // 1. Start Call #1 at 14.0px / oceanBlue / dark
-        final render1 = pane.renderViewport(
-          readEnvironment: readEnv,
-          isPaneActive: () => !pane.isDisposed,
-          formatRenderError: (e) => '$e',
-          onRememberScrollOffset: (k, v) => remembered[k] = v,
-          onStateChanged: () => stateCount++,
-          newOffset: 0,
-          size: const Size(640, 360),
-        );
-        expect(pendingVaultRenders.length, equals(1));
-        expect(observedVaultCalls.first.fontSize, equals(14.0));
-        expect(
-          observedVaultCalls.first.preset,
-          equals(AppColorPreset.oceanBlue),
-        );
-        expect(observedVaultCalls.first.isDark, isTrue);
-
-        // Mutate live zoom, preset, and brightness while Call #1 is in flight and queue coalesced renders
-        liveFontSize = 18.2;
-        livePreset = AppColorPreset.sunsetAmber;
-        liveIsDark = false;
-        await pane.renderViewport(
-          readEnvironment: readEnv,
-          isPaneActive: () => !pane.isDisposed,
-          formatRenderError: (e) => '$e',
-          onRememberScrollOffset: (k, v) => remembered[k] = v,
-          onStateChanged: () => stateCount++,
-          newOffset: 5,
-          size: const Size(800, 360),
-        );
-        expect(pane.hasPendingRender, isTrue);
-
-        // Complete Frame #1 -> coalesced Frame #2 MUST sample updated liveFontSize/livePreset/liveIsDark/pendingSize!
-        pendingVaultRenders[0].complete(
-          _syntheticFrame(totalLines: 50, visibleLines: 10, lineOffset: 0),
-        );
-        while (pendingVaultRenders.length < 2) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
-        expect(observedVaultCalls[1].offset, equals(5));
-        expect(observedVaultCalls[1].fontSize, equals(18.2));
-        expect(
-          observedVaultCalls[1].preset,
-          equals(AppColorPreset.sunsetAmber),
-        );
-        expect(observedVaultCalls[1].isDark, isFalse);
-        expect(observedVaultCalls[1].width, equals(800));
-
-        // 2. Queue another pending offset (99) during Frame #2, then fail Frame #2 -> pending state must be wiped!
-        await pane.renderViewport(
-          readEnvironment: readEnv,
-          isPaneActive: () => !pane.isDisposed,
-          formatRenderError: (e) => '$e',
-          onRememberScrollOffset: (k, v) => remembered[k] = v,
-          onStateChanged: () => stateCount++,
-          newOffset: 99,
-        );
-        expect(pane.hasPendingRender, isTrue);
-        pendingVaultRenders[1].completeError('mid-stream failure');
-        await render1;
-
-        expect(pane.isRenderingFrame, isFalse);
-        expect(pane.hasPendingRender, isFalse);
-        expect(pane.pendingOffset, isNull);
-        expect(pane.errorMessage, contains('mid-stream failure'));
-
-        // Retry at current lineOffset (5) must NOT jump to stale pre-error pendingOffset (99) or run a phantom extra loop!
-        pane.prepareRetry();
-        final retryFuture = pane.renderViewport(
-          readEnvironment: readEnv,
-          isPaneActive: () => !pane.isDisposed,
-          formatRenderError: (e) => '$e',
-          onRememberScrollOffset: (k, v) => remembered[k] = v,
-          onStateChanged: () => stateCount++,
-          size: const Size(800, 360),
-        );
-        expect(pendingVaultRenders.length, equals(3));
-        expect(observedVaultCalls[2].offset, equals(5));
-        pendingVaultRenders[2].complete(
-          _syntheticFrame(totalLines: 50, visibleLines: 10, lineOffset: 5),
-        );
-        await retryFuture;
-        expect(pane.lineOffset, equals(5));
-        expect(pane.errorMessage, isNull);
-        expect(observedVaultCalls.length, equals(3));
-        expect(realDecodedImages[0].debugDisposed, isTrue);
-        expect(realDecodedImages[1].debugDisposed, isFalse);
-
-        // Dispose disposes active image and is idempotent
-        pane.dispose();
-        pane.dispose();
-        expect(realDecodedImages[1].debugDisposed, isTrue);
-        expect(stateCount, greaterThanOrEqualTo(3));
-      });
-
-      test('S3 payload lease prevents mid-flight RustAutoOpaque disposal when pane disposes during renderPayloadFrame and disposes immediately on completion', () async {
-        final session = S3NomiSession(
-          config: mockServer.config(
-            bucket: 'lease-bucket',
-            passphrase: 'LeaseGuardPass!2026',
-          ),
-        );
-        addTearDown(session.dispose);
-
-        final srcPayload = S3NomiPayload(
-          data: Uint8List.fromList(utf8.encode('pub fn lease_guard() {}')),
-        );
-        try {
-          await session.uploadPayload(
-            key: 'lease_guard.rs',
-            payload: srcPayload,
-            bucket: 'lease-bucket',
-          );
-        } finally {
-          srcPayload.dispose();
-        }
-
-        S3NomiPayload? observedBorrowedPayload;
-        final enteredPayloadRender = Completer<void>();
-        final releasePayloadRender = Completer<DrmViewportFrame>();
-
-        final pane = DrmPaneController(
-          target: const S3ObjectTarget(
-            bucket: 'lease-bucket',
-            key: 'lease_guard.rs',
-          ),
-          isPrimary: true,
-          renderPayloadFrame:
-              ({
-                required payload,
-                required tenantId,
-                required lineOffset,
-                required viewportWidth,
-                required viewportHeight,
-                required fontSize,
-                preset,
-                isDark,
-              }) {
-                observedBorrowedPayload = payload;
-                enteredPayloadRender.complete();
-                return releasePayloadRender.future;
-              },
-        );
-
-        final renderFuture = pane.renderViewport(
-          readEnvironment: () => (
-            session: session,
-            tenantId: 'lease-tenant',
-            fontSize: 14.0,
-            preset: AppColorPreset.oceanBlue,
-            isDark: true,
-          ),
-          isPaneActive: () => !pane.isDisposed,
-          formatRenderError: (e) => '$e',
-          onRememberScrollOffset: (_, _) {},
-          onStateChanged: () {},
-          size: const Size(640, 360),
-        );
-
-        await enteredPayloadRender.future;
-        expect(observedBorrowedPayload, isNotNull);
-        expect(observedBorrowedPayload!.isDisposed, isFalse);
-
-        pane.dispose();
-        expect(observedBorrowedPayload!.isDisposed, isFalse);
-
-        releasePayloadRender.complete(
-          _syntheticFrame(totalLines: 1, visibleLines: 1),
-        );
-        await renderFuture;
-        expect(observedBorrowedPayload!.isDisposed, isTrue);
-      });
-    },
-  );
+      releasePayloadRender.complete(
+        _syntheticFrame(totalLines: 1, visibleLines: 1),
+      );
+      await renderFuture;
+      expect(observedBorrowedPayload!.isDisposed, isTrue);
+    });
+  });
 
   group(
-    '30.17: Unified SecureCodeView Target, Middle-Pane Close & Explorer Wiring',
+    'Unified SecureCodeView Target, Middle-Pane Close & Explorer Wiring',
     () {
       testWidgets(
         'explicit S3ObjectTarget previews S3 object colliding with primaryVaultFile, re-resolves blank-bucket targets on session bucket switch, and transitions to VaultFileTarget',

@@ -294,7 +294,7 @@ void main() {
         );
   });
 
-  group('29.1 / 29.13: Android SAF Streaming Downloads, Uploads & App-Scoped Bridge', () {
+  group('Android SAF Streaming Downloads, Uploads & App-Scoped Bridge', () {
     test('initAndroidDownloadsDirBridge registers writable app-scoped directory for downloadObjectToDownloadsFolder', () async {
       final tempDir = Directory.systemTemp.createTempSync(
         's3nomi_android_bridge_dl_',
@@ -725,7 +725,7 @@ void main() {
     );
 
     testWidgets(
-      'Android UploadDialog Browse File scrubs cleartext file_picker cache copy on both >64 MiB rejection and valid load/upload (29.23)',
+      'Android UploadDialog Browse File scrubs cleartext file_picker cache copy on both >64 MiB rejection and valid load/upload',
       variant: TargetPlatformVariant.only(TargetPlatform.android),
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync(

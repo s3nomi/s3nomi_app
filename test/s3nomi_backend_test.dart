@@ -4,9 +4,11 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+
 import 'test_helpers/s3nomi_fixture.dart';
 import 'test_helpers/test_rust_lib.dart';
 
@@ -24,10 +26,7 @@ void main() {
     await initTestRustLib();
     if (liveSkip == null) {
       final port = await S3nomiTestFixture.findAvailablePort();
-      final f = S3nomiTestFixture(
-        port: port,
-        metricsToken: _kLiveMetricsToken,
-      );
+      final f = S3nomiTestFixture(port: port, metricsToken: _kLiveMetricsToken);
       _activeFixture = f;
       // Batch all multi-tenant onboarding into the primary Fjall DB BEFORE booting
       // the 25-node `s3nomi --devnet` + `anvil` cluster once for the entire suite (30.4).
@@ -86,7 +85,10 @@ void main() {
       expect(secondTenant.secretKey, isNotEmpty);
       expect(secondTenant.bucket, equals('dynamic-bucket-2'));
       expect(secondTenant.tenant, equals('dynamic-tenant-2'));
-      expect(secondTenant.accessKey, isNot(equals(fixture.credentials.accessKey)));
+      expect(
+        secondTenant.accessKey,
+        isNot(equals(fixture.credentials.accessKey)),
+      );
 
       // Verify onboardTenant persisted into the primary Fjall s3nomi.db rather than a separate unlocked directory
       expect(
@@ -94,7 +96,9 @@ void main() {
         isTrue,
       );
       expect(
-        Directory('${fixture.runDir.path}/s3nomi_dynamic-tenant-2_dynamic-bucket-2.db').existsSync(),
+        Directory(
+          '${fixture.runDir.path}/s3nomi_dynamic-tenant-2_dynamic-bucket-2.db',
+        ).existsSync(),
         isFalse,
       );
 
@@ -118,13 +122,18 @@ void main() {
         equals(BigInt.from(25 * 1024 * 1024 * 1024)),
       );
 
-      final tenant2Bytes = utf8.encode('Dynamic tenant 2 live Fjall authentication and storage payload!');
+      final tenant2Bytes = utf8.encode(
+        'Dynamic tenant 2 live Fjall authentication and storage payload!',
+      );
       final uploaded = await secondSession.uploadObject(
         key: 'tenant2/secret_record.bin',
         rawBytes: tenant2Bytes,
       );
       expect(uploaded.key, equals('tenant2/secret_record.bin'));
-      expect(uploaded.dataMap, anyOf(equals('spooled'), startsWith('autonomi://')));
+      expect(
+        uploaded.dataMap,
+        anyOf(equals('spooled'), startsWith('autonomi://')),
+      );
       expect(uploaded.dataMap, isNot(startsWith('enc:')));
       expect(uploaded.dataMap, isNot(startsWith('raw:')));
 
@@ -168,7 +177,13 @@ void main() {
       addTearDown(crossTenantSession.dispose);
       await expectLater(
         crossTenantSession.verifyAndConnect(),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('AccessDenied'))),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('AccessDenied'),
+          ),
+        ),
       );
     });
 
@@ -185,7 +200,9 @@ void main() {
       );
       addTearDown(session.dispose);
 
-      final originalData = utf8.encode('Live encrypted Autonomi data storage verification!');
+      final originalData = utf8.encode(
+        'Live encrypted Autonomi data storage verification!',
+      );
       final meta = await session.uploadObject(
         key: 'reports/audit_2026.pdf',
         rawBytes: originalData,
@@ -200,9 +217,20 @@ void main() {
 
       // Verify Fjall LSM-tree database directory (s3nomi.db) and gateway index persistence
       final dbDir = Directory('${fixture.runDir.path}/s3nomi.db');
-      expect(dbDir.existsSync(), isTrue, reason: 'Fjall s3nomi.db directory must exist on disk');
-      final dbEntries = dbDir.listSync(recursive: true).whereType<File>().toList();
-      expect(dbEntries, isNotEmpty, reason: 'Fjall journal/keyspace files must be present on disk');
+      expect(
+        dbDir.existsSync(),
+        isTrue,
+        reason: 'Fjall s3nomi.db directory must exist on disk',
+      );
+      final dbEntries = dbDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .toList();
+      expect(
+        dbEntries,
+        isNotEmpty,
+        reason: 'Fjall journal/keyspace files must be present on disk',
+      );
 
       final keyBytes = utf8.encode('reports/audit_2026.pdf');
       var foundInFjallStorage = false;
@@ -226,7 +254,8 @@ void main() {
       expect(
         foundInFjallStorage,
         isTrue,
-        reason: 'Uploaded object key must be persisted in Fjall s3nomi.db storage!',
+        reason:
+            'Uploaded object key must be persisted in Fjall s3nomi.db storage!',
       );
 
       final syncedObjects = session.listObjects();
@@ -269,9 +298,8 @@ void main() {
       final initialSource = session.objectStreamSource();
       final List<List<ObjectMetadata>> initialPages;
       try {
-        initialPages = await streamGatewayObjects(
-          source: initialSource,
-        ).toList();
+        initialPages = await streamGatewayObjects(source: initialSource)
+            .toList();
       } finally {
         initialSource.dispose();
       }
@@ -292,7 +320,9 @@ void main() {
       expect(streamedPages, equals(0));
       expect(session.listObjects(), isEmpty);
 
-      final secretBytes = utf8.encode('Lazy bucket provisioned on first PutObject!');
+      final secretBytes = utf8.encode(
+        'Lazy bucket provisioned on first PutObject!',
+      );
       final uploaded = await session.uploadObject(
         key: 'nested/lazy_secret.txt',
         rawBytes: secretBytes,
@@ -300,14 +330,18 @@ void main() {
       expect(uploaded.key, equals('nested/lazy_secret.txt'));
       final secondUploaded = await session.uploadObject(
         key: 'nested/lazy_second.txt',
-        rawBytes: utf8.encode('Second object in lazy bucket to verify full deleteBucket purge'),
+        rawBytes: utf8.encode(
+          'Second object in lazy bucket to verify full deleteBucket purge',
+        ),
       );
       expect(secondUploaded.key, equals('nested/lazy_second.txt'));
 
       final metaAfterUpload = await session.fetchGatewayMetadata();
       expect(metaAfterUpload.buckets, contains('lazy-secondary-vault'));
 
-      final decPayload = await session.downloadObjectToPayload(key: 'nested/lazy_secret.txt');
+      final decPayload = await session.downloadObjectToPayload(
+        key: 'nested/lazy_secret.txt',
+      );
       addTearDown(decPayload.dispose);
       expect(decPayload.intoBytes(), equals(secretBytes));
 
@@ -357,7 +391,11 @@ void main() {
       await expectLater(
         wrongAccessSession.verifyAndConnect(),
         throwsA(
-          predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId')),
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
         ),
       );
 
@@ -376,7 +414,11 @@ void main() {
       await expectLater(
         wrongSecretSession.verifyAndConnect(),
         throwsA(
-          predicate((e) => e.toString().contains('403') && e.toString().contains('SignatureDoesNotMatch')),
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('SignatureDoesNotMatch'),
+          ),
         ),
       );
 
@@ -397,8 +439,14 @@ void main() {
       final status = await validLazySession.verifyAndConnect();
       expect(status.isConnected, isTrue);
       expect(status.spoolMaxBytes, greaterThan(BigInt.zero));
-      expect(validLazySession.getQuotaInfo().totalBytes, greaterThan(BigInt.zero));
-      expect(validLazySession.currentBucket(), equals('brand-new-unmaterialized-bucket'));
+      expect(
+        validLazySession.getQuotaInfo().totalBytes,
+        greaterThan(BigInt.zero),
+      );
+      expect(
+        validLazySession.currentBucket(),
+        equals('brand-new-unmaterialized-bucket'),
+      );
 
       expect(await validLazySession.addBucket(name: 'vault.1'), isTrue);
       expect(validLazySession.currentBucket(), equals('vault.1'));
@@ -420,14 +468,22 @@ void main() {
         ),
       );
       addTearDown(underscoreSession.dispose);
-      final underscoreStatusRestricted = await underscoreSession.verifyAndConnect();
+      final underscoreStatusRestricted = await underscoreSession
+          .verifyAndConnect();
       expect(underscoreStatusRestricted.isConnected, isTrue);
-      expect(underscoreStatusRestricted.message, contains('metrics telemetry restricted'));
+      expect(
+        underscoreStatusRestricted.message,
+        contains('metrics telemetry restricted'),
+      );
 
       underscoreSession.setMetricsToken(token: 'wrong-metrics-token');
-      final underscoreStatusWrongToken = await underscoreSession.verifyAndConnect();
+      final underscoreStatusWrongToken = await underscoreSession
+          .verifyAndConnect();
       expect(underscoreStatusWrongToken.isConnected, isTrue);
-      expect(underscoreStatusWrongToken.message, contains('metrics telemetry restricted'));
+      expect(
+        underscoreStatusWrongToken.message,
+        contains('metrics telemetry restricted'),
+      );
 
       underscoreSession.setMetricsToken(token: _kLiveMetricsToken);
       expect(underscoreSession.getMetricsToken(), equals(_kLiveMetricsToken));
@@ -471,7 +527,10 @@ void main() {
         tenantId: fixture.credentials.tenant,
       );
 
-      expect(validLazySession.selectBucket(name: fixture.credentials.bucket), isTrue);
+      expect(
+        validLazySession.selectBucket(name: fixture.credentials.bucket),
+        isTrue,
+      );
       final uploadedShort = await validLazySession.uploadPayload(
         key: 'tiny/short_secret.bin',
         payload: shortPayload,
@@ -494,7 +553,8 @@ void main() {
       expect(
         quotaAfterShort.monthlyTotalBytes,
         greaterThan(BigInt.zero),
-        reason: 'Live s3nomi /metrics exports s3nomi_tenant_monthly_quota_bytes',
+        reason:
+            'Live s3nomi /metrics exports s3nomi_tenant_monthly_quota_bytes',
       );
       expect(quotaAfterShort.usedBytes, greaterThanOrEqualTo(BigInt.from(42)));
 
@@ -509,15 +569,30 @@ void main() {
 
       // Polling fetchGatewayMetadata + applyGatewaySnapshot refreshes tenant & monthly quota from /metrics
       final metricsSnapshot = await validLazySession.fetchGatewayMetadata();
-      expect(metricsSnapshot.tenantQuotaBytes, equals(BigInt.from(10 * 1024 * 1024 * 1024)));
-      expect(metricsSnapshot.tenantUsedBytes, greaterThanOrEqualTo(BigInt.from(42)));
+      expect(
+        metricsSnapshot.tenantQuotaBytes,
+        equals(BigInt.from(10 * 1024 * 1024 * 1024)),
+      );
+      expect(
+        metricsSnapshot.tenantUsedBytes,
+        greaterThanOrEqualTo(BigInt.from(42)),
+      );
       expect(metricsSnapshot.tenantMonthlyQuotaBytes, greaterThan(BigInt.zero));
-      expect(metricsSnapshot.tenantMonthlyUsedBytes, greaterThanOrEqualTo(BigInt.from(42)));
+      expect(
+        metricsSnapshot.tenantMonthlyUsedBytes,
+        greaterThanOrEqualTo(BigInt.from(42)),
+      );
       validLazySession.applyGatewaySnapshot(snapshot: metricsSnapshot);
       final syncedQuota = validLazySession.getQuotaInfo();
-      expect(syncedQuota.totalBytes, equals(BigInt.from(10 * 1024 * 1024 * 1024)));
+      expect(
+        syncedQuota.totalBytes,
+        equals(BigInt.from(10 * 1024 * 1024 * 1024)),
+      );
       expect(syncedQuota.usedBytes, greaterThanOrEqualTo(BigInt.from(42)));
-      expect(syncedQuota.monthlyUsedBytes, greaterThanOrEqualTo(BigInt.from(42)));
+      expect(
+        syncedQuota.monthlyUsedBytes,
+        greaterThanOrEqualTo(BigInt.from(42)),
+      );
     });
 
     test('GET /_s3nomi/manifest/{bucket} resolves spooled files and folder markers to real Autonomi DataMaps without synthetic folder-marker URIs', () async {
@@ -534,10 +609,13 @@ void main() {
       addTearDown(session.dispose);
 
       expect(await session.createFolder(folderPath: 'manifest_dir'), isTrue);
-      final folderInitial = session
-          .listObjects()
-          .firstWhere((o) => o.key == 'manifest_dir/');
-      expect(folderInitial.dataMap, isNot(startsWith('autonomi://folder-marker')));
+      final folderInitial = session.listObjects().firstWhere(
+        (o) => o.key == 'manifest_dir/',
+      );
+      expect(
+        folderInitial.dataMap,
+        isNot(startsWith('autonomi://folder-marker')),
+      );
       expect(
         folderInitial.dataMap,
         anyOf(equals('spooled'), startsWith('autonomi://')),
@@ -545,11 +623,15 @@ void main() {
 
       final fileA = await session.uploadObject(
         key: 'manifest_dir/item_a.bin',
-        rawBytes: utf8.encode('Manifest item A payload for batch datamap resolution'),
+        rawBytes: utf8.encode(
+          'Manifest item A payload for batch datamap resolution',
+        ),
       );
       final fileB = await session.uploadObject(
         key: 'manifest_dir/item_b.bin',
-        rawBytes: utf8.encode('Manifest item B payload for batch datamap resolution'),
+        rawBytes: utf8.encode(
+          'Manifest item B payload for batch datamap resolution',
+        ),
       );
       expect(fileA.key, equals('manifest_dir/item_a.bin'));
       expect(fileB.key, equals('manifest_dir/item_b.bin'));
@@ -565,9 +647,11 @@ void main() {
         }
         final objs = session.listObjects();
         if (objs.length >= 3 &&
-            objs.every((o) =>
-                o.dataMap.startsWith('autonomi://') &&
-                !o.dataMap.startsWith('autonomi://folder-marker'))) {
+            objs.every(
+              (o) =>
+                  o.dataMap.startsWith('autonomi://') &&
+                  !o.dataMap.startsWith('autonomi://folder-marker'),
+            )) {
           allCommitted = true;
           break;
         }
@@ -577,8 +661,7 @@ void main() {
       expect(
         allCommitted,
         isTrue,
-        reason:
-            'All spooled objects and folder markers must transition to real autonomi:// DataMaps via GET /_s3nomi/manifest/{bucket}',
+        reason: 'All spooled objects and folder markers must transition to real autonomi:// DataMaps via GET /_s3nomi/manifest/{bucket}',
       );
 
       final resolvedObjects = session.listObjects();
@@ -596,7 +679,9 @@ void main() {
         }
       }
       expect(
-        resolvedObjects.where((o) => !o.isFolder()).any((o) => o.batchOffset > BigInt.zero),
+        resolvedObjects
+            .where((o) => !o.isFolder())
+            .any((o) => o.batchOffset > BigInt.zero),
         isTrue,
         reason: 'Batched files in the same commit window must record their non-zero batch_offset from GET /_s3nomi/manifest/{bucket}',
       );
@@ -614,8 +699,14 @@ void main() {
         ),
       );
       addTearDown(failingSession.dispose);
-      expect(await failingSession.addBucket(name: 'secondary-err-bucket'), isTrue);
-      expect(failingSession.selectBucket(name: fixture.credentials.bucket), isTrue);
+      expect(
+        await failingSession.addBucket(name: 'secondary-err-bucket'),
+        isTrue,
+      );
+      expect(
+        failingSession.selectBucket(name: fixture.credentials.bucket),
+        isTrue,
+      );
 
       failingSession.addObject(
         item: ObjectMetadata(
@@ -631,41 +722,91 @@ void main() {
 
       await expectLater(
         failingSession.fetchGatewayMetadata(),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
+        ),
       );
 
       await expectLater(
         failingSession.createFolder(folderPath: 'new_remote_folder'),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
+        ),
       );
       expect(failingSession.listObjects().length, equals(1));
 
       await expectLater(
         failingSession.removeObject(key: 'protected_dir/important.bin'),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
+        ),
       );
       expect(failingSession.listObjects().length, equals(1));
-      expect(failingSession.listObjects().first.key, equals('protected_dir/important.bin'));
+      expect(
+        failingSession.listObjects().first.key,
+        equals('protected_dir/important.bin'),
+      );
 
       await expectLater(
         failingSession.deleteFolder(folderPrefix: 'protected_dir/'),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
+        ),
       );
       await expectLater(
         failingSession.deleteFolderRemote(folderPrefix: 'protected_dir/'),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
+        ),
       );
       await expectLater(
-        failingSession.deleteRemoteObjects(keys: const ['protected_dir/important.bin']),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+        failingSession.deleteRemoteObjects(
+          keys: const ['protected_dir/important.bin'],
+        ),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
+        ),
       );
       expect(failingSession.listObjects().length, equals(1));
 
       await expectLater(
         failingSession.deleteBucket(name: fixture.credentials.bucket),
-        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('403') &&
+                e.toString().contains('InvalidAccessKeyId'),
+          ),
+        ),
       );
-      expect(failingSession.listBuckets(), contains(fixture.credentials.bucket));
+      expect(
+        failingSession.listBuckets(),
+        contains(fixture.credentials.bucket),
+      );
       expect(failingSession.listObjects().length, equals(1));
     });
 
@@ -689,8 +830,14 @@ void main() {
         final file3Data = utf8.encode('File 3 deep content');
 
         await session.uploadObject(key: 'pkg/README.md', rawBytes: file1Data);
-        await session.uploadObject(key: 'pkg/lib/index.js', rawBytes: file2Data);
-        await session.uploadObject(key: 'pkg/lib/src/util.js', rawBytes: file3Data);
+        await session.uploadObject(
+          key: 'pkg/lib/index.js',
+          rawBytes: file2Data,
+        );
+        await session.uploadObject(
+          key: 'pkg/lib/src/util.js',
+          rawBytes: file3Data,
+        );
 
         final tempDest = Directory.systemTemp.createTempSync('s3nomi_e2e_dl_');
         addTearDown(() {
@@ -703,111 +850,135 @@ void main() {
         final target2 = '${tempDest.path}/pkg/lib/index.js';
         final target3 = '${tempDest.path}/pkg/lib/src/util.js';
 
-        await session.downloadObjectToPath(key: 'pkg/README.md', targetPath: target1, overwrite: false);
-        await session.downloadObjectToPath(key: 'pkg/lib/index.js', targetPath: target2, overwrite: false);
-        await session.downloadObjectToPath(key: 'pkg/lib/src/util.js', targetPath: target3, overwrite: false);
+        await session.downloadObjectToPath(
+          key: 'pkg/README.md',
+          targetPath: target1,
+          overwrite: false,
+        );
+        await session.downloadObjectToPath(
+          key: 'pkg/lib/index.js',
+          targetPath: target2,
+          overwrite: false,
+        );
+        await session.downloadObjectToPath(
+          key: 'pkg/lib/src/util.js',
+          targetPath: target3,
+          overwrite: false,
+        );
 
         expect(File(target1).existsSync(), isTrue);
         expect(File(target1).readAsStringSync(), equals('File 1 content'));
 
         expect(File(target2).existsSync(), isTrue);
-        expect(File(target2).readAsStringSync(), equals('File 2 nested content'));
+        expect(
+          File(target2).readAsStringSync(),
+          equals('File 2 nested content'),
+        );
 
         expect(File(target3).existsSync(), isTrue);
         expect(File(target3).readAsStringSync(), equals('File 3 deep content'));
       },
     );
 
-    test(
-      'Live s3nomi (29.6): rejects wrong-case/wrong-tenant manual entry against x-s3nomi-tenant-id and round-trips encryption between blank auto-discovery and canonical tenant',
-      () async {
-        final wrongCaseSession = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: fixture.credentials.endpoint,
-            tenant: fixture.credentials.tenant.toUpperCase(),
-            bucket: 'live-29-6-vault',
-            accessKey: fixture.credentials.accessKey,
-            secretKey: fixture.credentials.secretKey,
-            passphrase: 'LiveBackendTenantPass!2026',
-          ),
-        );
-        addTearDown(wrongCaseSession.dispose);
+    test('Live s3nomi gateway rejects wrong-case/wrong-tenant manual entry against x-s3nomi-tenant-id and round-trips encryption between blank auto-discovery and canonical tenant', () async {
+      final wrongCaseSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant.toUpperCase(),
+          bucket: 'live-29-6-vault',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'LiveBackendTenantPass!2026',
+        ),
+      );
+      addTearDown(wrongCaseSession.dispose);
 
-        await expectLater(
-          wrongCaseSession.probeBucketVaultStatus(),
-          throwsA(
-            predicate((e) => e.toString().contains('Tenant ID capitalization mismatch')),
+      await expectLater(
+        wrongCaseSession.probeBucketVaultStatus(),
+        throwsA(
+          predicate(
+            (e) => e.toString().contains('Tenant ID capitalization mismatch'),
           ),
-        );
-        await expectLater(
-          wrongCaseSession.verifyAndConnect(),
-          throwsA(
-            predicate((e) => e.toString().contains('Tenant ID capitalization mismatch')),
+        ),
+      );
+      await expectLater(
+        wrongCaseSession.verifyAndConnect(),
+        throwsA(
+          predicate(
+            (e) => e.toString().contains('Tenant ID capitalization mismatch'),
           ),
-        );
+        ),
+      );
 
-        final wrongTenantSession = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: fixture.credentials.endpoint,
-            tenant: 'unrelated-live-tenant',
-            bucket: 'live-29-6-vault',
-            accessKey: fixture.credentials.accessKey,
-            secretKey: fixture.credentials.secretKey,
-            passphrase: 'LiveBackendTenantPass!2026',
-          ),
-        );
-        addTearDown(wrongTenantSession.dispose);
-        await expectLater(
-          wrongTenantSession.verifyAndConnect(),
-          throwsA(predicate((e) => e.toString().contains('Tenant ID mismatch'))),
-        );
+      final wrongTenantSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: 'unrelated-live-tenant',
+          bucket: 'live-29-6-vault',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'LiveBackendTenantPass!2026',
+        ),
+      );
+      addTearDown(wrongTenantSession.dispose);
+      await expectLater(
+        wrongTenantSession.verifyAndConnect(),
+        throwsA(predicate((e) => e.toString().contains('Tenant ID mismatch'))),
+      );
 
-        // Day 1: Blank tenant auto-discovers canonical tenant from live s3nomi ListBuckets
-        final autoTenantSession = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: fixture.credentials.endpoint,
-            tenant: '',
-            bucket: 'live-29-6-vault',
-            accessKey: fixture.credentials.accessKey,
-            secretKey: fixture.credentials.secretKey,
-            passphrase: 'LiveBackendTenantPass!2026',
-          ),
-        );
-        addTearDown(autoTenantSession.dispose);
-        expect((await autoTenantSession.verifyAndConnect()).isConnected, isTrue);
-        expect(autoTenantSession.getConfig().tenant, equals(fixture.credentials.tenant));
-        expect(
-          await autoTenantSession.initializeBucketVaultCanary(bucket: 'live-29-6-vault'),
-          isTrue,
-        );
-        await autoTenantSession.uploadObjectMode(
-          key: 'day1_auto_tenant.bin',
-          rawBytes: utf8.encode('Live s3nomi canonical tenant roundtrip'),
-          isSync: false,
-        );
+      // Day 1: Blank tenant auto-discovers canonical tenant from live s3nomi ListBuckets
+      final autoTenantSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: '',
+          bucket: 'live-29-6-vault',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'LiveBackendTenantPass!2026',
+        ),
+      );
+      addTearDown(autoTenantSession.dispose);
+      expect((await autoTenantSession.verifyAndConnect()).isConnected, isTrue);
+      expect(
+        autoTenantSession.getConfig().tenant,
+        equals(fixture.credentials.tenant),
+      );
+      expect(
+        await autoTenantSession.initializeBucketVaultCanary(
+          bucket: 'live-29-6-vault',
+        ),
+        isTrue,
+      );
+      await autoTenantSession.uploadObjectMode(
+        key: 'day1_auto_tenant.bin',
+        rawBytes: utf8.encode('Live s3nomi canonical tenant roundtrip'),
+        isSync: false,
+      );
 
-        // Day 2: Explicit canonical tenant decrypts seamlessly and verifies the v3 vault canary
-        final explicitTenantSession = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: fixture.credentials.endpoint,
-            tenant: fixture.credentials.tenant,
-            bucket: 'live-29-6-vault',
-            accessKey: fixture.credentials.accessKey,
-            secretKey: fixture.credentials.secretKey,
-            passphrase: 'LiveBackendTenantPass!2026',
-          ),
-        );
-        addTearDown(explicitTenantSession.dispose);
-        expect((await explicitTenantSession.verifyAndConnect()).isConnected, isTrue);
-        final downloaded = await explicitTenantSession.downloadObjectToPayload(
-          key: 'day1_auto_tenant.bin',
-        );
-        addTearDown(downloaded.dispose);
-        expect(
-          utf8.decode(downloaded.intoBytes()),
-          equals('Live s3nomi canonical tenant roundtrip'),
-        );
-      },
-    );
+      // Day 2: Explicit canonical tenant decrypts seamlessly and verifies the v3 vault canary
+      final explicitTenantSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: 'live-29-6-vault',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'LiveBackendTenantPass!2026',
+        ),
+      );
+      addTearDown(explicitTenantSession.dispose);
+      expect(
+        (await explicitTenantSession.verifyAndConnect()).isConnected,
+        isTrue,
+      );
+      final downloaded = await explicitTenantSession.downloadObjectToPayload(
+        key: 'day1_auto_tenant.bin',
+      );
+      addTearDown(downloaded.dispose);
+      expect(
+        utf8.decode(downloaded.intoBytes()),
+        equals('Live s3nomi canonical tenant roundtrip'),
+      );
+    });
   });
 }

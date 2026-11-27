@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+
 import 'test_helpers/s3nomi_fixture.dart';
 import 'test_helpers/test_rust_lib.dart';
 
@@ -22,7 +24,7 @@ void main() {
     await initTestRustLib();
   });
 
-  group('S3nomi Gateway Contracts, Session Downloads Isolation & Standalone Launcher Script (30.4)', () {
+  group('S3nomi Gateway Contracts, Session Downloads Isolation & Standalone Launcher Script', () {
     test('high entropy payload meets s3nomi zero-knowledge requirement', () {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(65536));
       addTearDown(payload.dispose);
@@ -43,158 +45,149 @@ void main() {
       expect(hash.length, equals(64));
     });
 
-    test(
-      'endpoint security, s3nomi bucket/key validation, small v3 envelope entropy bypass, default 100 GiB quota, and per-session downloads dir override',
-      () async {
-        // 1. Loopback IPv6 bracket enforcement
-        expect(isEndpointSecure(endpoint: 'http://[::1]:8080'), isTrue);
-        expect(isEndpointSecure(endpoint: 'http://::1:8080'), isFalse);
-        expect(isEndpointSecure(endpoint: 'http://::1'), isFalse);
+    test('endpoint security, s3nomi bucket/key validation, small v3 envelope entropy bypass, default 100 GiB quota, and per-session downloads dir override', () async {
+      // 1. Loopback IPv6 bracket enforcement
+      expect(isEndpointSecure(endpoint: 'http://[::1]:8080'), isTrue);
+      expect(isEndpointSecure(endpoint: 'http://::1:8080'), isFalse);
+      expect(isEndpointSecure(endpoint: 'http://::1'), isFalse);
 
-        // 2. Dotted/hyphenated s3nomi bucket names vs reserved names
-        expect(() => validateBucketName(name: 'b.test'), returnsNormally);
-        expect(() => validateBucketName(name: 'vault.1'), returnsNormally);
-        expect(() => validateBucketName(name: '__batch__'), throwsA(anything));
-        expect(() => validateBucketName(name: '__system__'), throwsA(anything));
+      // 2. Dotted/hyphenated s3nomi bucket names vs reserved names
+      expect(() => validateBucketName(name: 'b.test'), returnsNormally);
+      expect(() => validateBucketName(name: 'vault.1'), returnsNormally);
+      expect(() => validateBucketName(name: '__batch__'), throwsA(anything));
+      expect(() => validateBucketName(name: '__system__'), throwsA(anything));
 
-        final localSession = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        addTearDown(localSession.dispose);
-        expect(
-          localSession.getQuotaInfo().totalBytes,
-          equals(BigInt.from(100 * 1024 * 1024 * 1024)),
-        );
-        await expectLater(
-          localSession.addBucket(name: '__batch__'),
-          throwsA(anything),
-        );
-        await expectLater(
-          localSession.addBucket(name: '__system__'),
-          throwsA(anything),
-        );
-        expect(await localSession.addBucket(name: 'vault.1'), isTrue);
-        expect(localSession.currentBucket(), equals('vault.1'));
+      final localSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(localSession.dispose);
+      expect(
+        localSession.getQuotaInfo().totalBytes,
+        equals(BigInt.from(100 * 1024 * 1024 * 1024)),
+      );
+      await expectLater(
+        localSession.addBucket(name: '__batch__'),
+        throwsA(anything),
+      );
+      await expectLater(
+        localSession.addBucket(name: '__system__'),
+        throwsA(anything),
+      );
+      expect(await localSession.addBucket(name: 'vault.1'), isTrue);
+      expect(localSession.currentBucket(), equals('vault.1'));
 
-        // 3. Object key validation aligned with s3nomi::gateway::validate_and_sanitize_s3_key
-        expect(
-          () => validateObjectKey(key: 'folder/report..v2.txt'),
-          throwsA(anything),
-        );
-        expect(() => validateObjectKey(key: './evil.txt'), throwsA(anything));
-        expect(
-          () => validateObjectKey(key: 'folder/./evil.txt'),
-          throwsA(anything),
-        );
-        expect(() => validateObjectKey(key: '...'), throwsA(anything));
-        expect(() => validateObjectKey(key: '.'), throwsA(anything));
-        expect(
-          () => validateObjectKey(key: 'bad\x7fkey.txt'),
-          throwsA(anything),
-        );
-        await expectLater(
-          localSession.createFolder(folderPath: 'folder/report..v2/'),
-          throwsA(anything),
-        );
-        await expectLater(
-          localSession.createFolder(folderPath: 'folder/./sub/'),
-          throwsA(anything),
-        );
-        await expectLater(
-          localSession.createFolder(folderPath: '...'),
-          throwsA(anything),
-        );
-        await expectLater(
-          localSession.uploadObject(
-            key: 'folder/report..v2.txt',
-            rawBytes: utf8.encode('rejected before hitting s3nomi'),
-          ),
-          throwsA(anything),
-        );
-        expect(
-          () => validateObjectKey(key: 'folder/report_v2.txt'),
-          returnsNormally,
-        );
-        expect(
-          () => validateObjectKey(key: 'docs/.gitignore'),
-          returnsNormally,
-        );
+      // 3. Object key validation aligned with s3nomi::gateway::validate_and_sanitize_s3_key
+      expect(
+        () => validateObjectKey(key: 'folder/report..v2.txt'),
+        throwsA(anything),
+      );
+      expect(() => validateObjectKey(key: './evil.txt'), throwsA(anything));
+      expect(
+        () => validateObjectKey(key: 'folder/./evil.txt'),
+        throwsA(anything),
+      );
+      expect(() => validateObjectKey(key: '...'), throwsA(anything));
+      expect(() => validateObjectKey(key: '.'), throwsA(anything));
+      expect(() => validateObjectKey(key: 'bad\x7fkey.txt'), throwsA(anything));
+      await expectLater(
+        localSession.createFolder(folderPath: 'folder/report..v2/'),
+        throwsA(anything),
+      );
+      await expectLater(
+        localSession.createFolder(folderPath: 'folder/./sub/'),
+        throwsA(anything),
+      );
+      await expectLater(
+        localSession.createFolder(folderPath: '...'),
+        throwsA(anything),
+      );
+      await expectLater(
+        localSession.uploadObject(
+          key: 'folder/report..v2.txt',
+          rawBytes: utf8.encode('rejected before hitting s3nomi'),
+        ),
+        throwsA(anything),
+      );
+      expect(
+        () => validateObjectKey(key: 'folder/report_v2.txt'),
+        returnsNormally,
+      );
+      expect(() => validateObjectKey(key: 'docs/.gitignore'), returnsNormally);
 
-        // 4. Unencrypted ASCII fails entropy check while tiny v3 encrypted envelope passes
-        final unencryptedAscii = S3NomiPayload(
-          data: utf8.encode(
-            'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.\n',
-          ),
-        );
-        addTearDown(unencryptedAscii.dispose);
-        expect(unencryptedAscii.computeEntropy(), lessThan(6.0));
-        expect(unencryptedAscii.isEntropyValid(), isFalse);
+      // 4. Unencrypted ASCII fails entropy check while tiny v3 encrypted envelope passes
+      final unencryptedAscii = S3NomiPayload(
+        data: utf8.encode(
+          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.\n',
+        ),
+      );
+      addTearDown(unencryptedAscii.dispose);
+      expect(unencryptedAscii.computeEntropy(), lessThan(6.0));
+      expect(unencryptedAscii.isEntropyValid(), isFalse);
 
-        final shortPlaintext = utf8.encode('TinyVaultKey#1');
-        final shortPayload = S3NomiPayload(data: shortPlaintext);
-        addTearDown(shortPayload.dispose);
-        expect(shortPayload.isEntropyValid(), isFalse);
-        await shortPayload.encryptEnvelope(
-          passphrase: 'MasterVaultPassphrase!2026',
-          tenantId: 'test-tenant',
-        );
-        expect(shortPayload.len(), equals(BigInt.from(14 + 48)));
-        expect(shortPayload.computeEntropy(), greaterThan(0.0));
-        expect(shortPayload.computeEntropy(), lessThan(7.9));
-        expect(shortPayload.isEntropyValid(), isTrue);
+      final shortPlaintext = utf8.encode('TinyVaultKey#1');
+      final shortPayload = S3NomiPayload(data: shortPlaintext);
+      addTearDown(shortPayload.dispose);
+      expect(shortPayload.isEntropyValid(), isFalse);
+      await shortPayload.encryptEnvelope(
+        passphrase: 'MasterVaultPassphrase!2026',
+        tenantId: 'test-tenant',
+      );
+      expect(shortPayload.len(), equals(BigInt.from(14 + 48)));
+      expect(shortPayload.computeEntropy(), greaterThan(0.0));
+      expect(shortPayload.computeEntropy(), lessThan(7.9));
+      expect(shortPayload.isEntropyValid(), isTrue);
 
-        // 5. Per-session downloads_dir_override isolates sessions without touching host ~/Downloads
-        final tempDir = Directory.systemTemp.createTempSync(
-          's3nomi_session_dl_contract_',
-        );
-        addTearDown(() {
-          if (tempDir.existsSync()) {
-            tempDir.deleteSync(recursive: true);
-          }
-        });
-        final sessionADir = Directory('${tempDir.path}/a')..createSync();
-        final sessionBDir = Directory('${tempDir.path}/b')..createSync();
-        final sessionB = S3NomiSession(config: ConnectionConfig.defaultConfig());
-        addTearDown(sessionB.dispose);
-
-        localSession.setDownloadsDirOverride(path: sessionADir.path);
-        sessionB.setDownloadsDirOverride(path: sessionBDir.path);
-        expect(localSession.getDownloadsDir(), equals(sessionADir.path));
-        expect(sessionB.getDownloadsDir(), equals(sessionBDir.path));
-        expect(
-          () => localSession.setDownloadsDirOverride(
-            path: '${sessionADir.path}/../escape',
-          ),
-          throwsA(anything),
-        );
-        expect(localSession.getDownloadsDir(), equals(sessionADir.path));
-
-        // 6. Per-open-file-description flock serializes concurrent Dart isolates inside the same OS PID
-        final eventsPort = ReceivePort();
-        addTearDown(eventsPort.close);
-        Future<void> spawnLockWorker(int id) async {
-          await Isolate.spawn(
-            _samePidLockWorker,
-            <Object>[eventsPort.sendPort, id],
-          );
+      // 5. Per-session downloads_dir_override isolates sessions without touching host ~/Downloads
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_session_dl_contract_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
         }
+      });
+      final sessionADir = Directory('${tempDir.path}/a')..createSync();
+      final sessionBDir = Directory('${tempDir.path}/b')..createSync();
+      final sessionB = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(sessionB.dispose);
 
-        await Future.wait([spawnLockWorker(1), spawnLockWorker(2)]);
-        final lockEvents = <String>[];
-        await for (final ev in eventsPort) {
-          lockEvents.add(ev as String);
-          if (lockEvents.length == 4) break;
-        }
-        // Strict mutual exclusion inside one PID: enter:X must be followed immediately by exit:X!
-        expect(
-          lockEvents,
-          anyOf(
-            equals(const ['enter:1', 'exit:1', 'enter:2', 'exit:2']),
-            equals(const ['enter:2', 'exit:2', 'enter:1', 'exit:1']),
-          ),
-        );
-      },
-    );
+      localSession.setDownloadsDirOverride(path: sessionADir.path);
+      sessionB.setDownloadsDirOverride(path: sessionBDir.path);
+      expect(localSession.getDownloadsDir(), equals(sessionADir.path));
+      expect(sessionB.getDownloadsDir(), equals(sessionBDir.path));
+      expect(
+        () => localSession.setDownloadsDirOverride(
+          path: '${sessionADir.path}/../escape',
+        ),
+        throwsA(anything),
+      );
+      expect(localSession.getDownloadsDir(), equals(sessionADir.path));
+
+      // 6. Per-open-file-description flock serializes concurrent Dart isolates inside the same OS PID
+      final eventsPort = ReceivePort();
+      addTearDown(eventsPort.close);
+      Future<void> spawnLockWorker(int id) async {
+        await Isolate.spawn(_samePidLockWorker, <Object>[
+          eventsPort.sendPort,
+          id,
+        ]);
+      }
+
+      await Future.wait([spawnLockWorker(1), spawnLockWorker(2)]);
+      final lockEvents = <String>[];
+      await for (final ev in eventsPort) {
+        lockEvents.add(ev as String);
+        if (lockEvents.length == 4) break;
+      }
+      // Strict mutual exclusion inside one PID: enter:X must be followed immediately by exit:X!
+      expect(
+        lockEvents,
+        anyOf(
+          equals(const ['enter:1', 'exit:1', 'enter:2', 'exit:2']),
+          equals(const ['enter:2', 'exit:2', 'enter:1', 'exit:1']),
+        ),
+      );
+    });
 
     test(
       'scripts/test_server.sh passes Fjall directory path (--db) without sqlite:// URI and stops existing server.pid before onboard',
@@ -307,13 +300,18 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()" "\$PORT_ARG"
             isNot(equals(0)),
             reason: 'scripts/test_server.sh must stop stale server.pid before onboarding',
           );
-          expect(Directory('${scriptRunDir.path}/s3nomi.db').existsSync(), isTrue);
-          expect(File('${scriptRunDir.path}/s3nomi.db/version').existsSync(), isTrue);
+          expect(
+            Directory('${scriptRunDir.path}/s3nomi.db').existsSync(),
+            isTrue,
+          );
+          expect(
+            File('${scriptRunDir.path}/s3nomi.db/version').existsSync(),
+            isTrue,
+          );
           expect(Directory('sqlite:').existsSync(), isFalse);
 
-          final envContent = File(
-            '${scriptRunDir.path}/credentials.env',
-          ).readAsStringSync();
+          final envContent = File('${scriptRunDir.path}/credentials.env')
+              .readAsStringSync();
           expect(
             envContent,
             contains('export S3NOMI_TEST_BUCKET="script-bucket"'),

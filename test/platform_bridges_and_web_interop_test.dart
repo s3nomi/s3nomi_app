@@ -77,7 +77,7 @@ void main() {
         );
   });
 
-  group('30.19: Web DTOs & Conditional Test Verifier Runtime Behavior', () {
+  group('Web DTOs & Conditional Test Verifier Runtime Behavior', () {
     test('Conditional Web FSA mock verifier resolves cleanly on Native VM and WebTransferModels construct accurately', () {
       final session = S3NomiSession(config: mockServer.config());
       addTearDown(session.dispose);
@@ -95,7 +95,7 @@ void main() {
     });
   });
 
-  group('30.19: Shared pumpStreamingDownloadToSink & Zero-Fill Scrubbing', () {
+  group('Shared pumpStreamingDownloadToSink & Zero-Fill Scrubbing', () {
     test('pumpStreamingDownloadToSink streams authenticated chunks and scrubs chunk buffers on completion/abort/error', () async {
       final session = S3NomiSession(config: mockServer.config());
       addTearDown(session.dispose);
@@ -211,142 +211,153 @@ void main() {
     });
   });
 
-  group('30.19: NativeKeychainBridge Decoupling & Darwin/Android Native Split Hygiene', () {
-    test('AppPersistenceService is decoupled from storage bridges and dispatches across NativeKeychainBridge implementations', () async {
-      final appPersistenceSrc = File('lib/src/utils/app_persistence.dart')
-          .readAsStringSync();
-      final keychainBridgeSrc = File('lib/src/utils/keychain_bridge.dart')
-          .readAsStringSync();
+  group(
+    'NativeKeychainBridge Decoupling & Darwin/Android Native Split Hygiene',
+    () {
+      test('AppPersistenceService is decoupled from storage bridges and dispatches across NativeKeychainBridge implementations', () async {
+        final appPersistenceSrc = File('lib/src/utils/app_persistence.dart')
+            .readAsStringSync();
+        final keychainBridgeSrc = File('lib/src/utils/keychain_bridge.dart')
+            .readAsStringSync();
 
-      expect(appPersistenceSrc, isNot(contains('android_saf_bridge.dart')));
-      expect(appPersistenceSrc, isNot(contains('apple_storage_bridge.dart')));
-      expect(appPersistenceSrc, isNot(contains('AndroidSafBridge')));
-      expect(appPersistenceSrc, isNot(contains('AppleStorageBridge')));
-      expect(appPersistenceSrc, contains("import 'keychain_bridge.dart';"));
+        expect(appPersistenceSrc, isNot(contains('android_saf_bridge.dart')));
+        expect(appPersistenceSrc, isNot(contains('apple_storage_bridge.dart')));
+        expect(appPersistenceSrc, isNot(contains('AndroidSafBridge')));
+        expect(appPersistenceSrc, isNot(contains('AppleStorageBridge')));
+        expect(appPersistenceSrc, contains("import 'keychain_bridge.dart';"));
 
-      expect(keychainBridgeSrc, isNot(contains('file_picker')));
-      expect(keychainBridgeSrc, isNot(contains('platform_io')));
-      expect(keychainBridgeSrc, isNot(contains('android_saf_bridge')));
-      expect(keychainBridgeSrc, isNot(contains('apple_storage_bridge')));
+        expect(keychainBridgeSrc, isNot(contains('file_picker')));
+        expect(keychainBridgeSrc, isNot(contains('platform_io')));
+        expect(keychainBridgeSrc, isNot(contains('android_saf_bridge')));
+        expect(keychainBridgeSrc, isNot(contains('apple_storage_bridge')));
 
-      // Verify PlatformOsKeychainBackend routes per-platform to injected NativeKeychainBridge instances.
-      final androidRec = _RecordingKeychainBridge();
-      final appleRec = _RecordingKeychainBridge();
-      final desktopRec = _RecordingKeychainBridge();
-      final backend = PlatformOsKeychainBackend(
-        androidBridge: androidRec,
-        appleBridge: appleRec,
-        desktopBridge: desktopRec,
-      );
+        // Verify PlatformOsKeychainBackend routes per-platform to injected NativeKeychainBridge instances.
+        final androidRec = _RecordingKeychainBridge();
+        final appleRec = _RecordingKeychainBridge();
+        final desktopRec = _RecordingKeychainBridge();
+        final backend = PlatformOsKeychainBackend(
+          androidBridge: androidRec,
+          appleBridge: appleRec,
+          desktopBridge: desktopRec,
+        );
 
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      expect(backend.isSupported, isTrue);
-      await backend.writeSecret('acct_a', '  verbatim_secret_android  ');
-      expect(
-        await backend.readSecret('acct_a'),
-        equals('  verbatim_secret_android  '),
-      );
-      expect(await backend.deleteSecret('acct_a'), isTrue);
-      expect(androidRec.writeCalls, equals(1));
-      expect(appleRec.writeCalls, equals(0));
-      expect(desktopRec.writeCalls, equals(0));
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        expect(backend.isSupported, isTrue);
+        await backend.writeSecret('acct_a', '  verbatim_secret_android  ');
+        expect(
+          await backend.readSecret('acct_a'),
+          equals('  verbatim_secret_android  '),
+        );
+        expect(await backend.deleteSecret('acct_a'), isTrue);
+        expect(androidRec.writeCalls, equals(1));
+        expect(appleRec.writeCalls, equals(0));
+        expect(desktopRec.writeCalls, equals(0));
 
-      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
-      expect(backend.isSupported, isTrue);
-      await backend.writeSecret('acct_m', '  verbatim_secret_macos  ');
-      expect(
-        await backend.readSecret('acct_m'),
-        equals('  verbatim_secret_macos  '),
-      );
-      expect(await backend.deleteSecret('acct_m'), isTrue);
-      expect(appleRec.writeCalls, equals(1));
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        expect(backend.isSupported, isTrue);
+        await backend.writeSecret('acct_m', '  verbatim_secret_macos  ');
+        expect(
+          await backend.readSecret('acct_m'),
+          equals('  verbatim_secret_macos  '),
+        );
+        expect(await backend.deleteSecret('acct_m'), isTrue);
+        expect(appleRec.writeCalls, equals(1));
 
-      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-      expect(backend.isSupported, isTrue);
-      await backend.writeSecret('acct_l', '  verbatim_secret_linux  ');
-      expect(
-        await backend.readSecret('acct_l'),
-        equals('  verbatim_secret_linux  '),
-      );
-      expect(await backend.deleteSecret('acct_l'), isTrue);
-      expect(desktopRec.writeCalls, equals(1));
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        expect(backend.isSupported, isTrue);
+        await backend.writeSecret('acct_l', '  verbatim_secret_linux  ');
+        expect(
+          await backend.readSecret('acct_l'),
+          equals('  verbatim_secret_linux  '),
+        );
+        expect(await backend.deleteSecret('acct_l'), isTrue);
+        expect(desktopRec.writeCalls, equals(1));
 
-      final unsupportedDesktop = PlatformOsKeychainBackend(
-        desktopBridge: _RecordingKeychainBridge(isSupported: false),
-      );
-      expect(unsupportedDesktop.isSupported, isFalse);
+        final unsupportedDesktop = PlatformOsKeychainBackend(
+          desktopBridge: _RecordingKeychainBridge(isSupported: false),
+        );
+        expect(unsupportedDesktop.isSupported, isFalse);
 
-      debugDefaultTargetPlatformOverride = TargetPlatform.fuchsia;
-      expect(backend.isSupported, isFalse);
-      expect(() => backend.writeSecret('acct_f', 'x'), throwsUnsupportedError);
-      expect(await backend.readSecret('acct_f'), isNull);
-      expect(await backend.deleteSecret('acct_f'), isFalse);
+        debugDefaultTargetPlatformOverride = TargetPlatform.fuchsia;
+        expect(backend.isSupported, isFalse);
+        expect(
+          () => backend.writeSecret('acct_f', 'x'),
+          throwsUnsupportedError,
+        );
+        expect(await backend.readSecret('acct_f'), isNull);
+        expect(await backend.deleteSecret('acct_f'), isFalse);
 
-      // Verify AndroidKeystoreChannelBridge & AppleKeychainChannelBridge direct wire roundtrip.
-      final androidWire = <String, String>{};
-      final appleWire = <String, String>{};
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(
-            AndroidKeystoreChannelBridge.defaultChannel,
-            (MethodCall call) async {
-              final args = (call.arguments as Map).cast<String, Object?>();
-              switch (call.method) {
-                case 'keystoreWrite':
-                  androidWire[args['account']! as String] =
-                      args['value']! as String;
-                  return true;
-                case 'keystoreRead':
-                  return androidWire[args['account']! as String];
-                case 'keystoreDelete':
-                  return androidWire.remove(args['account']! as String) != null;
-                default:
-                  return null;
-              }
-            },
-          );
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(AppleKeychainChannelBridge.defaultChannel, (
-            MethodCall call,
-          ) async {
-            final args = (call.arguments as Map).cast<String, Object?>();
-            switch (call.method) {
-              case 'keychainWrite':
-                appleWire[args['account']! as String] =
-                    args['value']! as String;
-                return true;
-              case 'keychainRead':
-                return appleWire[args['account']! as String];
-              case 'keychainDelete':
-                return appleWire.remove(args['account']! as String) != null;
-              default:
-                return null;
-            }
-          });
+        // Verify AndroidKeystoreChannelBridge & AppleKeychainChannelBridge direct wire roundtrip.
+        final androidWire = <String, String>{};
+        final appleWire = <String, String>{};
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              AndroidKeystoreChannelBridge.defaultChannel,
+              (MethodCall call) async {
+                final args = (call.arguments as Map).cast<String, Object?>();
+                switch (call.method) {
+                  case 'keystoreWrite':
+                    androidWire[args['account']! as String] =
+                        args['value']! as String;
+                    return true;
+                  case 'keystoreRead':
+                    return androidWire[args['account']! as String];
+                  case 'keystoreDelete':
+                    return androidWire.remove(args['account']! as String) !=
+                        null;
+                  default:
+                    return null;
+                }
+              },
+            );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              AppleKeychainChannelBridge.defaultChannel,
+              (MethodCall call) async {
+                final args = (call.arguments as Map).cast<String, Object?>();
+                switch (call.method) {
+                  case 'keychainWrite':
+                    appleWire[args['account']! as String] =
+                        args['value']! as String;
+                    return true;
+                  case 'keychainRead':
+                    return appleWire[args['account']! as String];
+                  case 'keychainDelete':
+                    return appleWire.remove(args['account']! as String) != null;
+                  default:
+                    return null;
+                }
+              },
+            );
 
-      const androidChannelBridge = AndroidKeystoreChannelBridge();
-      const appleChannelBridge = AppleKeychainChannelBridge();
-      await androidChannelBridge.writeSecret(account: 'k1', value: ' v1 ');
-      expect(
-        await androidChannelBridge.readSecret(account: 'k1'),
-        equals(' v1 '),
-      );
-      expect(await androidChannelBridge.deleteSecret(account: 'k1'), isTrue);
+        const androidChannelBridge = AndroidKeystoreChannelBridge();
+        const appleChannelBridge = AppleKeychainChannelBridge();
+        await androidChannelBridge.writeSecret(account: 'k1', value: ' v1 ');
+        expect(
+          await androidChannelBridge.readSecret(account: 'k1'),
+          equals(' v1 '),
+        );
+        expect(await androidChannelBridge.deleteSecret(account: 'k1'), isTrue);
 
-      await appleChannelBridge.writeSecret(account: 'k2', value: ' v2 ');
-      expect(
-        await appleChannelBridge.readSecret(account: 'k2'),
-        equals(' v2 '),
-      );
-      expect(await appleChannelBridge.deleteSecret(account: 'k2'), isTrue);
+        await appleChannelBridge.writeSecret(account: 'k2', value: ' v2 ');
+        expect(
+          await appleChannelBridge.readSecret(account: 'k2'),
+          equals(' v2 '),
+        );
+        expect(await appleChannelBridge.deleteSecret(account: 'k2'), isTrue);
 
-      // Backwards-compatible static shims on AndroidSafBridge & AppleStorageBridge still delegate cleanly.
-      await AndroidSafBridge.keystoreWrite(account: 'k3', value: 'v3');
-      expect(await AndroidSafBridge.keystoreRead(account: 'k3'), equals('v3'));
-      await AppleStorageBridge.keychainWrite(account: 'k4', value: 'v4');
-      expect(
-        await AppleStorageBridge.keychainRead(account: 'k4'),
-        equals('v4'),
-      );
-    });
-  });
+        // Backwards-compatible static shims on AndroidSafBridge & AppleStorageBridge still delegate cleanly.
+        await AndroidSafBridge.keystoreWrite(account: 'k3', value: 'v3');
+        expect(
+          await AndroidSafBridge.keystoreRead(account: 'k3'),
+          equals('v3'),
+        );
+        await AppleStorageBridge.keychainWrite(account: 'k4', value: 'v4');
+        expect(
+          await AppleStorageBridge.keychainRead(account: 'k4'),
+          equals('v4'),
+        );
+      });
+    },
+  );
 }
