@@ -1,24 +1,23 @@
 # Developer & Runtime Setup Guide
 
-This guide documents the setup process, system dependencies, local development environment, testing procedures, and troubleshooting steps for the **S3nomi Client Application (`s3nomi_app`)**.
+This guide documents system prerequisites, hermetic standalone vs sibling-repository (`../s3nomi`) setup, Web/CORS deployment, [`./tool/dev.sh`](tool/dev.sh) verification workflows, and troubleshooting for the **S3nomi Client Application (`s3nomi_app`)**.
 
 ---
 
 ## 1. System Requirements
 
 ### Host Operating Systems
-- **Linux:** Ubuntu 22.04 LTS / 24.04 LTS, Debian 12+, Fedora 39+, Arch Linux (x86_64, aarch64)
-- **macOS:** macOS 13 (Ventura) or macOS 14 (Sonoma) (Apple Silicon M-series or Intel x86_64)
-- **Windows:** Windows 10 / 11 (64-bit)
-- **Web:** Modern Chromium-based browsers (Chrome, Edge, Brave), Firefox 120+, Safari 17+ (requires WebAssembly and `SharedArrayBuffer` support)
+- **Linux:** Ubuntu 22.04 LTS / 24.04 LTS, Debian 12+, Fedora 39+, Arch Linux (`x86_64`, `aarch64`)
+- **macOS:** macOS 13 (Ventura)+ (Apple Silicon M-series or Intel `x86_64`; deployment target `12.0+`)
+- **Windows:** Windows 10 / 11 (64-bit, `x86_64` or `arm64`)
+- **Mobile:** Android API `24+` (Android 7.0+) and iOS `15.0+`
+- **Web:** Modern Chromium-based browsers (Chrome, Edge, Brave), Firefox 120+, Safari 17+ (WebAssembly threads + `SharedArrayBuffer`)
 
 ### Software & SDK Versions
-- **Flutter SDK:** Version `3.47.0+` (`stable` channel providing Dart `^3.13.0` as specified in `pubspec.yaml`)
-- **Dart SDK:** Version `^3.13.0` (bundled with Flutter)
-- **Rust Toolchain:** Version `1.85+` (both `stable` and `nightly` channels required for development and coverage testing)
-- **Foundry (`anvil`):** Required at runtime for local `s3nomi --devnet` P2P/EVM sandboxes (`curl -L https://foundry.paradigm.xyz | bash && foundryup`)
-- **Clang & LLVM:** Clang `14+` / LLVM `14+` (required by `flutter_rust_bridge_codegen` and native C-ABI bindings)
-- **CMake & Ninja:** CMake `3.22+`, Ninja `1.10+` (required for native desktop runners)
+- **Flutter SDK:** `>=3.47.0` (`stable` channel providing Dart `^3.13.0` as declared in [`pubspec.yaml`](pubspec.yaml))
+- **Rust Toolchain:** `1.85+` (`stable` for native builds/tests/clippy; `nightly` with `rust-src` and `wasm32-unknown-unknown` for `256 MiB` threaded WebAssembly builds and `cargo-llvm-cov`)
+- **Clang, LLVM, CMake & Ninja:** Clang/LLVM `14+`, CMake `3.22+`, Ninja `1.10+` (for `flutter_rust_bridge_codegen` and native desktop runners)
+- **Foundry (`anvil`, Optional):** Required only when launching live local `s3nomi --devnet` P2P/EVM sandboxes (`curl -L https://foundry.paradigm.xyz | bash && foundryup`)
 
 ---
 
@@ -36,12 +35,13 @@ sudo apt-get install -y \
   libgtk-3-dev \
   liblzma-dev \
   libpulse-dev \
+  libsecret-1-dev \
   curl \
-  git
+  git \
+  python3
 ```
 
 ### macOS
-Ensure Xcode and Command Line Tools are installed:
 ```bash
 xcode-select --install
 brew install cmake ninja
@@ -49,7 +49,7 @@ brew install cmake ninja
 
 ### Windows
 1. Install [Visual Studio 2022](https://visualstudio.microsoft.com/) with the **"Desktop development with C++"** workload selected.
-2. Ensure CMake and Ninja are installed and available in `PATH`.
+2. Ensure CMake, Ninja, and Python 3 are available in `PATH`.
 
 ---
 
@@ -61,265 +61,208 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 ```
 
-Install both the stable and nightly toolchains:
+Install the stable and nightly toolchains (plus the nightly WASM standard library component for `./tool/build_web_wasm.sh`):
 ```bash
 rustup default stable
-rustup toolchain install nightly
+rustup toolchain install nightly --component rust-src
+rustup target add wasm32-unknown-unknown --toolchain nightly
 ```
 
-Install code coverage, auditing, and bridge generator tools:
+Install auditing, WASM packaging, coverage, and FRB codegen tools:
 ```bash
-# Cargo Tarpaulin for Linux code coverage analysis
-cargo install cargo-tarpaulin
-
-# Cargo LLVM-Cov for branch coverage analysis
-cargo install cargo-llvm-cov
-
-# Cargo Audit for vulnerability scanning against the RustSec Advisory Database
+# RustSec vulnerability scanner (enforced in ./tool/dev.sh ci)
 cargo install cargo-audit
 
-# Flutter Rust Bridge code generator (must match flutter_rust_bridge = 2.13.0 in pubspec.yaml & rust/Cargo.toml)
+# WebAssembly packager (required when rebuilding web/pkg/ via ./tool/dev.sh wasm)
+cargo install wasm-pack
+
+# Flutter Rust Bridge code generator (must match flutter_rust_bridge = 2.13.0)
 cargo install flutter_rust_bridge_codegen --version 2.13.0
+
+# Optional: Branch/line coverage via LLVM source-based instrumentation
+cargo install cargo-llvm-cov
 ```
 
 ---
 
-## 4. Sibling Repository Setup (`../s3nomi`)
+## 4. Hermetic Standalone Builds & Optional Sibling Repository (`../s3nomi`)
 
-`s3nomi_app` is engineered to work directly alongside the companion **`s3nomi`** gateway repository in a shared parent directory (`../s3nomi`, or overridden via the `S3NOMI_DIR` environment variable):
+`s3nomi_app` supports two complementary development modes:
 
 ```text
 parent_dir/
-├── s3nomi/               # S3-to-Autonomi Gateway, Devnet & Admin CLI (Required Sibling)
+├── s3nomi/               # Optional Sibling: S3-to-Autonomi Gateway, Devnet & Admin CLI
 │   ├── Cargo.toml
 │   ├── src/              # Gateway, Fjall DbStore/DbWriter, spooler, and CLI binaries
 │   └── target/release/   # Compiled 's3nomi' and 'onboard' binaries
 └── s3nomi_app/           # Flutter + Rust Zero-Knowledge Client Application (this repo)
-    ├── lib/              # Flutter UI presentation layer & platform shells
-    ├── rust/             # Pure-Rust domain core, DRM vault & FFI bridge
-    ├── test/             # Headless unit, widget, and live backend tests
-    ├── integration_test/ # Native desktop driver end-to-end integration tests
-    └── scripts/          # Automated test servers and development utilities
+    ├── lib/              # Adaptive UI shells, views, transfer coordinators & bridges
+    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection'), DRM & FFI
+    ├── test/             # 34 focused unit/widget/hygiene suites + test/support/ S3MockEngine
+    ├── integration_test/ # 8 desktop & Chrome integration driver suites
+    ├── tool/             # dev.sh, generate_frb.sh, build_web_wasm.sh, drive_chrome.sh
+    └── scripts/          # Standalone s3nomi --devnet sandbox runner (test_server.sh)
 ```
 
-### Why `../s3nomi` Is Required at Compile Time and Test Time
+### When `../s3nomi` Is Optional vs Needed
 
-1. **Compile-Time DRM Code Vault (`rust/build.rs`):**
-   - During `cargo build` / `cargo test` / `flutter build`, `rust/build.rs` scans `../../s3nomi` (or `$S3NOMI_DIR`) for all 42 source, test, benchmark, and manifest files, encrypts them using ChaCha20-Poly1305 AEAD with per-file keyed BLAKE3 subkeys (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split master key, and embeds them into `VAULT_FILES` (`OUT_DIR/vault_data.rs`).
-   - Unit tests in `rust/src/drm/vault.rs` (`test_vault_is_populated_with_s3nomi_files`) and widget tests in `test/secure_code_view_test.dart` verify that `VAULT_FILES` is non-empty and contains the encrypted `s3nomi` codebase.
-2. **Runtime & End-to-End Integration Tests (`onboard` & `s3nomi` Binaries):**
-   - `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** orchestrator (`rust/src/api/client/local_server.rs`) execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or paths specified via `$ONBOARD_BIN`, `$S3NOMI_BIN`, or `$S3NOMI_DIR`).
+1. **Standalone Mode (`../s3nomi` Absent — 100% Hermetic):**
+   - `cargo build`, `./tool/dev.sh rust`, `./tool/dev.sh quick`, `./tool/dev.sh ci`, `flutter build {linux,macos,windows,apk,ios,web}`, and all `MockS3Server`-backed driver suites work **out of the box** without `../s3nomi` or `anvil`.
+   - [`rust/s3nomi_inspection/build.rs`](rust/s3nomi_inspection/build.rs) compiles the byte-synced [`rust/s3nomi_inspection/fallback/`](rust/s3nomi_inspection/fallback/inspection.rs) tree, and [`rust/build.rs`](rust/build.rs) deterministically encrypts non-test crate sources into `$OUT_DIR/vault_ciphertexts.bin` without requiring any environment flags.
+2. **Sibling Integration Mode (`../s3nomi` or `$S3NOMI_DIR` Present):**
+   - **Compile-Time DRM Vault (`rust/build.rs`):** Encrypts and embeds all 42 upstream `s3nomi` source, test, benchmark, and manifest files into `VAULT_FILES` using ChaCha20-Poly1305 AEAD (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split key (verified by [`rust/src/drm/vault.rs`](rust/src/drm/vault.rs), [`test/drm_engine_ffi_test.dart`](test/drm_engine_ffi_test.dart), and [`test/secure_code_widget_test.dart`](test/secure_code_widget_test.dart)).
+   - **Live `--devnet` Daemons (`onboard` & `s3nomi`):** Used by [`scripts/test_server.sh`](scripts/test_server.sh), [`test/support/s3nomi_fixture.dart`](test/support/s3nomi_fixture.dart) (`@Tags(['live-daemon'])` [`test/s3nomi_backend_test.dart`](test/s3nomi_backend_test.dart)), [`integration_test/view_coverage_test.dart`](integration_test/view_coverage_test.dart), and the desktop Dev Sandbox launcher (`rust/src/local_daemon/` behind `rust/src/api/client/local_server.rs`).
 
 ---
 
-## 5. Step-by-Step Instructions to Set Up `../s3nomi`
+## 5. Optional: Setting Up `../s3nomi` for Live `--devnet` Testing
 
-Before building or testing `s3nomi_app` on a fresh machine, set up `../s3nomi` first:
+`s3nomi --devnet` runs an embedded 25-node Autonomi `LocalDevnet` requiring Foundry's `anvil` binary in `PATH`, and stores metadata in an embedded pure-Rust **Fjall** LSM-tree directory (`--db s3nomi.db`) with zero external database servers:
 
-### Step 5.1: Install Backend System Prerequisites & Foundry (`anvil`)
-`s3nomi --devnet` uses an embedded Autonomi `LocalDevnet` that requires Foundry's `anvil` local EVM node binary in `PATH`, plus OpenSSL headers (`s3nomi` uses the embedded pure-Rust **Fjall** LSM-tree storage engine for `--db s3nomi.db` and requires no external database packages):
 ```bash
-sudo apt-get update
-sudo apt-get install -y libssl-dev pkg-config openssl curl python3
-
-# Install Foundry (provides 'anvil' required for s3nomi --devnet)
-curl -L https://foundry.paradigm.xyz | bash
-foundryup
+# Install OpenSSL build headers (Linux) & Foundry ('anvil')
+sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config openssl curl python3
+curl -L https://foundry.paradigm.xyz | bash && foundryup
 anvil --version
-```
 
-### Step 5.2: Clone & Build `../s3nomi`
-Ensure `s3nomi` and `s3nomi_app` sit side by side in the same parent directory (`onboard --db <dir>` and `s3nomi --db <dir>` automatically create and initialize the Fjall LSM-tree directory `s3nomi.db`):
-```bash
+# Clone & build ../s3nomi alongside s3nomi_app
 cd ..
 git clone https://github.com/autonomi/s3nomi.git
-cd s3nomi
-
-# Compile release binaries ('s3nomi' and 'onboard')
-cargo build --release
-```
-
-Verify that both required executables exist:
-```bash
-ls -la ../s3nomi/target/release/onboard ../s3nomi/target/release/s3nomi
+cd s3nomi && cargo build --release
+ls -la target/release/onboard target/release/s3nomi
 ```
 
 > [!TIP]
-> If your `s3nomi` checkout is located somewhere other than `../s3nomi`, export `S3NOMI_DIR=/absolute/path/to/s3nomi` (and optionally `ONBOARD_BIN` / `S3NOMI_BIN`) before building or testing `s3nomi_app`.
+> If your `s3nomi` checkout lives outside `../s3nomi`, export `S3NOMI_DIR=/absolute/path/to/s3nomi` (and optionally `ONBOARD_BIN` / `S3NOMI_BIN`). After upstream changes to `s3nomi/src/gateway/inspection.rs`, run [`./tool/sync_inspection_fallback.sh`](tool/sync_inspection_fallback.sh) to keep standalone fallback sources byte-identical.
 
 ---
 
 ## 6. Setting Up `s3nomi_app`
 
-### Step 1: Clone and Enter Directory
 ```bash
 cd s3nomi_app
-```
-
-### Step 2: Fetch Flutter Packages
-```bash
 flutter pub get
-```
-
-### Step 3: Verify Flutter Environment
-```bash
 flutter doctor -v
 ```
-Ensure that the desktop toolchains for your platform (Linux, macOS, or Windows) are marked with checkmarks.
 
-### Step 4: Re-generate Flutter Rust Bridge (Optional / After Rust API edits)
-If you modify functions marked with `#[flutter_rust_bridge::frb]` in `rust/src/api/`:
+If you modify `#[flutter_rust_bridge::frb]` signatures in `rust/src/api/*` or localization catalogs in `lib/src/l10n/app_{en,es}.arb`:
 ```bash
-./tool/generate_frb.sh
+./tool/dev.sh codegen
+./tool/dev.sh wasm   # Required whenever rust/src/api/* changes Web FFI exports/hash
 ```
-This runs `flutter_rust_bridge_codegen generate` and applies verified post-codegen bindings without mutating tracked files from `rust/build.rs`, updating:
-- Dart bindings: `lib/src/rust/api/*.dart` and `lib/src/rust/frb_generated.dart`
-- Rust C-ABI glue: `rust/src/frb_generated.rs`
 
 ---
 
-## 7. Running the Application
+## 7. Running & Deploying the Application
 
-### Running on Native Desktop
-
-#### Linux Desktop
+### Native Desktop
 ```bash
 flutter run -d linux
-```
-
-#### macOS Desktop
-```bash
 flutter run -d macos
-```
-
-#### Windows Desktop
-```bash
 flutter run -d windows
 ```
 
-### Running & Deploying on Web
-The Web build relies on Web Workers and `SharedArrayBuffer` (`4096` pages / `256 MiB` bounded shared WebAssembly linear memory) for zero-knowledge 64 MiB Argon2id KDF and 8 MiB streaming AEAD transfers:
+### Web (`256 MiB` Shared-Memory WASM + Cross-Origin Isolation)
+The Web build runs `64 MiB` Argon2id KDF and `8 MiB` streaming AEAD transfers on Web Workers backed by `SharedArrayBuffer` (`4096` pages / `256 MiB` bounded shared WebAssembly linear memory):
 ```bash
-# Development run in Chrome
+# Interactive Chrome run
 flutter run -d chrome
 
-# Production Web build (compiles 256 MiB-capped WASM + Flutter Web bundle)
+# Production Web bundle
 ./tool/build_web_wasm.sh
 flutter build web --release
 ```
+
 > [!IMPORTANT]
 > **Mandatory Production Web & Reverse-Proxy Headers:**
-> 1. **Web Host (`build/web/`):** Configure your HTTP server to emit `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` so `SharedArrayBuffer` activates on first load without requiring a Service Worker reload (`web/mini-coi.js` and `web/flutter_service_worker.js` provide unified fallback isolation and legacy Flutter cache cleanup on static hosts).
-> 2. **`s3nomi` Gateway Reverse Proxy:** When the Web client connects cross-origin to an `s3nomi` gateway, front `s3nomi` with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, emit `Cross-Origin-Resource-Policy: cross-origin`, and explicitly expose `ETag`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, and `x-s3nomi-tenant-monthly-quota-bytes` in `Access-Control-Expose-Headers` (note: browsers do not treat `x-s3nomi-*` as a prefix wildcard).
+> 1. **Web Host (`build/web/`):** Emit `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` so `SharedArrayBuffer` activates on first load without a Service Worker reload ([`web/mini-coi.js`](web/mini-coi.js) and [`web/flutter_service_worker.js`](web/flutter_service_worker.js) provide automatic fallback isolation on static hosts).
+> 2. **`s3nomi` Gateway Reverse Proxy:** When connecting cross-origin from a browser to `s3nomi`, front the gateway with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, emit `Cross-Origin-Resource-Policy: cross-origin`, and explicitly list `ETag`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, and `x-s3nomi-tenant-monthly-quota-bytes` in `Access-Control-Expose-Headers` (browsers do not expand `x-s3nomi-*` prefix wildcards).
 
 ---
 
 ## 8. Launching a Local S3nomi Devnet Server
 
-There are two primary ways to run against a real local backend during interactive development:
-
-### Method A: Automated In-App Developer Sandbox Launcher (Desktop Debug / `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`)
-1. Launch the desktop app in debug mode (`flutter run -d linux` with `../s3nomi` built, or pass `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true` on desktop builds; hidden on Web, Android, iOS, and production end-user releases).
-2. On the **Connection & Vault** screen, specify your desired port (e.g. `http://127.0.0.1:8080`).
-3. Under **Developer Sandbox (Local --devnet)**, click **"Start Local S3nomi Server (Dev Sandbox)"** (`btn_start_local_server`).
-4. The pure-Rust orchestrator will:
-   - Run `onboard` to create or reuse the local sandbox tenant database (`s3nomi_srv_<port>`).
-   - Spawn `s3nomi --devnet` with 25 local P2P nodes and Anvil.
-   - Poll `/metrics` until healthy.
-   - Automatically pre-populate your Access Key, Secret Key, and Tenant into the form fields (closing the app stops the daemon gracefully while preserving `s3nomi.db` and `spool/` across restarts until OS temp cleanup or clicking **Reset Dev Sandbox DB**).
-5. Click **"Connect to Gateway"** (`btn_connect`).
+### Method A: In-App Developer Sandbox Launcher (Desktop Debug / `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`)
+1. Launch desktop debug mode (`flutter run -d linux` with `../s3nomi` built, or pass `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`; hidden on Web, Android, iOS, and end-user release builds).
+2. On **Connection & Vault**, enter a loopback endpoint (e.g. `http://127.0.0.1:8080`) and click **"Start Local S3nomi Server (Dev Sandbox)"** (`AppKeys.btnStartLocalServer`).
+3. `rust/src/local_daemon/` provisions or reuses `s3nomi_srv_<port>`, runs `onboard --db`, spawns `s3nomi --devnet`, polls `/metrics`, and auto-populates the credentials form. Closing the app calls `session.stopSpawnedServer()`, stopping the daemon gracefully while **preserving** `s3nomi.db` and `spool/` across restarts until you click **Reset Dev Sandbox DB** (`shutdownAndCleanupServer`).
 
 ### Method B: Standalone Script Runner
-Use the provided script [`scripts/test_server.sh`](scripts/test_server.sh):
 ```bash
-# Usage: ./scripts/test_server.sh <port> <tenant> <bucket> <quota_gb>
 ./scripts/test_server.sh 9120 dev-tenant dev-bucket 50
-
-# Source the generated environment variables:
 source /tmp/s3nomi_srv_9120/credentials.env
-
-# Verify server metrics:
 curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
 ```
 
 ---
 
-## 9. Running Verification & Test Suites
+## 9. Verification & Test Suites (`./tool/dev.sh`)
 
-The codebase is governed by strict test coverage:
-
-### 1. Static Analysis
-Verify that zero lint warnings or static analysis errors exist:
 ```bash
-flutter analyze
+# 1. Rust workspace unit tests (242 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy
+./tool/dev.sh rust
+
+# 2. Fast parallel Dart, widget & hygiene tests (228+ tests, building --profile dev-ffi once)
+./tool/dev.sh quick
+
+# 3. Single cone inner-loop check (<15s)
+./tool/dev.sh quick test/repo_hygiene_test.dart
+
+# 4. Full 7-stage pre-PR CI gate (use --skip-wasm if rust/src/api/* & web/ are unchanged)
+./tool/dev.sh ci
+
+# 5. Live s3nomi --devnet backend suite (serialized via concurrency: 1 preset in dart_test.yaml)
+flutter test --preset live-daemon
 ```
 
-### 2. Rust Unit Tests
-Run all 73 unit tests in the Rust engine:
+### Desktop & Chrome Integration Driver Suites (`integration_test/`)
 ```bash
-cd rust
-cargo test
-cd ..
-```
+# 1. FFI & session smoke driver
+flutter test -d linux integration_test/simple_test.dart
 
-### 3. Rust Code Coverage (Tarpaulin)
-Measure statement and branch coverage across hand-written Rust domain code:
-```bash
-cd rust
-cargo tarpaulin --out Stdout --skip-clean
-cd ..
-```
-*Hand-written Rust line coverage exceeds 98.2% (excluding auto-generated `frb_generated.rs`).*
-
-### 4. Flutter Unit & Widget Tests
-Run the 47 unit and widget tests sequentially (using `--concurrency=1` to prevent socket collisions between live devnet test fixtures):
-```bash
-flutter test --concurrency=1 test/
-```
-
-### 5. Native Desktop Integration Driver Tests (`integration_test/`)
-Run the 4 dedicated integration driver suites on a live desktop window target:
-
-```bash
-# 1. Platform Shells Driver: Tests Material, Cupertino, and Fluent UI shell transitions
+# 2. Multi-shell rendering & navigation driver (Material 3, Cupertino, Fluent UI)
 flutter test -d linux integration_test/platform_shells_driver_test.dart
 
-# 2. View Coverage Driver: Tests complete end-to-end user journeys against a live devnet
+# 3. Live end-to-end user journey against s3nomi --devnet (skips cleanly if ../s3nomi absent)
 flutter test -d linux integration_test/view_coverage_test.dart
 
-# 3. Accessibility Driver: Tests WCAG 2.1 AAA compliance, 48dp touch targets, and 2.0x font scaling
+# 4. WCAG 2.1 AAA semantics, 48x48 dp tap targets & 2.0x text-scaling driver
 flutter test -d linux integration_test/accessibility_driver_test.dart
 
-# 4. Folder Upload Timeout Driver: Tests S3 400 Bad Request / RequestTimeout non-blocking recovery
+# 5. Color presets, light/dark modes & responsive layout breakpoint driver
+flutter test -d linux integration_test/theme_and_responsive_driver_test.dart
+
+# 6. Error boundaries, SSRF/entropy rejection & diagnostic redaction driver
+flutter test -d linux integration_test/error_handling_driver_test.dart
+
+# 7. Folder upload timeout, cancellation & worker pool recovery driver
 flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart
+
+# 8. Visual end-to-end walkthrough driver (Linux or './tool/drive_chrome.sh walkthrough')
+flutter test -d linux integration_test/live_driver_walkthrough_test.dart
 ```
 
 ---
 
 ## 10. Troubleshooting Common Issues
 
-### 1. "Bad state: s3nomi failed health check on port X within 45s"
-- **Cause:** A lingering `anvil` or `s3nomi` process from a previously aborted test run is still holding local sockets.
-- **Remedy:** Kill orphan processes using:
-  ```bash
-  killall -9 anvil s3nomi 2>/dev/null || true
-  ```
-- **Verification:** Ensure no processes remain: `pgrep -a -f "anvil|s3nomi"`
+### 1. `"Bad state: s3nomi failed health check on port X within 45s"`
+- **Cause:** A lingering `anvil` or `s3nomi` process from an aborted run is holding ports or the Fjall lock.
+- **Remedy:** `killall -9 anvil s3nomi 2>/dev/null || true` and verify with `pgrep -a -f "anvil|s3nomi"`.
 
-### 2. "Transport error: Setup failed: Failed to create dual-stack network nodes"
-- **Cause:** Running multiple live devnet tests concurrently causes local port contention across the 25 embedded Autonomi peer-to-peer nodes.
-- **Remedy:** Always run tests that spin up live fixtures with `--concurrency=1`:
-  ```bash
-  flutter test --concurrency=1 test/
-  ```
+### 2. Port Contention During Live `--devnet` Tests
+- **Cause:** Running multiple 25-node `s3nomi --devnet` clusters concurrently exhausts local UDP/TCP ports.
+- **Remedy:** Always run `@Tags(['live-daemon'])` suites via `flutter test --preset live-daemon` (configured with `concurrency: 1` in [`dart_test.yaml`](dart_test.yaml)); fast unit/widget tests exclude `live-daemon` automatically via `./tool/dev.sh quick`.
 
-### 3. `flutter_rust_bridge_codegen` Version Mismatch
-- **Cause:** The installed CLI version does not match the crate dependency version in `Cargo.toml` and `pubspec.yaml`.
-- **Remedy:** Reinstall the exact version:
+### 3. `flutter_rust_bridge_codegen` or `web/pkg` Parity Mismatch
+- **Cause:** `flutter_rust_bridge_codegen` CLI version differs from `2.13.0`, or `rust/src/api/*` changed without rebuilding `web/pkg/`.
+- **Remedy:**
   ```bash
   cargo install flutter_rust_bridge_codegen --version 2.13.0 --force
+  ./tool/dev.sh codegen
+  ./tool/dev.sh wasm
   ```
 
-### 4. "No ScaffoldMessenger widget found"
-- **Cause:** When building native shells (`CupertinoShell` or `FluentShell`), displaying Material SnackBars without an ancestor `ScaffoldMessenger` will fail.
-- **Remedy:** Both `CupertinoShell` and `FluentShell` wrap their root scaffolds in `ScaffoldMessenger`, ensuring cross-shell SnackBar support without errors.
+### 4. Importing `package:flutter/material.dart` or Raw `Key('...')` Fails Hygiene Tests
+- **Cause:** `s3nomi_app` enforces decoupled `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` imports ([`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)) and centralized `AppKeys` constants ([`test/widget_keys_hygiene_test.dart`](test/widget_keys_hygiene_test.dart)).
+- **Remedy:** Replace framework Material/Cupertino imports with `package:material_ui` / `package:cupertino_ui` and move widget keys into [`lib/src/constants/widget_keys.dart`](lib/src/constants/widget_keys.dart).

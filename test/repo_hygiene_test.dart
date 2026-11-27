@@ -79,6 +79,1249 @@ import 'support/s3_mock_models.dart';
 
 typedef _NamedConf = (String, String);
 
+const List<String> _kCheckedRepoPathRoots = <String>[
+  'lib/',
+  'rust/',
+  'rust_builder/',
+  'test/',
+  'integration_test/',
+  'test_driver/',
+  'tool/',
+  'scripts/',
+  'deploy/',
+  'web/',
+  'ios/',
+  'macos/',
+  'android/',
+  'linux/',
+  'windows/',
+  '.github/',
+];
+
+const List<String> _kEphemeralBuildPrefixes = <String>[
+  'build/',
+  'rust/target/',
+  '.dart_tool/',
+];
+
+final Map<String, ({Set<String> allEntries, Set<String> directories})>
+_kRepoIndexCache =
+    <String, ({Set<String> allEntries, Set<String> directories})>{};
+
+({Set<String> allEntries, Set<String> directories}) _getRepoEntryIndex(
+  Directory repoRoot,
+) {
+  final rootKey = repoRoot.absolute.path.replaceAll('\\', '/');
+  final cached = _kRepoIndexCache[rootKey];
+  if (cached != null) return cached;
+
+  final allEntries = <String>{};
+  final directories = <String>{};
+
+  void walk(Directory dir, String relPrefix) {
+    for (final entity in dir.listSync(followLinks: false)) {
+      final name = entity.uri.pathSegments
+          .where((s) => s.isNotEmpty)
+          .lastOrNull;
+      if (name == null || name == '.git') continue;
+      final rel = relPrefix.isEmpty ? name : '$relPrefix/$name';
+      if (_isEphemeralBuildPath(rel)) continue;
+      allEntries.add(rel);
+      if (entity is Directory) {
+        directories.add(rel);
+        walk(entity, rel);
+      }
+    }
+  }
+
+  walk(repoRoot, '');
+  final index = (allEntries: allEntries, directories: directories);
+  _kRepoIndexCache[rootKey] = index;
+  return index;
+}
+
+bool _isRepoPathBoundaryChar(String ch) {
+  final code = ch.codeUnitAt(0);
+  final isUpper = code >= 0x41 && code <= 0x5A;
+  final isLower = code >= 0x61 && code <= 0x7A;
+  final isDigit = code >= 0x30 && code <= 0x39;
+  return !(isUpper ||
+      isLower ||
+      isDigit ||
+      ch == '_' ||
+      ch == '.' ||
+      ch == '/' ||
+      ch == r'\' ||
+      ch == r'$' ||
+      ch == '-');
+}
+
+/// Extracts repo-rooted path tokens (`lib/...`, `rust/...`, `rust_builder/...`, etc.)
+/// along with their character offsets within `text`, while tracking balanced nested
+/// `{a,{b,c}}` braces and `<placeholder>` segments and stopping cleanly at quotes (`'`, `"`),
+/// backticks, parentheses, brackets, or top-level commas/semicolons.
+List<({String token, int offset})> _extractRepoPathTokensWithOffsets(
+  String text,
+) {
+  final results = <({String token, int offset})>[];
+  int i = 0;
+  while (i < text.length) {
+    if (i > 0 && !_isRepoPathBoundaryChar(text[i - 1])) {
+      i++;
+      continue;
+    }
+
+    int start = i;
+    if (text.startsWith('./', start)) {
+      start += 2;
+    }
+
+    String? matchedRoot;
+    for (final root in _kCheckedRepoPathRoots) {
+      if (text.startsWith(root, start)) {
+        matchedRoot = root;
+        break;
+      }
+    }
+    if (matchedRoot == null) {
+      i++;
+      continue;
+    }
+
+    int pos = start + matchedRoot.length;
+    int braceDepth = 0;
+    while (pos < text.length) {
+      final ch = text[pos];
+      if (ch == ' ' ||
+          ch == '\t' ||
+          ch == '\r' ||
+          ch == '\n' ||
+          ch == '`' ||
+          ch == '"' ||
+          ch == "'" ||
+          ch == '(' ||
+          ch == ')' ||
+          ch == '[' ||
+          ch == ']') {
+        break;
+      }
+      if ((ch == ',' || ch == ';') && braceDepth == 0) {
+        break;
+      }
+      if (ch == '<') {
+        final closeAngle = text.indexOf('>', pos + 1);
+        if (closeAngle == -1) break;
+        final inner = text.substring(pos + 1, closeAngle);
+        if (inner.isEmpty ||
+            inner.contains(
+              RegExp(
+                r'[\s`"'
+                "'"
+                r']',
+              ),
+            )) {
+          break;
+        }
+        pos = closeAngle + 1;
+        continue;
+      }
+      if (ch == '>') {
+        break;
+      }
+      if (ch == '{') {
+        braceDepth++;
+      } else if (ch == '}') {
+        if (braceDepth == 0) break;
+        braceDepth--;
+      }
+      pos++;
+    }
+
+    results.add((token: text.substring(start, pos), offset: start));
+    i = pos;
+  }
+  return results;
+}
+
+List<String> _extractRepoPathTokens(String text) =>
+    _extractRepoPathTokensWithOffsets(text).map((e) => e.token).toList();
+
+/// Expands balanced `{a,b,...}` (including nested `{a,{b,c}}`) brace expressions while
+/// skipping `${VAR}` shell variable substitutions.
+List<String> _expandBraceExpressions(String input) {
+  int openIdx = -1;
+  for (int k = 0; k < input.length; k++) {
+    if (input[k] == '{' && (k == 0 || input[k - 1] != r'$')) {
+      openIdx = k;
+      break;
+    }
+  }
+  if (openIdx == -1) return <String>[input];
+
+  int depth = 0;
+  int closeIdx = -1;
+  final parts = <String>[];
+  int segStart = openIdx + 1;
+  for (int i = openIdx; i < input.length; i++) {
+    if (input[i] == r'$' && i + 1 < input.length && input[i + 1] == '{') {
+      final varClose = input.indexOf('}', i + 2);
+      if (varClose != -1) {
+        i = varClose;
+        continue;
+      }
+    }
+    final ch = input[i];
+    if (ch == '{') {
+      depth++;
+    } else if (ch == '}') {
+      depth--;
+      if (depth == 0) {
+        parts.add(input.substring(segStart, i));
+        closeIdx = i;
+        break;
+      }
+    } else if (ch == ',' && depth == 1) {
+      parts.add(input.substring(segStart, i));
+      segStart = i + 1;
+    }
+  }
+  if (closeIdx == -1 || parts.length < 2) {
+    return <String>[input];
+  }
+
+  final prefix = input.substring(0, openIdx);
+  final suffix = input.substring(closeIdx + 1);
+  final expanded = <String>[];
+  for (final part in parts) {
+    expanded.addAll(_expandBraceExpressions('$prefix$part$suffix'));
+  }
+  return expanded;
+}
+
+String _normalizeDocRepoCandidate(
+  String raw, {
+  bool isExplicitLinkDestination = false,
+}) {
+  var candidate = raw.trim().replaceAll('\\', '/');
+  if (!isExplicitLinkDestination) {
+    while (candidate.isNotEmpty &&
+        (candidate.endsWith(',') ||
+            candidate.endsWith(';') ||
+            candidate.endsWith("'") ||
+            candidate.endsWith('"') ||
+            candidate.endsWith(')'))) {
+      candidate = candidate.substring(0, candidate.length - 1);
+    }
+    if (candidate.endsWith('.') && !candidate.endsWith('..')) {
+      candidate = candidate.substring(0, candidate.length - 1);
+    }
+  }
+  final hashIdx = candidate.indexOf('#');
+  if (hashIdx != -1) {
+    candidate = candidate.substring(0, hashIdx);
+  }
+  if (!isExplicitLinkDestination) {
+    candidate = candidate.replaceFirst(RegExp(r'::[A-Za-z0-9_]+$'), '');
+    candidate = candidate.replaceFirst(RegExp(r':\d+(?:-\d+)?$'), '');
+  }
+  while (candidate.startsWith('./')) {
+    candidate = candidate.substring(2);
+  }
+  return candidate;
+}
+
+int _findExactBacktickRun(String line, int searchFrom, int targetLen) {
+  int j = searchFrom;
+  while (j < line.length) {
+    if (line[j] != '`') {
+      j++;
+      continue;
+    }
+    int runLen = 1;
+    while (j + runLen < line.length && line[j + runLen] == '`') {
+      runLen++;
+    }
+    if (runLen == targetLen) {
+      return j;
+    }
+    j += runLen;
+  }
+  return -1;
+}
+
+bool _isEphemeralBuildPath(String normalized) {
+  for (final prefix in _kEphemeralBuildPrefixes) {
+    if (normalized == prefix.substring(0, prefix.length - 1) ||
+        normalized.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Compiles a glob / `<placeholder>` / `$VAR` path pattern into an anchored regular expression
+/// matched against real repository entries so broken suffixes/prefixes like
+/// `lib/src/l10n/app_nonexistent_*.dart`, `rust/src/**/fake.rs`, or `test/<suite>_bad.dart` fail.
+RegExp _compileRepoGlobPattern(String pattern) {
+  var p = pattern;
+  if (p.endsWith('/') && p.length > 1) {
+    p = p.substring(0, p.length - 1);
+  }
+  final buf = StringBuffer('^');
+  int i = 0;
+  while (i < p.length) {
+    if (p.startsWith('/**/', i)) {
+      buf.write('(?:/|/.+/)');
+      i += 4;
+      continue;
+    }
+    if (p.startsWith('/**', i) && i + 3 == p.length) {
+      buf.write('/.+');
+      i += 3;
+      continue;
+    }
+    if (p.startsWith('**', i)) {
+      buf.write('.*');
+      i += 2;
+      continue;
+    }
+    final ch = p[i];
+    if (ch == '*') {
+      buf.write('[^/]*');
+      i++;
+      continue;
+    }
+    if (ch == '?') {
+      buf.write('[^/]');
+      i++;
+      continue;
+    }
+    if (ch == '<') {
+      final closeIdx = p.indexOf('>', i + 1);
+      if (closeIdx != -1) {
+        buf.write('[^/]+');
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    if (ch == r'$') {
+      if (i + 1 < p.length && p[i + 1] == '{') {
+        final closeBrace = p.indexOf('}', i + 2);
+        if (closeBrace != -1) {
+          buf.write('[^/]+');
+          i = closeBrace + 1;
+          continue;
+        }
+      } else {
+        final varMatch = RegExp(r'^\$[A-Za-z_][A-Za-z0-9_]*')
+            .firstMatch(p.substring(i));
+        if (varMatch != null) {
+          buf.write('[^/]+');
+          i += varMatch.group(0)!.length;
+          continue;
+        }
+      }
+    }
+    buf.write(RegExp.escape(ch));
+    i++;
+  }
+  buf.write(r'$');
+  return RegExp(buf.toString());
+}
+
+bool _isExemptSiblingS3nomiTarget(String target) {
+  final norm = target.trim().replaceAll('\\', '/').split('#').first;
+  final m = RegExp(r'^(?:\.\./){1,3}s3nomi(?:/(.*))?$').firstMatch(norm);
+  if (m == null) return false;
+  final rest = m.group(1);
+  if (rest == null || rest.isEmpty) return true;
+  final trimmedRest = rest.endsWith('/') && rest.length > 1
+      ? rest.substring(0, rest.length - 1)
+      : rest;
+  final segs = trimmedRest.split('/');
+  return !segs.any((s) => s.isEmpty || s == '.' || s == '..');
+}
+
+void _verifyCandidateRepoPath({
+  required Directory repoRoot,
+  required String docName,
+  required int lineNumber,
+  required String rawToken,
+  required List<String> errors,
+  bool isExplicitLinkDestination = false,
+}) {
+  if (_isExemptSiblingS3nomiTarget(rawToken)) {
+    return;
+  }
+  final normalized = _normalizeDocRepoCandidate(
+    rawToken,
+    isExplicitLinkDestination: isExplicitLinkDestination,
+  );
+  if (normalized.isEmpty || _isEphemeralBuildPath(normalized)) {
+    return;
+  }
+
+  if (normalized.startsWith('/')) {
+    errors.add(
+      '$docName:$lineNumber root-leading slash path "$rawToken" is not a valid relative repository path',
+    );
+    return;
+  }
+
+  final segTarget = normalized.endsWith('/') && normalized.length > 1
+      ? normalized.substring(0, normalized.length - 1)
+      : normalized;
+  final segments = segTarget.split('/');
+  if (segments.any((s) => s.isEmpty || s == '.' || s == '..')) {
+    errors.add(
+      '$docName:$lineNumber disallowed empty/dot/parent traversal in path "$rawToken"',
+    );
+    return;
+  }
+
+  for (final expanded in _expandBraceExpressions(normalized)) {
+    if (_isEphemeralBuildPath(expanded)) continue;
+
+    final withoutShellVars = expanded.replaceAll(
+      RegExp(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}'),
+      '',
+    );
+    if (withoutShellVars.contains('{') || withoutShellVars.contains('}')) {
+      errors.add(
+        '$docName:$lineNumber unbalanced brace expression in path "$rawToken"',
+      );
+      continue;
+    }
+
+    final dynamicIdx = expanded.indexOf(RegExp(r'[*?<$]'));
+    if (dynamicIdx != -1) {
+      final beforeDynamic = expanded.substring(0, dynamicIdx);
+      final lastSlash = beforeDynamic.lastIndexOf('/');
+      final staticDirRel = lastSlash == -1
+          ? ''
+          : beforeDynamic.substring(0, lastSlash);
+      if (staticDirRel.isEmpty) {
+        errors.add(
+          '$docName:$lineNumber wildcard/template path "$rawToken" lacks a concrete directory prefix',
+        );
+        continue;
+      }
+      final index = _getRepoEntryIndex(repoRoot);
+      if (!index.directories.contains(staticDirRel)) {
+        errors.add(
+          '$docName:$lineNumber directory "$staticDirRel" (from "$rawToken") does not exist',
+        );
+        continue;
+      }
+
+      final globRegex = _compileRepoGlobPattern(expanded);
+      final candidatePool = expanded.endsWith('/')
+          ? index.directories
+          : index.allEntries;
+      final hasMatch = candidatePool.any(globRegex.hasMatch);
+      if (!hasMatch) {
+        errors.add(
+          '$docName:$lineNumber pattern "$expanded" (from "$rawToken") matched 0 repository paths',
+        );
+      }
+      continue;
+    }
+
+    final trimmed = expanded.endsWith('/') && expanded.length > 1
+        ? expanded.substring(0, expanded.length - 1)
+        : expanded;
+    final resolvedPath = '${repoRoot.path}/$trimmed';
+    final entityType = FileSystemEntity.typeSync(
+      resolvedPath,
+      followLinks: false,
+    );
+    if (entityType == FileSystemEntityType.notFound) {
+      errors.add(
+        '$docName:$lineNumber referenced path "$expanded" (from "$rawToken") does not exist',
+      );
+    } else if (expanded.endsWith('/') &&
+        entityType != FileSystemEntityType.directory) {
+      errors.add(
+        '$docName:$lineNumber trailing-slash path "$expanded" is not a directory',
+      );
+    }
+  }
+}
+
+void _verifyMarkdownLinkDestination({
+  required Directory repoRoot,
+  required String docName,
+  required int lineNumber,
+  required String rawDestination,
+  required List<String> errors,
+}) {
+  final target = rawDestination.trim();
+  if (target.isEmpty ||
+      target.startsWith('#') ||
+      target.startsWith('http://') ||
+      target.startsWith('https://') ||
+      target.startsWith('mailto:') ||
+      _isExemptSiblingS3nomiTarget(target)) {
+    return;
+  }
+  final hashIdx = target.indexOf('#');
+  final pathOnly = hashIdx == -1 ? target : target.substring(0, hashIdx);
+  if (RegExp(r'[*?{}<>$]').hasMatch(pathOnly)) {
+    errors.add(
+      '$docName:$lineNumber clickable Markdown link destination "$target" must not contain globs, braces, or placeholders',
+    );
+    return;
+  }
+  _verifyCandidateRepoPath(
+    repoRoot: repoRoot,
+    docName: docName,
+    lineNumber: lineNumber,
+    rawToken: target,
+    errors: errors,
+    isExplicitLinkDestination: true,
+  );
+}
+
+/// Consumes optional whitespace and an optional CommonMark §6.3 `"..."` / `'...'` / `(...)`
+/// link title starting immediately after a parsed inline link destination, returning the
+/// index of the closing `')'` of `[label](...)`, or `-1` if invalid trailing text is present.
+int _consumeOptionalLinkTitleAndClosingParen(String prose, int afterDest) {
+  if (afterDest < prose.length && prose[afterDest] == ')') {
+    return afterDest;
+  }
+  if (afterDest >= prose.length ||
+      (prose[afterDest] != ' ' &&
+          prose[afterDest] != '\t' &&
+          prose[afterDest] != '\n')) {
+    return -1;
+  }
+  int rest = afterDest;
+  while (rest < prose.length &&
+      (prose[rest] == ' ' || prose[rest] == '\t' || prose[rest] == '\n')) {
+    rest++;
+  }
+  if (rest < prose.length && prose[rest] == ')') {
+    return rest;
+  }
+  if (rest < prose.length &&
+      (prose[rest] == '"' || prose[rest] == "'" || prose[rest] == '(')) {
+    final openDelim = prose[rest];
+    final closeQuote = openDelim == '(' ? ')' : openDelim;
+    rest++;
+    while (rest < prose.length && prose[rest] != closeQuote) {
+      if (prose[rest] == r'\') {
+        rest += 2;
+        continue;
+      }
+      if (openDelim == '(' && prose[rest] == '(') {
+        return -1;
+      }
+      rest++;
+    }
+    if (rest >= prose.length || prose[rest] != closeQuote) {
+      return -1;
+    }
+    rest++;
+    while (rest < prose.length &&
+        (prose[rest] == ' ' || prose[rest] == '\t' || prose[rest] == '\n')) {
+      rest++;
+    }
+    if (rest < prose.length && prose[rest] == ')') {
+      return rest;
+    }
+  }
+  return -1;
+}
+
+final RegExp _kHtmlHrefTagPattern = RegExp(
+  r'<(?:a|area|link)\b(?:[^>"'
+  "'"
+  r']|"[^"]*"|'
+  "'[^']*'"
+  r')*?\bhref\s*=\s*(?:"([^"]*)"|'
+  "'([^']*)'"
+  r'|([^\s>"'
+  "'"
+  r']+))',
+  caseSensitive: false,
+);
+
+final RegExp _kHtmlSrcTagPattern = RegExp(
+  r'<(?:img|source|video|audio|iframe|embed)\b(?:[^>"'
+  "'"
+  r']|"[^"]*"|'
+  "'[^']*'"
+  r')*?\bsrc\s*=\s*(?:"([^"]*)"|'
+  "'([^']*)'"
+  r'|([^\s>"'
+  "'"
+  r']+))',
+  caseSensitive: false,
+);
+
+final RegExp _kHtmlSrcsetTagPattern = RegExp(
+  r'<(?:img|source)\b(?:[^>"'
+  "'"
+  r']|"[^"]*"|'
+  "'[^']*'"
+  r')*?\bsrcset\s*=\s*(?:"([^"]*)"|'
+  "'([^']*)'"
+  r')',
+  caseSensitive: false,
+);
+
+/// Parses inline `[label](dest)` and image `![alt](dest)` links as well as raw HTML
+/// `<a href="...">` / `<img src="...">` links across (possibly multi-line) prose.
+void _scanMarkdownLinksInProseBlock({
+  required Directory repoRoot,
+  required String docName,
+  required String prose,
+  required List<int> offsetLineNumbers,
+  required Map<String, ({String destination, int lineNumber})> refDefinitions,
+  required List<({String refKey, int lineNumber})> unresolvedRefs,
+  required List<String> errors,
+  bool scanRawHtmlLinks = true,
+}) {
+  int lineAt(int offset) {
+    if (offsetLineNumbers.isEmpty) return 1;
+    final clamped = offset.clamp(0, offsetLineNumbers.length - 1);
+    return offsetLineNumbers[clamped];
+  }
+
+  // Mask inline HTML comments (`<!-- ... -->`) with equal-length spaces so `offsetLineNumbers` stays 1:1.
+  prose = prose.replaceAllMapped(
+    RegExp(r'<!--[\s\S]*?-->'),
+    (m) => ' ' * (m.end - m.start),
+  );
+
+  if (scanRawHtmlLinks) {
+    for (final pattern in <RegExp>[_kHtmlHrefTagPattern, _kHtmlSrcTagPattern]) {
+      for (final m in pattern.allMatches(prose)) {
+        final rawAttr = (m.group(1) ?? m.group(2) ?? m.group(3) ?? '')
+            .replaceAll('&amp;', '&');
+        _verifyMarkdownLinkDestination(
+          repoRoot: repoRoot,
+          docName: docName,
+          lineNumber: lineAt(m.start),
+          rawDestination: rawAttr,
+          errors: errors,
+        );
+      }
+    }
+    for (final m in _kHtmlSrcsetTagPattern.allMatches(prose)) {
+      final rawSrcset = (m.group(1) ?? m.group(2) ?? '').replaceAll(
+        '&amp;',
+        '&',
+      );
+      for (final entry in rawSrcset.split(',')) {
+        final trimmed = entry.trim();
+        if (trimmed.isEmpty) continue;
+        final urlPart = trimmed.split(RegExp(r'\s+')).first;
+        _verifyMarkdownLinkDestination(
+          repoRoot: repoRoot,
+          docName: docName,
+          lineNumber: lineAt(m.start),
+          rawDestination: urlPart,
+          errors: errors,
+        );
+      }
+    }
+  }
+
+  int i = 0;
+  while (i < prose.length) {
+    if (prose[i] == r'\') {
+      i += 2;
+      continue;
+    }
+    int bracketStart = -1;
+    if (prose[i] == '!' && i + 1 < prose.length && prose[i + 1] == '[') {
+      bracketStart = i + 1;
+    } else if (prose[i] == '[') {
+      bracketStart = i;
+    }
+    if (bracketStart == -1) {
+      i++;
+      continue;
+    }
+
+    final linkLine = lineAt(i);
+    int depth = 0;
+    int closeBracket = -1;
+    for (int j = bracketStart; j < prose.length; j++) {
+      if (prose[j] == r'\') {
+        j++;
+        continue;
+      }
+      if (prose[j] == '[') {
+        depth++;
+      } else if (prose[j] == ']') {
+        depth--;
+        if (depth == 0) {
+          closeBracket = j;
+          break;
+        }
+      }
+    }
+    if (closeBracket == -1) {
+      i = bracketStart + 1;
+      continue;
+    }
+
+    final afterClose = closeBracket + 1;
+    if (afterClose < prose.length && prose[afterClose] == '(') {
+      int pos = afterClose + 1;
+      while (pos < prose.length &&
+          (prose[pos] == ' ' || prose[pos] == '\t' || prose[pos] == '\n')) {
+        pos++;
+      }
+      String? destination;
+      int endParen = -1;
+      if (pos < prose.length && prose[pos] == '<') {
+        int k = pos + 1;
+        int closeAngle = -1;
+        while (k < prose.length) {
+          if (prose[k] == r'\') {
+            k += 2;
+            continue;
+          }
+          if (prose[k] == '\n' || prose[k] == '\r' || prose[k] == '<') {
+            break;
+          }
+          if (prose[k] == '>') {
+            closeAngle = k;
+            break;
+          }
+          k++;
+        }
+        if (closeAngle != -1) {
+          destination = prose.substring(pos + 1, closeAngle);
+          endParen = _consumeOptionalLinkTitleAndClosingParen(
+            prose,
+            closeAngle + 1,
+          );
+        }
+      } else {
+        final destStart = pos;
+        int parenDepth = 0;
+        while (pos < prose.length) {
+          final ch = prose[pos];
+          if (ch == r'\') {
+            pos += 2;
+            continue;
+          }
+          if (ch == '(') {
+            parenDepth++;
+            pos++;
+            continue;
+          }
+          if (ch == ')') {
+            if (parenDepth == 0) {
+              destination = prose.substring(destStart, pos);
+              endParen = pos;
+              break;
+            }
+            parenDepth--;
+            pos++;
+            continue;
+          }
+          if (ch == ' ' || ch == '\t' || ch == '\n') {
+            destination = prose.substring(destStart, pos);
+            endParen = _consumeOptionalLinkTitleAndClosingParen(prose, pos);
+            break;
+          }
+          pos++;
+        }
+      }
+
+      if (destination != null && endParen != -1) {
+        _verifyMarkdownLinkDestination(
+          repoRoot: repoRoot,
+          docName: docName,
+          lineNumber: linkLine,
+          rawDestination: destination,
+          errors: errors,
+        );
+        // Recursively scan nested image/link syntax inside outer clickable badge labels
+        // such as `[![Diagram](web/missing.svg)](https://s3nomi.net)`.
+        if (prose[i] != '!' && closeBracket > bracketStart + 1) {
+          _scanMarkdownLinksInProseBlock(
+            repoRoot: repoRoot,
+            docName: docName,
+            prose: prose.substring(bracketStart + 1, closeBracket),
+            offsetLineNumbers: offsetLineNumbers.sublist(
+              bracketStart + 1,
+              closeBracket,
+            ),
+            refDefinitions: refDefinitions,
+            unresolvedRefs: unresolvedRefs,
+            errors: errors,
+            scanRawHtmlLinks: false,
+          );
+        }
+        i = endParen + 1;
+        continue;
+      }
+    } else if (afterClose < prose.length && prose[afterClose] == '[') {
+      final closeRef = prose.indexOf(']', afterClose + 1);
+      if (closeRef != -1 &&
+          !prose.substring(afterClose + 1, closeRef).contains('[')) {
+        final rawRef = prose.substring(afterClose + 1, closeRef).trim();
+        final effectiveLabel = rawRef.isEmpty
+            ? prose.substring(bracketStart + 1, closeBracket).trim()
+            : rawRef;
+        if (effectiveLabel.isNotEmpty) {
+          unresolvedRefs.add((
+            refKey: effectiveLabel.toLowerCase().replaceAll(
+              RegExp(r'\s+'),
+              ' ',
+            ),
+            lineNumber: linkLine,
+          ));
+        }
+        if (prose[i] != '!' && closeBracket > bracketStart + 1) {
+          _scanMarkdownLinksInProseBlock(
+            repoRoot: repoRoot,
+            docName: docName,
+            prose: prose.substring(bracketStart + 1, closeBracket),
+            offsetLineNumbers: offsetLineNumbers.sublist(
+              bracketStart + 1,
+              closeBracket,
+            ),
+            refDefinitions: refDefinitions,
+            unresolvedRefs: unresolvedRefs,
+            errors: errors,
+            scanRawHtmlLinks: false,
+          );
+        }
+        i = closeRef + 1;
+        continue;
+      }
+    }
+
+    i = bracketStart + 1;
+  }
+}
+
+/// Scans `markdown` for broken relative Markdown links (`[label](target)`, `![alt](target)`,
+/// and `[ref]: target` definitions) and nonexistent repository paths (`lib/...`, `rust/...`,
+/// `rust_builder/...`, `test/...`, `integration_test/...`, `test_driver/...`, `tool/...`,
+/// `scripts/...`, `deploy/...`, `web/...`, `ios/...`, `macos/...`, `android/...`, `linux/...`,
+/// `windows/...`, `.github/...`) across inline backticks and fenced code blocks (`30.22`).
+List<String> collectBrokenMarkdownDocPaths({
+  required Directory repoRoot,
+  required String docName,
+  required String markdown,
+}) {
+  final errors = <String>[];
+  final lines = const LineSplitter().convert(markdown);
+  String? activeFenceMarker;
+  int activeFenceQuoteDepth = 0;
+
+  final rawParagraphBuffer = StringBuffer();
+  final rawParagraphLineOffsets = <int>[];
+  int? currentProseQuoteDepth;
+  final refDefinitions = <String, ({String destination, int lineNumber})>{};
+  final referencedKeys = <({String refKey, int lineNumber})>[];
+
+  void flushProseParagraph() {
+    if (rawParagraphLineOffsets.isEmpty) return;
+    var rawParagraph = rawParagraphBuffer.toString();
+    var paragraphLineOffsets = List<int>.from(rawParagraphLineOffsets);
+
+    int? tryMatchLineEnd(String s, int from) {
+      int p = from;
+      while (p < s.length && (s[p] == ' ' || s[p] == '\t')) {
+        p++;
+      }
+      if (p == s.length) return p;
+      if (s[p] == '\n') return p + 1;
+      return null;
+    }
+
+    int? tryConsumeTitleToLineEnd(String s, int titleStart) {
+      if (titleStart >= s.length) return null;
+      final openDelim = s[titleStart];
+      if (openDelim != '"' && openDelim != "'" && openDelim != '(') {
+        return null;
+      }
+      final closeDelim = openDelim == '(' ? ')' : openDelim;
+      int t = titleStart + 1;
+      while (t < s.length && s[t] != closeDelim) {
+        if (s[t] == r'\') {
+          t += 2;
+          continue;
+        }
+        if (openDelim == '(' && s[t] == '(') {
+          return null;
+        }
+        t++;
+      }
+      if (t >= s.length || s[t] != closeDelim) return null;
+      return tryMatchLineEnd(s, t + 1);
+    }
+
+    // CommonMark §4.7: consume leading link reference definitions (`[label]: dest "title"`),
+    // including multi-line labels/destinations/titles and spaced `<...>` destinations.
+    int defStart = 0;
+    while (defStart < rawParagraph.length) {
+      int p = defStart;
+      int indent = 0;
+      while (p < rawParagraph.length && rawParagraph[p] == ' ' && indent < 3) {
+        p++;
+        indent++;
+      }
+      if (p >= rawParagraph.length ||
+          rawParagraph[p] != '[' ||
+          (p + 1 < rawParagraph.length && rawParagraph[p + 1] == '^')) {
+        break;
+      }
+      int k = p + 1;
+      int closeLabel = -1;
+      while (k < rawParagraph.length) {
+        if (rawParagraph[k] == r'\') {
+          k += 2;
+          continue;
+        }
+        if (rawParagraph[k] == '[') break;
+        if (rawParagraph[k] == ']') {
+          closeLabel = k;
+          break;
+        }
+        k++;
+      }
+      if (closeLabel == -1 ||
+          closeLabel + 1 >= rawParagraph.length ||
+          rawParagraph[closeLabel + 1] != ':') {
+        break;
+      }
+      final normLabel = rawParagraph
+          .substring(p + 1, closeLabel)
+          .trim()
+          .toLowerCase()
+          .replaceAll(RegExp(r'\s+'), ' ');
+      if (normLabel.isEmpty || normLabel.length > 999) {
+        break;
+      }
+
+      int pos = closeLabel + 2;
+      while (pos < rawParagraph.length &&
+          (rawParagraph[pos] == ' ' || rawParagraph[pos] == '\t')) {
+        pos++;
+      }
+      if (pos < rawParagraph.length && rawParagraph[pos] == '\n') {
+        pos++;
+        while (pos < rawParagraph.length &&
+            (rawParagraph[pos] == ' ' || rawParagraph[pos] == '\t')) {
+          pos++;
+        }
+      }
+      if (pos >= rawParagraph.length || rawParagraph[pos] == '\n') {
+        break;
+      }
+
+      final destLine = paragraphLineOffsets[pos];
+      String? dest;
+      int afterDest = -1;
+      if (rawParagraph[pos] == '<') {
+        int d = pos + 1;
+        int closeAngle = -1;
+        while (d < rawParagraph.length) {
+          if (rawParagraph[d] == r'\') {
+            d += 2;
+            continue;
+          }
+          if (rawParagraph[d] == '\n' ||
+              rawParagraph[d] == '\r' ||
+              rawParagraph[d] == '<') {
+            break;
+          }
+          if (rawParagraph[d] == '>') {
+            closeAngle = d;
+            break;
+          }
+          d++;
+        }
+        if (closeAngle == -1) break;
+        dest = rawParagraph.substring(pos + 1, closeAngle);
+        afterDest = closeAngle + 1;
+      } else {
+        int d = pos;
+        int parenDepth = 0;
+        bool invalidParen = false;
+        while (d < rawParagraph.length) {
+          final ch = rawParagraph[d];
+          if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') break;
+          if (ch == r'\') {
+            d += 2;
+            continue;
+          }
+          if (ch == '(') {
+            parenDepth++;
+          } else if (ch == ')') {
+            if (parenDepth == 0) {
+              invalidParen = true;
+              break;
+            }
+            parenDepth--;
+          }
+          d++;
+        }
+        if (invalidParen || parenDepth != 0 || d == pos) break;
+        dest = rawParagraph.substring(pos, d);
+        afterDest = d;
+      }
+
+      int? nextStart;
+      final lineEndAfterDest = tryMatchLineEnd(rawParagraph, afterDest);
+      if (lineEndAfterDest != null) {
+        nextStart = lineEndAfterDest;
+        if (lineEndAfterDest < rawParagraph.length) {
+          int tPos = lineEndAfterDest;
+          while (tPos < rawParagraph.length &&
+              (rawParagraph[tPos] == ' ' || rawParagraph[tPos] == '\t')) {
+            tPos++;
+          }
+          final endWithNextLineTitle = tryConsumeTitleToLineEnd(
+            rawParagraph,
+            tPos,
+          );
+          if (endWithNextLineTitle != null) {
+            nextStart = endWithNextLineTitle;
+          }
+        }
+      } else if (afterDest < rawParagraph.length &&
+          (rawParagraph[afterDest] == ' ' || rawParagraph[afterDest] == '\t')) {
+        int tPos = afterDest;
+        while (tPos < rawParagraph.length &&
+            (rawParagraph[tPos] == ' ' || rawParagraph[tPos] == '\t')) {
+          tPos++;
+        }
+        nextStart = tryConsumeTitleToLineEnd(rawParagraph, tPos);
+      }
+
+      if (nextStart == null) break;
+
+      refDefinitions.putIfAbsent(
+        normLabel,
+        () => (destination: dest!, lineNumber: paragraphLineOffsets[p]),
+      );
+      _verifyMarkdownLinkDestination(
+        repoRoot: repoRoot,
+        docName: docName,
+        lineNumber: destLine,
+        rawDestination: dest,
+        errors: errors,
+      );
+      defStart = nextStart;
+    }
+
+    if (defStart >= rawParagraph.length) {
+      rawParagraphBuffer.clear();
+      rawParagraphLineOffsets.clear();
+      currentProseQuoteDepth = null;
+      return;
+    }
+    if (defStart > 0) {
+      rawParagraph = rawParagraph.substring(defStart);
+      paragraphLineOffsets = paragraphLineOffsets.sublist(defStart);
+    }
+
+    final proseOnlyBuffer = StringBuffer();
+    final proseOnlyLineOffsets = <int>[];
+
+    // CommonMark §2.4 & §6.1: process backslash escapes and multi-line inline code spans
+    // across the full paragraph before scanning `[label](dest)` / `![alt](dest)` links.
+    int pos = 0;
+    while (pos < rawParagraph.length) {
+      final lineNum = paragraphLineOffsets[pos];
+      if (rawParagraph[pos] == r'\' && pos + 1 < rawParagraph.length) {
+        proseOnlyBuffer.write(rawParagraph.substring(pos, pos + 2));
+        proseOnlyLineOffsets.add(lineNum);
+        proseOnlyLineOffsets.add(paragraphLineOffsets[pos + 1]);
+        pos += 2;
+        continue;
+      }
+      if (rawParagraph[pos] != '`') {
+        proseOnlyBuffer.write(rawParagraph[pos]);
+        proseOnlyLineOffsets.add(lineNum);
+        pos++;
+        continue;
+      }
+
+      int tickLen = 1;
+      while (pos + tickLen < rawParagraph.length &&
+          rawParagraph[pos + tickLen] == '`') {
+        tickLen++;
+      }
+      final closeTick = _findExactBacktickRun(
+        rawParagraph,
+        pos + tickLen,
+        tickLen,
+      );
+      if (closeTick == -1) {
+        for (int k = 0; k < tickLen; k++) {
+          proseOnlyBuffer.write('`');
+          proseOnlyLineOffsets.add(paragraphLineOffsets[pos + k]);
+        }
+        pos += tickLen;
+        continue;
+      }
+
+      final spanStart = pos + tickLen;
+      final codeSpan = rawParagraph.substring(spanStart, closeTick);
+      for (final extracted in _extractRepoPathTokensWithOffsets(codeSpan)) {
+        final tokenLine = paragraphLineOffsets[spanStart + extracted.offset];
+        _verifyCandidateRepoPath(
+          repoRoot: repoRoot,
+          docName: docName,
+          lineNumber: tokenLine,
+          rawToken: extracted.token,
+          errors: errors,
+        );
+      }
+      proseOnlyBuffer.write(' ');
+      proseOnlyLineOffsets.add(lineNum);
+      pos = closeTick + tickLen;
+    }
+
+    _scanMarkdownLinksInProseBlock(
+      repoRoot: repoRoot,
+      docName: docName,
+      prose: proseOnlyBuffer.toString(),
+      offsetLineNumbers: proseOnlyLineOffsets,
+      refDefinitions: refDefinitions,
+      unresolvedRefs: referencedKeys,
+      errors: errors,
+    );
+    rawParagraphBuffer.clear();
+    rawParagraphLineOffsets.clear();
+    currentProseQuoteDepth = null;
+  }
+
+  for (int idx = 0; idx < lines.length; idx++) {
+    final lineNumber = idx + 1;
+    final line = lines[idx];
+
+    final quotePrefixMatch = RegExp(r'^\s*(?:>\s*)*').firstMatch(line)!;
+    final quotePrefix = quotePrefixMatch.group(0)!;
+    final quoteDepth = '>'.allMatches(quotePrefix).length;
+    final unquotedLine = quoteDepth > 0
+        ? line.substring(quotePrefix.length)
+        : line;
+
+    // CommonMark §5.1: exiting a blockquote container automatically closes any unclosed
+    // fenced code block that was opened inside that deeper blockquote.
+    if (activeFenceMarker != null && quoteDepth < activeFenceQuoteDepth) {
+      activeFenceMarker = null;
+      activeFenceQuoteDepth = 0;
+    }
+
+    if (activeFenceMarker == null) {
+      // CommonMark §4.5 + list/blockquote containers: backtick fences cannot contain
+      // backticks in their info string (otherwise ` ```code``` ` is a single-line inline code span).
+      final backtickFence = RegExp(r'^\s*(`{3,})([^`]*)$')
+          .firstMatch(unquotedLine);
+      final tildeFence = RegExp(r'^\s*(~{3,})(.*)$').firstMatch(unquotedLine);
+      final openMarker = backtickFence?.group(1) ?? tildeFence?.group(1);
+      if (openMarker != null) {
+        flushProseParagraph();
+        activeFenceMarker = openMarker;
+        activeFenceQuoteDepth = quoteDepth;
+        continue;
+      }
+    } else {
+      final fenceChar = activeFenceMarker[0];
+      if (quoteDepth == activeFenceQuoteDepth &&
+          RegExp(
+            '^\\s*${RegExp.escape(fenceChar)}{${activeFenceMarker.length},}\\s*\$',
+          ).hasMatch(unquotedLine)) {
+        activeFenceMarker = null;
+        activeFenceQuoteDepth = 0;
+        continue;
+      }
+      for (final token in _extractRepoPathTokens(unquotedLine)) {
+        _verifyCandidateRepoPath(
+          repoRoot: repoRoot,
+          docName: docName,
+          lineNumber: lineNumber,
+          rawToken: token,
+          errors: errors,
+        );
+      }
+      continue;
+    }
+
+    if (unquotedLine.trim().isEmpty) {
+      flushProseParagraph();
+      continue;
+    }
+
+    if (currentProseQuoteDepth != null &&
+        currentProseQuoteDepth != quoteDepth) {
+      flushProseParagraph();
+    }
+
+    final isThematicBreak = RegExp(r'^ {0,3}(?:[-*_]\s*){3,}$')
+        .hasMatch(unquotedLine);
+    if (isThematicBreak) {
+      flushProseParagraph();
+      continue;
+    }
+
+    final isAtxHeading = RegExp(r'^ {0,3}#{1,6}(?:\s|$)')
+        .hasMatch(unquotedLine);
+    final isNewListItem = RegExp(r'^\s*(?:[-*+]|\d+[.)])\s+')
+        .hasMatch(unquotedLine);
+    final isTableRow = unquotedLine.trimLeft().startsWith('|');
+    if (isAtxHeading || isNewListItem || isTableRow) {
+      flushProseParagraph();
+    }
+
+    currentProseQuoteDepth = quoteDepth;
+    if (rawParagraphLineOffsets.isNotEmpty) {
+      rawParagraphBuffer.write('\n');
+      rawParagraphLineOffsets.add(lineNumber);
+    }
+    rawParagraphBuffer.write(unquotedLine);
+    for (int k = 0; k < unquotedLine.length; k++) {
+      rawParagraphLineOffsets.add(lineNumber);
+    }
+    if (isAtxHeading || isTableRow) {
+      flushProseParagraph();
+    }
+  }
+
+  flushProseParagraph();
+
+  for (final ref in referencedKeys) {
+    if (!refDefinitions.containsKey(ref.refKey)) {
+      errors.add(
+        '$docName:${ref.lineNumber} undefined Markdown link reference "[${ref.refKey}]"',
+      );
+    }
+  }
+
+  final indexed = <(int line, int order, String msg)>[];
+  final prefixLen = docName.length + 1;
+  for (int idx = 0; idx < errors.length; idx++) {
+    final msg = errors[idx];
+    int parsedLine = 0;
+    if (msg.startsWith('$docName:')) {
+      final spaceIdx = msg.indexOf(' ', prefixLen);
+      if (spaceIdx != -1) {
+        parsedLine = int.tryParse(msg.substring(prefixLen, spaceIdx)) ?? 0;
+      }
+    }
+    indexed.add((parsedLine, idx, msg));
+  }
+  indexed.sort((a, b) {
+    final cmp = a.$1.compareTo(b.$1);
+    return cmp != 0 ? cmp : a.$2.compareTo(b.$2);
+  });
+  return indexed.map((e) => e.$3).toList();
+}
+
 void main() {
   group('Build, FRB Codegen, SDK/Import Rules & CI/CD Hygiene', () {
     test('1. Hermetic rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
@@ -1635,6 +2878,177 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(privacyDoc, contains('CA92.1'));
       expect(agentDoc, isNot(contains('maximum: 16384` WASM pages')));
       expect(agentDoc, contains('`maximum: 4096` WASM pages = `256 MiB`'));
+    });
+
+    test('30.22: AGENT.md, README.md, CONTRIBUTING.md, SETUP.md, and SPECIFICATION.md contain zero broken Markdown links or nonexistent repo paths', () {
+      final repoRoot = Directory.current;
+      const docsToVerify = <String>[
+        'AGENT.md',
+        'README.md',
+        'CONTRIBUTING.md',
+        'SETUP.md',
+        'SPECIFICATION.md',
+      ];
+
+      final allBroken = <String>[];
+      for (final docPath in docsToVerify) {
+        final docFile = File('${repoRoot.path}/$docPath');
+        expect(
+          docFile.existsSync(),
+          isTrue,
+          reason: 'Missing required engineering doc $docPath',
+        );
+        allBroken.addAll(
+          collectBrokenMarkdownDocPaths(
+            repoRoot: repoRoot,
+            docName: docPath,
+            markdown: docFile.readAsStringSync(),
+          ),
+        );
+      }
+      expect(
+        allBroken,
+        isEmpty,
+        reason:
+            'Documentation references nonexistent repository paths:\n${allBroken.join('\n')}',
+      );
+
+      // Self-test `collectBrokenMarkdownDocPaths` against synthetic valid & adversarial broken Markdown cases.
+      const validSample = '''
+See [`AGENT.md`](AGENT.md#2-authoritative-module-map), [spec](<SPECIFICATION.md> "Spec (v3)"), [setup](SETUP.md 'Setup Guide'),
+and [multi-line
+wrapped label][contributing-ref], [readme-multiline-ref], plus ![icon](web/favicon.png) and <a href="README.md">HTML link</a> <img src="web/favicon.png" alt="icon"> <!-- [ignored](fake_in_comment.md) <a href="fake_in_comment.md"> -->.
+Inline paths: `lib/main.dart`, `lib/src/l10n/app_{en,es}.arb`, `rust/src/{api/{mod,drm},drm/mod}.rs`,
+`rust/src/crypto_v3/header.rs:6-31`, `integration_test/*.dart`, `lib/src/rust/**`, `test/<suite>_test.dart`,
+`tool/\${SCRIPT}.sh`, `lib/src/\${SUBDIR}/{l10n,app_localizations}.dart`,
+`rust_builder/cargokit/LICENSE`, ```flutter test test/repo_hygiene_test.dart```, `<img src="nonexistent_in_code.png">`,
+wrapped code span: `flutter test
+test/repo_hygiene_test.dart [not_a_link](fake.md)`, escaped tick \\` and [![badge](web/favicon.png)](https://s3nomi.net).
+Allowed external/ephemeral: [S3nomi](https://s3nomi.net), `../s3nomi/Cargo.toml`, `build/web/`, `rust/target/dev-ffi/librust_lib_s3nomi_app.so`.
+
+[contributing-ref]: CONTRIBUTING.md 'Contributing Rules'
+[readme-multiline-ref]:
+  <README.md>
+  "README (v3)"
+
+- Indented list fence:
+    ```dart
+    final f = File('lib/main.dart');
+    ```
+> [!TIP]
+> ```bash
+> ./tool/dev.sh quick test/repo_hygiene_test.dart
+> ./scripts/test_server.sh 9120 dev-tenant dev-bucket 50
+> ```
+''';
+      expect(
+        collectBrokenMarkdownDocPaths(
+          repoRoot: repoRoot,
+          docName: 'valid_sample.md',
+          markdown: validSample,
+        ),
+        isEmpty,
+      );
+
+      const brokenSample = '''
+```cargo test test/single_line_triple_tick_missing.dart```
+Broken after triple-tick inline: [ghost](lib/src/does_not_exist.dart)
+Broken image: ![diagram](web/missing_diagram.png)
+Broken angle + single-quote title: [bad](<NONEXISTENT_DOC.md> 'Title')
+Broken nested label + wrapped link: [see [1]
+details](lib/src/also_missing.dart)
+Broken Windows traversal: [evil](lib\\..\\secret.txt)
+Broken trailing parent traversal: [evil2](lib/..)
+Broken trailing dot link: [bad_dot](lib/main.dart.)
+Broken code parent traversal: `rust/src/..`
+Broken shell-var brace member: `lib/src/\${SUBDIR}/{l10n,missing_l10n}.dart`
+Broken CommonMark backtick desync: ``foo ``` bar`` [after_ticks](NONEXISTENT_AFTER_TICKS.md)
+Broken clickable glob link: [glob_link](integration_test/*.dart)
+Broken backtick in rust_builder: `rust_builder/cargokit/missing_script.sh`
+Broken nested brace member: `rust/src/{api/{mod,missing_mod},drm/mod}.rs`
+Broken wildcard prefix/suffix: `lib/src/l10n/app_nonexistent_*.dart`
+Broken recursive glob: `rust/src/**/completely_fake.rs`
+Broken placeholder pattern: `test/<suite>_bad_suffix.dart`
+Broken undefined reference: [dangling][no-such-ref]
+
+[broken-ref]: scripts/nonexistent_helper.sh
+
+- Indented list fence with missing path:
+    ```bash
+    flutter test test/nonexistent_indented_suite_test.dart
+    ```
+> ```bash
+> flutter test test/nonexistent_quoted_suite_test.dart
+> ```
+> ```bash
+> echo unclosed_blockquote_fence
+Link after unclosed blockquote fence: [post_quote](POST_QUOTE_MISSING.md)
+Broken nested badge image: [![Diagram](web/missing_badge.svg)](https://s3nomi.net)
+Broken wrapped inline code: `flutter test
+test/nonexistent_wrapped_code_test.dart`
+Broken after escaped backtick: \\` `lib/src/missing_after_escape.dart` [after_esc](MISSING_AFTER_ESC.md)
+Broken sibling traversal: [evil_sib](../s3nomi/../s3nomi_app/lib/missing_sib.dart)
+Broken root-slash link: [root_slash](/README.md)
+Broken double-slash link: [double_slash](lib//main.dart)
+Unclosed angle dest must not swallow next link: [ext](<https://s3nomi.net> unclosed
+See [after_unclosed_angle](lib/src/after_unclosed_angle_missing.dart)
+Shortcut to broken refs: [broken-multiline-ref] and [broken-spaced-ref]
+
+[broken-multiline-ref]:
+  lib/src/multiline_ref_missing.dart
+[broken-spaced-ref]: <docs/missing spaced file.md>
+
+Raw HTML links: <a title="a > b" href="lib/src/html_href_missing.dart">link</a> and <img src='web/html_img_missing.png'>
+''';
+      final detected = collectBrokenMarkdownDocPaths(
+        repoRoot: repoRoot,
+        docName: 'broken_sample.md',
+        markdown: brokenSample,
+      );
+      expect(detected.length, equals(34), reason: detected.join('\n'));
+      expect(
+        detected[0],
+        contains('test/single_line_triple_tick_missing.dart'),
+      );
+      expect(detected[1], contains('lib/src/does_not_exist.dart'));
+      expect(detected[2], contains('web/missing_diagram.png'));
+      expect(detected[3], contains('NONEXISTENT_DOC.md'));
+      expect(detected[4], contains('lib/src/also_missing.dart'));
+      expect(detected[5], contains('disallowed empty/dot/parent traversal'));
+      expect(detected[6], contains('disallowed empty/dot/parent traversal'));
+      expect(detected[7], contains('lib/main.dart.'));
+      expect(detected[8], contains('disallowed empty/dot/parent traversal'));
+      expect(detected[9], contains('missing_l10n.dart'));
+      expect(detected[10], contains('NONEXISTENT_AFTER_TICKS.md'));
+      expect(detected[11], contains('must not contain globs'));
+      expect(detected[12], contains('rust_builder/cargokit/missing_script.sh'));
+      expect(detected[13], contains('rust/src/api/missing_mod.rs'));
+      expect(detected[14], contains('lib/src/l10n/app_nonexistent_*.dart'));
+      expect(detected[15], contains('rust/src/**/completely_fake.rs'));
+      expect(detected[16], contains('test/<suite>_bad_suffix.dart'));
+      expect(detected[17], contains('no-such-ref'));
+      expect(detected[18], contains('scripts/nonexistent_helper.sh'));
+      expect(
+        detected[19],
+        contains('test/nonexistent_indented_suite_test.dart'),
+      );
+      expect(detected[20], contains('test/nonexistent_quoted_suite_test.dart'));
+      expect(detected[21], contains('POST_QUOTE_MISSING.md'));
+      expect(detected[22], contains('web/missing_badge.svg'));
+      expect(detected[23], contains('test/nonexistent_wrapped_code_test.dart'));
+      expect(detected[24], contains('lib/src/missing_after_escape.dart'));
+      expect(detected[25], contains('MISSING_AFTER_ESC.md'));
+      expect(detected[26], contains('disallowed empty/dot/parent traversal'));
+      expect(detected[27], contains('root-leading slash path'));
+      expect(detected[28], contains('disallowed empty/dot/parent traversal'));
+      expect(
+        detected[29],
+        contains('lib/src/after_unclosed_angle_missing.dart'),
+      );
+      expect(detected[30], contains('lib/src/multiline_ref_missing.dart'));
+      expect(detected[31], contains('docs/missing spaced file.md'));
+      expect(detected[32], contains('lib/src/html_href_missing.dart'));
+      expect(detected[33], contains('web/html_img_missing.png'));
     });
   });
 }

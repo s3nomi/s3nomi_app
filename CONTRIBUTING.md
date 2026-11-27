@@ -1,57 +1,71 @@
 # Contributing to `s3nomi_app`
 
-Thank you for your interest in contributing to **`s3nomi_app`**! This document outlines our architectural rules, code hygiene, and quality standards.
+Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, review [`AGENT.md`](AGENT.md) for the complete module map and change playbooks, and ensure your changes uphold the architectural, security, localization, and verification rules below.
 
 ---
 
-## 1. Core Architectural Mandates
+## 1. Core Architectural & Code Hygiene Mandates
 
-Before writing code, understand the architectural contract:
-
-1. **"Everything possible in Rust code, Flutter handles UI only."**
-   - Zero business, cryptographic, session, or validation logic in Dart.
-   - All state, quota calculations, formatting, layout preferences, and crypto live in `rust/src/api/`.
-   - Dart views are strictly presentation and input dispatchers.
-2. **Zero-Knowledge by Design:**
-   - Plaintext data must never be transmitted over the network unencrypted.
-   - Payloads must satisfy Shannon entropy $H \ge 7.9$ bits/byte before transmission.
-   - Cryptographic keys must be zeroized in memory immediately after use (`zeroize::Zeroize`).
-   - Fresh 12-byte CSPRNG nonces must be generated for every encryption operation. Static nonce reuse is forbidden.
-3. **Zero Layout Overflows under $2.0\times$ Font Magnification:**
-   - Every layout must be responsive and fluid.
-   - Hardcoded pixel heights that constrain text are forbidden.
-   - Use `Wrap`, `Flexible`, `SingleChildScrollView`, and adaptive flex layouts.
-4. **Accessible Touch Targets:**
-   - Every interactive element (buttons, tabs, icon buttons, list tiles) must meet or exceed **$48\times 48\text{ dp}$**.
+1. **Thin FRB Facade & Pure-Rust Domain Core:**
+   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{crypto_v3,fs_security,s3_client,session_core,transfer_engine,local_daemon,drm}/` (plus `rust/s3nomi_inspection/`).
+   - **Never** hand-edit generated files (`rust/src/frb_generated.rs`, `lib/src/rust/**`, or `lib/src/l10n/app_localizations*.dart`). Regenerate them via `./tool/dev.sh codegen` (and `./tool/dev.sh wasm` whenever `rust/src/api/*` changes).
+2. **Decoupled UI Package Imports (Enforced by CI):**
+   - Hand-written Dart files in `lib/`, `test/`, `integration_test/`, and `test_driver/` must import `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` (plus `package:fluent_ui/fluent_ui.dart` where needed) — **never** `package:flutter/material.dart` or `package:flutter/cupertino.dart` (enforced by [`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)).
+3. **Compile-Time Cross-Language Contracts:**
+   - **Errors:** Return structured `Result<T, S3nomiError>` (`rust/src/errors.rs`) and format user-facing errors through [`lib/src/utils/s3nomi_error_formatter.dart`](lib/src/utils/s3nomi_error_formatter.dart) — never branch on English error substrings.
+   - **Widget Keys:** Declare all widget and semantic keys in [`lib/src/constants/widget_keys.dart`](lib/src/constants/widget_keys.dart) (`AppKeys`); raw `Key('...')` / `ValueKey('...')` literals in `lib/` fail [`test/widget_keys_hygiene_test.dart`](test/widget_keys_hygiene_test.dart).
+   - **Localization (`en` + `es`):** Add every user-facing string to both [`lib/src/l10n/app_en.arb`](lib/src/l10n/app_en.arb) (with `@key.description` metadata) and [`lib/src/l10n/app_es.arb`](lib/src/l10n/app_es.arb) (enforced by [`test/localization_hygiene_test.dart`](test/localization_hygiene_test.dart)).
+4. **Zero-Knowledge v3 Security, Transport & Filesystem Guards:**
+   - Preserve v3 `S3N\x03` `8 MiB` STREAM ChaCha20-Poly1305 framing (`32B` header with `16B` CSPRNG salt + `8B` CSPRNG base nonce, `12B` derived per-chunk nonces, and `37B` per-chunk Poly1305 AAD), `64 MiB` (`65,536 KiB, t = 3, p = 1`) per-tenant Argon2id key derivation, verbatim non-empty passphrases, `.s3nomi-vault-canary.v3` constant-time checks, and `zeroize::Zeroize` / `ZeroizeOnDrop` memory scrubbing.
+   - Enforce `https://` for all non-loopback endpoints, SSRF/IMDS/redirect blocking (`Policy::none()`), and `rust/src/fs_security.rs` `O_NOFOLLOW` + `(dev, ino)` + sibling `.s3nomi.part` (`AtomicPartFile`) guards.
+5. **Tri-Shell Parity & WCAG 2.1 AAA Accessibility:**
+   - Maintain parity across `MaterialShell`, `CupertinoShell`, and `FluentShell` (`lib/src/shells/*` and `lib/src/widgets/adaptive/*`).
+   - Every interactive control must meet or exceed **$48 \times 48\text{ dp}$**, expose descriptive `Semantics` + `AppAccessibility.announce` vocalizations, maintain WCAG AAA contrast ($\ge 7.0:1$ via `ThemeColors`), and render with **zero `RenderFlex` overflows** at $2.0\times$ text magnification down to `375 dp` width (`SecureCodeView` preserves `ExcludeSemantics(excluding: true)` on its `RawImage` canvas alongside `AppKeys.drmViewportSemantics`).
 
 ---
 
-## 2. Testing Mandates
+## 2. Fast Inner Loops & Verification (`./tool/dev.sh`)
 
-All pull requests must maintain our test standards:
+Use [`./tool/dev.sh`](tool/dev.sh) for fast cone-scoped checks during development and full pre-PR verification:
 
-### Rust Domain Branch Coverage: 100%
-Any new Rust function or branch must have corresponding unit tests in `rust/src/api/`:
 ```bash
-cd rust
-cargo +nightly llvm-cov --ignore-filename-regex "frb_generated"
+# 1. Rust workspace unit tests (242 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy -D warnings
+./tool/dev.sh rust
+
+# Optional: Rust line/branch coverage audit (nightly llvm-cov)
+(cd rust && cargo +nightly llvm-cov --workspace --ignore-filename-regex "frb_generated")
+
+# 2. Fast targeted Flutter/FFI cone check (<15s)
+./tool/dev.sh quick test/repo_hygiene_test.dart
+
+# 3. Regenerate FRB & l10n bindings (plus 256 MiB Web WASM if rust/src/api/* changed)
+./tool/dev.sh codegen
+./tool/dev.sh wasm
+
+# 4. Format changed hand-written Rust & Dart files safely
+./tool/dev.sh fmt --check
+
+# 5. Full pre-PR CI gate (use --skip-wasm only when rust/src/api/* and web/ are untouched)
+./tool/dev.sh ci
 ```
-**PRs will be rejected if domain coverage drops below 100.00%.**
 
-### Native Desktop Driver Tests
-UI changes must be verified using Flutter driver integration tests in `integration_test/`:
+### Desktop & Browser Integration Driver Suites (`integration_test/`)
+
+UI, shell, accessibility, and transfer changes can be exercised in a live native desktop window or Chrome (`./tool/drive_chrome.sh`):
+
 ```bash
-# Verify view coverage
-flutter test -d linux integration_test/view_coverage_test.dart
-
-# Verify WCAG AAA accessibility & 2.0x text scaling
+# Hermetic MockS3Server driver suites (no ../s3nomi daemon required)
+flutter test -d linux integration_test/simple_test.dart
+flutter test -d linux integration_test/platform_shells_driver_test.dart
 flutter test -d linux integration_test/accessibility_driver_test.dart
-
-# Verify theme presets & responsive modes
 flutter test -d linux integration_test/theme_and_responsive_driver_test.dart
-
-# Verify error boundaries & security lockouts
 flutter test -d linux integration_test/error_handling_driver_test.dart
+flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart
+flutter test -d linux integration_test/live_driver_walkthrough_test.dart
+
+# Live s3nomi --devnet driver & backend suites (requires ../s3nomi release binaries + anvil)
+flutter test -d linux integration_test/view_coverage_test.dart
+flutter test --preset live-daemon
 ```
 
 ---
@@ -60,12 +74,9 @@ flutter test -d linux integration_test/error_handling_driver_test.dart
 
 Before submitting a PR, verify:
 
-- [ ] `cargo test --manifest-path rust/Cargo.toml` passes all unit tests.
-- [ ] `cargo +nightly llvm-cov --ignore-filename-regex "frb_generated"` shows 100% line and region coverage.
-- [ ] `./tool/generate_frb.sh` (and `./tool/build_web_wasm.sh` when Web FFI changes) was run if Rust API signatures changed.
-- [ ] `cargo build --release --manifest-path rust/Cargo.toml` and `flutter build linux --debug` succeeded.
-- [ ] `flutter test` passes all headless unit and backend tests.
-- [ ] All `integration_test/*.dart` suites pass on desktop.
-- [ ] `dart analyze` reports **0 issues**.
-- [ ] All new UI controls include descriptive `Semantics` and $\ge 48\text{ dp}$ targets.
+- [ ] `./tool/dev.sh ci` (or `./tool/dev.sh ci --skip-wasm` when `rust/src/api/*` and `web/` are unchanged) passes with **0 warnings and 0 test failures**.
+- [ ] `./tool/dev.sh fmt --check` passes and `git status` shows no stale or untracked generated files under `rust/src/frb_generated.rs`, `lib/src/rust/`, `lib/src/l10n/`, or `web/pkg/`.
+- [ ] Pure-Dart hygiene guards (`test/repo_hygiene_test.dart`, `test/widget_keys_hygiene_test.dart`, `test/localization_hygiene_test.dart`) pass, including zero broken documentation paths.
+- [ ] Affected `integration_test/*.dart` driver suites pass on desktop/Chrome.
+- [ ] All new UI controls work across Material 3, Cupertino, and Fluent UI with EN/ES translations, `AppKeys` constants, `Semantics`, $\ge 48 \times 48\text{ dp}$ targets, and $2.0\times$ text scaling.
 - [ ] Commits follow Conventional Commits format (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`).
