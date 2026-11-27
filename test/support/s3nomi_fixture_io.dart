@@ -51,7 +51,9 @@ class S3nomiTestFixture {
 
   static String? findBinary(String name) {
     final envOverride = Platform.environment['${name.toUpperCase()}_BIN'];
-    if (envOverride != null && envOverride.isNotEmpty && File(envOverride).existsSync()) {
+    if (envOverride != null &&
+        envOverride.isNotEmpty &&
+        File(envOverride).existsSync()) {
       return File(envOverride).absolute.path;
     }
     final s3nomiDir = Platform.environment['S3NOMI_DIR'];
@@ -230,7 +232,9 @@ class S3nomiTestFixture {
       final start = DateTime.now();
       while (DateTime.now().difference(start).inSeconds < 90 && !exitedEarly) {
         try {
-          final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
+          final req = await client.getUrl(
+            Uri.parse('http://127.0.0.1:$port/metrics'),
+          );
           if (metricsToken != null && metricsToken!.isNotEmpty) {
             req.headers.set('Authorization', 'Bearer $metricsToken');
           }
@@ -255,7 +259,9 @@ class S3nomiTestFixture {
     client.close();
 
     if (!isHealthy) {
-      final errLog = logFile.existsSync() ? logFile.readAsStringSync() : 'no log';
+      final errLog = logFile.existsSync()
+          ? logFile.readAsStringSync()
+          : 'no log';
       await stop();
       throw StateError(
         's3nomi failed health check on port $port within 90s. Log:\n$errLog',
@@ -340,10 +346,10 @@ class S3nomiTestFixture {
         throw StateError('Onboard failed: ${res.stderr}');
       }
       final stdoutStr = res.stdout.toString();
-      final accessKeyMatch =
-          RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
-      final secretKeyMatch =
-          RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
+      final accessKeyMatch = RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)')
+          .firstMatch(stdoutStr);
+      final secretKeyMatch = RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)')
+          .firstMatch(stdoutStr);
 
       if (accessKeyMatch == null || secretKeyMatch == null) {
         throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
@@ -388,7 +394,9 @@ class S3nomiTestFixture {
 
   Future<void> _acquireDevnetLock() async {
     if (_devnetLock != null) return;
-    final lockFile = File('${Directory.systemTemp.path}/s3nomi_fixture_devnet.lock');
+    final lockFile = File(
+      '${Directory.systemTemp.path}/s3nomi_fixture_devnet.lock',
+    );
     if (!lockFile.existsSync()) {
       lockFile.createSync(recursive: true);
     }
@@ -456,7 +464,9 @@ class S3nomiTestFixture {
         '10',
       ]);
       if (onboardSecondaryRes.exitCode != 0) {
-        throw StateError('Onboard b.test failed: ${onboardSecondaryRes.stderr}');
+        throw StateError(
+          'Onboard b.test failed: ${onboardSecondaryRes.stderr}',
+        );
       }
 
       final onboardRes = await Process.run(onboardBin, [
@@ -475,10 +485,10 @@ class S3nomiTestFixture {
       }
 
       final stdoutStr = onboardRes.stdout.toString();
-      final accessKeyMatch =
-          RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
-      final secretKeyMatch =
-          RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
+      final accessKeyMatch = RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)')
+          .firstMatch(stdoutStr);
+      final secretKeyMatch = RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)')
+          .firstMatch(stdoutStr);
 
       if (accessKeyMatch == null || secretKeyMatch == null) {
         throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
@@ -517,12 +527,26 @@ class S3nomiTestFixture {
             log.copySync('${Directory.systemTemp.path}/s3nomi_last_test.log');
           } catch (_) {}
           final lines = log.readAsLinesSync();
-          final relevant = lines.where((l) =>
-              !l.contains('saorsa_transport') && !l.contains('saorsa_core') ||
-              l.contains('ERROR') || l.contains('WARN') || l.contains('s3nomi') || l.contains('PutObject') || l.contains('Upload') || l.contains('batch')).toList();
-          final tail = relevant.length > 100 ? relevant.sublist(relevant.length - 100) : relevant;
+          final relevant = lines
+              .where(
+                (l) =>
+                    !l.contains('saorsa_transport') &&
+                        !l.contains('saorsa_core') ||
+                    l.contains('ERROR') ||
+                    l.contains('WARN') ||
+                    l.contains('s3nomi') ||
+                    l.contains('PutObject') ||
+                    l.contains('Upload') ||
+                    l.contains('batch'),
+              )
+              .toList();
+          final tail = relevant.length > 100
+              ? relevant.sublist(relevant.length - 100)
+              : relevant;
           // ignore: avoid_print
-          print('=== S3NOMI FILTERED LOG (COUNT: ${tail.length}) ===\n${tail.join('\n')}\n=== END SERVER LOG ===');
+          print(
+            '=== S3NOMI FILTERED LOG (COUNT: ${tail.length}) ===\n${tail.join('\n')}\n=== END SERVER LOG ===',
+          );
         }
       }
       await _stopServerProcess();

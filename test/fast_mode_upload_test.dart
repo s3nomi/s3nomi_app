@@ -18,6 +18,7 @@ import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 double _wcagContrastRatio(Color fg, Color bg) {
@@ -109,9 +110,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Find the Fast Mode filter chip
-        final fastModeChipFinder = find.byKey(
-          AppKeys.btnToggleFastMode,
-        );
+        final fastModeChipFinder = find.byKey(AppKeys.btnToggleFastMode);
         expect(fastModeChipFinder, findsOneWidget);
         expect(find.text('Fast Mode'), findsOneWidget);
 
@@ -391,9 +390,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('No Object Selected'), findsOneWidget);
-        final emptyBackBtn = find.byKey(
-          AppKeys.btnBackToExplorerEmpty,
-        );
+        final emptyBackBtn = find.byKey(AppKeys.btnBackToExplorerEmpty);
         expect(emptyBackBtn, findsOneWidget);
         expect(tester.getSize(emptyBackBtn).height, greaterThanOrEqualTo(48.0));
         await tester.tap(emptyBackBtn);
@@ -651,7 +648,10 @@ void main() {
           // Navigate into 'nested/' subfolder
           await tester.tap(find.byKey(AppKeys.folderTile(0)));
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(AppKeys.breadcrumbSegment('nested')), findsOneWidget);
+          expect(
+            find.byKey(AppKeys.breadcrumbSegment('nested')),
+            findsOneWidget,
+          );
           expect(find.text('spooled_doc.txt'), findsOneWidget);
 
           // Open Durability Inspector on nested/spooled_doc.txt
@@ -660,10 +660,7 @@ void main() {
           await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
           await tester.pumpAndSettleAsync();
 
-          expect(
-            find.byKey(AppKeys.viewDurabilityInspector),
-            findsOneWidget,
-          );
+          expect(find.byKey(AppKeys.viewDurabilityInspector), findsOneWidget);
           expect(find.byKey(AppKeys.bannerSwarmPending), findsOneWidget);
           expect(find.byKey(AppKeys.bannerSwarmVerified), findsNothing);
 
@@ -679,7 +676,10 @@ void main() {
           // Return to explorer and verify subfolder navigation ('nested/') was preserved
           await tester.tap(find.byKey(AppKeys.btnBackDurability));
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(AppKeys.breadcrumbSegment('nested')), findsOneWidget);
+          expect(
+            find.byKey(AppKeys.breadcrumbSegment('nested')),
+            findsOneWidget,
+          );
           expect(find.text('spooled_doc.txt'), findsOneWidget);
 
           // Navigate back up to root for the next shell iteration
@@ -690,126 +690,46 @@ void main() {
     );
 
     test('Sync upload (x-s3nomi-sync: true) and folder markers receiving RequestTimeout/spooled transition to autonomi:// via GET /_s3nomi/manifest/{bucket}', () async {
-      var committed = false;
-      var manifestCalls = 0;
-      var headCalls = 0;
-      final syncedHeaders = <String>[];
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() async {
-        await server.close(force: true);
-      });
-
-      server.listen((HttpRequest req) async {
-        await req.drain<void>();
-        final path = req.uri.path;
-        if (req.method == 'PUT') {
-          if (path.endsWith('/')) {
-            req.response
-              ..statusCode = HttpStatus.ok
-              ..headers.set('etag', '"folder-etag"');
-            await req.response.close();
-            return;
-          }
-          syncedHeaders.add(req.headers.value('x-s3nomi-sync') ?? '');
-          req.response
-            ..statusCode = path.endsWith('408.bin')
-                ? HttpStatus.requestTimeout
-                : HttpStatus.badRequest
-            ..headers.contentType = ContentType('application', 'xml')
-            ..write(
-              '<?xml version="1.0" encoding="UTF-8"?>'
-              '<Error><Code>RequestTimeout</Code>'
-              '<Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message>'
-              '</Error>',
-            );
-          await req.response.close();
-          return;
-        }
-        if (req.method == 'GET' && path == '/_s3nomi/manifest/sync-bucket') {
-          manifestCalls++;
-          final dm = committed ? '{"chunks":["c1","c2"]}' : '';
-          final body = jsonEncode([
-            {
-              'key': 'docs/',
-              'size': 0,
-              'etag': 'folder-etag',
-              'datamap': dm,
-              'datamap_json': committed
-                  ? {
-                      'chunks': ['c1', 'c2'],
-                    }
-                  : null,
-              'batch_offset': 0,
-              'file_length': 0,
-              'created_at': '2026-10-12 00:00:00',
-            },
-            {
-              'key': 'slow_commit_400.bin',
-              'size': 512,
-              'etag': 'e400',
-              'datamap': dm,
-              'datamap_json': committed
-                  ? {
-                      'chunks': ['c1', 'c2'],
-                    }
-                  : null,
-              'batch_offset': 128,
-              'file_length': 512,
-              'created_at': '2026-10-12 00:00:00',
-            },
-            {
-              'key': 'slow_commit_408.bin',
-              'size': 512,
-              'etag': 'e408',
-              'datamap': dm,
-              'datamap_json': committed
-                  ? {
-                      'chunks': ['c1', 'c2'],
-                    }
-                  : null,
-              'batch_offset': 128,
-              'file_length': 512,
-              'created_at': '2026-10-12 00:00:00',
-            },
-          ]);
-          req.response
-            ..statusCode = HttpStatus.ok
-            ..headers.contentType = ContentType.json
-            ..write(body);
-          await req.response.close();
-          return;
-        }
-        if (req.method == 'HEAD') {
-          headCalls++;
-          req.response
-            ..statusCode = HttpStatus.ok
-            ..headers.set('etag', '"head-etag"');
-          if (committed) {
-            req.response
-              ..headers.set(
-                'x-amz-meta-datamap',
-                'autonomi://{"chunks":["c1","c2"]}',
-              )
-              ..headers.set('x-amz-meta-batch-offset', '128')
-              ..headers.set('x-amz-meta-file-length', '512');
-          }
-          await req.response.close();
-          return;
-        }
-        req.response.statusCode = HttpStatus.ok;
-        await req.response.close();
-      });
-
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: 'http://127.0.0.1:${server.port}',
-          tenant: 'sync-tenant',
+        config: mockServer.config(
           bucket: 'sync-bucket',
+          tenant: 'sync-tenant',
           accessKey: 'AKIA_SYNC_TEST',
           secretKey: 'SECRET_SYNC_TEST',
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(() {
+        mockServer.reset();
+        session.dispose();
+      });
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'PUT',
+          pathSuffix: 'docs/',
+          statusCode: 200,
+          responseHeaders: const <String, String>{'etag': '"folder-etag"'},
+        ),
+      );
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'PUT',
+          pathSuffix: 'slow_commit_400.bin',
+          statusCode: 400,
+          s3ErrorCode: 'RequestTimeout',
+          s3ErrorMessage: 'Upload spooled but timed out waiting for decentralized Autonomi commit',
+        ),
+      );
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'PUT',
+          pathSuffix: 'slow_commit_408.bin',
+          statusCode: 408,
+          s3ErrorCode: 'RequestTimeout',
+          s3ErrorMessage: 'Upload spooled but timed out waiting for decentralized Autonomi commit',
+        ),
+      );
+      mockServer.clearRecordedRequests();
       session.setFastMode(enabled: false);
 
       final folderMeta = await session.uploadObject(
@@ -834,15 +754,78 @@ void main() {
         ),
       );
       expect(meta408.dataMap, equals('spooled'));
-      expect(syncedHeaders, equals(['true', 'true']));
+
+      final putReqs = (await mockServer.getRecordedRequests())
+          .where(
+            (r) =>
+                r.method == 'PUT' &&
+                !r.path.endsWith('/') &&
+                !r.path.endsWith('.s3nomi-vault-canary.v3'),
+          )
+          .toList();
+      expect(
+        putReqs.map((r) => r.headers['x-s3nomi-sync']).toList(),
+        equals(['true', 'true']),
+      );
       expect(
         session.listObjects().map((o) => o.dataMap).toList(),
         equals(['spooled', 'spooled', 'spooled']),
       );
 
       // Simulate background Autonomi batcher finishing the commit
-      committed = true;
+      const committedDm = '{"chunks":["c1","c2"]}';
+      mockServer.setManifestOverride(
+        'sync-bucket',
+        jsonEncode([
+          {
+            'key': 'docs/',
+            'size': 0,
+            'etag': 'folder-etag',
+            'datamap': committedDm,
+            'datamap_json': {
+              'chunks': ['c1', 'c2'],
+            },
+            'batch_offset': 0,
+            'file_length': 0,
+            'created_at': '2026-10-12 00:00:00',
+          },
+          {
+            'key': 'slow_commit_400.bin',
+            'size': 512,
+            'etag': 'e400',
+            'datamap': committedDm,
+            'datamap_json': {
+              'chunks': ['c1', 'c2'],
+            },
+            'batch_offset': 128,
+            'file_length': 512,
+            'created_at': '2026-10-12 00:00:00',
+          },
+          {
+            'key': 'slow_commit_408.bin',
+            'size': 512,
+            'etag': 'e408',
+            'datamap': committedDm,
+            'datamap_json': {
+              'chunks': ['c1', 'c2'],
+            },
+            'batch_offset': 128,
+            'file_length': 512,
+            'created_at': '2026-10-12 00:00:00',
+          },
+        ]),
+      );
+      mockServer.clearRecordedRequests();
+
       final pendingUpdates = await session.fetchPendingDatamaps();
+      final pollReqs = await mockServer.getRecordedRequests();
+      final manifestCalls = pollReqs
+          .where(
+            (r) =>
+                r.method == 'GET' && r.path == '/_s3nomi/manifest/sync-bucket',
+          )
+          .length;
+      final headCalls = pollReqs.where((r) => r.method == 'HEAD').length;
       expect(pendingUpdates.length, equals(3));
       expect(manifestCalls, equals(1));
       expect(headCalls, equals(0));
@@ -908,10 +891,7 @@ void main() {
           expect(settingsBtn, findsOneWidget);
           await tester.tap(settingsBtn);
           await tester.pumpAndSettleAsync();
-          expect(
-            find.byKey(AppKeys.closeSettingsButton),
-            findsOneWidget,
-          );
+          expect(find.byKey(AppKeys.closeSettingsButton), findsOneWidget);
 
           await tester.tap(find.byKey(AppKeys.closeSettingsButton));
           await tester.pumpAndSettleAsync();
@@ -927,10 +907,7 @@ void main() {
           expect(fabUpload, findsOneWidget);
           await tester.tap(fabUpload);
           await tester.pumpAndSettleAsync();
-          expect(
-            find.byKey(AppKeys.btnOpenCustomPayload),
-            findsOneWidget,
-          );
+          expect(find.byKey(AppKeys.btnOpenCustomPayload), findsOneWidget);
 
           await tester.tap(find.byKey(AppKeys.btnOpenCustomPayload));
           await tester.pumpAndSettleAsync();
@@ -950,10 +927,7 @@ void main() {
           expect(newFolderBtn, findsOneWidget);
           await tester.tap(newFolderBtn);
           await tester.pumpAndSettleAsync();
-          expect(
-            find.byKey(AppKeys.btnCancelNewFolder),
-            findsOneWidget,
-          );
+          expect(find.byKey(AppKeys.btnCancelNewFolder), findsOneWidget);
 
           await tester.tap(find.byKey(AppKeys.btnCancelNewFolder));
           await tester.pumpAndSettleAsync();
@@ -965,18 +939,14 @@ void main() {
           );
 
           // 4. DurabilityInspectorView focus restoration to btn_object_options_0
-          final objectOptionsBtn = find.byKey(
-            AppKeys.fileOptions(0),
-          );
+          final objectOptionsBtn = find.byKey(AppKeys.fileOptions(0));
           expect(objectOptionsBtn, findsOneWidget);
           await tester.tap(objectOptionsBtn);
           await tester.pumpAndSettleAsync();
           await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
           await tester.pumpAndSettleAsync();
 
-          final backDurabilityBtn = find.byKey(
-            AppKeys.btnBackDurability,
-          );
+          final backDurabilityBtn = find.byKey(AppKeys.btnBackDurability);
           expect(backDurabilityBtn, findsOneWidget);
           expect(
             Focus.of(tester.element(backDurabilityBtn)).hasFocus,
@@ -988,9 +958,8 @@ void main() {
           await tester.tap(backDurabilityBtn);
           await tester.pumpAndSettleAsync();
           expect(
-            Focus.of(
-              tester.element(find.byKey(AppKeys.fileOptions(0))),
-            ).hasFocus,
+            Focus.of(tester.element(find.byKey(AppKeys.fileOptions(0))))
+                .hasFocus,
             isTrue,
             reason:
                 'Closing DurabilityInspectorView should restore focus to btn_object_options_0 in ${designSystem.name}',
@@ -1126,10 +1095,7 @@ void main() {
 
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
-        expect(
-          find.byKey(AppKeys.dialogConfirmDeleteFile),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
 
         await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
         await tester.pumpAndSettleAsync();
@@ -1146,10 +1112,7 @@ void main() {
 
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
-        expect(
-          find.byKey(AppKeys.dialogConfirmDeleteFolder),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsOneWidget);
 
         await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
         await tester.pumpAndSettleAsync();
@@ -1205,9 +1168,7 @@ void main() {
 
         // 1. Verify the first file item Column (file_item_notes.txt) does NOT render an inner Divider
         // because the section Divider between folders and files is already rendered above it.
-        final firstFileColumn = find.byKey(
-          AppKeys.fileItem('notes.txt'),
-        );
+        final firstFileColumn = find.byKey(AppKeys.fileItem('notes.txt'));
         expect(firstFileColumn, findsOneWidget);
         expect(
           find.descendant(of: firstFileColumn, matching: find.byType(Divider)),
@@ -1222,20 +1183,13 @@ void main() {
 
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
-        expect(
-          find.byKey(AppKeys.dialogConfirmDeleteFile),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
 
         await tester.tap(find.byKey(AppKeys.btnCancelDeleteFile));
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsNothing);
         expect(
-          find.byKey(AppKeys.dialogConfirmDeleteFile),
-          findsNothing,
-        );
-        expect(
-          Focus.of(tester.element(find.byKey(AppKeys.fileTile(0))))
-              .hasFocus,
+          Focus.of(tester.element(find.byKey(AppKeys.fileTile(0)))).hasFocus,
           isTrue,
         );
 
@@ -1247,14 +1201,8 @@ void main() {
 
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
-        expect(
-          find.byKey(AppKeys.dialogConfirmDeleteFile),
-          findsNothing,
-        );
-        expect(
-          find.byKey(AppKeys.dialogConfirmDeleteFolder),
-          findsNothing,
-        );
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsNothing);
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsNothing);
       },
     );
 
@@ -1348,10 +1296,7 @@ void main() {
         await tester.tap(find.byKey(AppKeys.btnPickFolder));
         await tester.pumpAndSettleAsync();
 
-        expect(
-          find.byKey(AppKeys.snackbarFolderUploadPartial),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.snackbarFolderUploadPartial), findsOneWidget);
         expect(
           find.textContaining('Simulated HTTP 500 InternalError'),
           findsOneWidget,

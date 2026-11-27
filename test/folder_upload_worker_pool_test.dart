@@ -1,0 +1,780 @@
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
+import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
+import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/explorer/explorer_dialogs.dart';
+
+import 'support/async_pump.dart';
+import 'support/s3_mock_server.dart';
+import 'support/test_rust_lib.dart';
+
+void main() {
+  late MockS3Server mockServer;
+
+  setUpAll(() async {
+    await initTestRustLib();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
+  });
+
+  group('Folder Upload Isolate Pool, Batch Serialization & Sync Tests', () {
+    test('compute(scanDirectoryWorker) serializes cleanly with NO illegal argument errors', () async {
+      final tempDir = Directory.systemTemp.createTempSync('scan_isolate_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final sub1 = Directory('${tempDir.path}/sub1')..createSync();
+      File('${sub1.path}/file1.txt').writeAsStringSync('Hello isolate 1');
+      File('${sub1.path}/file2.txt').writeAsStringSync('Hello isolate 2');
+      final sub2 = Directory('${tempDir.path}/sub1/nested')..createSync();
+      File('${sub2.path}/file3.txt').writeAsStringSync('Hello isolate 3');
+
+      final scanArgs = DirectoryScanArgs(
+        dirPath: tempDir.path,
+        baseDirName: 'scan_isolate_test_',
+        currentPrefix: '',
+      );
+
+      final scanResult = await compute(scanDirectoryWorker, scanArgs);
+
+      expect(scanResult.filePaths.length, equals(3));
+      expect(scanResult.fileKeys.length, equals(3));
+      expect(scanResult.discoveredFolders.length, greaterThanOrEqualTo(2));
+      expect(scanResult.folderCountMap.isNotEmpty, isTrue);
+    });
+
+    test('Isolate.spawn with DirectoryUploadWorkerArgs executes cleanly with primitive messages', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'upload_worker_test_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final testFile = File('${tempDir.path}/item.txt')
+        ..writeAsStringSync('Worker payload');
+
+      final receivePort = ReceivePort();
+      final errorPort = ReceivePort();
+      addTearDown(() {
+        receivePort.close();
+        errorPort.close();
+      });
+
+      final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      final workerArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        derivedKey: Uint8List.fromList(session.deriveVaultKey()),
+        filePaths: [testFile.path],
+        fileKeys: ['test_folder/item.txt'],
+        isFastMode: true,
+      );
+
+      final isolate = await Isolate.spawn(
+        directoryUploadWorkerEntryPoint,
+        workerArgs,
+        onError: errorPort.sendPort,
+      );
+
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+
+      isolate.kill(priority: Isolate.immediate);
+
+      expect(messages.any((m) => m['type'] == 'starting'), isTrue);
+      expect(messages.any((m) => m['type'] == 'success'), isTrue);
+      expect(messages.any((m) => m['type'] == 'done'), isTrue);
+
+      final startingMsg = messages.firstWhere((m) => m['type'] == 'starting');
+      expect(startingMsg['fileSize'], equals(testFile.lengthSync()));
+
+      final successMsg = messages.firstWhere((m) => m['type'] == 'success');
+      expect(successMsg['key'], equals('test_folder/item.txt'));
+      expect(successMsg['dataMap'], equals('spooled'));
+      expect(successMsg['sizeBytes'], isA<int>());
+    });
+
+    test('Worker isolate does not abort after 3 consecutive errors and finishes remaining files', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'upload_worker_resilience_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final validFile = File('${tempDir.path}/valid.txt')
+        ..writeAsStringSync('Valid file content');
+
+      final receivePort = ReceivePort();
+      final errorPort = ReceivePort();
+      addTearDown(() {
+        receivePort.close();
+        errorPort.close();
+      });
+
+      final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      final workerArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        derivedKey: Uint8List.fromList(session.deriveVaultKey()),
+        filePaths: [
+          '${tempDir.path}/non_existent_1.txt',
+          '${tempDir.path}/non_existent_2.txt',
+          '${tempDir.path}/non_existent_3.txt',
+          validFile.path,
+        ],
+        fileKeys: [
+          'test_folder/non_existent_1.txt',
+          'test_folder/non_existent_2.txt',
+          'test_folder/non_existent_3.txt',
+          'test_folder/valid.txt',
+        ],
+        isFastMode: true,
+      );
+
+      final isolate = await Isolate.spawn(
+        directoryUploadWorkerEntryPoint,
+        workerArgs,
+        onError: errorPort.sendPort,
+      );
+
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+
+      isolate.kill(priority: Isolate.immediate);
+
+      final fileErrors = messages
+          .where((m) => m['type'] == 'file_error')
+          .toList();
+      expect(fileErrors.length, equals(3));
+
+      final successes = messages.where((m) => m['type'] == 'success').toList();
+      expect(successes.length, equals(1));
+      expect(successes.first['key'], equals('test_folder/valid.txt'));
+
+      final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+      expect(doneMsg['uploadedCount'], equals(1));
+      expect(doneMsg['totalCount'], equals(4));
+      expect(doneMsg['lastError'], isNotNull);
+    });
+
+    test('Worker isolate batches rapid uploads, throttles starting events, and returns empty folder markers', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'upload_worker_batch_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final paths = <String>[];
+      final keys = <String>[];
+      for (int i = 0; i < 10; i++) {
+        final f = File('${tempDir.path}/f_$i.txt')
+          ..writeAsStringSync('Content $i');
+        paths.add(f.path);
+        keys.add('batch_folder/f_$i.txt');
+      }
+
+      final receivePort = ReceivePort();
+      final errorPort = ReceivePort();
+      addTearDown(() {
+        receivePort.close();
+        errorPort.close();
+      });
+
+      final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      final workerArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        derivedKey: Uint8List.fromList(session.deriveVaultKey()),
+        filePaths: paths,
+        fileKeys: keys,
+        emptyFolderKeys: ['batch_folder/empty_sub/'],
+        isFastMode: true,
+      );
+
+      final isolate = await Isolate.spawn(
+        directoryUploadWorkerEntryPoint,
+        workerArgs,
+        onError: errorPort.sendPort,
+      );
+
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+
+      isolate.kill(priority: Isolate.immediate);
+
+      final startingMsgs = messages
+          .where((m) => m['type'] == 'starting')
+          .toList();
+      expect(startingMsgs.length, lessThan(10));
+
+      int totalReportedSuccesses = 0;
+      for (final m in messages) {
+        if (m['type'] == 'success') {
+          totalReportedSuccesses++;
+        } else if (m['type'] == 'batch_success') {
+          totalReportedSuccesses += (m['items'] as List).length;
+        }
+      }
+      expect(totalReportedSuccesses, equals(10));
+
+      final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+      expect(doneMsg['uploadedCount'], equals(10));
+      final createdEmpty = doneMsg['createdEmptyFolders'] as List;
+      expect(createdEmpty.length, equals(1));
+      expect(
+        (createdEmpty.first as Map)['key'],
+        equals('batch_folder/empty_sub/'),
+      );
+    });
+
+    test('S3NomiSession.addObject deduplicates re-uploaded keys and updates quota accurately', () {
+      final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'folder/report.txt',
+          sizeBytes: BigInt.from(100),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'autonomi://{"version":1}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(100),
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'folder/report.txt',
+          sizeBytes: BigInt.from(350),
+          lastModifiedEpochMs: 2000,
+          dataMap: 'autonomi://{"version":2}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(350),
+        ),
+      );
+
+      final objects = session.listObjects();
+      expect(objects.length, equals(1));
+      expect(objects.first.sizeBytes, equals(BigInt.from(350)));
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(350)));
+    });
+
+    test('S3NomiSession.addObjectsBatch upserts batches in a single FFI call and tracks quota and pending counts', () {
+      final session = S3NomiSession(
+        config: mockServer.config(bucket: 'batch-Bucket'),
+      );
+      addTearDown(session.dispose);
+      session.applyGatewaySnapshot(
+        snapshot: GatewaySnapshot(
+          buckets: const ['batch-Bucket', 'secondary-bucket'],
+          objects: const [],
+          objectsListed: false,
+          datamapUpdates: const [],
+          tenantUsedBytes: BigInt.from(500),
+          tenantQuotaBytes: BigInt.from(100000),
+          tenantMonthlyUsedBytes: BigInt.from(500),
+          tenantMonthlyQuotaBytes: BigInt.from(100000),
+          pendingUploads: BigInt.zero,
+        ),
+      );
+
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'folder/a.txt',
+          sizeBytes: BigInt.from(100),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'autonomi://{"v":1}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(100),
+        ),
+      );
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(600)));
+      expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+
+      final batch = <ObjectMetadata>[
+        ObjectMetadata(
+          key: 'folder/a.txt',
+          sizeBytes: BigInt.from(200),
+          lastModifiedEpochMs: 2000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(200),
+        ),
+        for (int i = 1; i < 32; i++)
+          ObjectMetadata(
+            key: 'folder/file_$i.bin',
+            sizeBytes: BigInt.from(10),
+            lastModifiedEpochMs: 2000 + i,
+            dataMap: i.isEven ? 'spooled' : 'autonomi://{"i":$i}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(10),
+          ),
+      ];
+      session.addObjectsBatch(items: batch);
+
+      final objects = session.listObjects();
+      expect(objects.length, equals(32));
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(1010)));
+      expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(16)));
+
+      session.addObjectsBatch(
+        items: [
+          ObjectMetadata(
+            key: 'sec/x.bin',
+            sizeBytes: BigInt.from(90),
+            lastModifiedEpochMs: 3000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(90),
+          ),
+        ],
+        bucket: 'secondary-bucket',
+      );
+      expect(session.listObjects().length, equals(32));
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(1100)));
+      expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(17)));
+      session.selectBucket(name: 'secondary-bucket');
+      expect(session.listObjects().single.key, equals('sec/x.bin'));
+    });
+
+    testWidgets(
+      'showExplorerNewFolderDialog strips leading/trailing slashes and ignores slash-only input',
+      (tester) async {
+        String? confirmedFolder;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  key: const Key('btn_open_new_folder'),
+                  onPressed: () => showExplorerNewFolderDialog(
+                    context: ctx,
+                    isCupertino: false,
+                    isFluent: false,
+                    currentPrefix: 'parent/',
+                    onFolderConfirmed: (path) => confirmedFolder = path,
+                  ),
+                  child: const Text('New Folder'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('btn_open_new_folder')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '///');
+        await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
+        await tester.pumpAndSettle();
+        expect(confirmedFolder, isNull);
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputNewFolderName),
+          '  /docs/  ',
+        );
+        await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
+        await tester.pumpAndSettle();
+        expect(confirmedFolder, equals('parent/docs/'));
+      },
+    );
+
+    test('DirectoryUploadWorkerArgs carries only pre-derived 32-byte key with zero cleartext passphrase field', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_derived_key_worker_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final file = File('${tempDir.path}/confidential.txt');
+      const plaintext =
+          'Zero-knowledge worker isolate upload using pre-derived 32-byte vault key!';
+      file.writeAsStringSync(plaintext);
+
+      final parentSession = S3NomiSession(
+        config: mockServer.config(passphrase: 'ParentMasterPassphrase!2026'),
+      );
+      addTearDown(parentSession.dispose);
+      expect(parentSession.hasVaultKey(), isTrue);
+      final derivedVaultKey = Uint8List.fromList(
+        parentSession.deriveVaultKey(),
+      );
+      expect(derivedVaultKey.length, equals(32));
+
+      final receivePort = ReceivePort();
+      final errorPort = ReceivePort();
+      addTearDown(() {
+        receivePort.close();
+        errorPort.close();
+      });
+
+      final cfg = parentSession.getConfig();
+      final workerArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        derivedKey: derivedVaultKey,
+        filePaths: [file.path],
+        fileKeys: ['derived_key_folder/confidential.txt'],
+        isFastMode: false,
+      );
+
+      expect(workerArgs.derivedKey, isNotNull);
+      expect(workerArgs.derivedKey!.length, equals(32));
+      expect(workerArgs.derivedKey, equals(derivedVaultKey));
+
+      final isolate = await Isolate.spawn(
+        directoryUploadWorkerEntryPoint,
+        workerArgs,
+        onError: errorPort.sendPort,
+      );
+
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+      isolate.kill(priority: Isolate.immediate);
+
+      final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+      expect(doneMsg['uploadedCount'], equals(1));
+    });
+
+    test('runDirectoryUploadIsolatePool with 4 concurrent workers encrypts all slices with the vault key and round-trip decrypts every file', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_4worker_roundtrip_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final filePaths = <String>[];
+      final fileKeys = <String>[];
+      final expectedPlaintexts = <String, String>{};
+      for (int i = 0; i < 8; i++) {
+        final f = File('${tempDir.path}/shard_$i.txt');
+        final content =
+            'Worker shard #$i confidential payload content (worker=${i % 4})!';
+        f.writeAsStringSync(content);
+        final key = 'multi_worker_vault/shard_$i.txt';
+        filePaths.add(f.path);
+        fileKeys.add(key);
+        expectedPlaintexts[key] = content;
+      }
+
+      final parentSession = S3NomiSession(
+        config: mockServer.config(passphrase: 'FourWorkerPoolMasterKey!2026'),
+      );
+      addTearDown(parentSession.dispose);
+      final derivedVaultKey = Uint8List.fromList(
+        parentSession.deriveVaultKey(),
+      );
+      expect(derivedVaultKey.any((b) => b != 0), isTrue);
+
+      int totalSuccesses = 0;
+      final errors = <String>[];
+      final isolateRan = await runDirectoryUploadIsolatePool(
+        config: parentSession.getConfig(),
+        bucket: parentSession.currentBucket(),
+        derivedVaultKey: derivedVaultKey,
+        filePaths: filePaths,
+        fileKeys: fileKeys,
+        emptyFolderKeys: const ['multi_worker_vault/empty_marker/'],
+        isFastMode: true,
+        maxUploadWorkers: 4,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => false,
+        onMessage: (msg, shutdownAll, decrementAndCheckDone) {
+          final type = msg['type'];
+          if (type == 'success') {
+            totalSuccesses++;
+          } else if (type == 'batch_success') {
+            totalSuccesses += (msg['items'] as List).length;
+          } else if (type == 'file_error' || type == 'fatal_error') {
+            errors.add('${msg['error']}');
+          }
+          if (type == 'done' || type == 'fatal_error') {
+            if (decrementAndCheckDone()) {
+              shutdownAll();
+            }
+          }
+        },
+      );
+
+      expect(isolateRan, isTrue);
+      expect(errors, isEmpty);
+      expect(totalSuccesses, equals(8));
+      expect(derivedVaultKey.every((b) => b == 0), isTrue);
+
+      final wrongSession = S3NomiSession(
+        config: mockServer.config(
+          bucket: parentSession.currentBucket(),
+          passphrase: 'WrongPassphrase!2026',
+          reset: false,
+        ),
+      );
+      addTearDown(wrongSession.dispose);
+
+      for (final entry in expectedPlaintexts.entries) {
+        final payload = await parentSession.downloadObjectToPayload(
+          key: entry.key,
+        );
+        try {
+          expect(
+            String.fromCharCodes(payload.intoBytes()),
+            equals(entry.value),
+            reason:
+                'File ${entry.key} must round-trip decrypt with the real vault key',
+          );
+        } finally {
+          payload.dispose();
+        }
+
+        await expectLater(
+          wrongSession.downloadObjectToPayload(key: entry.key),
+          throwsA(anything),
+          reason:
+              'File ${entry.key} must fail authentication with a wrong passphrase',
+        );
+      }
+
+      final zeroKeySession = S3NomiSession.withDerivedKey(
+        config: mockServer.config(
+          bucket: parentSession.currentBucket(),
+          passphrase: '',
+          reset: false,
+        ),
+        derivedKey: U8Array32(Uint8List(32)),
+      );
+      addTearDown(zeroKeySession.dispose);
+      expect(zeroKeySession.hasVaultKey(), isFalse);
+      expect(() => zeroKeySession.deriveVaultKey(), throwsA(anything));
+    });
+
+    test('In-process worker fallback preserves derivedVaultKey until async entry point completes and zeroizes it afterward', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_inprocess_fallback_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final file = File('${tempDir.path}/fallback_shard.txt');
+      const content = 'In-process fallback worker encrypted content!';
+      file.writeAsStringSync(content);
+
+      final parentSession = S3NomiSession(
+        config: mockServer.config(passphrase: 'FallbackWorkerKey!2026'),
+      );
+      addTearDown(parentSession.dispose);
+      final fallbackKeyCopy = Uint8List.fromList(
+        parentSession.deriveVaultKey(),
+      );
+      final receivePort = ReceivePort();
+      addTearDown(receivePort.close);
+
+      final cfg = parentSession.getConfig();
+      final inProcessArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: parentSession.currentBucket(),
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        derivedKey: fallbackKeyCopy,
+        filePaths: [file.path],
+        fileKeys: ['fallback_worker/fallback_shard.txt'],
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        workerId: 1,
+      );
+      fallbackKeyCopy.fillRange(0, fallbackKeyCopy.length, 0);
+      expect(inProcessArgs.derivedKey!.any((b) => b != 0), isTrue);
+
+      final future = directoryUploadWorkerEntryPoint(inProcessArgs);
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+      await future;
+
+      final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+      expect(doneMsg['uploadedCount'], equals(1));
+      expect(doneMsg['workerId'], equals(1));
+      expect(fallbackKeyCopy.every((b) => b == 0), isTrue);
+      expect(inProcessArgs.derivedKey!.every((b) => b == 0), isTrue);
+
+      final payload = await parentSession.downloadObjectToPayload(
+        key: 'fallback_worker/fallback_shard.txt',
+      );
+      try {
+        expect(String.fromCharCodes(payload.intoBytes()), equals(content));
+      } finally {
+        payload.dispose();
+      }
+    });
+
+    testWidgets(
+      'StorageExplorerView folder picker upload executes a single gateway sync on completion instead of duplicate back-to-back syncs (29.44)',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_29_44_single_sync_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final srcFolder = Directory('${tempDir.path}/picked_pkg')..createSync();
+        File('${srcFolder.path}/doc1.txt').writeAsStringSync('Doc 1 payload');
+        File('${srcFolder.path}/doc2.txt').writeAsStringSync('Doc 2 payload');
+
+        final cfg = mockServer.config(
+          bucket: 'sync-bucket',
+          tenant: 'sync-tenant',
+          accessKey: 'AKIA_SYNC',
+          secretKey: 'SECRET_SYNC',
+          passphrase: 'SingleSyncFolderPass!2026',
+        );
+        mockServer.setPersistentBuckets(const ['sync-bucket']);
+        mockServer.setGatewayTenantIdentity(
+          tenantHeader: 'sync-tenant',
+          ownerId: 'sync-tenant',
+        );
+        final session = S3NomiSession(config: cfg);
+        addTearDown(() {
+          mockServer.reset();
+          session.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+              onPickDirectory: () async => srcFolder.path,
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        mockServer.clearRecordedRequests();
+
+        await tester.tap(find.byKey(AppKeys.fabUpload));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(AppKeys.btnPickFolder));
+        await tester.pumpAndSettleAsync();
+
+        final doc1Stored = await tester.runAsync(
+          () => mockServer.getStoredObjectBytes(
+            'sync-bucket',
+            'picked_pkg/doc1.txt',
+          ),
+        );
+        final doc2Stored = await tester.runAsync(
+          () => mockServer.getStoredObjectBytes(
+            'sync-bucket',
+            'picked_pkg/doc2.txt',
+          ),
+        );
+        expect(doc1Stored, isNotNull);
+        expect(doc2Stored, isNotNull);
+
+        final postUploadReqs = await tester.runAsync(
+          () => mockServer.getRecordedRequests(),
+        );
+        final listBucketsCount = postUploadReqs!
+            .where((r) => r.method == 'GET' && r.path == '/')
+            .length;
+        expect(
+          listBucketsCount,
+          equals(1),
+          reason: 'Picking and uploading a folder must execute exactly 1 post-upload gateway sync (not 2 back-to-back syncs)',
+        );
+      },
+    );
+  });
+}

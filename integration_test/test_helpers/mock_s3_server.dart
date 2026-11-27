@@ -1,2 +1,1 @@
-export 'mock_s3_server_io.dart'
-    if (dart.library.js_interop) 'mock_s3_server_web.dart';
+export '../../test/support/s3_mock_server.dart';

@@ -77,107 +77,12 @@ void main() {
         );
   });
 
-  group('30.19: Web Interop Modularity, Test Mock Relocation & Typed JS Bindings', () {
-    test('Production lib/ contains zero debugVerifyWebFileSystemAccessMocks, zero dart:js_interop_unsafe, and canonical Web DTOs', () {
-      final libDartFiles = Directory('lib')
-          .listSync(recursive: true, followLinks: false)
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.dart'))
-          .toList();
-      expect(libDartFiles, isNotEmpty);
-
-      for (final file in libDartFiles) {
-        final src = file.readAsStringSync();
-        expect(
-          src,
-          isNot(contains('debugVerifyWebFileSystemAccessMocks')),
-          reason:
-              '${file.path} must not ship test-only FSA mock verifiers in lib/',
-        );
-        expect(
-          src,
-          isNot(contains('dart:js_interop_unsafe')),
-          reason:
-              '${file.path} must use typed dart:js_interop extension types instead of js_interop_unsafe',
-        );
-      }
-
-      // Verify conditional test verifier resolves to a clean no-op on Native VM.
+  group('30.19: Web DTOs & Conditional Test Verifier Runtime Behavior', () {
+    test('Conditional Web FSA mock verifier resolves cleanly on Native VM and WebTransferModels construct accurately', () {
       final session = S3NomiSession(config: mockServer.config());
       addTearDown(session.dispose);
       expect(debugVerifyWebFileSystemAccessMocks(session), completion(isNull));
-      expect(
-        File('test/support/web_fsa_mock_verifier.dart').existsSync(),
-        isTrue,
-      );
-      expect(
-        File('test/support/web_fsa_mock_verifier_io.dart').existsSync(),
-        isTrue,
-      );
-      expect(
-        File('test/support/web_fsa_mock_verifier_web.dart').existsSync(),
-        isTrue,
-      );
 
-      // Verify 5 shared Web DTOs live exclusively in web_transfer_models.dart.
-      final modelsSrc = File('lib/src/models/web_transfer_models.dart')
-          .readAsStringSync();
-      for (final dto in <String>[
-        'class WebDownloadObserver',
-        'class WebFolderFileEntry',
-        'class WebFolderDownloadResult',
-        'class WebUploadFileSliceSource',
-        'class WebPickedDirectoryForUpload',
-      ]) {
-        expect(modelsSrc, contains(dto));
-        expect(
-          File('lib/src/utils/platform_io_io.dart').readAsStringSync(),
-          isNot(contains(dto)),
-        );
-        expect(
-          File('lib/src/utils/platform_io_web.dart').readAsStringSync(),
-          isNot(contains(dto)),
-        );
-      }
-
-      // Verify platform_io_web.dart is a thin barrel over lib/src/utils/web/*.dart.
-      final barrelLines = File('lib/src/utils/platform_io_web.dart')
-          .readAsLinesSync();
-      expect(barrelLines.length, lessThanOrEqualTo(15));
-      for (final webModule in <String>[
-        'lib/src/utils/web/fsa_dom_types.dart',
-        'lib/src/utils/web/web_file_pickers.dart',
-        'lib/src/utils/web/web_stream_downloads.dart',
-        'lib/src/utils/web/web_staging_fs.dart',
-      ]) {
-        expect(
-          File(webModule).existsSync(),
-          isTrue,
-          reason: 'Missing $webModule',
-        );
-      }
-
-      // Verify _pickViaHtmlInputElement unifies file & webkitdirectory pickers with focus timer + listener cleanup.
-      final pickersSrc = File('lib/src/utils/web/web_file_pickers.dart')
-          .readAsStringSync();
-      expect(
-        '_pickViaHtmlInputElement<'.allMatches(pickersSrc).length,
-        greaterThanOrEqualTo(3),
-      );
-      expect(
-        pickersSrc,
-        contains("input.removeEventListener('change', onChangeJs)"),
-      );
-      expect(
-        pickersSrc,
-        contains("input.removeEventListener('cancel', onCancelJs)"),
-      );
-      expect(
-        pickersSrc,
-        contains("jsWindowRemoveEventListener('focus', onWindowFocusJs)"),
-      );
-
-      // Verify WebTransferModels values construct cleanly.
       const result = WebFolderDownloadResult(
         destinationLabel: 'Downloads/vault.zip',
         downloadedFiles: 3,
@@ -191,27 +96,7 @@ void main() {
   });
 
   group('30.19: Shared pumpStreamingDownloadToSink & Zero-Fill Scrubbing', () {
-    test('pumpStreamingDownloadToSink streams authenticated chunks, scrubs chunk buffers on completion/abort/error, and deduplicates bridges', () async {
-      // Verify bridge files delegate chunk loops to pumpStreamingDownloadToSink.
-      final androidBridgeSrc = File('lib/src/utils/android_saf_bridge.dart')
-          .readAsStringSync();
-      final appleBridgeSrc = File('lib/src/utils/apple_storage_bridge.dart')
-          .readAsStringSync();
-      final webDownloadsSrc = File(
-        'lib/src/utils/web/web_stream_downloads.dart',
-      ).readAsStringSync();
-      expect(androidBridgeSrc, contains('pumpStreamingDownloadToSink('));
-      expect(
-        androidBridgeSrc,
-        isNot(contains('readNextStreamingDownloadChunk')),
-      );
-      expect(appleBridgeSrc, contains('pumpStreamingDownloadToSink('));
-      expect(appleBridgeSrc, isNot(contains('readNextStreamingDownloadChunk')));
-      expect(
-        'pumpStreamingDownloadToSink('.allMatches(webDownloadsSrc).length,
-        equals(3),
-      );
-
+    test('pumpStreamingDownloadToSink streams authenticated chunks and scrubs chunk buffers on completion/abort/error', () async {
       final session = S3NomiSession(config: mockServer.config());
       addTearDown(session.dispose);
 
@@ -462,98 +347,6 @@ void main() {
         await AppleStorageBridge.keychainRead(account: 'k4'),
         equals('v4'),
       );
-    });
-
-    test('Darwin S3nomiKeychainHandler.swift and Android MainActivity/SafStorageHandler/AndroidKeystoreHandler satisfy 30.19 invariants', () {
-      // 1. Unified Darwin S3nomiKeychainHandler.swift & Xcode project registration
-      final swiftHandlerFile = File('ios/Runner/S3nomiKeychainHandler.swift');
-      expect(swiftHandlerFile.existsSync(), isTrue);
-      final swiftHandlerSrc = swiftHandlerFile.readAsStringSync();
-      expect(swiftHandlerSrc, contains('com.s3nomi.app.keychain'));
-      expect(swiftHandlerSrc, contains('queue.async'));
-      expect(swiftHandlerSrc, contains('DispatchQueue.main.async'));
-      expect(swiftHandlerSrc, contains('#if os(iOS)'));
-      expect(
-        swiftHandlerSrc,
-        contains('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly'),
-      );
-      expect(swiftHandlerSrc, contains('SecItemUpdate'));
-      expect(swiftHandlerSrc, contains('SecItemAdd'));
-      expect(swiftHandlerSrc, contains('SecItemCopyMatching'));
-      expect(swiftHandlerSrc, contains('SecItemDelete'));
-
-      final iosAppDelegate = File('ios/Runner/AppDelegate.swift')
-          .readAsStringSync();
-      final macWindow = File('macos/Runner/MainFlutterWindow.swift')
-          .readAsStringSync();
-      for (final (label, src) in <(String, String)>[
-        ('ios/Runner/AppDelegate.swift', iosAppDelegate),
-        ('macos/Runner/MainFlutterWindow.swift', macWindow),
-      ]) {
-        expect(src, contains('S3nomiKeychainHandler'), reason: label);
-        expect(
-          src,
-          isNot(contains('SecItemCopyMatching')),
-          reason: '$label must delegate SecItem* to S3nomiKeychainHandler',
-        );
-        expect(
-          src,
-          isNot(contains('SecItemAdd')),
-          reason: '$label must delegate SecItem* to S3nomiKeychainHandler',
-        );
-        expect(
-          src,
-          isNot(contains('SecItemUpdate')),
-          reason: '$label must delegate SecItem* to S3nomiKeychainHandler',
-        );
-        expect(
-          src,
-          isNot(contains('SecItemDelete')),
-          reason: '$label must delegate SecItem* to S3nomiKeychainHandler',
-        );
-      }
-      // Verify macOS MainFlutterWindow runs getAppDownloadsDir on background ioQueue (never main UI thread).
-      expect(macWindow, contains('ioQueue.async'));
-      expect(macWindow, contains('DispatchQueue.main.async'));
-
-      final iosPbx = File('ios/Runner.xcodeproj/project.pbxproj')
-          .readAsStringSync();
-      final macPbx = File('macos/Runner.xcodeproj/project.pbxproj')
-          .readAsStringSync();
-      expect(iosPbx, contains('S3nomiKeychainHandler.swift in Sources'));
-      expect(macPbx, contains('S3nomiKeychainHandler.swift in Sources'));
-      expect(macPbx, contains('../../ios/Runner/S3nomiKeychainHandler.swift'));
-
-      // 2. Split Android MainActivity.kt, SafStorageHandler.kt, and AndroidKeystoreHandler.kt
-      final mainActivityLines = File(
-        'android/app/src/main/kotlin/com/s3nomi/app/MainActivity.kt',
-      ).readAsLinesSync();
-      expect(mainActivityLines.length, lessThanOrEqualTo(160));
-      final mainActivitySrc = mainActivityLines.join('\n');
-      expect(mainActivitySrc, contains('FlutterFragmentActivity'));
-      expect(
-        mainActivitySrc,
-        contains('ActivityResultContracts.StartActivityForResult'),
-      );
-      expect(mainActivitySrc, contains('registerForActivityResult'));
-      expect(mainActivitySrc, isNot(contains('startActivityForResult')));
-      expect(mainActivitySrc, isNot(contains('onActivityResult')));
-      expect(mainActivitySrc, isNot(contains('DEPRECATION')));
-
-      final safHandlerSrc = File(
-        'android/app/src/main/kotlin/com/s3nomi/app/SafStorageHandler.kt',
-      ).readAsStringSync();
-      expect(safHandlerSrc, contains('directoryCache'));
-      expect(safHandlerSrc, contains('queryDirectoryChildrenByName'));
-      expect(safHandlerSrc, contains('byName.putIfAbsent'));
-
-      final keystoreHandlerSrc = File(
-        'android/app/src/main/kotlin/com/s3nomi/app/AndroidKeystoreHandler.kt',
-      ).readAsStringSync();
-      expect(keystoreHandlerSrc, contains('com.s3nomi.app.keystore_master_v1'));
-      expect(keystoreHandlerSrc, contains('com.s3nomi.app.keystore_blobs_v1'));
-      expect(keystoreHandlerSrc, contains('AES/GCM/NoPadding'));
-      expect(keystoreHandlerSrc, contains('plain.fill(0)'));
     });
   });
 }

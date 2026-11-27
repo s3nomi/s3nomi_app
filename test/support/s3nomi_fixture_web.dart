@@ -1,33 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:js_interop';
-import 'dart:js_interop_unsafe';
+
 import 'package:s3nomi_app/src/utils/platform_io.dart';
 
-bool _sendFixtureControlSync(int port, String action, Map<String, Object?> payload) {
-  try {
-    final xhrCtor = globalContext.getProperty<JSAny?>('XMLHttpRequest'.toJS);
-    if (xhrCtor == null || !xhrCtor.isA<JSFunction>()) return false;
-    final xhr = (xhrCtor as JSFunction).callAsConstructor<JSObject>();
-    final url = 'http://127.0.0.1:$port/__test_control/$action';
-    xhr.callMethodVarArgs<JSAny?>(
-      'open'.toJS,
-      <JSAny?>['POST'.toJS, url.toJS, false.toJS],
-    );
-    xhr.callMethodVarArgs<JSAny?>(
-      'setRequestHeader'.toJS,
-      <JSAny?>['Content-Type'.toJS, 'application/json'.toJS],
-    );
-    xhr.callMethodVarArgs<JSAny?>(
-      'send'.toJS,
-      <JSAny?>[jsonEncode(payload).toJS],
-    );
-    final status = xhr.getProperty<JSNumber?>('status'.toJS)?.toDartInt ?? 0;
-    return status == 200;
-  } catch (_) {
-    return false;
-  }
-}
+import 'web_test_control_client.dart';
 
 class WebDirectoryRef {
   final String path;
@@ -102,7 +77,7 @@ class S3nomiTestFixture {
       'metricsToken': ?metricsToken,
     };
     if (_started) {
-      _sendFixtureControlSync(port, 'onboard_tenant', payload);
+      WebTestControlClient.sendPortCommand(port, 'onboard_tenant', payload);
     } else {
       _preStartOnboards.add(payload);
     }
@@ -117,21 +92,20 @@ class S3nomiTestFixture {
 
   Future<void> start() async {
     createLocalDirectorySync('${runDir.path}/s3nomi.db');
-    for (int i = 0; i < 50; i++) {
-      if (_sendFixtureControlSync(port, 'ping', const <String, Object?>{})) {
-        break;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    _sendFixtureControlSync(port, 'init_fixture', <String, Object?>{
-      'bucket': bucket,
-      'tenant': tenant,
-      'accessKey': 'AKIA_FIXTURE_S3NOMI',
-      'secretKey': 'SECRET_FIXTURE_KEY_S3NOMI',
-      'metricsToken': ?metricsToken,
-    });
+    await WebTestControlClient.waitForPortReady(port);
+    WebTestControlClient.sendPortCommand(
+      port,
+      'init_fixture',
+      <String, Object?>{
+        'bucket': bucket,
+        'tenant': tenant,
+        'accessKey': 'AKIA_FIXTURE_S3NOMI',
+        'secretKey': 'SECRET_FIXTURE_KEY_S3NOMI',
+        'metricsToken': ?metricsToken,
+      },
+    );
     for (final pending in _preStartOnboards) {
-      _sendFixtureControlSync(port, 'onboard_tenant', pending);
+      WebTestControlClient.sendPortCommand(port, 'onboard_tenant', pending);
     }
     _preStartOnboards.clear();
     _started = true;
@@ -147,7 +121,7 @@ class S3nomiTestFixture {
   Future<void> stop() async {
     _started = false;
     _preStartOnboards.clear();
-    _sendFixtureControlSync(port, 'reset', const <String, Object?>{});
+    WebTestControlClient.sendPortCommand(port, 'reset');
     deleteLocalDirectorySync(runDir.path);
   }
 }

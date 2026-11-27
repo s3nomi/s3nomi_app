@@ -1284,7 +1284,7 @@ Fast Inner-Loop & Cone-Scoped Subcommands:
       --fatal-warnings`, workspace `cargo check`, and parallel
       `flutter test --exclude-tags=live-daemon,build-smoke`.
       Pass optional test paths/flags to scope to a cone, e.g.:
-        ./tool/dev.sh quick test/payload_test.dart
+        ./tool/dev.sh quick test/payload_crypto_test.dart
 
   rust [cargo-test-args...]
       Runs `cargo test --workspace --locked` (optionally filtered by args)
