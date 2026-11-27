@@ -81,7 +81,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                       child: Semantics(
                         key: AppKeys.btnBackDurability,
                         button: true,
-                        label: l10n.backToBucketExplorerSemantic,
+                        attributedLabel: AppAccessibility.attributed(
+                          context,
+                          l10n.backToBucketExplorerSemantic,
+                        ),
                         child: IconButton(
                           focusNode: _backButtonFocusNode,
                           icon: const Icon(Icons.arrow_back),
@@ -112,7 +115,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                 const SizedBox(height: 32),
                 Semantics(
                   container: true,
-                  label: l10n.noObjectSelectedCardSemantic,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    l10n.noObjectSelectedCardSemantic,
+                  ),
                   child: Card(
                     elevation: 1,
                     shape: RoundedRectangleBorder(
@@ -206,7 +212,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                     child: Semantics(
                       key: AppKeys.btnBackDurability,
                       button: true,
-                      label: l10n.backToBucketExplorerSemantic,
+                      attributedLabel: AppAccessibility.attributed(
+                        context,
+                        l10n.backToBucketExplorerSemantic,
+                      ),
                       child: IconButton(
                         focusNode: _backButtonFocusNode,
                         icon: const Icon(Icons.arrow_back),
@@ -238,7 +247,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
               const SizedBox(height: 16),
               Semantics(
                 container: true,
-                label: l10n.durabilityCoordinatesCardSemantic(currentItem.key),
+                attributedLabel: AppAccessibility.attributed(
+                  context,
+                  l10n.durabilityCoordinatesCardSemantic(currentItem.key),
+                ),
                 child: Card(
                   elevation: 2,
                   shape: RoundedRectangleBorder(
@@ -294,7 +306,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         if (isCommitted)
                           Semantics(
                             key: AppKeys.bannerSwarmVerified,
-                            label: l10n.swarmVerifiedSemantic,
+                            attributedLabel: AppAccessibility.attributed(
+                              context,
+                              l10n.swarmVerifiedSemantic,
+                            ),
                             child: Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
@@ -333,7 +348,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         else
                           Semantics(
                             key: AppKeys.bannerSwarmPending,
-                            label: l10n.swarmPendingSemantic,
+                            attributedLabel: AppAccessibility.attributed(
+                              context,
+                              l10n.swarmPendingSemantic,
+                            ),
                             child: Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
@@ -374,7 +392,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Semantics(
       key: key,
-      label: '$label $value',
+      attributedLabel: AppAccessibility.attributed(context, '$label $value'),
       readOnly: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

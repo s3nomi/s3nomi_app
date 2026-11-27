@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../models/folder_transfer_models.dart';
+import '../../utils/accessibility.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
@@ -73,7 +74,10 @@ class ScanningFolderTile extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: l10n.scanningFolderSemantic(folderName),
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.scanningFolderSemantic(folderName),
+      ),
       child: Card(
         key: AppKeys.scanningCard(folderName),
         margin: const EdgeInsets.symmetric(vertical: 4),
@@ -290,15 +294,20 @@ class UploadingFolderTile extends StatelessWidget {
                   size: 28,
                 ));
 
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
     final chevronIcon = isCupertino
-        ? const Icon(
-            cupertino.CupertinoIcons.chevron_right,
+        ? Icon(
+            isRtl
+                ? cupertino.CupertinoIcons.chevron_left
+                : cupertino.CupertinoIcons.chevron_right,
             size: 14,
             color: cupertino.CupertinoColors.systemGrey,
           )
         : (isFluent
-              ? const Icon(
-                  fluent.FluentIcons.chevron_right,
+              ? Icon(
+                  isRtl
+                      ? fluent.FluentIcons.chevron_left
+                      : fluent.FluentIcons.chevron_right,
                   size: 12,
                   color: Colors.grey,
                 )
@@ -321,7 +330,10 @@ class UploadingFolderTile extends StatelessWidget {
     return Semantics(
       container: true,
       button: true,
-      label: l10n.syncingFolderSemantic(displayName, statusText),
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.syncingFolderSemantic(displayName, statusText),
+      ),
       child: InkWell(
         key: AppKeys.uploadingFolderTile(item.key),
         borderRadius: BorderRadius.circular(8),
@@ -596,10 +608,13 @@ class DownloadingFolderTile extends StatelessWidget {
     return Semantics(
       container: true,
       button: onTap != null,
-      label: l10n.downloadingFolderSemantic(
-        displayName,
-        item.destinationPath ?? l10n.defaultDownloadDestinationDisk,
-        statusText,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.downloadingFolderSemantic(
+          displayName,
+          item.destinationPath ?? l10n.defaultDownloadDestinationDisk,
+          statusText,
+        ),
       ),
       child: InkWell(
         key: AppKeys.downloadingFolderTile(item.key),
@@ -831,7 +846,10 @@ class DeletingFolderTile extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: l10n.deletingFolderSemantic(displayName, statusText),
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.deletingFolderSemantic(displayName, statusText),
+      ),
       child: Container(
         key: AppKeys.deletingFolderTile(item.key),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),

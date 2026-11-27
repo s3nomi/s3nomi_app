@@ -11,6 +11,11 @@ export '../models/web_transfer_models.dart';
 @visibleForTesting
 void setDebugWebDownloadObserver(WebDownloadObserver? observer) {}
 
+void syncPlatformDocumentLocale({
+  required String languageTag,
+  required bool isRtl,
+}) {}
+
 int getEffectiveWebTransferWorkers() => 4;
 
 int toPlatformInt64(int value) => value;

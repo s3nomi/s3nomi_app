@@ -8,6 +8,7 @@ import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/app_persistence.dart';
+import '../../utils/platform_io.dart';
 import '../connection/vault_session_actions.dart';
 import 'appearance_section.dart';
 import 'diagnostics_card.dart';
@@ -41,6 +42,7 @@ class _SettingsViewState extends State<SettingsView> {
   late AppThemeMode _currentThemeMode;
   late AppColorPreset _currentColorPreset;
   late AppScreenLayoutPreference _currentLayoutPref;
+  late AppLanguagePreference _currentLanguagePref;
   late bool _currentFastMode;
   int _sessionEpoch = 0;
   bool _isSecurityActionInFlight = false;
@@ -60,6 +62,7 @@ class _SettingsViewState extends State<SettingsView> {
     _currentThemeMode = widget.session.getThemeMode();
     _currentColorPreset = widget.session.getColorPreset();
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
+    _currentLanguagePref = widget.session.getLanguagePreference();
     _currentFastMode = widget.session.isFastMode();
   }
 
@@ -75,6 +78,10 @@ class _SettingsViewState extends State<SettingsView> {
       final latestFast = widget.session.isFastMode();
       if (_currentFastMode != latestFast) {
         _currentFastMode = latestFast;
+      }
+      final latestLang = widget.session.getLanguagePreference();
+      if (_currentLanguagePref != latestLang) {
+        _currentLanguagePref = latestLang;
       }
     }
   }
@@ -187,7 +194,7 @@ class _SettingsViewState extends State<SettingsView> {
       context,
       l10n.appliedPresetThemeAnnouncement(
         SettingsAppearanceSection.localizedPresetName(l10n, details),
-        details.wcagRating,
+        SettingsAppearanceSection.localizedPresetWcagRating(l10n, details),
       ),
     );
     widget.onThemeChanged?.call();
@@ -209,6 +216,35 @@ class _SettingsViewState extends State<SettingsView> {
       l10n.screenLayoutUpdatedAnnouncement(
         SettingsAppearanceSection.localizedLayoutPrefLabel(l10n, pref),
       ),
+    );
+    widget.onThemeChanged?.call();
+  }
+
+  void _selectLanguage(AppLanguagePreference pref) {
+    setState(() {
+      _currentLanguagePref = pref;
+    });
+    widget.session.setLanguagePreference(preference: pref);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(
+        widget.session,
+      ),
+    );
+    final resolvedLocale = widget.session.resolveSessionLocale(
+      systemLocales: WidgetsBinding.instance.platformDispatcher.locales,
+    );
+    syncPlatformDocumentLocale(
+      languageTag: resolvedLocale.toLanguageTag(),
+      isRtl: isRtlLocale(resolvedLocale),
+    );
+    final nextL10n = lookupAppLocalizations(resolvedLocale);
+    final label = pref == AppLanguagePreference.system
+        ? '${nextL10n.languagePrefSystemTitle} (${SettingsAppearanceSection.localizedLocaleAutonym(nextL10n, resolvedLocale)})'
+        : SettingsAppearanceSection.localizedLanguageLabel(nextL10n, pref);
+    AppAccessibility.announce(
+      context,
+      nextL10n.languageChangedAnnouncement(label),
+      localeOverride: resolvedLocale,
     );
     widget.onThemeChanged?.call();
   }
@@ -287,9 +323,12 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
-  Widget _buildCloseButton(AppLocalizations l10n) {
+  Widget _buildCloseButton(BuildContext context, AppLocalizations l10n) {
     return Semantics(
-      label: l10n.closeSettingsSemantic,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.closeSettingsSemantic,
+      ),
       button: true,
       child: IconButton(
         key: AppKeys.closeSettingsButton,
@@ -332,14 +371,15 @@ class _SettingsViewState extends State<SettingsView> {
                         ),
                       ),
                     ),
-                    if (widget.onClose != null) _buildCloseButton(l10n),
+                    if (widget.onClose != null)
+                      _buildCloseButton(context, l10n),
                   ],
                 ),
                 const SizedBox(height: 8),
               ] else if (widget.onClose != null) ...[
                 Align(
-                  alignment: Alignment.centerRight,
-                  child: _buildCloseButton(l10n),
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: _buildCloseButton(context, l10n),
                 ),
               ],
               Text(
@@ -381,10 +421,12 @@ class _SettingsViewState extends State<SettingsView> {
                 currentColorPreset: _currentColorPreset,
                 currentLayoutPref: _currentLayoutPref,
                 currentDesignSystem: _currentPref,
+                currentLanguagePref: _currentLanguagePref,
                 onThemeModeSelected: _selectThemeMode,
                 onColorPresetSelected: _selectColorPreset,
                 onLayoutPrefSelected: _selectLayoutPref,
                 onDesignSystemSelected: _selectSystem,
+                onLanguageSelected: _selectLanguage,
               ),
               const SizedBox(height: 24),
               SettingsVaultSecuritySection(

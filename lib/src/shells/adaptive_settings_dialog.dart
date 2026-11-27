@@ -138,7 +138,7 @@ Future<void> showAdaptiveSettingsSheet({
           chromeBuilder: (stateCtx, surfaceColor, settingsChild) {
             final mediaWidth = MediaQuery.sizeOf(stateCtx).width;
             return Align(
-              alignment: Alignment.centerRight,
+              alignment: AlignmentDirectional.centerEnd,
               child: Material(
                 color: surfaceColor,
                 elevation: 16,
@@ -152,10 +152,11 @@ Future<void> showAdaptiveSettingsSheet({
           },
         ),
         transitionBuilder: (dialogCtx, anim, secondaryAnim, child) {
+          final isRtl = Directionality.of(dialogCtx) == TextDirection.rtl;
           return SlideTransition(
             position:
                 Tween<Offset>(
-                  begin: const Offset(1.0, 0.0),
+                  begin: Offset(isRtl ? -1.0 : 1.0, 0.0),
                   end: Offset.zero,
                 ).animate(
                   CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),

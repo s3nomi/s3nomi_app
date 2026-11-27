@@ -166,6 +166,13 @@ abstract final class AppKeys {
   static const Key designSystemMaterial = Key('design_system_material');
   static const Key designSystemCupertino = Key('design_system_cupertino');
   static const Key designSystemFluent = Key('design_system_fluent');
+  static const Key languagePrefSystem = Key('language_pref_system');
+  static const Key languagePrefEn = Key('language_pref_en');
+  static const Key languagePrefEs = Key('language_pref_es');
+  static const Key languagePrefAr = Key('language_pref_ar');
+  static const Key languagePrefZh = Key('language_pref_zh');
+  static const Key languagePrefRu = Key('language_pref_ru');
+  static const Key languagePrefHi = Key('language_pref_hi');
   static const Key settingsFastModeToggle = Key('settings_fast_mode_toggle');
   static const Key btnSettingsLockVault = Key('btn_settings_lock_vault');
   static const Key btnSettingsForgetCredentials = Key(

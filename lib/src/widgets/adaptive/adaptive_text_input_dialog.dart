@@ -125,11 +125,17 @@ Future<void> showAdaptiveTextInputDialog({
     }
   }
 
-  Widget wrapNonMaterialInputSemantics(Widget field) {
+  Widget wrapNonMaterialInputSemantics(BuildContext dialogCtx, Widget field) {
     if (inputSemanticLabel == null || inputSemanticLabel.isEmpty) {
       return field;
     }
-    return Semantics(label: inputSemanticLabel, child: field);
+    return Semantics(
+      attributedLabel: AppAccessibility.attributed(
+        dialogCtx,
+        inputSemanticLabel,
+      ),
+      child: field,
+    );
   }
 
   Widget buildErrorBanner(AdaptiveShellStyle dialogStyle) {
@@ -173,6 +179,7 @@ Future<void> showAdaptiveTextInputDialog({
                           const SizedBox(height: 12.0),
                         ],
                         wrapNonMaterialInputSemantics(
+                          ctx,
                           cupertino.CupertinoTextField(
                             key: inputKey,
                             controller: controller,
@@ -187,7 +194,9 @@ Future<void> showAdaptiveTextInputDialog({
                             placeholder: placeholderText,
                             prefix: effectivePrefix != null
                                 ? Padding(
-                                    padding: const EdgeInsets.only(left: 6.0),
+                                    padding: const EdgeInsetsDirectional.only(
+                                      start: 6.0,
+                                    ),
                                     child: ConstrainedBox(
                                       constraints: const BoxConstraints(
                                         maxWidth: 120,
@@ -288,6 +297,7 @@ Future<void> showAdaptiveTextInputDialog({
                         ] else
                           const SizedBox(height: 12.0),
                         wrapNonMaterialInputSemantics(
+                          ctx,
                           fluent.TextBox(
                             key: inputKey,
                             controller: controller,
@@ -302,7 +312,9 @@ Future<void> showAdaptiveTextInputDialog({
                             placeholder: placeholderText,
                             prefix: effectivePrefix != null
                                 ? Padding(
-                                    padding: const EdgeInsets.only(left: 8.0),
+                                    padding: const EdgeInsetsDirectional.only(
+                                      start: 8.0,
+                                    ),
                                     child: ConstrainedBox(
                                       constraints: const BoxConstraints(
                                         maxWidth: 120,

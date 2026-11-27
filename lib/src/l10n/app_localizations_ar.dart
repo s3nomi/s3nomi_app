@@ -1,0 +1,1883 @@
+// ignore_for_file: deprecated_member_use
+
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for Arabic (`ar`).
+class AppLocalizationsAr extends AppLocalizations {
+  AppLocalizationsAr([String locale = 'ar']) : super(locale);
+
+  @override
+  String get appTitle => 'عميل S3nomi عديم المعرفة';
+
+  @override
+  String get appBarTitle => 'عميل S3nomi';
+
+  @override
+  String get componentDisplayNoticeTitle => 'تنبيه عرض المكوّن';
+
+  @override
+  String get componentErrorSemanticLabel =>
+      'حدث خطأ في التطبيق. استعاد المكوّن حالته بأمان.';
+
+  @override
+  String get devnetStatusSemantic => 'حالة شبكة Autonomi التجريبية: نشطة';
+
+  @override
+  String get devnetActiveBadge => 'شبكة Autonomi التجريبية نشطة';
+
+  @override
+  String get devnetActiveShortBadge => 'الشبكة نشطة';
+
+  @override
+  String get settingsTooltip => 'الإعدادات والمظهر';
+
+  @override
+  String get desktopNavRailSemantic => 'شريط التنقل الجانبي لسطح المكتب';
+
+  @override
+  String get navConnectionShort => 'الاتصال';
+
+  @override
+  String get navConnectionVault => 'الاتصال والخزنة';
+
+  @override
+  String get navVaultShort => 'الخزنة';
+
+  @override
+  String get navBucketsShort => 'الحاويات';
+
+  @override
+  String get navStorageShort => 'التخزين';
+
+  @override
+  String get navStorageExplorer => 'مستكشف التخزين';
+
+  @override
+  String navigatedToAnnouncement(String destination) {
+    return 'تم الانتقال إلى $destination';
+  }
+
+  @override
+  String switchedToBucketAnnouncement(String bucket) {
+    return 'تم التبديل إلى الحاوية $bucket';
+  }
+
+  @override
+  String get addNewBucketTooltip => 'إضافة حاوية جديدة';
+
+  @override
+  String deleteBucketTooltip(String bucket) {
+    return 'حذف الحاوية $bucket';
+  }
+
+  @override
+  String get addStorageBucketTitle => 'إضافة حاوية تخزين';
+
+  @override
+  String get lazyBucketProvisioningHint =>
+      'يتم تهيئة الحاويات تلقائياً على s3nomi عند رفع أول كائن.';
+
+  @override
+  String get bucketNameLabel => 'اسم الحاوية';
+
+  @override
+  String get bucketNameHint => 'مثال: archive-vault';
+
+  @override
+  String get cancelUpper => 'إلغاء';
+
+  @override
+  String get addUpper => 'إضافة';
+
+  @override
+  String get deleteUpper => 'حذف';
+
+  @override
+  String bucketAlreadyExistsError(String bucket) {
+    return 'الحاوية \"$bucket\" موجودة بالفعل';
+  }
+
+  @override
+  String bucketAddedSnackbar(String bucket) {
+    return 'تمت إضافة الحاوية \"$bucket\"';
+  }
+
+  @override
+  String bucketAddedAnnouncement(String bucket) {
+    return 'تمت إضافة الحاوية $bucket';
+  }
+
+  @override
+  String deleteBucketTitle(String bucket) {
+    return 'حذف الحاوية $bucket؟';
+  }
+
+  @override
+  String deleteBucketConfirmMessage(String bucket) {
+    return 'هل تريد بالتأكيد حذف الحاوية \"$bucket\" وجميع كائناتها؟';
+  }
+
+  @override
+  String bucketDeletedSnackbar(String bucket) {
+    return 'تم حذف الحاوية \"$bucket\"';
+  }
+
+  @override
+  String bucketDeletedAnnouncement(String bucket) {
+    return 'تم حذف الحاوية $bucket';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedSnackbar(String bucket) {
+    return 'تعذر حذف الحاوية \"$bucket\" على البوابة';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedAnnouncement(String bucket) {
+    return 'تعذر حذف الحاوية $bucket على البوابة';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonSnackbar(String bucket, String error) {
+    return 'تعذر حذف الحاوية \"$bucket\": $error';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonAnnouncement(String bucket, String error) {
+    return 'تعذر حذف الحاوية $bucket: $error';
+  }
+
+  @override
+  String get dismissSettingsBarrierLabel => 'إغلاق الإعدادات';
+
+  @override
+  String get settingsAndAppearanceTitle => 'الإعدادات والمظهر';
+
+  @override
+  String get startingLocalServerAnnouncement =>
+      'جارٍ تشغيل خادم S3nomi المحلي وإعداد المستخدم والخزنة...';
+
+  @override
+  String localServerSetupSuccessStatus(
+    String message,
+    String tenant,
+    String bucket,
+  ) {
+    return '$message. اكتمل إعداد المستخدم \"$tenant\" والخزنة \"$bucket\". تم ملء البيانات تلقائياً.';
+  }
+
+  @override
+  String localServerSetupSuccessAnnouncement(
+    String tenant,
+    String bucket,
+    String endpoint,
+  ) {
+    return 'تم إعداد المستخدم $tenant والخزنة $bucket على $endpoint. تم ملء تفاصيل النموذج تلقائياً.';
+  }
+
+  @override
+  String startLocalServerFailed(String error) {
+    return 'تعذر تشغيل خادم S3nomi المحلي: $error';
+  }
+
+  @override
+  String invalidEndpointConfig(String error) {
+    return 'إعداد نقطة النهاية غير صالح: $error';
+  }
+
+  @override
+  String invalidBucketConfig(String error) {
+    return 'إعداد الحاوية غير صالح: $error';
+  }
+
+  @override
+  String invalidTenantConfig(String error) {
+    return 'إعداد المستأجر غير صالح: $error';
+  }
+
+  @override
+  String get missingAwsCredentialsError =>
+      'فشل الاتصال: مطلوب معرّف مفتاح الوصول ومفتاح الوصول السري لـ AWS.';
+
+  @override
+  String get missingPassphraseError =>
+      'مطلوب عبارة مرور الخزنة للتعمية وفك التعمية عديمي المعرفة.';
+
+  @override
+  String connectingToGatewayAnnouncement(String endpoint) {
+    return 'جارٍ الاتصال ببوابة S3nomi على $endpoint...';
+  }
+
+  @override
+  String gatewayErrorStatus(String message) {
+    return 'خطأ في البوابة: $message';
+  }
+
+  @override
+  String connectionFailedStatus(String error) {
+    return 'فشل الاتصال: $error';
+  }
+
+  @override
+  String get zeroKnowledgeShieldIconSemantic =>
+      'أيقونة درع التعمية عديمة المعرفة';
+
+  @override
+  String get connectionHeaderTitle => 'خزنة S3nomi عديمة المعرفة';
+
+  @override
+  String get connectionHeaderSubtitle =>
+      'عميل بوابة Autonomi اللامركزية والتعمية من جانب العميل';
+
+  @override
+  String get endpointUrlSemantic => 'حقل عنوان URL لنقطة نهاية بوابة S3nomi';
+
+  @override
+  String get endpointUrlLabel => 'عنوان URL لبوابة S3nomi';
+
+  @override
+  String get insecureEndpointWarning =>
+      'تم حظر نقطة نهاية HTTP البعيدة غير المعمّاة. استخدم HTTPS (أو العنوان المحلي http://127.0.0.1 أو http://[::1] أو http://localhost) لحماية بيانات الاعتماد.';
+
+  @override
+  String get insecureEndpointRejectedError =>
+      'تم حظر الاتصال: نقطة نهاية البوابة غير آمنة (يلزم HTTPS أو عنوان استرجاع محلي لمنع كشف بيانات الاعتماد كنص صريح).';
+
+  @override
+  String get tenantIdSemantic => 'حقل إدخال معرّف المستأجر';
+
+  @override
+  String get tenantIdLabel => 'معرّف المستأجر';
+
+  @override
+  String get defaultBucketSemantic => 'حقل إدخال اسم الحاوية الافتراضية';
+
+  @override
+  String get defaultBucketLabel => 'الحاوية الافتراضية';
+
+  @override
+  String get awsAccessKeySemantic => 'حقل معرّف مفتاح الوصول لـ AWS';
+
+  @override
+  String get awsAccessKeyLabel => 'معرّف مفتاح الوصول لـ AWS';
+
+  @override
+  String get awsSecretKeySemantic => 'حقل مفتاح الوصول السري لـ AWS';
+
+  @override
+  String get awsSecretKeyLabel => 'مفتاح الوصول السري لـ AWS';
+
+  @override
+  String get masterPassphraseSemantic =>
+      'حقل عبارة المرور الرئيسية للتعمية عديمة المعرفة من جانب العميل';
+
+  @override
+  String get masterPassphraseLabel =>
+      'عبارة المرور الرئيسية للعميل (عديمة المعرفة)';
+
+  @override
+  String get masterPassphraseHelper =>
+      'تُستخدم للتعمية في الذاكرة بخوارزمية ChaCha20-Poly1305 قبل الرفع';
+
+  @override
+  String get passphraseStrengthWeak => 'عبارة مرور ضعيفة';
+
+  @override
+  String get passphraseStrengthFair => 'حماية متوسطة';
+
+  @override
+  String get passphraseStrengthGood => 'حماية جيدة';
+
+  @override
+  String get passphraseStrengthStrong => 'خزنة قوية عديمة المعرفة';
+
+  @override
+  String get zeroKnowledgeNotice =>
+      'نطاق انعدام المعرفة: تُعمّى محتويات الملفات محلياً؛ بينما تظل أسماء حاويات S3 ومفاتيح/مسارات الكائنات (أسماء الملفات) ومعرّف المستأجر والطوابع الزمنية والأحجام مرئية للبوابة (تجنب تضمين بيانات PII/PHI الحساسة في أسماء الملفات). إذا فُقدت عبارة مرور الخزنة فلا يمكن لأي جهة استعادتها.';
+
+  @override
+  String get startingLocalServerSemantic =>
+      'جارٍ تشغيل خادم S3nomi المحلي وإعداد المستخدم';
+
+  @override
+  String get startLocalServerSemantic =>
+      'تشغيل خادم S3nomi المحلي وإعداد المستخدم والخزنة وملء النموذج تلقائياً';
+
+  @override
+  String get startingLocalServerButton =>
+      'جارٍ إعداد المستخدم وتشغيل بيئة التطوير...';
+
+  @override
+  String get startLocalServerButton => 'تشغيل خادم S3nomi المحلي (بيئة تطوير)';
+
+  @override
+  String get connectingToGatewaySemantic => 'جارٍ الاتصال بالبوابة';
+
+  @override
+  String get connectToGatewaySemantic => 'الاتصال ببوابة S3nomi';
+
+  @override
+  String get connectToGatewayButton => 'الاتصال بالبوابة';
+
+  @override
+  String gatewayConnectionStatusSemantic(String message) {
+    return 'حالة الاتصال بالبوابة: $message';
+  }
+
+  @override
+  String switchedDesignSystemAnnouncement(String system, String activeShell) {
+    return 'تم تبديل نظام التصميم إلى $system (الواجهة النشطة: $activeShell)';
+  }
+
+  @override
+  String themeModeChangedAnnouncement(String mode) {
+    return 'تم تغيير وضع المظهر إلى $mode';
+  }
+
+  @override
+  String appliedPresetThemeAnnouncement(String name, String wcagRating) {
+    return 'تم تطبيق السمة $name. مستوى التوافق: $wcagRating';
+  }
+
+  @override
+  String screenLayoutUpdatedAnnouncement(String pref) {
+    return 'تم تحديث تفضيل تخطيط الشاشة إلى $pref';
+  }
+
+  @override
+  String get closeSettingsSemantic => 'إغلاق الإعدادات';
+
+  @override
+  String get settingsSubtitle =>
+      'تخصيص أنظمة التصميم، وسمات الألوان عالية التباين، والوضع الداكن، وتخطيط الشاشة واللغة.';
+
+  @override
+  String detectedPlatformBanner(String platform, String activeShell) {
+    return 'المنصة المكتشفة: $platform | الواجهة النشطة: $activeShell';
+  }
+
+  @override
+  String get themeBrightnessModeTitle => 'وضع سطوع المظهر';
+
+  @override
+  String get themeModeSystem => 'النظام (تلقائي)';
+
+  @override
+  String get themeModeLight => 'الوضع الفاتح';
+
+  @override
+  String get themeModeDark => 'الوضع الداكن';
+
+  @override
+  String get accessibleColorPresetsTitle => 'سمات ألوان ميسّرة (WCAG AAA)';
+
+  @override
+  String get screenLayoutModeTitle => 'وضع تخطيط الشاشة';
+
+  @override
+  String get layoutPrefAutoTitle => 'تجاوب تلقائي (عتبة التكيّف 800 نقطة)';
+
+  @override
+  String get layoutPrefAutoSubtitle =>
+      'يبدّل تلقائياً بين الشريط الجانبي وشريط التنقل المدمج';
+
+  @override
+  String get layoutPrefDesktopTitle => 'وضع سطح المكتب / الجهاز اللوحي الكامل';
+
+  @override
+  String get layoutPrefDesktopSubtitle =>
+      'شريط تنقل جانبي واسع وعروض بيانات مقسمة';
+
+  @override
+  String get layoutPrefCompactTitle => 'وضع الشاشة المدمجة (نافذة / هاتف)';
+
+  @override
+  String get layoutPrefCompactSubtitle =>
+      'شريط تنقل سفلي مريح لليد وبطاقات في عمود واحد';
+
+  @override
+  String get designSystemShellTitle => 'واجهة نظام التصميم';
+
+  @override
+  String get designSystemAutoTitle => 'افتراضي النظام (تلقائي)';
+
+  @override
+  String designSystemAutoSubtitle(String osName, String resolvedName) {
+    return 'يطابق نظام التشغيل المضيف ($osName -> $resolvedName)';
+  }
+
+  @override
+  String get designSystemMaterialTitle => 'Material 3 (Android / Linux / BSD)';
+
+  @override
+  String get designSystemMaterialSubtitle =>
+      'نظام تصميم Google Material 3 بمكونات متكيّفة';
+
+  @override
+  String get designSystemCupertinoTitle => 'Cupertino (macOS / iOS)';
+
+  @override
+  String get designSystemCupertinoSubtitle =>
+      'تصميم وتنقل وفق إرشادات واجهة المستخدم من Apple';
+
+  @override
+  String get designSystemFluentTitle => 'Fluent UI (Windows)';
+
+  @override
+  String get designSystemFluentSubtitle =>
+      'تصميم Microsoft Windows 11 Fluent مع تأثيرات الميكا';
+
+  @override
+  String get selectedState => 'محدّد';
+
+  @override
+  String get notSelectedState => 'غير محدّد';
+
+  @override
+  String themeModeOptionSemantic(String label, String selectionState) {
+    return 'وضع المظهر $label. $selectionState';
+  }
+
+  @override
+  String presetOptionSemantic(
+    String name,
+    String description,
+    String wcagRating,
+    String selectionState,
+  ) {
+    return '$name. $description. التوافق: $wcagRating. $selectionState';
+  }
+
+  @override
+  String optionWithSubtitleSemantic(
+    String title,
+    String subtitle,
+    String selectionState,
+  ) {
+    return '$title. $subtitle. $selectionState';
+  }
+
+  @override
+  String get defaultTenantName => 'المستأجر الافتراضي';
+
+  @override
+  String monthlyQuotaSemanticsPart(String used, String total) {
+    return '، الحصة الشهرية المستهلكة $used من أصل $total';
+  }
+
+  @override
+  String pendingUploadsSemanticsPart(String count) {
+    return '، $count عمليات رفع معلقة في التخزين المؤقت';
+  }
+
+  @override
+  String tenantQuotaFullSemantics(
+    String tenantName,
+    String used,
+    String total,
+    String percent,
+    String monthlyPart,
+    String pendingPart,
+  ) {
+    return 'حصة تخزين المستأجر $tenantName: تم استخدام $used من أصل $total ($percent بالمئة)$monthlyPart$pendingPart';
+  }
+
+  @override
+  String tenantStorageQuotaTitle(String tenantName) {
+    return 'حصة تخزين المستأجر ($tenantName)';
+  }
+
+  @override
+  String get storageQuotaProgressBarSemantic => 'شريط تقدم استهلاك حصة التخزين';
+
+  @override
+  String monthlyQuotaLabel(String used, String total) {
+    return 'الشهري: $used / $total';
+  }
+
+  @override
+  String pendingSpoolUploadsLabel(String count) {
+    return 'عمليات الرفع المعلقة في Spool: $count';
+  }
+
+  @override
+  String get returningToBucketExplorerAnnouncement =>
+      'العودة إلى مستكشف الحاوية';
+
+  @override
+  String get backToBucketExplorerSemantic => 'العودة إلى عرض مستكشف الحاوية';
+
+  @override
+  String get backToBucketExplorerTooltip => 'العودة إلى مستكشف الحاوية';
+
+  @override
+  String get durabilityInspectorTitle => 'فاحص المتانة';
+
+  @override
+  String get noObjectSelectedCardSemantic =>
+      'بطاقة عدم تحديد أي كائن لفحص المتانة';
+
+  @override
+  String get noObjectSelectedTitle => 'لم يتم تحديد أي كائن';
+
+  @override
+  String get noObjectSelectedDescription =>
+      'اختر كائناً معمّى من مستكشف التخزين لفحص إحداثياته اللامركزية الحية على شبكة Autonomi وعنوان خريطة البيانات وإزاحات القطع.';
+
+  @override
+  String get returnToStorageExplorerButton => 'العودة إلى مستكشف التخزين';
+
+  @override
+  String get datamapPendingSpooled =>
+      'قيد الانتظار (مخزّن مؤقتاً في البوابة المحلية)';
+
+  @override
+  String get datamapPendingIngestion => 'بانتظار استيعاب القطع';
+
+  @override
+  String durabilityInspectorObjectTitle(String key) {
+    return 'فاحص المتانة: $key';
+  }
+
+  @override
+  String durabilityCoordinatesCardSemantic(String key) {
+    return 'بطاقة إحداثيات Autonomi اللامركزية والتحقق من المتانة للكائن $key';
+  }
+
+  @override
+  String get autonomiCoordinatesHeader => 'إحداثيات Autonomi اللامركزية';
+
+  @override
+  String get datamapRootHashLabel =>
+      'تجزئة جذر خريطة البيانات (x-amz-meta-datamap):';
+
+  @override
+  String get spoolBatchOffsetLabel =>
+      'إزاحة دفعة التخزين المؤقت (x-amz-meta-batch-offset):';
+
+  @override
+  String get constituentFileLengthLabel =>
+      'طول الملف الأصلي (x-amz-meta-file-length):';
+
+  @override
+  String bytesCountValue(String count) {
+    return '$count بايت';
+  }
+
+  @override
+  String get swarmVerifiedSemantic =>
+      'حالة التحقق: تم توزيع قطع الكائن عبر سرب Autonomi الند للند مع التحقق من 25 عقدة.';
+
+  @override
+  String get swarmVerifiedBanner =>
+      'تم توزيع قطع الكائن عبر سرب Autonomi الند للند (تم التحقق من 25 عقدة).';
+
+  @override
+  String get swarmPendingSemantic =>
+      'حالة التحقق: الكائن مخزّن مؤقتاً في البوابة المحلية بانتظار الاعتماد على سرب Autonomi.';
+
+  @override
+  String get swarmPendingBanner =>
+      'الكائن مخزّن مؤقتاً في البوابة المحلية — بانتظار الاعتماد على سرب Autonomi.';
+
+  @override
+  String get randomPayloadPlaceholder =>
+      '[تدفق ثنائي عشوائي آمن CSPRNG بحجم 4096 بايت]';
+
+  @override
+  String generatedRandomPayloadAnnouncement(String entropy) {
+    return 'تم توليد تدفق ثنائي عشوائي CSPRNG بحجم 4096 بايت. إنتروبيا شانون $entropy بت لكل بايت. الحمولة متوافقة مع سياسة S3nomi.';
+  }
+
+  @override
+  String failedGenerateRandomBytesError(String error) {
+    return 'تعذر توليد بايتات عشوائية: $error';
+  }
+
+  @override
+  String fileNotFoundError(String filePath) {
+    return 'الملف غير موجود: $filePath';
+  }
+
+  @override
+  String zeroCopyFileLoadedPlaceholder(int len, String fileName) {
+    return '[تم تحميل الملف بدون نسخ: $len بايت من $fileName]';
+  }
+
+  @override
+  String loadedFileAnnouncement(String fileName, int len, String hashPrefix) {
+    return 'تم تحميل الملف $fileName بحجم $len بايت. تجزئة BLAKE3: $hashPrefix';
+  }
+
+  @override
+  String loadedFileSnackbar(String fileName, int len) {
+    return 'تم تحميل $fileName ($len بايت) عبر مقبض عديم النسخ';
+  }
+
+  @override
+  String errorReadingFile(String error) {
+    return 'خطأ في قراءة الملف: $error';
+  }
+
+  @override
+  String payloadEncryptedAnnouncement(String entropy) {
+    return 'تم تعمية الحمولة بخوارزمية ChaCha20-Poly1305 باستخدام رقم عشوائي جديد. إنتروبيا شانون الآن $entropy بت لكل بايت. استُوفيت متطلبات انعدام المعرفة.';
+  }
+
+  @override
+  String encryptionErrorSnackbar(String error) {
+    return 'خطأ في التعمية: $error';
+  }
+
+  @override
+  String createdOpaqueChunkInfo(String prefix) {
+    return 'تم إنشاء قطعة معتمة بحجم 256 بايت (BLAKE3: $prefix...)';
+  }
+
+  @override
+  String chunkSlicingError(String error) {
+    return 'خطأ في تقطيع البيانات: $error';
+  }
+
+  @override
+  String get cannotUploadLowEntropySnackbar =>
+      'يتعذر الرفع: تشترط سياسة S3nomi أن تكون إنتروبيا شانون >= 7.9!';
+
+  @override
+  String invalidObjectKeySnackbar(String error) {
+    return 'مفتاح الكائن غير صالح: $error';
+  }
+
+  @override
+  String uploadPreparationFailedSnackbar(String error) {
+    return 'فشل تحضير الرفع: $error';
+  }
+
+  @override
+  String uploadObjectToBucketTitle(String bucket) {
+    return 'رفع كائن إلى $bucket';
+  }
+
+  @override
+  String get closeUploadDialogSemantic => 'إغلاق نافذة الرفع';
+
+  @override
+  String get closeDialogTooltip => 'إغلاق النافذة';
+
+  @override
+  String get objectKeyNameSemantic => 'حقل اسم مفتاح كائن S3';
+
+  @override
+  String get objectKeyNameLabel => 'اسم مفتاح كائن S3';
+
+  @override
+  String get objectKeyMetadataWarningHelper =>
+      'مفاتيح/مسارات الكائنات (أسماء الملفات) وأسماء الحاويات مرئية كنص صريح لبوابة S3 — تجنب بيانات PII/PHI الحساسة في أسماء الملفات.';
+
+  @override
+  String get payloadStudioSamplePlaintext =>
+      'هذه بيانات شركة نصية صريحة يجب ألا تُرسل أبداً دون تعمية.';
+
+  @override
+  String get payloadDataSemantic => 'حقل بيانات الحمولة والنص';
+
+  @override
+  String get payloadDataLabel => 'بيانات الحمولة / النص';
+
+  @override
+  String get clearExternalPayloadTooltip => 'مسح الحمولة المحمّلة وتحرير النص';
+
+  @override
+  String get loadLocalFileSemantic => 'تحميل ملف محلي من مسار القرص';
+
+  @override
+  String get loadLocalFileActionSemantic =>
+      'تحميل الملف من المسار المحلي المكتوب';
+
+  @override
+  String get localFilePathLabel => 'مسار الملف المحلي (اختياري)';
+
+  @override
+  String get localFilePathHint => '/path/to/local/file.bin';
+
+  @override
+  String get loadFileButton => 'تحميل الملف';
+
+  @override
+  String get browseFileButton => 'استعراض ملف...';
+
+  @override
+  String get browseLocalFileSemantic =>
+      'استعراض ملفات الجهاز لتحميلها في استوديو الحمولة';
+
+  @override
+  String get browseLocalFileDialogTitle =>
+      'اختر ملفاً لاستوديو الحمولة (الحد الأقصى 64 ميجابايت)';
+
+  @override
+  String payloadStudioFileTooLargeError(
+    String fileName,
+    int sizeMb,
+    int maxMb,
+  ) {
+    return 'يتجاوز الملف \"$fileName\" ($sizeMb ميجابايت) حد الذاكرة البالغ $maxMb ميجابايت في استوديو الحمولة. استخدم \"رفع ملفات\" في مستكشف التخزين للرفع المتدفق حتى 80 جيجابايت.';
+  }
+
+  @override
+  String get entropyCompliantSemanticSuffix =>
+      'الحمولة متوافقة مع سياسة S3nomi لانعدام المعرفة';
+
+  @override
+  String get entropyWarningSemanticSuffix =>
+      'تحذير: الإنتروبيا أقل من 7.9. سترفض S3nomi هذه الحمولة بخطأ HTTP 403 AccessDenied';
+
+  @override
+  String entropyInspectionSemantic(String entropy, String statusSuffix) {
+    return 'فحص إنتروبيا شانون: $entropy من أصل 8.0 بت لكل بايت. $statusSuffix';
+  }
+
+  @override
+  String get shannonEntropyInspectionLabel => 'فحص إنتروبيا شانون:';
+
+  @override
+  String entropyBitsPerByteValue(String entropy) {
+    return '$entropy / 8.0000 بت/بايت';
+  }
+
+  @override
+  String get entropyProgressMeterSemantic => 'مقياس تقدم إنتروبيا شانون';
+
+  @override
+  String get entropyBelowThresholdWarning =>
+      'الإنتروبيا أقل من 7.9! سترفض بوابة S3nomi هذه الحمولة برمز HTTP 403 AccessDenied.';
+
+  @override
+  String get entropyCompliantSuccess =>
+      'متوافق! إنتروبيا شانون >= 7.9 بت/بايت. تم استيفاء متطلبات انعدام المعرفة.';
+
+  @override
+  String get encryptInRustSemantic =>
+      'تعمية الحمولة في Rust باستخدام ChaCha20-Poly1305';
+
+  @override
+  String get encryptInRustButton => 'تعمية في Rust (ChaCha20-Poly1305)';
+
+  @override
+  String get generateRandomBinarySemantic =>
+      'توليد تدفق ثنائي عشوائي CSPRNG بحجم 4096 بايت';
+
+  @override
+  String get generateRandomBinaryButton => 'توليد 4 كيلوبايت ثنائي';
+
+  @override
+  String get sliceOpaqueChunkSemantic =>
+      'تقطيع شريحة معتمة بحجم 256 بايت في ذاكرة Rust الخطية';
+
+  @override
+  String get sliceOpaqueChunkButton => 'تقطيع شريحة معتمة';
+
+  @override
+  String payloadBlake3HashSemantic(String hash) {
+    return 'تجزئة BLAKE3 للحمولة: $hash';
+  }
+
+  @override
+  String blake3HashLabel(String hash) {
+    return 'تجزئة BLAKE3: $hash';
+  }
+
+  @override
+  String get cancelUploadSemantic => 'إلغاء الرفع';
+
+  @override
+  String get cancelButton => 'إلغاء';
+
+  @override
+  String get commitUploadSemantic => 'اعتماد الرفع إلى بوابة S3nomi';
+
+  @override
+  String get cannotUploadEntropyBelowThresholdSemantic =>
+      'يتعذر الرفع: إنتروبيا شانون أقل من 7.9';
+
+  @override
+  String get commitUploadButton => 'اعتماد الرفع إلى S3nomi';
+
+  @override
+  String get upToParentFolderTooltip => 'الصعود إلى المجلد الأب';
+
+  @override
+  String get navigateToParentFolderSemantic => 'الانتقال إلى المجلد الأب';
+
+  @override
+  String get newFolderButton => 'مجلد جديد';
+
+  @override
+  String get createNewFolderSemantic => 'إنشاء مجلد جديد داخل المسار الحالي';
+
+  @override
+  String get rootCrumbLabel => 'الجذر';
+
+  @override
+  String get deleteButton => 'حذف';
+
+  @override
+  String get deleteFolderTitle => 'حذف المجلد';
+
+  @override
+  String deleteFolderConfirmMessage(String folder) {
+    return 'هل تريد بالتأكيد حذف المجلد \"$folder\" وجميع محتوياته؟ لا يمكن التراجع عن هذا الإجراء.';
+  }
+
+  @override
+  String get deleteFileTitle => 'حذف الملف';
+
+  @override
+  String deleteFileConfirmMessage(String fileKey) {
+    return 'هل تريد بالتأكيد حذف الملف \"$fileKey\"؟ لا يمكن التراجع عن هذا الإجراء.';
+  }
+
+  @override
+  String invalidFolderNameSnackbar(String error) {
+    return 'اسم المجلد غير صالح: $error';
+  }
+
+  @override
+  String get createNewS3FolderTitle => 'إنشاء مجلد S3 جديد';
+
+  @override
+  String get folderNamePlaceholder => 'اسم المجلد (مثال: documents)';
+
+  @override
+  String get folderNameInputSemantic => 'حقل إدخال اسم المجلد';
+
+  @override
+  String get folderNameLabel => 'اسم المجلد';
+
+  @override
+  String get folderNameHint => 'مثال: documents أو archives';
+
+  @override
+  String get createFolderButton => 'إنشاء مجلد';
+
+  @override
+  String scanningFolderSemantic(String folderName) {
+    return 'جارٍ فحص وتحضير المجلد $folderName للرفع';
+  }
+
+  @override
+  String get scanningDirectorySubtitle => 'جارٍ فحص بنية الدليل في الخلفية...';
+
+  @override
+  String get scanningBadge => 'جارٍ الفحص...';
+
+  @override
+  String filesConfirmedProgress(int completed, int total, int percent) {
+    return 'تم تأكيد $completed من $total ملفات ($percent%)';
+  }
+
+  @override
+  String syncingFolderSemantic(String displayName, String statusText) {
+    return 'مزامنة المجلد $displayName مع شبكة Autonomi. $statusText. اضغط لفتح المجلد.';
+  }
+
+  @override
+  String datamapLabel(String datamap) {
+    return 'خريطة البيانات: $datamap';
+  }
+
+  @override
+  String uploadingFileLabel(String fileName) {
+    return 'جارٍ رفع: $fileName';
+  }
+
+  @override
+  String get preparingDownloadStatus => 'جارٍ تحضير التنزيل...';
+
+  @override
+  String filesDownloadedProgress(int completed, int total, int percent) {
+    return 'تم تنزيل $completed من $total ملفات ($percent%)';
+  }
+
+  @override
+  String get defaultDownloadDestinationDisk => 'القرص';
+
+  @override
+  String downloadingFolderSemantic(
+    String displayName,
+    String destination,
+    String statusText,
+  ) {
+    return 'تنزيل المجلد $displayName إلى $destination. $statusText.';
+  }
+
+  @override
+  String downloadingFileLabel(String fileName) {
+    return 'جارٍ تنزيل: $fileName';
+  }
+
+  @override
+  String get preparingDeletionStatus => 'جارٍ تحضير الحذف...';
+
+  @override
+  String itemsDeletedProgress(int deleted, int total, int percent) {
+    return 'تم حذف $deleted من $total عناصر ($percent%)';
+  }
+
+  @override
+  String deletingFolderSemantic(String displayName, String statusText) {
+    return 'حذف المجلد $displayName. $statusText.';
+  }
+
+  @override
+  String deletingFileLabel(String fileName) {
+    return 'جارٍ حذف: $fileName';
+  }
+
+  @override
+  String autonomiConfirmedDatamapsSnackbar(int count) {
+    return 'أكّدت Autonomi تحديث $count من خرائط البيانات';
+  }
+
+  @override
+  String updatedDatamapsAnnouncement(int count) {
+    return 'تم تحديث $count من خرائط البيانات من شبكة Autonomi';
+  }
+
+  @override
+  String gatewaySyncFailedMessage(String error) {
+    return 'فشلت مزامنة البوابة: $error';
+  }
+
+  @override
+  String navigatedIntoFolderAnnouncement(String folder) {
+    return 'تم الدخول إلى المجلد $folder';
+  }
+
+  @override
+  String get navigatedUpToRootAnnouncement => 'تم الصعود إلى الجذر';
+
+  @override
+  String navigatedUpToPrefixAnnouncement(String prefix) {
+    return 'تم الصعود إلى $prefix';
+  }
+
+  @override
+  String get navigatedToBucketRootAnnouncement => 'تم الانتقال إلى جذر الحاوية';
+
+  @override
+  String navigatedToPrefixAnnouncement(String prefix) {
+    return 'تم الانتقال إلى $prefix';
+  }
+
+  @override
+  String get folderAlreadyExistsSnackbar =>
+      'المجلد موجود بالفعل أو قيد المزامنة.';
+
+  @override
+  String get folderSpooledStatus =>
+      'تم تخزين المجلد مؤقتاً على القرص (تثبيت Autonomi في الخلفية)';
+
+  @override
+  String datamapConfirmedStatus(String dataMap) {
+    return 'تم تأكيد خريطة البيانات: $dataMap';
+  }
+
+  @override
+  String folderSpooledAnnouncement(String path) {
+    return 'تم تخزين المجلد $path مؤقتاً في البوابة وجارٍ تثبيته على Autonomi في الخلفية';
+  }
+
+  @override
+  String folderCreatedWithDatamapAnnouncement(String path, String dataMap) {
+    return 'تم إنشاء المجلد $path بخريطة بيانات مؤكدة $dataMap';
+  }
+
+  @override
+  String failedToSyncFolderMessage(String error) {
+    return 'فشلت مزامنة المجلد: $error';
+  }
+
+  @override
+  String folderAndItemsDeletedAnnouncement(String folderPrefix, int count) {
+    return 'تم حذف المجلد $folderPrefix و$count من العناصر';
+  }
+
+  @override
+  String folderDeletedSnackbar(String folderPrefix, int count) {
+    return 'تم حذف المجلد $folderPrefix (أُزيل $count من العناصر)';
+  }
+
+  @override
+  String deleteFolderFailedMessage(String error) {
+    return 'فشل حذف المجلد: $error';
+  }
+
+  @override
+  String objectUploadedToBucketAnnouncement(String key, String bucket) {
+    return 'تم رفع الكائن $key إلى الحاوية $bucket';
+  }
+
+  @override
+  String errorAddingObjectSnackbar(String error) {
+    return 'خطأ في إضافة الكائن: $error';
+  }
+
+  @override
+  String scanningAndIndexingFolderAnnouncement(String baseDirName) {
+    return 'جارٍ فحص وفهرسة المجلد $baseDirName';
+  }
+
+  @override
+  String get dismissUpper => 'تجاهل';
+
+  @override
+  String get retryUpper => 'إعادة المحاولة';
+
+  @override
+  String uploadPickerTitle(String target) {
+    return 'الرفع إلى $target';
+  }
+
+  @override
+  String get uploadPickerMessage =>
+      'اختر عناصر للرفع أو افتح استوديو الحمولة التعموية';
+
+  @override
+  String get uploadFilesOptionTitle => 'رفع ملفات';
+
+  @override
+  String get uploadFilesOptionSubtitle =>
+      'اختر ملفاً واحداً أو أكثر من جهازك للرفع';
+
+  @override
+  String get uploadFolderOptionTitle => 'رفع مجلد';
+
+  @override
+  String get uploadFolderOptionSubtitle =>
+      'اختر مجلداً كاملاً لرفعه مع محتوياته الفرعية';
+
+  @override
+  String get payloadStudioOptionTitle => 'استوديو الحمولة التعموية';
+
+  @override
+  String get payloadStudioOptionSubtitle =>
+      'مقياس إنتروبيا شانون المباشر وتعمية ChaCha20 والتقطيع';
+
+  @override
+  String downloadedObjectSnackbar(String key, String savedPath) {
+    return 'تم تنزيل $key إلى $savedPath';
+  }
+
+  @override
+  String downloadedObjectAnnouncement(String key, String savedPath) {
+    return 'تم تنزيل $key بنجاح إلى مجلد التنزيلات في $savedPath';
+  }
+
+  @override
+  String downloadFailedSnackbar(String error) {
+    return 'فشل التنزيل: $error';
+  }
+
+  @override
+  String downloadFailedForObjectAnnouncement(String key, String error) {
+    return 'فشل تنزيل $key: $error';
+  }
+
+  @override
+  String get overwriteExistingFilesTitle => 'استبدال الملفات الموجودة؟';
+
+  @override
+  String overwriteExistingFilesMessage(int count, String path) {
+    return 'يوجد $count من الملفات مسبقاً في $path وسيتم استبدالها. هل أنت متأكد؟';
+  }
+
+  @override
+  String get overwriteButton => 'استبدال';
+
+  @override
+  String get openFolderMenu => 'فتح المجلد';
+
+  @override
+  String get downloadFolderMenu => 'تنزيل المجلد';
+
+  @override
+  String get deleteFolderMenu => 'حذف المجلد';
+
+  @override
+  String get downloadFileMenu => 'تنزيل الملف';
+
+  @override
+  String get inspectCoordinatesMenu => 'فحص الإحداثيات';
+
+  @override
+  String get deleteObjectMenu => 'حذف الكائن';
+
+  @override
+  String get storageObjectsRefreshedAnnouncement =>
+      'تم تحديث قائمة كائنات التخزين';
+
+  @override
+  String objectRemovedFromBucketAnnouncement(String key, String bucket) {
+    return 'تمت إزالة الكائن $key من الحاوية $bucket';
+  }
+
+  @override
+  String get objectRemovedFromBucketSnackbar => 'تمت إزالة الكائن من الحاوية.';
+
+  @override
+  String failedToRemoveObjectAnnouncement(String key) {
+    return 'تعذرت إزالة الكائن $key';
+  }
+
+  @override
+  String failedToRemoveObjectKeySnackbar(String key) {
+    return 'تعذرت إزالة الكائن \"$key\".';
+  }
+
+  @override
+  String failedToRemoveObjectError(String error) {
+    return 'تعذرت إزالة الكائن: $error';
+  }
+
+  @override
+  String get folderOptionsTooltip => 'خيارات المجلد';
+
+  @override
+  String folderTileSemantic(String displayName) {
+    return 'المجلد $displayName. اضغط لفتح المجلد. انقر بزر الفأرة الأيمن للخيارات.';
+  }
+
+  @override
+  String folderTileSubtitle(String folder) {
+    return 'مجلد • بادئة مسار S3 ($folder)';
+  }
+
+  @override
+  String optionsForFolderSemantic(String displayName) {
+    return 'خيارات المجلد $displayName';
+  }
+
+  @override
+  String get optionsTooltip => 'خيارات';
+
+  @override
+  String objectTileSemantic(String displayName, String key, String kbSize) {
+    return 'الكائن $displayName، المفتاح $key، الحجم $kbSize كيلوبايت، معمّى بانعدام المعرفة. انقر بزر الفأرة الأيمن للخيارات.';
+  }
+
+  @override
+  String objectTileSubtitle(String kbSize, String key) {
+    return '$kbSize كيلوبايت • معمّى عبر Autonomi • $key';
+  }
+
+  @override
+  String get spooledBadgeTooltip => 'على القرص (مؤقت) • بانتظار تثبيت Autonomi';
+
+  @override
+  String get spooledBadgeLabel => 'على القرص (مؤقت)';
+
+  @override
+  String confirmedOnAutonomiTooltip(String dataMap) {
+    return 'مؤكّد على Autonomi: $dataMap';
+  }
+
+  @override
+  String optionsForObjectSemantic(String displayName) {
+    return 'خيارات $displayName';
+  }
+
+  @override
+  String get fastModeActiveSemantic =>
+      'الوضع السريع نشط. اضغط للتبديل إلى وضع المزامنة';
+
+  @override
+  String get syncModeActiveSemantic =>
+      'وضع المزامنة نشط. اضغط للتبديل إلى الوضع السريع';
+
+  @override
+  String get fastModeTooltip =>
+      'الوضع السريع: تُحفظ عمليات الرفع مؤقتاً على القرص فوراً (1-2 مللي ثانية) وتُثبّت على Autonomi في الخلفية.';
+
+  @override
+  String get syncModeTooltip =>
+      'وضع المزامنة: تنتظر عمليات الرفع اكتمال التثبيت اللامركزي على Autonomi قبل العودة.';
+
+  @override
+  String get fastModeEnabledAnnouncement =>
+      'تم تفعيل الوضع السريع: تُحفظ عمليات الرفع فوراً على القرص وتُثبّت بشكل غير متزامن';
+
+  @override
+  String get syncModeEnabledAnnouncement =>
+      'تم تفعيل وضع المزامنة: تنتظر عمليات الرفع التثبيت اللامركزي على Autonomi';
+
+  @override
+  String get fastModeLabel => 'الوضع السريع';
+
+  @override
+  String get syncModeLabel => 'وضع المزامنة';
+
+  @override
+  String get refreshObjectsSemantic => 'تحديث قائمة كائنات التخزين';
+
+  @override
+  String get refreshObjectsTooltip => 'تحديث قائمة الكائنات';
+
+  @override
+  String get uploadButton => 'رفع';
+
+  @override
+  String uploadToBucketTooltip(String bucket) {
+    return 'الرفع إلى الحاوية $bucket';
+  }
+
+  @override
+  String dropToUploadBanner(String target) {
+    return 'أفلت هنا للرفع إلى $target';
+  }
+
+  @override
+  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
+    return 'محتويات الجذر في $bucket ($folderCount مجلدات، $fileCount ملفات)';
+  }
+
+  @override
+  String prefixContentsHeader(
+    String bucket,
+    String prefix,
+    int folderCount,
+    int fileCount,
+  ) {
+    return 'المحتويات في $bucket/$prefix ($folderCount مجلدات، $fileCount ملفات)';
+  }
+
+  @override
+  String get dismissGatewaySyncErrorTooltip => 'إخفاء خطأ مزامنة البوابة';
+
+  @override
+  String get emptyFolderMessage =>
+      'هذا المجلد فارغ. اسحب الملفات أو المجلدات وأفلتها هنا أو استخدم زر الرفع أدناه.';
+
+  @override
+  String uploadedFilesToDiskStatus(int count) {
+    return 'تم رفع $count من الملفات إلى القرص (تثبيت Autonomi في الخلفية)';
+  }
+
+  @override
+  String uploadedFilesIntoFolderStatus(int count, String folder) {
+    return 'تم رفع $count من الملفات إلى $folder';
+  }
+
+  @override
+  String partialFolderUploadWarningSnackbar(
+    int uploaded,
+    int total,
+    int errorCount,
+    String lastError,
+  ) {
+    return 'تم رفع $uploaded من أصل $total ملفات ($errorCount أخطاء؛ آخر خطأ: $lastError)';
+  }
+
+  @override
+  String uploadedFilesIntoPrefixSnackbar(int count, String prefix) {
+    return 'تم رفع $count من الملفات إلى \"$prefix\"';
+  }
+
+  @override
+  String uploadedFilesIntoCurrentDirAnnouncement(int count) {
+    return 'تم رفع $count من الملفات إلى المجلد الحالي';
+  }
+
+  @override
+  String filePickerUploadErrorSnackbar(String error) {
+    return 'خطأ رفع منتقي الملفات: $error';
+  }
+
+  @override
+  String uploadedFolderIntoPrefixSnackbar(
+    String folder,
+    int count,
+    String prefix,
+  ) {
+    return 'تم رفع المجلد \"$folder\" ($count ملفات) إلى \"$prefix\"';
+  }
+
+  @override
+  String uploadedFolderAnnouncement(String folder, int count) {
+    return 'تم رفع المجلد $folder متضمناً $count ملفات';
+  }
+
+  @override
+  String folderPickerUploadErrorSnackbar(String error) {
+    return 'خطأ رفع منتقي المجلدات: $error';
+  }
+
+  @override
+  String downloadedFolderSingleFileSnackbar(String folder, String path) {
+    return 'تم تنزيل المجلد \"$folder\" (ملف واحد) إلى $path';
+  }
+
+  @override
+  String downloadedFolderMultipleFilesSnackbar(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'تم تنزيل المجلد \"$folder\" ($count ملفات) إلى $path';
+  }
+
+  @override
+  String downloadedFolderSuccessAnnouncement(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'تم تنزيل المجلد $folder ($count ملفات) بنجاح إلى $path';
+  }
+
+  @override
+  String downloadedFolderWarningSnackbar(
+    int downloaded,
+    String path,
+    int failed,
+    String error,
+  ) {
+    return 'تم تنزيل $downloaded من الملفات إلى $path (فشل $failed: $error)';
+  }
+
+  @override
+  String downloadedFolderWarningAnnouncement(
+    int downloaded,
+    int failed,
+    String path,
+  ) {
+    return 'تم تنزيل $downloaded ملفات مع فشل $failed إلى $path';
+  }
+
+  @override
+  String failedToDownloadFolderSnackbar(String folder, String error) {
+    return 'فشل تنزيل المجلد \"$folder\": $error';
+  }
+
+  @override
+  String failedToDownloadFolderAnnouncement(String folder, String error) {
+    return 'فشل تنزيل المجلد $folder: $error';
+  }
+
+  @override
+  String downloadedEmptyFolderSnackbar(String folder, String path) {
+    return 'تم تنزيل المجلد الفارغ \"$folder\" إلى $path';
+  }
+
+  @override
+  String downloadedEmptyFolderAnnouncement(String folder, String path) {
+    return 'تم تنزيل المجلد الفارغ $folder إلى $path';
+  }
+
+  @override
+  String downloadFolderFailedSnackbar(String error) {
+    return 'فشل تنزيل المجلد: $error';
+  }
+
+  @override
+  String dropUploadFailedSnackbar(String error) {
+    return 'فشل الرفع: $error';
+  }
+
+  @override
+  String dropUploadSuccessSnackbar(int count, String target) {
+    return 'تم رفع $count من العناصر مباشرة إلى \"$target\"!';
+  }
+
+  @override
+  String dropUploadSuccessAnnouncement(int count, String target) {
+    return 'تم رفع $count من العناصر عبر السحب والإفلات إلى $target';
+  }
+
+  @override
+  String get passphraseFeedbackEmpty =>
+      'عبارة المرور فارغة. تتطلب التعمية عديمة المعرفة عبارة مرور قوية.';
+
+  @override
+  String get passphraseFeedbackWeak =>
+      'ضعيفة: يجب أن تتكون عبارة المرور من 12 حرفاً على الأقل بمزيج من الأحرف والأرقام والرموز.';
+
+  @override
+  String get passphraseFeedbackFair =>
+      'متوسطة: حماية معتدلة. يُنصح بـ 12 حرفاً أو أكثر مع رموز.';
+
+  @override
+  String get passphraseFeedbackGood => 'جيدة: حماية قوية عديمة المعرفة لخزنتك.';
+
+  @override
+  String get passphraseFeedbackStrong =>
+      'قوية: عبارة مرور تعموية ممتازة عالية الإنتروبيا.';
+
+  @override
+  String get presetOceanBlueName => 'أزرق المحيط (افتراضي Autonomi)';
+
+  @override
+  String get presetOceanBlueDesc =>
+      'الأزرق العميق والسماوي المميز لـ S3nomi بوضوح قراءة عالٍ';
+
+  @override
+  String get presetForestEmeraldName => 'زمرد الغابة';
+
+  @override
+  String get presetForestEmeraldDesc => 'أخضر غابات داكن بتباين مريح وعالٍ';
+
+  @override
+  String get presetNordicSlateName => 'أردوازي شمالي';
+
+  @override
+  String get presetNordicSlateDesc => 'رمادي أردوازي معماري محايد وفولاذي بارد';
+
+  @override
+  String get presetSunsetAmberName => 'كهرمان الغروب';
+
+  @override
+  String get presetSunsetAmberDesc => 'برونزي وكهرماني غني بتباين عالٍ';
+
+  @override
+  String get presetRoyalPurpleName => 'أرجواني ملكي';
+
+  @override
+  String get presetRoyalPurpleDesc => 'بنفسجي داكن ملكي مع لمسات خزامى';
+
+  @override
+  String get presetHighContrastMonoName => 'أحادي اللون فائق التباين';
+
+  @override
+  String get presetHighContrastMonoDesc =>
+      'أقصى تباين بين الأبيض والأسود لإمكانية وصول قصوى';
+
+  @override
+  String bucketSelectorSemantic(String bucket) {
+    return 'حاوية التخزين النشطة: $bucket';
+  }
+
+  @override
+  String get synchronizingWithAutonomiStatus => 'جارٍ المزامنة مع Autonomi...';
+
+  @override
+  String uploadingFolderFileError(String fileName, String error) {
+    return 'خطأ في $fileName: $error';
+  }
+
+  @override
+  String get downloadedEmptyFolderStatus => 'تم تنزيل مجلد فارغ (100%)';
+
+  @override
+  String downloadedWithFailuresStatus(int downloaded, int failed) {
+    return 'تم تنزيل $downloaded، وفشل $failed';
+  }
+
+  @override
+  String get passphraseVaultKeyReady => 'مفتاح الخزنة جاهز';
+
+  @override
+  String get passphraseFeedbackKeychainReady =>
+      'مفتاح الخزنة Argon2id بطول 256 بت مفتوح في الذاكرة. أدخل عبارة مرور فقط لاستبداله.';
+
+  @override
+  String get credentialPersistenceSectionTitle =>
+      'سلسلة مفاتيح النظام وقفل الخزنة';
+
+  @override
+  String get rememberCredentialsTitle =>
+      'حفظ بيانات اعتماد S3 في سلسلة مفاتيح النظام';
+
+  @override
+  String get rememberCredentialsSubtitle =>
+      'تخزين معرّف مفتاح الوصول والمفتاح السري في حافظة مفاتيح النظام';
+
+  @override
+  String get rememberVaultKeyTitle =>
+      'حفظ مفتاح الخزنة المشتق في سلسلة مفاتيح النظام';
+
+  @override
+  String get rememberVaultKeySubtitle =>
+      'تخزين مفتاح 256 بت المرتبط بالمستأجر (وليس عبارة المرور النصية أبداً) لفتح أسرع';
+
+  @override
+  String get webKeychainUnavailableNotice =>
+      'يتم حفظ إعدادات الملف الشخصي والمظهر غير الحساسة محلياً. تبقى الأسرار في الذاكرة فقط ولا تُكتب أبداً في تخزين المتصفح localStorage.';
+
+  @override
+  String get desktopKeychainUnavailableNotice =>
+      'خدمة سلسلة مفاتيح النظام غير متاحة في هذه الجلسة. تبقى الأسرار في الذاكرة فقط.';
+
+  @override
+  String get lockVaultButton => 'قفل الخزنة';
+
+  @override
+  String get lockVaultSemantic =>
+      'قفل الخزنة ومسح مفتاح التعمية من الذاكرة وسلسلة المفاتيح';
+
+  @override
+  String get forgetCredentialsButton => 'نسيان الاعتمادات';
+
+  @override
+  String get forgetCredentialsSemantic =>
+      'حذف بيانات اعتماد S3 ومفتاح الخزنة من سلسلة مفاتيح النظام والذاكرة';
+
+  @override
+  String get vaultLockedAnnouncement =>
+      'تم قفل الخزنة ومسح مفتاح التعمية من الذاكرة.';
+
+  @override
+  String get credentialsForgottenAnnouncement =>
+      'تمت إزالة بيانات الاعتماد المحفوظة من سلسلة مفاتيح النظام والذاكرة.';
+
+  @override
+  String get defaultUploadDurabilityTitle => 'وضع متانة الرفع الافتراضي';
+
+  @override
+  String get defaultUploadDurabilitySubtitle =>
+      'اختر ما إذا كانت عمليات الرفع الجديدة تُحفظ مؤقتاً أولاً أم تنتظر تثبيت Autonomi المتزامن';
+
+  @override
+  String get showSecretKeyTooltip => 'إظهار المفتاح السري';
+
+  @override
+  String get hideSecretKeyTooltip => 'إخفاء المفتاح السري';
+
+  @override
+  String get showSecretKeySemantic => 'إظهار مفتاح الوصول السري لـ AWS';
+
+  @override
+  String get hideSecretKeySemantic => 'إخفاء مفتاح الوصول السري لـ AWS';
+
+  @override
+  String get secretKeyVisibleAnnouncement =>
+      'تم إظهار مفتاح الوصول السري لـ AWS';
+
+  @override
+  String get secretKeyHiddenAnnouncement =>
+      'تم إخفاء مفتاح الوصول السري لـ AWS';
+
+  @override
+  String get showPassphraseTooltip => 'إظهار عبارة المرور';
+
+  @override
+  String get hidePassphraseTooltip => 'إخفاء عبارة المرور';
+
+  @override
+  String get showPassphraseSemantic => 'إظهار عبارة المرور الرئيسية';
+
+  @override
+  String get hidePassphraseSemantic => 'إخفاء عبارة المرور الرئيسية';
+
+  @override
+  String get passphraseVisibleAnnouncement => 'تم إظهار عبارة المرور الرئيسية';
+
+  @override
+  String get passphraseHiddenAnnouncement => 'تم إخفاء عبارة المرور الرئيسية';
+
+  @override
+  String get confirmMasterPassphraseLabel =>
+      'تأكيد عبارة المرور الرئيسية (خزنة جديدة)';
+
+  @override
+  String get confirmMasterPassphraseSemantic =>
+      'حقل تأكيد عبارة المرور الرئيسية لتهيئة خزنة جديدة عديمة المعرفة';
+
+  @override
+  String get confirmMasterPassphraseHelper =>
+      'أعد إدخال عبارة المرور للتحقق من عدم وجود أخطاء مطبعية قبل تهيئة هذه الخزنة';
+
+  @override
+  String get showConfirmPassphraseSemantic => 'إظهار عبارة مرور التأكيد';
+
+  @override
+  String get hideConfirmPassphraseSemantic => 'إخفاء عبارة مرور التأكيد';
+
+  @override
+  String get confirmPassphraseVisibleAnnouncement =>
+      'تم إظهار عبارة مرور التأكيد';
+
+  @override
+  String get confirmPassphraseHiddenAnnouncement =>
+      'تم إخفاء عبارة مرور التأكيد';
+
+  @override
+  String get defaultVaultLabel => 'الافتراضية';
+
+  @override
+  String newVaultConfirmPassphrasePrompt(String bucket) {
+    return 'تم اكتشاف خزنة جديدة للحاوية \"$bucket\". أعد إدخال عبارة المرور الرئيسية أدناه للتأكيد وتهيئة رمز التحقق للخزنة.';
+  }
+
+  @override
+  String get passphraseConfirmationMismatchError =>
+      'عبارتا المرور غير متطابقتين. أعد إدخال نفس عبارة المرور الرئيسية تماماً لتهيئة هذه الخزنة.';
+
+  @override
+  String get passphrasesMatchBadge => 'عبارتا المرور متطابقتان';
+
+  @override
+  String get passphrasesMismatchBadge => 'عبارتا المرور غير متطابقتين';
+
+  @override
+  String get confirmPassphrasePendingBadge => 'التأكيد مطلوب';
+
+  @override
+  String get confirmAndInitializeVaultButton => 'تأكيد وتهيئة الخزنة';
+
+  @override
+  String get confirmAndInitializeVaultSemantic =>
+      'تأكيد عبارة المرور وتهيئة الخزنة عديمة المعرفة';
+
+  @override
+  String get diagnosticsSectionTitle => 'التشخيص المحلي (صفر قياس عن بُعد)';
+
+  @override
+  String get diagnosticsSectionSubtitle =>
+      'يتم تنقية الأخطاء غير المعالجة محلياً في الذاكرة (إخفاء جميع بيانات الاعتماد والمفاتيح والرموز) ولا تُرسل أبداً عبر الشبكة.';
+
+  @override
+  String diagnosticsCountBadge(int count) {
+    return '$count أحداث مسجلة';
+  }
+
+  @override
+  String get diagnosticsEmptyMessage =>
+      'لم يتم تسجيل أي أخطاء غير معالجة في هذه الجلسة.';
+
+  @override
+  String get copyDiagnosticReportButton => 'نسخ التقرير';
+
+  @override
+  String get copyDiagnosticReportSemantic =>
+      'نسخ تقرير التشخيص المحلي المنقّى إلى الحافظة';
+
+  @override
+  String get clearDiagnosticLogsButton => 'مسح السجل';
+
+  @override
+  String get clearDiagnosticLogsSemantic =>
+      'مسح إدخالات سجل التشخيص المحلي من الذاكرة';
+
+  @override
+  String get diagnosticReportCopiedSnackbar =>
+      'تم نسخ تقرير التشخيص المنقّى إلى الحافظة.';
+
+  @override
+  String get diagnosticReportCopiedAnnouncement =>
+      'تم نسخ تقرير التشخيص المنقّى إلى الحافظة.';
+
+  @override
+  String get diagnosticLogsClearedAnnouncement => 'تم مسح سجل التشخيص المحلي.';
+
+  @override
+  String diagnosticEntrySemantic(
+    String id,
+    String source,
+    String timestamp,
+    String summary,
+  ) {
+    return 'حدث تشخيصي $id من $source في $timestamp: $summary';
+  }
+
+  @override
+  String get devServerSandboxSectionTitle =>
+      'بيئة المطور المعزولة (--devnet محلي)';
+
+  @override
+  String get devServerSandboxNotice =>
+      'بيئة تطوير محلية خاصة بالمطورين (s3nomi_srv_<port> في المجلد المؤقت للنظام). إغلاق التطبيق يوقف الخادم الخلفي مع الحفاظ على s3nomi.db وspool/ عبر مرات التشغيل حتى تنظيف النظام أو إعادة التعيين اليدوية.';
+
+  @override
+  String get resetLocalDevSandboxButton => 'إعادة تعيين قاعدة التطوير';
+
+  @override
+  String get resetLocalDevSandboxSemantic =>
+      'إيقاف خادم التطوير المحلي وحذف قاعدة بياناته المؤقتة s3nomi.db ومجلد spool نهائياً';
+
+  @override
+  String get resetLocalDevSandboxDialogTitle =>
+      'إعادة تعيين بيئة التطوير المحلية؟';
+
+  @override
+  String resetLocalDevSandboxDialogBody(int port) {
+    return 'سيؤدي هذا إلى إيقاف خادم s3nomi المحلي على المنفذ $port وحذف قاعدة بيانات Fjall المؤقتة (s3nomi.db) ومجلد spool نهائياً.';
+  }
+
+  @override
+  String get resetLocalDevSandboxConfirmButton => 'حذف قاعدة التطوير';
+
+  @override
+  String localDevSandboxResetSuccessStatus(int port) {
+    return 'تم إيقاف بيئة التطوير المحلية على المنفذ $port وإعادة تعيينها.';
+  }
+
+  @override
+  String get errorCancelled => 'تم إلغاء النقل';
+
+  @override
+  String get errorRateLimited =>
+      'تم بلوغ حد المعدل في بوابة S3؛ يرجى المحاولة بعد قليل';
+
+  @override
+  String get errorNotFound => 'الحاوية أو الكائن المطلوب غير موجود';
+
+  @override
+  String get errorAlreadyExists => 'الملف أو الحاوية المستهدفة موجودة بالفعل';
+
+  @override
+  String get errorObjectTooLargeForBuffer =>
+      'يتجاوز الكائن حد الذاكرة المؤقتة؛ استخدم النقل المتدفق بدلاً من ذلك';
+
+  @override
+  String get errorStreamInterrupted => 'انقطع تدفق الشبكة قبل الاكتمال';
+
+  @override
+  String get errorAeadDecryptionFailed =>
+      'فشل توثيق AEAD عديم المعرفة؛ تحقق من عبارة مرور الخزنة ومعرّف المستأجر';
+
+  @override
+  String get errorVaultPassphraseMismatch =>
+      'عبارة مرور الخزنة لا تطابق هذه الحاوية المعمّاة';
+
+  @override
+  String get errorVaultTenantMismatch =>
+      'معرّف مستأجر الخزنة لا يطابق هذه الحاوية المعمّاة';
+
+  @override
+  String get errorTenantIdMismatch =>
+      'معرّف المستأجر المُعدّ لا يطابق بيانات اعتماد بوابة S3 هذه';
+
+  @override
+  String get errorTenantIdCaseMismatch =>
+      'حالة أحرف معرّف المستأجر لا تطابق بيانات اعتماد بوابة S3 هذه';
+
+  @override
+  String get errorInsecureEndpoint =>
+      'تم حظر نقطة نهاية HTTP البعيدة غير المعمّاة؛ يلزم HTTPS أو عنوان محلي';
+
+  @override
+  String get errorInvalidEndpoint => 'عنوان URL لنقطة نهاية بوابة S3 غير صالح';
+
+  @override
+  String get errorInvalidBucketName => 'اسم حاوية S3 غير صالح';
+
+  @override
+  String get errorInvalidObjectKey => 'مفتاح كائن S3 غير صالح';
+
+  @override
+  String get errorInvalidTenantName => 'معرّف المستأجر غير صالح';
+
+  @override
+  String get errorMissingVaultKey =>
+      'عبارة مرور الخزنة مطلوبة للتعمية وفك التعمية عديمي المعرفة';
+
+  @override
+  String get errorAuthFailed => 'فشلت المصادقة أو التفويض في بوابة S3';
+
+  @override
+  String get errorCorsHeaderMissing =>
+      'ترويسات استجابة CORS المطلوبة لـ S3nomi غير مكشوفة من الخادم الوكيل العكسي';
+
+  @override
+  String get errorFilesystemSecurity =>
+      'رفضت سياسة أمان نظام الملفات المحلي المسار المستهدف';
+
+  @override
+  String get errorLocalDaemon => 'فشلت عملية الخادم المحلي S3nomi';
+
+  @override
+  String get errorInternal => 'خطأ غير متوقع في عملية S3nomi';
+
+  @override
+  String get languageSectionTitle => 'اللغة';
+
+  @override
+  String get languagePrefSystemTitle => 'النظام (تلقائي)';
+
+  @override
+  String languagePrefSystemSubtitle(String resolvedLanguage) {
+    return 'اتباع تفضيلات لغة نظام التشغيل (النشطة: $resolvedLanguage)';
+  }
+
+  @override
+  String get languagePrefEnglishTitle => 'English';
+
+  @override
+  String get languagePrefEnglishSubtitle => 'الإنجليزية (الدولية)';
+
+  @override
+  String get languagePrefSpanishTitle => 'Español';
+
+  @override
+  String get languagePrefSpanishSubtitle => 'الإسبانية';
+
+  @override
+  String get languagePrefArabicTitle => 'العربية';
+
+  @override
+  String get languagePrefArabicSubtitle => 'العربية (من اليمين إلى اليسار)';
+
+  @override
+  String get languagePrefMandarinTitle => '中文';
+
+  @override
+  String get languagePrefMandarinSubtitle => 'الصينية الماندرين';
+
+  @override
+  String get languagePrefRussianTitle => 'Русский';
+
+  @override
+  String get languagePrefRussianSubtitle => 'الروسية';
+
+  @override
+  String get languagePrefHindiTitle => 'हिन्दी';
+
+  @override
+  String get languagePrefHindiSubtitle => 'الهندية';
+
+  @override
+  String languageChangedAnnouncement(String language) {
+    return 'تم تغيير لغة العرض إلى $language';
+  }
+
+  @override
+  String get wcagAaaRating => 'WCAG AAA';
+
+  @override
+  String get wcagAaaMaximumRating => 'WCAG AAA (الأقصى)';
+
+  @override
+  String get gatewayConnectedSpoolActiveStatus =>
+      'تم الاتصال ببوابة S3nomi! ذاكرة التخزين المؤقت نشطة.';
+
+  @override
+  String get gatewayConnectedCredentialsVerifiedStatus =>
+      'تم الاتصال ببوابة S3nomi! تم التحقق من بيانات اعتماد S3.';
+
+  @override
+  String get gatewayConnectedMetricsRestrictedStatus =>
+      'تم الاتصال ببوابة S3nomi! تم التحقق من بيانات اعتماد S3 (مقاييس البوابة مقيدة).';
+
+  @override
+  String gatewayHttpErrorStatusDetail(String statusCode) {
+    return 'أرجعت البوابة حالة خطأ HTTP: $statusCode';
+  }
+
+  @override
+  String get gatewayMetricsNotConfirmedDetail =>
+      'تم الاتصال بالمضيف، لكن لم يتم تأكيد مقاييس S3nomi.';
+
+  @override
+  String localServerAlreadyActiveDetail(String port) {
+    return 'خادم S3nomi نشط بالفعل على المنفذ $port';
+  }
+
+  @override
+  String localServerDaemonActiveDetail(String port, String pid) {
+    return 'خادم S3nomi الخلفي نشط على المنفذ $port (معرّف العملية $pid)';
+  }
+}

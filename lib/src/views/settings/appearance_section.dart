@@ -4,10 +4,11 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
+import '../../utils/accessibility.dart';
 import '../../utils/theme_colors.dart';
 
-/// Accessible card-based radio option tile shared across Screen Layout and
-/// Design System Shell sections in `SettingsView` (`30.18`).
+/// Accessible card-based radio option tile shared across Screen Layout,
+/// Language, and Design System Shell sections in `SettingsView` (`30.18`).
 class SettingsRadioTile<T extends Object> extends StatelessWidget {
   final Key tileKey;
   final T value;
@@ -41,10 +42,13 @@ class SettingsRadioTile<T extends Object> extends StatelessWidget {
       key: tileKey,
       button: true,
       selected: isSelected,
-      label: l10n.optionWithSubtitleSemantic(
-        title,
-        subtitle,
-        isSelected ? l10n.selectedState : l10n.notSelectedState,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.optionWithSubtitleSemantic(
+          title,
+          subtitle,
+          isSelected ? l10n.selectedState : l10n.notSelectedState,
+        ),
       ),
       child: Card(
         elevation: isSelected ? 2 : 0,
@@ -120,10 +124,12 @@ class SettingsAppearanceSection extends StatelessWidget {
   final AppColorPreset currentColorPreset;
   final AppScreenLayoutPreference currentLayoutPref;
   final AppDesignSystem currentDesignSystem;
+  final AppLanguagePreference currentLanguagePref;
   final ValueChanged<AppThemeMode> onThemeModeSelected;
   final ValueChanged<AppColorPreset> onColorPresetSelected;
   final ValueChanged<AppScreenLayoutPreference> onLayoutPrefSelected;
   final ValueChanged<AppDesignSystem> onDesignSystemSelected;
+  final ValueChanged<AppLanguagePreference>? onLanguageSelected;
 
   const SettingsAppearanceSection({
     super.key,
@@ -131,11 +137,69 @@ class SettingsAppearanceSection extends StatelessWidget {
     required this.currentColorPreset,
     required this.currentLayoutPref,
     required this.currentDesignSystem,
+    this.currentLanguagePref = AppLanguagePreference.system,
     required this.onThemeModeSelected,
     required this.onColorPresetSelected,
     required this.onLayoutPrefSelected,
     required this.onDesignSystemSelected,
+    this.onLanguageSelected,
   });
+
+  static String localizedLanguageLabel(
+    AppLocalizations l10n,
+    AppLanguagePreference preference,
+  ) {
+    switch (preference) {
+      case AppLanguagePreference.system:
+        return l10n.languagePrefSystemTitle;
+      case AppLanguagePreference.en:
+        return l10n.languagePrefEnglishTitle;
+      case AppLanguagePreference.es:
+        return l10n.languagePrefSpanishTitle;
+      case AppLanguagePreference.ar:
+        return l10n.languagePrefArabicTitle;
+      case AppLanguagePreference.zh:
+        return l10n.languagePrefMandarinTitle;
+      case AppLanguagePreference.ru:
+        return l10n.languagePrefRussianTitle;
+      case AppLanguagePreference.hi:
+        return l10n.languagePrefHindiTitle;
+    }
+  }
+
+  static String localizedLocaleAutonym(AppLocalizations l10n, Locale locale) {
+    switch (normalizeSupportedLanguageCode(locale.languageCode)) {
+      case 'es':
+        return l10n.languagePrefSpanishTitle;
+      case 'ar':
+        return l10n.languagePrefArabicTitle;
+      case 'zh':
+        return l10n.languagePrefMandarinTitle;
+      case 'ru':
+        return l10n.languagePrefRussianTitle;
+      case 'hi':
+        return l10n.languagePrefHindiTitle;
+      case 'en':
+      default:
+        return l10n.languagePrefEnglishTitle;
+    }
+  }
+
+  static String localizedPresetWcagRating(
+    AppLocalizations l10n,
+    ColorPresetDetails preset,
+  ) {
+    switch (preset.preset) {
+      case AppColorPreset.highContrastMono:
+        return l10n.wcagAaaMaximumRating;
+      case AppColorPreset.oceanBlue:
+      case AppColorPreset.forestEmerald:
+      case AppColorPreset.nordicSlate:
+      case AppColorPreset.sunsetAmber:
+      case AppColorPreset.royalPurple:
+        return l10n.wcagAaaRating;
+    }
+  }
 
   static String localizedDesignSystemLabel(
     AppLocalizations l10n,
@@ -236,9 +300,12 @@ class SettingsAppearanceSection extends StatelessWidget {
       key: buttonKey,
       button: true,
       selected: isSelected,
-      label: l10n.themeModeOptionSemantic(
-        label,
-        isSelected ? l10n.selectedState : l10n.notSelectedState,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.themeModeOptionSemantic(
+          label,
+          isSelected ? l10n.selectedState : l10n.notSelectedState,
+        ),
       ),
       child: OutlinedButton(
         style: OutlinedButton.styleFrom(
@@ -291,6 +358,7 @@ class SettingsAppearanceSection extends StatelessWidget {
     final primaryColor = ThemeColors.parseHex(preset.primaryHexLight);
     final presetName = localizedPresetName(l10n, preset);
     final presetDesc = localizedPresetDescription(l10n, preset);
+    final wcagLabel = localizedPresetWcagRating(l10n, preset);
     final wcagFg = theme.brightness == Brightness.dark
         ? Colors.greenAccent.shade200
         : Colors.green.shade900;
@@ -299,11 +367,14 @@ class SettingsAppearanceSection extends StatelessWidget {
       key: AppKeys.colorPreset(preset.preset.name),
       button: true,
       selected: isSelected,
-      label: l10n.presetOptionSemantic(
-        presetName,
-        presetDesc,
-        preset.wcagRating,
-        isSelected ? l10n.selectedState : l10n.notSelectedState,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.presetOptionSemantic(
+          presetName,
+          presetDesc,
+          wcagLabel,
+          isSelected ? l10n.selectedState : l10n.notSelectedState,
+        ),
       ),
       child: Card(
         elevation: isSelected ? 2 : 0,
@@ -366,7 +437,7 @@ class SettingsAppearanceSection extends StatelessWidget {
                               border: Border.all(color: wcagFg),
                             ),
                             child: Text(
-                              preset.wcagRating,
+                              wcagLabel,
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
@@ -612,6 +683,100 @@ class SettingsAppearanceSection extends StatelessWidget {
             ],
           ),
         ),
+        if (onLanguageSelected != null) ...[
+          const SizedBox(height: 24),
+          Semantics(
+            header: true,
+            child: Text(
+              l10n.languageSectionTitle,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          RadioGroup<AppLanguagePreference>(
+            groupValue: currentLanguagePref,
+            onChanged: (val) {
+              if (val != null) onLanguageSelected!(val);
+            },
+            child: Column(
+              children: [
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefSystem,
+                  value: AppLanguagePreference.system,
+                  isSelected:
+                      currentLanguagePref == AppLanguagePreference.system,
+                  title: l10n.languagePrefSystemTitle,
+                  subtitle: l10n.languagePrefSystemSubtitle(
+                    localizedLocaleAutonym(
+                      l10n,
+                      resolveSystemLocale(
+                        WidgetsBinding.instance.platformDispatcher.locales,
+                      ),
+                    ),
+                  ),
+                  icon: Icons.translate,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefEn,
+                  value: AppLanguagePreference.en,
+                  isSelected: currentLanguagePref == AppLanguagePreference.en,
+                  title: l10n.languagePrefEnglishTitle,
+                  subtitle: l10n.languagePrefEnglishSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefEs,
+                  value: AppLanguagePreference.es,
+                  isSelected: currentLanguagePref == AppLanguagePreference.es,
+                  title: l10n.languagePrefSpanishTitle,
+                  subtitle: l10n.languagePrefSpanishSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefAr,
+                  value: AppLanguagePreference.ar,
+                  isSelected: currentLanguagePref == AppLanguagePreference.ar,
+                  title: l10n.languagePrefArabicTitle,
+                  subtitle: l10n.languagePrefArabicSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefZh,
+                  value: AppLanguagePreference.zh,
+                  isSelected: currentLanguagePref == AppLanguagePreference.zh,
+                  title: l10n.languagePrefMandarinTitle,
+                  subtitle: l10n.languagePrefMandarinSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefRu,
+                  value: AppLanguagePreference.ru,
+                  isSelected: currentLanguagePref == AppLanguagePreference.ru,
+                  title: l10n.languagePrefRussianTitle,
+                  subtitle: l10n.languagePrefRussianSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefHi,
+                  value: AppLanguagePreference.hi,
+                  isSelected: currentLanguagePref == AppLanguagePreference.hi,
+                  title: l10n.languagePrefHindiTitle,
+                  subtitle: l10n.languagePrefHindiSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }

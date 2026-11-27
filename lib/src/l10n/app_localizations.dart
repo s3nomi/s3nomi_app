@@ -6,8 +6,12 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart' as intl;
 
+import 'app_localizations_ar.dart';
 import 'app_localizations_en.dart';
 import 'app_localizations_es.dart';
+import 'app_localizations_hi.dart';
+import 'app_localizations_ru.dart';
+import 'app_localizations_zh.dart';
 
 // ignore_for_file: type=lint
 
@@ -95,8 +99,12 @@ abstract class AppLocalizations {
 
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
+    Locale('ar'),
     Locale('en'),
     Locale('es'),
+    Locale('hi'),
+    Locale('ru'),
+    Locale('zh'),
   ];
 
   /// Application window title shown to the host operating system and task switcher.
@@ -2796,6 +2804,156 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unexpected S3nomi operation error'**
   String get errorInternal;
+
+  /// Section header for selecting the application display language in settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Language'**
+  String get languageSectionTitle;
+
+  /// Option title for automatically matching the host platform system language preference.
+  ///
+  /// In en, this message translates to:
+  /// **'System (Auto)'**
+  String get languagePrefSystemTitle;
+
+  /// Subtitle showing which supported language is currently resolved from platform preferences.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow platform system language preferences (Active: {resolvedLanguage})'**
+  String languagePrefSystemSubtitle(String resolvedLanguage);
+
+  /// Native autonym option title for selecting English as the display language.
+  ///
+  /// In en, this message translates to:
+  /// **'English'**
+  String get languagePrefEnglishTitle;
+
+  /// Localized subtitle describing the English display language option in settings.
+  ///
+  /// In en, this message translates to:
+  /// **'English (International)'**
+  String get languagePrefEnglishSubtitle;
+
+  /// Native autonym option title for selecting Spanish as the display language.
+  ///
+  /// In en, this message translates to:
+  /// **'Español'**
+  String get languagePrefSpanishTitle;
+
+  /// Localized subtitle describing the Spanish display language option in settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Spanish'**
+  String get languagePrefSpanishSubtitle;
+
+  /// Native autonym option title for selecting Arabic as the display language.
+  ///
+  /// In en, this message translates to:
+  /// **'العربية'**
+  String get languagePrefArabicTitle;
+
+  /// Localized subtitle describing the Arabic right-to-left display language option.
+  ///
+  /// In en, this message translates to:
+  /// **'Arabic (Right-to-Left)'**
+  String get languagePrefArabicSubtitle;
+
+  /// Native autonym option title for selecting Mandarin Chinese as the display language.
+  ///
+  /// In en, this message translates to:
+  /// **'中文'**
+  String get languagePrefMandarinTitle;
+
+  /// Localized subtitle describing the Mandarin Chinese display language option in settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Mandarin Chinese'**
+  String get languagePrefMandarinSubtitle;
+
+  /// Native autonym option title for selecting Russian as the display language.
+  ///
+  /// In en, this message translates to:
+  /// **'Русский'**
+  String get languagePrefRussianTitle;
+
+  /// Localized subtitle describing the Russian display language option in settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Russian'**
+  String get languagePrefRussianSubtitle;
+
+  /// Native autonym option title for selecting Hindi as the display language.
+  ///
+  /// In en, this message translates to:
+  /// **'हिन्दी'**
+  String get languagePrefHindiTitle;
+
+  /// Localized subtitle describing the Hindi display language option in settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Hindi'**
+  String get languagePrefHindiSubtitle;
+
+  /// Screen reader announcement spoken when the user changes the display language.
+  ///
+  /// In en, this message translates to:
+  /// **'Switched display language to {language}'**
+  String languageChangedAnnouncement(String language);
+
+  /// Contrast compliance badge label for standard WCAG AAA accessible color presets.
+  ///
+  /// In en, this message translates to:
+  /// **'WCAG AAA'**
+  String get wcagAaaRating;
+
+  /// Contrast compliance badge label for the maximum-contrast monochrome color preset.
+  ///
+  /// In en, this message translates to:
+  /// **'WCAG AAA (Maximum)'**
+  String get wcagAaaMaximumRating;
+
+  /// Success status message when connected to the S3nomi gateway with active spool telemetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to S3nomi Gateway! Spool cache active.'**
+  String get gatewayConnectedSpoolActiveStatus;
+
+  /// Success status message when S3 credentials and gateway connectivity are verified.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to S3nomi Gateway! S3 credentials verified.'**
+  String get gatewayConnectedCredentialsVerifiedStatus;
+
+  /// Success status message when S3 credentials succeed while metrics endpoint access is restricted.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).'**
+  String get gatewayConnectedMetricsRestrictedStatus;
+
+  /// Detail message when the S3nomi gateway responds with an HTTP error status code.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway returned HTTP error status: {statusCode}'**
+  String gatewayHttpErrorStatusDetail(String statusCode);
+
+  /// Detail message when an HTTP host responds without S3nomi gateway metrics confirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to host, but S3nomi metrics not confirmed.'**
+  String get gatewayMetricsNotConfirmedDetail;
+
+  /// Status detail when the local developer S3nomi daemon is already listening on the target port.
+  ///
+  /// In en, this message translates to:
+  /// **'S3nomi server is already active on port {port}'**
+  String localServerAlreadyActiveDetail(String port);
+
+  /// Status detail when a newly spawned local developer S3nomi daemon becomes active.
+  ///
+  /// In en, this message translates to:
+  /// **'S3nomi daemon active on port {port} (PID {pid})'**
+  String localServerDaemonActiveDetail(String port, String pid);
 }
 
 class _AppLocalizationsDelegate
@@ -2808,8 +2966,14 @@ class _AppLocalizationsDelegate
   }
 
   @override
-  bool isSupported(Locale locale) =>
-      <String>['en', 'es'].contains(locale.languageCode);
+  bool isSupported(Locale locale) => <String>[
+    'ar',
+    'en',
+    'es',
+    'hi',
+    'ru',
+    'zh',
+  ].contains(locale.languageCode);
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;
@@ -2818,10 +2982,18 @@ class _AppLocalizationsDelegate
 AppLocalizations lookupAppLocalizations(Locale locale) {
   // Lookup logic when only language code is specified.
   switch (locale.languageCode) {
+    case 'ar':
+      return AppLocalizationsAr();
     case 'en':
       return AppLocalizationsEn();
     case 'es':
       return AppLocalizationsEs();
+    case 'hi':
+      return AppLocalizationsHi();
+    case 'ru':
+      return AppLocalizationsRu();
+    case 'zh':
+      return AppLocalizationsZh();
   }
 
   throw FlutterError(

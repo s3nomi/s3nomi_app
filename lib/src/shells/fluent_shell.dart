@@ -13,6 +13,32 @@ import '../widgets/adaptive/shell_chrome_widgets.dart';
 import 'adaptive_settings_dialog.dart';
 import 'shell_navigation_mixin.dart';
 
+class _SafeFluentLocalizationsDelegate
+    extends LocalizationsDelegate<FluentLocalizations> {
+  const _SafeFluentLocalizationsDelegate();
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<FluentLocalizations> load(Locale locale) {
+    if (FluentLocalizations.delegate.isSupported(locale)) {
+      return FluentLocalizations.delegate.load(locale);
+    }
+    final baseLocale = Locale(locale.languageCode);
+    if (FluentLocalizations.delegate.isSupported(baseLocale)) {
+      return FluentLocalizations.delegate.load(baseLocale);
+    }
+    return FluentLocalizations.delegate.load(const Locale('en'));
+  }
+
+  @override
+  bool shouldReload(_SafeFluentLocalizationsDelegate old) => false;
+}
+
+const LocalizationsDelegate<FluentLocalizations>
+_safeFluentLocalizationsDelegate = _SafeFluentLocalizationsDelegate();
+
 class FluentShell extends StatefulWidget {
   final S3NomiSession session;
   final VoidCallback onThemeChanged;
@@ -72,10 +98,15 @@ class _FluentShellState extends State<FluentShell>
           presetDetails,
           brightness,
         );
+        final effectiveLocale =
+            widget.locale ??
+            widget.session.resolveSessionLocale(
+              systemLocales: WidgetsBinding.instance.platformDispatcher.locales,
+            );
 
         return FluentApp(
           onGenerateTitle: (ctx) => ctx.l10n.appTitle,
-          locale: widget.locale,
+          locale: effectiveLocale,
           debugShowCheckedModeBanner: false,
           theme: fluentTheme,
           builder: (appCtx, child) => AdaptiveShellScope(
@@ -86,7 +117,7 @@ class _FluentShellState extends State<FluentShell>
             ),
           ),
           localizationsDelegates: const [
-            FluentLocalizations.delegate,
+            _safeFluentLocalizationsDelegate,
             ...s3nomiLocalizationsDelegates,
           ],
           supportedLocales: AppLocalizations.supportedLocales,

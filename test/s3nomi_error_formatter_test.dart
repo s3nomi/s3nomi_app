@@ -130,46 +130,73 @@ void main() {
       );
     });
 
-    test('All 22 S3nomiErrorCode variants localize cleanly in English and Spanish without wrapper leakage', () {
-      final en = AppLocalizationsEn();
-      final es = AppLocalizationsEs();
+    test('All 22 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      final locales = <String, AppLocalizations>{
+        'en': AppLocalizationsEn(),
+        'es': AppLocalizationsEs(),
+        'ar': AppLocalizationsAr(),
+        'zh': AppLocalizationsZh(),
+        'ru': AppLocalizationsRu(),
+        'hi': AppLocalizationsHi(),
+      };
+      final en = locales['en']!;
 
-      final enSummaries = <String>{};
-      final esSummaries = <String>{};
+      final summariesByLang = <String, Set<String>>{
+        for (final code in locales.keys) code: <String>{},
+      };
       for (final code in S3nomiErrorCode.values) {
         final enMsg = S3nomiErrorFormatter.localizedSummary(code, en);
-        final esMsg = S3nomiErrorFormatter.localizedSummary(code, es);
         expect(enMsg.trim(), isNotEmpty, reason: 'EN summary empty for $code');
-        expect(esMsg.trim(), isNotEmpty, reason: 'ES summary empty for $code');
-        enSummaries.add(enMsg);
-        esSummaries.add(esMsg);
+        summariesByLang['en']!.add(enMsg);
 
         final emptyDetailErr = S3nomiError(code: code, message: '');
         expect(S3nomiErrorFormatter.format(emptyDetailErr, en), equals(enMsg));
-        expect(S3nomiErrorFormatter.format(emptyDetailErr, es), equals(esMsg));
 
         final withDetailErr = S3nomiError(
           code: code,
           message: 'detail for ${code.name}',
         );
         final formattedEn = S3nomiErrorFormatter.format(withDetailErr, en);
-        final formattedEs = S3nomiErrorFormatter.format(withDetailErr, es);
         expect(formattedEn, equals('detail for ${code.name}'));
-        if (code == S3nomiErrorCode.cancelled) {
-          expect(formattedEs, equals(es.errorCancelled));
-        } else {
-          expect(formattedEs, startsWith(esMsg));
-          expect(formattedEs, contains('detail for ${code.name}'));
+
+        for (final entry in locales.entries) {
+          if (entry.key == 'en') continue;
+          final langCode = entry.key;
+          final l10n = entry.value;
+          final msg = S3nomiErrorFormatter.localizedSummary(code, l10n);
+          expect(
+            msg.trim(),
+            isNotEmpty,
+            reason: '$langCode summary empty for $code',
+          );
+          summariesByLang[langCode]!.add(msg);
+          expect(
+            S3nomiErrorFormatter.format(emptyDetailErr, l10n),
+            equals(msg),
+          );
+
+          final formatted = S3nomiErrorFormatter.format(withDetailErr, l10n);
+          if (code == S3nomiErrorCode.cancelled) {
+            expect(formatted, equals(l10n.errorCancelled));
+          } else {
+            expect(formatted, startsWith(msg));
+            expect(formatted, contains('detail for ${code.name}'));
+          }
+          expect(formatted, isNot(contains('AnyhowException')));
+          expect(formatted, isNot(contains('S3nomiError')));
         }
-        expect(formattedEs, isNot(contains('AnyhowException')));
-        expect(formattedEs, isNot(contains('S3nomiError')));
 
         // Round-trip isolate SendPort code serialization
         expect(S3nomiErrorFormatter.tryParseCodeName(code.name), equals(code));
       }
 
-      expect(enSummaries.length, equals(S3nomiErrorCode.values.length));
-      expect(esSummaries.length, equals(S3nomiErrorCode.values.length));
+      for (final entry in summariesByLang.entries) {
+        expect(
+          entry.value.length,
+          equals(S3nomiErrorCode.values.length),
+          reason: 'Duplicate error summaries in ${entry.key}',
+        );
+      }
       expect(S3nomiErrorFormatter.tryParseCodeName(null), isNull);
       expect(S3nomiErrorFormatter.tryParseCodeName('nonExistentCode'), isNull);
     });

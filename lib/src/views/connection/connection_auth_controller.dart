@@ -569,15 +569,24 @@ class ConnectionAuthController extends ChangeNotifier {
         }
         _resetSecretVisibilityAndConfirmation();
         _syncDerivedFieldFlags();
+        final currentL10n = resolveL10n();
+        final localizedStatus = localizeGatewayStatusMessage(
+          currentL10n,
+          status.message,
+        );
         _isSuccess = true;
-        _statusMessage = status.message;
+        _statusMessage = localizedStatus;
         _isConnecting = false;
         notifyListeners();
-        announce(status.message);
+        announce(localizedStatus);
         onConnected();
       } else if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final currentL10n = resolveL10n();
-        final errMsg = currentL10n.gatewayErrorStatus(status.message);
+        final localizedDetail = localizeGatewayStatusMessage(
+          currentL10n,
+          status.message,
+        );
+        final errMsg = currentL10n.gatewayErrorStatus(localizedDetail);
         _isSuccess = false;
         _isConfirmPromptBanner = false;
         _statusMessage = errMsg;
@@ -661,8 +670,10 @@ class ConnectionAuthController extends ChangeNotifier {
       if (parsedUri != null &&
           parsedUri.hasPort &&
           (parsedUri.port < 1 || parsedUri.port > 65535)) {
-        throw StateError(
-          'Invalid port ${parsedUri.port}: Port must be between 1 and 65535',
+        throw S3nomiError(
+          code: S3nomiErrorCode.invalidEndpoint,
+          message:
+              'Invalid port ${parsedUri.port}: Port must be between 1 and 65535',
         );
       }
       final port = parsedUri != null && parsedUri.hasPort
@@ -727,8 +738,9 @@ class ConnectionAuthController extends ChangeNotifier {
 
       if (_isDisposed || !isMounted() || _sessionEpoch != opEpoch) return;
       _isStartingServer = false;
+      final localizedServerMsg = localizeLocalServerMessage(l10n, info.message);
       _statusMessage = l10n.localServerSetupSuccessStatus(
-        info.message,
+        localizedServerMsg,
         info.tenant,
         info.bucket,
       );
@@ -888,5 +900,63 @@ class ConnectionAuthController extends ChangeNotifier {
     _canPreservePrederivedKeyNotifier.dispose();
     _hasTrackedServerNotifier.dispose();
     super.dispose();
+  }
+
+  static final RegExp _httpStatusRe = RegExp(
+    r'^Gateway returned HTTP error status:\s*(\d+)\s*$',
+  );
+  static final RegExp _serverAlreadyActiveRe = RegExp(
+    r'^S3nomi server is already active on port\s+(\d+)\s*$',
+  );
+  static final RegExp _daemonActiveRe = RegExp(
+    r'^S3nomi daemon active on port\s+(\d+)\s+\(PID\s+(\d+)\)\s*$',
+  );
+
+  /// Maps canonical Rust gateway status messages to localized [AppLocalizations]
+  /// strings while preserving custom test/mock messages verbatim.
+  static String localizeGatewayStatusMessage(
+    AppLocalizations l10n,
+    String rawMessage,
+  ) {
+    final trimmed = rawMessage.trim();
+    if (trimmed == 'Connected to S3nomi Gateway! Spool cache active.') {
+      return l10n.gatewayConnectedSpoolActiveStatus;
+    }
+    if (trimmed == 'Connected to S3nomi Gateway! S3 credentials verified.') {
+      return l10n.gatewayConnectedCredentialsVerifiedStatus;
+    }
+    if (trimmed ==
+        'Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).') {
+      return l10n.gatewayConnectedMetricsRestrictedStatus;
+    }
+    if (trimmed == 'Connected to host, but S3nomi metrics not confirmed.') {
+      return l10n.gatewayMetricsNotConfirmedDetail;
+    }
+    final httpMatch = _httpStatusRe.firstMatch(trimmed);
+    if (httpMatch != null) {
+      return l10n.gatewayHttpErrorStatusDetail(httpMatch.group(1)!);
+    }
+    return rawMessage;
+  }
+
+  /// Maps canonical Rust local-daemon startup messages to localized
+  /// [AppLocalizations] strings while preserving custom test/mock messages.
+  static String localizeLocalServerMessage(
+    AppLocalizations l10n,
+    String rawMessage,
+  ) {
+    final trimmed = rawMessage.trim();
+    final alreadyMatch = _serverAlreadyActiveRe.firstMatch(trimmed);
+    if (alreadyMatch != null) {
+      return l10n.localServerAlreadyActiveDetail(alreadyMatch.group(1)!);
+    }
+    final daemonMatch = _daemonActiveRe.firstMatch(trimmed);
+    if (daemonMatch != null) {
+      return l10n.localServerDaemonActiveDetail(
+        daemonMatch.group(1)!,
+        daemonMatch.group(2)!,
+      );
+    }
+    return rawMessage;
   }
 }

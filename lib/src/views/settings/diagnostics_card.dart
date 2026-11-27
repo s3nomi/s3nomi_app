@@ -124,12 +124,16 @@ class SettingsDiagnosticsCard extends StatelessWidget {
                                   child: Semantics(
                                     container: true,
                                     key: AppKeys.diagnosticLogEntry(i),
-                                    label: l10n.diagnosticEntrySemantic(
-                                      '${previewEntries[i].id}',
-                                      previewEntries[i].source,
-                                      previewEntries[i].timestampUtc,
-                                      previewEntries[i].summary,
-                                    ),
+                                    attributedLabel:
+                                        AppAccessibility.attributed(
+                                          context,
+                                          l10n.diagnosticEntrySemantic(
+                                            '${previewEntries[i].id}',
+                                            previewEntries[i].source,
+                                            previewEntries[i].timestampUtc,
+                                            previewEntries[i].summary,
+                                          ),
+                                        ),
                                     child: Container(
                                       width: double.infinity,
                                       padding: const EdgeInsets.all(10.0),
@@ -180,7 +184,10 @@ class SettingsDiagnosticsCard extends StatelessWidget {
                       children: [
                         Semantics(
                           button: true,
-                          label: l10n.copyDiagnosticReportSemantic,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            l10n.copyDiagnosticReportSemantic,
+                          ),
                           child: OutlinedButton(
                             key: AppKeys.btnCopyDiagnosticLogs,
                             style: OutlinedButton.styleFrom(
@@ -201,7 +208,10 @@ class SettingsDiagnosticsCard extends StatelessWidget {
                         ),
                         Semantics(
                           button: true,
-                          label: l10n.clearDiagnosticLogsSemantic,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            l10n.clearDiagnosticLogsSemantic,
+                          ),
                           child: OutlinedButton(
                             key: AppKeys.btnClearDiagnosticLogs,
                             style: OutlinedButton.styleFrom(

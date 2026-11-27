@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
+import '../../utils/accessibility.dart';
 import '../../utils/app_persistence.dart';
 
 /// OS Keychain credential persistence toggles and Lock Vault / Forget Credentials
@@ -170,7 +171,10 @@ class KeychainPersistenceCard extends StatelessWidget {
                   children: [
                     Semantics(
                       button: true,
-                      label: l10n.lockVaultSemantic,
+                      attributedLabel: AppAccessibility.attributed(
+                        context,
+                        l10n.lockVaultSemantic,
+                      ),
                       child: OutlinedButton(
                         key: AppKeys.btnLockVault,
                         style: OutlinedButton.styleFrom(
@@ -195,7 +199,10 @@ class KeychainPersistenceCard extends StatelessWidget {
                     ),
                     Semantics(
                       button: true,
-                      label: l10n.forgetCredentialsSemantic,
+                      attributedLabel: AppAccessibility.attributed(
+                        context,
+                        l10n.forgetCredentialsSemantic,
+                      ),
                       child: OutlinedButton(
                         key: AppKeys.btnForgetCredentials,
                         style: OutlinedButton.styleFrom(

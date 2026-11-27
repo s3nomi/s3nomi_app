@@ -73,10 +73,15 @@ class _CupertinoShellState extends State<CupertinoShell>
           presetDetails,
           brightness,
         );
+        final effectiveLocale =
+            widget.locale ??
+            widget.session.resolveSessionLocale(
+              systemLocales: WidgetsBinding.instance.platformDispatcher.locales,
+            );
 
         return CupertinoApp(
           onGenerateTitle: (ctx) => ctx.l10n.appTitle,
-          locale: widget.locale,
+          locale: effectiveLocale,
           debugShowCheckedModeBanner: false,
           theme: cupertinoTheme,
           builder: (appCtx, child) => AdaptiveShellScope(
@@ -126,12 +131,15 @@ class _CupertinoShellState extends State<CupertinoShell>
                           children: [
                             Semantics(
                               container: true,
-                              label: l10n.desktopNavRailSemantic,
+                              attributedLabel: AppAccessibility.attributed(
+                                homeContext,
+                                l10n.desktopNavRailSemantic,
+                              ),
                               child: Container(
                                 width: 100,
                                 decoration: BoxDecoration(
-                                  border: Border(
-                                    right: BorderSide(
+                                  border: BorderDirectional(
+                                    end: BorderSide(
                                       color: CupertinoColors.separator
                                           .resolveFrom(homeContext),
                                       width: 1,
@@ -230,7 +238,7 @@ class _CupertinoShellState extends State<CupertinoShell>
     return Semantics(
       button: true,
       selected: isSelected,
-      label: label,
+      attributedLabel: AppAccessibility.attributed(context, label),
       child: CupertinoButton(
         key: key,
         minimumSize: const Size(48, 48),

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
+import '../../utils/accessibility.dart';
 
 /// Developer-only local `s3nomi --devnet` sandbox launcher card rendered on
 /// desktop debug/test builds (`29.9`, `30.18`).
@@ -79,9 +80,12 @@ class DevLocalServerSandboxCard extends StatelessWidget {
             Semantics(
               key: AppKeys.btnStartLocalServer,
               button: true,
-              label: isStartingServer
-                  ? l10n.startingLocalServerSemantic
-                  : l10n.startLocalServerSemantic,
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                isStartingServer
+                    ? l10n.startingLocalServerSemantic
+                    : l10n.startLocalServerSemantic,
+              ),
               child: FilledButton(
                 focusNode: startButtonFocusNode,
                 style: FilledButton.styleFrom(
@@ -135,7 +139,10 @@ class DevLocalServerSandboxCard extends StatelessWidget {
                   padding: const EdgeInsets.only(top: 10),
                   child: Semantics(
                     button: true,
-                    label: l10n.resetLocalDevSandboxSemantic,
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      l10n.resetLocalDevSandboxSemantic,
+                    ),
                     child: OutlinedButton(
                       key: AppKeys.btnResetLocalDevSandbox,
                       focusNode: resetButtonFocusNode,

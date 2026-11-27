@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/app_language.dart';
 import '../rust/api/client.dart';
 import 'keychain_bridge.dart';
 
@@ -278,6 +279,7 @@ class PersistedPreferenceSnapshot {
   final AppThemeMode themeMode;
   final AppColorPreset colorPreset;
   final AppScreenLayoutPreference screenLayoutPref;
+  final AppLanguagePreference languagePreference;
   final bool fastMode;
   final bool rememberCredentials;
   final bool rememberVaultKey;
@@ -290,6 +292,7 @@ class PersistedPreferenceSnapshot {
     required this.themeMode,
     required this.colorPreset,
     required this.screenLayoutPref,
+    this.languagePreference = AppLanguagePreference.system,
     required this.fastMode,
     required this.rememberCredentials,
     required this.rememberVaultKey,
@@ -306,6 +309,7 @@ class AppPersistenceService {
   static const String prefKeyThemeMode = 's3nomi.pref.theme_mode';
   static const String prefKeyColorPreset = 's3nomi.pref.color_preset';
   static const String prefKeyScreenLayout = 's3nomi.pref.screen_layout';
+  static const String prefKeyLanguage = 's3nomi.pref.language';
   static const String prefKeyFastMode = 's3nomi.pref.fast_mode';
   static const String prefKeyRememberCredentials =
       's3nomi.pref.remember_credentials';
@@ -433,6 +437,11 @@ class AppPersistenceService {
       await _prefs.getString(prefKeyScreenLayout),
       AppScreenLayoutPreference.auto,
     );
+    final languagePreference = _parseEnumByName(
+      AppLanguagePreference.values,
+      await _prefs.getString(prefKeyLanguage),
+      AppLanguagePreference.system,
+    );
     final fastMode = await _prefs.getBool(prefKeyFastMode) ?? true;
 
     final keychainSupported = isOsKeychainSupported();
@@ -452,6 +461,7 @@ class AppPersistenceService {
       themeMode: themeMode,
       colorPreset: colorPreset,
       screenLayoutPref: screenLayoutPref,
+      languagePreference: languagePreference,
       fastMode: fastMode,
       rememberCredentials: rememberCreds,
       rememberVaultKey: rememberVault,
@@ -468,6 +478,7 @@ class AppPersistenceService {
     session.setThemeMode(mode: snap.themeMode);
     session.setColorPreset(preset: snap.colorPreset);
     session.setScreenLayoutPreference(pref: snap.screenLayoutPref);
+    session.setLanguagePreference(preference: snap.languagePreference);
     session.setFastMode(enabled: snap.fastMode);
 
     var restoredAccessKey = '';
@@ -555,6 +566,10 @@ class AppPersistenceService {
     await _prefs.setString(
       prefKeyScreenLayout,
       session.getScreenLayoutPreference().name,
+    );
+    await _prefs.setString(
+      prefKeyLanguage,
+      session.getLanguagePreference().name,
     );
     await _prefs.setBool(prefKeyFastMode, session.isFastMode());
   }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
+import '../../utils/accessibility.dart';
 
 /// Upload durability mode (`Fast` vs `Sync`) and Vault Lock / Forget Credentials
 /// controls for `SettingsView` (`30.18`).
@@ -78,7 +79,10 @@ class SettingsVaultSecuritySection extends StatelessWidget {
           children: [
             Semantics(
               button: true,
-              label: l10n.lockVaultSemantic,
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                l10n.lockVaultSemantic,
+              ),
               child: OutlinedButton(
                 key: AppKeys.btnSettingsLockVault,
                 style: OutlinedButton.styleFrom(
@@ -97,7 +101,10 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             ),
             Semantics(
               button: true,
-              label: l10n.forgetCredentialsSemantic,
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                l10n.forgetCredentialsSemantic,
+              ),
               child: OutlinedButton(
                 key: AppKeys.btnSettingsForgetCredentials,
                 style: OutlinedButton.styleFrom(

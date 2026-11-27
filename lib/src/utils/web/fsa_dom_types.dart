@@ -124,6 +124,7 @@ extension type DomCssStyleDeclaration._(JSObject _) implements JSObject {
 
 @JS()
 extension type DomHtmlElement._(JSObject _) implements JSObject {
+  external void setAttribute(String name, String value);
   external JSAny? appendChild(JSObject child);
   external JSAny? removeChild(JSObject child);
 }
@@ -150,6 +151,7 @@ extension type DomHtmlInputElement._(JSObject _) implements DomHtmlElement {
 
 @JS()
 extension type DomDocument._(JSObject _) implements JSObject {
+  external DomHtmlElement? get documentElement;
   external DomHtmlElement? get body;
   external JSObject createElement(String tagName);
 }

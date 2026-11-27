@@ -1,0 +1,1787 @@
+// ignore_for_file: deprecated_member_use
+
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for Chinese (`zh`).
+class AppLocalizationsZh extends AppLocalizations {
+  AppLocalizationsZh([String locale = 'zh']) : super(locale);
+
+  @override
+  String get appTitle => 'S3nomi 零知识客户端';
+
+  @override
+  String get appBarTitle => 'S3nomi 客户端';
+
+  @override
+  String get componentDisplayNoticeTitle => '组件显示提示';
+
+  @override
+  String get componentErrorSemanticLabel => '应用程序遇到错误，组件已安全恢复。';
+
+  @override
+  String get devnetStatusSemantic => 'Autonomi 测试网状态：已激活';
+
+  @override
+  String get devnetActiveBadge => 'Autonomi 测试网已激活';
+
+  @override
+  String get devnetActiveShortBadge => '测试网在线';
+
+  @override
+  String get settingsTooltip => '设置与外观';
+
+  @override
+  String get desktopNavRailSemantic => '桌面侧边导航栏';
+
+  @override
+  String get navConnectionShort => '连接';
+
+  @override
+  String get navConnectionVault => '连接与保险库';
+
+  @override
+  String get navVaultShort => '保险库';
+
+  @override
+  String get navBucketsShort => '存储桶';
+
+  @override
+  String get navStorageShort => '存储';
+
+  @override
+  String get navStorageExplorer => '存储浏览器';
+
+  @override
+  String navigatedToAnnouncement(String destination) {
+    return '已切换到$destination';
+  }
+
+  @override
+  String switchedToBucketAnnouncement(String bucket) {
+    return '已切换到存储桶 $bucket';
+  }
+
+  @override
+  String get addNewBucketTooltip => '添加新存储桶';
+
+  @override
+  String deleteBucketTooltip(String bucket) {
+    return '删除存储桶 $bucket';
+  }
+
+  @override
+  String get addStorageBucketTitle => '添加存储桶';
+
+  @override
+  String get lazyBucketProvisioningHint => '存储桶将在首次上传对象时在 s3nomi 上按需自动创建。';
+
+  @override
+  String get bucketNameLabel => '存储桶名称';
+
+  @override
+  String get bucketNameHint => '例如 archive-vault';
+
+  @override
+  String get cancelUpper => '取消';
+
+  @override
+  String get addUpper => '添加';
+
+  @override
+  String get deleteUpper => '删除';
+
+  @override
+  String bucketAlreadyExistsError(String bucket) {
+    return '存储桶“$bucket”已存在';
+  }
+
+  @override
+  String bucketAddedSnackbar(String bucket) {
+    return '已添加存储桶“$bucket”';
+  }
+
+  @override
+  String bucketAddedAnnouncement(String bucket) {
+    return '已添加存储桶 $bucket';
+  }
+
+  @override
+  String deleteBucketTitle(String bucket) {
+    return '删除存储桶 $bucket？';
+  }
+
+  @override
+  String deleteBucketConfirmMessage(String bucket) {
+    return '确定要删除存储桶“$bucket”及其中的所有对象吗？';
+  }
+
+  @override
+  String bucketDeletedSnackbar(String bucket) {
+    return '已删除存储桶“$bucket”';
+  }
+
+  @override
+  String bucketDeletedAnnouncement(String bucket) {
+    return '已删除存储桶 $bucket';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedSnackbar(String bucket) {
+    return '无法在网关上删除存储桶“$bucket”';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedAnnouncement(String bucket) {
+    return '无法在网关上删除存储桶 $bucket';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonSnackbar(String bucket, String error) {
+    return '删除存储桶“$bucket”失败：$error';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonAnnouncement(String bucket, String error) {
+    return '删除存储桶 $bucket 失败：$error';
+  }
+
+  @override
+  String get dismissSettingsBarrierLabel => '关闭设置';
+
+  @override
+  String get settingsAndAppearanceTitle => '设置与外观';
+
+  @override
+  String get startingLocalServerAnnouncement => '正在启动本地 S3nomi 守护进程并配置用户与保险库……';
+
+  @override
+  String localServerSetupSuccessStatus(
+    String message,
+    String tenant,
+    String bucket,
+  ) {
+    return '$message。用户“$tenant”与保险库“$bucket”配置完成，连接参数已自动填入。';
+  }
+
+  @override
+  String localServerSetupSuccessAnnouncement(
+    String tenant,
+    String bucket,
+    String endpoint,
+  ) {
+    return '已在 $endpoint 上完成用户 $tenant 与保险库 $bucket 配置，表单信息已自动填入。';
+  }
+
+  @override
+  String startLocalServerFailed(String error) {
+    return '启动本地 S3nomi 服务器失败：$error';
+  }
+
+  @override
+  String invalidEndpointConfig(String error) {
+    return '端点配置无效：$error';
+  }
+
+  @override
+  String invalidBucketConfig(String error) {
+    return '存储桶配置无效：$error';
+  }
+
+  @override
+  String invalidTenantConfig(String error) {
+    return '租户配置无效：$error';
+  }
+
+  @override
+  String get missingAwsCredentialsError => '连接失败：必须填写 AWS 访问密钥 ID 和秘密访问密钥。';
+
+  @override
+  String get missingPassphraseError => '零知识加密与解密需要填写保险库主口令。';
+
+  @override
+  String connectingToGatewayAnnouncement(String endpoint) {
+    return '正在连接位于 $endpoint 的 S3nomi 网关……';
+  }
+
+  @override
+  String gatewayErrorStatus(String message) {
+    return '网关错误：$message';
+  }
+
+  @override
+  String connectionFailedStatus(String error) {
+    return '连接失败：$error';
+  }
+
+  @override
+  String get zeroKnowledgeShieldIconSemantic => '零知识安全盾牌图标';
+
+  @override
+  String get connectionHeaderTitle => 'S3nomi 零知识保险库';
+
+  @override
+  String get connectionHeaderSubtitle => '去中心化 Autonomi 网关客户端与端到端本地加密';
+
+  @override
+  String get endpointUrlSemantic => 'S3nomi 网关端点 URL 输入框';
+
+  @override
+  String get endpointUrlLabel => 'S3nomi 网关端点 URL';
+
+  @override
+  String get insecureEndpointWarning =>
+      '已拦截远程明文 HTTP 端点。请使用 HTTPS（或本地回环地址 http://127.0.0.1、http://[::1]、http://localhost）以保护凭据安全。';
+
+  @override
+  String get insecureEndpointRejectedError =>
+      '连接已拦截：网关端点不安全（必须使用 HTTPS 或本地回环地址以防止明文凭据泄露）。';
+
+  @override
+  String get tenantIdSemantic => '租户标识符输入框';
+
+  @override
+  String get tenantIdLabel => '租户 ID';
+
+  @override
+  String get defaultBucketSemantic => '默认存储桶名称输入框';
+
+  @override
+  String get defaultBucketLabel => '默认存储桶';
+
+  @override
+  String get awsAccessKeySemantic => 'AWS 访问密钥 ID 输入框';
+
+  @override
+  String get awsAccessKeyLabel => 'AWS 访问密钥 ID';
+
+  @override
+  String get awsSecretKeySemantic => 'AWS 秘密访问密钥输入框';
+
+  @override
+  String get awsSecretKeyLabel => 'AWS 秘密访问密钥';
+
+  @override
+  String get masterPassphraseSemantic => '用于零知识加密的客户端主口令输入框';
+
+  @override
+  String get masterPassphraseLabel => '客户端主口令（零知识）';
+
+  @override
+  String get masterPassphraseHelper => '用于在上传前于内存中执行 ChaCha20-Poly1305 加密';
+
+  @override
+  String get passphraseStrengthWeak => '口令强度较弱';
+
+  @override
+  String get passphraseStrengthFair => '中等保护强度';
+
+  @override
+  String get passphraseStrengthGood => '良好保护强度';
+
+  @override
+  String get passphraseStrengthStrong => '高强度零知识保险库';
+
+  @override
+  String get zeroKnowledgeNotice =>
+      '零知识范围说明：文件内容在本地完成加密；S3 存储桶名称、对象键/路径（文件名）、租户 ID、时间戳及文件大小对网关仍可见（请勿在文件名中包含敏感 PII/PHI 信息）。一旦遗失主口令，任何人都无法找回。';
+
+  @override
+  String get startingLocalServerSemantic => '正在启动本地 S3nomi 服务器并配置用户';
+
+  @override
+  String get startLocalServerSemantic => '启动本地 S3nomi 服务器、配置用户与保险库并自动填充表单';
+
+  @override
+  String get startingLocalServerButton => '正在配置用户并启动开发沙盒……';
+
+  @override
+  String get startLocalServerButton => '启动本地 S3nomi 服务器（开发沙盒）';
+
+  @override
+  String get connectingToGatewaySemantic => '正在连接网关';
+
+  @override
+  String get connectToGatewaySemantic => '连接到 S3nomi 网关';
+
+  @override
+  String get connectToGatewayButton => '连接网关';
+
+  @override
+  String gatewayConnectionStatusSemantic(String message) {
+    return '网关连接状态：$message';
+  }
+
+  @override
+  String switchedDesignSystemAnnouncement(String system, String activeShell) {
+    return '设计系统已切换为 $system（当前外壳：$activeShell）';
+  }
+
+  @override
+  String themeModeChangedAnnouncement(String mode) {
+    return '主题模式已更改为$mode';
+  }
+
+  @override
+  String appliedPresetThemeAnnouncement(String name, String wcagRating) {
+    return '已应用预设主题 $name，无障碍标准：$wcagRating';
+  }
+
+  @override
+  String screenLayoutUpdatedAnnouncement(String pref) {
+    return '屏幕布局偏好已更新为 $pref';
+  }
+
+  @override
+  String get closeSettingsSemantic => '关闭设置';
+
+  @override
+  String get settingsSubtitle => '自定义设计系统、无障碍高对比度配色预设、深色模式、响应式布局及界面语言。';
+
+  @override
+  String detectedPlatformBanner(String platform, String activeShell) {
+    return '检测到平台：$platform | 当前外壳：$activeShell';
+  }
+
+  @override
+  String get themeBrightnessModeTitle => '主题明暗模式';
+
+  @override
+  String get themeModeSystem => '跟随系统（自动）';
+
+  @override
+  String get themeModeLight => '浅色模式';
+
+  @override
+  String get themeModeDark => '深色模式';
+
+  @override
+  String get accessibleColorPresetsTitle => '无障碍配色预设 (WCAG AAA)';
+
+  @override
+  String get screenLayoutModeTitle => '屏幕布局模式';
+
+  @override
+  String get layoutPrefAutoTitle => '自动响应式布局（自适应断点 800 dp）';
+
+  @override
+  String get layoutPrefAutoSubtitle => '根据窗口宽度在侧边导航栏与紧凑底部导航之间自动切换';
+
+  @override
+  String get layoutPrefDesktopTitle => '桌面 / 平板宽屏专用模式';
+
+  @override
+  String get layoutPrefDesktopSubtitle => '宽敞的侧边导航栏与分栏数据视图';
+
+  @override
+  String get layoutPrefCompactTitle => '紧凑小屏（窗口 / 手机）模式';
+
+  @override
+  String get layoutPrefCompactSubtitle => '适合单手操作的底部导航栏与单列卡片布局';
+
+  @override
+  String get designSystemShellTitle => '界面设计系统外壳';
+
+  @override
+  String get designSystemAutoTitle => '系统默认（自动）';
+
+  @override
+  String designSystemAutoSubtitle(String osName, String resolvedName) {
+    return '匹配宿主操作系统 ($osName -> $resolvedName)';
+  }
+
+  @override
+  String get designSystemMaterialTitle => 'Material 3 (Android / Linux / BSD)';
+
+  @override
+  String get designSystemMaterialSubtitle => 'Google Material Design 3 自适应组件风格';
+
+  @override
+  String get designSystemCupertinoTitle => 'Cupertino (macOS / iOS)';
+
+  @override
+  String get designSystemCupertinoSubtitle => 'Apple 人机界面指南风格与导航体验';
+
+  @override
+  String get designSystemFluentTitle => 'Fluent UI (Windows)';
+
+  @override
+  String get designSystemFluentSubtitle =>
+      'Microsoft Windows 11 Fluent 设计体系与云母质感';
+
+  @override
+  String get selectedState => '已选中';
+
+  @override
+  String get notSelectedState => '未选中';
+
+  @override
+  String themeModeOptionSemantic(String label, String selectionState) {
+    return '$label主题模式。$selectionState';
+  }
+
+  @override
+  String presetOptionSemantic(
+    String name,
+    String description,
+    String wcagRating,
+    String selectionState,
+  ) {
+    return '$name。$description。合规等级：$wcagRating。$selectionState';
+  }
+
+  @override
+  String optionWithSubtitleSemantic(
+    String title,
+    String subtitle,
+    String selectionState,
+  ) {
+    return '$title。$subtitle。$selectionState';
+  }
+
+  @override
+  String get defaultTenantName => '默认租户';
+
+  @override
+  String monthlyQuotaSemanticsPart(String used, String total) {
+    return '，月度配额已用 $used / 共 $total';
+  }
+
+  @override
+  String pendingUploadsSemanticsPart(String count) {
+    return '，另有 $count 个待提交暂存上传任务';
+  }
+
+  @override
+  String tenantQuotaFullSemantics(
+    String tenantName,
+    String used,
+    String total,
+    String percent,
+    String monthlyPart,
+    String pendingPart,
+  ) {
+    return '租户 $tenantName 存储配额：已使用 $used，总计 $total（百分之 $percent）$monthlyPart$pendingPart';
+  }
+
+  @override
+  String tenantStorageQuotaTitle(String tenantName) {
+    return '租户存储配额 ($tenantName)';
+  }
+
+  @override
+  String get storageQuotaProgressBarSemantic => '存储配额使用率进度条';
+
+  @override
+  String monthlyQuotaLabel(String used, String total) {
+    return '月度流量：$used / $total';
+  }
+
+  @override
+  String pendingSpoolUploadsLabel(String count) {
+    return '待提交暂存上传：$count';
+  }
+
+  @override
+  String get returningToBucketExplorerAnnouncement => '正在返回存储桶浏览器';
+
+  @override
+  String get backToBucketExplorerSemantic => '返回存储桶浏览器视图';
+
+  @override
+  String get backToBucketExplorerTooltip => '返回存储桶浏览器';
+
+  @override
+  String get durabilityInspectorTitle => '持久性检查器';
+
+  @override
+  String get noObjectSelectedCardSemantic => '尚未选择用于持久性检查的对象提示卡片';
+
+  @override
+  String get noObjectSelectedTitle => '未选择任何对象';
+
+  @override
+  String get noObjectSelectedDescription =>
+      '请从存储浏览器中选择一个加密对象，以检查其实时 Autonomi 去中心化网络坐标、数据映射地址及分片偏移量。';
+
+  @override
+  String get returnToStorageExplorerButton => '返回存储浏览器';
+
+  @override
+  String get datamapPendingSpooled => '待提交（已暂存于本地网关）';
+
+  @override
+  String get datamapPendingIngestion => '等待分片写入网络';
+
+  @override
+  String durabilityInspectorObjectTitle(String key) {
+    return '持久性检查器：$key';
+  }
+
+  @override
+  String durabilityCoordinatesCardSemantic(String key) {
+    return '对象 $key 的 Autonomi 去中心化坐标与持久性验证卡片';
+  }
+
+  @override
+  String get autonomiCoordinatesHeader => 'Autonomi 去中心化网络坐标';
+
+  @override
+  String get datamapRootHashLabel => 'DataMap 根哈希 (x-amz-meta-datamap)：';
+
+  @override
+  String get spoolBatchOffsetLabel => '暂存批次偏移量 (x-amz-meta-batch-offset)：';
+
+  @override
+  String get constituentFileLengthLabel => '原始文件长度 (x-amz-meta-file-length)：';
+
+  @override
+  String bytesCountValue(String count) {
+    return '$count 字节';
+  }
+
+  @override
+  String get swarmVerifiedSemantic =>
+      '验证状态：对象分片已分散存储至 Autonomi P2P 网络并通过 25 个节点验证。';
+
+  @override
+  String get swarmVerifiedBanner => '对象分片已分散存储至 Autonomi P2P 网络（已验证 25 个节点）。';
+
+  @override
+  String get swarmPendingSemantic =>
+      '验证状态：对象已暂存于本地网关缓存，正在等待提交至 Autonomi P2P 网络。';
+
+  @override
+  String get swarmPendingBanner => '对象已暂存于本地网关缓存 — 正在等待提交至 Autonomi P2P 网络。';
+
+  @override
+  String get randomPayloadPlaceholder => '[4096 字节伪随机 CSPRNG 二进制流]';
+
+  @override
+  String generatedRandomPayloadAnnouncement(String entropy) {
+    return '已生成 4096 字节伪随机 CSPRNG 二进制流。香农熵为 $entropy 比特每字节，载荷符合 S3nomi 策略。';
+  }
+
+  @override
+  String failedGenerateRandomBytesError(String error) {
+    return '生成随机字节失败：$error';
+  }
+
+  @override
+  String fileNotFoundError(String filePath) {
+    return '未找到文件：$filePath';
+  }
+
+  @override
+  String zeroCopyFileLoadedPlaceholder(int len, String fileName) {
+    return '[已通过零拷贝加载文件：来自 $fileName 的 $len 字节]';
+  }
+
+  @override
+  String loadedFileAnnouncement(String fileName, int len, String hashPrefix) {
+    return '已加载文件 $fileName，共 $len 字节。BLAKE3：$hashPrefix';
+  }
+
+  @override
+  String loadedFileSnackbar(String fileName, int len) {
+    return '已通过零拷贝句柄加载 $fileName（$len 字节）';
+  }
+
+  @override
+  String errorReadingFile(String error) {
+    return '读取文件出错：$error';
+  }
+
+  @override
+  String payloadEncryptedAnnouncement(String entropy) {
+    return '载荷已使用全新 CSPRNG 随机数通过 ChaCha20-Poly1305 加密。香农熵已更新为 $entropy 比特每字节，满足零知识要求。';
+  }
+
+  @override
+  String encryptionErrorSnackbar(String error) {
+    return '加密出错：$error';
+  }
+
+  @override
+  String createdOpaqueChunkInfo(String prefix) {
+    return '已生成 256B 不透明分片 (BLAKE3: $prefix...)';
+  }
+
+  @override
+  String chunkSlicingError(String error) {
+    return '分片切分出错：$error';
+  }
+
+  @override
+  String get cannotUploadLowEntropySnackbar => '无法上传：S3nomi 策略要求香农熵 >= 7.9！';
+
+  @override
+  String invalidObjectKeySnackbar(String error) {
+    return '无效的对象键：$error';
+  }
+
+  @override
+  String uploadPreparationFailedSnackbar(String error) {
+    return '上传准备失败：$error';
+  }
+
+  @override
+  String uploadObjectToBucketTitle(String bucket) {
+    return '上传对象至 $bucket';
+  }
+
+  @override
+  String get closeUploadDialogSemantic => '关闭上传对话框';
+
+  @override
+  String get closeDialogTooltip => '关闭对话框';
+
+  @override
+  String get objectKeyNameSemantic => 'S3 对象键名称输入框';
+
+  @override
+  String get objectKeyNameLabel => 'S3 对象键名称';
+
+  @override
+  String get objectKeyMetadataWarningHelper =>
+      '对象键/路径（文件名）与存储桶名称对 S3 网关以明文可见 — 请勿在文件名中包含敏感 PII/PHI 信息。';
+
+  @override
+  String get payloadStudioSamplePlaintext => '这是一段绝不能以明文发送的企业内部敏感数据示例。';
+
+  @override
+  String get payloadDataSemantic => '载荷数据与文本输入框';
+
+  @override
+  String get payloadDataLabel => '载荷数据 / 文本';
+
+  @override
+  String get clearExternalPayloadTooltip => '清除已加载载荷并编辑文本';
+
+  @override
+  String get loadLocalFileSemantic => '从磁盘路径加载本地文件';
+
+  @override
+  String get loadLocalFileActionSemantic => '从输入的本地路径加载文件';
+
+  @override
+  String get localFilePathLabel => '本地文件路径（可选）';
+
+  @override
+  String get localFilePathHint => '/path/to/local/file.bin';
+
+  @override
+  String get loadFileButton => '加载文件';
+
+  @override
+  String get browseFileButton => '浏览文件…';
+
+  @override
+  String get browseLocalFileSemantic => '浏览设备文件以加载至载荷工作台';
+
+  @override
+  String get browseLocalFileDialogTitle => '选择要加载至载荷工作台的文件（最大 64 MB）';
+
+  @override
+  String payloadStudioFileTooLargeError(
+    String fileName,
+    int sizeMb,
+    int maxMb,
+  ) {
+    return '文件“$fileName”（$sizeMb MB）超出载荷工作台 $maxMb MB 的内存上限。请使用存储浏览器中的“上传文件”进行最高 80 GB 的流式上传。';
+  }
+
+  @override
+  String get entropyCompliantSemanticSuffix => '载荷符合 S3nomi 零知识安全策略';
+
+  @override
+  String get entropyWarningSemanticSuffix =>
+      '警告：香农熵低于 7.9，S3nomi 将以 HTTP 403 AccessDenied 拒绝该载荷';
+
+  @override
+  String entropyInspectionSemantic(String entropy, String statusSuffix) {
+    return '香农熵检测：每字节 $entropy / 8.0 比特。$statusSuffix';
+  }
+
+  @override
+  String get shannonEntropyInspectionLabel => '香农熵实时检测：';
+
+  @override
+  String entropyBitsPerByteValue(String entropy) {
+    return '$entropy / 8.0000 比特/字节';
+  }
+
+  @override
+  String get entropyProgressMeterSemantic => '香农熵进度指示器';
+
+  @override
+  String get entropyBelowThresholdWarning =>
+      '香农熵低于 7.9！S3nomi 将以 HTTP 403 AccessDenied 拒绝此载荷。';
+
+  @override
+  String get entropyCompliantSuccess => '符合规范！香农熵 >= 7.9 比特/字节，已满足零知识加密要求。';
+
+  @override
+  String get encryptInRustSemantic => '在 Rust 中使用 ChaCha20-Poly1305 加密载荷';
+
+  @override
+  String get encryptInRustButton => 'Rust 本地加密 (ChaCha20-Poly1305)';
+
+  @override
+  String get generateRandomBinarySemantic => '生成 4096 字节伪随机 CSPRNG 二进制流';
+
+  @override
+  String get generateRandomBinaryButton => '生成 4KB 随机二进制';
+
+  @override
+  String get sliceOpaqueChunkSemantic => '在 Rust 线性内存中切分 256 字节不透明分片';
+
+  @override
+  String get sliceOpaqueChunkButton => '切分不透明分片';
+
+  @override
+  String payloadBlake3HashSemantic(String hash) {
+    return '载荷 BLAKE3 哈希：$hash';
+  }
+
+  @override
+  String blake3HashLabel(String hash) {
+    return 'BLAKE3 哈希：$hash';
+  }
+
+  @override
+  String get cancelUploadSemantic => '取消上传';
+
+  @override
+  String get cancelButton => '取消';
+
+  @override
+  String get commitUploadSemantic => '提交上传至 S3nomi 网关';
+
+  @override
+  String get cannotUploadEntropyBelowThresholdSemantic => '无法上传：香农熵低于 7.9';
+
+  @override
+  String get commitUploadButton => '提交上传至 S3nomi';
+
+  @override
+  String get upToParentFolderTooltip => '返回上级文件夹';
+
+  @override
+  String get navigateToParentFolderSemantic => '导航至上级文件夹';
+
+  @override
+  String get newFolderButton => '新建文件夹';
+
+  @override
+  String get createNewFolderSemantic => '在当前前缀路径下新建文件夹';
+
+  @override
+  String get rootCrumbLabel => '根目录';
+
+  @override
+  String get deleteButton => '删除';
+
+  @override
+  String get deleteFolderTitle => '删除文件夹';
+
+  @override
+  String deleteFolderConfirmMessage(String folder) {
+    return '确定要删除文件夹“$folder”及其全部内容吗？此操作无法撤销。';
+  }
+
+  @override
+  String get deleteFileTitle => '删除文件';
+
+  @override
+  String deleteFileConfirmMessage(String fileKey) {
+    return '确定要删除文件“$fileKey”吗？此操作无法撤销。';
+  }
+
+  @override
+  String invalidFolderNameSnackbar(String error) {
+    return '无效的文件夹名称：$error';
+  }
+
+  @override
+  String get createNewS3FolderTitle => '新建 S3 文件夹';
+
+  @override
+  String get folderNamePlaceholder => '文件夹名称（例如 documents）';
+
+  @override
+  String get folderNameInputSemantic => '文件夹名称输入框';
+
+  @override
+  String get folderNameLabel => '文件夹名称';
+
+  @override
+  String get folderNameHint => '例如 documents 或 archives';
+
+  @override
+  String get createFolderButton => '创建文件夹';
+
+  @override
+  String scanningFolderSemantic(String folderName) {
+    return '正在扫描并准备上传文件夹 $folderName';
+  }
+
+  @override
+  String get scanningDirectorySubtitle => '正在后台线程扫描目录结构……';
+
+  @override
+  String get scanningBadge => '正在扫描…';
+
+  @override
+  String filesConfirmedProgress(int completed, int total, int percent) {
+    return '已确认 $completed / $total 个文件 ($percent%)';
+  }
+
+  @override
+  String syncingFolderSemantic(String displayName, String statusText) {
+    return '正在将文件夹 $displayName 同步至 Autonomi 网络。$statusText。轻触以浏览文件夹。';
+  }
+
+  @override
+  String datamapLabel(String datamap) {
+    return '数据映射：$datamap';
+  }
+
+  @override
+  String uploadingFileLabel(String fileName) {
+    return '正在上传：$fileName';
+  }
+
+  @override
+  String get preparingDownloadStatus => '正在准备下载……';
+
+  @override
+  String filesDownloadedProgress(int completed, int total, int percent) {
+    return '已下载 $completed / $total 个文件 ($percent%)';
+  }
+
+  @override
+  String get defaultDownloadDestinationDisk => '本地磁盘';
+
+  @override
+  String downloadingFolderSemantic(
+    String displayName,
+    String destination,
+    String statusText,
+  ) {
+    return '正在将文件夹 $displayName 下载至 $destination。$statusText。';
+  }
+
+  @override
+  String downloadingFileLabel(String fileName) {
+    return '正在下载：$fileName';
+  }
+
+  @override
+  String get preparingDeletionStatus => '正在准备删除……';
+
+  @override
+  String itemsDeletedProgress(int deleted, int total, int percent) {
+    return '已删除 $deleted / $total 项 ($percent%)';
+  }
+
+  @override
+  String deletingFolderSemantic(String displayName, String statusText) {
+    return '正在删除文件夹 $displayName。$statusText。';
+  }
+
+  @override
+  String deletingFileLabel(String fileName) {
+    return '正在删除：$fileName';
+  }
+
+  @override
+  String autonomiConfirmedDatamapsSnackbar(int count) {
+    return 'Autonomi 已确认：更新了 $count 个数据映射';
+  }
+
+  @override
+  String updatedDatamapsAnnouncement(int count) {
+    return '已从 Autonomi 网络更新 $count 个数据映射';
+  }
+
+  @override
+  String gatewaySyncFailedMessage(String error) {
+    return '网关同步失败：$error';
+  }
+
+  @override
+  String navigatedIntoFolderAnnouncement(String folder) {
+    return '已进入文件夹 $folder';
+  }
+
+  @override
+  String get navigatedUpToRootAnnouncement => '已返回根目录';
+
+  @override
+  String navigatedUpToPrefixAnnouncement(String prefix) {
+    return '已返回上级 $prefix';
+  }
+
+  @override
+  String get navigatedToBucketRootAnnouncement => '已跳转至存储桶根目录';
+
+  @override
+  String navigatedToPrefixAnnouncement(String prefix) {
+    return '已跳转至 $prefix';
+  }
+
+  @override
+  String get folderAlreadyExistsSnackbar => '文件夹已存在或正在同步中。';
+
+  @override
+  String get folderSpooledStatus => '文件夹已暂存至磁盘（Autonomi 正在后台提交）';
+
+  @override
+  String datamapConfirmedStatus(String dataMap) {
+    return '数据映射已确认：$dataMap';
+  }
+
+  @override
+  String folderSpooledAnnouncement(String path) {
+    return '文件夹 $path 已暂存至网关并在后台提交至 Autonomi';
+  }
+
+  @override
+  String folderCreatedWithDatamapAnnouncement(String path, String dataMap) {
+    return '文件夹 $path 已创建，确认的数据映射为 $dataMap';
+  }
+
+  @override
+  String failedToSyncFolderMessage(String error) {
+    return '同步文件夹失败：$error';
+  }
+
+  @override
+  String folderAndItemsDeletedAnnouncement(String folderPrefix, int count) {
+    return '已删除文件夹 $folderPrefix 及 $count 个项目';
+  }
+
+  @override
+  String folderDeletedSnackbar(String folderPrefix, int count) {
+    return '已删除文件夹 $folderPrefix（共移除 $count 项）';
+  }
+
+  @override
+  String deleteFolderFailedMessage(String error) {
+    return '删除文件夹失败：$error';
+  }
+
+  @override
+  String objectUploadedToBucketAnnouncement(String key, String bucket) {
+    return '对象 $key 已上传至存储桶 $bucket';
+  }
+
+  @override
+  String errorAddingObjectSnackbar(String error) {
+    return '添加对象出错：$error';
+  }
+
+  @override
+  String scanningAndIndexingFolderAnnouncement(String baseDirName) {
+    return '正在扫描并索引文件夹 $baseDirName';
+  }
+
+  @override
+  String get dismissUpper => '忽略';
+
+  @override
+  String get retryUpper => '重试';
+
+  @override
+  String uploadPickerTitle(String target) {
+    return '上传至 $target';
+  }
+
+  @override
+  String get uploadPickerMessage => '选择要上传的文件或文件夹，或打开加密载荷工作台';
+
+  @override
+  String get uploadFilesOptionTitle => '上传文件';
+
+  @override
+  String get uploadFilesOptionSubtitle => '从设备中选择一个或多个文件进行上传';
+
+  @override
+  String get uploadFolderOptionTitle => '上传文件夹';
+
+  @override
+  String get uploadFolderOptionSubtitle => '选择整个目录并递归上传全部内容';
+
+  @override
+  String get payloadStudioOptionTitle => '加密载荷工作台';
+
+  @override
+  String get payloadStudioOptionSubtitle => '实时香农熵检测仪、ChaCha20 加密与分片工具';
+
+  @override
+  String downloadedObjectSnackbar(String key, String savedPath) {
+    return '已将 $key 下载至 $savedPath';
+  }
+
+  @override
+  String downloadedObjectAnnouncement(String key, String savedPath) {
+    return '已成功将 $key 下载至系统下载目录 $savedPath';
+  }
+
+  @override
+  String downloadFailedSnackbar(String error) {
+    return '下载失败：$error';
+  }
+
+  @override
+  String downloadFailedForObjectAnnouncement(String key, String error) {
+    return '下载 $key 失败：$error';
+  }
+
+  @override
+  String get overwriteExistingFilesTitle => '覆盖现有文件？';
+
+  @override
+  String overwriteExistingFilesMessage(int count, String path) {
+    return '$path 中已存在 $count 个同名文件，继续操作将覆盖它们。确定继续吗？';
+  }
+
+  @override
+  String get overwriteButton => '覆盖';
+
+  @override
+  String get openFolderMenu => '打开文件夹';
+
+  @override
+  String get downloadFolderMenu => '下载文件夹';
+
+  @override
+  String get deleteFolderMenu => '删除文件夹';
+
+  @override
+  String get downloadFileMenu => '下载文件';
+
+  @override
+  String get inspectCoordinatesMenu => '检查网络坐标';
+
+  @override
+  String get deleteObjectMenu => '删除对象';
+
+  @override
+  String get storageObjectsRefreshedAnnouncement => '存储对象列表已刷新';
+
+  @override
+  String objectRemovedFromBucketAnnouncement(String key, String bucket) {
+    return '已从存储桶 $bucket 移除对象 $key';
+  }
+
+  @override
+  String get objectRemovedFromBucketSnackbar => '已从存储桶中移除对象。';
+
+  @override
+  String failedToRemoveObjectAnnouncement(String key) {
+    return '移除对象 $key 失败';
+  }
+
+  @override
+  String failedToRemoveObjectKeySnackbar(String key) {
+    return '移除对象“$key”失败。';
+  }
+
+  @override
+  String failedToRemoveObjectError(String error) {
+    return '移除对象失败：$error';
+  }
+
+  @override
+  String get folderOptionsTooltip => '文件夹选项';
+
+  @override
+  String folderTileSemantic(String displayName) {
+    return '文件夹 $displayName。轻触打开文件夹，右键打开选项菜单。';
+  }
+
+  @override
+  String folderTileSubtitle(String folder) {
+    return '文件夹 • S3 路径前缀 ($folder)';
+  }
+
+  @override
+  String optionsForFolderSemantic(String displayName) {
+    return '文件夹 $displayName 的选项';
+  }
+
+  @override
+  String get optionsTooltip => '选项';
+
+  @override
+  String objectTileSemantic(String displayName, String key, String kbSize) {
+    return '对象 $displayName，键 $key，大小 $kbSize KB，零知识加密。右键打开选项菜单。';
+  }
+
+  @override
+  String objectTileSubtitle(String kbSize, String key) {
+    return '$kbSize KB • Autonomi 加密 • $key';
+  }
+
+  @override
+  String get spooledBadgeTooltip => '已落盘暂存 • 等待提交至 Autonomi';
+
+  @override
+  String get spooledBadgeLabel => '已暂存磁盘';
+
+  @override
+  String confirmedOnAutonomiTooltip(String dataMap) {
+    return 'Autonomi 已确认：$dataMap';
+  }
+
+  @override
+  String optionsForObjectSemantic(String displayName) {
+    return '$displayName 的选项';
+  }
+
+  @override
+  String get fastModeActiveSemantic => '极速模式已启用。轻触切换为同步模式';
+
+  @override
+  String get syncModeActiveSemantic => '同步模式已启用。轻触切换为极速模式';
+
+  @override
+  String get fastModeTooltip =>
+      '极速模式：上传立即写入本地磁盘缓存（1–2 毫秒），并在后台异步提交至 Autonomi 网络。';
+
+  @override
+  String get syncModeTooltip => '同步模式：上传在完成去中心化 Autonomi 网络确认后才返回结果。';
+
+  @override
+  String get fastModeEnabledAnnouncement => '已启用极速模式：上传立即暂存至磁盘并在后台异步提交';
+
+  @override
+  String get syncModeEnabledAnnouncement => '已启用同步模式：上传等待去中心化 Autonomi 网络提交完成';
+
+  @override
+  String get fastModeLabel => '极速模式';
+
+  @override
+  String get syncModeLabel => '同步模式';
+
+  @override
+  String get refreshObjectsSemantic => '刷新存储对象列表';
+
+  @override
+  String get refreshObjectsTooltip => '刷新对象列表';
+
+  @override
+  String get uploadButton => '上传';
+
+  @override
+  String uploadToBucketTooltip(String bucket) {
+    return '上传至存储桶 $bucket';
+  }
+
+  @override
+  String dropToUploadBanner(String target) {
+    return '拖放至此以直接上传到 $target';
+  }
+
+  @override
+  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
+    return '$bucket 根目录内容（$folderCount 个文件夹，$fileCount 个文件）';
+  }
+
+  @override
+  String prefixContentsHeader(
+    String bucket,
+    String prefix,
+    int folderCount,
+    int fileCount,
+  ) {
+    return '$bucket/$prefix 内容（$folderCount 个文件夹，$fileCount 个文件）';
+  }
+
+  @override
+  String get dismissGatewaySyncErrorTooltip => '关闭网关同步错误提示';
+
+  @override
+  String get emptyFolderMessage => '此文件夹为空。可将文件或文件夹拖放到此处，或点击下方“上传”按钮。';
+
+  @override
+  String uploadedFilesToDiskStatus(int count) {
+    return '已将 $count 个文件上传至本地缓存（Autonomi 正在后台提交）';
+  }
+
+  @override
+  String uploadedFilesIntoFolderStatus(int count, String folder) {
+    return '已上传 $count 个文件至 $folder';
+  }
+
+  @override
+  String partialFolderUploadWarningSnackbar(
+    int uploaded,
+    int total,
+    int errorCount,
+    String lastError,
+  ) {
+    return '已上传 $uploaded / $total 个文件（$errorCount 个文件出错；最后错误：$lastError）';
+  }
+
+  @override
+  String uploadedFilesIntoPrefixSnackbar(int count, String prefix) {
+    return '已上传 $count 个文件至“$prefix”';
+  }
+
+  @override
+  String uploadedFilesIntoCurrentDirAnnouncement(int count) {
+    return '已向当前目录上传 $count 个文件';
+  }
+
+  @override
+  String filePickerUploadErrorSnackbar(String error) {
+    return '文件选择器上传出错：$error';
+  }
+
+  @override
+  String uploadedFolderIntoPrefixSnackbar(
+    String folder,
+    int count,
+    String prefix,
+  ) {
+    return '已将文件夹“$folder”（$count 个文件）上传至“$prefix”';
+  }
+
+  @override
+  String uploadedFolderAnnouncement(String folder, int count) {
+    return '已上传文件夹 $folder，共 $count 个文件';
+  }
+
+  @override
+  String folderPickerUploadErrorSnackbar(String error) {
+    return '文件夹选择器上传出错：$error';
+  }
+
+  @override
+  String downloadedFolderSingleFileSnackbar(String folder, String path) {
+    return '已将文件夹“$folder”（1 个文件）下载至 $path';
+  }
+
+  @override
+  String downloadedFolderMultipleFilesSnackbar(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return '已将文件夹“$folder”（$count 个文件）下载至 $path';
+  }
+
+  @override
+  String downloadedFolderSuccessAnnouncement(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return '已成功将文件夹 $folder（$count 个文件）下载至 $path';
+  }
+
+  @override
+  String downloadedFolderWarningSnackbar(
+    int downloaded,
+    String path,
+    int failed,
+    String error,
+  ) {
+    return '已下载 $downloaded 个文件至 $path（$failed 个失败：$error）';
+  }
+
+  @override
+  String downloadedFolderWarningAnnouncement(
+    int downloaded,
+    int failed,
+    String path,
+  ) {
+    return '已下载 $downloaded 个文件至 $path，其中 $failed 个失败';
+  }
+
+  @override
+  String failedToDownloadFolderSnackbar(String folder, String error) {
+    return '下载文件夹“$folder”失败：$error';
+  }
+
+  @override
+  String failedToDownloadFolderAnnouncement(String folder, String error) {
+    return '下载文件夹 $folder 失败：$error';
+  }
+
+  @override
+  String downloadedEmptyFolderSnackbar(String folder, String path) {
+    return '已将空文件夹“$folder”下载至 $path';
+  }
+
+  @override
+  String downloadedEmptyFolderAnnouncement(String folder, String path) {
+    return '已将空文件夹 $folder 下载至 $path';
+  }
+
+  @override
+  String downloadFolderFailedSnackbar(String error) {
+    return '文件夹下载失败：$error';
+  }
+
+  @override
+  String dropUploadFailedSnackbar(String error) {
+    return '上传失败：$error';
+  }
+
+  @override
+  String dropUploadSuccessSnackbar(int count, String target) {
+    return '已成功将 $count 个项目直接上传至“$target”！';
+  }
+
+  @override
+  String dropUploadSuccessAnnouncement(int count, String target) {
+    return '已通过拖放将 $count 个项目上传至 $target';
+  }
+
+  @override
+  String get passphraseFeedbackEmpty => '主口令为空。零知识加密必须设置高强度主口令。';
+
+  @override
+  String get passphraseFeedbackWeak => '较弱：口令长度应至少为 12 个字符，并混合大小写字母、数字和符号。';
+
+  @override
+  String get passphraseFeedbackFair => '一般：中等防护强度。建议使用 12 位以上含特殊符号的口令。';
+
+  @override
+  String get passphraseFeedbackGood => '良好：可为您的保险库提供可靠的零知识加密保护。';
+
+  @override
+  String get passphraseFeedbackStrong => '极强：高熵密码学主口令，防护强度极佳。';
+
+  @override
+  String get presetOceanBlueName => '深海蔚蓝（Autonomi 默认）';
+
+  @override
+  String get presetOceanBlueDesc => 'S3nomi 标志性深蓝与青色搭配，清晰易读';
+
+  @override
+  String get presetForestEmeraldName => '森林翡绿';
+
+  @override
+  String get presetForestEmeraldDesc => '沉稳深林绿配色，柔和且具备高对比度';
+
+  @override
+  String get presetNordicSlateName => '北欧岩灰';
+
+  @override
+  String get presetNordicSlateDesc => '中性建筑岩灰与冷钢色调';
+
+  @override
+  String get presetSunsetAmberName => '落日琥珀';
+
+  @override
+  String get presetSunsetAmberDesc => '醇厚古铜与琥珀色，高对比度显示';
+
+  @override
+  String get presetRoyalPurpleName => '皇家深紫';
+
+  @override
+  String get presetRoyalPurpleDesc => '典雅深紫罗兰与薰衣草色调';
+
+  @override
+  String get presetHighContrastMonoName => '高对比度黑白';
+
+  @override
+  String get presetHighContrastMonoDesc => '极致黑白对比度，专为严苛无障碍阅读设计';
+
+  @override
+  String bucketSelectorSemantic(String bucket) {
+    return '当前活动存储桶：$bucket';
+  }
+
+  @override
+  String get synchronizingWithAutonomiStatus => '正在与 Autonomi 同步……';
+
+  @override
+  String uploadingFolderFileError(String fileName, String error) {
+    return '$fileName 出错：$error';
+  }
+
+  @override
+  String get downloadedEmptyFolderStatus => '已下载空文件夹 (100%)';
+
+  @override
+  String downloadedWithFailuresStatus(int downloaded, int failed) {
+    return '已下载 $downloaded 个，失败 $failed 个';
+  }
+
+  @override
+  String get passphraseVaultKeyReady => '保险库密钥已就绪';
+
+  @override
+  String get passphraseFeedbackKeychainReady =>
+      '256 位 Argon2id 保险库密钥已在内存中解锁。仅在需要更换密钥时输入新口令。';
+
+  @override
+  String get credentialPersistenceSectionTitle => '系统钥匙串与保险库锁定';
+
+  @override
+  String get rememberCredentialsTitle => '在系统钥匙串中记住 S3 凭据';
+
+  @override
+  String get rememberCredentialsSubtitle => '将访问密钥 ID 和秘密访问密钥安全存储于操作系统钥匙串';
+
+  @override
+  String get rememberVaultKeyTitle => '在系统钥匙串中记住派生保险库密钥';
+
+  @override
+  String get rememberVaultKeySubtitle => '仅保存与租户绑定的 256 位派生密钥（绝不保存明文主口令）以加速解锁';
+
+  @override
+  String get webKeychainUnavailableNotice =>
+      '非敏感连接配置与外观偏好保存在本地。所有密钥仅保留在内存中，绝不会写入浏览器 localStorage。';
+
+  @override
+  String get desktopKeychainUnavailableNotice => '当前会话无法访问系统钥匙串服务，所有密钥仅保留在内存中。';
+
+  @override
+  String get lockVaultButton => '锁定保险库';
+
+  @override
+  String get lockVaultSemantic => '锁定保险库并从内存与系统钥匙串中擦除加密密钥';
+
+  @override
+  String get forgetCredentialsButton => '清除已存凭据';
+
+  @override
+  String get forgetCredentialsSemantic => '从系统钥匙串和内存中彻底清除已保存的 S3 凭据与保险库密钥';
+
+  @override
+  String get vaultLockedAnnouncement => '保险库已锁定，内存中的加密密钥已安全擦除。';
+
+  @override
+  String get credentialsForgottenAnnouncement => '已从系统钥匙串和内存中移除保存的凭据。';
+
+  @override
+  String get defaultUploadDurabilityTitle => '默认上传持久性模式';
+
+  @override
+  String get defaultUploadDurabilitySubtitle =>
+      '选择新上传是先写入本地暂存区还是等待 Autonomi 同步提交完成';
+
+  @override
+  String get showSecretKeyTooltip => '显示秘密密钥';
+
+  @override
+  String get hideSecretKeyTooltip => '隐藏秘密密钥';
+
+  @override
+  String get showSecretKeySemantic => '显示 AWS 秘密访问密钥';
+
+  @override
+  String get hideSecretKeySemantic => '隐藏 AWS 秘密访问密钥';
+
+  @override
+  String get secretKeyVisibleAnnouncement => '已显示 AWS 秘密访问密钥';
+
+  @override
+  String get secretKeyHiddenAnnouncement => '已隐藏 AWS 秘密访问密钥';
+
+  @override
+  String get showPassphraseTooltip => '显示主口令';
+
+  @override
+  String get hidePassphraseTooltip => '隐藏主口令';
+
+  @override
+  String get showPassphraseSemantic => '显示主口令';
+
+  @override
+  String get hidePassphraseSemantic => '隐藏主口令';
+
+  @override
+  String get passphraseVisibleAnnouncement => '已显示主口令';
+
+  @override
+  String get passphraseHiddenAnnouncement => '已隐藏主口令';
+
+  @override
+  String get confirmMasterPassphraseLabel => '确认主口令（新建保险库）';
+
+  @override
+  String get confirmMasterPassphraseSemantic => '新建零知识保险库初始化的确认主口令输入框';
+
+  @override
+  String get confirmMasterPassphraseHelper => '请再次输入主口令以确认无拼写错误，然后再初始化此保险库';
+
+  @override
+  String get showConfirmPassphraseSemantic => '显示确认口令';
+
+  @override
+  String get hideConfirmPassphraseSemantic => '隐藏确认口令';
+
+  @override
+  String get confirmPassphraseVisibleAnnouncement => '已显示确认口令';
+
+  @override
+  String get confirmPassphraseHiddenAnnouncement => '已隐藏确认口令';
+
+  @override
+  String get defaultVaultLabel => '默认';
+
+  @override
+  String newVaultConfirmPassphrasePrompt(String bucket) {
+    return '检测到“$bucket”为新建保险库。请在下方再次输入主口令以确认并初始化保险库校验信标。';
+  }
+
+  @override
+  String get passphraseConfirmationMismatchError =>
+      '两次输入的口令不一致。请输入完全相同的主口令以初始化此保险库。';
+
+  @override
+  String get passphrasesMatchBadge => '口令一致';
+
+  @override
+  String get passphrasesMismatchBadge => '口令不一致';
+
+  @override
+  String get confirmPassphrasePendingBadge => '需要确认口令';
+
+  @override
+  String get confirmAndInitializeVaultButton => '确认并初始化保险库';
+
+  @override
+  String get confirmAndInitializeVaultSemantic => '确认主口令并初始化零知识保险库';
+
+  @override
+  String get diagnosticsSectionTitle => '本地诊断日志（零遥测）';
+
+  @override
+  String get diagnosticsSectionSubtitle =>
+      '未捕获的框架与异步错误仅在本地内存中脱敏记录（自动隐去凭据、密钥和令牌），绝不通过网络发送。';
+
+  @override
+  String diagnosticsCountBadge(int count) {
+    return '已记录 $count 条事件';
+  }
+
+  @override
+  String get diagnosticsEmptyMessage => '本次会话未记录到任何未处理的框架或异步错误。';
+
+  @override
+  String get copyDiagnosticReportButton => '复制诊断报告';
+
+  @override
+  String get copyDiagnosticReportSemantic => '将脱敏后的本地诊断报告复制到剪贴板';
+
+  @override
+  String get clearDiagnosticLogsButton => '清空日志';
+
+  @override
+  String get clearDiagnosticLogsSemantic => '从内存中清空已记录的本地诊断日志条目';
+
+  @override
+  String get diagnosticReportCopiedSnackbar => '脱敏诊断报告已复制到剪贴板。';
+
+  @override
+  String get diagnosticReportCopiedAnnouncement => '脱敏诊断报告已复制到剪贴板。';
+
+  @override
+  String get diagnosticLogsClearedAnnouncement => '本地诊断日志已清空。';
+
+  @override
+  String diagnosticEntrySemantic(
+    String id,
+    String source,
+    String timestamp,
+    String summary,
+  ) {
+    return '来自 $source 于 $timestamp 记录的诊断事件 $id：$summary';
+  }
+
+  @override
+  String get devServerSandboxSectionTitle => '开发者沙盒（本地 --devnet）';
+
+  @override
+  String get devServerSandboxNotice =>
+      '仅供开发使用的本地测试网沙盒（位于系统临时目录 s3nomi_srv_<port>）。关闭应用会停止守护进程，但跨重启保留 s3nomi.db 与 spool/，直至系统清理临时目录或手动重置沙盒。';
+
+  @override
+  String get resetLocalDevSandboxButton => '重置开发沙盒数据库';
+
+  @override
+  String get resetLocalDevSandboxSemantic =>
+      '停止本地开发服务器并永久删除其临时 s3nomi.db 数据库与 spool 目录';
+
+  @override
+  String get resetLocalDevSandboxDialogTitle => '重置本地开发沙盒？';
+
+  @override
+  String resetLocalDevSandboxDialogBody(int port) {
+    return '这将停止端口 $port 上的本地 s3nomi 守护进程，并永久删除其临时 Fjall 数据库 (s3nomi.db) 与 spool 目录。';
+  }
+
+  @override
+  String get resetLocalDevSandboxConfirmButton => '删除沙盒数据库';
+
+  @override
+  String localDevSandboxResetSuccessStatus(int port) {
+    return '端口 $port 上的本地开发沙盒已停止并重置。';
+  }
+
+  @override
+  String get errorCancelled => '传输已取消';
+
+  @override
+  String get errorRateLimited => '已触发 S3 网关速率限制，请稍后重试';
+
+  @override
+  String get errorNotFound => '未找到请求的存储桶或对象';
+
+  @override
+  String get errorAlreadyExists => '目标文件或存储桶已存在';
+
+  @override
+  String get errorObjectTooLargeForBuffer => '对象超出内存缓冲区上限，请改用流式传输';
+
+  @override
+  String get errorStreamInterrupted => '网络数据流在完成前中断';
+
+  @override
+  String get errorAeadDecryptionFailed => '零知识 AEAD 认证失败，请核对您的保险库主口令与租户 ID';
+
+  @override
+  String get errorVaultPassphraseMismatch => '保险库主口令与此加密存储桶不匹配';
+
+  @override
+  String get errorVaultTenantMismatch => '保险库租户 ID 与此加密存储桶不匹配';
+
+  @override
+  String get errorTenantIdMismatch => '配置的租户 ID 与当前 S3 网关凭据不匹配';
+
+  @override
+  String get errorTenantIdCaseMismatch => '租户 ID 的大小写与当前 S3 网关凭据不一致';
+
+  @override
+  String get errorInsecureEndpoint => '已拦截远程明文 HTTP 端点，必须使用 HTTPS 或本地回环地址';
+
+  @override
+  String get errorInvalidEndpoint => '无效的 S3 网关端点 URL';
+
+  @override
+  String get errorInvalidBucketName => '无效的 S3 存储桶名称';
+
+  @override
+  String get errorInvalidObjectKey => '无效的 S3 对象键';
+
+  @override
+  String get errorInvalidTenantName => '无效的租户 ID';
+
+  @override
+  String get errorMissingVaultKey => '零知识加密与解密需要提供保险库主口令';
+
+  @override
+  String get errorAuthFailed => 'S3 网关身份认证或授权失败';
+
+  @override
+  String get errorCorsHeaderMissing => '反向代理未暴露必需的 S3nomi CORS 响应头';
+
+  @override
+  String get errorFilesystemSecurity => '本地文件系统安全策略拒绝了目标路径';
+
+  @override
+  String get errorLocalDaemon => '本地 S3nomi 守护进程操作失败';
+
+  @override
+  String get errorInternal => 'S3nomi 操作发生意外错误';
+
+  @override
+  String get languageSectionTitle => '显示语言';
+
+  @override
+  String get languagePrefSystemTitle => '跟随系统（自动）';
+
+  @override
+  String languagePrefSystemSubtitle(String resolvedLanguage) {
+    return '遵循系统语言偏好设置（当前生效：$resolvedLanguage）';
+  }
+
+  @override
+  String get languagePrefEnglishTitle => 'English';
+
+  @override
+  String get languagePrefEnglishSubtitle => '英语（国际）';
+
+  @override
+  String get languagePrefSpanishTitle => 'Español';
+
+  @override
+  String get languagePrefSpanishSubtitle => '西班牙语';
+
+  @override
+  String get languagePrefArabicTitle => 'العربية';
+
+  @override
+  String get languagePrefArabicSubtitle => '阿拉伯语（从右向左布局）';
+
+  @override
+  String get languagePrefMandarinTitle => '中文';
+
+  @override
+  String get languagePrefMandarinSubtitle => '简体中文（普通话）';
+
+  @override
+  String get languagePrefRussianTitle => 'Русский';
+
+  @override
+  String get languagePrefRussianSubtitle => '俄语';
+
+  @override
+  String get languagePrefHindiTitle => 'हिन्दी';
+
+  @override
+  String get languagePrefHindiSubtitle => '印地语';
+
+  @override
+  String languageChangedAnnouncement(String language) {
+    return '显示语言已切换为 $language';
+  }
+
+  @override
+  String get wcagAaaRating => 'WCAG AAA';
+
+  @override
+  String get wcagAaaMaximumRating => 'WCAG AAA（最高对比度）';
+
+  @override
+  String get gatewayConnectedSpoolActiveStatus => '已连接至 S3nomi 网关！本地暂存缓存已激活。';
+
+  @override
+  String get gatewayConnectedCredentialsVerifiedStatus =>
+      '已连接至 S3nomi 网关！S3 凭据已验证。';
+
+  @override
+  String get gatewayConnectedMetricsRestrictedStatus =>
+      '已连接至 S3nomi 网关！S3 凭据已验证（指标遥测受限）。';
+
+  @override
+  String gatewayHttpErrorStatusDetail(String statusCode) {
+    return '网关返回 HTTP 错误状态码：$statusCode';
+  }
+
+  @override
+  String get gatewayMetricsNotConfirmedDetail => '已连接至主机，但未能确认 S3nomi 指标接口。';
+
+  @override
+  String localServerAlreadyActiveDetail(String port) {
+    return 'S3nomi 服务器已在端口 $port 上运行';
+  }
+
+  @override
+  String localServerDaemonActiveDetail(String port, String pid) {
+    return 'S3nomi 守护进程已在端口 $port 上激活 (PID $pid)';
+  }
+}

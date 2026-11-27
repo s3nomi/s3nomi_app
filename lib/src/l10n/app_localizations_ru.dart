@@ -1,0 +1,1903 @@
+// ignore_for_file: deprecated_member_use
+
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for Russian (`ru`).
+class AppLocalizationsRu extends AppLocalizations {
+  AppLocalizationsRu([String locale = 'ru']) : super(locale);
+
+  @override
+  String get appTitle => 'Клиент S3nomi с нулевым разглашением';
+
+  @override
+  String get appBarTitle => 'Клиент S3nomi';
+
+  @override
+  String get componentDisplayNoticeTitle => 'Уведомление компонента';
+
+  @override
+  String get componentErrorSemanticLabel =>
+      'Произошла ошибка приложения. Компонент безопасно восстановлен.';
+
+  @override
+  String get devnetStatusSemantic => 'Статус тестовой сети Autonomi: Активна';
+
+  @override
+  String get devnetActiveBadge => 'Тестовая сеть Autonomi активна';
+
+  @override
+  String get devnetActiveShortBadge => 'Devnet активна';
+
+  @override
+  String get settingsTooltip => 'Настройки и оформление';
+
+  @override
+  String get desktopNavRailSemantic => 'Боковая панель навигации';
+
+  @override
+  String get navConnectionShort => 'Связь';
+
+  @override
+  String get navConnectionVault => 'Подключение и сейф';
+
+  @override
+  String get navVaultShort => 'Сейф';
+
+  @override
+  String get navBucketsShort => 'Бакеты';
+
+  @override
+  String get navStorageShort => 'Хранилище';
+
+  @override
+  String get navStorageExplorer => 'Проводник хранилища';
+
+  @override
+  String navigatedToAnnouncement(String destination) {
+    return 'Переход в раздел $destination';
+  }
+
+  @override
+  String switchedToBucketAnnouncement(String bucket) {
+    return 'Выбран бакет $bucket';
+  }
+
+  @override
+  String get addNewBucketTooltip => 'Добавить новый бакет';
+
+  @override
+  String deleteBucketTooltip(String bucket) {
+    return 'Удалить бакет $bucket';
+  }
+
+  @override
+  String get addStorageBucketTitle => 'Добавить бакет хранилища';
+
+  @override
+  String get lazyBucketProvisioningHint =>
+      'Бакеты создаются автоматически на шлюзе s3nomi при первой загрузке объекта.';
+
+  @override
+  String get bucketNameLabel => 'Имя бакета';
+
+  @override
+  String get bucketNameHint => 'напр., archive-vault';
+
+  @override
+  String get cancelUpper => 'ОТМЕНА';
+
+  @override
+  String get addUpper => 'ДОБАВИТЬ';
+
+  @override
+  String get deleteUpper => 'УДАЛИТЬ';
+
+  @override
+  String bucketAlreadyExistsError(String bucket) {
+    return 'Бакет «$bucket» уже существует';
+  }
+
+  @override
+  String bucketAddedSnackbar(String bucket) {
+    return 'Бакет «$bucket» добавлен';
+  }
+
+  @override
+  String bucketAddedAnnouncement(String bucket) {
+    return 'Бакет $bucket добавлен';
+  }
+
+  @override
+  String deleteBucketTitle(String bucket) {
+    return 'Удалить бакет $bucket?';
+  }
+
+  @override
+  String deleteBucketConfirmMessage(String bucket) {
+    return 'Вы уверены, что хотите удалить бакет «$bucket» и все его объекты?';
+  }
+
+  @override
+  String bucketDeletedSnackbar(String bucket) {
+    return 'Бакет «$bucket» удалён';
+  }
+
+  @override
+  String bucketDeletedAnnouncement(String bucket) {
+    return 'Бакет $bucket удалён';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedSnackbar(String bucket) {
+    return 'Не удалось удалить бакет «$bucket» на шлюзе';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedAnnouncement(String bucket) {
+    return 'Не удалось удалить бакет $bucket на шлюзе';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonSnackbar(String bucket, String error) {
+    return 'Ошибка удаления бакета «$bucket»: $error';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonAnnouncement(String bucket, String error) {
+    return 'Ошибка удаления бакета $bucket: $error';
+  }
+
+  @override
+  String get dismissSettingsBarrierLabel => 'Закрыть настройки';
+
+  @override
+  String get settingsAndAppearanceTitle => 'Настройки и оформление';
+
+  @override
+  String get startingLocalServerAnnouncement =>
+      'Запуск локального демона S3nomi, настройка пользователя и сейфа...';
+
+  @override
+  String localServerSetupSuccessStatus(
+    String message,
+    String tenant,
+    String bucket,
+  ) {
+    return '$message. Пользователь «$tenant» и сейф «$bucket» настроены. Данные подставлены автоматически.';
+  }
+
+  @override
+  String localServerSetupSuccessAnnouncement(
+    String tenant,
+    String bucket,
+    String endpoint,
+  ) {
+    return 'Пользователь $tenant и сейф $bucket настроены на $endpoint. Поля формы заполнены.';
+  }
+
+  @override
+  String startLocalServerFailed(String error) {
+    return 'Не удалось запустить локальный сервер S3nomi: $error';
+  }
+
+  @override
+  String invalidEndpointConfig(String error) {
+    return 'Некорректная конфигурация адреса шлюза: $error';
+  }
+
+  @override
+  String invalidBucketConfig(String error) {
+    return 'Некорректная конфигурация бакета: $error';
+  }
+
+  @override
+  String invalidTenantConfig(String error) {
+    return 'Некорректная конфигурация тенанта: $error';
+  }
+
+  @override
+  String get missingAwsCredentialsError =>
+      'Ошибка подключения: требуются AWS Access Key ID и секретный ключ доступа.';
+
+  @override
+  String get missingPassphraseError =>
+      'Для шифрования и расшифровки с нулевым разглашением требуется мастер-фраза сейфа.';
+
+  @override
+  String connectingToGatewayAnnouncement(String endpoint) {
+    return 'Подключение к шлюзу S3nomi по адресу $endpoint...';
+  }
+
+  @override
+  String gatewayErrorStatus(String message) {
+    return 'Ошибка шлюза: $message';
+  }
+
+  @override
+  String connectionFailedStatus(String error) {
+    return 'Сбой подключения: $error';
+  }
+
+  @override
+  String get zeroKnowledgeShieldIconSemantic =>
+      'Значок защиты с нулевым разглашением';
+
+  @override
+  String get connectionHeaderTitle => 'Хранилище S3nomi с нулевым разглашением';
+
+  @override
+  String get connectionHeaderSubtitle =>
+      'Клиент децентрализованного шлюза Autonomi и клиентское шифрование';
+
+  @override
+  String get endpointUrlSemantic => 'Поле ввода URL шлюза S3nomi';
+
+  @override
+  String get endpointUrlLabel => 'URL шлюза S3nomi';
+
+  @override
+  String get insecureEndpointWarning =>
+      'Удалённый незашифрованный HTTP-адрес заблокирован. Используйте HTTPS (или локальный адрес http://127.0.0.1, http://[::1], http://localhost) для защиты учётных данных.';
+
+  @override
+  String get insecureEndpointRejectedError =>
+      'Подключение заблокировано: адрес шлюза небезопасен (требуется HTTPS или loopback для предотвращения утечки ключей в открытом виде).';
+
+  @override
+  String get tenantIdSemantic => 'Поле ввода идентификатора тенанта';
+
+  @override
+  String get tenantIdLabel => 'ID тенанта';
+
+  @override
+  String get defaultBucketSemantic => 'Поле ввода имени бакета по умолчанию';
+
+  @override
+  String get defaultBucketLabel => 'Бакет по умолчанию';
+
+  @override
+  String get awsAccessKeySemantic =>
+      'Поле ввода идентификатора ключа доступа AWS';
+
+  @override
+  String get awsAccessKeyLabel => 'ID ключа доступа AWS';
+
+  @override
+  String get awsSecretKeySemantic => 'Поле ввода секретного ключа доступа AWS';
+
+  @override
+  String get awsSecretKeyLabel => 'Секретный ключ доступа AWS';
+
+  @override
+  String get masterPassphraseSemantic =>
+      'Поле ввода клиентской мастер-фразы для шифрования с нулевым разглашением';
+
+  @override
+  String get masterPassphraseLabel =>
+      'Клиентская мастер-фраза (нулевое разглашение)';
+
+  @override
+  String get masterPassphraseHelper =>
+      'Используется для шифрования ChaCha20-Poly1305 в памяти перед отправкой';
+
+  @override
+  String get passphraseStrengthWeak => 'Слабая мастер-фраза';
+
+  @override
+  String get passphraseStrengthFair => 'Средняя защита';
+
+  @override
+  String get passphraseStrengthGood => 'Надёжная защита';
+
+  @override
+  String get passphraseStrengthStrong => 'Стойкая защита сейфа';
+
+  @override
+  String get zeroKnowledgeNotice =>
+      'Границы нулевого разглашения: содержимое файлов шифруется локально; имена бакетов S3, ключи/пути объектов (имена файлов), ID тенанта, метки времени и размеры остаются видимыми шлюзу (избегайте чувствительных данных PII/PHI в именах файлов). При утере мастер-фразы восстановить её невозможно.';
+
+  @override
+  String get startingLocalServerSemantic =>
+      'Выполняется запуск локального сервера S3nomi и настройка пользователя';
+
+  @override
+  String get startLocalServerSemantic =>
+      'Запустить локальный сервер S3nomi, настроить пользователя и сейф и заполнить форму';
+
+  @override
+  String get startingLocalServerButton => 'Настройка и запуск песочницы...';
+
+  @override
+  String get startLocalServerButton =>
+      'Запустить локальный сервер S3nomi (песочница)';
+
+  @override
+  String get connectingToGatewaySemantic => 'Выполняется подключение к шлюзу';
+
+  @override
+  String get connectToGatewaySemantic => 'Подключиться к шлюзу S3nomi';
+
+  @override
+  String get connectToGatewayButton => 'Подключиться к шлюзу';
+
+  @override
+  String gatewayConnectionStatusSemantic(String message) {
+    return 'Статус подключения к шлюзу: $message';
+  }
+
+  @override
+  String switchedDesignSystemAnnouncement(String system, String activeShell) {
+    return 'Дизайн-система переключена на $system (активная оболочка: $activeShell)';
+  }
+
+  @override
+  String themeModeChangedAnnouncement(String mode) {
+    return 'Режим темы изменён на $mode';
+  }
+
+  @override
+  String appliedPresetThemeAnnouncement(String name, String wcagRating) {
+    return 'Применена цветовая схема $name. Стандарт: $wcagRating';
+  }
+
+  @override
+  String screenLayoutUpdatedAnnouncement(String pref) {
+    return 'Режим макета экрана изменён на $pref';
+  }
+
+  @override
+  String get closeSettingsSemantic => 'Закрыть настройки';
+
+  @override
+  String get settingsSubtitle =>
+      'Настройте дизайн-систему, высококонтрастные темы, тёмный режим, адаптивный макет и язык интерфейса.';
+
+  @override
+  String detectedPlatformBanner(String platform, String activeShell) {
+    return 'Платформа: $platform | Активная оболочка: $activeShell';
+  }
+
+  @override
+  String get themeBrightnessModeTitle => 'Режим яркости темы';
+
+  @override
+  String get themeModeSystem => 'Системный (авто)';
+
+  @override
+  String get themeModeLight => 'Светлая тема';
+
+  @override
+  String get themeModeDark => 'Тёмная тема';
+
+  @override
+  String get accessibleColorPresetsTitle =>
+      'Контрастные цветовые схемы (WCAG AAA)';
+
+  @override
+  String get screenLayoutModeTitle => 'Режим макета экрана';
+
+  @override
+  String get layoutPrefAutoTitle => 'Автоматический адаптивный (порог 800 dp)';
+
+  @override
+  String get layoutPrefAutoSubtitle =>
+      'Автоматически переключается между боковой панелью и нижней навигацией';
+
+  @override
+  String get layoutPrefDesktopTitle => 'Полноэкранный режим ПК / планшета';
+
+  @override
+  String get layoutPrefDesktopSubtitle =>
+      'Просторная боковая панель навигации и разделённые области данных';
+
+  @override
+  String get layoutPrefCompactTitle => 'Компактный режим (окно / смартфон)';
+
+  @override
+  String get layoutPrefCompactSubtitle =>
+      'Удобная нижняя панель навигации и карточки в одну колонку';
+
+  @override
+  String get designSystemShellTitle => 'Оболочка дизайн-системы';
+
+  @override
+  String get designSystemAutoTitle => 'По умолчанию ОС (авто)';
+
+  @override
+  String designSystemAutoSubtitle(String osName, String resolvedName) {
+    return 'Соответствует ОС ($osName -> $resolvedName)';
+  }
+
+  @override
+  String get designSystemMaterialTitle => 'Material 3 (Android / Linux / BSD)';
+
+  @override
+  String get designSystemMaterialSubtitle =>
+      'Дизайн-система Google Material Design 3 с адаптивными компонентами';
+
+  @override
+  String get designSystemCupertinoTitle => 'Cupertino (macOS / iOS)';
+
+  @override
+  String get designSystemCupertinoSubtitle =>
+      'Стиль и навигация по руководству Apple Human Interface Guidelines';
+
+  @override
+  String get designSystemFluentTitle => 'Fluent UI (Windows)';
+
+  @override
+  String get designSystemFluentSubtitle =>
+      'Оформление Microsoft Windows 11 Fluent Design с эффектом слюды';
+
+  @override
+  String get selectedState => 'Выбрано';
+
+  @override
+  String get notSelectedState => 'Не выбрано';
+
+  @override
+  String themeModeOptionSemantic(String label, String selectionState) {
+    return 'Режим темы: $label. $selectionState';
+  }
+
+  @override
+  String presetOptionSemantic(
+    String name,
+    String description,
+    String wcagRating,
+    String selectionState,
+  ) {
+    return '$name. $description. Соответствие: $wcagRating. $selectionState';
+  }
+
+  @override
+  String optionWithSubtitleSemantic(
+    String title,
+    String subtitle,
+    String selectionState,
+  ) {
+    return '$title. $subtitle. $selectionState';
+  }
+
+  @override
+  String get defaultTenantName => 'Тенант по умолчанию';
+
+  @override
+  String monthlyQuotaSemanticsPart(String used, String total) {
+    return ', месячная квота: использовано $used из $total';
+  }
+
+  @override
+  String pendingUploadsSemanticsPart(String count) {
+    return ', ожидает выгрузки из буфера: $count';
+  }
+
+  @override
+  String tenantQuotaFullSemantics(
+    String tenantName,
+    String used,
+    String total,
+    String percent,
+    String monthlyPart,
+    String pendingPart,
+  ) {
+    return 'Квота хранилища тенанта $tenantName: использовано $used из $total ($percent процентов)$monthlyPart$pendingPart';
+  }
+
+  @override
+  String tenantStorageQuotaTitle(String tenantName) {
+    return 'Квота хранилища тенанта ($tenantName)';
+  }
+
+  @override
+  String get storageQuotaProgressBarSemantic =>
+      'Индикатор использования квоты хранилища';
+
+  @override
+  String monthlyQuotaLabel(String used, String total) {
+    return 'За месяц: $used / $total';
+  }
+
+  @override
+  String pendingSpoolUploadsLabel(String count) {
+    return 'В очереди буфера spool: $count';
+  }
+
+  @override
+  String get returningToBucketExplorerAnnouncement =>
+      'Возврат в проводник бакета';
+
+  @override
+  String get backToBucketExplorerSemantic => 'Назад к проводнику бакета';
+
+  @override
+  String get backToBucketExplorerTooltip => 'Назад к проводнику бакета';
+
+  @override
+  String get durabilityInspectorTitle => 'Инспектор надёжности';
+
+  @override
+  String get noObjectSelectedCardSemantic =>
+      'Карточка: объект для проверки надёжности не выбран';
+
+  @override
+  String get noObjectSelectedTitle => 'Объект не выбран';
+
+  @override
+  String get noObjectSelectedDescription =>
+      'Выберите зашифрованный объект в проводнике хранилища, чтобы проверить его децентрализованные координаты Autonomi, адрес карты данных и смещения фрагментов.';
+
+  @override
+  String get returnToStorageExplorerButton => 'Вернуться в проводник';
+
+  @override
+  String get datamapPendingSpooled => 'Ожидание (в локальном буфере шлюза)';
+
+  @override
+  String get datamapPendingIngestion => 'Ожидание приёма фрагментов';
+
+  @override
+  String durabilityInspectorObjectTitle(String key) {
+    return 'Инспектор надёжности: $key';
+  }
+
+  @override
+  String durabilityCoordinatesCardSemantic(String key) {
+    return 'Карточка децентрализованных координат Autonomi и проверки надёжности объекта $key';
+  }
+
+  @override
+  String get autonomiCoordinatesHeader =>
+      'Децентрализованные координаты Autonomi';
+
+  @override
+  String get datamapRootHashLabel =>
+      'Корневой хеш DataMap (x-amz-meta-datamap):';
+
+  @override
+  String get spoolBatchOffsetLabel =>
+      'Смещение пакета в буфере (x-amz-meta-batch-offset):';
+
+  @override
+  String get constituentFileLengthLabel =>
+      'Длина исходного файла (x-amz-meta-file-length):';
+
+  @override
+  String bytesCountValue(String count) {
+    return '$count байт';
+  }
+
+  @override
+  String get swarmVerifiedSemantic =>
+      'Статус проверки: фрагменты объекта распределены в P2P-рое Autonomi, подтверждено 25 узлами.';
+
+  @override
+  String get swarmVerifiedBanner =>
+      'Фрагменты объекта распределены в P2P-рое Autonomi (подтверждено 25 узлами).';
+
+  @override
+  String get swarmPendingSemantic =>
+      'Статус проверки: объект сохранён в локальном кеше шлюза и ожидает фиксации в P2P-рое Autonomi.';
+
+  @override
+  String get swarmPendingBanner =>
+      'Объект в локальном буфере шлюза — ожидание фиксации в P2P-рое Autonomi.';
+
+  @override
+  String get randomPayloadPlaceholder =>
+      '[Псевдослучайный двоичный поток CSPRNG, 4096 байт]';
+
+  @override
+  String generatedRandomPayloadAnnouncement(String entropy) {
+    return 'Сгенерирован псевдослучайный поток CSPRNG объёмом 4096 байт. Энтропия Шеннона: $entropy бит на байт. Данные соответствуют политике S3nomi.';
+  }
+
+  @override
+  String failedGenerateRandomBytesError(String error) {
+    return 'Не удалось сгенерировать случайные байты: $error';
+  }
+
+  @override
+  String fileNotFoundError(String filePath) {
+    return 'Файл не найден: $filePath';
+  }
+
+  @override
+  String zeroCopyFileLoadedPlaceholder(int len, String fileName) {
+    return '[Файл загружен без копирования: $len байт из $fileName]';
+  }
+
+  @override
+  String loadedFileAnnouncement(String fileName, int len, String hashPrefix) {
+    return 'Загружен файл $fileName, размер $len байт. BLAKE3: $hashPrefix';
+  }
+
+  @override
+  String loadedFileSnackbar(String fileName, int len) {
+    return 'Загружен файл $fileName ($len байт) через дескриптор без копирования';
+  }
+
+  @override
+  String errorReadingFile(String error) {
+    return 'Ошибка чтения файла: $error';
+  }
+
+  @override
+  String payloadEncryptedAnnouncement(String entropy) {
+    return 'Данные зашифрованы алгоритмом ChaCha20-Poly1305 со свежим CSPRNG-нонсом. Энтропия Шеннона обновлена до $entropy бит на байт. Требования нулевого разглашения выполнены.';
+  }
+
+  @override
+  String encryptionErrorSnackbar(String error) {
+    return 'Ошибка шифрования: $error';
+  }
+
+  @override
+  String createdOpaqueChunkInfo(String prefix) {
+    return 'Создан непрозрачный фрагмент 256 Б (BLAKE3: $prefix...)';
+  }
+
+  @override
+  String chunkSlicingError(String error) {
+    return 'Ошибка нарезки фрагмента: $error';
+  }
+
+  @override
+  String get cannotUploadLowEntropySnackbar =>
+      'Загрузка невозможна: политика S3nomi требует энтропию Шеннона >= 7.9!';
+
+  @override
+  String invalidObjectKeySnackbar(String error) {
+    return 'Некорректный ключ объекта: $error';
+  }
+
+  @override
+  String uploadPreparationFailedSnackbar(String error) {
+    return 'Не удалось подготовить загрузку: $error';
+  }
+
+  @override
+  String uploadObjectToBucketTitle(String bucket) {
+    return 'Загрузка объекта в $bucket';
+  }
+
+  @override
+  String get closeUploadDialogSemantic => 'Закрыть окно загрузки';
+
+  @override
+  String get closeDialogTooltip => 'Закрыть окно';
+
+  @override
+  String get objectKeyNameSemantic => 'Поле ввода имени ключа объекта S3';
+
+  @override
+  String get objectKeyNameLabel => 'Ключ объекта S3 (имя)';
+
+  @override
+  String get objectKeyMetadataWarningHelper =>
+      'Ключи/пути объектов (имена файлов) и имена бакетов видны шлюзу S3 в открытом виде — не включайте чувствительные данные PII/PHI в имена файлов.';
+
+  @override
+  String get payloadStudioSamplePlaintext =>
+      'Это открытые корпоративные данные, которые никогда нельзя передавать без шифрования.';
+
+  @override
+  String get payloadDataSemantic => 'Поле ввода полезных данных и текста';
+
+  @override
+  String get payloadDataLabel => 'Полезные данные / текст';
+
+  @override
+  String get clearExternalPayloadTooltip =>
+      'Очистить загруженный файл и редактировать текст';
+
+  @override
+  String get loadLocalFileSemantic =>
+      'Загрузить локальный файл по пути на диске';
+
+  @override
+  String get loadLocalFileActionSemantic =>
+      'Загрузить файл по указанному локальному пути';
+
+  @override
+  String get localFilePathLabel => 'Путь к локальному файлу (необязательно)';
+
+  @override
+  String get localFilePathHint => '/path/to/local/file.bin';
+
+  @override
+  String get loadFileButton => 'Загрузить файл';
+
+  @override
+  String get browseFileButton => 'Обзор...';
+
+  @override
+  String get browseLocalFileSemantic =>
+      'Выбрать файл на устройстве для криптостудии';
+
+  @override
+  String get browseLocalFileDialogTitle =>
+      'Выберите файл для криптостудии (макс. 64 МБ)';
+
+  @override
+  String payloadStudioFileTooLargeError(
+    String fileName,
+    int sizeMb,
+    int maxMb,
+  ) {
+    return 'Файл «$fileName» ($sizeMb МБ) превышает лимит памяти криптостудии ($maxMb МБ). Используйте «Загрузить файлы» в проводнике для потоковой загрузки до 80 ГБ.';
+  }
+
+  @override
+  String get entropyCompliantSemanticSuffix =>
+      'Данные соответствуют политике нулевого разглашения S3nomi';
+
+  @override
+  String get entropyWarningSemanticSuffix =>
+      'Внимание: энтропия ниже 7.9. S3nomi отклонит эти данные с ошибкой HTTP 403 AccessDenied';
+
+  @override
+  String entropyInspectionSemantic(String entropy, String statusSuffix) {
+    return 'Проверка энтропии Шеннона: $entropy из 8.0 бит на байт. $statusSuffix';
+  }
+
+  @override
+  String get shannonEntropyInspectionLabel => 'Контроль энтропии Шеннона:';
+
+  @override
+  String entropyBitsPerByteValue(String entropy) {
+    return '$entropy / 8.0000 бит/байт';
+  }
+
+  @override
+  String get entropyProgressMeterSemantic => 'Шкала энтропии Шеннона';
+
+  @override
+  String get entropyBelowThresholdWarning =>
+      'Энтропия ниже 7.9! S3nomi отклонит эти данные с кодом HTTP 403 AccessDenied.';
+
+  @override
+  String get entropyCompliantSuccess =>
+      'Соответствует! Энтропия Шеннона >= 7.9 бит/байт. Требования нулевого разглашения выполнены.';
+
+  @override
+  String get encryptInRustSemantic =>
+      'Зашифровать данные в Rust алгоритмом ChaCha20-Poly1305';
+
+  @override
+  String get encryptInRustButton => 'Зашифровать в Rust (ChaCha20-Poly1305)';
+
+  @override
+  String get generateRandomBinarySemantic =>
+      'Сгенерировать 4096 байт псевдослучайных двоичных данных CSPRNG';
+
+  @override
+  String get generateRandomBinaryButton => 'Сгенерировать 4 КБ';
+
+  @override
+  String get sliceOpaqueChunkSemantic =>
+      'Нарезать непрозрачный фрагмент 256 байт в линейной памяти Rust';
+
+  @override
+  String get sliceOpaqueChunkButton => 'Нарезать фрагмент';
+
+  @override
+  String payloadBlake3HashSemantic(String hash) {
+    return 'Хеш BLAKE3 данных: $hash';
+  }
+
+  @override
+  String blake3HashLabel(String hash) {
+    return 'Хеш BLAKE3: $hash';
+  }
+
+  @override
+  String get cancelUploadSemantic => 'Отменить загрузку';
+
+  @override
+  String get cancelButton => 'Отмена';
+
+  @override
+  String get commitUploadSemantic => 'Отправить объект на шлюз S3nomi';
+
+  @override
+  String get cannotUploadEntropyBelowThresholdSemantic =>
+      'Загрузка недоступна: энтропия Шеннона ниже 7.9';
+
+  @override
+  String get commitUploadButton => 'Отправить в S3nomi';
+
+  @override
+  String get upToParentFolderTooltip => 'В родительскую папку';
+
+  @override
+  String get navigateToParentFolderSemantic => 'Перейти в родительскую папку';
+
+  @override
+  String get newFolderButton => 'Новая папка';
+
+  @override
+  String get createNewFolderSemantic =>
+      'Создать новую папку в текущем префиксе';
+
+  @override
+  String get rootCrumbLabel => 'корень';
+
+  @override
+  String get deleteButton => 'Удалить';
+
+  @override
+  String get deleteFolderTitle => 'Удалить папку';
+
+  @override
+  String deleteFolderConfirmMessage(String folder) {
+    return 'Вы уверены, что хотите удалить папку «$folder» и всё её содержимое? Это действие необратимо.';
+  }
+
+  @override
+  String get deleteFileTitle => 'Удалить файл';
+
+  @override
+  String deleteFileConfirmMessage(String fileKey) {
+    return 'Вы уверены, что хотите удалить файл «$fileKey»? Это действие необратимо.';
+  }
+
+  @override
+  String invalidFolderNameSnackbar(String error) {
+    return 'Недопустимое имя папки: $error';
+  }
+
+  @override
+  String get createNewS3FolderTitle => 'Создать папку S3';
+
+  @override
+  String get folderNamePlaceholder => 'Имя папки (напр., documents)';
+
+  @override
+  String get folderNameInputSemantic => 'Поле ввода имени папки';
+
+  @override
+  String get folderNameLabel => 'Имя папки';
+
+  @override
+  String get folderNameHint => 'напр., documents или archives';
+
+  @override
+  String get createFolderButton => 'Создать';
+
+  @override
+  String scanningFolderSemantic(String folderName) {
+    return 'Сканирование и подготовка папки $folderName к загрузке';
+  }
+
+  @override
+  String get scanningDirectorySubtitle =>
+      'Фоновое сканирование структуры каталога...';
+
+  @override
+  String get scanningBadge => 'Сканирование...';
+
+  @override
+  String filesConfirmedProgress(int completed, int total, int percent) {
+    return 'Подтверждено $completed из $total файлов ($percent%)';
+  }
+
+  @override
+  String syncingFolderSemantic(String displayName, String statusText) {
+    return 'Синхронизация папки $displayName с сетью Autonomi. $statusText. Нажмите, чтобы открыть папку.';
+  }
+
+  @override
+  String datamapLabel(String datamap) {
+    return 'Карта данных: $datamap';
+  }
+
+  @override
+  String uploadingFileLabel(String fileName) {
+    return 'Загрузка: $fileName';
+  }
+
+  @override
+  String get preparingDownloadStatus => 'Подготовка скачивания...';
+
+  @override
+  String filesDownloadedProgress(int completed, int total, int percent) {
+    return 'Скачано $completed из $total файлов ($percent%)';
+  }
+
+  @override
+  String get defaultDownloadDestinationDisk => 'диск';
+
+  @override
+  String downloadingFolderSemantic(
+    String displayName,
+    String destination,
+    String statusText,
+  ) {
+    return 'Скачивание папки $displayName в $destination. $statusText.';
+  }
+
+  @override
+  String downloadingFileLabel(String fileName) {
+    return 'Скачивание: $fileName';
+  }
+
+  @override
+  String get preparingDeletionStatus => 'Подготовка удаления...';
+
+  @override
+  String itemsDeletedProgress(int deleted, int total, int percent) {
+    return 'Удалено $deleted из $total элементов ($percent%)';
+  }
+
+  @override
+  String deletingFolderSemantic(String displayName, String statusText) {
+    return 'Удаление папки $displayName. $statusText.';
+  }
+
+  @override
+  String deletingFileLabel(String fileName) {
+    return 'Удаление: $fileName';
+  }
+
+  @override
+  String autonomiConfirmedDatamapsSnackbar(int count) {
+    return 'Autonomi подтвердила обновление карт данных ($count)';
+  }
+
+  @override
+  String updatedDatamapsAnnouncement(int count) {
+    return 'Обновлено карт данных из сети Autonomi: $count';
+  }
+
+  @override
+  String gatewaySyncFailedMessage(String error) {
+    return 'Ошибка синхронизации со шлюзом: $error';
+  }
+
+  @override
+  String navigatedIntoFolderAnnouncement(String folder) {
+    return 'Открыта папка $folder';
+  }
+
+  @override
+  String get navigatedUpToRootAnnouncement => 'Переход вверх в корень';
+
+  @override
+  String navigatedUpToPrefixAnnouncement(String prefix) {
+    return 'Переход вверх в $prefix';
+  }
+
+  @override
+  String get navigatedToBucketRootAnnouncement => 'Переход в корень бакета';
+
+  @override
+  String navigatedToPrefixAnnouncement(String prefix) {
+    return 'Переход в $prefix';
+  }
+
+  @override
+  String get folderAlreadyExistsSnackbar =>
+      'Папка уже существует или синхронизируется.';
+
+  @override
+  String get folderSpooledStatus =>
+      'Папка записана в буфер диска (фиксация в Autonomi в фоне)';
+
+  @override
+  String datamapConfirmedStatus(String dataMap) {
+    return 'Карта данных подтверждена: $dataMap';
+  }
+
+  @override
+  String folderSpooledAnnouncement(String path) {
+    return 'Папка $path помещена в буфер шлюза и фиксируется в Autonomi в фоновом режиме';
+  }
+
+  @override
+  String folderCreatedWithDatamapAnnouncement(String path, String dataMap) {
+    return 'Папка $path создана с подтверждённой картой данных $dataMap';
+  }
+
+  @override
+  String failedToSyncFolderMessage(String error) {
+    return 'Ошибка синхронизации папки: $error';
+  }
+
+  @override
+  String folderAndItemsDeletedAnnouncement(String folderPrefix, int count) {
+    return 'Папка $folderPrefix и элементов ($count) удалены';
+  }
+
+  @override
+  String folderDeletedSnackbar(String folderPrefix, int count) {
+    return 'Папка $folderPrefix удалена (удалено элементов: $count)';
+  }
+
+  @override
+  String deleteFolderFailedMessage(String error) {
+    return 'Не удалось удалить папку: $error';
+  }
+
+  @override
+  String objectUploadedToBucketAnnouncement(String key, String bucket) {
+    return 'Объект $key загружен в бакет $bucket';
+  }
+
+  @override
+  String errorAddingObjectSnackbar(String error) {
+    return 'Ошибка добавления объекта: $error';
+  }
+
+  @override
+  String scanningAndIndexingFolderAnnouncement(String baseDirName) {
+    return 'Сканирование и индексация папки $baseDirName';
+  }
+
+  @override
+  String get dismissUpper => 'СКРЫТЬ';
+
+  @override
+  String get retryUpper => 'ПОВТОР';
+
+  @override
+  String uploadPickerTitle(String target) {
+    return 'Загрузка в $target';
+  }
+
+  @override
+  String get uploadPickerMessage =>
+      'Выберите элементы для загрузки или откройте криптостудию данных';
+
+  @override
+  String get uploadFilesOptionTitle => 'Загрузить файлы';
+
+  @override
+  String get uploadFilesOptionSubtitle =>
+      'Выбрать один или несколько файлов на устройстве';
+
+  @override
+  String get uploadFolderOptionTitle => 'Загрузить папку';
+
+  @override
+  String get uploadFolderOptionSubtitle =>
+      'Выбрать целый каталог для рекурсивной загрузки';
+
+  @override
+  String get payloadStudioOptionTitle => 'Криптостудия данных';
+
+  @override
+  String get payloadStudioOptionSubtitle =>
+      'Шкала энтропии Шеннона, шифрование ChaCha20 и нарезка фрагментов';
+
+  @override
+  String downloadedObjectSnackbar(String key, String savedPath) {
+    return 'Скачано $key в $savedPath';
+  }
+
+  @override
+  String downloadedObjectAnnouncement(String key, String savedPath) {
+    return 'Объект $key успешно скачан в папку загрузок $savedPath';
+  }
+
+  @override
+  String downloadFailedSnackbar(String error) {
+    return 'Ошибка скачивания: $error';
+  }
+
+  @override
+  String downloadFailedForObjectAnnouncement(String key, String error) {
+    return 'Не удалось скачать $key: $error';
+  }
+
+  @override
+  String get overwriteExistingFilesTitle => 'Перезаписать существующие файлы?';
+
+  @override
+  String overwriteExistingFilesMessage(int count, String path) {
+    return 'В каталоге $path уже существует файлов: $count. Они будут заменены. Продолжить?';
+  }
+
+  @override
+  String get overwriteButton => 'Заменить';
+
+  @override
+  String get openFolderMenu => 'Открыть папку';
+
+  @override
+  String get downloadFolderMenu => 'Скачать папку';
+
+  @override
+  String get deleteFolderMenu => 'Удалить папку';
+
+  @override
+  String get downloadFileMenu => 'Скачать файл';
+
+  @override
+  String get inspectCoordinatesMenu => 'Проверить координаты';
+
+  @override
+  String get deleteObjectMenu => 'Удалить объект';
+
+  @override
+  String get storageObjectsRefreshedAnnouncement => 'Список объектов обновлён';
+
+  @override
+  String objectRemovedFromBucketAnnouncement(String key, String bucket) {
+    return 'Объект $key удалён из бакета $bucket';
+  }
+
+  @override
+  String get objectRemovedFromBucketSnackbar => 'Объект удалён из бакета.';
+
+  @override
+  String failedToRemoveObjectAnnouncement(String key) {
+    return 'Не удалось удалить объект $key';
+  }
+
+  @override
+  String failedToRemoveObjectKeySnackbar(String key) {
+    return 'Не удалось удалить объект «$key».';
+  }
+
+  @override
+  String failedToRemoveObjectError(String error) {
+    return 'Ошибка удаления объекта: $error';
+  }
+
+  @override
+  String get folderOptionsTooltip => 'Действия с папкой';
+
+  @override
+  String folderTileSemantic(String displayName) {
+    return 'Папка $displayName. Нажмите, чтобы открыть. Правый клик — меню действий.';
+  }
+
+  @override
+  String folderTileSubtitle(String folder) {
+    return 'Папка • Префикс пути S3 ($folder)';
+  }
+
+  @override
+  String optionsForFolderSemantic(String displayName) {
+    return 'Действия для папки $displayName';
+  }
+
+  @override
+  String get optionsTooltip => 'Действия';
+
+  @override
+  String objectTileSemantic(String displayName, String key, String kbSize) {
+    return 'Объект $displayName, ключ $key, размер $kbSize килобайт, зашифрован с нулевым разглашением. Правый клик — действия.';
+  }
+
+  @override
+  String objectTileSubtitle(String kbSize, String key) {
+    return '$kbSize КБ • Зашифровано Autonomi • $key';
+  }
+
+  @override
+  String get spooledBadgeTooltip =>
+      'На диске (в буфере) • Ожидание фиксации в Autonomi';
+
+  @override
+  String get spooledBadgeLabel => 'На диске (буфер)';
+
+  @override
+  String confirmedOnAutonomiTooltip(String dataMap) {
+    return 'Подтверждено в Autonomi: $dataMap';
+  }
+
+  @override
+  String optionsForObjectSemantic(String displayName) {
+    return 'Действия для $displayName';
+  }
+
+  @override
+  String get fastModeActiveSemantic =>
+      'Быстрый режим активен. Нажмите для переключения в синхронный режим';
+
+  @override
+  String get syncModeActiveSemantic =>
+      'Синхронный режим активен. Нажмите для переключения в быстрый режим';
+
+  @override
+  String get fastModeTooltip =>
+      'Быстрый режим: загрузка мгновенно пишется в буфер на диске (1–2 мс) и фиксируется в Autonomi в фоновом режиме.';
+
+  @override
+  String get syncModeTooltip =>
+      'Синхронный режим: загрузка ожидает децентрализованного подтверждения в сети Autonomi.';
+
+  @override
+  String get fastModeEnabledAnnouncement =>
+      'Включён быстрый режим: мгновенная запись в буфер диска и фоновая фиксация';
+
+  @override
+  String get syncModeEnabledAnnouncement =>
+      'Включён синхронный режим: ожидание подтверждения фиксации в сети Autonomi';
+
+  @override
+  String get fastModeLabel => 'Быстрый';
+
+  @override
+  String get syncModeLabel => 'Синхронный';
+
+  @override
+  String get refreshObjectsSemantic => 'Обновить список объектов хранилища';
+
+  @override
+  String get refreshObjectsTooltip => 'Обновить список объектов';
+
+  @override
+  String get uploadButton => 'Загрузить';
+
+  @override
+  String uploadToBucketTooltip(String bucket) {
+    return 'Загрузить в бакет $bucket';
+  }
+
+  @override
+  String dropToUploadBanner(String target) {
+    return 'Перетащите сюда для загрузки в $target';
+  }
+
+  @override
+  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
+    return 'Корень бакета $bucket (папок: $folderCount, файлов: $fileCount)';
+  }
+
+  @override
+  String prefixContentsHeader(
+    String bucket,
+    String prefix,
+    int folderCount,
+    int fileCount,
+  ) {
+    return 'Содержимое $bucket/$prefix (папок: $folderCount, файлов: $fileCount)';
+  }
+
+  @override
+  String get dismissGatewaySyncErrorTooltip =>
+      'Скрыть ошибку синхронизации шлюза';
+
+  @override
+  String get emptyFolderMessage =>
+      'Эта папка пуста. Перетащите сюда файлы или папки либо нажмите кнопку «Загрузить» ниже.';
+
+  @override
+  String uploadedFilesToDiskStatus(int count) {
+    return 'Файлов записано в буфер диска: $count (фиксация в Autonomi в фоне)';
+  }
+
+  @override
+  String uploadedFilesIntoFolderStatus(int count, String folder) {
+    return 'Загружено файлов в $folder: $count';
+  }
+
+  @override
+  String partialFolderUploadWarningSnackbar(
+    int uploaded,
+    int total,
+    int errorCount,
+    String lastError,
+  ) {
+    return 'Загружено $uploaded из $total файлов (ошибок: $errorCount; последняя: $lastError)';
+  }
+
+  @override
+  String uploadedFilesIntoPrefixSnackbar(int count, String prefix) {
+    return 'Загружено файлов в «$prefix»: $count';
+  }
+
+  @override
+  String uploadedFilesIntoCurrentDirAnnouncement(int count) {
+    return 'В текущий каталог загружено файлов: $count';
+  }
+
+  @override
+  String filePickerUploadErrorSnackbar(String error) {
+    return 'Ошибка выбора файлов для загрузки: $error';
+  }
+
+  @override
+  String uploadedFolderIntoPrefixSnackbar(
+    String folder,
+    int count,
+    String prefix,
+  ) {
+    return 'Папка «$folder» (файлов: $count) загружена в «$prefix»';
+  }
+
+  @override
+  String uploadedFolderAnnouncement(String folder, int count) {
+    return 'Загружена папка $folder, файлов: $count';
+  }
+
+  @override
+  String folderPickerUploadErrorSnackbar(String error) {
+    return 'Ошибка выбора папки для загрузки: $error';
+  }
+
+  @override
+  String downloadedFolderSingleFileSnackbar(String folder, String path) {
+    return 'Папка «$folder» (1 файл) скачана в $path';
+  }
+
+  @override
+  String downloadedFolderMultipleFilesSnackbar(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'Папка «$folder» (файлов: $count) скачана в $path';
+  }
+
+  @override
+  String downloadedFolderSuccessAnnouncement(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'Папка $folder (файлов: $count) успешно скачана в $path';
+  }
+
+  @override
+  String downloadedFolderWarningSnackbar(
+    int downloaded,
+    String path,
+    int failed,
+    String error,
+  ) {
+    return 'Скачано файлов в $path: $downloaded (ошибок $failed: $error)';
+  }
+
+  @override
+  String downloadedFolderWarningAnnouncement(
+    int downloaded,
+    int failed,
+    String path,
+  ) {
+    return 'Скачано файлов в $path: $downloaded, ошибок: $failed';
+  }
+
+  @override
+  String failedToDownloadFolderSnackbar(String folder, String error) {
+    return 'Не удалось скачать папку «$folder»: $error';
+  }
+
+  @override
+  String failedToDownloadFolderAnnouncement(String folder, String error) {
+    return 'Не удалось скачать папку $folder: $error';
+  }
+
+  @override
+  String downloadedEmptyFolderSnackbar(String folder, String path) {
+    return 'Пустая папка «$folder» скачана в $path';
+  }
+
+  @override
+  String downloadedEmptyFolderAnnouncement(String folder, String path) {
+    return 'Пустая папка $folder скачана в $path';
+  }
+
+  @override
+  String downloadFolderFailedSnackbar(String error) {
+    return 'Ошибка скачивания папки: $error';
+  }
+
+  @override
+  String dropUploadFailedSnackbar(String error) {
+    return 'Ошибка загрузки: $error';
+  }
+
+  @override
+  String dropUploadSuccessSnackbar(int count, String target) {
+    return 'Элементов напрямую загружено в «$target»: $count!';
+  }
+
+  @override
+  String dropUploadSuccessAnnouncement(int count, String target) {
+    return 'Через перетаскивание загружено элементов в $target: $count';
+  }
+
+  @override
+  String get passphraseFeedbackEmpty =>
+      'Мастер-фраза не введена. Для шифрования с нулевым разглашением требуется надёжная фраза.';
+
+  @override
+  String get passphraseFeedbackWeak =>
+      'Слабая: мастер-фраза должна содержать не менее 12 символов с буквами, цифрами и спецсимволами.';
+
+  @override
+  String get passphraseFeedbackFair =>
+      'Средняя: умеренная защита. Рекомендуется от 12 символов со спецсимволами.';
+
+  @override
+  String get passphraseFeedbackGood =>
+      'Хорошая: надёжная защита с нулевым разглашением для вашего сейфа.';
+
+  @override
+  String get passphraseFeedbackStrong =>
+      'Сильная: отличная высокоэнтропийная криптографическая мастер-фраза.';
+
+  @override
+  String get presetOceanBlueName =>
+      'Океанический синий (по умолчанию Autonomi)';
+
+  @override
+  String get presetOceanBlueDesc =>
+      'Фирменный глубокий синий и бирюзовый S3nomi с высокой читаемостью';
+
+  @override
+  String get presetForestEmeraldName => 'Лесной изумруд';
+
+  @override
+  String get presetForestEmeraldDesc =>
+      'Глубокий хвойно-зелёный со спокойным высоким контрастом';
+
+  @override
+  String get presetNordicSlateName => 'Северный сланец';
+
+  @override
+  String get presetNordicSlateDesc =>
+      'Нейтральный архитектурный графит и холодная сталь';
+
+  @override
+  String get presetSunsetAmberName => 'Янтарный закат';
+
+  @override
+  String get presetSunsetAmberDesc =>
+      'Насыщенная бронза и янтарь с высокой контрастностью';
+
+  @override
+  String get presetRoyalPurpleName => 'Королевский пурпур';
+
+  @override
+  String get presetRoyalPurpleDesc =>
+      'Благородный тёмно-фиолетовый и лавандовый';
+
+  @override
+  String get presetHighContrastMonoName => 'Высококонтрастный монохром';
+
+  @override
+  String get presetHighContrastMonoDesc =>
+      'Максимальный чёрно-белый контраст для экстремальной доступности';
+
+  @override
+  String bucketSelectorSemantic(String bucket) {
+    return 'Активный бакет хранилища: $bucket';
+  }
+
+  @override
+  String get synchronizingWithAutonomiStatus => 'Синхронизация с Autonomi...';
+
+  @override
+  String uploadingFolderFileError(String fileName, String error) {
+    return 'Ошибка файла $fileName: $error';
+  }
+
+  @override
+  String get downloadedEmptyFolderStatus => 'Пустая папка скачана (100%)';
+
+  @override
+  String downloadedWithFailuresStatus(int downloaded, int failed) {
+    return 'Скачано: $downloaded, ошибок: $failed';
+  }
+
+  @override
+  String get passphraseVaultKeyReady => 'Ключ сейфа готов';
+
+  @override
+  String get passphraseFeedbackKeychainReady =>
+      '256-битный ключ сейфа Argon2id разблокирован в памяти. Вводите мастер-фразу только для его замены.';
+
+  @override
+  String get credentialPersistenceSectionTitle =>
+      'Системная связка ключей и блокировка сейфа';
+
+  @override
+  String get rememberCredentialsTitle =>
+      'Сохранять учётные данные S3 в связке ключей ОС';
+
+  @override
+  String get rememberCredentialsSubtitle =>
+      'Хранить ID ключа доступа и секретный ключ в защищённом хранилище системы';
+
+  @override
+  String get rememberVaultKeyTitle =>
+      'Сохранять производный ключ сейфа в связке ключей ОС';
+
+  @override
+  String get rememberVaultKeySubtitle =>
+      'Хранить привязанный к тенанту 256-битный ключ (но никогда открытую мастер-фразу) для быстрого входа';
+
+  @override
+  String get webKeychainUnavailableNotice =>
+      'Неконфиденциальные настройки профиля и оформления сохраняются локально. Секреты хранятся строго в оперативной памяти и никогда не записываются в localStorage браузера.';
+
+  @override
+  String get desktopKeychainUnavailableNotice =>
+      'Служба системной связки ключей недоступна в этом сеансе. Секреты хранятся строго в памяти.';
+
+  @override
+  String get lockVaultButton => 'Заблокировать сейф';
+
+  @override
+  String get lockVaultSemantic =>
+      'Заблокировать сейф и стереть ключ шифрования из памяти и связки ключей';
+
+  @override
+  String get forgetCredentialsButton => 'Забыть ключи';
+
+  @override
+  String get forgetCredentialsSemantic =>
+      'Удалить сохранённые учётные данные S3 и ключ сейфа из связки ключей ОС и памяти';
+
+  @override
+  String get vaultLockedAnnouncement =>
+      'Сейф заблокирован, ключ шифрования стёрт из памяти.';
+
+  @override
+  String get credentialsForgottenAnnouncement =>
+      'Сохранённые учётные данные удалены из связки ключей ОС и памяти.';
+
+  @override
+  String get defaultUploadDurabilityTitle =>
+      'Режим надёжности загрузки по умолчанию';
+
+  @override
+  String get defaultUploadDurabilitySubtitle =>
+      'Выберите, записывать ли новые загрузки сначала в локальный буфер или ждать синхронной фиксации в Autonomi';
+
+  @override
+  String get showSecretKeyTooltip => 'Показать секретный ключ';
+
+  @override
+  String get hideSecretKeyTooltip => 'Скрыть секретный ключ';
+
+  @override
+  String get showSecretKeySemantic => 'Показать секретный ключ доступа AWS';
+
+  @override
+  String get hideSecretKeySemantic => 'Скрыть секретный ключ доступа AWS';
+
+  @override
+  String get secretKeyVisibleAnnouncement =>
+      'Секретный ключ доступа AWS показан';
+
+  @override
+  String get secretKeyHiddenAnnouncement => 'Секретный ключ доступа AWS скрыт';
+
+  @override
+  String get showPassphraseTooltip => 'Показать мастер-фразу';
+
+  @override
+  String get hidePassphraseTooltip => 'Скрыть мастер-фразу';
+
+  @override
+  String get showPassphraseSemantic => 'Показать мастер-фразу';
+
+  @override
+  String get hidePassphraseSemantic => 'Скрыть мастер-фразу';
+
+  @override
+  String get passphraseVisibleAnnouncement => 'Мастер-фраза показана';
+
+  @override
+  String get passphraseHiddenAnnouncement => 'Мастер-фраза скрыта';
+
+  @override
+  String get confirmMasterPassphraseLabel =>
+      'Подтвердите мастер-фразу (новый сейф)';
+
+  @override
+  String get confirmMasterPassphraseSemantic =>
+      'Поле подтверждения мастер-фразы для инициализации нового сейфа с нулевым разглашением';
+
+  @override
+  String get confirmMasterPassphraseHelper =>
+      'Введите мастер-фразу повторно, чтобы исключить опечатки перед инициализацией сейфа';
+
+  @override
+  String get showConfirmPassphraseSemantic =>
+      'Показать подтверждение мастер-фразы';
+
+  @override
+  String get hideConfirmPassphraseSemantic =>
+      'Скрыть подтверждение мастер-фразы';
+
+  @override
+  String get confirmPassphraseVisibleAnnouncement =>
+      'Подтверждение мастер-фразы показано';
+
+  @override
+  String get confirmPassphraseHiddenAnnouncement =>
+      'Подтверждение мастер-фразы скрыто';
+
+  @override
+  String get defaultVaultLabel => 'по умолчанию';
+
+  @override
+  String newVaultConfirmPassphrasePrompt(String bucket) {
+    return 'Обнаружен новый сейф для «$bucket». Повторно введите мастер-фразу ниже для подтверждения и инициализации проверочного маркера сейфа.';
+  }
+
+  @override
+  String get passphraseConfirmationMismatchError =>
+      'Мастер-фразы не совпадают. Введите точно такую же мастер-фразу для инициализации этого сейфа.';
+
+  @override
+  String get passphrasesMatchBadge => 'Фразы совпадают';
+
+  @override
+  String get passphrasesMismatchBadge => 'Фразы не совпадают';
+
+  @override
+  String get confirmPassphrasePendingBadge => 'Требуется подтверждение';
+
+  @override
+  String get confirmAndInitializeVaultButton => 'Подтвердить и создать сейф';
+
+  @override
+  String get confirmAndInitializeVaultSemantic =>
+      'Подтвердить мастер-фразу и инициализировать сейф с нулевым разглашением';
+
+  @override
+  String get diagnosticsSectionTitle =>
+      'Локальная диагностика (без телеметрии)';
+
+  @override
+  String get diagnosticsSectionSubtitle =>
+      'Необработанные ошибки очищаются локально в памяти (ключи, токены и пароли скрываются) и никогда не передаются по сети.';
+
+  @override
+  String diagnosticsCountBadge(int count) {
+    return 'Записано событий: $count';
+  }
+
+  @override
+  String get diagnosticsEmptyMessage =>
+      'В этом сеансе не зафиксировано необработанных ошибок.';
+
+  @override
+  String get copyDiagnosticReportButton => 'Скопировать отчёт';
+
+  @override
+  String get copyDiagnosticReportSemantic =>
+      'Скопировать обезличенный локальный отчёт диагностики в буфер обмена';
+
+  @override
+  String get clearDiagnosticLogsButton => 'Очистить журнал';
+
+  @override
+  String get clearDiagnosticLogsSemantic =>
+      'Очистить записи локального диагностического журнала в памяти';
+
+  @override
+  String get diagnosticReportCopiedSnackbar =>
+      'Обезличенный отчёт диагностики скопирован в буфер обмена.';
+
+  @override
+  String get diagnosticReportCopiedAnnouncement =>
+      'Обезличенный отчёт диагностики скопирован в буфер обмена.';
+
+  @override
+  String get diagnosticLogsClearedAnnouncement =>
+      'Локальный журнал диагностики очищен.';
+
+  @override
+  String diagnosticEntrySemantic(
+    String id,
+    String source,
+    String timestamp,
+    String summary,
+  ) {
+    return 'Диагностическое событие $id из $source в $timestamp: $summary';
+  }
+
+  @override
+  String get devServerSandboxSectionTitle =>
+      'Песочница разработчика (локальная --devnet)';
+
+  @override
+  String get devServerSandboxNotice =>
+      'Локальная песочница --devnet для разработки (s3nomi_srv_<port> во временном каталоге ОС). Закрытие приложения останавливает демон, сохраняя s3nomi.db и spool/ между перезапусками до очистки временных файлов ОС или явного сброса.';
+
+  @override
+  String get resetLocalDevSandboxButton => 'Сбросить БД песочницы';
+
+  @override
+  String get resetLocalDevSandboxSemantic =>
+      'Остановить локальный сервер разработки и безвозвратно удалить временную базу s3nomi.db и каталог spool';
+
+  @override
+  String get resetLocalDevSandboxDialogTitle =>
+      'Сбросить локальную песочницу разработчика?';
+
+  @override
+  String resetLocalDevSandboxDialogBody(int port) {
+    return 'Демон s3nomi на порту $port будет остановлен, а временная база данных Fjall (s3nomi.db) и каталог spool будут безвозвратно удалены.';
+  }
+
+  @override
+  String get resetLocalDevSandboxConfirmButton => 'Удалить БД песочницы';
+
+  @override
+  String localDevSandboxResetSuccessStatus(int port) {
+    return 'Локальная песочница разработки на порту $port остановлена и очищена.';
+  }
+
+  @override
+  String get errorCancelled => 'Передача отменена';
+
+  @override
+  String get errorRateLimited =>
+      'Достигнут лимит запросов на шлюзе S3; повторите попытку чуть позже';
+
+  @override
+  String get errorNotFound => 'Запрошенный бакет или объект не найден';
+
+  @override
+  String get errorAlreadyExists => 'Целевой файл или бакет уже существует';
+
+  @override
+  String get errorObjectTooLargeForBuffer =>
+      'Объект превышает лимит буфера в памяти; используйте потоковую передачу';
+
+  @override
+  String get errorStreamInterrupted =>
+      'Сетевой поток был прерван до завершения передачи';
+
+  @override
+  String get errorAeadDecryptionFailed =>
+      'Ошибка AEAD-аутентификации с нулевым разглашением; проверьте мастер-фразу сейфа и ID тенанта';
+
+  @override
+  String get errorVaultPassphraseMismatch =>
+      'Мастер-фраза сейфа не подходит к этому зашифрованному бакету';
+
+  @override
+  String get errorVaultTenantMismatch =>
+      'ID тенанта сейфа не совпадает с этим зашифрованным бакетом';
+
+  @override
+  String get errorTenantIdMismatch =>
+      'Указанный ID тенанта не соответствует этим учётным данным шлюза S3';
+
+  @override
+  String get errorTenantIdCaseMismatch =>
+      'Регистр символов ID тенанта не совпадает с учётными данными шлюза S3';
+
+  @override
+  String get errorInsecureEndpoint =>
+      'Удалённый открытый HTTP-адрес заблокирован; требуется HTTPS или локальный адрес';
+
+  @override
+  String get errorInvalidEndpoint => 'Некорректный URL шлюза S3';
+
+  @override
+  String get errorInvalidBucketName => 'Недопустимое имя бакета S3';
+
+  @override
+  String get errorInvalidObjectKey => 'Недопустимый ключ объекта S3';
+
+  @override
+  String get errorInvalidTenantName => 'Недопустимый ID тенанта';
+
+  @override
+  String get errorMissingVaultKey =>
+      'Для шифрования и расшифровки с нулевым разглашением необходима мастер-фраза сейфа';
+
+  @override
+  String get errorAuthFailed =>
+      'Ошибка аутентификации или авторизации на шлюзе S3';
+
+  @override
+  String get errorCorsHeaderMissing =>
+      'Обратный прокси не передаёт обязательные заголовки CORS S3nomi';
+
+  @override
+  String get errorFilesystemSecurity =>
+      'Политика безопасности локальной файловой системы отклонила указанный путь';
+
+  @override
+  String get errorLocalDaemon => 'Сбой операции локального демона S3nomi';
+
+  @override
+  String get errorInternal => 'Непредвиденная ошибка операции S3nomi';
+
+  @override
+  String get languageSectionTitle => 'Язык интерфейса';
+
+  @override
+  String get languagePrefSystemTitle => 'Системный (авто)';
+
+  @override
+  String languagePrefSystemSubtitle(String resolvedLanguage) {
+    return 'Следовать языковым настройкам системы (активен: $resolvedLanguage)';
+  }
+
+  @override
+  String get languagePrefEnglishTitle => 'English';
+
+  @override
+  String get languagePrefEnglishSubtitle => 'Английский (международный)';
+
+  @override
+  String get languagePrefSpanishTitle => 'Español';
+
+  @override
+  String get languagePrefSpanishSubtitle => 'Испанский';
+
+  @override
+  String get languagePrefArabicTitle => 'العربية';
+
+  @override
+  String get languagePrefArabicSubtitle => 'Арабский (справа налево)';
+
+  @override
+  String get languagePrefMandarinTitle => '中文';
+
+  @override
+  String get languagePrefMandarinSubtitle => 'Китайский (мандаринский)';
+
+  @override
+  String get languagePrefRussianTitle => 'Русский';
+
+  @override
+  String get languagePrefRussianSubtitle => 'Русский';
+
+  @override
+  String get languagePrefHindiTitle => 'हिन्दी';
+
+  @override
+  String get languagePrefHindiSubtitle => 'Хинди';
+
+  @override
+  String languageChangedAnnouncement(String language) {
+    return 'Язык отображения изменён на $language';
+  }
+
+  @override
+  String get wcagAaaRating => 'WCAG AAA';
+
+  @override
+  String get wcagAaaMaximumRating => 'WCAG AAA (Максимум)';
+
+  @override
+  String get gatewayConnectedSpoolActiveStatus =>
+      'Подключено к шлюзу S3nomi! Локальный кеш spool активен.';
+
+  @override
+  String get gatewayConnectedCredentialsVerifiedStatus =>
+      'Подключено к шлюзу S3nomi! Учётные данные S3 подтверждены.';
+
+  @override
+  String get gatewayConnectedMetricsRestrictedStatus =>
+      'Подключено к шлюзу S3nomi! Учётные данные S3 подтверждены (метрики ограничены).';
+
+  @override
+  String gatewayHttpErrorStatusDetail(String statusCode) {
+    return 'Шлюз вернул код ошибки HTTP: $statusCode';
+  }
+
+  @override
+  String get gatewayMetricsNotConfirmedDetail =>
+      'Соединение с узлом установлено, но метрики S3nomi не подтверждены.';
+
+  @override
+  String localServerAlreadyActiveDetail(String port) {
+    return 'Сервер S3nomi уже активен на порту $port';
+  }
+
+  @override
+  String localServerDaemonActiveDetail(String port, String pid) {
+    return 'Демон S3nomi активен на порту $port (PID $pid)';
+  }
+}

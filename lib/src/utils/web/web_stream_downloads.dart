@@ -63,6 +63,21 @@ void setDebugWebDownloadObserver(WebDownloadObserver? observer) {
   }
 }
 
+/// Synchronizes `<html lang="..." dir="...">` on the host Web document so browser
+/// screen readers (VoiceOver, NVDA, JAWS, ChromeVox, Orca) select the matching
+/// voice/phonetics for ARIA live announcements and semantic elements.
+void syncPlatformDocumentLocale({
+  required String languageTag,
+  required bool isRtl,
+}) {
+  try {
+    final htmlEl = jsDocument?.documentElement;
+    if (htmlEl == null) return;
+    htmlEl.setAttribute('lang', languageTag);
+    htmlEl.setAttribute('dir', isRtl ? 'rtl' : 'ltr');
+  } catch (_) {}
+}
+
 /// Resolves bounded concurrent Web transfer workers (`2` on mobile/iPadOS/low-memory Web,
 /// `4` on desktop Web), matching the Rust WASM `WorkerPool` cap in `rust/src/api/mod.rs`.
 int getEffectiveWebTransferWorkers() {

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
+import '../../utils/accessibility.dart';
 import '../s3nomi_snake_icon.dart';
 import 'adaptive_context.dart';
 
@@ -69,7 +70,9 @@ class ShellBrandHeaderTitle extends StatelessWidget {
             Semantics(
               container: true,
               header: true,
-              label: showTitleText ? null : l10n.appBarTitle,
+              attributedLabel: showTitleText
+                  ? null
+                  : AppAccessibility.attributed(titleCtx, l10n.appBarTitle),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -137,7 +140,10 @@ class ShellDevnetActiveBadge extends StatelessWidget {
         : l10n.devnetActiveShortBadge;
 
     return Semantics(
-      label: l10n.devnetStatusSemantic,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.devnetStatusSemantic,
+      ),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: useFullBadge ? 220.0 : 72.0),
         child: Container(
@@ -195,16 +201,19 @@ class ShellSettingsButton extends StatelessWidget {
         excludeFromSemantics: true,
         child: Focus(
           skipTraversal: true,
-          child: cupertino.CupertinoButton(
-            key: AppKeys.openSettingsButton,
-            focusNode: focusNode,
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(48, 48),
-            onPressed: onPressed,
-            child: Icon(
-              cupertino.CupertinoIcons.settings,
-              size: 22,
-              semanticLabel: l10n.settingsTooltip,
+          child: Semantics(
+            button: true,
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              l10n.settingsTooltip,
+            ),
+            child: cupertino.CupertinoButton(
+              key: AppKeys.openSettingsButton,
+              focusNode: focusNode,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(48, 48),
+              onPressed: onPressed,
+              child: const Icon(cupertino.CupertinoIcons.settings, size: 22),
             ),
           ),
         ),
@@ -216,17 +225,20 @@ class ShellSettingsButton extends StatelessWidget {
         excludeFromSemantics: true,
         child: Focus(
           skipTraversal: true,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            child: fluent.IconButton(
-              key: AppKeys.openSettingsButton,
-              focusNode: focusNode,
-              icon: Icon(
-                fluent.FluentIcons.settings,
-                size: 18,
-                semanticLabel: l10n.settingsTooltip,
+          child: Semantics(
+            button: true,
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              l10n.settingsTooltip,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              child: fluent.IconButton(
+                key: AppKeys.openSettingsButton,
+                focusNode: focusNode,
+                icon: const Icon(fluent.FluentIcons.settings, size: 18),
+                onPressed: onPressed,
               ),
-              onPressed: onPressed,
             ),
           ),
         ),
@@ -234,13 +246,20 @@ class ShellSettingsButton extends StatelessWidget {
     }
     return Focus(
       skipTraversal: true,
-      child: IconButton(
-        key: AppKeys.openSettingsButton,
-        focusNode: focusNode,
-        tooltip: l10n.settingsTooltip,
-        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-        icon: const Icon(Icons.settings),
-        onPressed: onPressed,
+      child: Semantics(
+        button: true,
+        attributedLabel: AppAccessibility.attributed(
+          context,
+          l10n.settingsTooltip,
+        ),
+        child: IconButton(
+          key: AppKeys.openSettingsButton,
+          focusNode: focusNode,
+          tooltip: l10n.settingsTooltip,
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          icon: const Icon(Icons.settings),
+          onPressed: onPressed,
+        ),
       ),
     );
   }
@@ -423,7 +442,10 @@ class ShellBucketToolbar extends StatelessWidget {
         );
 
         Widget selector = Semantics(
-          label: l10n.bucketSelectorSemantic(selectedBucket),
+          attributedLabel: AppAccessibility.attributed(
+            toolbarCtx,
+            l10n.bucketSelectorSemantic(selectedBucket),
+          ),
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxSelectorWidth),
             child: selectorBuilder(
@@ -467,16 +489,19 @@ class ShellBucketToolbar extends StatelessWidget {
       return Tooltip(
         message: l10n.addNewBucketTooltip,
         excludeFromSemantics: true,
-        child: cupertino.CupertinoButton(
-          key: AppKeys.btnAddBucket,
-          focusNode: addBucketFocusNode,
-          padding: const EdgeInsets.all(4),
-          minimumSize: const Size(48, 48),
-          onPressed: onAddBucket,
-          child: Icon(
-            cupertino.CupertinoIcons.add_circled,
-            size: 18,
-            semanticLabel: l10n.addNewBucketTooltip,
+        child: Semantics(
+          button: true,
+          attributedLabel: AppAccessibility.attributed(
+            context,
+            l10n.addNewBucketTooltip,
+          ),
+          child: cupertino.CupertinoButton(
+            key: AppKeys.btnAddBucket,
+            focusNode: addBucketFocusNode,
+            padding: const EdgeInsets.all(4),
+            minimumSize: const Size(48, 48),
+            onPressed: onAddBucket,
+            child: const Icon(cupertino.CupertinoIcons.add_circled, size: 18),
           ),
         ),
       );
@@ -485,28 +510,38 @@ class ShellBucketToolbar extends StatelessWidget {
       return Tooltip(
         message: l10n.addNewBucketTooltip,
         excludeFromSemantics: true,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-          child: fluent.IconButton(
-            key: AppKeys.btnAddBucket,
-            focusNode: addBucketFocusNode,
-            icon: Icon(
-              fluent.FluentIcons.add,
-              size: 16,
-              semanticLabel: l10n.addNewBucketTooltip,
+        child: Semantics(
+          button: true,
+          attributedLabel: AppAccessibility.attributed(
+            context,
+            l10n.addNewBucketTooltip,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: fluent.IconButton(
+              key: AppKeys.btnAddBucket,
+              focusNode: addBucketFocusNode,
+              icon: const Icon(fluent.FluentIcons.add, size: 16),
+              onPressed: onAddBucket,
             ),
-            onPressed: onAddBucket,
           ),
         ),
       );
     }
-    return IconButton(
-      key: AppKeys.btnAddBucket,
-      focusNode: addBucketFocusNode,
-      icon: const Icon(Icons.add_circle_outline, size: 20),
-      tooltip: l10n.addNewBucketTooltip,
-      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-      onPressed: onAddBucket,
+    return Semantics(
+      button: true,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.addNewBucketTooltip,
+      ),
+      child: IconButton(
+        key: AppKeys.btnAddBucket,
+        focusNode: addBucketFocusNode,
+        icon: const Icon(Icons.add_circle_outline, size: 20),
+        tooltip: l10n.addNewBucketTooltip,
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        onPressed: onAddBucket,
+      ),
     );
   }
 
@@ -521,17 +556,20 @@ class ShellBucketToolbar extends StatelessWidget {
       return Tooltip(
         message: tooltip,
         excludeFromSemantics: true,
-        child: cupertino.CupertinoButton(
-          key: AppKeys.btnDeleteBucket,
-          focusNode: deleteBucketFocusNode,
-          padding: const EdgeInsets.all(4),
-          minimumSize: const Size(48, 48),
-          onPressed: () => onDeleteBucket(selectedBucket),
-          child: Icon(
-            cupertino.CupertinoIcons.trash,
-            color: cupertino.CupertinoColors.systemRed,
-            size: 18,
-            semanticLabel: tooltip,
+        child: Semantics(
+          button: true,
+          attributedLabel: AppAccessibility.attributed(context, tooltip),
+          child: cupertino.CupertinoButton(
+            key: AppKeys.btnDeleteBucket,
+            focusNode: deleteBucketFocusNode,
+            padding: const EdgeInsets.all(4),
+            minimumSize: const Size(48, 48),
+            onPressed: () => onDeleteBucket(selectedBucket),
+            child: const Icon(
+              cupertino.CupertinoIcons.trash,
+              color: cupertino.CupertinoColors.systemRed,
+              size: 18,
+            ),
           ),
         ),
       );
@@ -540,33 +578,40 @@ class ShellBucketToolbar extends StatelessWidget {
       return Tooltip(
         message: tooltip,
         excludeFromSemantics: true,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-          child: fluent.IconButton(
-            key: AppKeys.btnDeleteBucket,
-            focusNode: deleteBucketFocusNode,
-            icon: Icon(
-              fluent.FluentIcons.delete,
-              color: fluent.Colors.red,
-              size: 16,
-              semanticLabel: tooltip,
+        child: Semantics(
+          button: true,
+          attributedLabel: AppAccessibility.attributed(context, tooltip),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: fluent.IconButton(
+              key: AppKeys.btnDeleteBucket,
+              focusNode: deleteBucketFocusNode,
+              icon: Icon(
+                fluent.FluentIcons.delete,
+                color: fluent.Colors.red,
+                size: 16,
+              ),
+              onPressed: () => onDeleteBucket(selectedBucket),
             ),
-            onPressed: () => onDeleteBucket(selectedBucket),
           ),
         ),
       );
     }
-    return IconButton(
-      key: AppKeys.btnDeleteBucket,
-      focusNode: deleteBucketFocusNode,
-      icon: const Icon(
-        Icons.delete_sweep_outlined,
-        color: Colors.redAccent,
-        size: 20,
+    return Semantics(
+      button: true,
+      attributedLabel: AppAccessibility.attributed(context, tooltip),
+      child: IconButton(
+        key: AppKeys.btnDeleteBucket,
+        focusNode: deleteBucketFocusNode,
+        icon: const Icon(
+          Icons.delete_sweep_outlined,
+          color: Colors.redAccent,
+          size: 20,
+        ),
+        tooltip: tooltip,
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        onPressed: () => onDeleteBucket(selectedBucket),
       ),
-      tooltip: tooltip,
-      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-      onPressed: () => onDeleteBucket(selectedBucket),
     );
   }
 }

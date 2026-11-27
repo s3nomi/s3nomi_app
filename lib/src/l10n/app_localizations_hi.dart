@@ -1,0 +1,1896 @@
+// ignore_for_file: deprecated_member_use
+
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for Hindi (`hi`).
+class AppLocalizationsHi extends AppLocalizations {
+  AppLocalizationsHi([String locale = 'hi']) : super(locale);
+
+  @override
+  String get appTitle => 'S3nomi शून्य-ज्ञान क्लाइंट';
+
+  @override
+  String get appBarTitle => 'S3nomi क्लाइंट';
+
+  @override
+  String get componentDisplayNoticeTitle => 'घटक प्रदर्शन सूचना';
+
+  @override
+  String get componentErrorSemanticLabel =>
+      'एप्लिकेशन में त्रुटि हुई। घटक सुरक्षित रूप से पुनर्स्थापित हो गया है।';
+
+  @override
+  String get devnetStatusSemantic => 'Autonomi डेवनेट स्थिति: सक्रिय';
+
+  @override
+  String get devnetActiveBadge => 'Autonomi डेवनेट सक्रिय';
+
+  @override
+  String get devnetActiveShortBadge => 'डेवनेट सक्रिय';
+
+  @override
+  String get settingsTooltip => 'सेटिंग्स और रूप-रंग';
+
+  @override
+  String get desktopNavRailSemantic => 'डेस्कटॉप नेविगेशन रेल';
+
+  @override
+  String get navConnectionShort => 'कनेक्शन';
+
+  @override
+  String get navConnectionVault => 'कनेक्शन और वॉल्ट';
+
+  @override
+  String get navVaultShort => 'वॉल्ट';
+
+  @override
+  String get navBucketsShort => 'बकेट';
+
+  @override
+  String get navStorageShort => 'स्टोरेज';
+
+  @override
+  String get navStorageExplorer => 'स्टोरेज एक्सप्लोरर';
+
+  @override
+  String navigatedToAnnouncement(String destination) {
+    return '$destination पर पहुँचे';
+  }
+
+  @override
+  String switchedToBucketAnnouncement(String bucket) {
+    return 'बकेट $bucket पर स्विच किया गया';
+  }
+
+  @override
+  String get addNewBucketTooltip => 'नया बकेट जोड़ें';
+
+  @override
+  String deleteBucketTooltip(String bucket) {
+    return 'बकेट $bucket हटाएँ';
+  }
+
+  @override
+  String get addStorageBucketTitle => 'स्टोरेज बकेट जोड़ें';
+
+  @override
+  String get lazyBucketProvisioningHint =>
+      'पहला ऑब्जेक्ट अपलोड होने पर s3nomi पर बकेट स्वतः तैयार हो जाते हैं।';
+
+  @override
+  String get bucketNameLabel => 'बकेट का नाम';
+
+  @override
+  String get bucketNameHint => 'उदा. archive-vault';
+
+  @override
+  String get cancelUpper => 'रद्द करें';
+
+  @override
+  String get addUpper => 'जोड़ें';
+
+  @override
+  String get deleteUpper => 'हटाएँ';
+
+  @override
+  String bucketAlreadyExistsError(String bucket) {
+    return 'बकेट \"$bucket\" पहले से मौजूद है';
+  }
+
+  @override
+  String bucketAddedSnackbar(String bucket) {
+    return 'बकेट \"$bucket\" जोड़ा गया';
+  }
+
+  @override
+  String bucketAddedAnnouncement(String bucket) {
+    return 'बकेट $bucket जोड़ा गया';
+  }
+
+  @override
+  String deleteBucketTitle(String bucket) {
+    return 'बकेट $bucket हटाएँ?';
+  }
+
+  @override
+  String deleteBucketConfirmMessage(String bucket) {
+    return 'क्या आप वाकई बकेट \"$bucket\" और उसके सभी ऑब्जेक्ट हटाना चाहते हैं?';
+  }
+
+  @override
+  String bucketDeletedSnackbar(String bucket) {
+    return 'बकेट \"$bucket\" हटा दिया गया';
+  }
+
+  @override
+  String bucketDeletedAnnouncement(String bucket) {
+    return 'बकेट $bucket हटा दिया गया';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedSnackbar(String bucket) {
+    return 'गेटवे पर बकेट \"$bucket\" हटाने में विफल';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedAnnouncement(String bucket) {
+    return 'गेटवे पर बकेट $bucket हटाने में विफल';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonSnackbar(String bucket, String error) {
+    return 'बकेट \"$bucket\" हटाने में विफल: $error';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonAnnouncement(String bucket, String error) {
+    return 'बकेट $bucket हटाने में विफल: $error';
+  }
+
+  @override
+  String get dismissSettingsBarrierLabel => 'सेटिंग्स बंद करें';
+
+  @override
+  String get settingsAndAppearanceTitle => 'सेटिंग्स और रूप-रंग';
+
+  @override
+  String get startingLocalServerAnnouncement =>
+      'स्थानीय S3nomi डेमन शुरू किया जा रहा है, उपयोगकर्ता और वॉल्ट सेट हो रहे हैं...';
+
+  @override
+  String localServerSetupSuccessStatus(
+    String message,
+    String tenant,
+    String bucket,
+  ) {
+    return '$message। उपयोगकर्ता \"$tenant\" और वॉल्ट \"$bucket\" का सेटअप पूर्ण हुआ। विवरण स्वतः भर दिए गए हैं।';
+  }
+
+  @override
+  String localServerSetupSuccessAnnouncement(
+    String tenant,
+    String bucket,
+    String endpoint,
+  ) {
+    return '$endpoint पर उपयोगकर्ता $tenant और वॉल्ट $bucket तैयार किए गए। फ़ॉर्म विवरण स्वतः भर दिए गए हैं।';
+  }
+
+  @override
+  String startLocalServerFailed(String error) {
+    return 'स्थानीय S3nomi सर्वर शुरू करने में विफल: $error';
+  }
+
+  @override
+  String invalidEndpointConfig(String error) {
+    return 'अमान्य एंडपॉइंट कॉन्फ़िगरेशन: $error';
+  }
+
+  @override
+  String invalidBucketConfig(String error) {
+    return 'अमान्य बकेट कॉन्फ़िगरेशन: $error';
+  }
+
+  @override
+  String invalidTenantConfig(String error) {
+    return 'अमान्य टेनेंट कॉन्फ़िगरेशन: $error';
+  }
+
+  @override
+  String get missingAwsCredentialsError =>
+      'कनेक्शन विफल: AWS एक्सेस कुंजी आईडी और गुप्त एक्सेस कुंजी आवश्यक हैं।';
+
+  @override
+  String get missingPassphraseError =>
+      'शून्य-ज्ञान एन्क्रिप्शन और डिक्रिप्शन के लिए वॉल्ट पासफ़्रेज़ आवश्यक है।';
+
+  @override
+  String connectingToGatewayAnnouncement(String endpoint) {
+    return '$endpoint पर S3nomi गेटवे से कनेक्ट हो रहा है...';
+  }
+
+  @override
+  String gatewayErrorStatus(String message) {
+    return 'गेटवे त्रुटि: $message';
+  }
+
+  @override
+  String connectionFailedStatus(String error) {
+    return 'कनेक्शन विफल: $error';
+  }
+
+  @override
+  String get zeroKnowledgeShieldIconSemantic =>
+      'शून्य-ज्ञान सुरक्षा शील्ड आइकन';
+
+  @override
+  String get connectionHeaderTitle => 'S3nomi शून्य-ज्ञान वॉल्ट';
+
+  @override
+  String get connectionHeaderSubtitle =>
+      'विकेंद्रीकृत Autonomi गेटवे क्लाइंट और क्लाइंट-साइड एन्क्रिप्शन';
+
+  @override
+  String get endpointUrlSemantic => 'S3nomi गेटवे एंडपॉइंट URL इनपुट';
+
+  @override
+  String get endpointUrlLabel => 'S3nomi गेटवे एंडपॉइंट URL';
+
+  @override
+  String get insecureEndpointWarning =>
+      'रिमोट असुरक्षित HTTP एंडपॉइंट अवरुद्ध किया गया। क्रेडेंशियल सुरक्षित रखने के लिए HTTPS (या लूपबैक http://127.0.0.1, http://[::1], या http://localhost) का उपयोग करें।';
+
+  @override
+  String get insecureEndpointRejectedError =>
+      'कनेक्शन अवरुद्ध: गेटवे एंडपॉइंट सुरक्षित नहीं है (खुले टेक्स्ट में क्रेडेंशियल रिसाव रोकने के लिए HTTPS या लूपबैक आवश्यक है)।';
+
+  @override
+  String get tenantIdSemantic => 'टेनेंट पहचानकर्ता इनपुट';
+
+  @override
+  String get tenantIdLabel => 'टेनेंट आईडी';
+
+  @override
+  String get defaultBucketSemantic => 'डिफ़ॉल्ट बकेट नाम इनपुट';
+
+  @override
+  String get defaultBucketLabel => 'डिफ़ॉल्ट बकेट';
+
+  @override
+  String get awsAccessKeySemantic => 'AWS एक्सेस कुंजी आईडी इनपुट';
+
+  @override
+  String get awsAccessKeyLabel => 'AWS एक्सेस कुंजी आईडी';
+
+  @override
+  String get awsSecretKeySemantic => 'AWS गुप्त एक्सेस कुंजी इनपुट';
+
+  @override
+  String get awsSecretKeyLabel => 'AWS गुप्त एक्सेस कुंजी';
+
+  @override
+  String get masterPassphraseSemantic =>
+      'शून्य-ज्ञान एन्क्रिप्शन के लिए क्लाइंट-साइड मास्टर पासफ़्रेज़ इनपुट';
+
+  @override
+  String get masterPassphraseLabel =>
+      'क्लाइंट-साइड मास्टर पासफ़्रेज़ (शून्य-ज्ञान)';
+
+  @override
+  String get masterPassphraseHelper =>
+      'अपलोड से पहले मेमोरी में ChaCha20-Poly1305 एन्क्रिप्शन हेतु उपयोग किया जाता है';
+
+  @override
+  String get passphraseStrengthWeak => 'कमज़ोर पासफ़्रेज़';
+
+  @override
+  String get passphraseStrengthFair => 'सामान्य सुरक्षा';
+
+  @override
+  String get passphraseStrengthGood => 'अच्छी सुरक्षा';
+
+  @override
+  String get passphraseStrengthStrong => 'मज़बूत शून्य-ज्ञान वॉल्ट';
+
+  @override
+  String get zeroKnowledgeNotice =>
+      'शून्य-ज्ञान दायरा: फ़ाइल की सामग्री स्थानीय रूप से एन्क्रिप्ट होती है; S3 बकेट नाम, ऑब्जेक्ट कुंजी/पथ (फ़ाइल नाम), टेनेंट आईडी, समय-चिह्न और आकार गेटवे को दिखाई देते हैं (फ़ाइल नामों में संवेदनशील PII/PHI न रखें)। यदि आपका वॉल्ट पासफ़्रेज़ खो जाता है, तो कोई भी इसे पुनः प्राप्त नहीं कर सकता।';
+
+  @override
+  String get startingLocalServerSemantic =>
+      'स्थानीय S3nomi सर्वर शुरू हो रहा है और उपयोगकर्ता सेटअप प्रगति पर है';
+
+  @override
+  String get startLocalServerSemantic =>
+      'स्थानीय S3nomi सर्वर शुरू करें, उपयोगकर्ता और वॉल्ट सेट करें और फ़ॉर्म स्वतः भरें';
+
+  @override
+  String get startingLocalServerButton =>
+      'उपयोगकर्ता सेटअप और डेव सैंडबॉक्स शुरू हो रहा है...';
+
+  @override
+  String get startLocalServerButton =>
+      'स्थानीय S3nomi सर्वर शुरू करें (डेव सैंडबॉक्स)';
+
+  @override
+  String get connectingToGatewaySemantic => 'गेटवे से कनेक्शन प्रगति पर है';
+
+  @override
+  String get connectToGatewaySemantic => 'S3nomi गेटवे से कनेक्ट करें';
+
+  @override
+  String get connectToGatewayButton => 'गेटवे से कनेक्ट करें';
+
+  @override
+  String gatewayConnectionStatusSemantic(String message) {
+    return 'गेटवे कनेक्शन स्थिति: $message';
+  }
+
+  @override
+  String switchedDesignSystemAnnouncement(String system, String activeShell) {
+    return 'डिज़ाइन सिस्टम $system पर बदला गया (सक्रिय शेल: $activeShell)';
+  }
+
+  @override
+  String themeModeChangedAnnouncement(String mode) {
+    return 'थीम मोड $mode में बदला गया';
+  }
+
+  @override
+  String appliedPresetThemeAnnouncement(String name, String wcagRating) {
+    return 'प्रीसेट थीम $name लागू की गई। अनुपालन: $wcagRating';
+  }
+
+  @override
+  String screenLayoutUpdatedAnnouncement(String pref) {
+    return 'स्क्रीन लेआउट प्राथमिकता $pref पर अपडेट की गई';
+  }
+
+  @override
+  String get closeSettingsSemantic => 'सेटिंग्स बंद करें';
+
+  @override
+  String get settingsSubtitle =>
+      'डिज़ाइन सिस्टम, सुगम उच्च-कंट्रास्ट थीम, डार्क मोड, रिस्पॉन्सिव लेआउट और भाषा अनुकूलित करें।';
+
+  @override
+  String detectedPlatformBanner(String platform, String activeShell) {
+    return 'पहचाना गया प्लेटफ़ॉर्म: $platform | सक्रिय शेल: $activeShell';
+  }
+
+  @override
+  String get themeBrightnessModeTitle => 'थीम चमक मोड';
+
+  @override
+  String get themeModeSystem => 'सिस्टम (स्वतः)';
+
+  @override
+  String get themeModeLight => 'लाइट मोड';
+
+  @override
+  String get themeModeDark => 'डार्क मोड';
+
+  @override
+  String get accessibleColorPresetsTitle => 'सुगम रंग प्रीसेट (WCAG AAA)';
+
+  @override
+  String get screenLayoutModeTitle => 'स्क्रीन लेआउट मोड';
+
+  @override
+  String get layoutPrefAutoTitle => 'स्वतः रिस्पॉन्सिव (अनुकूली सीमा 800 dp)';
+
+  @override
+  String get layoutPrefAutoSubtitle =>
+      'नेविगेशन रेल और कॉम्पैक्ट नेविगेशन के बीच स्वतः बदलता है';
+
+  @override
+  String get layoutPrefDesktopTitle =>
+      'समर्पित डेस्कटॉप / टैबलेट पूर्ण-स्क्रीन मोड';
+
+  @override
+  String get layoutPrefDesktopSubtitle =>
+      'विस्तृत साइड नेविगेशन रेल और विभाजित डेटा दृश्य';
+
+  @override
+  String get layoutPrefCompactTitle =>
+      'कॉम्पैक्ट छोटी स्क्रीन (विंडो / फ़ोन) मोड';
+
+  @override
+  String get layoutPrefCompactSubtitle =>
+      'अंगूठे के अनुकूल निचला नेविगेशन बार और एकल-स्तंभ कार्ड';
+
+  @override
+  String get designSystemShellTitle => 'डिज़ाइन सिस्टम शेल';
+
+  @override
+  String get designSystemAutoTitle => 'सिस्टम डिफ़ॉल्ट (स्वतः)';
+
+  @override
+  String designSystemAutoSubtitle(String osName, String resolvedName) {
+    return 'होस्ट ऑपरेटिंग सिस्टम से मेल खाता है ($osName -> $resolvedName)';
+  }
+
+  @override
+  String get designSystemMaterialTitle => 'Material 3 (Android / Linux / BSD)';
+
+  @override
+  String get designSystemMaterialSubtitle =>
+      'अनुकूली घटकों के साथ Google Material Design 3 प्रणाली';
+
+  @override
+  String get designSystemCupertinoTitle => 'Cupertino (macOS / iOS)';
+
+  @override
+  String get designSystemCupertinoSubtitle =>
+      'Apple ह्यूमन इंटरफ़ेस दिशानिर्देश शैली और नेविगेशन';
+
+  @override
+  String get designSystemFluentTitle => 'Fluent UI (Windows)';
+
+  @override
+  String get designSystemFluentSubtitle =>
+      'माइका प्रभावों के साथ Microsoft Windows 11 Fluent डिज़ाइन शैली';
+
+  @override
+  String get selectedState => 'चयनित';
+
+  @override
+  String get notSelectedState => 'अचयनित';
+
+  @override
+  String themeModeOptionSemantic(String label, String selectionState) {
+    return '$label थीम मोड। $selectionState';
+  }
+
+  @override
+  String presetOptionSemantic(
+    String name,
+    String description,
+    String wcagRating,
+    String selectionState,
+  ) {
+    return '$name। $description। अनुपालन: $wcagRating। $selectionState';
+  }
+
+  @override
+  String optionWithSubtitleSemantic(
+    String title,
+    String subtitle,
+    String selectionState,
+  ) {
+    return '$title। $subtitle। $selectionState';
+  }
+
+  @override
+  String get defaultTenantName => 'डिफ़ॉल्ट टेनेंट';
+
+  @override
+  String monthlyQuotaSemanticsPart(String used, String total) {
+    return ', मासिक कोटा $total में से $used उपयोग किया गया';
+  }
+
+  @override
+  String pendingUploadsSemanticsPart(String count) {
+    return ', $count स्पूल अपलोड लंबित';
+  }
+
+  @override
+  String tenantQuotaFullSemantics(
+    String tenantName,
+    String used,
+    String total,
+    String percent,
+    String monthlyPart,
+    String pendingPart,
+  ) {
+    return 'टेनेंट $tenantName स्टोरेज कोटा: $total में से $used उपयोग ($percent प्रतिशत)$monthlyPart$pendingPart';
+  }
+
+  @override
+  String tenantStorageQuotaTitle(String tenantName) {
+    return 'टेनेंट स्टोरेज कोटा ($tenantName)';
+  }
+
+  @override
+  String get storageQuotaProgressBarSemantic =>
+      'स्टोरेज कोटा उपयोग प्रगति पट्टी';
+
+  @override
+  String monthlyQuotaLabel(String used, String total) {
+    return 'मासिक: $used / $total';
+  }
+
+  @override
+  String pendingSpoolUploadsLabel(String count) {
+    return 'लंबित स्पूल अपलोड: $count';
+  }
+
+  @override
+  String get returningToBucketExplorerAnnouncement =>
+      'बकेट एक्सप्लोरर पर लौट रहे हैं';
+
+  @override
+  String get backToBucketExplorerSemantic =>
+      'बकेट एक्सप्लोरर दृश्य पर वापस जाएँ';
+
+  @override
+  String get backToBucketExplorerTooltip => 'बकेट एक्सप्लोरर पर वापस जाएँ';
+
+  @override
+  String get durabilityInspectorTitle => 'स्थायित्व निरीक्षक';
+
+  @override
+  String get noObjectSelectedCardSemantic =>
+      'स्थायित्व निरीक्षण कार्ड के लिए कोई ऑब्जेक्ट चयनित नहीं है';
+
+  @override
+  String get noObjectSelectedTitle => 'कोई ऑब्जेक्ट चयनित नहीं';
+
+  @override
+  String get noObjectSelectedDescription =>
+      'लाइव Autonomi विकेंद्रीकृत निर्देशांक, डेटा-मैप पता और चंक ऑफ़सेट जांचने के लिए स्टोरेज एक्सप्लोरर से किसी एन्क्रिप्टेड ऑब्जेक्ट का चयन करें।';
+
+  @override
+  String get returnToStorageExplorerButton => 'स्टोरेज एक्सप्लोरर पर लौटें';
+
+  @override
+  String get datamapPendingSpooled =>
+      'लंबित (स्थानीय गेटवे में स्पूल किया गया)';
+
+  @override
+  String get datamapPendingIngestion => 'चंक संग्रहण लंबित';
+
+  @override
+  String durabilityInspectorObjectTitle(String key) {
+    return 'स्थायित्व निरीक्षक: $key';
+  }
+
+  @override
+  String durabilityCoordinatesCardSemantic(String key) {
+    return 'ऑब्जेक्ट $key के लिए Autonomi विकेंद्रीकृत निर्देशांक और स्थायित्व सत्यापन कार्ड';
+  }
+
+  @override
+  String get autonomiCoordinatesHeader => 'Autonomi विकेंद्रीकृत निर्देशांक';
+
+  @override
+  String get datamapRootHashLabel => 'DataMap रूट हैश (x-amz-meta-datamap):';
+
+  @override
+  String get spoolBatchOffsetLabel =>
+      'स्पूल बैच ऑफ़सेट (x-amz-meta-batch-offset):';
+
+  @override
+  String get constituentFileLengthLabel =>
+      'मूल फ़ाइल लंबाई (x-amz-meta-file-length):';
+
+  @override
+  String bytesCountValue(String count) {
+    return '$count बाइट';
+  }
+
+  @override
+  String get swarmVerifiedSemantic =>
+      'सत्यापन स्थिति: ऑब्जेक्ट के चंक Autonomi P2P स्वॉर्म में 25 सत्यापित नोड्स पर वितरित हैं।';
+
+  @override
+  String get swarmVerifiedBanner =>
+      'ऑब्जेक्ट चंक Autonomi P2P स्वॉर्म में वितरित हैं (25 नोड्स सत्यापित)।';
+
+  @override
+  String get swarmPendingSemantic =>
+      'सत्यापन स्थिति: ऑब्जेक्ट स्थानीय गेटवे कैश में स्पूल है और Autonomi P2P स्वॉर्म कमिट की प्रतीक्षा कर रहा है।';
+
+  @override
+  String get swarmPendingBanner =>
+      'ऑब्जेक्ट स्थानीय गेटवे कैश में स्पूल है — Autonomi P2P स्वॉर्म कमिट की प्रतीक्षा में।';
+
+  @override
+  String get randomPayloadPlaceholder =>
+      '[4096 बाइट छद्म-यादृच्छिक CSPRNG बाइनरी स्ट्रीम]';
+
+  @override
+  String generatedRandomPayloadAnnouncement(String entropy) {
+    return '4096 बाइट CSPRNG बाइनरी स्ट्रीम तैयार की गई। शैनन एन्ट्रॉपी $entropy बिट प्रति बाइट है। पेलोड S3nomi नीति के अनुरूप है।';
+  }
+
+  @override
+  String failedGenerateRandomBytesError(String error) {
+    return 'यादृच्छिक बाइट बनाने में विफल: $error';
+  }
+
+  @override
+  String fileNotFoundError(String filePath) {
+    return 'फ़ाइल नहीं मिली: $filePath';
+  }
+
+  @override
+  String zeroCopyFileLoadedPlaceholder(int len, String fileName) {
+    return '[ज़ीरो-कॉपी फ़ाइल लोड हुई: $fileName से $len बाइट]';
+  }
+
+  @override
+  String loadedFileAnnouncement(String fileName, int len, String hashPrefix) {
+    return 'फ़ाइल $fileName ($len बाइट) लोड हुई। BLAKE3: $hashPrefix';
+  }
+
+  @override
+  String loadedFileSnackbar(String fileName, int len) {
+    return 'ज़ीरो-कॉपी हैंडल द्वारा $fileName ($len बाइट) लोड की गई';
+  }
+
+  @override
+  String errorReadingFile(String error) {
+    return 'फ़ाइल पढ़ने में त्रुटि: $error';
+  }
+
+  @override
+  String payloadEncryptedAnnouncement(String entropy) {
+    return 'पेलोड को नए CSPRNG नॉन्स के साथ ChaCha20-Poly1305 से एन्क्रिप्ट किया गया। शैनन एन्ट्रॉपी अब $entropy बिट प्रति बाइट है। शून्य-ज्ञान आवश्यकताएँ पूर्ण हुईं।';
+  }
+
+  @override
+  String encryptionErrorSnackbar(String error) {
+    return 'एन्क्रिप्शन त्रुटि: $error';
+  }
+
+  @override
+  String createdOpaqueChunkInfo(String prefix) {
+    return '256B अपारदर्शी चंक बनाया गया (BLAKE3: $prefix...)';
+  }
+
+  @override
+  String chunkSlicingError(String error) {
+    return 'चंक विभाजन त्रुटि: $error';
+  }
+
+  @override
+  String get cannotUploadLowEntropySnackbar =>
+      'अपलोड नहीं हो सकता: S3nomi नीति के अनुसार शैनन एन्ट्रॉपी >= 7.9 अनिवार्य है!';
+
+  @override
+  String invalidObjectKeySnackbar(String error) {
+    return 'अमान्य ऑब्जेक्ट कुंजी: $error';
+  }
+
+  @override
+  String uploadPreparationFailedSnackbar(String error) {
+    return 'अपलोड तैयारी विफल: $error';
+  }
+
+  @override
+  String uploadObjectToBucketTitle(String bucket) {
+    return '$bucket में ऑब्जेक्ट अपलोड करें';
+  }
+
+  @override
+  String get closeUploadDialogSemantic => 'अपलोड संवाद बंद करें';
+
+  @override
+  String get closeDialogTooltip => 'संवाद बंद करें';
+
+  @override
+  String get objectKeyNameSemantic => 'S3 ऑब्जेक्ट कुंजी नाम इनपुट';
+
+  @override
+  String get objectKeyNameLabel => 'S3 ऑब्जेक्ट कुंजी नाम';
+
+  @override
+  String get objectKeyMetadataWarningHelper =>
+      'ऑब्जेक्ट कुंजियाँ/पथ (फ़ाइल नाम) और बकेट नाम S3 गेटवे को सादे टेक्स्ट में दिखते हैं — फ़ाइल नामों में संवेदनशील PII/PHI से बचें।';
+
+  @override
+  String get payloadStudioSamplePlaintext =>
+      'यह कंपनी का सादा गोपनीय डेटा है जिसे कभी भी बिना एन्क्रिप्शन के नहीं भेजा जाना चाहिए।';
+
+  @override
+  String get payloadDataSemantic => 'पेलोड डेटा और टेक्स्ट इनपुट';
+
+  @override
+  String get payloadDataLabel => 'पेलोड डेटा / टेक्स्ट';
+
+  @override
+  String get clearExternalPayloadTooltip =>
+      'लोड किया गया पेलोड हटाएँ और टेक्स्ट संपादित करें';
+
+  @override
+  String get loadLocalFileSemantic => 'डिस्क पथ से स्थानीय फ़ाइल लोड करें';
+
+  @override
+  String get loadLocalFileActionSemantic =>
+      'दर्ज किए गए स्थानीय पथ से फ़ाइल लोड करें';
+
+  @override
+  String get localFilePathLabel => 'स्थानीय फ़ाइल पथ (वैकल्पिक)';
+
+  @override
+  String get localFilePathHint => '/path/to/local/file.bin';
+
+  @override
+  String get loadFileButton => 'फ़ाइल लोड करें';
+
+  @override
+  String get browseFileButton => 'फ़ाइल चुनें...';
+
+  @override
+  String get browseLocalFileSemantic =>
+      'पेलोड स्टूडियो में लोड करने हेतु डिवाइस की फ़ाइलें ब्राउज़ करें';
+
+  @override
+  String get browseLocalFileDialogTitle =>
+      'पेलोड स्टूडियो के लिए फ़ाइल चुनें (अधिकतम 64 MB)';
+
+  @override
+  String payloadStudioFileTooLargeError(
+    String fileName,
+    int sizeMb,
+    int maxMb,
+  ) {
+    return 'फ़ाइल \"$fileName\" ($sizeMb MB) पेलोड स्टूडियो की $maxMb MB मेमोरी सीमा से बड़ी है। 80 GB तक स्ट्रीमिंग अपलोड के लिए स्टोरेज एक्सप्लोरर में \"फ़ाइलें अपलोड करें\" का उपयोग करें।';
+  }
+
+  @override
+  String get entropyCompliantSemanticSuffix =>
+      'पेलोड S3nomi शून्य-ज्ञान नीति के अनुरूप है';
+
+  @override
+  String get entropyWarningSemanticSuffix =>
+      'चेतावनी: एन्ट्रॉपी 7.9 से कम है। S3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा';
+
+  @override
+  String entropyInspectionSemantic(String entropy, String statusSuffix) {
+    return 'शैनन एन्ट्रॉपी जांच: 8.0 में से $entropy बिट प्रति बाइट। $statusSuffix';
+  }
+
+  @override
+  String get shannonEntropyInspectionLabel => 'शैनन एन्ट्रॉपी जांच:';
+
+  @override
+  String entropyBitsPerByteValue(String entropy) {
+    return '$entropy / 8.0000 बिट/बाइट';
+  }
+
+  @override
+  String get entropyProgressMeterSemantic => 'शैनन एन्ट्रॉपी प्रगति मीटर';
+
+  @override
+  String get entropyBelowThresholdWarning =>
+      'एन्ट्रॉपी 7.9 से कम है! S3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा।';
+
+  @override
+  String get entropyCompliantSuccess =>
+      'अनुपालित! शैनन एन्ट्रॉपी >= 7.9 बिट/बाइट। शून्य-ज्ञान शर्तें पूरी हुईं।';
+
+  @override
+  String get encryptInRustSemantic =>
+      'ChaCha20-Poly1305 का उपयोग कर Rust में पेलोड एन्क्रिप्ट करें';
+
+  @override
+  String get encryptInRustButton =>
+      'Rust में एन्क्रिप्ट करें (ChaCha20-Poly1305)';
+
+  @override
+  String get generateRandomBinarySemantic =>
+      '4096 बाइट छद्म-यादृच्छिक CSPRNG बाइनरी स्ट्रीम बनाएँ';
+
+  @override
+  String get generateRandomBinaryButton => '4KB बाइनरी बनाएँ';
+
+  @override
+  String get sliceOpaqueChunkSemantic =>
+      'Rust रैखिक मेमोरी में 256-बाइट अपारदर्शी चंक काटें';
+
+  @override
+  String get sliceOpaqueChunkButton => 'अपारदर्शी चंक काटें';
+
+  @override
+  String payloadBlake3HashSemantic(String hash) {
+    return 'पेलोड BLAKE3 हैश: $hash';
+  }
+
+  @override
+  String blake3HashLabel(String hash) {
+    return 'BLAKE3 हैश: $hash';
+  }
+
+  @override
+  String get cancelUploadSemantic => 'अपलोड रद्द करें';
+
+  @override
+  String get cancelButton => 'रद्द करें';
+
+  @override
+  String get commitUploadSemantic => 'S3nomi गेटवे पर अपलोड कमिट करें';
+
+  @override
+  String get cannotUploadEntropyBelowThresholdSemantic =>
+      'अपलोड नहीं कर सकते: शैनन एन्ट्रॉपी 7.9 से कम है';
+
+  @override
+  String get commitUploadButton => 'S3nomi पर अपलोड करें';
+
+  @override
+  String get upToParentFolderTooltip => 'मूल फ़ोल्डर में ऊपर जाएँ';
+
+  @override
+  String get navigateToParentFolderSemantic => 'मूल फ़ोल्डर पर जाएँ';
+
+  @override
+  String get newFolderButton => 'नया फ़ोल्डर';
+
+  @override
+  String get createNewFolderSemantic => 'वर्तमान उपसर्ग में नया फ़ोल्डर बनाएँ';
+
+  @override
+  String get rootCrumbLabel => 'रूट';
+
+  @override
+  String get deleteButton => 'हटाएँ';
+
+  @override
+  String get deleteFolderTitle => 'फ़ोल्डर हटाएँ';
+
+  @override
+  String deleteFolderConfirmMessage(String folder) {
+    return 'क्या आप वाकई फ़ोल्डर \"$folder\" और उसकी सभी सामग्री हटाना चाहते हैं? यह क्रिया पूर्ववत नहीं की जा सकती।';
+  }
+
+  @override
+  String get deleteFileTitle => 'फ़ाइल हटाएँ';
+
+  @override
+  String deleteFileConfirmMessage(String fileKey) {
+    return 'क्या आप वाकई फ़ाइल \"$fileKey\" हटाना चाहते हैं? यह क्रिया पूर्ववत नहीं की जा सकती।';
+  }
+
+  @override
+  String invalidFolderNameSnackbar(String error) {
+    return 'अमान्य फ़ोल्डर नाम: $error';
+  }
+
+  @override
+  String get createNewS3FolderTitle => 'नया S3 फ़ोल्डर बनाएँ';
+
+  @override
+  String get folderNamePlaceholder => 'फ़ोल्डर नाम (उदा. documents)';
+
+  @override
+  String get folderNameInputSemantic => 'फ़ोल्डर नाम इनपुट';
+
+  @override
+  String get folderNameLabel => 'फ़ोल्डर का नाम';
+
+  @override
+  String get folderNameHint => 'उदा. documents या archives';
+
+  @override
+  String get createFolderButton => 'फ़ोल्डर बनाएँ';
+
+  @override
+  String scanningFolderSemantic(String folderName) {
+    return 'अपलोड के लिए फ़ोल्डर $folderName को स्कैन और तैयार किया जा रहा है';
+  }
+
+  @override
+  String get scanningDirectorySubtitle =>
+      'पृष्ठभूमि थ्रेड पर निर्देशिका संरचना स्कैन हो रही है...';
+
+  @override
+  String get scanningBadge => 'स्कैन हो रहा है...';
+
+  @override
+  String filesConfirmedProgress(int completed, int total, int percent) {
+    return '$total में से $completed फ़ाइलें पुष्ट ($percent%)';
+  }
+
+  @override
+  String syncingFolderSemantic(String displayName, String statusText) {
+    return 'फ़ोल्डर $displayName को Autonomi नेटवर्क के साथ सिंक किया जा रहा है। $statusText। फ़ोल्डर खोलने के लिए टैप करें।';
+  }
+
+  @override
+  String datamapLabel(String datamap) {
+    return 'डेटा-मैप: $datamap';
+  }
+
+  @override
+  String uploadingFileLabel(String fileName) {
+    return 'अपलोड हो रहा है: $fileName';
+  }
+
+  @override
+  String get preparingDownloadStatus => 'डाउनलोड तैयार हो रहा है...';
+
+  @override
+  String filesDownloadedProgress(int completed, int total, int percent) {
+    return '$total में से $completed फ़ाइलें डाउनलोड हुईं ($percent%)';
+  }
+
+  @override
+  String get defaultDownloadDestinationDisk => 'डिस्क';
+
+  @override
+  String downloadingFolderSemantic(
+    String displayName,
+    String destination,
+    String statusText,
+  ) {
+    return 'फ़ोल्डर $displayName को $destination में डाउनलोड किया जा रहा है। $statusText।';
+  }
+
+  @override
+  String downloadingFileLabel(String fileName) {
+    return 'डाउनलोड हो रहा है: $fileName';
+  }
+
+  @override
+  String get preparingDeletionStatus => 'हटाने की तैयारी हो रही है...';
+
+  @override
+  String itemsDeletedProgress(int deleted, int total, int percent) {
+    return '$total में से $deleted आइटम हटाए गए ($percent%)';
+  }
+
+  @override
+  String deletingFolderSemantic(String displayName, String statusText) {
+    return 'फ़ोल्डर $displayName हटाया जा रहा है। $statusText।';
+  }
+
+  @override
+  String deletingFileLabel(String fileName) {
+    return 'हटाया जा रहा है: $fileName';
+  }
+
+  @override
+  String autonomiConfirmedDatamapsSnackbar(int count) {
+    return 'Autonomi द्वारा पुष्टि: $count डेटा-मैप अपडेट किए गए';
+  }
+
+  @override
+  String updatedDatamapsAnnouncement(int count) {
+    return 'Autonomi नेटवर्क से $count डेटा-मैप अपडेट किए गए';
+  }
+
+  @override
+  String gatewaySyncFailedMessage(String error) {
+    return 'गेटवे सिंक विफल: $error';
+  }
+
+  @override
+  String navigatedIntoFolderAnnouncement(String folder) {
+    return 'फ़ोल्डर $folder में प्रवेश किया';
+  }
+
+  @override
+  String get navigatedUpToRootAnnouncement => 'रूट पर वापस ऊपर गए';
+
+  @override
+  String navigatedUpToPrefixAnnouncement(String prefix) {
+    return '$prefix पर ऊपर गए';
+  }
+
+  @override
+  String get navigatedToBucketRootAnnouncement => 'बकेट रूट पर पहुँचे';
+
+  @override
+  String navigatedToPrefixAnnouncement(String prefix) {
+    return '$prefix पर पहुँचे';
+  }
+
+  @override
+  String get folderAlreadyExistsSnackbar =>
+      'फ़ोल्डर पहले से मौजूद है या सिंक हो रहा है।';
+
+  @override
+  String get folderSpooledStatus =>
+      'फ़ोल्डर डिस्क पर स्पूल हुआ (पृष्ठभूमि में Autonomi कमिट जारी)';
+
+  @override
+  String datamapConfirmedStatus(String dataMap) {
+    return 'डेटा-मैप पुष्ट हुआ: $dataMap';
+  }
+
+  @override
+  String folderSpooledAnnouncement(String path) {
+    return 'फ़ोल्डर $path गेटवे पर स्पूल किया गया और पृष्ठभूमि में Autonomi पर कमिट हो रहा है';
+  }
+
+  @override
+  String folderCreatedWithDatamapAnnouncement(String path, String dataMap) {
+    return 'पुष्ट डेटा-मैप $dataMap के साथ फ़ोल्डर $path बनाया गया';
+  }
+
+  @override
+  String failedToSyncFolderMessage(String error) {
+    return 'फ़ोल्डर सिंक करने में विफल: $error';
+  }
+
+  @override
+  String folderAndItemsDeletedAnnouncement(String folderPrefix, int count) {
+    return 'फ़ोल्डर $folderPrefix और $count आइटम हटाए गए';
+  }
+
+  @override
+  String folderDeletedSnackbar(String folderPrefix, int count) {
+    return 'फ़ोल्डर $folderPrefix हटाया गया ($count आइटम निकाले गए)';
+  }
+
+  @override
+  String deleteFolderFailedMessage(String error) {
+    return 'फ़ोल्डर हटाना विफल रहा: $error';
+  }
+
+  @override
+  String objectUploadedToBucketAnnouncement(String key, String bucket) {
+    return 'ऑब्जेक्ट $key बकेट $bucket में अपलोड किया गया';
+  }
+
+  @override
+  String errorAddingObjectSnackbar(String error) {
+    return 'ऑब्जेक्ट जोड़ने में त्रुटि: $error';
+  }
+
+  @override
+  String scanningAndIndexingFolderAnnouncement(String baseDirName) {
+    return 'फ़ोल्डर $baseDirName को स्कैन और अनुक्रमित किया जा रहा है';
+  }
+
+  @override
+  String get dismissUpper => 'अनदेखा करें';
+
+  @override
+  String get retryUpper => 'पुनः प्रयास';
+
+  @override
+  String uploadPickerTitle(String target) {
+    return '$target में अपलोड करें';
+  }
+
+  @override
+  String get uploadPickerMessage =>
+      'अपलोड करने के लिए आइटम चुनें या क्रिप्टोग्राफ़िक पेलोड स्टूडियो खोलें';
+
+  @override
+  String get uploadFilesOptionTitle => 'फ़ाइलें अपलोड करें';
+
+  @override
+  String get uploadFilesOptionSubtitle =>
+      'अपलोड करने हेतु अपने डिवाइस से एक या अधिक फ़ाइलें चुनें';
+
+  @override
+  String get uploadFolderOptionTitle => 'फ़ोल्डर अपलोड करें';
+
+  @override
+  String get uploadFolderOptionSubtitle =>
+      'पूरी निर्देशिका को उप-फ़ोल्डरों सहित अपलोड करने के लिए चुनें';
+
+  @override
+  String get payloadStudioOptionTitle => 'क्रिप्टोग्राफ़िक पेलोड स्टूडियो';
+
+  @override
+  String get payloadStudioOptionSubtitle =>
+      'लाइव शैनन एन्ट्रॉपी मीटर, ChaCha20 एन्क्रिप्शन और चंक विभाजन';
+
+  @override
+  String downloadedObjectSnackbar(String key, String savedPath) {
+    return '$key को $savedPath में डाउनलोड किया गया';
+  }
+
+  @override
+  String downloadedObjectAnnouncement(String key, String savedPath) {
+    return '$key सफलतापूर्वक डाउनलोड निर्देशिका $savedPath में सहेजा गया';
+  }
+
+  @override
+  String downloadFailedSnackbar(String error) {
+    return 'डाउनलोड विफल: $error';
+  }
+
+  @override
+  String downloadFailedForObjectAnnouncement(String key, String error) {
+    return '$key का डाउनलोड विफल: $error';
+  }
+
+  @override
+  String get overwriteExistingFilesTitle => 'मौजूदा फ़ाइलें बदलें?';
+
+  @override
+  String overwriteExistingFilesMessage(int count, String path) {
+    return '$path में $count फ़ाइल(ें) पहले से मौजूद हैं और बदल दी जाएँगी। क्या आप सुनिश्चित हैं?';
+  }
+
+  @override
+  String get overwriteButton => 'बदलें';
+
+  @override
+  String get openFolderMenu => 'फ़ोल्डर खोलें';
+
+  @override
+  String get downloadFolderMenu => 'फ़ोल्डर डाउनलोड करें';
+
+  @override
+  String get deleteFolderMenu => 'फ़ोल्डर हटाएँ';
+
+  @override
+  String get downloadFileMenu => 'फ़ाइल डाउनलोड करें';
+
+  @override
+  String get inspectCoordinatesMenu => 'निर्देशांक जाँचें';
+
+  @override
+  String get deleteObjectMenu => 'ऑब्जेक्ट हटाएँ';
+
+  @override
+  String get storageObjectsRefreshedAnnouncement =>
+      'स्टोरेज ऑब्जेक्ट सूची ताज़ा की गई';
+
+  @override
+  String objectRemovedFromBucketAnnouncement(String key, String bucket) {
+    return 'बकेट $bucket से ऑब्जेक्ट $key हटा दिया गया';
+  }
+
+  @override
+  String get objectRemovedFromBucketSnackbar =>
+      'बकेट से ऑब्जेक्ट हटा दिया गया।';
+
+  @override
+  String failedToRemoveObjectAnnouncement(String key) {
+    return 'ऑब्जेक्ट $key हटाने में विफल';
+  }
+
+  @override
+  String failedToRemoveObjectKeySnackbar(String key) {
+    return 'ऑब्जेक्ट \"$key\" हटाने में विफल।';
+  }
+
+  @override
+  String failedToRemoveObjectError(String error) {
+    return 'ऑब्जेक्ट हटाने में विफल: $error';
+  }
+
+  @override
+  String get folderOptionsTooltip => 'फ़ोल्डर विकल्प';
+
+  @override
+  String folderTileSemantic(String displayName) {
+    return 'फ़ोल्डर $displayName। खोलने के लिए टैप करें। विकल्पों के लिए राइट-क्लिक करें।';
+  }
+
+  @override
+  String folderTileSubtitle(String folder) {
+    return 'फ़ोल्डर • S3 पथ उपसर्ग ($folder)';
+  }
+
+  @override
+  String optionsForFolderSemantic(String displayName) {
+    return 'फ़ोल्डर $displayName के विकल्प';
+  }
+
+  @override
+  String get optionsTooltip => 'विकल्प';
+
+  @override
+  String objectTileSemantic(String displayName, String key, String kbSize) {
+    return 'ऑब्जेक्ट $displayName, कुंजी $key, आकार $kbSize किलोबाइट, शून्य-ज्ञान एन्क्रिप्टेड। विकल्पों के लिए राइट-क्लिक करें।';
+  }
+
+  @override
+  String objectTileSubtitle(String kbSize, String key) {
+    return '$kbSize KB • Autonomi एन्क्रिप्टेड • $key';
+  }
+
+  @override
+  String get spooledBadgeTooltip =>
+      'डिस्क पर (स्पूल) • Autonomi कमिट की प्रतीक्षा में';
+
+  @override
+  String get spooledBadgeLabel => 'डिस्क पर (स्पूल)';
+
+  @override
+  String confirmedOnAutonomiTooltip(String dataMap) {
+    return 'Autonomi पर पुष्ट: $dataMap';
+  }
+
+  @override
+  String optionsForObjectSemantic(String displayName) {
+    return '$displayName के विकल्प';
+  }
+
+  @override
+  String get fastModeActiveSemantic =>
+      'फ़ास्ट मोड सक्रिय है। सिंक मोड पर बदलने के लिए टैप करें';
+
+  @override
+  String get syncModeActiveSemantic =>
+      'सिंक मोड सक्रिय है। फ़ास्ट मोड पर बदलने के लिए टैप करें';
+
+  @override
+  String get fastModeTooltip =>
+      'फ़ास्ट मोड: अपलोड तुरंत डिस्क पर स्पूल होते हैं (1-2 मि.से.) और पृष्ठभूमि में Autonomi पर कमिट होते हैं।';
+
+  @override
+  String get syncModeTooltip =>
+      'सिंक मोड: अपलोड लौटने से पहले विकेंद्रीकृत Autonomi कमिट की प्रतीक्षा करते हैं।';
+
+  @override
+  String get fastModeEnabledAnnouncement =>
+      'फ़ास्ट मोड सक्षम: अपलोड तुरंत डिस्क पर स्पूल होते हैं और पृष्ठभूमि में कमिट होते हैं';
+
+  @override
+  String get syncModeEnabledAnnouncement =>
+      'सिंक मोड सक्षम: अपलोड विकेंद्रीकृत Autonomi कमिट की प्रतीक्षा करते हैं';
+
+  @override
+  String get fastModeLabel => 'फ़ास्ट मोड';
+
+  @override
+  String get syncModeLabel => 'सिंक मोड';
+
+  @override
+  String get refreshObjectsSemantic => 'स्टोरेज ऑब्जेक्ट सूची ताज़ा करें';
+
+  @override
+  String get refreshObjectsTooltip => 'ऑब्जेक्ट सूची ताज़ा करें';
+
+  @override
+  String get uploadButton => 'अपलोड';
+
+  @override
+  String uploadToBucketTooltip(String bucket) {
+    return 'बकेट $bucket में अपलोड करें';
+  }
+
+  @override
+  String dropToUploadBanner(String target) {
+    return '$target में अपलोड करने के लिए यहाँ छोड़ें';
+  }
+
+  @override
+  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
+    return '$bucket में रूट सामग्री ($folderCount फ़ोल्डर, $fileCount फ़ाइलें)';
+  }
+
+  @override
+  String prefixContentsHeader(
+    String bucket,
+    String prefix,
+    int folderCount,
+    int fileCount,
+  ) {
+    return '$bucket/$prefix में सामग्री ($folderCount फ़ोल्डर, $fileCount फ़ाइलें)';
+  }
+
+  @override
+  String get dismissGatewaySyncErrorTooltip => 'गेटवे सिंक त्रुटि बंद करें';
+
+  @override
+  String get emptyFolderMessage =>
+      'यह फ़ोल्डर खाली है। फ़ाइलें/फ़ोल्डर यहाँ ड्रैग-एंड-ड्रॉप करें या नीचे अपलोड बटन का उपयोग करें।';
+
+  @override
+  String uploadedFilesToDiskStatus(int count) {
+    return '$count फ़ाइल(ें) डिस्क पर अपलोड हुईं (पृष्ठभूमि में Autonomi कमिट जारी)';
+  }
+
+  @override
+  String uploadedFilesIntoFolderStatus(int count, String folder) {
+    return '$folder में $count फ़ाइल(ें) अपलोड की गईं';
+  }
+
+  @override
+  String partialFolderUploadWarningSnackbar(
+    int uploaded,
+    int total,
+    int errorCount,
+    String lastError,
+  ) {
+    return '$total में से $uploaded फ़ाइलें अपलोड हुईं ($errorCount त्रुटियाँ; अंतिम: $lastError)';
+  }
+
+  @override
+  String uploadedFilesIntoPrefixSnackbar(int count, String prefix) {
+    return '\"$prefix\" में $count फ़ाइल(ें) अपलोड हुईं';
+  }
+
+  @override
+  String uploadedFilesIntoCurrentDirAnnouncement(int count) {
+    return 'वर्तमान निर्देशिका में $count फ़ाइल(ें) अपलोड की गईं';
+  }
+
+  @override
+  String filePickerUploadErrorSnackbar(String error) {
+    return 'फ़ाइल चयनकर्ता अपलोड त्रुटि: $error';
+  }
+
+  @override
+  String uploadedFolderIntoPrefixSnackbar(
+    String folder,
+    int count,
+    String prefix,
+  ) {
+    return 'फ़ोल्डर \"$folder\" ($count फ़ाइलें) \"$prefix\" में अपलोड किया गया';
+  }
+
+  @override
+  String uploadedFolderAnnouncement(String folder, int count) {
+    return '$count फ़ाइलों सहित फ़ोल्डर $folder अपलोड किया गया';
+  }
+
+  @override
+  String folderPickerUploadErrorSnackbar(String error) {
+    return 'फ़ोल्डर चयनकर्ता अपलोड त्रुटि: $error';
+  }
+
+  @override
+  String downloadedFolderSingleFileSnackbar(String folder, String path) {
+    return 'फ़ोल्डर \"$folder\" (1 फ़ाइल) $path में डाउनलोड किया गया';
+  }
+
+  @override
+  String downloadedFolderMultipleFilesSnackbar(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'फ़ोल्डर \"$folder\" ($count फ़ाइलें) $path में डाउनलोड किया गया';
+  }
+
+  @override
+  String downloadedFolderSuccessAnnouncement(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'फ़ोल्डर $folder ($count फ़ाइलें) सफलतापूर्वक $path में डाउनलोड किया गया';
+  }
+
+  @override
+  String downloadedFolderWarningSnackbar(
+    int downloaded,
+    String path,
+    int failed,
+    String error,
+  ) {
+    return '$path में $downloaded फ़ाइल(ें) डाउनलोड हुईं ($failed विफल: $error)';
+  }
+
+  @override
+  String downloadedFolderWarningAnnouncement(
+    int downloaded,
+    int failed,
+    String path,
+  ) {
+    return '$path में $downloaded फ़ाइलें डाउनलोड हुईं, $failed विफल रहीं';
+  }
+
+  @override
+  String failedToDownloadFolderSnackbar(String folder, String error) {
+    return 'फ़ोल्डर \"$folder\" डाउनलोड करने में विफल: $error';
+  }
+
+  @override
+  String failedToDownloadFolderAnnouncement(String folder, String error) {
+    return 'फ़ोल्डर $folder डाउनलोड करने में विफल: $error';
+  }
+
+  @override
+  String downloadedEmptyFolderSnackbar(String folder, String path) {
+    return 'खाली फ़ोल्डर \"$folder\" $path में डाउनलोड किया गया';
+  }
+
+  @override
+  String downloadedEmptyFolderAnnouncement(String folder, String path) {
+    return 'खाली फ़ोल्डर $folder $path में डाउनलोड किया गया';
+  }
+
+  @override
+  String downloadFolderFailedSnackbar(String error) {
+    return 'फ़ोल्डर डाउनलोड विफल: $error';
+  }
+
+  @override
+  String dropUploadFailedSnackbar(String error) {
+    return 'अपलोड विफल: $error';
+  }
+
+  @override
+  String dropUploadSuccessSnackbar(int count, String target) {
+    return '\"$target\" में सीधे $count आइटम अपलोड किए गए!';
+  }
+
+  @override
+  String dropUploadSuccessAnnouncement(int count, String target) {
+    return 'ड्रैग-एंड-ड्रॉप द्वारा $target में $count आइटम अपलोड किए गए';
+  }
+
+  @override
+  String get passphraseFeedbackEmpty =>
+      'पासफ़्रेज़ खाली है। शून्य-ज्ञान एन्क्रिप्शन के लिए मज़बूत पासफ़्रेज़ आवश्यक है।';
+
+  @override
+  String get passphraseFeedbackWeak =>
+      'कमज़ोर: पासफ़्रेज़ कम से कम 12 अक्षरों का होना चाहिए जिसमें अक्षर, अंक और प्रतीक शामिल हों।';
+
+  @override
+  String get passphraseFeedbackFair =>
+      'सामान्य: मध्यम सुरक्षा। अनुशंसित: प्रतीकों सहित 12+ अक्षर।';
+
+  @override
+  String get passphraseFeedbackGood =>
+      'अच्छा: आपके वॉल्ट के लिए मज़बूत शून्य-ज्ञान सुरक्षा।';
+
+  @override
+  String get passphraseFeedbackStrong =>
+      'मज़बूत: उत्कृष्ट उच्च-एन्ट्रॉपी क्रिप्टोग्राफ़िक पासफ़्रेज़।';
+
+  @override
+  String get presetOceanBlueName => 'ओशन ब्लू (Autonomi डिफ़ॉल्ट)';
+
+  @override
+  String get presetOceanBlueDesc =>
+      'उच्च पठनीयता के साथ S3nomi का विशिष्ट गहरा नीला और सियान रंग';
+
+  @override
+  String get presetForestEmeraldName => 'फ़ॉरेस्ट एमराल्ड';
+
+  @override
+  String get presetForestEmeraldDesc =>
+      'शांत उच्च कंट्रास्ट के साथ गहरा वन हरा रंग';
+
+  @override
+  String get presetNordicSlateName => 'नॉर्डिक स्लेट';
+
+  @override
+  String get presetNordicSlateDesc =>
+      'तटस्थ वास्तुशिल्प स्लेट और कूल स्टील रंग';
+
+  @override
+  String get presetSunsetAmberName => 'सनसेट एम्बर';
+
+  @override
+  String get presetSunsetAmberDesc =>
+      'उच्च कंट्रास्ट के साथ समृद्ध कांस्य और एम्बर रंग';
+
+  @override
+  String get presetRoyalPurpleName => 'रॉयल पर्पल';
+
+  @override
+  String get presetRoyalPurpleDesc => 'राजसी गहरा बैंगनी और लैवेंडर रंग';
+
+  @override
+  String get presetHighContrastMonoName => 'उच्च कंट्रास्ट मोनोक्रोम';
+
+  @override
+  String get presetHighContrastMonoDesc =>
+      'अत्यधिक सुगम्यता के लिए अधिकतम श्वेत-श्याम कंट्रास्ट';
+
+  @override
+  String bucketSelectorSemantic(String bucket) {
+    return 'सक्रिय स्टोरेज बकेट: $bucket';
+  }
+
+  @override
+  String get synchronizingWithAutonomiStatus =>
+      'Autonomi के साथ सिंक हो रहा है...';
+
+  @override
+  String uploadingFolderFileError(String fileName, String error) {
+    return '$fileName पर त्रुटि: $error';
+  }
+
+  @override
+  String get downloadedEmptyFolderStatus =>
+      'खाली फ़ोल्डर डाउनलोड किया गया (100%)';
+
+  @override
+  String downloadedWithFailuresStatus(int downloaded, int failed) {
+    return '$downloaded डाउनलोड हुए, $failed विफल';
+  }
+
+  @override
+  String get passphraseVaultKeyReady => 'वॉल्ट कुंजी तैयार है';
+
+  @override
+  String get passphraseFeedbackKeychainReady =>
+      '256-बिट Argon2id वॉल्ट कुंजी मेमोरी में अनलॉक है। केवल बदलने के लिए नया पासफ़्रेज़ दर्ज करें।';
+
+  @override
+  String get credentialPersistenceSectionTitle => 'OS कीचेन और वॉल्ट लॉक';
+
+  @override
+  String get rememberCredentialsTitle => 'OS कीचेन में S3 क्रेडेंशियल याद रखें';
+
+  @override
+  String get rememberCredentialsSubtitle =>
+      'सिस्टम कीचेन में एक्सेस कुंजी आईडी और गुप्त एक्सेस कुंजी सुरक्षित रखें';
+
+  @override
+  String get rememberVaultKeyTitle =>
+      'OS कीचेन में व्युत्पन्न वॉल्ट कुंजी याद रखें';
+
+  @override
+  String get rememberVaultKeySubtitle =>
+      'तेज़ अनलॉक के लिए टेनेंट-बद्ध 256-बिट कुंजी सहेजें (आपका सादा पासफ़्रेज़ कभी नहीं)';
+
+  @override
+  String get webKeychainUnavailableNotice =>
+      'गैर-संवेदनशील प्रोफ़ाइल और रूप-रंग सेटिंग्स स्थानीय रूप से सहेजी जाती हैं। गुप्त कुंजियाँ केवल मेमोरी में रहती हैं और कभी भी ब्राउज़र localStorage में नहीं लिखी जातीं।';
+
+  @override
+  String get desktopKeychainUnavailableNotice =>
+      'इस सत्र में OS कीचेन सेवा अनुपलब्ध है। सभी गुप्त कुंजियाँ केवल मेमोरी में रहेंगी।';
+
+  @override
+  String get lockVaultButton => 'वॉल्ट लॉक करें';
+
+  @override
+  String get lockVaultSemantic =>
+      'वॉल्ट लॉक करें और मेमोरी व कीचेन से एन्क्रिप्शन कुंजी मिटाएँ';
+
+  @override
+  String get forgetCredentialsButton => 'क्रेडेंशियल भूलें';
+
+  @override
+  String get forgetCredentialsSemantic =>
+      'OS कीचेन और मेमोरी से सहेजे गए S3 क्रेडेंशियल और वॉल्ट कुंजी हटाएँ';
+
+  @override
+  String get vaultLockedAnnouncement =>
+      'वॉल्ट लॉक हो गया और मेमोरी से एन्क्रिप्शन कुंजी मिटा दी गई।';
+
+  @override
+  String get credentialsForgottenAnnouncement =>
+      'सहेजे गए क्रेडेंशियल OS कीचेन और मेमोरी से हटा दिए गए।';
+
+  @override
+  String get defaultUploadDurabilityTitle => 'डिफ़ॉल्ट अपलोड स्थायित्व मोड';
+
+  @override
+  String get defaultUploadDurabilitySubtitle =>
+      'चुनें कि नए अपलोड पहले स्थानीय रूप से स्पूल हों या समकालिक Autonomi कमिट की प्रतीक्षा करें';
+
+  @override
+  String get showSecretKeyTooltip => 'गुप्त कुंजी दिखाएँ';
+
+  @override
+  String get hideSecretKeyTooltip => 'गुप्त कुंजी छिपाएँ';
+
+  @override
+  String get showSecretKeySemantic => 'AWS गुप्त एक्सेस कुंजी दिखाएँ';
+
+  @override
+  String get hideSecretKeySemantic => 'AWS गुप्त एक्सेस कुंजी छिपाएँ';
+
+  @override
+  String get secretKeyVisibleAnnouncement => 'AWS गुप्त एक्सेस कुंजी दिखाई गई';
+
+  @override
+  String get secretKeyHiddenAnnouncement => 'AWS गुप्त एक्सेस कुंजी छिपाई गई';
+
+  @override
+  String get showPassphraseTooltip => 'पासफ़्रेज़ दिखाएँ';
+
+  @override
+  String get hidePassphraseTooltip => 'पासफ़्रेज़ छिपाएँ';
+
+  @override
+  String get showPassphraseSemantic => 'मास्टर पासफ़्रेज़ दिखाएँ';
+
+  @override
+  String get hidePassphraseSemantic => 'मास्टर पासफ़्रेज़ छिपाएँ';
+
+  @override
+  String get passphraseVisibleAnnouncement => 'मास्टर पासफ़्रेज़ दिखाया गया';
+
+  @override
+  String get passphraseHiddenAnnouncement => 'मास्टर पासफ़्रेज़ छिपाया गया';
+
+  @override
+  String get confirmMasterPassphraseLabel =>
+      'मास्टर पासफ़्रेज़ की पुष्टि करें (नया वॉल्ट)';
+
+  @override
+  String get confirmMasterPassphraseSemantic =>
+      'नए शून्य-ज्ञान वॉल्ट को प्रारंभ करने हेतु मास्टर पासफ़्रेज़ पुष्टि इनपुट';
+
+  @override
+  String get confirmMasterPassphraseHelper =>
+      'इस वॉल्ट को प्रारंभ करने से पहले टाइपिंग त्रुटि न हो यह सुनिश्चित करने हेतु पासफ़्रेज़ दोबारा दर्ज करें';
+
+  @override
+  String get showConfirmPassphraseSemantic => 'पुष्टि पासफ़्रेज़ दिखाएँ';
+
+  @override
+  String get hideConfirmPassphraseSemantic => 'पुष्टि पासफ़्रेज़ छिपाएँ';
+
+  @override
+  String get confirmPassphraseVisibleAnnouncement =>
+      'पुष्टि पासफ़्रेज़ दिखाया गया';
+
+  @override
+  String get confirmPassphraseHiddenAnnouncement =>
+      'पुष्टि पासफ़्रेज़ छिपाया गया';
+
+  @override
+  String get defaultVaultLabel => 'डिफ़ॉल्ट';
+
+  @override
+  String newVaultConfirmPassphrasePrompt(String bucket) {
+    return '\"$bucket\" के लिए नया वॉल्ट मिला। वॉल्ट कुंजी कैनरी की पुष्टि और प्रारंभ करने हेतु नीचे अपना मास्टर पासफ़्रेज़ दोबारा दर्ज करें।';
+  }
+
+  @override
+  String get passphraseConfirmationMismatchError =>
+      'पासफ़्रेज़ मेल नहीं खाते। इस वॉल्ट को प्रारंभ करने के लिए बिल्कुल समान मास्टर पासफ़्रेज़ दोबारा दर्ज करें।';
+
+  @override
+  String get passphrasesMatchBadge => 'पासफ़्रेज़ मेल खाते हैं';
+
+  @override
+  String get passphrasesMismatchBadge => 'पासफ़्रेज़ मेल नहीं खाते';
+
+  @override
+  String get confirmPassphrasePendingBadge => 'पुष्टि आवश्यक';
+
+  @override
+  String get confirmAndInitializeVaultButton => 'पुष्टि करें और वॉल्ट बनाएँ';
+
+  @override
+  String get confirmAndInitializeVaultSemantic =>
+      'पासफ़्रेज़ की पुष्टि करें और शून्य-ज्ञान वॉल्ट प्रारंभ करें';
+
+  @override
+  String get diagnosticsSectionTitle => 'स्थानीय निदान (शून्य-टेलीमेट्री)';
+
+  @override
+  String get diagnosticsSectionSubtitle =>
+      'अनहैंडल की गई त्रुटियों को स्थानीय मेमोरी में साफ़ किया जाता है (सभी क्रेडेंशियल, कुंजियाँ और टोकन छिपाए जाते हैं) और कभी नेटवर्क पर नहीं भेजा जाता।';
+
+  @override
+  String diagnosticsCountBadge(int count) {
+    return '$count दर्ज घटनाएँ';
+  }
+
+  @override
+  String get diagnosticsEmptyMessage =>
+      'इस सत्र में कोई अनहैंडल फ़्रेमवर्क या एसिंक त्रुटि दर्ज नहीं हुई।';
+
+  @override
+  String get copyDiagnosticReportButton => 'रिपोर्ट कॉपी करें';
+
+  @override
+  String get copyDiagnosticReportSemantic =>
+      'संशोधित स्थानीय निदान रिपोर्ट क्लिपबोर्ड पर कॉपी करें';
+
+  @override
+  String get clearDiagnosticLogsButton => 'लॉग साफ़ करें';
+
+  @override
+  String get clearDiagnosticLogsSemantic =>
+      'मेमोरी से दर्ज स्थानीय निदान लॉग प्रविष्टियाँ साफ़ करें';
+
+  @override
+  String get diagnosticReportCopiedSnackbar =>
+      'संशोधित निदान रिपोर्ट क्लिपबोर्ड पर कॉपी की गई।';
+
+  @override
+  String get diagnosticReportCopiedAnnouncement =>
+      'संशोधित निदान रिपोर्ट क्लिपबोर्ड पर कॉपी की गई।';
+
+  @override
+  String get diagnosticLogsClearedAnnouncement =>
+      'स्थानीय निदान लॉग साफ़ किया गया।';
+
+  @override
+  String diagnosticEntrySemantic(
+    String id,
+    String source,
+    String timestamp,
+    String summary,
+  ) {
+    return '$timestamp पर $source से निदान घटना $id: $summary';
+  }
+
+  @override
+  String get devServerSandboxSectionTitle =>
+      'डेवलपर सैंडबॉक्स (स्थानीय --devnet)';
+
+  @override
+  String get devServerSandboxNotice =>
+      'केवल डेवलपर हेतु स्थानीय --devnet सैंडबॉक्स (OS अस्थायी निर्देशिका में s3nomi_srv_<port>)। ऐप बंद करने पर डेमन रुक जाता है और OS सफाई या सैंडबॉक्स रीसेट तक s3nomi.db व spool/ सुरक्षित रहते हैं।';
+
+  @override
+  String get resetLocalDevSandboxButton => 'डेव सैंडबॉक्स DB रीसेट करें';
+
+  @override
+  String get resetLocalDevSandboxSemantic =>
+      'स्थानीय डेवलपर सर्वर रोकें और उसका अस्थायी s3nomi.db डेटाबेस व spool निर्देशिका स्थायी रूप से हटाएँ';
+
+  @override
+  String get resetLocalDevSandboxDialogTitle =>
+      'स्थानीय डेवलपर सैंडबॉक्स रीसेट करें?';
+
+  @override
+  String resetLocalDevSandboxDialogBody(int port) {
+    return 'यह पोर्ट $port पर स्थानीय s3nomi डेमन को रोक देगा और उसके अस्थायी Fjall डेटाबेस (s3nomi.db) व spool निर्देशिका को स्थायी रूप से हटा देगा।';
+  }
+
+  @override
+  String get resetLocalDevSandboxConfirmButton => 'सैंडबॉक्स DB हटाएँ';
+
+  @override
+  String localDevSandboxResetSuccessStatus(int port) {
+    return 'पोर्ट $port पर स्थानीय डेवलपर सैंडबॉक्स रोका और रीसेट किया गया।';
+  }
+
+  @override
+  String get errorCancelled => 'स्थानांतरण रद्द किया गया';
+
+  @override
+  String get errorRateLimited =>
+      'S3 गेटवे दर सीमा पूरी हुई; कृपया थोड़ी देर बाद पुनः प्रयास करें';
+
+  @override
+  String get errorNotFound => 'अनुरोधित बकेट या ऑब्जेक्ट नहीं मिला';
+
+  @override
+  String get errorAlreadyExists => 'लक्ष्य फ़ाइल या बकेट पहले से मौजूद है';
+
+  @override
+  String get errorObjectTooLargeForBuffer =>
+      'ऑब्जेक्ट मेमोरी बफ़र सीमा से बड़ा है; इसके बजाय स्ट्रीमिंग स्थानांतरण का उपयोग करें';
+
+  @override
+  String get errorStreamInterrupted =>
+      'पूरा होने से पहले नेटवर्क स्ट्रीम बाधित हो गई';
+
+  @override
+  String get errorAeadDecryptionFailed =>
+      'शून्य-ज्ञान AEAD प्रमाणीकरण विफल; अपना वॉल्ट पासफ़्रेज़ और टेनेंट आईडी जाँचें';
+
+  @override
+  String get errorVaultPassphraseMismatch =>
+      'वॉल्ट पासफ़्रेज़ इस एन्क्रिप्टेड बकेट से मेल नहीं खाता';
+
+  @override
+  String get errorVaultTenantMismatch =>
+      'वॉल्ट टेनेंट आईडी इस एन्क्रिप्टेड बकेट से मेल नहीं खाती';
+
+  @override
+  String get errorTenantIdMismatch =>
+      'कॉन्फ़िगर की गई टेनेंट आईडी इन S3 गेटवे क्रेडेंशियल्स से मेल नहीं खाती';
+
+  @override
+  String get errorTenantIdCaseMismatch =>
+      'टेनेंट आईडी के बड़े/छोटे अक्षर इन S3 गेटवे क्रेडेंशियल्स से मेल नहीं खाते';
+
+  @override
+  String get errorInsecureEndpoint =>
+      'रिमोट सादा HTTP एंडपॉइंट अवरुद्ध; HTTPS या लूपबैक आवश्यक है';
+
+  @override
+  String get errorInvalidEndpoint => 'अमान्य S3 गेटवे एंडपॉइंट URL';
+
+  @override
+  String get errorInvalidBucketName => 'अमान्य S3 बकेट नाम';
+
+  @override
+  String get errorInvalidObjectKey => 'अमान्य S3 ऑब्जेक्ट कुंजी';
+
+  @override
+  String get errorInvalidTenantName => 'अमान्य टेनेंट आईडी';
+
+  @override
+  String get errorMissingVaultKey =>
+      'शून्य-ज्ञान एन्क्रिप्शन और डिक्रिप्शन के लिए वॉल्ट पासफ़्रेज़ आवश्यक है';
+
+  @override
+  String get errorAuthFailed => 'S3 गेटवे प्रमाणीकरण या प्राधिकरण विफल';
+
+  @override
+  String get errorCorsHeaderMissing =>
+      'रिवर्स प्रॉक्सी द्वारा आवश्यक S3nomi CORS प्रतिक्रिया हेडर उजागर नहीं किए गए हैं';
+
+  @override
+  String get errorFilesystemSecurity =>
+      'स्थानीय फ़ाइल-सिस्टम सुरक्षा नीति ने लक्ष्य पथ को अस्वीकार कर दिया';
+
+  @override
+  String get errorLocalDaemon => 'स्थानीय S3nomi डेमन संचालन विफल रहा';
+
+  @override
+  String get errorInternal => 'अप्रत्याशित S3nomi संचालन त्रुटि';
+
+  @override
+  String get languageSectionTitle => 'भाषा';
+
+  @override
+  String get languagePrefSystemTitle => 'सिस्टम (स्वतः)';
+
+  @override
+  String languagePrefSystemSubtitle(String resolvedLanguage) {
+    return 'प्लेटफ़ॉर्म सिस्टम भाषा प्राथमिकताओं का पालन करें (सक्रिय: $resolvedLanguage)';
+  }
+
+  @override
+  String get languagePrefEnglishTitle => 'English';
+
+  @override
+  String get languagePrefEnglishSubtitle => 'अंग्रेज़ी (अंतरराष्ट्रीय)';
+
+  @override
+  String get languagePrefSpanishTitle => 'Español';
+
+  @override
+  String get languagePrefSpanishSubtitle => 'स्पेनिश';
+
+  @override
+  String get languagePrefArabicTitle => 'العربية';
+
+  @override
+  String get languagePrefArabicSubtitle => 'अरबी (दाएँ-से-बाएँ)';
+
+  @override
+  String get languagePrefMandarinTitle => '中文';
+
+  @override
+  String get languagePrefMandarinSubtitle => 'मैंडरिन चीनी';
+
+  @override
+  String get languagePrefRussianTitle => 'Русский';
+
+  @override
+  String get languagePrefRussianSubtitle => 'रूसी';
+
+  @override
+  String get languagePrefHindiTitle => 'हिन्दी';
+
+  @override
+  String get languagePrefHindiSubtitle => 'हिन्दी';
+
+  @override
+  String languageChangedAnnouncement(String language) {
+    return 'प्रदर्शन भाषा बदलकर $language की गई';
+  }
+
+  @override
+  String get wcagAaaRating => 'WCAG AAA';
+
+  @override
+  String get wcagAaaMaximumRating => 'WCAG AAA (अधिकतम)';
+
+  @override
+  String get gatewayConnectedSpoolActiveStatus =>
+      'S3nomi गेटवे से कनेक्ट हो गया! स्पूल कैश सक्रिय है।';
+
+  @override
+  String get gatewayConnectedCredentialsVerifiedStatus =>
+      'S3nomi गेटवे से कनेक्ट हो गया! S3 क्रेडेंशियल सत्यापित हुए।';
+
+  @override
+  String get gatewayConnectedMetricsRestrictedStatus =>
+      'S3nomi गेटवे से कनेक्ट हो गया! S3 क्रेडेंशियल सत्यापित (मेट्रिक्स टेलीमेट्री प्रतिबंधित)।';
+
+  @override
+  String gatewayHttpErrorStatusDetail(String statusCode) {
+    return 'गेटवे ने HTTP त्रुटि स्थिति लौटाई: $statusCode';
+  }
+
+  @override
+  String get gatewayMetricsNotConfirmedDetail =>
+      'होस्ट से कनेक्ट हुआ, लेकिन S3nomi मेट्रिक्स की पुष्टि नहीं हुई।';
+
+  @override
+  String localServerAlreadyActiveDetail(String port) {
+    return 'पोर्ट $port पर S3nomi सर्वर पहले से सक्रिय है';
+  }
+
+  @override
+  String localServerDaemonActiveDetail(String port, String pid) {
+    return 'पोर्ट $port पर S3nomi डेमन सक्रिय है (PID $pid)';
+  }
+}

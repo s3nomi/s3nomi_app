@@ -26,6 +26,8 @@ const Set<String> _excludedStaticReceivers = {
   'AppDesignSystem',
   'AppThemeMode',
   'AppColorPreset',
+  'AppScreenLayoutPreference',
+  'AppLanguagePreference',
   'PresetTheme',
   'PassphraseRating',
   'BucketVaultStatus',
@@ -424,32 +426,44 @@ void main() {
       expect(sampleRefs, isNot(contains('cancelled')));
       expect(sampleRefs, isNot(contains('bareVarInterp')));
 
-      final enJson = jsonDecode(
-        File('lib/src/l10n/app_en.arb').readAsStringSync(),
-      ) as Map<String, dynamic>;
-      final esJson = jsonDecode(
-        File('lib/src/l10n/app_es.arb').readAsStringSync(),
-      ) as Map<String, dynamic>;
-
-      expect(enJson['@@locale'], equals('en'));
-      expect(esJson['@@locale'], equals('es'));
+      const supportedCodes = <String>['en', 'es', 'ar', 'zh', 'ru', 'hi'];
+      final arbByLang = <String, Map<String, dynamic>>{
+        for (final code in supportedCodes)
+          code: jsonDecode(
+            File('lib/src/l10n/app_$code.arb').readAsStringSync(),
+          ) as Map<String, dynamic>,
+      };
+      final enJson = arbByLang['en']!;
+      for (final code in supportedCodes) {
+        expect(arbByLang[code]!['@@locale'], equals(code));
+      }
 
       final enKeys = enJson.keys.where((k) => !k.startsWith('@')).toList();
-      final esKeys = esJson.keys.where((k) => !k.startsWith('@')).toList();
+      expect(enKeys.length, equals(464));
 
-      // 1. Exact key-set AND key-order parity between app_en.arb and app_es.arb
-      expect(enKeys.toSet(), equals(esKeys.toSet()));
-      expect(enKeys, orderedEquals(esKeys));
-      expect(enKeys.length, equals(439));
+      // 1. Exact key-set AND key-order parity across all 6 ARB files (en, es, ar, zh, ru, hi)
+      for (final code in supportedCodes.skip(1)) {
+        final langKeys = arbByLang[code]!.keys
+            .where((k) => !k.startsWith('@'))
+            .toList();
+        expect(
+          langKeys.toSet(),
+          equals(enKeys.toSet()),
+          reason: 'Key-set mismatch between app_en.arb and app_$code.arb',
+        );
+        expect(
+          langKeys,
+          orderedEquals(enKeys),
+          reason: 'Key-order mismatch between app_en.arb and app_$code.arb',
+        );
+      }
 
-      // 2. 100% @<key> metadata with non-empty, unique, meaningful descriptions + placeholder parity
+      // 2. 100% @<key> metadata with non-empty, unique, meaningful descriptions + placeholder parity across all 6 locales
       final placeholderPattern = RegExp(r'\{([A-Za-z0-9_]+)\}');
       final seenDescriptions = <String, String>{};
       for (final key in enKeys) {
         final enVal = enJson[key] as String;
-        final esVal = esJson[key] as String;
         expect(enVal.trim(), isNotEmpty, reason: 'Empty EN value on $key');
-        expect(esVal.trim(), isNotEmpty, reason: 'Empty ES value on $key');
 
         final meta = enJson['@$key'];
         expect(
@@ -482,15 +496,23 @@ void main() {
             .allMatches(enVal)
             .map((m) => m.group(1)!)
             .toSet();
-        final esPlaceholders = placeholderPattern
-            .allMatches(esVal)
-            .map((m) => m.group(1)!)
-            .toSet();
-        expect(
-          esPlaceholders,
-          equals(enPlaceholders),
-          reason: 'Placeholder mismatch between EN and ES on $key',
-        );
+        for (final code in supportedCodes.skip(1)) {
+          final langVal = arbByLang[code]![key] as String;
+          expect(
+            langVal.trim(),
+            isNotEmpty,
+            reason: 'Empty $code value on $key',
+          );
+          final langPlaceholders = placeholderPattern
+              .allMatches(langVal)
+              .map((m) => m.group(1)!)
+              .toSet();
+          expect(
+            langPlaceholders,
+            equals(enPlaceholders),
+            reason: 'Placeholder mismatch between EN and $code on $key',
+          );
+        }
 
         final metaPlaceholders = metaMap['placeholders'];
         if (enPlaceholders.isEmpty) {
@@ -542,18 +564,28 @@ void main() {
         reason: 'Found unreferenced dead ARB keys: $unreferencedArbKeys',
       );
 
-      // 4. Mandatory security & UX guardrails
+      // 4. Mandatory security & UX guardrails across all 6 languages
+      expect(
+        AppLocalizations.supportedLocales.map((l) => l.languageCode).toSet(),
+        equals(supportedCodes.toSet()),
+      );
       final en = lookupAppLocalizations(const Locale('en'));
       final es = lookupAppLocalizations(const Locale('es'));
+      final ar = lookupAppLocalizations(const Locale('ar'));
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      final ru = lookupAppLocalizations(const Locale('ru'));
+      final hi = lookupAppLocalizations(const Locale('hi'));
 
-      expect(es.navBucketsShort, isNotEmpty);
-      expect(es.navBucketsShort, isNot(equals('Buckets')));
       expect(es.navBucketsShort, equals('Cubos'));
+      expect(ar.navBucketsShort, isNot(equals('Buckets')));
+      expect(zh.navBucketsShort, isNot(equals('Buckets')));
+      expect(ru.navBucketsShort, isNot(equals('Buckets')));
+      expect(hi.navBucketsShort, isNot(equals('Buckets')));
 
-      expect(en.zeroKnowledgeNotice, contains('PII/PHI'));
-      expect(es.zeroKnowledgeNotice, contains('PII/PHI'));
-      expect(en.objectKeyMetadataWarningHelper, contains('PII/PHI'));
-      expect(es.objectKeyMetadataWarningHelper, contains('PII/PHI'));
+      for (final l10n in <AppLocalizations>[en, es, ar, zh, ru, hi]) {
+        expect(l10n.zeroKnowledgeNotice, contains('PII/PHI'));
+        expect(l10n.objectKeyMetadataWarningHelper, contains('PII/PHI'));
+      }
       expect(
         en.synchronizingWithAutonomiStatus,
         equals('Synchronizing with Autonomi...'),
@@ -568,10 +600,44 @@ void main() {
           'This is plaintext company data that must never be sent in the clear.',
         ),
       );
-      expect(
-        es.payloadStudioSamplePlaintext,
-        isNot(equals(en.payloadStudioSamplePlaintext)),
-      );
+      for (final l10n in <AppLocalizations>[es, ar, zh, ru, hi]) {
+        expect(
+          l10n.payloadStudioSamplePlaintext,
+          isNot(equals(en.payloadStudioSamplePlaintext)),
+        );
+        expect(
+          l10n.wcagAaaMaximumRating,
+          isNot(equals(en.wcagAaaMaximumRating)),
+        );
+        expect(
+          ConnectionAuthController.localizeGatewayStatusMessage(
+            l10n,
+            'Connected to S3nomi Gateway! Spool cache active.',
+          ),
+          equals(l10n.gatewayConnectedSpoolActiveStatus),
+        );
+        expect(
+          ConnectionAuthController.localizeGatewayStatusMessage(
+            l10n,
+            'Gateway returned HTTP error status: 502',
+          ),
+          equals(l10n.gatewayHttpErrorStatusDetail('502')),
+        );
+        expect(
+          ConnectionAuthController.localizeLocalServerMessage(
+            l10n,
+            'S3nomi daemon active on port 9120 (PID 4242)',
+          ),
+          equals(l10n.localServerDaemonActiveDetail('9120', '4242')),
+        );
+        expect(
+          ConnectionAuthController.localizeLocalServerMessage(
+            l10n,
+            'custom-mock-daemon-status',
+          ),
+          equals('custom-mock-daemon-status'),
+        );
+      }
     });
   });
 
@@ -586,8 +652,10 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final en = lookupAppLocalizations(const Locale('en'));
-        final es = lookupAppLocalizations(const Locale('es'));
+        final allLocalePairs = <(Locale, AppLocalizations)>[
+          for (final locale in s3nomiSupportedLocales)
+            (locale, lookupAppLocalizations(locale)),
+        ];
 
         final coveredPhases = <FolderTransferPhase>{};
 
@@ -779,10 +847,7 @@ void main() {
           ];
 
           for (final shell in shellConfigs) {
-            for (final (locale, l10n) in [
-              (const Locale('en'), en),
-              (const Locale('es'), es),
-            ]) {
+            for (final (locale, l10n) in allLocalePairs) {
               await tester.pumpWidget(
                 _buildLocalizedHarness(
                   locale: locale,
@@ -860,6 +925,7 @@ void main() {
             error: S3nomiError(code: S3nomiErrorCode.notFound, message: ''),
           ),
         );
+        final es = lookupAppLocalizations(const Locale('es'));
         await tester.pumpWidget(
           _buildLocalizedHarness(
             locale: const Locale('es'),
@@ -902,10 +968,7 @@ void main() {
           equals(FolderTransferPhase.preparing),
         );
 
-        for (final (locale, l10n) in [
-          (const Locale('en'), en),
-          (const Locale('es'), es),
-        ]) {
+        for (final (locale, l10n) in allLocalePairs) {
           await tester.pumpWidget(
             _buildLocalizedHarness(
               locale: locale,
@@ -974,10 +1037,7 @@ void main() {
           deletedFiles: 1,
           phase: FolderTransferPhase.failed,
         );
-        for (final (locale, l10n) in [
-          (const Locale('en'), en),
-          (const Locale('es'), es),
-        ]) {
+        for (final (locale, l10n) in allLocalePairs) {
           await tester.pumpWidget(
             _buildLocalizedHarness(
               locale: locale,
@@ -1170,14 +1230,17 @@ void main() {
       },
     );
 
-    test('ConnectionAuthController localizes defaultVaultLabel when bucket is empty on uninitialized vault in EN & ES', () async {
-      final en = lookupAppLocalizations(const Locale('en'));
-      final es = lookupAppLocalizations(const Locale('es'));
-
-      for (final (l10n, expectedVaultLabel) in [
-        (en, 'default'),
-        (es, 'predeterminada'),
-      ]) {
+    test('ConnectionAuthController localizes defaultVaultLabel when bucket is empty on uninitialized vault across all 6 languages', () async {
+      for (final locale in s3nomiSupportedLocales) {
+        final l10n = lookupAppLocalizations(locale);
+        final expectedVaultLabel = l10n.defaultVaultLabel;
+        if (locale.languageCode == 'en') {
+          expect(expectedVaultLabel, equals('default'));
+        } else if (locale.languageCode == 'es') {
+          expect(expectedVaultLabel, equals('predeterminada'));
+        } else {
+          expect(expectedVaultLabel, isNot(equals('default')));
+        }
         final fakeSession = _EmptyBucketUninitializedSession(
           ConnectionConfig(
             endpoint: mockServer.endpoint,
@@ -1208,7 +1271,7 @@ void main() {
         expect(auth.awaitingNewVaultConfirmation, isTrue);
         expect(auth.isConfirmPromptBanner, isTrue);
         expect(auth.statusMessage, equals(expectedPrompt));
-        expect(auth.statusMessage, contains('"$expectedVaultLabel"'));
+        expect(auth.statusMessage, contains(expectedVaultLabel));
         expect(announced.last, equals(expectedPrompt));
       }
     });

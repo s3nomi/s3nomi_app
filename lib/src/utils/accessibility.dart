@@ -1,25 +1,75 @@
 import 'dart:async' show unawaited;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter/semantics.dart';
 
+import '../l10n/app_language.dart';
+
 /// Helper utility for accessible screen reader announcements and semantic events.
-/// Uses the modern multi-window compatible [SemanticsService.sendAnnouncement].
+/// Uses the modern multi-window compatible [SemanticsService.sendAnnouncement]
+/// and attaches explicit BCP-47 [LocaleStringAttribute] metadata so VoiceOver,
+/// TalkBack, Orca, NVDA/JAWS, and Web ARIA screen readers switch voices/phonetics
+/// for the active UI language (`en`, `es`, `ar`, `zh`, `ru`, `hi`).
 class AppAccessibility {
   const AppAccessibility._();
+
+  /// Builds an [AttributedString] tagged with [LocaleStringAttribute] for [context]'s
+  /// active [Locale] (falling back to [fallbackLocale] or the platform system locale).
+  static AttributedString attributed(
+    BuildContext context,
+    String text, {
+    Locale? fallbackLocale,
+  }) {
+    if (text.isEmpty) {
+      return AttributedString(text);
+    }
+    final locale =
+        Localizations.maybeLocaleOf(context) ??
+        fallbackLocale ??
+        resolveSystemLocale(WidgetsBinding.instance.platformDispatcher.locales);
+    return AttributedString(
+      text,
+      attributes: <StringAttribute>[
+        LocaleStringAttribute(
+          range: TextRange(start: 0, end: text.length),
+          locale: locale,
+        ),
+      ],
+    );
+  }
+
+  /// Nullable convenience wrapper around [attributed].
+  static AttributedString? maybeAttributed(
+    BuildContext context,
+    String? text, {
+    Locale? fallbackLocale,
+  }) {
+    if (text == null) return null;
+    return attributed(context, text, fallbackLocale: fallbackLocale);
+  }
 
   static void announce(
     BuildContext context,
     String message, {
     Assertiveness assertiveness = Assertiveness.polite,
-    TextDirection textDirection = TextDirection.ltr,
+    TextDirection? textDirection,
+    Locale? localeOverride,
   }) {
     final view = View.maybeOf(context);
     if (view != null) {
+      final effectiveLocale =
+          localeOverride ?? Localizations.maybeLocaleOf(context);
+      final effectiveDirection =
+          textDirection ??
+          (localeOverride != null
+              ? textDirectionForLocale(localeOverride)
+              : Directionality.maybeOf(context)) ??
+          textDirectionForLocale(effectiveLocale);
       unawaited(
         SemanticsService.sendAnnouncement(
           view,
           message,
-          textDirection,
+          effectiveDirection,
           assertiveness: assertiveness,
         ),
       );

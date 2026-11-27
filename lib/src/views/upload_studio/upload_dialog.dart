@@ -436,7 +436,10 @@ class _UploadDialogState extends State<UploadDialog> {
                             ),
                             Semantics(
                               button: true,
-                              label: l10n.closeUploadDialogSemantic,
+                              attributedLabel: AppAccessibility.attributed(
+                                context,
+                                l10n.closeUploadDialogSemantic,
+                              ),
                               child: IconButton(
                                 key: AppKeys.btnCloseUploadDialog,
                                 icon: const Icon(Icons.close),
@@ -453,7 +456,10 @@ class _UploadDialogState extends State<UploadDialog> {
                         const Divider(),
                         const SizedBox(height: 12),
                         Semantics(
-                          label: l10n.objectKeyNameSemantic,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            l10n.objectKeyNameSemantic,
+                          ),
                           textField: true,
                           child: TextField(
                             key: AppKeys.inputObjectName,
@@ -474,7 +480,10 @@ class _UploadDialogState extends State<UploadDialog> {
                         ),
                         const SizedBox(height: 16),
                         Semantics(
-                          label: l10n.payloadDataSemantic,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            l10n.payloadDataSemantic,
+                          ),
                           textField: true,
                           child: TextField(
                             key: AppKeys.inputPayloadContent,
@@ -488,17 +497,26 @@ class _UploadDialogState extends State<UploadDialog> {
                               labelText: l10n.payloadDataLabel,
                               border: const OutlineInputBorder(),
                               suffixIcon: _studio.isExternalPayloadLoaded
-                                  ? IconButton(
-                                      key: AppKeys.btnClearExternalPayload,
-                                      tooltip: l10n.clearExternalPayloadTooltip,
-                                      constraints: const BoxConstraints(
-                                        minWidth: 48,
-                                        minHeight: 48,
+                                  ? Semantics(
+                                      button: true,
+                                      attributedLabel:
+                                          AppAccessibility.attributed(
+                                            context,
+                                            l10n.clearExternalPayloadTooltip,
+                                          ),
+                                      child: IconButton(
+                                        key: AppKeys.btnClearExternalPayload,
+                                        tooltip:
+                                            l10n.clearExternalPayloadTooltip,
+                                        constraints: const BoxConstraints(
+                                          minWidth: 48,
+                                          minHeight: 48,
+                                        ),
+                                        icon: const Icon(Icons.clear),
+                                        onPressed: isBusy
+                                            ? null
+                                            : _handleClearExternalPayload,
                                       ),
-                                      icon: const Icon(Icons.clear),
-                                      onPressed: isBusy
-                                          ? null
-                                          : _handleClearExternalPayload,
                                     )
                                   : null,
                             ),
@@ -535,7 +553,10 @@ class _UploadDialogState extends State<UploadDialog> {
                           children: [
                             Semantics(
                               button: true,
-                              label: l10n.cancelUploadSemantic,
+                              attributedLabel: AppAccessibility.attributed(
+                                context,
+                                l10n.cancelUploadSemantic,
+                              ),
                               child: TextButton(
                                 key: AppKeys.btnCancelUpload,
                                 style: TextButton.styleFrom(
@@ -547,9 +568,12 @@ class _UploadDialogState extends State<UploadDialog> {
                             ),
                             Semantics(
                               button: true,
-                              label: _studio.isEntropyValid
-                                  ? l10n.commitUploadSemantic
-                                  : l10n.cannotUploadEntropyBelowThresholdSemantic,
+                              attributedLabel: AppAccessibility.attributed(
+                                context,
+                                _studio.isEntropyValid
+                                    ? l10n.commitUploadSemantic
+                                    : l10n.cannotUploadEntropyBelowThresholdSemantic,
+                              ),
                               child: ElevatedButton(
                                 key: AppKeys.btnSubmitUpload,
                                 onPressed: (_studio.isEntropyValid && !isBusy)

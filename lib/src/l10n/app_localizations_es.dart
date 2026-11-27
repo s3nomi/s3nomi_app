@@ -265,16 +265,17 @@ class AppLocalizationsEs extends AppLocalizations {
   String get defaultBucketLabel => 'Bucket Predeterminado';
 
   @override
-  String get awsAccessKeySemantic => 'Entrada de AWS Access Key ID';
+  String get awsAccessKeySemantic => 'Entrada de ID de clave de acceso de AWS';
 
   @override
-  String get awsAccessKeyLabel => 'AWS Access Key ID';
+  String get awsAccessKeyLabel => 'ID de Clave de Acceso de AWS';
 
   @override
-  String get awsSecretKeySemantic => 'Entrada de AWS Secret Access Key';
+  String get awsSecretKeySemantic =>
+      'Entrada de clave de acceso secreta de AWS';
 
   @override
-  String get awsSecretKeyLabel => 'AWS Secret Access Key';
+  String get awsSecretKeyLabel => 'Clave de Acceso Secreta de AWS';
 
   @override
   String get masterPassphraseSemantic =>
@@ -1825,4 +1826,93 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get errorInternal => 'Error inesperado en la operación de S3nomi';
+
+  @override
+  String get languageSectionTitle => 'Idioma';
+
+  @override
+  String get languagePrefSystemTitle => 'Sistema (Automático)';
+
+  @override
+  String languagePrefSystemSubtitle(String resolvedLanguage) {
+    return 'Seguir las preferencias de idioma del sistema (Activo: $resolvedLanguage)';
+  }
+
+  @override
+  String get languagePrefEnglishTitle => 'English';
+
+  @override
+  String get languagePrefEnglishSubtitle => 'Inglés (Internacional)';
+
+  @override
+  String get languagePrefSpanishTitle => 'Español';
+
+  @override
+  String get languagePrefSpanishSubtitle => 'Español (Internacional)';
+
+  @override
+  String get languagePrefArabicTitle => 'العربية';
+
+  @override
+  String get languagePrefArabicSubtitle => 'Árabe (de derecha a izquierda)';
+
+  @override
+  String get languagePrefMandarinTitle => '中文';
+
+  @override
+  String get languagePrefMandarinSubtitle => 'Chino mandarín';
+
+  @override
+  String get languagePrefRussianTitle => 'Русский';
+
+  @override
+  String get languagePrefRussianSubtitle => 'Ruso';
+
+  @override
+  String get languagePrefHindiTitle => 'हिन्दी';
+
+  @override
+  String get languagePrefHindiSubtitle => 'Hindi';
+
+  @override
+  String languageChangedAnnouncement(String language) {
+    return 'Idioma de visualización cambiado a $language';
+  }
+
+  @override
+  String get wcagAaaRating => 'WCAG AAA';
+
+  @override
+  String get wcagAaaMaximumRating => 'WCAG AAA (Máximo)';
+
+  @override
+  String get gatewayConnectedSpoolActiveStatus =>
+      '¡Conectado a la pasarela S3nomi! Caché de spool activa.';
+
+  @override
+  String get gatewayConnectedCredentialsVerifiedStatus =>
+      '¡Conectado a la pasarela S3nomi! Credenciales S3 verificadas.';
+
+  @override
+  String get gatewayConnectedMetricsRestrictedStatus =>
+      '¡Conectado a la pasarela S3nomi! Credenciales S3 verificadas (telemetría de métricas restringida).';
+
+  @override
+  String gatewayHttpErrorStatusDetail(String statusCode) {
+    return 'La pasarela devolvió el estado de error HTTP: $statusCode';
+  }
+
+  @override
+  String get gatewayMetricsNotConfirmedDetail =>
+      'Conectado al host, pero las métricas de S3nomi no se confirmaron.';
+
+  @override
+  String localServerAlreadyActiveDetail(String port) {
+    return 'El servidor S3nomi ya está activo en el puerto $port';
+  }
+
+  @override
+  String localServerDaemonActiveDetail(String port, String pid) {
+    return 'Demonio S3nomi activo en el puerto $port (PID $pid)';
+  }
 }

@@ -2723,5 +2723,133 @@
   "errorInternal": "Unexpected S3nomi operation error",
   "@errorInternal": {
     "description": "Localized fallback summary for S3nomiErrorCode.internal when an unexpected runtime or FFI error occurs."
+  },
+  "languageSectionTitle": "Language",
+  "@languageSectionTitle": {
+    "description": "Section header for selecting the application display language in settings."
+  },
+  "languagePrefSystemTitle": "System (Auto)",
+  "@languagePrefSystemTitle": {
+    "description": "Option title for automatically matching the host platform system language preference."
+  },
+  "languagePrefSystemSubtitle": "Follow platform system language preferences (Active: {resolvedLanguage})",
+  "@languagePrefSystemSubtitle": {
+    "description": "Subtitle showing which supported language is currently resolved from platform preferences.",
+    "placeholders": {
+      "resolvedLanguage": {
+        "type": "String"
+      }
+    }
+  },
+  "languagePrefEnglishTitle": "English",
+  "@languagePrefEnglishTitle": {
+    "description": "Native autonym option title for selecting English as the display language."
+  },
+  "languagePrefEnglishSubtitle": "English (International)",
+  "@languagePrefEnglishSubtitle": {
+    "description": "Localized subtitle describing the English display language option in settings."
+  },
+  "languagePrefSpanishTitle": "Español",
+  "@languagePrefSpanishTitle": {
+    "description": "Native autonym option title for selecting Spanish as the display language."
+  },
+  "languagePrefSpanishSubtitle": "Spanish",
+  "@languagePrefSpanishSubtitle": {
+    "description": "Localized subtitle describing the Spanish display language option in settings."
+  },
+  "languagePrefArabicTitle": "العربية",
+  "@languagePrefArabicTitle": {
+    "description": "Native autonym option title for selecting Arabic as the display language."
+  },
+  "languagePrefArabicSubtitle": "Arabic (Right-to-Left)",
+  "@languagePrefArabicSubtitle": {
+    "description": "Localized subtitle describing the Arabic right-to-left display language option."
+  },
+  "languagePrefMandarinTitle": "中文",
+  "@languagePrefMandarinTitle": {
+    "description": "Native autonym option title for selecting Mandarin Chinese as the display language."
+  },
+  "languagePrefMandarinSubtitle": "Mandarin Chinese",
+  "@languagePrefMandarinSubtitle": {
+    "description": "Localized subtitle describing the Mandarin Chinese display language option in settings."
+  },
+  "languagePrefRussianTitle": "Русский",
+  "@languagePrefRussianTitle": {
+    "description": "Native autonym option title for selecting Russian as the display language."
+  },
+  "languagePrefRussianSubtitle": "Russian",
+  "@languagePrefRussianSubtitle": {
+    "description": "Localized subtitle describing the Russian display language option in settings."
+  },
+  "languagePrefHindiTitle": "हिन्दी",
+  "@languagePrefHindiTitle": {
+    "description": "Native autonym option title for selecting Hindi as the display language."
+  },
+  "languagePrefHindiSubtitle": "Hindi",
+  "@languagePrefHindiSubtitle": {
+    "description": "Localized subtitle describing the Hindi display language option in settings."
+  },
+  "languageChangedAnnouncement": "Switched display language to {language}",
+  "@languageChangedAnnouncement": {
+    "description": "Screen reader announcement spoken when the user changes the display language.",
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "wcagAaaRating": "WCAG AAA",
+  "@wcagAaaRating": {
+    "description": "Contrast compliance badge label for standard WCAG AAA accessible color presets."
+  },
+  "wcagAaaMaximumRating": "WCAG AAA (Maximum)",
+  "@wcagAaaMaximumRating": {
+    "description": "Contrast compliance badge label for the maximum-contrast monochrome color preset."
+  },
+  "gatewayConnectedSpoolActiveStatus": "Connected to S3nomi Gateway! Spool cache active.",
+  "@gatewayConnectedSpoolActiveStatus": {
+    "description": "Success status message when connected to the S3nomi gateway with active spool telemetry."
+  },
+  "gatewayConnectedCredentialsVerifiedStatus": "Connected to S3nomi Gateway! S3 credentials verified.",
+  "@gatewayConnectedCredentialsVerifiedStatus": {
+    "description": "Success status message when S3 credentials and gateway connectivity are verified."
+  },
+  "gatewayConnectedMetricsRestrictedStatus": "Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).",
+  "@gatewayConnectedMetricsRestrictedStatus": {
+    "description": "Success status message when S3 credentials succeed while metrics endpoint access is restricted."
+  },
+  "gatewayHttpErrorStatusDetail": "Gateway returned HTTP error status: {statusCode}",
+  "@gatewayHttpErrorStatusDetail": {
+    "description": "Detail message when the S3nomi gateway responds with an HTTP error status code.",
+    "placeholders": {
+      "statusCode": {
+        "type": "String"
+      }
+    }
+  },
+  "gatewayMetricsNotConfirmedDetail": "Connected to host, but S3nomi metrics not confirmed.",
+  "@gatewayMetricsNotConfirmedDetail": {
+    "description": "Detail message when an HTTP host responds without S3nomi gateway metrics confirmation."
+  },
+  "localServerAlreadyActiveDetail": "S3nomi server is already active on port {port}",
+  "@localServerAlreadyActiveDetail": {
+    "description": "Status detail when the local developer S3nomi daemon is already listening on the target port.",
+    "placeholders": {
+      "port": {
+        "type": "String"
+      }
+    }
+  },
+  "localServerDaemonActiveDetail": "S3nomi daemon active on port {port} (PID {pid})",
+  "@localServerDaemonActiveDetail": {
+    "description": "Status detail when a newly spawned local developer S3nomi daemon becomes active.",
+    "placeholders": {
+      "port": {
+        "type": "String"
+      },
+      "pid": {
+        "type": "String"
+      }
+    }
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:s3nomi_app/main.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
@@ -52,12 +53,19 @@ void main() {
       );
       addTearDown(s1.dispose);
 
+      final firstStartSnap = await service.loadSnapshot();
+      expect(
+        firstStartSnap.languagePreference,
+        equals(AppLanguagePreference.system),
+      );
+
       s1.setDesignSystem(system: AppDesignSystem.fluent);
       s1.setThemeMode(mode: AppThemeMode.dark);
       s1.setColorPreset(preset: AppColorPreset.forestEmerald);
       s1.setScreenLayoutPreference(
         pref: AppScreenLayoutPreference.desktopTablet,
       );
+      s1.setLanguagePreference(preference: AppLanguagePreference.ar);
       s1.setFastMode(enabled: false);
 
       final status = await s1.verifyAndConnect();
@@ -110,6 +118,7 @@ void main() {
         s2.getScreenLayoutPreference(),
         equals(AppScreenLayoutPreference.desktopTablet),
       );
+      expect(s2.getLanguagePreference(), equals(AppLanguagePreference.ar));
       expect(s2.isFastMode(), isFalse);
 
       final cfg2 = s2.getConfig();
@@ -137,10 +146,15 @@ void main() {
         AppPersistenceService.prefKeyBucket,
         '../escape',
       );
+      await rawPrefs.setString(
+        AppPersistenceService.prefKeyLanguage,
+        'klingon-invalid',
+      );
 
       final s3 = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(s3.dispose);
       await service.restoreIntoSession(s3);
+      expect(s3.getLanguagePreference(), equals(AppLanguagePreference.system));
       expect(
         s3.getConfig().endpoint,
         equals(ConnectionConfig.defaultConfig().endpoint),

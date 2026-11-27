@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
+import '../../utils/accessibility.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
@@ -320,7 +321,10 @@ class ExplorerOptionsPopupButton extends StatelessWidget {
 
         return Semantics(
           button: true,
-          label: semanticLabel,
+          attributedLabel: AppAccessibility.attributed(
+            btnContext,
+            semanticLabel,
+          ),
           child: Focus(skipTraversal: true, child: button),
         );
       },
@@ -386,15 +390,20 @@ class ExplorerFolderRow extends StatelessWidget {
                 )
               : const Icon(Icons.folder, color: Colors.amber, size: 28));
 
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
     final chevronIcon = isCupertino
-        ? const Icon(
-            cupertino.CupertinoIcons.chevron_right,
+        ? Icon(
+            isRtl
+                ? cupertino.CupertinoIcons.chevron_left
+                : cupertino.CupertinoIcons.chevron_right,
             size: 16,
             color: cupertino.CupertinoColors.systemGrey,
           )
         : (isFluent
-              ? const Icon(
-                  fluent.FluentIcons.chevron_right,
+              ? Icon(
+                  isRtl
+                      ? fluent.FluentIcons.chevron_left
+                      : fluent.FluentIcons.chevron_right,
                   size: 12,
                   color: Colors.grey,
                 )
@@ -403,7 +412,10 @@ class ExplorerFolderRow extends StatelessWidget {
     return Semantics(
       container: true,
       button: true,
-      label: l10n.folderTileSemantic(displayName),
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.folderTileSemantic(displayName),
+      ),
       child: Focus(
         focusNode: scopeFocusNode,
         skipTraversal: true,
@@ -519,7 +531,10 @@ class ExplorerObjectRow extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: l10n.objectTileSemantic(displayName, item.key, kbSize),
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.objectTileSemantic(displayName, item.key, kbSize),
+      ),
       child: Focus(
         focusNode: scopeFocusNode,
         skipTraversal: true,
@@ -666,7 +681,7 @@ class ExplorerHeaderToolbar extends StatelessWidget {
         message: tooltipMsg,
         child: Semantics(
           button: true,
-          label: semanticLabel,
+          attributedLabel: AppAccessibility.attributed(context, semanticLabel),
           child: Focus(
             skipTraversal: true,
             child: cupertino.CupertinoButton(
@@ -714,7 +729,7 @@ class ExplorerHeaderToolbar extends StatelessWidget {
         message: tooltipMsg,
         child: Semantics(
           button: true,
-          label: semanticLabel,
+          attributedLabel: AppAccessibility.attributed(context, semanticLabel),
           child: Focus(
             skipTraversal: true,
             child: ConstrainedBox(
@@ -758,7 +773,7 @@ class ExplorerHeaderToolbar extends StatelessWidget {
         message: tooltipMsg,
         child: Semantics(
           button: true,
-          label: semanticLabel,
+          attributedLabel: AppAccessibility.attributed(context, semanticLabel),
           child: Focus(
             skipTraversal: true,
             child: ConstrainedBox(
@@ -828,7 +843,10 @@ class ExplorerHeaderToolbar extends StatelessWidget {
 
     return Semantics(
       button: true,
-      label: l10n.refreshObjectsSemantic,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.refreshObjectsSemantic,
+      ),
       child: Focus(skipTraversal: true, child: button),
     );
   }
@@ -916,7 +934,7 @@ class ExplorerUploadFab extends StatelessWidget {
     if (isCupertino) {
       button = Semantics(
         button: true,
-        label: tooltipMsg,
+        attributedLabel: AppAccessibility.attributed(context, tooltipMsg),
         child: Tooltip(
           message: tooltipMsg,
           child: cupertino.CupertinoButton.filled(
@@ -955,7 +973,7 @@ class ExplorerUploadFab extends StatelessWidget {
     } else if (isFluent) {
       button = Semantics(
         button: true,
-        label: tooltipMsg,
+        attributedLabel: AppAccessibility.attributed(context, tooltipMsg),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           child: Tooltip(
@@ -1083,9 +1101,11 @@ class ExplorerGatewaySyncErrorBanner extends StatelessWidget {
   Widget _buildDismissButton(BuildContext context, AdaptiveShellStyle style) {
     final l10n = context.l10n;
     final errFg = style.errorForeground;
+    final Widget button;
     if (style.isCupertino) {
-      return Tooltip(
+      button = Tooltip(
         message: l10n.dismissGatewaySyncErrorTooltip,
+        excludeFromSemantics: true,
         child: cupertino.CupertinoButton(
           key: AppKeys.btnDismissGatewaySyncError,
           padding: EdgeInsets.zero,
@@ -1095,10 +1115,11 @@ class ExplorerGatewaySyncErrorBanner extends StatelessWidget {
         ),
       );
     } else if (style.isFluent) {
-      return ConstrainedBox(
+      button = ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
         child: Tooltip(
           message: l10n.dismissGatewaySyncErrorTooltip,
+          excludeFromSemantics: true,
           child: fluent.IconButton(
             key: AppKeys.btnDismissGatewaySyncError,
             icon: Icon(fluent.FluentIcons.chrome_close, size: 14, color: errFg),
@@ -1107,7 +1128,7 @@ class ExplorerGatewaySyncErrorBanner extends StatelessWidget {
         ),
       );
     } else {
-      return IconButton(
+      button = IconButton(
         key: AppKeys.btnDismissGatewaySyncError,
         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
         icon: Icon(Icons.close, size: 18, color: errFg),
@@ -1115,6 +1136,14 @@ class ExplorerGatewaySyncErrorBanner extends StatelessWidget {
         onPressed: onDismiss,
       );
     }
+    return Semantics(
+      button: true,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.dismissGatewaySyncErrorTooltip,
+      ),
+      child: button,
+    );
   }
 
   @override
@@ -1136,7 +1165,7 @@ class ExplorerGatewaySyncErrorBanner extends StatelessWidget {
 
     return Semantics(
       liveRegion: true,
-      label: fullMessage,
+      attributedLabel: AppAccessibility.attributed(context, fullMessage),
       child: Container(
         key: AppKeys.bannerGatewaySyncError,
         margin: const EdgeInsets.only(bottom: 12),

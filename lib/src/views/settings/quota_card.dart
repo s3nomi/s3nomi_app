@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
+import '../../utils/accessibility.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Adaptive Tenant Storage Quota card unifying Material, Cupertino, and Fluent
@@ -20,6 +21,7 @@ class SettingsQuotaCard extends StatelessWidget {
   });
 
   Widget _buildQuotaMetricsBody({
+    required BuildContext context,
     required AppLocalizations l10n,
     required StorageQuotaInfo quota,
     required String tenantName,
@@ -56,8 +58,14 @@ class SettingsQuotaCard extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         Semantics(
-          label: l10n.storageQuotaProgressBarSemantic,
-          value: '${(quota.ratio * 100).toStringAsFixed(0)}%',
+          attributedLabel: AppAccessibility.attributed(
+            context,
+            l10n.storageQuotaProgressBarSemantic,
+          ),
+          attributedValue: AppAccessibility.attributed(
+            context,
+            '${(quota.ratio * 100).toStringAsFixed(0)}%',
+          ),
           child: progressBar,
         ),
         if (hasMonthlyQuota || hasPendingUploads) ...[
@@ -134,6 +142,7 @@ class SettingsQuotaCard extends StatelessWidget {
       final secondaryColor = cupertino.CupertinoColors.secondaryLabel
           .resolveFrom(context);
       final body = _buildQuotaMetricsBody(
+        context: context,
         l10n: l10n,
         quota: quota,
         tenantName: tenantName,
@@ -159,7 +168,10 @@ class SettingsQuotaCard extends StatelessWidget {
       );
       return Semantics(
         container: true,
-        label: fullSemanticsLabel,
+        attributedLabel: AppAccessibility.attributed(
+          context,
+          fullSemanticsLabel,
+        ),
         child: Container(
           key: AppKeys.cardStorageQuota,
           padding: const EdgeInsets.all(14.0),
@@ -182,6 +194,7 @@ class SettingsQuotaCard extends StatelessWidget {
 
     if (style.isFluent && fluent.FluentTheme.maybeOf(context) != null) {
       final body = _buildQuotaMetricsBody(
+        context: context,
         l10n: l10n,
         quota: quota,
         tenantName: tenantName,
@@ -196,7 +209,10 @@ class SettingsQuotaCard extends StatelessWidget {
       );
       return Semantics(
         container: true,
-        label: fullSemanticsLabel,
+        attributedLabel: AppAccessibility.attributed(
+          context,
+          fullSemanticsLabel,
+        ),
         child: fluent.Card(
           key: AppKeys.cardStorageQuota,
           padding: const EdgeInsets.all(14.0),
@@ -206,6 +222,7 @@ class SettingsQuotaCard extends StatelessWidget {
     }
 
     final body = _buildQuotaMetricsBody(
+      context: context,
       l10n: l10n,
       quota: quota,
       tenantName: tenantName,
@@ -223,7 +240,7 @@ class SettingsQuotaCard extends StatelessWidget {
     );
     return Semantics(
       container: true,
-      label: fullSemanticsLabel,
+      attributedLabel: AppAccessibility.attributed(context, fullSemanticsLabel),
       child: Card(
         key: AppKeys.cardStorageQuota,
         elevation: 1,

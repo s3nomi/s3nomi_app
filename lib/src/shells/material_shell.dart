@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../constants/widget_keys.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
+import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
 import '../widgets/adaptive/adaptive_context.dart';
 import '../widgets/adaptive/shell_chrome_widgets.dart';
@@ -69,10 +70,15 @@ class _MaterialShellState extends State<MaterialShell>
     );
     final themeMode = widget.session.getThemeMode();
     final flutterThemeMode = _resolveFlutterThemeMode(themeMode);
+    final effectiveLocale =
+        widget.locale ??
+        widget.session.resolveSessionLocale(
+          systemLocales: WidgetsBinding.instance.platformDispatcher.locales,
+        );
 
     return MaterialApp(
       onGenerateTitle: (ctx) => ctx.l10n.appTitle,
-      locale: widget.locale,
+      locale: effectiveLocale,
       localizationsDelegates: s3nomiLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       debugShowCheckedModeBanner: false,
@@ -129,7 +135,10 @@ class _MaterialShellState extends State<MaterialShell>
                     children: [
                       Semantics(
                         container: true,
-                        label: l10n.desktopNavRailSemantic,
+                        attributedLabel: AppAccessibility.attributed(
+                          homeContext,
+                          l10n.desktopNavRailSemantic,
+                        ),
                         child: NavigationRail(
                           key: AppKeys.appNavigationRail,
                           selectedIndex: activeNavIndex,

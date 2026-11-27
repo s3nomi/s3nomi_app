@@ -25,7 +25,7 @@ Accessibility is a core engineering pillar of `s3nomi_app`. Cryptographic privac
 | **1.3.2 Meaningful Sequence** | A | **Supports** | Logical reading and tab sequence enforced across responsive modes (Side Navigation Rail on desktop vs Bottom Navigation Bar on compact windows) with Flutter `IndexedStack` `Offstage` semantics/focus isolation on inactive tabs and explicit `ExcludeFocus(excluding: !widget.isActive)` on `StorageExplorerView`. |
 | **1.4.1 Use of Color** | A | **Supports** | Color is never used as the sole conveyor of information. Entropy compliance, passphrase strength, cleartext-HTTP blocks, spooled/committed badges, and quota warnings always pair colors with text labels and icons. |
 | **1.4.3 Contrast (Minimum)** | AA | **Supports** | All interactive controls, status banners, and body text meet or exceed $4.5:1$ contrast across both Light and Dark themes. |
-| **1.4.4 Resize Text** | AA | **Supports** | UI layouts dynamically reflow via `Wrap`, `Flexible`, and `LayoutBuilder` with **zero layout overflow exceptions** under $2.0\times$ (200%) text magnification across `375 dp` mobile and desktop viewports in both English (`en`) and Spanish (`es`). |
+| **1.4.4 Resize Text** | AA | **Supports** | UI layouts dynamically reflow via `Wrap`, `Flexible`, and `LayoutBuilder` with **zero layout overflow exceptions** under $2.0\times$ (200%) text magnification across `375 dp` mobile and desktop viewports across all 6 supported locales (`en`, `es`, `ar`, `zh`, `ru`, `hi`), including right-to-left (`RTL`) Arabic layouts. |
 | **1.4.6 Contrast (Enhanced)** | AAA | **Supports** | All 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) achieve $\ge 7.0:1$ primary text contrast (up to $21.0:1$). |
 | **2.1.1 Keyboard** | A | **Supports** | All workflows are operable via keyboard (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Escape`, `Backspace`/`Alt+Up`, `Delete`, and `F5`/`Ctrl+R` in `StorageExplorerView`). |
 | **2.1.2 No Keyboard Trap** | A | **Supports** | Modal dialogs (Bucket Creation, New Folder, Payload Studio, Settings) support clean focus exit via `Cancel`, `Done`, or `Escape` and restore trigger focus via `AppAccessibility.restoreFocus`. |
@@ -33,6 +33,7 @@ Accessibility is a core engineering pillar of `s3nomi_app`. Cryptographic privac
 | **2.4.6 Headings and Labels** | AA | **Supports** | Section headings declare `header: true`, and form inputs provide persistent labels and helper warnings (including cleartext S3 metadata guidance on object keys). |
 | **2.4.7 Focus Visible** | AA | **Supports** | Visible focus indicators render on focused inputs, buttons, tiles, and navigation destinations across Material, Cupertino, and Fluent shells. |
 | **2.5.5 Target Size** | AAA | **Supports** | Primary interactive touch/tap targets meet or exceed **$48 \times 48\text{ dp}$** using `minimumSize: const Size(..., 48)` + `Flexible` label wrapping (avoiding fixed-height clipping at $2.0\times$ text scale). |
+| **3.1.1 / 3.1.2 Language of Page & Parts** | AA | **Supports** | Default language resolves automatically from platform system preferences on first start (`AppLanguagePreference.system`) across English (`en`), Spanish (`es`), Arabic (`ar` RTL), Mandarin Chinese (`zh`), Russian (`ru`), and Hindi (`hi`), attaches explicit BCP-47 `LocaleStringAttribute` metadata to `Semantics` nodes, updates `TextDirection` on live announcements, and syncs `<html lang dir>` on Web. |
 | **3.2.1 On Focus** | A | **Supports** | Focusing any input, switch, or button never initiates an unexpected change of context. |
 | **3.2.2 On Input** | A | **Supports** | Modifying inputs or selecting presets updates state predictably without unexpected navigation. |
 | **3.3.1 Error Identification** | A | **Supports** | Gateway connection failures, cleartext-HTTP blocks, tenant/passphrase mismatches, entropy warnings, and key validation errors are reported in plain text with live-region announcements. |
@@ -103,6 +104,6 @@ flutter test -d linux integration_test/accessibility_driver_test.dart
 ```
 
 These suites verify:
-1. `Semantics` headers, button/text-field roles, obscured secret flags, and live-region status announcements across all views.
+1. `Semantics` headers, button/text-field roles, explicit `LocaleStringAttribute` screen-reader language tags, obscured secret flags, and live-region status announcements across all views.
 2. Interactive controls satisfy $\ge 48\times 48\text{ dp}$ touch target dimensions.
-3. Zero layout overflow exceptions under $2.0\times$ font magnification across `375 dp` mobile and desktop viewports in English and Spanish.
+3. Zero layout overflow exceptions under $2.0\times$ font magnification across `375 dp` mobile and desktop viewports across all 6 locales (`en`, `es`, `ar`, `zh`, `ru`, `hi`).

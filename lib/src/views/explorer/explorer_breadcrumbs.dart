@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../constants/widget_keys.dart';
+import '../../utils/accessibility.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Renders the breadcrumb navigation bar and "New Folder" action
@@ -144,15 +145,20 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                   color: Colors.blueAccent,
                 ));
 
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
     final chevronIcon = isCupertino
-        ? const Icon(
-            cupertino.CupertinoIcons.chevron_right,
+        ? Icon(
+            isRtl
+                ? cupertino.CupertinoIcons.chevron_left
+                : cupertino.CupertinoIcons.chevron_right,
             size: 14,
             color: cupertino.CupertinoColors.systemGrey,
           )
         : (isFluent
-              ? const Icon(
-                  fluent.FluentIcons.chevron_right,
+              ? Icon(
+                  isRtl
+                      ? fluent.FluentIcons.chevron_left
+                      : fluent.FluentIcons.chevron_right,
                   size: 12,
                   color: Colors.grey,
                 )
@@ -259,7 +265,10 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
               if (currentPrefix.isNotEmpty)
                 Semantics(
                   button: true,
-                  label: l10n.navigateToParentFolderSemantic,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    l10n.navigateToParentFolderSemantic,
+                  ),
                   child: upButton,
                 ),
               Expanded(
@@ -271,9 +280,12 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                       Semantics(
                         button: true,
                         selected: currentPrefix.isEmpty,
-                        label: selectedBucket.isNotEmpty
-                            ? selectedBucket
-                            : l10n.rootCrumbLabel,
+                        attributedLabel: AppAccessibility.attributed(
+                          context,
+                          selectedBucket.isNotEmpty
+                              ? selectedBucket
+                              : l10n.rootCrumbLabel,
+                        ),
                         child: InkWell(
                           key: AppKeys.crumbRoot,
                           onTap: () => onNavigateToPrefix(''),
@@ -320,7 +332,10 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                         Semantics(
                           button: true,
                           selected: seg.value == currentPrefix,
-                          label: seg.key,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            seg.key,
+                          ),
                           child: InkWell(
                             key: AppKeys.breadcrumbSegment(
                               seenSegmentNames.add(seg.key)
@@ -369,7 +384,10 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                 constraints: BoxConstraints(maxWidth: maxNewFolderWidth),
                 child: Semantics(
                   button: true,
-                  label: l10n.createNewFolderSemantic,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    l10n.createNewFolderSemantic,
+                  ),
                   child: newFolderButton,
                 ),
               ),

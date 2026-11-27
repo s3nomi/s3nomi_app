@@ -240,10 +240,13 @@ class _ConnectionViewState extends State<ConnectionView> {
     ValueChanged<String>? onSubmitted,
   }) {
     return Stack(
-      alignment: Alignment.centerRight,
+      alignment: AlignmentDirectional.centerEnd,
       children: [
         Semantics(
-          label: fieldSemanticLabel,
+          attributedLabel: AppAccessibility.attributed(
+            context,
+            fieldSemanticLabel,
+          ),
           textField: true,
           obscured: !isShown,
           child: TextField(
@@ -265,12 +268,15 @@ class _ConnectionViewState extends State<ConnectionView> {
             ),
           ),
         ),
-        Positioned(
+        PositionedDirectional(
           top: 4,
-          right: 4,
+          end: 4,
           child: Semantics(
             button: true,
-            label: isShown ? hideSemanticLabel : showSemanticLabel,
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              isShown ? hideSemanticLabel : showSemanticLabel,
+            ),
             child: IconButton(
               key: toggleKey,
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -359,7 +365,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                       ? l10n.passphrasesMatchBadge
                       : l10n.passphrasesMismatchBadge);
             return Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: Container(
                 key: AppKeys.passphraseConfirmMatchBadge,
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -516,7 +522,10 @@ class _ConnectionViewState extends State<ConnectionView> {
       padding: const EdgeInsets.only(top: 20),
       child: Semantics(
         liveRegion: true,
-        label: l10n.gatewayConnectionStatusSemantic(msg),
+        attributedLabel: AppAccessibility.attributed(
+          context,
+          l10n.gatewayConnectionStatusSemantic(msg),
+        ),
         child: Container(
           key: AppKeys.statusBanner,
           padding: const EdgeInsets.all(12),
@@ -565,11 +574,17 @@ class _ConnectionViewState extends State<ConnectionView> {
                     header: true,
                     child: Column(
                       children: [
-                        Icon(
-                          Icons.shield_outlined,
-                          size: 64,
-                          color: Colors.blueAccent,
-                          semanticLabel: l10n.zeroKnowledgeShieldIconSemantic,
+                        Semantics(
+                          image: true,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            l10n.zeroKnowledgeShieldIconSemantic,
+                          ),
+                          child: const Icon(
+                            Icons.shield_outlined,
+                            size: 64,
+                            color: Colors.blueAccent,
+                          ),
                         ),
                         const SizedBox(height: 12),
                         Text(
@@ -596,7 +611,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                   ),
                   const SizedBox(height: 24),
                   Semantics(
-                    label: l10n.endpointUrlSemantic,
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      l10n.endpointUrlSemantic,
+                    ),
                     textField: true,
                     child: TextField(
                       key: AppKeys.inputEndpoint,
@@ -615,7 +633,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                     children: [
                       Expanded(
                         child: Semantics(
-                          label: l10n.tenantIdSemantic,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            l10n.tenantIdSemantic,
+                          ),
                           textField: true,
                           child: TextField(
                             key: AppKeys.inputTenant,
@@ -632,7 +653,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                       const SizedBox(width: 16),
                       Expanded(
                         child: Semantics(
-                          label: l10n.defaultBucketSemantic,
+                          attributedLabel: AppAccessibility.attributed(
+                            context,
+                            l10n.defaultBucketSemantic,
+                          ),
                           textField: true,
                           child: TextField(
                             key: AppKeys.inputBucket,
@@ -650,7 +674,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                   ),
                   const SizedBox(height: 16),
                   Semantics(
-                    label: l10n.awsAccessKeySemantic,
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      l10n.awsAccessKeySemantic,
+                    ),
                     textField: true,
                     child: TextField(
                       key: AppKeys.inputAccessKey,
@@ -758,11 +785,14 @@ class _ConnectionViewState extends State<ConnectionView> {
                   Semantics(
                     key: AppKeys.btnConnect,
                     button: true,
-                    label: _auth.isConnecting
-                        ? l10n.connectingToGatewaySemantic
-                        : (_auth.awaitingNewVaultConfirmation
-                              ? l10n.confirmAndInitializeVaultSemantic
-                              : l10n.connectToGatewaySemantic),
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      _auth.isConnecting
+                          ? l10n.connectingToGatewaySemantic
+                          : (_auth.awaitingNewVaultConfirmation
+                                ? l10n.confirmAndInitializeVaultSemantic
+                                : l10n.connectToGatewaySemantic),
+                    ),
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         minimumSize: const Size(double.infinity, 48),

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
+import '../../utils/accessibility.dart';
 
 /// Responsive local-file browse & path loader section for `UploadDialog` (`30.18`).
 class PayloadLocalFileLoaderSection extends StatelessWidget {
@@ -33,7 +34,10 @@ class PayloadLocalFileLoaderSection extends StatelessWidget {
         final buttonMinHeight = stackFieldAboveButtons ? 48.0 : 56.0;
 
         final pathField = Semantics(
-          label: l10n.loadLocalFileSemantic,
+          attributedLabel: AppAccessibility.attributed(
+            loaderCtx,
+            l10n.loadLocalFileSemantic,
+          ),
           textField: true,
           child: TextField(
             key: AppKeys.inputLocalFilePath,
@@ -51,7 +55,10 @@ class PayloadLocalFileLoaderSection extends StatelessWidget {
         );
         final browseButton = Semantics(
           button: true,
-          label: l10n.browseLocalFileSemantic,
+          attributedLabel: AppAccessibility.attributed(
+            loaderCtx,
+            l10n.browseLocalFileSemantic,
+          ),
           child: OutlinedButton(
             key: AppKeys.btnBrowseLocalFile,
             focusNode: browseButtonFocusNode,
@@ -72,7 +79,10 @@ class PayloadLocalFileLoaderSection extends StatelessWidget {
         );
         final loadButton = Semantics(
           button: true,
-          label: l10n.loadLocalFileActionSemantic,
+          attributedLabel: AppAccessibility.attributed(
+            loaderCtx,
+            l10n.loadLocalFileActionSemantic,
+          ),
           child: ElevatedButton(
             key: AppKeys.btnLoadLocalFile,
             style: ElevatedButton.styleFrom(
@@ -152,11 +162,14 @@ class PayloadEntropyGaugeCard extends StatelessWidget {
     return Semantics(
       container: true,
       liveRegion: true,
-      label: l10n.entropyInspectionSemantic(
-        entropy.toStringAsFixed(4),
-        isEntropyValid
-            ? l10n.entropyCompliantSemanticSuffix
-            : l10n.entropyWarningSemanticSuffix,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.entropyInspectionSemantic(
+          entropy.toStringAsFixed(4),
+          isEntropyValid
+              ? l10n.entropyCompliantSemanticSuffix
+              : l10n.entropyWarningSemanticSuffix,
+        ),
       ),
       child: Container(
         key: AppKeys.entropyGauge,
@@ -192,8 +205,14 @@ class PayloadEntropyGaugeCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Semantics(
-              label: l10n.entropyProgressMeterSemantic,
-              value: '${((entropy / 8.0) * 100).toStringAsFixed(0)}%',
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                l10n.entropyProgressMeterSemantic,
+              ),
+              attributedValue: AppAccessibility.attributed(
+                context,
+                '${((entropy / 8.0) * 100).toStringAsFixed(0)}%',
+              ),
               child: LinearProgressIndicator(
                 key: AppKeys.entropyProgressBar,
                 value: (entropy / 8.0).clamp(0.0, 1.0),
@@ -273,7 +292,10 @@ class PayloadCryptoControlsSection extends StatelessWidget {
           children: [
             Semantics(
               button: true,
-              label: l10n.encryptInRustSemantic,
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                l10n.encryptInRustSemantic,
+              ),
               child: ElevatedButton(
                 key: AppKeys.btnEncrypt,
                 style: ElevatedButton.styleFrom(
@@ -296,7 +318,10 @@ class PayloadCryptoControlsSection extends StatelessWidget {
             ),
             Semantics(
               button: true,
-              label: l10n.generateRandomBinarySemantic,
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                l10n.generateRandomBinarySemantic,
+              ),
               child: OutlinedButton(
                 key: AppKeys.btnGenerateRandom,
                 style: OutlinedButton.styleFrom(
@@ -319,7 +344,10 @@ class PayloadCryptoControlsSection extends StatelessWidget {
             ),
             Semantics(
               button: true,
-              label: l10n.sliceOpaqueChunkSemantic,
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                l10n.sliceOpaqueChunkSemantic,
+              ),
               child: OutlinedButton(
                 key: AppKeys.btnSliceChunk,
                 style: OutlinedButton.styleFrom(
@@ -345,7 +373,7 @@ class PayloadCryptoControlsSection extends StatelessWidget {
         if (sliceInfo != null) ...[
           const SizedBox(height: 12),
           Semantics(
-            label: sliceInfo!,
+            attributedLabel: AppAccessibility.attributed(context, sliceInfo!),
             child: Text(
               sliceInfo!,
               key: AppKeys.textSliceChunkInfo,
@@ -362,7 +390,10 @@ class PayloadCryptoControlsSection extends StatelessWidget {
         const SizedBox(height: 20),
         if (blake3Hash != null)
           Semantics(
-            label: l10n.payloadBlake3HashSemantic(blake3Hash!),
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              l10n.payloadBlake3HashSemantic(blake3Hash!),
+            ),
             child: Text(
               l10n.blake3HashLabel(blake3Hash!),
               key: AppKeys.textBlake3Hash,

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'src/l10n/l10n.dart';
 import 'src/models/folder_transfer_models.dart';
 import 'src/rust/api/client.dart';
@@ -9,6 +11,7 @@ import 'src/rust/frb_generated.dart';
 import 'src/shells/cupertino_shell.dart';
 import 'src/shells/fluent_shell.dart';
 import 'src/shells/material_shell.dart';
+import 'src/utils/accessibility.dart';
 import 'src/utils/android_saf_bridge.dart';
 import 'src/utils/app_persistence.dart';
 import 'src/utils/apple_storage_bridge.dart';
@@ -25,23 +28,34 @@ Widget buildSanitizedErrorFallbackWidget(FlutterErrorDetails errorDetails) {
   final safeException = AppDiagnosticLogger.instance.redact(
     errorDetails.exceptionAsString(),
   );
-  return Directionality(
-    textDirection: TextDirection.ltr,
-    child: Builder(
-      builder: (context) {
-        final l10n = AppLocalizations.of(context);
-        final semanticLabel =
-            l10n?.componentErrorSemanticLabel ?? 'Component rendering notice';
-        final noticeTitle =
-            l10n?.componentDisplayNoticeTitle ?? 'Component Display Notice';
-        return Material(
+  return Builder(
+    builder: (context) {
+      final ambientLocale = Localizations.maybeLocaleOf(context);
+      final fallbackLocale =
+          ambientLocale ??
+          resolveSystemLocale(
+            WidgetsBinding.instance.platformDispatcher.locales,
+          );
+      final l10n =
+          AppLocalizations.of(context) ??
+          lookupAppLocalizations(fallbackLocale);
+      final textDir =
+          Directionality.maybeOf(context) ??
+          textDirectionForLocale(fallbackLocale);
+      return Directionality(
+        textDirection: textDir,
+        child: Material(
           color: const Color(0xFF1E1E1E),
           child: Center(
             child: Padding(
               padding: const EdgeInsets.all(24.0),
               child: Semantics(
                 container: true,
-                label: semanticLabel,
+                attributedLabel: AppAccessibility.attributed(
+                  context,
+                  l10n.componentErrorSemanticLabel,
+                  fallbackLocale: fallbackLocale,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -52,7 +66,7 @@ Widget buildSanitizedErrorFallbackWidget(FlutterErrorDetails errorDetails) {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      noticeTitle,
+                      l10n.componentDisplayNoticeTitle,
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -76,9 +90,9 @@ Widget buildSanitizedErrorFallbackWidget(FlutterErrorDetails errorDetails) {
               ),
             ),
           ),
-        );
-      },
-    ),
+        ),
+      );
+    },
   );
 }
 
@@ -90,7 +104,8 @@ Future<void> main() async {
   ErrorWidget.builder = buildSanitizedErrorFallbackWidget;
 
   if (kIsWeb) {
-    TransferWorkerPoolLimiter.maxGlobalWorkers = getEffectiveWebTransferWorkers();
+    TransferWorkerPoolLimiter.maxGlobalWorkers =
+        getEffectiveWebTransferWorkers();
   }
   await RustLib.init();
   AppDiagnosticLogger.instance.flushPreInitToRust();
@@ -123,7 +138,7 @@ class S3nomiApp extends StatefulWidget {
   State<S3nomiApp> createState() => _S3nomiAppState();
 }
 
-class _S3nomiAppState extends State<S3nomiApp> {
+class _S3nomiAppState extends State<S3nomiApp> with WidgetsBindingObserver {
   late final AppLifecycleListener _lifecycleListener;
 
   static void _stopSessionServerPreservingData(S3NomiSession targetSession) {
@@ -136,12 +151,23 @@ class _S3nomiAppState extends State<S3nomiApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: () async {
         _stopSessionServerPreservingData(widget.session);
         return AppExitResponse.exit;
       },
     );
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    if (mounted &&
+        widget.locale == null &&
+        widget.session.getLanguagePreference() ==
+            AppLanguagePreference.system) {
+      setState(() {});
+    }
   }
 
   @override
@@ -154,6 +180,7 @@ class _S3nomiAppState extends State<S3nomiApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _stopSessionServerPreservingData(widget.session);
     _lifecycleListener.dispose();
     super.dispose();
@@ -165,22 +192,33 @@ class _S3nomiAppState extends State<S3nomiApp> {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveLocale =
+        widget.locale ??
+        widget.session.resolveSessionLocale(
+          systemLocales: WidgetsBinding.instance.platformDispatcher.locales,
+        );
+    syncPlatformDocumentLocale(
+      languageTag: effectiveLocale.toLanguageTag(),
+      isRtl: isRtlLocale(effectiveLocale),
+    );
     // Resolve the active design system via Rust domain logic
-    final active = widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
+    final active = widget.session.activeDesignSystem(
+      osName: defaultTargetPlatform.name,
+    );
     switch (active) {
       case AppDesignSystem.fluent:
         return FluentShell(
           key: AppKeys.fluentShell,
           session: widget.session,
           onThemeChanged: _onThemeChanged,
-          locale: widget.locale,
+          locale: effectiveLocale,
         );
       case AppDesignSystem.cupertino:
         return CupertinoShell(
           key: AppKeys.cupertinoShell,
           session: widget.session,
           onThemeChanged: _onThemeChanged,
-          locale: widget.locale,
+          locale: effectiveLocale,
         );
       case AppDesignSystem.material:
       case AppDesignSystem.auto:
@@ -188,7 +226,7 @@ class _S3nomiAppState extends State<S3nomiApp> {
           key: AppKeys.materialShell,
           session: widget.session,
           onThemeChanged: _onThemeChanged,
-          locale: widget.locale,
+          locale: effectiveLocale,
         );
     }
   }

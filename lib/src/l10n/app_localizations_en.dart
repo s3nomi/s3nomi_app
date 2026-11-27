@@ -1801,4 +1801,93 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorInternal => 'Unexpected S3nomi operation error';
+
+  @override
+  String get languageSectionTitle => 'Language';
+
+  @override
+  String get languagePrefSystemTitle => 'System (Auto)';
+
+  @override
+  String languagePrefSystemSubtitle(String resolvedLanguage) {
+    return 'Follow platform system language preferences (Active: $resolvedLanguage)';
+  }
+
+  @override
+  String get languagePrefEnglishTitle => 'English';
+
+  @override
+  String get languagePrefEnglishSubtitle => 'English (International)';
+
+  @override
+  String get languagePrefSpanishTitle => 'Español';
+
+  @override
+  String get languagePrefSpanishSubtitle => 'Spanish';
+
+  @override
+  String get languagePrefArabicTitle => 'العربية';
+
+  @override
+  String get languagePrefArabicSubtitle => 'Arabic (Right-to-Left)';
+
+  @override
+  String get languagePrefMandarinTitle => '中文';
+
+  @override
+  String get languagePrefMandarinSubtitle => 'Mandarin Chinese';
+
+  @override
+  String get languagePrefRussianTitle => 'Русский';
+
+  @override
+  String get languagePrefRussianSubtitle => 'Russian';
+
+  @override
+  String get languagePrefHindiTitle => 'हिन्दी';
+
+  @override
+  String get languagePrefHindiSubtitle => 'Hindi';
+
+  @override
+  String languageChangedAnnouncement(String language) {
+    return 'Switched display language to $language';
+  }
+
+  @override
+  String get wcagAaaRating => 'WCAG AAA';
+
+  @override
+  String get wcagAaaMaximumRating => 'WCAG AAA (Maximum)';
+
+  @override
+  String get gatewayConnectedSpoolActiveStatus =>
+      'Connected to S3nomi Gateway! Spool cache active.';
+
+  @override
+  String get gatewayConnectedCredentialsVerifiedStatus =>
+      'Connected to S3nomi Gateway! S3 credentials verified.';
+
+  @override
+  String get gatewayConnectedMetricsRestrictedStatus =>
+      'Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).';
+
+  @override
+  String gatewayHttpErrorStatusDetail(String statusCode) {
+    return 'Gateway returned HTTP error status: $statusCode';
+  }
+
+  @override
+  String get gatewayMetricsNotConfirmedDetail =>
+      'Connected to host, but S3nomi metrics not confirmed.';
+
+  @override
+  String localServerAlreadyActiveDetail(String port) {
+    return 'S3nomi server is already active on port $port';
+  }
+
+  @override
+  String localServerDaemonActiveDetail(String port, String pid) {
+    return 'S3nomi daemon active on port $port (PID $pid)';
+  }
 }
