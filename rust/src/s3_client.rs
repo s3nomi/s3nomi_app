@@ -1,3 +1,4 @@
+use crate::errors::S3nomiError;
 #[cfg(test)]
 use chrono::{DateTime, Utc};
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,23 +45,224 @@ pub use retry::{
 pub use types::*;
 pub use xml::*;
 
-fn get_shared_client() -> ReqwestClient {
-    static CLIENT: OnceLock<ReqwestClient> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let builder = ReqwestClient::builder()
-                .connect_timeout(Duration::from_secs(5))
-                .pool_max_idle_per_host(32)
-                .pool_idle_timeout(Duration::from_secs(90))
-                .tcp_keepalive(Duration::from_secs(60));
-            // Disable automatic 3xx redirect following (`29.48`): S3nomi path-style S3, manifest,
-            // and `/metrics` endpoints never issue HTTP redirects, and following unvalidated
-            // `Location` targets would bypass SSRF (`169.254.169.254`) and HTTPS-only checks.
-            #[cfg(not(target_arch = "wasm32"))]
-            let builder = builder.redirect(reqwest::redirect::Policy::none());
-            builder.build().unwrap_or_default()
-        })
-        .clone()
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_loopback_url(url: &reqwest::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+        Some(url::Host::Ipv6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Some(url::Host::Domain(domain)) => {
+            let clean = domain.trim_end_matches('.').to_ascii_lowercase();
+            clean == "localhost" || clean.ends_with(".localhost")
+        }
+        None => false,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn matches_ip_cidr(target_ip: std::net::IpAddr, cidr: &str) -> bool {
+    let Some((net_raw, prefix_raw)) = cidr.split_once('/') else {
+        return false;
+    };
+    let net_clean = net_raw.trim().trim_start_matches('[').trim_end_matches(']');
+    let Ok(net_ip) = net_clean.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_raw.trim().parse::<u8>() else {
+        return false;
+    };
+    match (target_ip, net_ip) {
+        (std::net::IpAddr::V4(t4), std::net::IpAddr::V4(n4)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0u32
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            (u32::from(t4) & mask) == (u32::from(n4) & mask)
+        }
+        (std::net::IpAddr::V6(t6), std::net::IpAddr::V6(n6)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0u128
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            (u128::from(t6) & mask) == (u128::from(n6) & mask)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn url_ip_addr(url: &reqwest::Url) -> Option<std::net::IpAddr> {
+    match url.host()? {
+        url::Host::Ipv4(v4) => Some(std::net::IpAddr::V4(v4)),
+        url::Host::Ipv6(v6) => Some(std::net::IpAddr::V6(v6)),
+        url::Host::Domain(_) => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn matches_no_proxy(url: &reqwest::Url, no_proxy_list: &str) -> bool {
+    let Some(host_str) = url.host_str() else {
+        return false;
+    };
+    let target_ip = url_ip_addr(url);
+    let target_port = url.port_or_known_default();
+    let clean_domain = host_str
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    for raw_entry in no_proxy_list.split(',') {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        if entry.contains('/') {
+            if let Some(ip) = target_ip {
+                if matches_ip_cidr(ip, entry) {
+                    return true;
+                }
+            }
+            continue;
+        }
+
+        let stripped = entry.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip_entry) = stripped.parse::<std::net::IpAddr>() {
+            if target_ip == Some(ip_entry) {
+                return true;
+            }
+            continue;
+        }
+
+        let (entry_host, entry_port) = if let Some(rest) = entry.strip_prefix('[') {
+            if let Some((ip_part, port_part)) = rest.split_once("]:") {
+                match port_part.parse::<u16>() {
+                    Ok(p) => (ip_part, Some(p)),
+                    Err(_) => continue,
+                }
+            } else {
+                continue;
+            }
+        } else if let Some((h, p_str)) = entry.rsplit_once(':') {
+            if !h.contains(':') {
+                match p_str.parse::<u16>() {
+                    Ok(p) => (h, Some(p)),
+                    Err(_) => (entry, None),
+                }
+            } else {
+                (entry, None)
+            }
+        } else {
+            (entry, None)
+        };
+
+        if let Some(ep) = entry_port {
+            if target_port != Some(ep) {
+                continue;
+            }
+        }
+
+        if let Ok(ip_entry) = entry_host.parse::<std::net::IpAddr>() {
+            if target_ip == Some(ip_entry) {
+                return true;
+            }
+            continue;
+        }
+
+        if target_ip.is_none() {
+            let pat = entry_host
+                .trim_start_matches('.')
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if !pat.is_empty()
+                && (clean_domain == pat || clean_domain.ends_with(&format!(".{pat}")))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn first_non_empty_env<F>(names: &[&str], get_env: &F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for name in names {
+        if let Some(val) = get_env(name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resolve_proxy_for_url_with<F>(url: &reqwest::Url, get_env: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if is_loopback_url(url) {
+        return None;
+    }
+    if let Some(no_proxy) = first_non_empty_env(&["NO_PROXY", "no_proxy"], &get_env) {
+        if matches_no_proxy(url, &no_proxy) {
+            return None;
+        }
+    }
+    match url.scheme() {
+        "http" => first_non_empty_env(
+            &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+            &get_env,
+        ),
+        "https" => first_non_empty_env(
+            &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+            &get_env,
+        ),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resolve_proxy_for_url(url: &reqwest::Url) -> Option<String> {
+    resolve_proxy_for_url_with(url, |name| std::env::var(name).ok())
+}
+
+fn build_shared_client() -> Result<ReqwestClient, String> {
+    let builder = ReqwestClient::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(32)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60));
+    // Disable automatic 3xx redirect following (`29.48`): S3nomi path-style S3, manifest,
+    // and `/metrics` endpoints never issue HTTP redirects, and following unvalidated
+    // `Location` targets would bypass SSRF (`169.254.169.254`) and HTTPS-only checks.
+    // Also bypass system proxies unconditionally for loopback targets (`31.9`) while
+    // respecting `NO_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` for non-loopback hosts.
+    #[cfg(not(target_arch = "wasm32"))]
+    let builder = builder
+        .redirect(reqwest::redirect::Policy::none())
+        .proxy(reqwest::Proxy::custom(resolve_proxy_for_url));
+    builder.build().map_err(|e| e.to_string())
+}
+
+pub(crate) fn get_shared_client() -> Result<&'static ReqwestClient, S3nomiError> {
+    static CLIENT: OnceLock<Result<ReqwestClient, String>> = OnceLock::new();
+    match CLIENT.get_or_init(build_shared_client) {
+        Ok(client) => Ok(client),
+        Err(err) => Err(S3nomiError::internal(format!(
+            "Failed to initialize HTTP client: {err}"
+        ))),
+    }
 }
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -76,7 +278,7 @@ pub struct S3HttpClient {
     #[zeroize(skip)]
     pub cancel_flag: Arc<AtomicBool>,
     #[zeroize(skip)]
-    pub(crate) client: ReqwestClient,
+    pub(crate) client: Result<ReqwestClient, S3nomiError>,
 }
 
 impl std::fmt::Debug for S3HttpClient {
@@ -107,8 +309,12 @@ impl S3HttpClient {
             control_plane_timeout: DEFAULT_CONTROL_PLANE_TIMEOUT,
             data_transfer_timeout: DEFAULT_DATA_TRANSFER_TIMEOUT,
             cancel_flag,
-            client: get_shared_client(),
+            client: get_shared_client().cloned(),
         }
+    }
+
+    pub(crate) fn http_client(&self) -> Result<&ReqwestClient, S3nomiError> {
+        self.client.as_ref().map_err(Clone::clone)
     }
 
     pub fn with_cancel_flag(mut self, cancel_flag: Arc<AtomicBool>) -> Self {

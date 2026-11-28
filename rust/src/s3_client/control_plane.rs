@@ -28,12 +28,14 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
+        let client = self.http_client()?;
+
         self.execute_with_retry(
             "S3 DELETE",
             5,
             |_| {
                 let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
-                self.client
+                client
                     .delete(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
@@ -106,13 +108,14 @@ impl S3HttpClient {
         parts.sort();
         let query = parts.join("&");
         let url = format!("{}{}?{}", self.endpoint, path, query);
+        let client = self.http_client()?;
 
         let xml_opt = self.execute_with_retry(
             "S3 ListObjectsV2",
             4,
             |_| {
                 let headers = self.sign_request("GET", &path, &query, &[], &[], None);
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
@@ -251,13 +254,14 @@ impl S3HttpClient {
             .collect::<Vec<_>>()
             .join("&");
         let url = format!("{}{}?{}", self.endpoint, path, query);
+        let client = self.http_client()?;
 
         let xml_opt = self.execute_with_retry(
             "S3 ListMultipartUploads",
             4,
             |_| {
                 let headers = self.sign_request("GET", &path, &query, &[], &[], None);
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
@@ -388,9 +392,9 @@ impl S3HttpClient {
 
     pub fn fetch_metrics(&self, metrics_token: Option<&str>) -> Result<(u16, String), S3nomiError> {
         self.ensure_secure_transport()?;
+        let client = self.http_client()?;
         let url = format!("{}/metrics", self.endpoint);
-        let mut req = self
-            .client
+        let mut req = client
             .get(&url)
             .timeout(self.control_plane_timeout.min(DEFAULT_METRICS_TIMEOUT));
         if let Some(token) = metrics_token.map(str::trim).filter(|t| !t.is_empty()) {
@@ -429,13 +433,14 @@ impl S3HttpClient {
     ) -> Result<(Vec<String>, TenantQuotaHeaders), S3nomiError> {
         let path = "/";
         let url = format!("{}{}", self.endpoint, path);
+        let client = self.http_client()?;
 
         let (xml, quota_headers) = self.execute_with_retry(
             "S3 ListBuckets",
             4,
             |_| {
                 let headers = self.sign_request("GET", path, "", &[], &[], None);
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
@@ -537,13 +542,14 @@ impl S3HttpClient {
         let path = bucket_manifest_path(clean_bucket);
         let query = "versions=true";
         let url = format!("{}{}?{}", self.endpoint, path, query);
+        let client = self.http_client()?;
 
         let state_opt = self.execute_with_retry(
             "S3 GET manifest",
             4,
             |_| {
                 let headers = self.sign_request("GET", &path, query, &[], &[], None);
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)

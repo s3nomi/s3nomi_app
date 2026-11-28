@@ -56,6 +56,7 @@ impl S3HttpClient {
 
         let payload_hash = sha256_hex(&payload_bytes);
         let req_timeout = self.upload_timeout_for(payload_len, is_sync);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 PUT",
@@ -69,7 +70,7 @@ impl S3HttpClient {
                     &payload_hash,
                     None,
                 );
-                self.client
+                client
                     .put(&url)
                     .headers(headers)
                     .body(payload_bytes.clone())
@@ -124,13 +125,14 @@ impl S3HttpClient {
             ("x-amz-meta-x-amz-key", "chacha20-poly1305"),
             ("x-amz-meta-x-amz-key-v2", "chacha20-poly1305"),
         ];
+        let client = self.http_client()?;
 
         let xml = self.execute_with_retry(
             "S3 CreateMultipartUpload",
             4,
             |_| {
                 let headers = self.sign_request("POST", &path, query, &extra_headers, &[], None);
-                self.client
+                client
                     .post(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
@@ -193,6 +195,7 @@ impl S3HttpClient {
         let url = format!("{}{}?{}", self.endpoint, path, query);
         let payload_hash = sha256_hex(&part_bytes);
         let req_timeout = self.upload_timeout_for(part_bytes.len() as u64, false);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 UploadPart",
@@ -206,7 +209,7 @@ impl S3HttpClient {
                     &payload_hash,
                     None,
                 );
-                self.client
+                client
                     .put(&url)
                     .headers(headers)
                     .body(part_bytes.clone())
@@ -278,6 +281,7 @@ impl S3HttpClient {
             extra_headers.push(("x-s3nomi-sync", "true"));
         }
         let req_timeout = self.upload_timeout_for(total_wire_bytes, is_sync);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 CompleteMultipartUpload",
@@ -291,7 +295,7 @@ impl S3HttpClient {
                     &payload_hash,
                     None,
                 );
-                self.client
+                client
                     .post(&url)
                     .headers(headers)
                     .body(xml_body.clone())
@@ -369,11 +373,11 @@ impl S3HttpClient {
         let query = format!("uploadId={}", uri_encode(upload_id.trim(), false));
         let url = format!("{}{}?{}", self.endpoint, path, query);
         let abort_timeout = self.control_plane_timeout.min(Duration::from_secs(10));
+        let client = self.http_client()?;
 
         for attempt in 1..=2u32 {
             let headers = self.sign_request("DELETE", &path, &query, &[], &[], None);
-            match self
-                .client
+            match client
                 .delete(&url)
                 .headers(headers)
                 .timeout(abort_timeout)
@@ -447,6 +451,7 @@ impl S3HttpClient {
                 }
             });
         let req_timeout = self.download_timeout_for(max_slice);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 GET Range",
@@ -458,7 +463,7 @@ impl S3HttpClient {
                     quoted_if_match.as_deref(),
                     !cfg!(target_arch = "wasm32"),
                 );
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(req_timeout)
@@ -592,13 +597,14 @@ impl S3HttpClient {
         let url = format!("{}{}", self.endpoint, path);
         let req_timeout = self.download_timeout_for(expected_size_bytes);
         let key_guard = Zeroizing::new(master_key);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 GET stream",
             4,
             |_| {
                 let headers = self.sign_request("GET", &path, "", &[], &[], None);
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(req_timeout)
@@ -653,13 +659,14 @@ impl S3HttpClient {
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 HEAD",
             4,
             |_| {
                 let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
-                self.client
+                client
                     .head(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
@@ -700,13 +707,14 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
         let cap = max_bytes.clamp(1, MAX_OBJECT_BYTES);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 GET optional",
             4,
             |_| {
                 let headers = self.sign_request("GET", &path, "", &[], &[], None);
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
@@ -767,13 +775,14 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
         let req_timeout = self.download_timeout_for(expected_size_bytes);
+        let client = self.http_client()?;
 
         self.execute_with_retry(
             "S3 GET",
             4,
             |_| {
                 let headers = self.sign_request("GET", &path, "", &[], &[], None);
-                self.client
+                client
                     .get(&url)
                     .headers(headers)
                     .timeout(req_timeout)

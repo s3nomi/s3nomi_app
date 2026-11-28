@@ -2968,3 +2968,378 @@ fn test_scoped_cancel_isolates_buckets_and_transfer_groups_while_endpoint_cascad
     release_transfer_group("grp_31_7_ep2");
     assert!(!gep2.load(Ordering::Acquire));
 }
+
+static PROXY_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ProxyEnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl ProxyEnvGuard {
+    const KEYS: [&'static str; 8] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+
+    fn acquire_cleared() -> Self {
+        let lock = PROXY_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let saved = Self::KEYS
+            .iter()
+            .map(|&k| (k, std::env::var_os(k)))
+            .collect::<Vec<_>>();
+        for k in Self::KEYS {
+            std::env::remove_var(k);
+        }
+        Self { saved, _lock: lock }
+    }
+}
+
+impl Drop for ProxyEnvGuard {
+    fn drop(&mut self) {
+        for (k, v) in self.saved.drain(..) {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+#[test]
+fn test_s3_client_loopback_bypasses_http_proxy_without_no_proxy() {
+    use crate::test_support::mock_s3::TestS3Server;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let trap_listener = TcpListener::bind("127.0.0.1:0").expect("bind trap proxy");
+    let trap_addr = trap_listener.local_addr().unwrap();
+    trap_listener.set_nonblocking(true).unwrap();
+
+    let trap_hits = Arc::new(AtomicUsize::new(0));
+    let trap_stop = Arc::new(AtomicBool::new(false));
+    let hits_bg = Arc::clone(&trap_hits);
+    let stop_bg = Arc::clone(&trap_stop);
+    let trap_handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match trap_listener.accept() {
+                Ok((mut stream, _)) => {
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    let body = b"Direct IP access is not allowed";
+                    let resp = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    let trap_proxy_url = format!("http://127.0.0.1:{}", trap_addr.port());
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        std::env::set_var(key, &trap_proxy_url);
+    }
+
+    // Confirm proxy env vars are active for non-loopback URLs while NO_PROXY is unset
+    assert_eq!(
+        resolve_proxy_for_url(&reqwest::Url::parse("http://example.com/").unwrap()).as_deref(),
+        Some(trap_proxy_url.as_str())
+    );
+
+    let srv = TestS3Server::start();
+    let ip_ep = srv.endpoint();
+    let port = reqwest::Url::parse(&ip_ep).unwrap().port().unwrap();
+    let localhost_ep = format!("http://localhost:{port}");
+
+    // 1. 127.0.0.1 requests bypass trap proxy even with NO_PROXY unset
+    let ip_client = S3HttpClient::new(ip_ep, "ak".into(), "sk".into());
+    ip_client
+        .put_object_advanced(
+            "loopback-b",
+            "obj.bin",
+            bytes::Bytes::from_static(b"loopback-payload"),
+            false,
+        )
+        .expect("127.0.0.1 PUT must bypass HTTP_PROXY");
+    assert_eq!(
+        ip_client
+            .get_object("loopback-b", "obj.bin")
+            .expect("127.0.0.1 GET must bypass HTTP_PROXY"),
+        b"loopback-payload"
+    );
+
+    // 2. localhost requests bypass trap proxy even with explicit empty NO_PROXY=""
+    std::env::set_var("NO_PROXY", "");
+    std::env::set_var("no_proxy", "");
+    let localhost_client = S3HttpClient::new(localhost_ep, "ak".into(), "sk".into());
+    assert!(localhost_client
+        .list_buckets()
+        .expect("localhost ListBuckets must bypass HTTP_PROXY")
+        .contains(&"loopback-b".to_string()));
+    assert_eq!(
+        localhost_client
+            .get_object("loopback-b", "obj.bin")
+            .expect("localhost GET must bypass HTTP_PROXY"),
+        b"loopback-payload"
+    );
+
+    trap_stop.store(true, Ordering::Release);
+    let _ = trap_handle.join();
+
+    assert_eq!(
+        trap_hits.load(Ordering::SeqCst),
+        0,
+        "trap proxy must receive 0 connections for loopback targets"
+    );
+}
+
+#[test]
+fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
+    use std::collections::HashMap;
+
+    let env_lookup = |vars: &[(&str, &str)]| {
+        let map: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    };
+
+    // 1. Non-loopback HTTPS / HTTP routing + NO_PROXY exclusions
+    let corp_env = env_lookup(&[
+        ("HTTPS_PROXY", "https://proxy.corp:8443"),
+        ("HTTP_PROXY", "http://proxy.corp:8080"),
+    ]);
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://example.com/bucket/key").unwrap(),
+            &corp_env
+        )
+        .as_deref(),
+        Some("https://proxy.corp:8443")
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("http://example.com/bucket/key").unwrap(),
+            &corp_env
+        )
+        .as_deref(),
+        Some("http://proxy.corp:8080")
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("http://localhost.attacker.com/").unwrap(),
+            &corp_env
+        )
+        .as_deref(),
+        Some("http://proxy.corp:8080"),
+        "localhost.attacker.com is NOT loopback and must still use HTTP_PROXY"
+    );
+
+    // Loopback targets unconditionally return None even without NO_PROXY
+    for loopback_url in [
+        "http://127.0.0.1:9120/",
+        "https://127.0.0.1:9120/",
+        "http://127.0.1.1:9120/",
+        "http://[::1]:9120/",
+        "https://[::1]:9120/",
+        "http://[::ffff:127.0.0.1]:9120/",
+        "http://localhost:9120/",
+        "https://localhost:9120/",
+        "http://LOCALHOST.:9120/",
+        "http://sub.localhost:9120/",
+    ] {
+        assert_eq!(
+            resolve_proxy_for_url_with(&reqwest::Url::parse(loopback_url).unwrap(), &corp_env),
+            None,
+            "expected None proxy for loopback URL {loopback_url}"
+        );
+    }
+
+    // 2. ALL_PROXY fallback for HTTPS & HTTP
+    let all_proxy_env = env_lookup(&[("all_proxy", "socks5://socks.corp:1080")]);
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://example.com/").unwrap(),
+            &all_proxy_env
+        )
+        .as_deref(),
+        Some("socks5://socks.corp:1080")
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("http://127.0.1.1:8080/").unwrap(),
+            &all_proxy_env
+        ),
+        None
+    );
+
+    // 3. NO_PROXY domain, leading-dot, IP, CIDR, port, and boundary matching
+    let no_proxy_env = env_lookup(&[
+        ("HTTPS_PROXY", "https://proxy.corp:8443"),
+        (
+            "NO_PROXY",
+            "example.com, .internal.net, 10.0.0.0/8, 192.168.1.42, custom.tld:8443",
+        ),
+    ]);
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://example.com/").unwrap(),
+            &no_proxy_env
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://sub.example.com/").unwrap(),
+            &no_proxy_env
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://notexample.com/").unwrap(),
+            &no_proxy_env
+        )
+        .as_deref(),
+        Some("https://proxy.corp:8443")
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://gw.internal.net/").unwrap(),
+            &no_proxy_env
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://10.20.30.40/").unwrap(),
+            &no_proxy_env
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://192.168.1.42/").unwrap(),
+            &no_proxy_env
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://192.168.1.43/").unwrap(),
+            &no_proxy_env
+        )
+        .as_deref(),
+        Some("https://proxy.corp:8443")
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://custom.tld:8443/").unwrap(),
+            &no_proxy_env
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with(
+            &reqwest::Url::parse("https://custom.tld:9443/").unwrap(),
+            &no_proxy_env
+        )
+        .as_deref(),
+        Some("https://proxy.corp:8443")
+    );
+
+    // 4. Verify process-env wrapper `resolve_proxy_for_url` under Mutex guard
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    std::env::set_var("HTTPS_PROXY", "http://env-proxy.corp:3128");
+    assert_eq!(
+        resolve_proxy_for_url(&reqwest::Url::parse("https://example.com/").unwrap()).as_deref(),
+        Some("http://env-proxy.corp:3128")
+    );
+    std::env::set_var("NO_PROXY", "example.com");
+    assert_eq!(
+        resolve_proxy_for_url(&reqwest::Url::parse("https://example.com/").unwrap()),
+        None
+    );
+    assert_eq!(
+        resolve_proxy_for_url(&reqwest::Url::parse("http://127.0.1.1:8080/").unwrap()),
+        None
+    );
+}
+
+#[test]
+fn test_s3_client_enforces_policy_none_on_302_found_and_propagates_init_error() {
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    // 1. 302 Found must NEVER be followed (`Policy::none()`)
+    let target_srv = TestS3Server::start();
+    let target_loc = format!("{}/redirected", target_srv.endpoint());
+    let redir_srv = TestS3Server::from_responses([
+        MockHttpResponse::status(302).with_header("Location", target_loc),
+        MockHttpResponse::status(302)
+            .with_header("Location", "http://169.254.169.254/latest/meta-data/"),
+    ]);
+
+    let redir_cli = S3HttpClient::new(redir_srv.endpoint(), "ak".into(), "sk".into());
+    let err = redir_cli
+        .list_buckets_with_quota()
+        .expect_err("302 Found on ListBuckets must not be followed");
+    assert!(
+        err.message.contains("302"),
+        "expected unfollowed 302 status error, got: {err}"
+    );
+    let (metrics_status, _) = redir_cli
+        .fetch_metrics(None)
+        .expect("fetch_metrics must return raw 302 status without following redirect");
+    assert_eq!(metrics_status, 302);
+    assert_eq!(
+        target_srv.raw_accepted_connections(),
+        0,
+        "redirect target must receive 0 connections"
+    );
+
+    // 2. Fallible client initialization error must propagate instead of falling back to ReqwestClient::default()
+    let mut broken_cli = S3HttpClient::new(target_srv.endpoint(), "ak".into(), "sk".into());
+    broken_cli.client = Err(S3nomiError::internal("simulated tls init failure"));
+
+    for res in [
+        broken_cli.list_buckets().err(),
+        broken_cli.fetch_metrics(None).err(),
+        broken_cli
+            .put_object_advanced("b", "k", bytes::Bytes::from_static(b"x"), false)
+            .err(),
+        broken_cli.get_object("b", "k").err(),
+        broken_cli.abort_multipart_upload("b", "k", "uid").err(),
+    ] {
+        let e = res.expect("broken shared client must fail cleanly");
+        assert!(
+            e.message.contains("simulated tls init failure"),
+            "unexpected error: {e}"
+        );
+    }
+    assert_eq!(target_srv.raw_accepted_connections(), 0);
+}
