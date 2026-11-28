@@ -42,7 +42,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1451264327;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1349529972;
 
 // Section: executor
 
@@ -1858,6 +1858,92 @@ fn wire__crate__api__client__session__S3NomiSession_cancel_active_transfers_impl
         },
     )
 }
+fn wire__crate__api__client__session__S3NomiSession_cancel_bucket_transfers_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "S3NomiSession_cancel_bucket_transfers",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
+            >>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>({
+                    crate::api::client::session::S3nomiSession::cancel_bucket_transfers(
+                        &*api_that_guard,
+                        api_bucket,
+                    );
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__session__S3NomiSession_cancel_transfer_group_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "S3NomiSession_cancel_transfer_group",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_transfer_group_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::client::session::S3nomiSession::cancel_transfer_group(
+                        api_transfer_group_id,
+                    );
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__session__S3NomiSession_cleanup_stale_multipart_uploads_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -2179,6 +2265,59 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
  let output_ok = crate::api::client::session::S3nomiSession::delete_remote_objects_in_bucket(&*api_that_guard, api_keys, api_bucket)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
+}
+fn wire__crate__api__client__session__S3NomiSession_derive_scoped_worker_session_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "S3NomiSession_derive_scoped_worker_session",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
+            >>::sse_decode(&mut deserializer);
+            let api_transfer_group_id = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok =
+                    crate::api::client::session::S3nomiSession::derive_scoped_worker_session(
+                        &*api_that_guard,
+                        api_transfer_group_id,
+                        api_bucket,
+                    )?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
 }
 fn wire__crate__api__client__session__S3NomiSession_derive_vault_key_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3767,6 +3906,40 @@ let api_download_guard = api_download_guard.unwrap();
                     })())
                 } })
 }
+fn wire__crate__api__client__session__S3NomiSession_release_transfer_group_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "S3NomiSession_release_transfer_group",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_transfer_group_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::client::session::S3nomiSession::release_transfer_group(
+                        api_transfer_group_id,
+                    );
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__session__S3NomiSession_remove_local_folder_in_bucket_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -5342,6 +5515,45 @@ fn wire__crate__api__client__session__S3NomiSession_with_derived_key_impl(
                     crate::api::client::session::S3nomiSession::with_derived_key(
                         api_config,
                         api_derived_key,
+                    ),
+                )?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__session__S3NomiSession_with_derived_key_scoped_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "S3NomiSession_with_derived_key_scoped",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_config =
+                <crate::api::client::config::ConnectionConfig>::sse_decode(&mut deserializer);
+            let api_derived_key = <[u8; 32]>::sse_decode(&mut deserializer);
+            let api_transfer_group_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(
+                    crate::api::client::session::S3nomiSession::with_derived_key_scoped(
+                        api_config,
+                        api_derived_key,
+                        api_transfer_group_id,
                     ),
                 )?;
                 std::result::Result::Ok(output_ok)
@@ -8281,43 +8493,43 @@ fn pde_ffi_dispatcher_primary_impl(
 29 => wire__crate__api__client__session__S3NomiSession_add_bucket_impl(port, ptr, rust_vec_len, data_len),
 36 => wire__crate__api__client__session__S3NomiSession_begin_streaming_download_impl(port, ptr, rust_vec_len, data_len),
 37 => wire__crate__api__client__session__S3NomiSession_begin_streaming_upload_impl(port, ptr, rust_vec_len, data_len),
-39 => wire__crate__api__client__session__S3NomiSession_cleanup_stale_multipart_uploads_impl(port, ptr, rust_vec_len, data_len),
-40 => wire__crate__api__client__session__S3NomiSession_create_folder_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-42 => wire__crate__api__client__session__S3NomiSession_delete_bucket_impl(port, ptr, rust_vec_len, data_len),
-43 => wire__crate__api__client__session__S3NomiSession_delete_folder_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-44 => wire__crate__api__client__session__S3NomiSession_delete_folder_remote_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-45 => wire__crate__api__client__session__S3NomiSession_delete_remote_objects_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-47 => wire__crate__api__client__session__S3NomiSession_download_object_to_downloads_folder_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-48 => wire__crate__api__client__session__S3NomiSession_download_object_to_path_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-49 => wire__crate__api__client__session__S3NomiSession_download_object_to_payload_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-52 => wire__crate__api__client__session__S3NomiSession_fetch_gateway_metadata_impl(port, ptr, rust_vec_len, data_len),
-53 => wire__crate__api__client__session__S3NomiSession_fetch_pending_datamaps_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-68 => wire__crate__api__client__session__S3NomiSession_initialize_bucket_vault_canary_impl(port, ptr, rust_vec_len, data_len),
-79 => wire__crate__api__client__session__S3NomiSession_probe_bucket_vault_status_impl(port, ptr, rust_vec_len, data_len),
-80 => wire__crate__api__client__session__S3NomiSession_read_next_streaming_download_chunk_impl(port, ptr, rust_vec_len, data_len),
-83 => wire__crate__api__client__session__S3NomiSession_remove_object_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-99 => wire__crate__api__client__session__S3NomiSession_upload_file_from_path_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-100 => wire__crate__api__client__session__S3NomiSession_upload_file_from_path_mode_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-101 => wire__crate__api__client__session__S3NomiSession_upload_object_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-102 => wire__crate__api__client__session__S3NomiSession_upload_object_mode_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-103 => wire__crate__api__client__session__S3NomiSession_upload_object_sync_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-104 => wire__crate__api__client__session__S3NomiSession_upload_payload_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-105 => wire__crate__api__client__session__S3NomiSession_upload_payload_mode_in_bucket_impl(port, ptr, rust_vec_len, data_len),
-106 => wire__crate__api__client__session__S3NomiSession_upload_streaming_chunk_impl(port, ptr, rust_vec_len, data_len),
-107 => wire__crate__api__client__session__S3NomiSession_verify_and_connect_impl(port, ptr, rust_vec_len, data_len),
-108 => wire__crate__api__client__session__S3NomiSession_verify_bucket_vault_impl(port, ptr, rust_vec_len, data_len),
-109 => wire__crate__api__client__session__S3NomiSession_warm_vault_key_impl(port, ptr, rust_vec_len, data_len),
-119 => wire__crate__api__client__config__connection_config_default_impl(port, ptr, rust_vec_len, data_len),
-124 => wire__crate__api__client__keychain__desktop_keychain_delete_impl(port, ptr, rust_vec_len, data_len),
-125 => wire__crate__api__client__keychain__desktop_keychain_read_impl(port, ptr, rust_vec_len, data_len),
-126 => wire__crate__api__client__keychain__desktop_keychain_write_impl(port, ptr, rust_vec_len, data_len),
-133 => wire__crate__api__client__session__gateway_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
-137 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
-144 => wire__crate__api__client__local_server__local_server_info_default_impl(port, ptr, rust_vec_len, data_len),
-145 => wire__crate__api__client__session__multipart_cleanup_result_default_impl(port, ptr, rust_vec_len, data_len),
-163 => wire__crate__api__client__session__signed_abort_request_default_impl(port, ptr, rust_vec_len, data_len),
-164 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
-167 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
+41 => wire__crate__api__client__session__S3NomiSession_cleanup_stale_multipart_uploads_impl(port, ptr, rust_vec_len, data_len),
+42 => wire__crate__api__client__session__S3NomiSession_create_folder_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+44 => wire__crate__api__client__session__S3NomiSession_delete_bucket_impl(port, ptr, rust_vec_len, data_len),
+45 => wire__crate__api__client__session__S3NomiSession_delete_folder_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+46 => wire__crate__api__client__session__S3NomiSession_delete_folder_remote_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+47 => wire__crate__api__client__session__S3NomiSession_delete_remote_objects_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+50 => wire__crate__api__client__session__S3NomiSession_download_object_to_downloads_folder_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+51 => wire__crate__api__client__session__S3NomiSession_download_object_to_path_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+52 => wire__crate__api__client__session__S3NomiSession_download_object_to_payload_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+55 => wire__crate__api__client__session__S3NomiSession_fetch_gateway_metadata_impl(port, ptr, rust_vec_len, data_len),
+56 => wire__crate__api__client__session__S3NomiSession_fetch_pending_datamaps_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+71 => wire__crate__api__client__session__S3NomiSession_initialize_bucket_vault_canary_impl(port, ptr, rust_vec_len, data_len),
+82 => wire__crate__api__client__session__S3NomiSession_probe_bucket_vault_status_impl(port, ptr, rust_vec_len, data_len),
+83 => wire__crate__api__client__session__S3NomiSession_read_next_streaming_download_chunk_impl(port, ptr, rust_vec_len, data_len),
+87 => wire__crate__api__client__session__S3NomiSession_remove_object_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+103 => wire__crate__api__client__session__S3NomiSession_upload_file_from_path_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+104 => wire__crate__api__client__session__S3NomiSession_upload_file_from_path_mode_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+105 => wire__crate__api__client__session__S3NomiSession_upload_object_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+106 => wire__crate__api__client__session__S3NomiSession_upload_object_mode_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+107 => wire__crate__api__client__session__S3NomiSession_upload_object_sync_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+108 => wire__crate__api__client__session__S3NomiSession_upload_payload_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+109 => wire__crate__api__client__session__S3NomiSession_upload_payload_mode_in_bucket_impl(port, ptr, rust_vec_len, data_len),
+110 => wire__crate__api__client__session__S3NomiSession_upload_streaming_chunk_impl(port, ptr, rust_vec_len, data_len),
+111 => wire__crate__api__client__session__S3NomiSession_verify_and_connect_impl(port, ptr, rust_vec_len, data_len),
+112 => wire__crate__api__client__session__S3NomiSession_verify_bucket_vault_impl(port, ptr, rust_vec_len, data_len),
+113 => wire__crate__api__client__session__S3NomiSession_warm_vault_key_impl(port, ptr, rust_vec_len, data_len),
+124 => wire__crate__api__client__config__connection_config_default_impl(port, ptr, rust_vec_len, data_len),
+129 => wire__crate__api__client__keychain__desktop_keychain_delete_impl(port, ptr, rust_vec_len, data_len),
+130 => wire__crate__api__client__keychain__desktop_keychain_read_impl(port, ptr, rust_vec_len, data_len),
+131 => wire__crate__api__client__keychain__desktop_keychain_write_impl(port, ptr, rust_vec_len, data_len),
+138 => wire__crate__api__client__session__gateway_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
+142 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
+149 => wire__crate__api__client__local_server__local_server_info_default_impl(port, ptr, rust_vec_len, data_len),
+150 => wire__crate__api__client__session__multipart_cleanup_result_default_impl(port, ptr, rust_vec_len, data_len),
+168 => wire__crate__api__client__session__signed_abort_request_default_impl(port, ptr, rust_vec_len, data_len),
+169 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
+172 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -8359,103 +8571,108 @@ fn pde_ffi_dispatcher_sync_impl(
 34 => wire__crate__api__client__session__S3NomiSession_apply_object_page_impl(ptr, rust_vec_len, data_len),
 35 => wire__crate__api__client__session__S3NomiSession_begin_object_sync_impl(ptr, rust_vec_len, data_len),
 38 => wire__crate__api__client__session__S3NomiSession_cancel_active_transfers_impl(ptr, rust_vec_len, data_len),
-41 => wire__crate__api__client__session__S3NomiSession_current_bucket_impl(ptr, rust_vec_len, data_len),
-46 => wire__crate__api__client__session__S3NomiSession_derive_vault_key_impl(ptr, rust_vec_len, data_len),
-50 => wire__crate__api__client__session__S3NomiSession_encrypt_payload_envelope_impl(ptr, rust_vec_len, data_len),
-51 => wire__crate__api__client__session__S3NomiSession_export_cached_vault_key_hex_impl(ptr, rust_vec_len, data_len),
-54 => wire__crate__api__client__session__S3NomiSession_finish_object_sync_impl(ptr, rust_vec_len, data_len),
-55 => wire__crate__api__client__session__S3NomiSession_forget_credentials_impl(ptr, rust_vec_len, data_len),
-56 => wire__crate__api__client__session__S3NomiSession_get_color_preset_impl(ptr, rust_vec_len, data_len),
-57 => wire__crate__api__client__session__S3NomiSession_get_config_impl(ptr, rust_vec_len, data_len),
-58 => wire__crate__api__client__session__S3NomiSession_get_design_system_impl(ptr, rust_vec_len, data_len),
-59 => wire__crate__api__client__session__S3NomiSession_get_downloads_dir_impl(ptr, rust_vec_len, data_len),
-60 => wire__crate__api__client__session__S3NomiSession_get_metrics_token_impl(ptr, rust_vec_len, data_len),
-61 => wire__crate__api__client__session__S3NomiSession_get_quota_info_impl(ptr, rust_vec_len, data_len),
-62 => wire__crate__api__client__session__S3NomiSession_get_screen_layout_preference_impl(ptr, rust_vec_len, data_len),
-63 => wire__crate__api__client__session__S3NomiSession_get_spawned_server_impl(ptr, rust_vec_len, data_len),
-64 => wire__crate__api__client__session__S3NomiSession_get_theme_mode_impl(ptr, rust_vec_len, data_len),
-65 => wire__crate__api__client__session__S3NomiSession_has_cached_vault_key_impl(ptr, rust_vec_len, data_len),
-66 => wire__crate__api__client__session__S3NomiSession_has_vault_key_impl(ptr, rust_vec_len, data_len),
-67 => wire__crate__api__client__session__S3NomiSession_import_vault_key_hex_impl(ptr, rust_vec_len, data_len),
-69 => wire__crate__api__client__session__S3NomiSession_is_fast_mode_impl(ptr, rust_vec_len, data_len),
-70 => wire__crate__api__client__session__S3NomiSession_is_gateway_session_active_impl(ptr, rust_vec_len, data_len),
-71 => wire__crate__api__client__session__S3NomiSession_is_vault_canary_enforcement_active_impl(ptr, rust_vec_len, data_len),
-72 => wire__crate__api__client__session__S3NomiSession_list_buckets_impl(ptr, rust_vec_len, data_len),
-73 => wire__crate__api__client__session__S3NomiSession_list_folders_and_files_impl(ptr, rust_vec_len, data_len),
-74 => wire__crate__api__client__session__S3NomiSession_list_objects_in_bucket_impl(ptr, rust_vec_len, data_len),
-75 => wire__crate__api__client__session__S3NomiSession_lock_vault_impl(ptr, rust_vec_len, data_len),
-76 => wire__crate__api__client__session__S3NomiSession_new_impl(ptr, rust_vec_len, data_len),
-77 => wire__crate__api__client__session__S3NomiSession_object_stream_source_impl(ptr, rust_vec_len, data_len),
-78 => wire__crate__api__client__session__S3NomiSession_prepare_active_multipart_abort_requests_impl(ptr, rust_vec_len, data_len),
-81 => wire__crate__api__client__session__S3NomiSession_remove_local_folder_in_bucket_impl(ptr, rust_vec_len, data_len),
-82 => wire__crate__api__client__session__S3NomiSession_remove_local_objects_in_bucket_impl(ptr, rust_vec_len, data_len),
-84 => wire__crate__api__client__session__S3NomiSession_resolve_screen_layout_impl(ptr, rust_vec_len, data_len),
-85 => wire__crate__api__client__session__S3NomiSession_select_bucket_impl(ptr, rust_vec_len, data_len),
-86 => wire__crate__api__client__session__S3NomiSession_set_color_preset_impl(ptr, rust_vec_len, data_len),
-87 => wire__crate__api__client__session__S3NomiSession_set_derived_key_impl(ptr, rust_vec_len, data_len),
-88 => wire__crate__api__client__session__S3NomiSession_set_design_system_impl(ptr, rust_vec_len, data_len),
-89 => wire__crate__api__client__session__S3NomiSession_set_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
-90 => wire__crate__api__client__session__S3NomiSession_set_fast_mode_impl(ptr, rust_vec_len, data_len),
-91 => wire__crate__api__client__session__S3NomiSession_set_gateway_session_active_impl(ptr, rust_vec_len, data_len),
-92 => wire__crate__api__client__session__S3NomiSession_set_metrics_token_impl(ptr, rust_vec_len, data_len),
-93 => wire__crate__api__client__session__S3NomiSession_set_screen_layout_preference_impl(ptr, rust_vec_len, data_len),
-94 => wire__crate__api__client__session__S3NomiSession_set_spawned_server_impl(ptr, rust_vec_len, data_len),
-95 => wire__crate__api__client__session__S3NomiSession_set_theme_mode_impl(ptr, rust_vec_len, data_len),
-96 => wire__crate__api__client__session__S3NomiSession_shutdown_and_cleanup_server_impl(ptr, rust_vec_len, data_len),
-97 => wire__crate__api__client__session__S3NomiSession_stop_spawned_server_impl(ptr, rust_vec_len, data_len),
-98 => wire__crate__api__client__session__S3NomiSession_update_config_impl(ptr, rust_vec_len, data_len),
-110 => wire__crate__api__client__session__S3NomiSession_with_derived_key_impl(ptr, rust_vec_len, data_len),
-111 => wire__crate__api__client__transfers__StreamingDownloadSession_blake3_hex_impl(ptr, rust_vec_len, data_len),
-112 => wire__crate__api__client__transfers__StreamingDownloadSession_total_chunks_impl(ptr, rust_vec_len, data_len),
-113 => wire__crate__api__client__transfers__StreamingDownloadSession_total_plaintext_bytes_impl(ptr, rust_vec_len, data_len),
-114 => wire__crate__api__client__local_server__are_local_s3nomi_dev_binaries_available_impl(ptr, rust_vec_len, data_len),
-115 => wire__crate__api__client__metrics__calculate_quota_impl(ptr, rust_vec_len, data_len),
-116 => wire__crate__api__client__metrics__calculate_tenant_quota_impl(ptr, rust_vec_len, data_len),
-117 => wire__crate__api__client__diagnostics__clear_diagnostic_logs_impl(ptr, rust_vec_len, data_len),
-118 => wire__crate__api__client__diagnostics__clear_diagnostic_logs_scoped_impl(ptr, rust_vec_len, data_len),
-120 => wire__crate__api__client__config__connection_config_default_config_impl(ptr, rust_vec_len, data_len),
-121 => wire__crate__api__client__config__connection_config_is_valid_impl(ptr, rust_vec_len, data_len),
-122 => wire__crate__api__client__config__default_local_server_bucket_impl(ptr, rust_vec_len, data_len),
-123 => wire__crate__api__client__config__default_local_server_tenant_impl(ptr, rust_vec_len, data_len),
-127 => wire__crate__api__client__diagnostics__diagnostic_log_count_impl(ptr, rust_vec_len, data_len),
-128 => wire__crate__api__client__diagnostics__diagnostic_log_count_scoped_impl(ptr, rust_vec_len, data_len),
-129 => wire__crate__api__client__config__evaluate_passphrase_strength_impl(ptr, rust_vec_len, data_len),
-130 => wire__crate__api__client__diagnostics__export_diagnostic_report_impl(ptr, rust_vec_len, data_len),
-131 => wire__crate__api__client__diagnostics__export_diagnostic_report_scoped_impl(ptr, rust_vec_len, data_len),
-132 => wire__crate__api__client__metrics__format_bytes_impl(ptr, rust_vec_len, data_len),
-134 => wire__crate__api__client__config__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
-135 => wire__crate__api__client__local_server__get_platform_downloads_dir_impl(ptr, rust_vec_len, data_len),
-136 => wire__crate__api__client__config__get_preset_details_impl(ptr, rust_vec_len, data_len),
-138 => wire__crate__api__client__config__is_committed_datamap_impl(ptr, rust_vec_len, data_len),
-139 => wire__crate__api__client__keychain__is_desktop_os_keychain_supported_impl(ptr, rust_vec_len, data_len),
-140 => wire__crate__api__client__config__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
-141 => wire__crate__api__client__local_server__is_local_s3nomi_running_impl(ptr, rust_vec_len, data_len),
-142 => wire__crate__api__client__diagnostics__list_diagnostic_logs_impl(ptr, rust_vec_len, data_len),
-143 => wire__crate__api__client__diagnostics__list_diagnostic_logs_scoped_impl(ptr, rust_vec_len, data_len),
-146 => wire__crate__api__client__config__normalize_s3_folder_prefix_impl(ptr, rust_vec_len, data_len),
-147 => wire__crate__api__client__metrics__object_metadata_format_size_impl(ptr, rust_vec_len, data_len),
-148 => wire__crate__api__client__metrics__object_metadata_get_display_name_impl(ptr, rust_vec_len, data_len),
-149 => wire__crate__api__client__metrics__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
-150 => wire__crate__api__client__metrics__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
-151 => wire__crate__api__client__metrics__parse_metrics_response_for_tenant_impl(ptr, rust_vec_len, data_len),
-152 => wire__crate__api__client__diagnostics__record_diagnostic_error_impl(ptr, rust_vec_len, data_len),
-153 => wire__crate__api__client__diagnostics__record_diagnostic_error_scoped_impl(ptr, rust_vec_len, data_len),
-154 => wire__crate__api__client__diagnostics__redact_diagnostic_text_impl(ptr, rust_vec_len, data_len),
-155 => wire__crate__api__client__config__resolve_design_system_impl(ptr, rust_vec_len, data_len),
-156 => wire__crate__api__client__config__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
-157 => wire__crate__api__client__config__sanitize_bridge_download_filename_impl(ptr, rust_vec_len, data_len),
-158 => wire__crate__api__client__config__sanitize_download_filename_impl(ptr, rust_vec_len, data_len),
-159 => wire__crate__api__client__config__sanitize_download_path_for_os_impl(ptr, rust_vec_len, data_len),
-160 => wire__crate__api__client__config__sanitize_local_path_segment_impl(ptr, rust_vec_len, data_len),
-161 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
-162 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(ptr, rust_vec_len, data_len),
-165 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
-166 => wire__crate__api__client__local_server__stop_local_server_preserving_data_impl(ptr, rust_vec_len, data_len),
-168 => wire__crate__api__client__config__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
-169 => wire__crate__api__client__config__validate_endpoint_impl(ptr, rust_vec_len, data_len),
-170 => wire__crate__api__client__config__validate_object_key_impl(ptr, rust_vec_len, data_len),
-171 => wire__crate__api__client__config__validate_tenant_name_impl(ptr, rust_vec_len, data_len),
-172 => wire__crate__api__client__config__validate_upload_file_key_impl(ptr, rust_vec_len, data_len),
+39 => wire__crate__api__client__session__S3NomiSession_cancel_bucket_transfers_impl(ptr, rust_vec_len, data_len),
+40 => wire__crate__api__client__session__S3NomiSession_cancel_transfer_group_impl(ptr, rust_vec_len, data_len),
+43 => wire__crate__api__client__session__S3NomiSession_current_bucket_impl(ptr, rust_vec_len, data_len),
+48 => wire__crate__api__client__session__S3NomiSession_derive_scoped_worker_session_impl(ptr, rust_vec_len, data_len),
+49 => wire__crate__api__client__session__S3NomiSession_derive_vault_key_impl(ptr, rust_vec_len, data_len),
+53 => wire__crate__api__client__session__S3NomiSession_encrypt_payload_envelope_impl(ptr, rust_vec_len, data_len),
+54 => wire__crate__api__client__session__S3NomiSession_export_cached_vault_key_hex_impl(ptr, rust_vec_len, data_len),
+57 => wire__crate__api__client__session__S3NomiSession_finish_object_sync_impl(ptr, rust_vec_len, data_len),
+58 => wire__crate__api__client__session__S3NomiSession_forget_credentials_impl(ptr, rust_vec_len, data_len),
+59 => wire__crate__api__client__session__S3NomiSession_get_color_preset_impl(ptr, rust_vec_len, data_len),
+60 => wire__crate__api__client__session__S3NomiSession_get_config_impl(ptr, rust_vec_len, data_len),
+61 => wire__crate__api__client__session__S3NomiSession_get_design_system_impl(ptr, rust_vec_len, data_len),
+62 => wire__crate__api__client__session__S3NomiSession_get_downloads_dir_impl(ptr, rust_vec_len, data_len),
+63 => wire__crate__api__client__session__S3NomiSession_get_metrics_token_impl(ptr, rust_vec_len, data_len),
+64 => wire__crate__api__client__session__S3NomiSession_get_quota_info_impl(ptr, rust_vec_len, data_len),
+65 => wire__crate__api__client__session__S3NomiSession_get_screen_layout_preference_impl(ptr, rust_vec_len, data_len),
+66 => wire__crate__api__client__session__S3NomiSession_get_spawned_server_impl(ptr, rust_vec_len, data_len),
+67 => wire__crate__api__client__session__S3NomiSession_get_theme_mode_impl(ptr, rust_vec_len, data_len),
+68 => wire__crate__api__client__session__S3NomiSession_has_cached_vault_key_impl(ptr, rust_vec_len, data_len),
+69 => wire__crate__api__client__session__S3NomiSession_has_vault_key_impl(ptr, rust_vec_len, data_len),
+70 => wire__crate__api__client__session__S3NomiSession_import_vault_key_hex_impl(ptr, rust_vec_len, data_len),
+72 => wire__crate__api__client__session__S3NomiSession_is_fast_mode_impl(ptr, rust_vec_len, data_len),
+73 => wire__crate__api__client__session__S3NomiSession_is_gateway_session_active_impl(ptr, rust_vec_len, data_len),
+74 => wire__crate__api__client__session__S3NomiSession_is_vault_canary_enforcement_active_impl(ptr, rust_vec_len, data_len),
+75 => wire__crate__api__client__session__S3NomiSession_list_buckets_impl(ptr, rust_vec_len, data_len),
+76 => wire__crate__api__client__session__S3NomiSession_list_folders_and_files_impl(ptr, rust_vec_len, data_len),
+77 => wire__crate__api__client__session__S3NomiSession_list_objects_in_bucket_impl(ptr, rust_vec_len, data_len),
+78 => wire__crate__api__client__session__S3NomiSession_lock_vault_impl(ptr, rust_vec_len, data_len),
+79 => wire__crate__api__client__session__S3NomiSession_new_impl(ptr, rust_vec_len, data_len),
+80 => wire__crate__api__client__session__S3NomiSession_object_stream_source_impl(ptr, rust_vec_len, data_len),
+81 => wire__crate__api__client__session__S3NomiSession_prepare_active_multipart_abort_requests_impl(ptr, rust_vec_len, data_len),
+84 => wire__crate__api__client__session__S3NomiSession_release_transfer_group_impl(ptr, rust_vec_len, data_len),
+85 => wire__crate__api__client__session__S3NomiSession_remove_local_folder_in_bucket_impl(ptr, rust_vec_len, data_len),
+86 => wire__crate__api__client__session__S3NomiSession_remove_local_objects_in_bucket_impl(ptr, rust_vec_len, data_len),
+88 => wire__crate__api__client__session__S3NomiSession_resolve_screen_layout_impl(ptr, rust_vec_len, data_len),
+89 => wire__crate__api__client__session__S3NomiSession_select_bucket_impl(ptr, rust_vec_len, data_len),
+90 => wire__crate__api__client__session__S3NomiSession_set_color_preset_impl(ptr, rust_vec_len, data_len),
+91 => wire__crate__api__client__session__S3NomiSession_set_derived_key_impl(ptr, rust_vec_len, data_len),
+92 => wire__crate__api__client__session__S3NomiSession_set_design_system_impl(ptr, rust_vec_len, data_len),
+93 => wire__crate__api__client__session__S3NomiSession_set_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
+94 => wire__crate__api__client__session__S3NomiSession_set_fast_mode_impl(ptr, rust_vec_len, data_len),
+95 => wire__crate__api__client__session__S3NomiSession_set_gateway_session_active_impl(ptr, rust_vec_len, data_len),
+96 => wire__crate__api__client__session__S3NomiSession_set_metrics_token_impl(ptr, rust_vec_len, data_len),
+97 => wire__crate__api__client__session__S3NomiSession_set_screen_layout_preference_impl(ptr, rust_vec_len, data_len),
+98 => wire__crate__api__client__session__S3NomiSession_set_spawned_server_impl(ptr, rust_vec_len, data_len),
+99 => wire__crate__api__client__session__S3NomiSession_set_theme_mode_impl(ptr, rust_vec_len, data_len),
+100 => wire__crate__api__client__session__S3NomiSession_shutdown_and_cleanup_server_impl(ptr, rust_vec_len, data_len),
+101 => wire__crate__api__client__session__S3NomiSession_stop_spawned_server_impl(ptr, rust_vec_len, data_len),
+102 => wire__crate__api__client__session__S3NomiSession_update_config_impl(ptr, rust_vec_len, data_len),
+114 => wire__crate__api__client__session__S3NomiSession_with_derived_key_impl(ptr, rust_vec_len, data_len),
+115 => wire__crate__api__client__session__S3NomiSession_with_derived_key_scoped_impl(ptr, rust_vec_len, data_len),
+116 => wire__crate__api__client__transfers__StreamingDownloadSession_blake3_hex_impl(ptr, rust_vec_len, data_len),
+117 => wire__crate__api__client__transfers__StreamingDownloadSession_total_chunks_impl(ptr, rust_vec_len, data_len),
+118 => wire__crate__api__client__transfers__StreamingDownloadSession_total_plaintext_bytes_impl(ptr, rust_vec_len, data_len),
+119 => wire__crate__api__client__local_server__are_local_s3nomi_dev_binaries_available_impl(ptr, rust_vec_len, data_len),
+120 => wire__crate__api__client__metrics__calculate_quota_impl(ptr, rust_vec_len, data_len),
+121 => wire__crate__api__client__metrics__calculate_tenant_quota_impl(ptr, rust_vec_len, data_len),
+122 => wire__crate__api__client__diagnostics__clear_diagnostic_logs_impl(ptr, rust_vec_len, data_len),
+123 => wire__crate__api__client__diagnostics__clear_diagnostic_logs_scoped_impl(ptr, rust_vec_len, data_len),
+125 => wire__crate__api__client__config__connection_config_default_config_impl(ptr, rust_vec_len, data_len),
+126 => wire__crate__api__client__config__connection_config_is_valid_impl(ptr, rust_vec_len, data_len),
+127 => wire__crate__api__client__config__default_local_server_bucket_impl(ptr, rust_vec_len, data_len),
+128 => wire__crate__api__client__config__default_local_server_tenant_impl(ptr, rust_vec_len, data_len),
+132 => wire__crate__api__client__diagnostics__diagnostic_log_count_impl(ptr, rust_vec_len, data_len),
+133 => wire__crate__api__client__diagnostics__diagnostic_log_count_scoped_impl(ptr, rust_vec_len, data_len),
+134 => wire__crate__api__client__config__evaluate_passphrase_strength_impl(ptr, rust_vec_len, data_len),
+135 => wire__crate__api__client__diagnostics__export_diagnostic_report_impl(ptr, rust_vec_len, data_len),
+136 => wire__crate__api__client__diagnostics__export_diagnostic_report_scoped_impl(ptr, rust_vec_len, data_len),
+137 => wire__crate__api__client__metrics__format_bytes_impl(ptr, rust_vec_len, data_len),
+139 => wire__crate__api__client__config__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
+140 => wire__crate__api__client__local_server__get_platform_downloads_dir_impl(ptr, rust_vec_len, data_len),
+141 => wire__crate__api__client__config__get_preset_details_impl(ptr, rust_vec_len, data_len),
+143 => wire__crate__api__client__config__is_committed_datamap_impl(ptr, rust_vec_len, data_len),
+144 => wire__crate__api__client__keychain__is_desktop_os_keychain_supported_impl(ptr, rust_vec_len, data_len),
+145 => wire__crate__api__client__config__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
+146 => wire__crate__api__client__local_server__is_local_s3nomi_running_impl(ptr, rust_vec_len, data_len),
+147 => wire__crate__api__client__diagnostics__list_diagnostic_logs_impl(ptr, rust_vec_len, data_len),
+148 => wire__crate__api__client__diagnostics__list_diagnostic_logs_scoped_impl(ptr, rust_vec_len, data_len),
+151 => wire__crate__api__client__config__normalize_s3_folder_prefix_impl(ptr, rust_vec_len, data_len),
+152 => wire__crate__api__client__metrics__object_metadata_format_size_impl(ptr, rust_vec_len, data_len),
+153 => wire__crate__api__client__metrics__object_metadata_get_display_name_impl(ptr, rust_vec_len, data_len),
+154 => wire__crate__api__client__metrics__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
+155 => wire__crate__api__client__metrics__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
+156 => wire__crate__api__client__metrics__parse_metrics_response_for_tenant_impl(ptr, rust_vec_len, data_len),
+157 => wire__crate__api__client__diagnostics__record_diagnostic_error_impl(ptr, rust_vec_len, data_len),
+158 => wire__crate__api__client__diagnostics__record_diagnostic_error_scoped_impl(ptr, rust_vec_len, data_len),
+159 => wire__crate__api__client__diagnostics__redact_diagnostic_text_impl(ptr, rust_vec_len, data_len),
+160 => wire__crate__api__client__config__resolve_design_system_impl(ptr, rust_vec_len, data_len),
+161 => wire__crate__api__client__config__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
+162 => wire__crate__api__client__config__sanitize_bridge_download_filename_impl(ptr, rust_vec_len, data_len),
+163 => wire__crate__api__client__config__sanitize_download_filename_impl(ptr, rust_vec_len, data_len),
+164 => wire__crate__api__client__config__sanitize_download_path_for_os_impl(ptr, rust_vec_len, data_len),
+165 => wire__crate__api__client__config__sanitize_local_path_segment_impl(ptr, rust_vec_len, data_len),
+166 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
+167 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(ptr, rust_vec_len, data_len),
+170 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
+171 => wire__crate__api__client__local_server__stop_local_server_preserving_data_impl(ptr, rust_vec_len, data_len),
+173 => wire__crate__api__client__config__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
+174 => wire__crate__api__client__config__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+175 => wire__crate__api__client__config__validate_object_key_impl(ptr, rust_vec_len, data_len),
+176 => wire__crate__api__client__config__validate_tenant_name_impl(ptr, rust_vec_len, data_len),
+177 => wire__crate__api__client__config__validate_upload_file_key_impl(ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }

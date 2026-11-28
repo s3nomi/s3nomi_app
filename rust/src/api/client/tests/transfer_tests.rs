@@ -2555,3 +2555,104 @@ fn test_session_cleanup_stale_multipart_uploads_and_prepare_abort_requests() {
         .expect("abort streaming upload");
     assert!(session.prepare_active_multipart_abort_requests().is_empty());
 }
+
+#[test]
+fn test_scoped_worker_session_cancel_isolates_concurrent_bucket_and_group_transfers() {
+    let srv = TestS3Server::start();
+    srv.create_bucket("bucket-a");
+    srv.create_bucket("bucket-b");
+
+    let mut cfg = sample_valid_config();
+    cfg.endpoint = srv.endpoint();
+    cfg.bucket = "bucket-a".to_string();
+
+    let primary = sample_keyed_session(cfg.clone());
+    let derived_key = primary.derive_vault_key().expect("derive vault key");
+
+    let gid_a1 = format!("grp_a1_{}", srv.port());
+    let gid_a2 = format!("grp_a2_{}", srv.port());
+    let gid_b1 = format!("grp_b1_{}", srv.port());
+
+    let scoped_a1 = primary
+        .derive_scoped_worker_session(gid_a1.clone(), Some("bucket-a".to_string()))
+        .expect("derive scoped_a1");
+    let scoped_a2 =
+        S3nomiSession::with_derived_key_scoped(cfg.clone(), derived_key, gid_a2.clone());
+    let scoped_b1 = primary
+        .derive_scoped_worker_session(gid_b1.clone(), Some("bucket-b".to_string()))
+        .expect("derive scoped_b1");
+
+    // Unconfigured primary returns Err cleanly from derive_scoped_worker_session
+    let unconfigured = S3nomiSession::new(ConnectionConfig::default_config());
+    assert!(unconfigured
+        .derive_scoped_worker_session("grp_unconf".to_string(), None)
+        .is_err());
+
+    // 1. Cancel ONLY gid_a1 -> scoped_a1 fails with Transfer cancelled; scoped_a2, scoped_b1, primary succeed
+    S3nomiSession::cancel_transfer_group(gid_a1.clone());
+    assert!(scoped_a1.is_transfer_cancelled());
+    let a1_err = scoped_a1
+        .upload_object("a1.bin".to_string(), b"hello a1".to_vec())
+        .expect_err("cancelled scoped_a1 must fail");
+    assert!(
+        a1_err.message.contains("Transfer cancelled"),
+        "Expected Transfer cancelled, got: {a1_err}"
+    );
+    assert!(!scoped_a2.is_transfer_cancelled());
+    assert!(!scoped_b1.is_transfer_cancelled());
+    assert!(!primary.is_transfer_cancelled());
+
+    scoped_a2
+        .upload_object("a2.bin".to_string(), b"hello a2".to_vec())
+        .expect("sibling scoped_a2 in same bucket must succeed");
+    scoped_b1
+        .upload_object("b1.bin".to_string(), b"hello b1".to_vec())
+        .expect("scoped_b1 in bucket-b must succeed");
+    primary
+        .fetch_gateway_metadata()
+        .expect("primary must succeed");
+
+    // 2. Cancel bucket-a -> scoped_a2 cancels while scoped_b1 and primary succeed
+    primary.cancel_bucket_transfers(Some("bucket-a".to_string()));
+    assert!(scoped_a2.is_transfer_cancelled());
+    let a2_err = scoped_a2
+        .upload_object("a2_after.bin".to_string(), b"blocked".to_vec())
+        .expect_err("bucket-a cancelled worker must fail");
+    assert!(a2_err.message.contains("Transfer cancelled"));
+    assert!(!scoped_b1.is_transfer_cancelled());
+    scoped_b1
+        .upload_object("b1_after.bin".to_string(), b"still ok".to_vec())
+        .expect("scoped_b1 in bucket-b must survive bucket-a cancel");
+    primary
+        .fetch_gateway_metadata()
+        .expect("primary must survive bucket-a cancel");
+
+    // 3. Session-wide cancel_active_transfers cascades to scoped_b1 while primary auto-resets
+    primary.cancel_active_transfers();
+    assert!(scoped_b1.is_transfer_cancelled());
+    assert!(!primary.is_transfer_cancelled());
+    primary
+        .fetch_gateway_metadata()
+        .expect("primary auto-resets after cancel_active_transfers");
+
+    // 4. Also verify lock_vault / forget_credentials cancel a fresh scoped worker on the endpoint
+    let gid_b2 = format!("grp_b2_{}", srv.port());
+    let scoped_b2 = primary
+        .derive_scoped_worker_session(gid_b2.clone(), Some("bucket-b".to_string()))
+        .expect("derive scoped_b2");
+    assert!(!scoped_b2.is_transfer_cancelled());
+    primary.lock_vault();
+    assert!(scoped_b2.is_transfer_cancelled());
+
+    let gid_b3 = format!("grp_b3_{}", srv.port());
+    let scoped_b3 = S3nomiSession::with_derived_key_scoped(cfg, derived_key, gid_b3.clone());
+    assert!(!scoped_b3.is_transfer_cancelled());
+    primary.forget_credentials();
+    assert!(scoped_b3.is_transfer_cancelled());
+
+    S3nomiSession::release_transfer_group(gid_a1);
+    S3nomiSession::release_transfer_group(gid_a2);
+    S3nomiSession::release_transfer_group(gid_b1);
+    S3nomiSession::release_transfer_group(gid_b2);
+    S3nomiSession::release_transfer_group(gid_b3);
+}

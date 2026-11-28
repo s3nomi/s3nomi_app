@@ -69,6 +69,20 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// cancellation token so subsequent operations on this session proceed normally.
   void cancelActiveTransfers();
 
+  /// Signals all operations and transfer groups targeting `bucket` (or the active
+  /// bucket when `None`) on this session's endpoint to abort without cancelling other
+  /// buckets (`31.7`).
+  void cancelBucketTransfers({String? bucket});
+
+  /// Signals only operations registered under `transfer_group_id` to abort without
+  /// affecting sibling transfers on the same endpoint or bucket (`31.7`).
+  static void cancelTransferGroup({required String transferGroupId}) => RustLib
+      .instance
+      .api
+      .crateApiClientSessionS3NomiSessionCancelTransferGroup(
+        transferGroupId: transferGroupId,
+      );
+
   /// Lists and aborts orphaned S3 multipart uploads in `bucket` (defaulting to the active bucket)
   /// older than `min_age_secs` (defaulting to `86_400`s = 24 hours) that do not match any active
   /// local multipart upload on this endpoint (`31.5`).
@@ -92,6 +106,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   Future<void> deleteRemoteObjects({
     required List<String> keys,
+    String? bucket,
+  });
+
+  /// Clones credentials and any cached derived vault key (or passphrase) inside Rust
+  /// into an isolated worker session bound to `transfer_group_id` and an optional
+  /// `bucket` override without exposing secrets to Dart (`31.7`).
+  S3NomiSession deriveScopedWorkerSession({
+    required String transferGroupId,
     String? bucket,
   });
 
@@ -222,6 +244,15 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required StreamingDownloadSession download,
   });
 
+  /// Removes `transfer_group_id` from the active cancellation registry after clean
+  /// completion or worker drain (`31.7`).
+  static void releaseTransferGroup({required String transferGroupId}) => RustLib
+      .instance
+      .api
+      .crateApiClientSessionS3NomiSessionReleaseTransferGroup(
+        transferGroupId: transferGroupId,
+      );
+
   BigInt removeLocalFolder({required String folderPrefix, String? bucket});
 
   BigInt removeLocalObjects({required List<String> keys, String? bucket});
@@ -351,6 +382,20 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     config: config,
     derivedKey: derivedKey,
   );
+
+  /// Creates a worker-scoped session initialized with a pre-derived 256-bit vault key
+  /// and bound to `transfer_group_id` so cancelling this transfer group does not abort
+  /// unrelated operations on the same endpoint or bucket (`31.7`).
+  static S3NomiSession withDerivedKeyScoped({
+    required ConnectionConfig config,
+    required U8Array32 derivedKey,
+    required String transferGroupId,
+  }) => RustLib.instance.api
+      .crateApiClientSessionS3NomiSessionWithDerivedKeyScoped(
+        config: config,
+        derivedKey: derivedKey,
+        transferGroupId: transferGroupId,
+      );
 }
 
 /// Result of the network phase of a gateway sync, applied to the session afterwards.

@@ -15,6 +15,7 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
 import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
 import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_breadcrumbs.dart';
 import 'package:s3nomi_app/src/views/explorer/transfer_folder_tiles.dart';
@@ -640,6 +641,35 @@ void main() {
       // Primary session must still be able to perform S3 requests without 'Transfer cancelled'
       final snap = await primarySession.fetchGatewayMetadata();
       expect(snap.buckets, isNotEmpty);
+
+      // Bucket-scoped cancel isolates sibling buckets while cancelling target bucket workers
+      final bucketAWorker = primarySession.deriveScopedWorkerSession(
+        transferGroupId: 'inc_grp_a',
+        bucket: cfg.bucket,
+      );
+      final bucketBWorker = primarySession.deriveScopedWorkerSession(
+        transferGroupId: 'inc_grp_b',
+        bucket: 'other-inc-bucket',
+      );
+      addTearDown(() {
+        bucketAWorker.dispose();
+        bucketBWorker.dispose();
+        S3NomiSession.releaseTransferGroup(transferGroupId: 'inc_grp_a');
+        S3NomiSession.releaseTransferGroup(transferGroupId: 'inc_grp_b');
+      });
+      primarySession.cancelBucketTransfers(bucket: cfg.bucket);
+      await expectLater(
+        bucketAWorker.uploadObject(
+          key: 'pkg/blocked_a.txt',
+          rawBytes: Uint8List.fromList([1, 2, 3]),
+        ),
+        throwsA(predicate((e) => S3nomiErrorFormatter.isCancelled(e))),
+      );
+      final metaB = await bucketBWorker.uploadObject(
+        key: 'pkg/ok_b.txt',
+        rawBytes: Uint8List.fromList([4, 5, 6]),
+      );
+      expect(metaB.key, equals('pkg/ok_b.txt'));
     });
 
     testWidgets(

@@ -175,6 +175,8 @@ class DirectoryUploadWorkerArgs {
   final int workerId;
   final bool Function()? shouldStop;
   final String? debugNativeLibPath;
+  final String? transferGroupId;
+  final dynamic controlAckPort;
 
   DirectoryUploadWorkerArgs({
     required this.sendPort,
@@ -191,6 +193,8 @@ class DirectoryUploadWorkerArgs {
     this.workerId = 0,
     this.shouldStop,
     String? debugNativeLibPath,
+    this.transferGroupId,
+    this.controlAckPort,
   }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null,
        debugNativeLibPath = !kReleaseMode
            ? (debugNativeLibPath ?? debugActiveExternalLibraryPath)

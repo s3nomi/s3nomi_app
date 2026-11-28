@@ -62,6 +62,7 @@ pub struct VaultAuthState {
     metrics_token: Option<Zeroizing<String>>,
     is_worker_session: bool,
     explicitly_cancelled: bool,
+    transfer_group_id: Option<String>,
     gateway_session_active: bool,
     vault_canary_guard_enabled: bool,
     /// `(normalized_endpoint, trimmed_tenant, blake3_hash(derived_key))` binding for `verified_vault_buckets`.
@@ -81,6 +82,9 @@ impl Zeroize for VaultAuthState {
             tok.zeroize();
         }
         self.metrics_token = None;
+        if let Some(mut gid) = self.transfer_group_id.take() {
+            gid.zeroize();
+        }
         self.clear_verified_vault_cache();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
@@ -113,6 +117,7 @@ impl VaultAuthState {
             metrics_token: None,
             is_worker_session: false,
             explicitly_cancelled: false,
+            transfer_group_id: None,
             gateway_session_active: initially_ready,
             vault_canary_guard_enabled: false,
             verified_vault_context: None,
@@ -147,6 +152,41 @@ impl VaultAuthState {
     pub fn mark_as_worker_session(&mut self) {
         self.is_worker_session = true;
         self.gateway_session_active = self.is_ready_for_gateway_session();
+    }
+
+    pub fn set_transfer_group_id(&mut self, group_id: String) {
+        self.is_worker_session = true;
+        self.gateway_session_active = self.is_ready_for_gateway_session();
+        let clean_gid = group_id.trim().to_string();
+        if clean_gid.is_empty() {
+            if let Some(mut prev) = self.transfer_group_id.take() {
+                prev.zeroize();
+            }
+            return;
+        }
+        let ep = self.normalized_endpoint_key();
+        let clean_bucket = normalize_bucket_name(&self.config.bucket).to_string();
+        self.http_client.cancel_flag =
+            crate::s3_client::register_transfer_group_flag(&ep, &clean_bucket, &clean_gid);
+        self.transfer_group_id = Some(clean_gid);
+    }
+
+    pub fn copy_cached_secrets_into(&self, target: &mut VaultAuthState) {
+        if let Some(ref key) = self.derived_key {
+            if key.iter().any(|&b| b != 0) {
+                target.set_derived_key(**key);
+            }
+        }
+        if let Some(ref tok) = self.metrics_token {
+            target.metrics_token = Some(tok.clone());
+        }
+        if self.vault_canary_guard_enabled {
+            target.vault_canary_guard_enabled = true;
+        }
+        if let Some(ref ctx) = self.verified_vault_context {
+            target.verified_vault_context = Some(ctx.clone());
+            target.verified_vault_buckets = self.verified_vault_buckets.clone();
+        }
     }
 
     #[cfg(test)]
@@ -427,7 +467,26 @@ impl VaultAuthState {
 
     pub fn clone_http_client(&self) -> S3HttpClient {
         let mut client = self.http_client.clone();
-        if !self.is_worker_session && !self.explicitly_cancelled && client.is_cancelled() {
+        if !self.is_worker_session
+            && !self.explicitly_cancelled
+            && self.transfer_group_id.is_none()
+            && client.is_cancelled()
+        {
+            client.cancel_flag = crate::s3_client::current_endpoint_cancel_flag(&client.endpoint);
+        }
+        client
+    }
+
+    pub fn clone_http_client_for_bucket(&self, target_bucket: &str) -> S3HttpClient {
+        let mut client = self.http_client.clone();
+        if self.is_worker_session || self.explicitly_cancelled || self.transfer_group_id.is_some() {
+            return client;
+        }
+        let clean_bucket = normalize_bucket_name(target_bucket);
+        if !clean_bucket.is_empty() {
+            client.cancel_flag =
+                crate::s3_client::current_bucket_cancel_flag(&client.endpoint, clean_bucket);
+        } else if client.is_cancelled() {
             client.cancel_flag = crate::s3_client::current_endpoint_cancel_flag(&client.endpoint);
         }
         client
@@ -450,13 +509,36 @@ impl VaultAuthState {
         Ok(self.clone_http_client())
     }
 
+    pub fn require_http_client_for_bucket(
+        &self,
+        target_bucket: &str,
+    ) -> Result<S3HttpClient, S3nomiError> {
+        if !self.http_client.is_configured() {
+            if self.config.endpoint.trim().is_empty() {
+                return Err(S3nomiError::invalid_endpoint(
+                    "Not connected to an S3nomi gateway",
+                ));
+            }
+            return Err(S3nomiError::auth_failed(
+                "Not connected to an S3nomi gateway",
+            ));
+        }
+        if !is_endpoint_secure(&self.config.endpoint) {
+            return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
+        }
+        Ok(self.clone_http_client_for_bucket(target_bucket))
+    }
+
     pub fn cancel_active_transfers(&mut self) {
         self.explicitly_cancelled = false;
         let _ = self.http_client.cancel_and_reset();
     }
 
     pub fn set_transfer_cancelled(&mut self, cancelled: bool) {
-        if !self.is_worker_session && !self.explicitly_cancelled && self.http_client.is_cancelled()
+        if !self.is_worker_session
+            && !self.explicitly_cancelled
+            && self.transfer_group_id.is_none()
+            && self.http_client.is_cancelled()
         {
             self.http_client.cancel_flag =
                 crate::s3_client::current_endpoint_cancel_flag(&self.http_client.endpoint);

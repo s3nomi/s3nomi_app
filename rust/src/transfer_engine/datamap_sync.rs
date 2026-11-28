@@ -385,7 +385,9 @@ pub fn session_fetch_pending_datamaps(
             .catalog
             .pending_datamap_objects_in_bucket(&target_bucket);
         (
-            inner.vault_auth.clone_http_client(),
+            inner
+                .vault_auth
+                .clone_http_client_for_bucket(&target_bucket),
             inner.vault_auth.config().endpoint.clone(),
             target_bucket,
             pending,

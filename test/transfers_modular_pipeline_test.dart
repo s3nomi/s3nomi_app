@@ -216,12 +216,13 @@ void main() {
         expect(cancelDone['createdEmptyFolders'], isEmpty);
 
         int attempted = 0;
+        final circuitEvents = <Map<String, dynamic>>[];
         await runUploadWorkerBatchSlice(
-          sendMessage: (_) {},
+          sendMessage: circuitEvents.add,
           borrowedSession: session,
           filePaths: List<String>.generate(65, (i) => 'f_$i'),
           fileKeys: List<String>.generate(65, (i) => 'err/f_$i.bin'),
-          emptyFolderKeys: const [],
+          emptyFolderKeys: const ['err/never_created/'],
           bucket: session.currentBucket(),
           isFastMode: true,
           workerId: 0,
@@ -237,6 +238,119 @@ void main() {
           },
         );
         expect(attempted, equals(50));
+        final circuitErrors = circuitEvents
+            .where((m) => m['type'] == 'file_error')
+            .toList();
+        expect(circuitErrors.length, equals(65));
+        final circuitDone = circuitEvents.lastWhere((m) => m['type'] == 'done');
+        expect(circuitDone['uploadedCount'], equals(0));
+        expect(circuitDone['errorCount'], equals(65));
+        expect(circuitDone['cancelled'], isFalse);
+        expect(circuitDone['createdEmptyFolders'], isEmpty);
+
+        // Mid-flight cancellation via shouldStop() after a successful upload must count the
+        // already-committed upload AND emit file_error(cancelled) for remaining non-skipped files.
+        var stopAfterSecond = false;
+        final midStopEvents = <Map<String, dynamic>>[];
+        await runUploadWorkerBatchSlice(
+          sendMessage: midStopEvents.add,
+          borrowedSession: session,
+          filePaths: const ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'],
+          fileKeys: const [
+            'mid/skip.bin',
+            'mid/ok_1.bin',
+            'mid/ok_2_flip.bin',
+            'mid/rem_3.bin',
+            'mid/rem_4.bin',
+            'mid/rem_5.bin',
+          ],
+          emptyFolderKeys: const ['mid/never_empty/'],
+          skipKeys: const {'mid/skip.bin'},
+          bucket: session.currentBucket(),
+          isFastMode: true,
+          workerId: 0,
+          immediateFlush: true,
+          shouldStop: () => stopAfterSecond,
+          readFileSize: (_) => 16,
+          uploadSingleFile: (_, key, _) async {
+            if (key == 'mid/ok_2_flip.bin') {
+              stopAfterSecond = true;
+            }
+            return ObjectMetadata(
+              key: key,
+              sizeBytes: BigInt.from(16),
+              lastModifiedEpochMs: 1700000000000,
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(16),
+            );
+          },
+        );
+        final midSuccesses = midStopEvents
+            .where((m) => m['type'] == 'success')
+            .toList();
+        final midErrors = midStopEvents
+            .where((m) => m['type'] == 'file_error')
+            .toList();
+        final midDone = midStopEvents.lastWhere((m) => m['type'] == 'done');
+        expect(midSuccesses.length, equals(2));
+        expect(midErrors.length, equals(3));
+        expect(
+          midErrors.every(
+            (m) => m['errorCode'] == S3nomiErrorCode.cancelled.name,
+          ),
+          isTrue,
+        );
+        expect(midDone['uploadedCount'], equals(2));
+        expect(midDone['errorCount'], equals(3));
+        expect(midDone['cancelled'], isTrue);
+        expect(midDone['createdEmptyFolders'], isEmpty);
+
+        // Mid-flight cancellation via TransferCancelledException on file 2 of 6 (with 1 skipKey)
+        final cancelMidEvents = <Map<String, dynamic>>[];
+        await runUploadWorkerBatchSlice(
+          sendMessage: cancelMidEvents.add,
+          borrowedSession: session,
+          filePaths: const ['q0', 'q1', 'q2', 'q3', 'q4', 'q5'],
+          fileKeys: const [
+            'cmid/skip.bin',
+            'cmid/ok_1.bin',
+            'cmid/cancel_2.bin',
+            'cmid/rem_3.bin',
+            'cmid/rem_4.bin',
+            'cmid/rem_5.bin',
+          ],
+          emptyFolderKeys: const ['cmid/never_empty/'],
+          skipKeys: const {'cmid/skip.bin'},
+          bucket: session.currentBucket(),
+          isFastMode: true,
+          workerId: 0,
+          immediateFlush: true,
+          shouldStop: () => false,
+          readFileSize: (_) => 16,
+          uploadSingleFile: (_, key, _) async {
+            if (key == 'cmid/cancel_2.bin') {
+              throw const TransferCancelledException();
+            }
+            return ObjectMetadata(
+              key: key,
+              sizeBytes: BigInt.from(16),
+              lastModifiedEpochMs: 1700000000000,
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(16),
+            );
+          },
+        );
+        final cmidErrors = cancelMidEvents
+            .where((m) => m['type'] == 'file_error')
+            .toList();
+        final cmidDone = cancelMidEvents.lastWhere((m) => m['type'] == 'done');
+        expect(cmidDone['uploadedCount'], equals(1));
+        expect(cmidDone['errorCount'], equals(4));
+        expect(cmidErrors.length, equals(4));
+        expect(cmidDone['cancelled'], isTrue);
+        expect(cmidDone['createdEmptyFolders'], isEmpty);
       });
 
       test('runSharedUploadWorkerPool & runDirectoryUploadIsolatePool never deadlock or leak slots when shouldAbort flips mid-flight before shutdownAll', () async {

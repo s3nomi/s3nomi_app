@@ -39,6 +39,7 @@ Future<void> _runWebUploadWorkerSlice({
   required String accessKey,
   required String secretKey,
   required Uint8List? derivedKey,
+  String? transferGroupId,
   required List<String> filePaths,
   required List<String> fileKeys,
   required List<String> emptyFolderKeys,
@@ -54,6 +55,7 @@ Future<void> _runWebUploadWorkerSlice({
     accessKey: accessKey,
     secretKey: secretKey,
     derivedKey: derivedKey,
+    transferGroupId: transferGroupId,
     filePaths: filePaths,
     fileKeys: fileKeys,
     emptyFolderKeys: emptyFolderKeys,
@@ -96,6 +98,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) {
       accessKey: args.accessKey,
       secretKey: args.secretKey,
       derivedKey: args.derivedKey,
+      transferGroupId: args.transferGroupId,
       filePaths: args.filePaths,
       fileKeys: args.fileKeys,
       emptyFolderKeys: args.emptyFolderKeys,
@@ -126,6 +129,7 @@ Future<bool> runDirectoryUploadIsolatePool({
   onMessage,
 }) {
   final controller = StreamController<Map<dynamic, dynamic>>();
+  final groupId = nextTransferGroupId('web_upload_grp');
 
   return runSharedUploadWorkerPool(
     config: config,
@@ -142,6 +146,7 @@ Future<bool> runDirectoryUploadIsolatePool({
       if (!controller.isClosed) unawaited(controller.close());
     },
     onMessage: onMessage,
+    transferGroupId: groupId,
     onPoolError: (err, st) =>
         debugPrint('Web upload worker pool error: $err\n$st'),
     launchWorkerSlice:
@@ -168,6 +173,7 @@ Future<bool> runDirectoryUploadIsolatePool({
               accessKey: config.accessKey,
               secretKey: config.secretKey,
               derivedKey: workerKeyCopy,
+              transferGroupId: groupId,
               filePaths: slicePaths,
               fileKeys: sliceKeys,
               emptyFolderKeys: emptyFolderKeys,

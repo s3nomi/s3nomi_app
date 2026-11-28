@@ -1,7 +1,7 @@
 use crate::errors::S3nomiError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -105,40 +105,254 @@ pub(crate) fn cancellable_sleep(dur: Duration, cancel_flag: &AtomicBool) -> bool
     false
 }
 
-fn endpoint_cancel_registry() -> &'static Mutex<BTreeMap<String, Arc<AtomicBool>>> {
-    static REGISTRY: OnceLock<Mutex<BTreeMap<String, Arc<AtomicBool>>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+const MAX_RECENTLY_CANCELLED_GROUPS: usize = 512;
+
+#[derive(Default)]
+struct CancelRegistry {
+    endpoint_flags: BTreeMap<String, Arc<AtomicBool>>,
+    bucket_flags: BTreeMap<(String, String), Arc<AtomicBool>>,
+    group_entries: BTreeMap<String, GroupCancelEntry>,
+    endpoint_children: BTreeMap<String, Vec<Weak<AtomicBool>>>,
+    bucket_children: BTreeMap<(String, String), Vec<Weak<AtomicBool>>>,
+    recently_cancelled_groups: VecDeque<String>,
+}
+
+struct GroupCancelEntry {
+    endpoint: String,
+    bucket: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl CancelRegistry {
+    fn record_cancelled_group(&mut self, group_id: &str) {
+        if self.recently_cancelled_groups.iter().any(|g| g == group_id) {
+            return;
+        }
+        if self.recently_cancelled_groups.len() >= MAX_RECENTLY_CANCELLED_GROUPS {
+            self.recently_cancelled_groups.pop_front();
+        }
+        self.recently_cancelled_groups
+            .push_back(group_id.to_string());
+    }
+
+    fn push_weak(list: &mut Vec<Weak<AtomicBool>>, flag: &Arc<AtomicBool>) {
+        list.retain(|w| w.strong_count() > 0);
+        let ptr = Arc::as_ptr(flag);
+        if !list.iter().any(|w| w.as_ptr() == ptr) {
+            list.push(Arc::downgrade(flag));
+        }
+    }
+}
+
+fn normalize_endpoint(endpoint: &str) -> String {
+    endpoint.trim().trim_end_matches('/').to_string()
+}
+
+fn normalize_bucket(bucket: &str) -> String {
+    bucket.trim().to_string()
+}
+
+fn cancel_registry() -> &'static Mutex<CancelRegistry> {
+    static REGISTRY: OnceLock<Mutex<CancelRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(CancelRegistry::default()))
 }
 
 pub fn current_endpoint_cancel_flag(endpoint: &str) -> Arc<AtomicBool> {
-    let clean = endpoint.trim().trim_end_matches('/').to_string();
+    let clean = normalize_endpoint(endpoint);
     if clean.is_empty() {
         return Arc::new(AtomicBool::new(false));
     }
-    let mut guard = endpoint_cancel_registry()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if let Some(existing) = guard.get(&clean) {
+    let mut guard = cancel_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(existing) = guard.endpoint_flags.get(&clean) {
         if !existing.load(Ordering::Acquire) {
             return existing.clone();
         }
     }
     let fresh = Arc::new(AtomicBool::new(false));
-    guard.insert(clean, fresh.clone());
+    guard.endpoint_flags.insert(clean, fresh.clone());
+    fresh
+}
+
+pub fn current_bucket_cancel_flag(endpoint: &str, bucket: &str) -> Arc<AtomicBool> {
+    let clean_ep = normalize_endpoint(endpoint);
+    if clean_ep.is_empty() {
+        return Arc::new(AtomicBool::new(false));
+    }
+    let clean_bucket = normalize_bucket(bucket);
+    if clean_bucket.is_empty() {
+        return current_endpoint_cancel_flag(&clean_ep);
+    }
+    let mut guard = cancel_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let key = (clean_ep.clone(), clean_bucket);
+    if let Some(existing) = guard.bucket_flags.get(&key) {
+        if !existing.load(Ordering::Acquire) {
+            return existing.clone();
+        }
+    }
+    let fresh = Arc::new(AtomicBool::new(false));
+    guard.bucket_flags.insert(key, fresh.clone());
+    let children = guard.endpoint_children.entry(clean_ep).or_default();
+    CancelRegistry::push_weak(children, &fresh);
+    fresh
+}
+
+pub fn register_transfer_group_flag(
+    endpoint: &str,
+    bucket: &str,
+    group_id: &str,
+) -> Arc<AtomicBool> {
+    let clean_gid = group_id.trim();
+    if clean_gid.is_empty() {
+        return current_bucket_cancel_flag(endpoint, bucket);
+    }
+    let clean_ep = normalize_endpoint(endpoint);
+    let clean_bucket = normalize_bucket(bucket);
+    let mut guard = cancel_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if guard
+        .recently_cancelled_groups
+        .iter()
+        .any(|g| g == clean_gid)
+    {
+        return Arc::new(AtomicBool::new(true));
+    }
+    if let Some(existing) = guard.group_entries.get(clean_gid) {
+        return existing.flag.clone();
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    if !clean_ep.is_empty() {
+        let ep_children = guard.endpoint_children.entry(clean_ep.clone()).or_default();
+        CancelRegistry::push_weak(ep_children, &flag);
+        if !clean_bucket.is_empty() {
+            let b_children = guard
+                .bucket_children
+                .entry((clean_ep.clone(), clean_bucket.clone()))
+                .or_default();
+            CancelRegistry::push_weak(b_children, &flag);
+        }
+    }
+    guard.group_entries.insert(
+        clean_gid.to_string(),
+        GroupCancelEntry {
+            endpoint: clean_ep,
+            bucket: clean_bucket,
+            flag: flag.clone(),
+        },
+    );
+    flag
+}
+
+pub fn cancel_transfer_group(group_id: &str) {
+    let clean_gid = group_id.trim();
+    if clean_gid.is_empty() {
+        return;
+    }
+    let mut guard = cancel_registry().lock().unwrap_or_else(|p| p.into_inner());
+    guard.record_cancelled_group(clean_gid);
+    if let Some(entry) = guard.group_entries.remove(clean_gid) {
+        entry.flag.store(true, Ordering::Release);
+    }
+}
+
+pub fn release_transfer_group(group_id: &str) {
+    let clean_gid = group_id.trim();
+    if clean_gid.is_empty() {
+        return;
+    }
+    let mut guard = cancel_registry().lock().unwrap_or_else(|p| p.into_inner());
+    guard.group_entries.remove(clean_gid);
+}
+
+pub fn cancel_bucket_transfers(endpoint: &str, bucket: &str) -> Arc<AtomicBool> {
+    let clean_ep = normalize_endpoint(endpoint);
+    let clean_bucket = normalize_bucket(bucket);
+    let fresh = Arc::new(AtomicBool::new(false));
+    if clean_ep.is_empty() || clean_bucket.is_empty() {
+        return fresh;
+    }
+    let mut guard = cancel_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let key = (clean_ep.clone(), clean_bucket.clone());
+    if let Some(prev) = guard.bucket_flags.insert(key.clone(), fresh.clone()) {
+        prev.store(true, Ordering::Release);
+    }
+    let ep_children = guard.endpoint_children.entry(clean_ep.clone()).or_default();
+    CancelRegistry::push_weak(ep_children, &fresh);
+
+    if let Some(children) = guard.bucket_children.remove(&key) {
+        for weak in children {
+            if let Some(arc) = weak.upgrade() {
+                arc.store(true, Ordering::Release);
+            }
+        }
+    }
+    let matching_groups: Vec<String> = guard
+        .group_entries
+        .iter()
+        .filter(|(_, entry)| entry.endpoint == clean_ep && entry.bucket == clean_bucket)
+        .map(|(gid, _)| gid.clone())
+        .collect();
+    for gid in matching_groups {
+        if let Some(entry) = guard.group_entries.remove(&gid) {
+            entry.flag.store(true, Ordering::Release);
+        }
+        guard.record_cancelled_group(&gid);
+    }
     fresh
 }
 
 pub fn cancel_endpoint_transfers(endpoint: &str) -> Arc<AtomicBool> {
-    let clean = endpoint.trim().trim_end_matches('/').to_string();
+    let clean_ep = normalize_endpoint(endpoint);
     let fresh = Arc::new(AtomicBool::new(false));
-    if clean.is_empty() {
+    if clean_ep.is_empty() {
         return fresh;
     }
-    let mut guard = endpoint_cancel_registry()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if let Some(prev) = guard.insert(clean, fresh.clone()) {
+    let mut guard = cancel_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(prev) = guard.endpoint_flags.insert(clean_ep.clone(), fresh.clone()) {
         prev.store(true, Ordering::Release);
+    }
+    let bucket_keys: Vec<(String, String)> = guard
+        .bucket_flags
+        .keys()
+        .filter(|(ep, _)| ep == &clean_ep)
+        .cloned()
+        .collect();
+    for key in bucket_keys {
+        if let Some(prev) = guard.bucket_flags.remove(&key) {
+            prev.store(true, Ordering::Release);
+        }
+    }
+    let bucket_child_keys: Vec<(String, String)> = guard
+        .bucket_children
+        .keys()
+        .filter(|(ep, _)| ep == &clean_ep)
+        .cloned()
+        .collect();
+    for key in bucket_child_keys {
+        if let Some(children) = guard.bucket_children.remove(&key) {
+            for weak in children {
+                if let Some(arc) = weak.upgrade() {
+                    arc.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+    if let Some(children) = guard.endpoint_children.remove(&clean_ep) {
+        for weak in children {
+            if let Some(arc) = weak.upgrade() {
+                arc.store(true, Ordering::Release);
+            }
+        }
+    }
+    let matching_groups: Vec<String> = guard
+        .group_entries
+        .iter()
+        .filter(|(_, entry)| entry.endpoint == clean_ep)
+        .map(|(gid, _)| gid.clone())
+        .collect();
+    for gid in matching_groups {
+        if let Some(entry) = guard.group_entries.remove(&gid) {
+            entry.flag.store(true, Ordering::Release);
+        }
+        guard.record_cancelled_group(&gid);
     }
     fresh
 }

@@ -257,6 +257,66 @@ impl S3nomiSession {
         session
     }
 
+    /// Creates a worker-scoped session initialized with a pre-derived 256-bit vault key
+    /// and bound to `transfer_group_id` so cancelling this transfer group does not abort
+    /// unrelated operations on the same endpoint or bucket (`31.7`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn with_derived_key_scoped(
+        mut config: ConnectionConfig,
+        mut derived_key: [u8; 32],
+        transfer_group_id: String,
+    ) -> Self {
+        config.passphrase.zeroize();
+        let session = Self::new(config);
+        session.set_derived_key(derived_key);
+        session
+            .write_inner()
+            .vault_auth
+            .set_transfer_group_id(transfer_group_id);
+        derived_key.zeroize();
+        session
+    }
+
+    /// Clones credentials and any cached derived vault key (or passphrase) inside Rust
+    /// into an isolated worker session bound to `transfer_group_id` and an optional
+    /// `bucket` override without exposing secrets to Dart (`31.7`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn derive_scoped_worker_session(
+        &self,
+        transfer_group_id: String,
+        bucket: Option<String>,
+    ) -> Result<S3nomiSession, S3nomiError> {
+        let (mut cfg, target_bucket, fast_mode, downloads_dir_override) = {
+            let inner = self.read_inner();
+            let _ = inner.vault_auth.require_http_client()?;
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            if !target_bucket.is_empty() {
+                validate_bucket_name(&target_bucket)?;
+            }
+            (
+                inner.vault_auth.config().clone(),
+                target_bucket,
+                inner.fast_mode,
+                inner.downloads_dir_override.clone(),
+            )
+        };
+        cfg.bucket = target_bucket;
+        let scoped = Self::new(cfg);
+        {
+            let src_inner = self.read_inner();
+            let mut dst_inner = scoped.write_inner();
+            src_inner
+                .vault_auth
+                .copy_cached_secrets_into(&mut dst_inner.vault_auth);
+            dst_inner.fast_mode = fast_mode;
+            dst_inner.downloads_dir_override = downloads_dir_override;
+            dst_inner
+                .vault_auth
+                .set_transfer_group_id(transfer_group_id);
+        }
+        Ok(scoped)
+    }
+
     /// Updates the session's pre-derived 256-bit vault encryption key in-place.
     /// Rejects all-zero 32-byte keys (`[0u8; 32]`) so a zeroized buffer can never be installed.
     #[flutter_rust_bridge::frb(sync)]
@@ -357,6 +417,35 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn cancel_active_transfers(&self) {
         self.write_inner().vault_auth.cancel_active_transfers();
+    }
+
+    /// Signals only operations registered under `transfer_group_id` to abort without
+    /// affecting sibling transfers on the same endpoint or bucket (`31.7`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn cancel_transfer_group(transfer_group_id: String) {
+        crate::s3_client::cancel_transfer_group(&transfer_group_id);
+    }
+
+    /// Removes `transfer_group_id` from the active cancellation registry after clean
+    /// completion or worker drain (`31.7`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn release_transfer_group(transfer_group_id: String) {
+        crate::s3_client::release_transfer_group(&transfer_group_id);
+    }
+
+    /// Signals all operations and transfer groups targeting `bucket` (or the active
+    /// bucket when `None`) on this session's endpoint to abort without cancelling other
+    /// buckets (`31.7`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn cancel_bucket_transfers(&self, bucket: Option<String>) {
+        let (endpoint, target_bucket) = {
+            let inner = self.read_inner();
+            (
+                inner.vault_auth.normalized_endpoint_key(),
+                inner.catalog.resolve_target_bucket(bucket),
+            )
+        };
+        let _ = crate::s3_client::cancel_bucket_transfers(&endpoint, &target_bucket);
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -557,8 +646,10 @@ impl S3nomiSession {
                     "Vault passphrase is required for zero-knowledge encryption/decryption",
                 ));
             }
-            let http_client = inner.vault_auth.require_http_client()?;
             let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            let http_client = inner
+                .vault_auth
+                .require_http_client_for_bucket(&target_bucket)?;
             let effective_tenant = inner.vault_auth.config().tenant.trim().to_string();
             (http_client, target_bucket, effective_tenant)
         };
@@ -913,7 +1004,7 @@ impl S3nomiSession {
         let trimmed = name.trim();
         let (http_client, local_keys) = {
             let inner = self.read_inner();
-            let http_client = inner.vault_auth.require_http_client()?;
+            let http_client = inner.vault_auth.require_http_client_for_bucket(trimmed)?;
             let Some(local_keys) = inner.catalog.keys_for_deletable_bucket(trimmed) else {
                 return Ok(false);
             };
@@ -985,8 +1076,10 @@ impl S3nomiSession {
         reject_reserved_canary_key(&clean_key)?;
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
-            let http_client = inner.vault_auth.require_http_client()?;
             let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            let http_client = inner
+                .vault_auth
+                .require_http_client_for_bucket(&target_bucket)?;
             let exists = inner
                 .catalog
                 .objects_in_bucket(&target_bucket)
@@ -1186,8 +1279,10 @@ impl S3nomiSession {
     ) -> Result<MultipartCleanupResult, S3nomiError> {
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
-            let http_client = inner.vault_auth.require_http_client()?;
             let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            let http_client = inner
+                .vault_auth
+                .require_http_client_for_bucket(&target_bucket)?;
             (http_client, target_bucket)
         };
         let min_age = match min_age_secs {

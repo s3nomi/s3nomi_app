@@ -523,9 +523,17 @@ class ExplorerCatalogController extends ChangeNotifier {
     }
   }
 
-  void _abortSessionSyncAndTransfers(S3NomiSession targetSession) {
+  void _abortSessionSyncAndTransfers(
+    S3NomiSession targetSession, {
+    String? previousBucket,
+    bool sessionChanged = true,
+  }) {
     if (!targetSession.isDisposed) {
-      targetSession.cancelActiveTransfers();
+      if (sessionChanged) {
+        targetSession.cancelActiveTransfers();
+      } else if (previousBucket != null && previousBucket.trim().isNotEmpty) {
+        targetSession.cancelBucketTransfers(bucket: previousBucket);
+      }
       targetSession.finishObjectSync(complete: false);
     }
   }
@@ -537,15 +545,28 @@ class ExplorerCatalogController extends ChangeNotifier {
     required S3NomiSession newSession,
     required String? explicitSelectedBucket,
     required String nextBucket,
+    String? previousBucket,
     VoidCallback? onAbortViewTransfers,
   }) {
     if (_isDisposed) return;
     final sessionChanged = !identical(previousSession, newSession);
+    final resolvedPrevBucket =
+        (previousBucket != null && previousBucket.trim().isNotEmpty)
+        ? previousBucket
+        : (_selectedBucket.isNotEmpty
+              ? _selectedBucket
+              : (previousSession.isDisposed
+                    ? ''
+                    : previousSession.currentBucket()));
     _bucketSwitchGeneration++;
     onAbortViewTransfers?.call();
-    _abortSessionSyncAndTransfers(previousSession);
+    _abortSessionSyncAndTransfers(
+      previousSession,
+      previousBucket: resolvedPrevBucket,
+      sessionChanged: sessionChanged,
+    );
     if (sessionChanged) {
-      _abortSessionSyncAndTransfers(newSession);
+      _abortSessionSyncAndTransfers(newSession, sessionChanged: true);
     }
 
     _session = newSession;

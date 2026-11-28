@@ -256,6 +256,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         newSession: widget.session,
         explicitSelectedBucket: widget.selectedBucket,
         nextBucket: nextBucket,
+        previousBucket: _catalog.selectedBucket,
         onAbortViewTransfers: () =>
             _transfers.abortActiveTransfers(clearLocalDirOwnership: false),
       );

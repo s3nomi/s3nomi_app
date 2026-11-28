@@ -8,6 +8,7 @@ import '../constants/widget_keys.dart';
 import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
+import '../rust/frb_generated.dart';
 import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
@@ -102,6 +103,7 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
   required String Function(TEntry) relPathOf,
   required int Function(TEntry) sizeBytesOf,
   required Future<ObjectMetadata> Function(
+    S3NomiSession session,
     TEntry entry,
     String fileKey,
     bool Function() shouldAbort,
@@ -120,6 +122,30 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
       cancelled: true,
     );
   }
+  if (ctx.session.isVaultCanaryEnforcementActive() &&
+      ctx.bucket.trim().isNotEmpty) {
+    await ctx.session.verifyBucketVault(
+      bucket: ctx.bucket,
+      createCanaryIfEmpty: true,
+    );
+    if (!ctx.isMounted || !ctx.isSameBucket) {
+      return const FolderUploadBatchOutcome(
+        uploadedCount: 0,
+        spooledCount: 0,
+        errorCount: 0,
+        lastError: null,
+        cancelled: true,
+      );
+    }
+  }
+
+  final groupId = nextTransferGroupId('stream_upload');
+  final scoped = deriveScopedSessionOrBorrow(
+    ctx.session,
+    transferGroupId: groupId,
+    bucket: ctx.bucket,
+  );
+  final opSession = scoped.session;
 
   int uploadedCount = 0, spooledCount = 0, errorCount = 0, lastUiUpdateMs = 0;
   Object? lastError;
@@ -129,7 +155,13 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
     if (isCancelled) return;
     isCancelled = true;
     TransferWorkerPoolLimiter.notifyWaiters();
-    if (!ctx.session.isDisposed) ctx.session.cancelActiveTransfers();
+    if (scoped.ownsSession && RustLib.instance.initialized) {
+      try {
+        S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+      } catch (_) {}
+    } else if (!ctx.session.isDisposed) {
+      ctx.session.cancelActiveTransfers();
+    }
   }
 
   ctx.controller.registerCancel(cancelUpload);
@@ -170,10 +202,14 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
             bool forceNotify = false;
             try {
               final meta = await uploadEntry(
+                opSession,
                 entry,
                 fileKey,
                 () => isCancelled || !ctx.isMounted || !ctx.isSameBucket,
               );
+              if (scoped.ownsSession && !ctx.session.isDisposed) {
+                ctx.session.addObject(item: meta, bucket: ctx.bucket);
+              }
               uploadedCount++;
               final dm = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
               if (dm == 'spooled') spooledCount++;
@@ -185,7 +221,10 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                 datamap: dm,
               );
             } catch (e) {
-              if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) break;
+              if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) {
+                isCancelled = true;
+                break;
+              }
               lastError = e;
               errorCount++;
               forceNotify = true;
@@ -227,11 +266,24 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
       for (final emptyKey in emptyFolderKeys) {
         if (isCancelled || !ctx.isMounted || !ctx.isSameBucket) break;
         try {
-          await ctx.session.createFolder(
+          final created = await opSession.createFolder(
             folderPath: emptyKey,
             bucket: ctx.bucket,
           );
+          if (created && scoped.ownsSession && !ctx.session.isDisposed) {
+            final cleanEmpty = s3NormalizeFolderPrefix(emptyKey);
+            final matches = opSession
+                .listObjects(bucket: ctx.bucket)
+                .where((o) => o.key == cleanEmpty);
+            if (matches.isNotEmpty) {
+              ctx.session.addObject(item: matches.first, bucket: ctx.bucket);
+            }
+          }
         } catch (e) {
+          if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) {
+            isCancelled = true;
+            break;
+          }
           lastError = e;
           errorCount++;
         }
@@ -246,6 +298,14 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
     );
   } finally {
     ctx.controller.unregisterCancel(cancelUpload);
+    if (scoped.ownsSession && !opSession.isDisposed) {
+      opSession.dispose();
+    }
+    if (scoped.ownsSession && RustLib.instance.initialized) {
+      try {
+        S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
+      } catch (_) {}
+    }
   }
 }
 
@@ -340,6 +400,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     }
 
     int uploadedCount = 0, spooledCount = 0, errorCount = 0;
+    bool anyCancelled = false;
     int lastUiMs = 0, lastRustMs = 0;
     Object? lastError;
     final uploadedFileKeys = <String>{};
@@ -502,6 +563,9 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             ctx.controller.mutate(() {});
           }
         case 'done':
+          if (msg['cancelled'] == true) {
+            anyCancelled = true;
+          }
           if (msg['lastError'] != null) {
             final s = '${msg['lastError']}';
             final c = S3nomiErrorFormatter.tryParseCodeName(
@@ -553,7 +617,10 @@ class PosixIsolateUploadSource implements UploadFolderSource {
               .first
               .trim();
           lastError = c != null ? S3nomiError(code: c, message: s) : s;
-          errorCount++;
+          errorCount += (msg['remainingCount'] as int?) ?? 1;
+          if (c == S3nomiErrorCode.cancelled) {
+            anyCancelled = true;
+          }
           if (externalWorker) {
             flushUi(syncRust: true);
             if (decrementAndCheckDone != null && decrementAndCheckDone()) {
@@ -589,13 +656,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             maxUploadWorkers: ctx.maxUploadWorkers,
             registerCancel: ctx.controller.registerCancel,
             unregisterCancel: ctx.controller.unregisterCancel,
-            shouldAbort: () {
-              final abort = !ctx.isSameBucket;
-              if (abort && !ctx.session.isDisposed) {
-                ctx.session.cancelActiveTransfers();
-              }
-              return abort;
-            },
+            shouldAbort: () => !ctx.isSameBucket,
             onMessage: (msg, shutdownAll, dec) => onWorkerMsg(
               msg,
               externalWorker: true,
@@ -639,6 +700,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
       spooledCount: spooledCount,
       errorCount: errorCount,
       lastError: lastError,
+      cancelled: anyCancelled,
     );
   }
 }
@@ -721,9 +783,9 @@ class AndroidSafTreeUploadSource implements UploadFolderSource {
     ctx: ctx,
     relPathOf: (e) => e.relPath,
     sizeBytesOf: (e) => e.sizeBytes,
-    uploadEntry: (e, key, shouldAbort) =>
+    uploadEntry: (session, e, key, shouldAbort) =>
         AndroidSafBridge.streamUploadSafDocument(
-          session: ctx.session,
+          session: session,
           uri: e.uri,
           key: key,
           reportedSizeBytes: e.sizeBytes,
@@ -782,8 +844,8 @@ class WebSliceTreeUploadSource implements UploadFolderSource {
     ctx: ctx,
     relPathOf: (e) => e.relPath,
     sizeBytesOf: (e) => e.sizeBytes,
-    uploadEntry: (e, key, shouldAbort) => streamUploader(
-      session: ctx.session,
+    uploadEntry: (session, e, key, shouldAbort) => streamUploader(
+      session: session,
       getLength: e.getLength,
       openRead: e.openRead,
       key: key,

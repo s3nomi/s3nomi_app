@@ -8,6 +8,7 @@ import '../constants/widget_keys.dart';
 import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
+import '../rust/frb_generated.dart';
 import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
@@ -15,6 +16,7 @@ import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
 import 'explorer_transfer_controller.dart';
+import 'worker_batch_runner.dart';
 
 typedef PickedLocalFileEntry = ({
   String name,
@@ -495,11 +497,25 @@ class SingleFileTransferService {
     );
     controller.mutate(() => controller.deletingFolders.add(deleteItem));
 
+    final groupId = nextTransferGroupId('folder_del');
+    final scoped = deriveScopedSessionOrBorrow(
+      session,
+      transferGroupId: groupId,
+      bucket: initialBucket,
+    );
+    final opSession = scoped.session;
+
     bool cancelled = false;
     void cancelDelete() {
       if (cancelled) return;
       cancelled = true;
-      if (!session.isDisposed) session.cancelActiveTransfers();
+      if (scoped.ownsSession && RustLib.instance.initialized) {
+        try {
+          S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+        } catch (_) {}
+      } else if (!session.isDisposed) {
+        session.cancelActiveTransfers();
+      }
     }
 
     bool canContinue() =>
@@ -534,7 +550,7 @@ class SingleFileTransferService {
       }
 
       if (keysToDelete.isEmpty) {
-        await session.deleteFolderRemote(
+        await opSession.deleteFolderRemote(
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
         );
@@ -565,7 +581,10 @@ class SingleFileTransferService {
             ..currentFileName = shortName.isNotEmpty ? shortName : chunk.last
             ..phase = FolderTransferPhase.inProgress;
 
-          await session.deleteRemoteObjects(keys: chunk, bucket: initialBucket);
+          await opSession.deleteRemoteObjects(
+            keys: chunk,
+            bucket: initialBucket,
+          );
           if (!canContinue()) return;
           totalRemoved += session
               .removeLocalObjects(keys: chunk, bucket: initialBucket)
@@ -583,7 +602,7 @@ class SingleFileTransferService {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         if (!canContinue()) return;
-        await session.deleteFolderRemote(
+        await opSession.deleteFolderRemote(
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
         );
@@ -666,6 +685,14 @@ class SingleFileTransferService {
       }
     } finally {
       controller.unregisterCancel(cancelDelete);
+      if (scoped.ownsSession && !opSession.isDisposed) {
+        opSession.dispose();
+      }
+      if (scoped.ownsSession && RustLib.instance.initialized) {
+        try {
+          S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
+        } catch (_) {}
+      }
       if (host.isMounted() && controller.deletingFolders.contains(deleteItem)) {
         controller.mutate(() => controller.deletingFolders.remove(deleteItem));
       } else {

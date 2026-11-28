@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 
 import '../../rust/api/client.dart';
 import '../../rust/api/payload.dart';
+import '../../rust/frb_generated.dart';
+import '../../transfers/worker_batch_runner.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
@@ -182,6 +184,8 @@ class PayloadStudioController extends ChangeNotifier {
   bool _isPreparingCrypto = false;
   bool _isUploading = false;
   S3NomiSession? _uploadingSession;
+  String? _uploadingBucket;
+  String? _uploadingGroupId;
   bool _uploadCancelIssued = false;
   bool _isDisposed = false;
   String? _blake3Hash;
@@ -357,12 +361,23 @@ class PayloadStudioController extends ChangeNotifier {
 
   void cancelActiveUploadIfRunning() {
     final target = _uploadingSession;
-    if (_isUploading &&
-        !_uploadCancelIssued &&
-        target != null &&
-        !target.isDisposed) {
+    final targetBucket = _uploadingBucket;
+    final groupId = _uploadingGroupId;
+    if (_isUploading && !_uploadCancelIssued) {
       _uploadCancelIssued = true;
-      target.cancelActiveTransfers();
+      if (groupId != null && RustLib.instance.initialized) {
+        try {
+          S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+        } catch (_) {}
+      } else if (target != null && !target.isDisposed) {
+        if (targetBucket != null &&
+            targetBucket.trim().isNotEmpty &&
+            RustLib.instance.initialized) {
+          target.cancelBucketTransfers(bucket: targetBucket);
+        } else {
+          target.cancelActiveTransfers();
+        }
+      }
     }
   }
 
@@ -921,9 +936,13 @@ class PayloadStudioController extends ChangeNotifier {
 
     _isUploading = true;
     _uploadingSession = targetSession;
+    _uploadingBucket = targetBucket;
+    _uploadingGroupId = null;
     _uploadCancelIssued = false;
     notifyListeners();
 
+    String? uploadGroupId;
+    ({S3NomiSession session, bool ownsSession})? scopedUpload;
     try {
       if (!_isEncrypted) {
         final encResult = await _performEncryptInPlace(
@@ -964,11 +983,49 @@ class PayloadStudioController extends ChangeNotifier {
         }
       }
 
-      final item = await targetSession.uploadPayload(
+      if (_uploadCancelIssued ||
+          _isDisposed ||
+          _sessionEpoch != opEpoch ||
+          !identical(targetSession, _activeSession)) {
+        return const PayloadStudioSubmitAborted();
+      }
+
+      if (targetSession.isVaultCanaryEnforcementActive() &&
+          targetBucket.trim().isNotEmpty) {
+        await targetSession.verifyBucketVault(
+          bucket: targetBucket,
+          createCanaryIfEmpty: true,
+        );
+        if (_uploadCancelIssued ||
+            _isDisposed ||
+            _sessionEpoch != opEpoch ||
+            !identical(targetSession, _activeSession)) {
+          return const PayloadStudioSubmitAborted();
+        }
+      }
+
+      uploadGroupId = nextTransferGroupId('studio_upload');
+      final derived = deriveScopedSessionOrBorrow(
+        targetSession,
+        transferGroupId: uploadGroupId,
+        bucket: targetBucket,
+      );
+      scopedUpload = derived;
+      final uploadSession = derived.session;
+      _uploadingGroupId = derived.ownsSession ? uploadGroupId : null;
+      _uploadingSession = uploadSession;
+      if (_uploadCancelIssued) {
+        return const PayloadStudioSubmitAborted();
+      }
+
+      final item = await uploadSession.uploadPayload(
         key: key,
         payload: _payload!,
         bucket: targetBucket,
       );
+      if (derived.ownsSession && !targetSession.isDisposed) {
+        targetSession.addObject(item: item, bucket: targetBucket);
+      }
       if (_isDisposed ||
           _sessionEpoch != opEpoch ||
           !identical(targetSession, _activeSession)) {
@@ -976,15 +1033,31 @@ class PayloadStudioController extends ChangeNotifier {
       }
       return PayloadStudioSubmitUploaded(item: item);
     } catch (e) {
-      if (_isDisposed ||
+      if (_uploadCancelIssued ||
+          _isDisposed ||
           _sessionEpoch != opEpoch ||
           !identical(targetSession, _activeSession)) {
         return const PayloadStudioSubmitAborted();
       }
       return PayloadStudioSubmitUploadFailed(error: e);
     } finally {
+      if (scopedUpload != null &&
+          scopedUpload.ownsSession &&
+          !scopedUpload.session.isDisposed) {
+        scopedUpload.session.dispose();
+      }
+      if (scopedUpload != null &&
+          scopedUpload.ownsSession &&
+          uploadGroupId != null &&
+          RustLib.instance.initialized) {
+        try {
+          S3NomiSession.releaseTransferGroup(transferGroupId: uploadGroupId);
+        } catch (_) {}
+      }
       _isUploading = false;
       _uploadingSession = null;
+      _uploadingBucket = null;
+      _uploadingGroupId = null;
       _finalizeAfterAsyncFlagCleared(notifyWhenNormal: true);
     }
   }

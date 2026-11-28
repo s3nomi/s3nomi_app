@@ -746,7 +746,9 @@ pub fn session_download_first_chunk_preview(
     let (http_client, target_bucket, tenant) = {
         let inner = session.read_inner();
         let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-        let http_client = inner.vault_auth.require_http_client()?;
+        let http_client = inner
+            .vault_auth
+            .require_http_client_for_bucket(&target_bucket)?;
         if target_bucket.trim().is_empty() {
             return Err(S3nomiError::invalid_bucket_name(
                 "Target bucket cannot be empty",

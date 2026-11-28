@@ -123,6 +123,31 @@ typedef WorkerSingleFileUploader = Future<ObjectMetadata> Function(
 const String kMissingVaultKeyMessage =
     'Vault passphrase is required for zero-knowledge encryption/decryption';
 
+int _transferGroupSeq = 0;
+
+String nextTransferGroupId(String prefix) {
+  return '${prefix}_${++_transferGroupSeq}_${DateTime.now().microsecondsSinceEpoch}';
+}
+
+({S3NomiSession session, bool ownsSession}) deriveScopedSessionOrBorrow(
+  S3NomiSession parent, {
+  required String transferGroupId,
+  String? bucket,
+}) {
+  if (!RustLib.instance.initialized || parent.isDisposed) {
+    return (session: parent, ownsSession: false);
+  }
+  try {
+    final scoped = parent.deriveScopedWorkerSession(
+      transferGroupId: transferGroupId,
+      bucket: bucket,
+    );
+    return (session: scoped, ownsSession: true);
+  } catch (_) {
+    return (session: parent, ownsSession: false);
+  }
+}
+
 Future<void> runUploadWorkerBatchSlice({
   required void Function(Map<String, dynamic> msg) sendMessage,
   required List<String> filePaths,
@@ -139,6 +164,7 @@ Future<void> runUploadWorkerBatchSlice({
   String accessKey = '',
   String secretKey = '',
   Uint8List? derivedKey,
+  String? transferGroupId,
   Future<void> Function()? initRustLib,
   S3NomiSession? borrowedSession,
   Set<String>? skipKeys,
@@ -167,17 +193,25 @@ Future<void> runUploadWorkerBatchSlice({
           message: kMissingVaultKeyMessage,
         );
       }
-      ownedSession = S3NomiSession.withDerivedKey(
-        config: ConnectionConfig(
-          endpoint: endpoint,
-          tenant: tenant,
-          bucket: bucket,
-          accessKey: accessKey,
-          secretKey: secretKey,
-          passphrase: '',
-        ),
-        derivedKey: U8Array32(workerKeyBytes),
+      final workerConfig = ConnectionConfig(
+        endpoint: endpoint,
+        tenant: tenant,
+        bucket: bucket,
+        accessKey: accessKey,
+        secretKey: secretKey,
+        passphrase: '',
       );
+      final cleanGroupId = transferGroupId?.trim();
+      ownedSession = (cleanGroupId != null && cleanGroupId.isNotEmpty)
+          ? S3NomiSession.withDerivedKeyScoped(
+              config: workerConfig,
+              derivedKey: U8Array32(workerKeyBytes),
+              transferGroupId: cleanGroupId,
+            )
+          : S3NomiSession.withDerivedKey(
+              config: workerConfig,
+              derivedKey: U8Array32(workerKeyBytes),
+            );
       workerKeyBytes.fillRange(0, workerKeyBytes.length, 0);
       if (filePaths.isNotEmpty && !ownedSession.hasVaultKey()) {
         throw const S3nomiError(
@@ -190,7 +224,11 @@ Future<void> runUploadWorkerBatchSlice({
       activeSession = ownedSession;
     }
 
-    int uploadedCount = 0, consecutiveErrors = 0, adaptiveDelayMs = 0;
+    int uploadedCount = 0,
+        consecutiveErrors = 0,
+        emittedErrorCount = 0,
+        adaptiveDelayMs = 0;
+    int resumeErrorFrom = filePaths.length;
     int lastStartingSentMs = 0;
     int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
     bool cancelled = false;
@@ -216,12 +254,18 @@ Future<void> runUploadWorkerBatchSlice({
     for (int i = 0; i < filePaths.length; i++) {
       if (shouldStop()) {
         cancelled = true;
+        resumeErrorFrom = i;
         break;
       }
       final path = filePaths[i], key = fileKeys[i];
       if (skipKeys != null && skipKeys.contains(key)) continue;
       if (adaptiveDelayMs > 0) {
         await Future<void>.delayed(Duration(milliseconds: adaptiveDelayMs));
+        if (shouldStop()) {
+          cancelled = true;
+          resumeErrorFrom = i;
+          break;
+        }
       }
 
       final fileName = key.substring(key.lastIndexOf('/') + 1);
@@ -247,16 +291,13 @@ Future<void> runUploadWorkerBatchSlice({
         await Future<void>.delayed(Duration.zero);
         if (shouldStop()) {
           cancelled = true;
+          resumeErrorFrom = i;
           break;
         }
       }
 
       try {
         final meta = await uploadSingleFile(activeSession, key, path);
-        if (shouldStop()) {
-          cancelled = true;
-          break;
-        }
         uploadedCount++;
         consecutiveErrors = 0;
         if (adaptiveDelayMs > 0) {
@@ -282,10 +323,16 @@ Future<void> runUploadWorkerBatchSlice({
           final rem = (60 - (doneNowMs - lastFlushMs)).clamp(1, 60);
           flushTimer = Timer(Duration(milliseconds: rem), flushSuccesses);
         }
+        if (shouldStop()) {
+          cancelled = true;
+          resumeErrorFrom = i + 1;
+          break;
+        }
       } catch (e) {
         flushSuccesses();
         lastError = e;
         consecutiveErrors++;
+        emittedErrorCount++;
         if (S3nomiErrorFormatter.isRateLimited(e) && !immediateFlush) {
           adaptiveDelayMs = (adaptiveDelayMs == 0 ? 50 : adaptiveDelayMs * 2)
               .clamp(10, 500);
@@ -296,20 +343,53 @@ Future<void> runUploadWorkerBatchSlice({
           'fileName': fileName,
           'error': S3nomiErrorFormatter.cleanMessage(e),
           'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
+          'index': i,
         });
         if (S3nomiErrorFormatter.isCancelled(e)) {
           cancelled = true;
+          resumeErrorFrom = i + 1;
           break;
         }
-        if (consecutiveErrors >= 50) break;
+        if (consecutiveErrors >= 50) {
+          resumeErrorFrom = i + 1;
+          break;
+        }
       }
     }
 
     flushSuccesses();
+    if (resumeErrorFrom < filePaths.length) {
+      final fallbackErr = cancelled
+          ? (S3nomiErrorFormatter.isCancelled(lastError)
+                ? lastError!
+                : const TransferCancelledException())
+          : (lastError ?? const TransferCancelledException());
+      lastError ??= fallbackErr;
+      final errMsg = S3nomiErrorFormatter.cleanMessage(fallbackErr);
+      final errCode = S3nomiErrorFormatter.codeOf(fallbackErr)?.name;
+      for (int j = resumeErrorFrom; j < filePaths.length; j++) {
+        final remKey = fileKeys[j];
+        if (skipKeys != null && skipKeys.contains(remKey)) continue;
+        final remName = remKey.substring(remKey.lastIndexOf('/') + 1);
+        emittedErrorCount++;
+        sendMessage({
+          'type': 'file_error',
+          'key': remKey,
+          'fileName': remName,
+          'error': errMsg,
+          'errorCode': errCode,
+          'index': j,
+        });
+      }
+    }
+
     final createdEmptyFolders = <Map<String, dynamic>>[];
-    if (!cancelled) {
+    if (!cancelled && consecutiveErrors < 50) {
       for (final emptyKey in emptyFolderKeys) {
-        if (shouldStop()) break;
+        if (shouldStop()) {
+          cancelled = true;
+          break;
+        }
         final cleanEmpty = s3NormalizeFolderPrefix(emptyKey);
         if (cleanEmpty.isEmpty) continue;
         try {
@@ -341,7 +421,10 @@ Future<void> runUploadWorkerBatchSlice({
             'error': S3nomiErrorFormatter.cleanMessage(e),
             'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
           });
-          if (S3nomiErrorFormatter.isCancelled(e)) break;
+          if (S3nomiErrorFormatter.isCancelled(e)) {
+            cancelled = true;
+            break;
+          }
         }
       }
     }
@@ -350,7 +433,9 @@ Future<void> runUploadWorkerBatchSlice({
       'type': 'done',
       'workerId': workerId,
       'uploadedCount': uploadedCount,
+      'errorCount': emittedErrorCount,
       'totalCount': filePaths.length,
+      'cancelled': cancelled,
       'lastError': lastError != null
           ? S3nomiErrorFormatter.cleanMessage(lastError)
           : null,
@@ -359,11 +444,19 @@ Future<void> runUploadWorkerBatchSlice({
     });
   } catch (e, st) {
     debugPrint('$workerLogLabel $workerId fatal error: $e\n$st');
+    final skippedCount = skipKeys == null
+        ? 0
+        : fileKeys.where(skipKeys.contains).length;
+    final remainingCount = (filePaths.length - skippedCount).clamp(
+      0,
+      filePaths.length,
+    );
     sendMessage({
       'type': 'fatal_error',
       'workerId': workerId,
       'error': S3nomiErrorFormatter.cleanMessage(e),
       'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
+      'remainingCount': remainingCount,
     });
   } finally {
     flushTimer?.cancel();
@@ -404,7 +497,13 @@ Future<bool> runSharedUploadWorkerPool({
   )
   onMessage,
   void Function(Object err, StackTrace st)? onPoolError,
+  String? transferGroupId,
+  bool releaseTransferGroupOnExit = true,
 }) async {
+  final effectiveGroupId =
+      (transferGroupId != null && transferGroupId.trim().isNotEmpty)
+      ? transferGroupId.trim()
+      : null;
   final desiredWorkers = filePaths.isEmpty
       ? 1
       : maxUploadWorkers.clamp(1, filePaths.length);
@@ -423,14 +522,11 @@ Future<bool> runSharedUploadWorkerPool({
       TransferWorkerPoolLimiter.notifyWaiters();
     }
     derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
-    if (pendingWorkers > 0 && RustLib.instance.initialized) {
+    if (pendingWorkers > 0 &&
+        RustLib.instance.initialized &&
+        effectiveGroupId != null) {
       try {
-        final cancelSession = S3NomiSession(config: config);
-        try {
-          cancelSession.cancelActiveTransfers();
-        } finally {
-          cancelSession.dispose();
-        }
+        S3NomiSession.cancelTransferGroup(transferGroupId: effectiveGroupId);
       } catch (_) {}
     }
     closeMessageChannel();
@@ -521,6 +617,13 @@ Future<bool> runSharedUploadWorkerPool({
     workersRan = false;
   } finally {
     shutdownAll();
+    if (releaseTransferGroupOnExit &&
+        effectiveGroupId != null &&
+        RustLib.instance.initialized) {
+      try {
+        S3NomiSession.releaseTransferGroup(transferGroupId: effectiveGroupId);
+      } catch (_) {}
+    }
   }
   return workersRan;
 }

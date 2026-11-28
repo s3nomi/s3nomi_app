@@ -41,44 +41,60 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   );
 }
 
-Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) {
-  return runUploadWorkerBatchSlice(
-    sendMessage: (msg) => args.sendPort.send(msg),
-    endpoint: args.endpoint,
-    tenant: args.tenant,
-    bucket: args.bucket,
-    accessKey: args.accessKey,
-    secretKey: args.secretKey,
-    derivedKey: args.derivedKey,
-    filePaths: args.filePaths,
-    fileKeys: args.fileKeys,
-    emptyFolderKeys: args.emptyFolderKeys,
-    isFastMode: args.isFastMode,
-    workerId: args.workerId,
-    shouldStop: args.shouldStop ?? () => false,
-    workerLogLabel: 'Directory upload worker',
-    initRustLib: () async {
-      final debugLib = !kReleaseMode ? args.debugNativeLibPath : null;
-      if (debugLib != null && debugLib.isNotEmpty) {
-        await RustLib.init(externalLibrary: ExternalLibrary.open(debugLib));
-      } else {
-        await RustLib.init();
-      }
-    },
-    readFileSize: (path) {
-      try {
-        return File(path).lengthSync();
-      } catch (_) {
-        return 0;
-      }
-    },
-    uploadSingleFile: (session, key, path) => session.uploadFileFromPathMode(
-      key: key,
-      filePath: path,
-      isSync: !args.isFastMode,
+Future<void> directoryUploadWorkerEntryPoint(
+  DirectoryUploadWorkerArgs args,
+) async {
+  ReceivePort? controlPort;
+  var stopSignalled = false;
+  if (args.controlAckPort is SendPort) {
+    controlPort = ReceivePort();
+    controlPort.listen((_) {
+      stopSignalled = true;
+    });
+    (args.controlAckPort as SendPort).send(controlPort.sendPort);
+  }
+  try {
+    await runUploadWorkerBatchSlice(
+      sendMessage: (msg) => args.sendPort.send(msg),
+      endpoint: args.endpoint,
+      tenant: args.tenant,
       bucket: args.bucket,
-    ),
-  );
+      accessKey: args.accessKey,
+      secretKey: args.secretKey,
+      derivedKey: args.derivedKey,
+      transferGroupId: args.transferGroupId,
+      filePaths: args.filePaths,
+      fileKeys: args.fileKeys,
+      emptyFolderKeys: args.emptyFolderKeys,
+      isFastMode: args.isFastMode,
+      workerId: args.workerId,
+      shouldStop: () => stopSignalled || (args.shouldStop?.call() ?? false),
+      workerLogLabel: 'Directory upload worker',
+      initRustLib: () async {
+        final debugLib = !kReleaseMode ? args.debugNativeLibPath : null;
+        if (debugLib != null && debugLib.isNotEmpty) {
+          await RustLib.init(externalLibrary: ExternalLibrary.open(debugLib));
+        } else {
+          await RustLib.init();
+        }
+      },
+      readFileSize: (path) {
+        try {
+          return File(path).lengthSync();
+        } catch (_) {
+          return 0;
+        }
+      },
+      uploadSingleFile: (session, key, path) => session.uploadFileFromPathMode(
+        key: key,
+        filePath: path,
+        isSync: !args.isFastMode,
+        bucket: args.bucket,
+      ),
+    );
+  } finally {
+    controlPort?.close();
+  }
 }
 
 Future<bool> runDirectoryUploadIsolatePool({
@@ -99,142 +115,215 @@ Future<bool> runDirectoryUploadIsolatePool({
     bool Function() decrementAndCheckDone,
   )
   onMessage,
-}) {
+}) async {
+  final groupId = nextTransferGroupId('upload_grp');
   final receivePort = ReceivePort();
+  final controlAckPort = ReceivePort();
+  final exitPort = ReceivePort();
   final errorPorts = <RawReceivePort>[];
   final isolates = <Isolate>[];
+  final controlPorts = <SendPort>[];
+  final drainCompleter = Completer<void>();
+  Timer? killGraceTimer;
   var channelClosed = false;
+  var pendingExitCount = 0;
+
+  void finishDrain() {
+    killGraceTimer?.cancel();
+    killGraceTimer = null;
+    controlPorts.clear();
+    controlAckPort.close();
+    exitPort.close();
+    for (final p in errorPorts) {
+      p.close();
+    }
+    errorPorts.clear();
+    if (!drainCompleter.isCompleted) {
+      drainCompleter.complete();
+    }
+  }
+
+  controlAckPort.listen((dynamic msg) {
+    if (msg is SendPort) {
+      if (channelClosed) {
+        try {
+          msg.send('stop');
+        } catch (_) {}
+      } else {
+        controlPorts.add(msg);
+      }
+    }
+  });
+
+  exitPort.listen((_) {
+    if (pendingExitCount > 0) {
+      pendingExitCount--;
+    }
+    if (channelClosed && pendingExitCount <= 0) {
+      finishDrain();
+    }
+  });
 
   void closeChannel() {
     if (channelClosed) return;
     channelClosed = true;
     receivePort.close();
-    for (final p in errorPorts) {
-      p.close();
+    for (final ctrl in controlPorts) {
+      try {
+        ctrl.send('stop');
+      } catch (_) {}
     }
-    errorPorts.clear();
-    for (final iso in isolates) {
-      iso.kill(priority: Isolate.immediate);
+    controlPorts.clear();
+    if (pendingExitCount <= 0) {
+      finishDrain();
+      return;
     }
+    killGraceTimer ??= Timer(const Duration(milliseconds: 250), () {
+      for (final iso in isolates) {
+        try {
+          iso.kill(priority: Isolate.immediate);
+        } catch (_) {}
+      }
+      isolates.clear();
+      finishDrain();
+    });
   }
 
-  return runSharedUploadWorkerPool(
-    config: config,
-    derivedVaultKey: derivedVaultKey,
-    filePaths: filePaths,
-    fileKeys: fileKeys,
-    emptyFolderKeys: emptyFolderKeys,
-    maxUploadWorkers: maxUploadWorkers,
-    registerCancel: registerCancel,
-    unregisterCancel: unregisterCancel,
-    shouldAbort: shouldAbort,
-    messageStream: receivePort,
-    closeMessageChannel: closeChannel,
-    onMessage: onMessage,
-    onPoolError: (spawnErr, st) {
-      final msg =
-          'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload';
-      debugPrint(msg);
-      try {
-        stderr.writeln(msg);
-      } catch (_) {}
-    },
-    launchWorkerSlice:
-        ({
-          required workerId,
-          required slicePaths,
-          required sliceKeys,
-          required emptyFolderKeys,
-          required workerKeyCopy,
-          required isPoolShutDown,
-          required isWorkerCompletedOrShutDown,
-          required shouldStopWorker,
-        }) async {
-          final workerArgs = DirectoryUploadWorkerArgs(
-            sendPort: receivePort.sendPort,
-            endpoint: config.endpoint,
-            tenant: config.tenant,
-            bucket: bucket,
-            accessKey: config.accessKey,
-            secretKey: config.secretKey,
-            derivedKey: workerKeyCopy,
-            filePaths: slicePaths,
-            fileKeys: sliceKeys,
-            emptyFolderKeys: emptyFolderKeys,
-            isFastMode: isFastMode,
-            workerId: workerId,
-          );
-          final errPort = RawReceivePort((dynamic err) {
-            if (isWorkerCompletedOrShutDown() || channelClosed) return;
-            final logMsg =
-                'Directory upload background isolate $workerId error: $err';
-            debugPrint(logMsg);
-            try {
-              stderr.writeln(logMsg);
-            } catch (_) {}
-            final primary = (err is List && err.isNotEmpty) ? err.first : err;
-            receivePort.sendPort.send({
-              'type': 'fatal_error',
-              'workerId': workerId,
-              'error': S3nomiErrorFormatter.cleanMessage(primary)
-                  .split('\n')
-                  .first
-                  .trim(),
-              'errorCode': S3nomiErrorFormatter.codeOf(primary)?.name,
-            });
-          });
-          errorPorts.add(errPort);
-
-          Isolate? spawned;
-          try {
-            spawned = await Isolate.spawn(
-              directoryUploadWorkerEntryPoint,
-              workerArgs,
-              onError: errPort.sendPort,
-            );
-          } catch (spawnErr, st) {
-            workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
-            workerArgs.derivedKey?.fillRange(
-              0,
-              workerArgs.derivedKey!.length,
-              0,
-            );
-            if (workerId == 0) rethrow;
-            debugPrint(
-              'Upload isolate $workerId spawn failed ($spawnErr); running slice in-process\n$st',
-            );
-            final fallbackKey = derivedVaultKey != null
-                ? Uint8List.fromList(derivedVaultKey)
-                : null;
-            final inProcessArgs = DirectoryUploadWorkerArgs(
+  try {
+    return await runSharedUploadWorkerPool(
+      config: config,
+      derivedVaultKey: derivedVaultKey,
+      filePaths: filePaths,
+      fileKeys: fileKeys,
+      emptyFolderKeys: emptyFolderKeys,
+      maxUploadWorkers: maxUploadWorkers,
+      registerCancel: registerCancel,
+      unregisterCancel: unregisterCancel,
+      shouldAbort: shouldAbort,
+      messageStream: receivePort,
+      closeMessageChannel: closeChannel,
+      onMessage: onMessage,
+      transferGroupId: groupId,
+      releaseTransferGroupOnExit: false,
+      onPoolError: (spawnErr, st) {
+        final msg =
+            'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload';
+        debugPrint(msg);
+        try {
+          stderr.writeln(msg);
+        } catch (_) {}
+      },
+      launchWorkerSlice:
+          ({
+            required workerId,
+            required slicePaths,
+            required sliceKeys,
+            required emptyFolderKeys,
+            required workerKeyCopy,
+            required isPoolShutDown,
+            required isWorkerCompletedOrShutDown,
+            required shouldStopWorker,
+          }) async {
+            final workerArgs = DirectoryUploadWorkerArgs(
               sendPort: receivePort.sendPort,
               endpoint: config.endpoint,
               tenant: config.tenant,
               bucket: bucket,
               accessKey: config.accessKey,
               secretKey: config.secretKey,
-              derivedKey: fallbackKey,
+              derivedKey: workerKeyCopy,
               filePaths: slicePaths,
               fileKeys: sliceKeys,
-              emptyFolderKeys: const [],
+              emptyFolderKeys: emptyFolderKeys,
               isFastMode: isFastMode,
               workerId: workerId,
-              shouldStop: () => channelClosed || shouldStopWorker(),
+              transferGroupId: groupId,
+              controlAckPort: controlAckPort.sendPort,
             );
-            fallbackKey?.fillRange(0, fallbackKey.length, 0);
-            unawaited(directoryUploadWorkerEntryPoint(inProcessArgs));
-            return true;
-          } finally {
-            workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
-          }
-          if (channelClosed || shouldStopWorker()) {
+            final errPort = RawReceivePort((dynamic err) {
+              if (isWorkerCompletedOrShutDown() || channelClosed) return;
+              final logMsg =
+                  'Directory upload background isolate $workerId error: $err';
+              debugPrint(logMsg);
+              try {
+                stderr.writeln(logMsg);
+              } catch (_) {}
+              final primary = (err is List && err.isNotEmpty) ? err.first : err;
+              receivePort.sendPort.send({
+                'type': 'fatal_error',
+                'workerId': workerId,
+                'error': S3nomiErrorFormatter.cleanMessage(primary)
+                    .split('\n')
+                    .first
+                    .trim(),
+                'errorCode': S3nomiErrorFormatter.codeOf(primary)?.name,
+                'remainingCount': sliceKeys.length,
+              });
+            });
+            errorPorts.add(errPort);
+
+            Isolate? spawned;
+            pendingExitCount++;
             try {
-              spawned.kill(priority: Isolate.immediate);
-            } catch (_) {}
-            return false;
-          }
-          isolates.add(spawned);
-          return true;
-        },
-  );
+              spawned = await Isolate.spawn(
+                directoryUploadWorkerEntryPoint,
+                workerArgs,
+                onError: errPort.sendPort,
+                onExit: exitPort.sendPort,
+              );
+            } catch (spawnErr, st) {
+              if (pendingExitCount > 0) {
+                pendingExitCount--;
+              }
+              workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
+              workerArgs.derivedKey?.fillRange(
+                0,
+                workerArgs.derivedKey!.length,
+                0,
+              );
+              if (workerId == 0) rethrow;
+              debugPrint(
+                'Upload isolate $workerId spawn failed ($spawnErr); running slice in-process\n$st',
+              );
+              final fallbackKey = derivedVaultKey != null
+                  ? Uint8List.fromList(derivedVaultKey)
+                  : null;
+              final inProcessArgs = DirectoryUploadWorkerArgs(
+                sendPort: receivePort.sendPort,
+                endpoint: config.endpoint,
+                tenant: config.tenant,
+                bucket: bucket,
+                accessKey: config.accessKey,
+                secretKey: config.secretKey,
+                derivedKey: fallbackKey,
+                filePaths: slicePaths,
+                fileKeys: sliceKeys,
+                emptyFolderKeys: const [],
+                isFastMode: isFastMode,
+                workerId: workerId,
+                transferGroupId: groupId,
+                shouldStop: () => channelClosed || shouldStopWorker(),
+              );
+              fallbackKey?.fillRange(0, fallbackKey.length, 0);
+              unawaited(directoryUploadWorkerEntryPoint(inProcessArgs));
+              return true;
+            } finally {
+              workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
+            }
+            isolates.add(spawned);
+            if (channelClosed || shouldStopWorker()) {
+              return false;
+            }
+            return true;
+          },
+    );
+  } finally {
+    closeChannel();
+    await drainCompleter.future;
+    if (RustLib.instance.initialized) {
+      try {
+        S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
+      } catch (_) {}
+    }
+  }
 }

@@ -32,7 +32,9 @@ pub use crate::s3_utils::{
     validate_object_key, SPOOLED_DATAMAP, VAULT_CANARY_OBJECT_KEY,
 };
 pub use cancel::{
-    cancel_endpoint_transfers, current_endpoint_cancel_flag, run_cancellable_work_queue,
+    cancel_bucket_transfers, cancel_endpoint_transfers, cancel_transfer_group,
+    current_bucket_cancel_flag, current_endpoint_cancel_flag, register_transfer_group_flag,
+    release_transfer_group, run_cancellable_work_queue,
 };
 pub use retry::{
     DEFAULT_CONTROL_PLANE_TIMEOUT, DEFAULT_DATA_TRANSFER_TIMEOUT, DEFAULT_METRICS_TIMEOUT,
@@ -112,6 +114,15 @@ impl S3HttpClient {
     pub fn with_cancel_flag(mut self, cancel_flag: Arc<AtomicBool>) -> Self {
         self.cancel_flag = cancel_flag;
         self
+    }
+
+    pub fn with_bucket_scope(&self, bucket: &str) -> Self {
+        let mut cloned = self.clone();
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            cloned.cancel_flag = current_bucket_cancel_flag(&cloned.endpoint, clean_bucket);
+        }
+        cloned
     }
 
     pub fn is_cancelled(&self) -> bool {

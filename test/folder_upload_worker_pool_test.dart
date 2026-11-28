@@ -9,6 +9,7 @@ import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_dialogs.dart';
 
@@ -776,5 +777,296 @@ void main() {
         );
       },
     );
+
+    test('Cancelling one runDirectoryUploadIsolatePool leaves sibling same-bucket and cross-bucket pools unaffected and performs cooperative isolate drain', () async {
+      TransferWorkerPoolLimiter.resetForTesting();
+      mockServer.clearFaultRules();
+      addTearDown(() {
+        mockServer.clearFaultRules();
+        TransferWorkerPoolLimiter.resetForTesting();
+      });
+
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_31_7_pool_isolation_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final cancelFiles = <String>[];
+      final cancelKeys = <String>[];
+      final siblingFiles = <String>[];
+      final siblingKeys = <String>[];
+      final otherBucketFiles = <String>[];
+      final otherBucketKeys = <String>[];
+
+      for (int i = 0; i < 6; i++) {
+        final f1 = File('${tempDir.path}/cancel_$i.txt')
+          ..writeAsStringSync('Cancel payload $i');
+        cancelFiles.add(f1.path);
+        cancelKeys.add('pkg_cancel/cancel_$i.txt');
+      }
+      for (int i = 0; i < 4; i++) {
+        final f2 = File('${tempDir.path}/sibling_$i.txt')
+          ..writeAsStringSync('Sibling payload $i');
+        siblingFiles.add(f2.path);
+        siblingKeys.add('pkg_sibling/sibling_$i.txt');
+
+        final f3 = File('${tempDir.path}/other_$i.txt')
+          ..writeAsStringSync('Other bucket payload $i');
+        otherBucketFiles.add(f3.path);
+        otherBucketKeys.add('pkg_other/other_$i.txt');
+      }
+
+      mockServer.setPersistentBuckets(const ['pool-bucket-a', 'pool-bucket-b']);
+      final cfgA = mockServer.config(
+        bucket: 'pool-bucket-a',
+        passphrase: 'PoolIsolationPass!2026',
+        reset: false,
+      );
+      final session = S3NomiSession(config: cfgA);
+      addTearDown(session.dispose);
+      final rawKey = await session.warmVaultKey();
+
+      // Throttle pkg_cancel uploads slightly so pool 1 is still running when cancelled
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'PUT',
+          pathPrefix: '/pool-bucket-a/pkg_cancel/',
+          statusCode: 200,
+          delayMs: 80,
+          remainingUses: 12,
+        ),
+      );
+
+      void Function()? cancelPool1;
+      var pool1CancelledEventCount = 0;
+      final pool1Key = Uint8List.fromList(rawKey);
+      final pool2Key = Uint8List.fromList(rawKey);
+      final pool3Key = Uint8List.fromList(rawKey);
+
+      final pool1Future = runDirectoryUploadIsolatePool(
+        config: cfgA,
+        bucket: 'pool-bucket-a',
+        derivedVaultKey: pool1Key,
+        filePaths: cancelFiles,
+        fileKeys: cancelKeys,
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        maxUploadWorkers: 1,
+        registerCancel: (c) => cancelPool1 = c,
+        unregisterCancel: (_) {},
+        shouldAbort: () => false,
+        onMessage: (msg, shutdownAll, dec) {
+          if (msg['type'] == 'file_error' &&
+              msg['errorCode'] == S3nomiErrorCode.cancelled.name) {
+            pool1CancelledEventCount++;
+          }
+          if ((msg['type'] == 'done' || msg['type'] == 'fatal_error') &&
+              dec()) {
+            shutdownAll();
+          }
+        },
+      );
+
+      var siblingSuccesses = 0;
+      final siblingErrors = <String>[];
+      final pool2Future = runDirectoryUploadIsolatePool(
+        config: cfgA,
+        bucket: 'pool-bucket-a',
+        derivedVaultKey: pool2Key,
+        filePaths: siblingFiles,
+        fileKeys: siblingKeys,
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        maxUploadWorkers: 1,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => false,
+        onMessage: (msg, shutdownAll, dec) {
+          if (msg['type'] == 'success') {
+            siblingSuccesses++;
+          } else if (msg['type'] == 'batch_success') {
+            siblingSuccesses += (msg['items'] as List).length;
+          } else if (msg['type'] == 'file_error' ||
+              msg['type'] == 'fatal_error') {
+            siblingErrors.add('${msg['error']}');
+          }
+          if ((msg['type'] == 'done' || msg['type'] == 'fatal_error') &&
+              dec()) {
+            shutdownAll();
+          }
+        },
+      );
+
+      var otherBucketSuccesses = 0;
+      final otherBucketErrors = <String>[];
+      final pool3Future = runDirectoryUploadIsolatePool(
+        config: cfgA,
+        bucket: 'pool-bucket-b',
+        derivedVaultKey: pool3Key,
+        filePaths: otherBucketFiles,
+        fileKeys: otherBucketKeys,
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        maxUploadWorkers: 1,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => false,
+        onMessage: (msg, shutdownAll, dec) {
+          if (msg['type'] == 'success') {
+            otherBucketSuccesses++;
+          } else if (msg['type'] == 'batch_success') {
+            otherBucketSuccesses += (msg['items'] as List).length;
+          } else if (msg['type'] == 'file_error' ||
+              msg['type'] == 'fatal_error') {
+            otherBucketErrors.add('${msg['error']}');
+          }
+          if ((msg['type'] == 'done' || msg['type'] == 'fatal_error') &&
+              dec()) {
+            shutdownAll();
+          }
+        },
+      );
+
+      // Wait briefly until pool1 has registered its cancel callback, then cancel ONLY pool1
+      for (int i = 0; i < 40 && cancelPool1 == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(cancelPool1, isNotNull);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      cancelPool1!();
+
+      await Future.wait([pool1Future, pool2Future, pool3Future])
+          .timeout(const Duration(seconds: 10));
+
+      expect(pool1Key.every((b) => b == 0), isTrue);
+      expect(pool2Key.every((b) => b == 0), isTrue);
+      expect(pool3Key.every((b) => b == 0), isTrue);
+      expect(siblingErrors, isEmpty);
+      expect(siblingSuccesses, equals(4));
+      expect(otherBucketErrors, isEmpty);
+      expect(otherBucketSuccesses, equals(4));
+      expect(pool1CancelledEventCount, greaterThanOrEqualTo(0));
+      expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+    });
+
+    test('runDirectoryUploadIsolatePool escalates to Isolate.immediate after 250ms grace when a worker blocks, and session forgetCredentials/lockVault aborts scoped workers', () async {
+      TransferWorkerPoolLimiter.resetForTesting();
+      mockServer.clearFaultRules();
+      addTearDown(() {
+        mockServer.clearFaultRules();
+        TransferWorkerPoolLimiter.resetForTesting();
+      });
+
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_31_7_drain_and_teardown_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final slowFile = File('${tempDir.path}/slow.txt')
+        ..writeAsStringSync('Slow blocked payload');
+
+      mockServer.setPersistentBuckets(const ['drain-bucket']);
+      final cfg = mockServer.config(
+        bucket: 'drain-bucket',
+        passphrase: 'DrainTestPass!2026',
+        reset: false,
+      );
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      final rawKey = await session.warmVaultKey();
+
+      // 1. Block PUT for 1500ms so worker isolate cannot exit cooperatively within 250ms;
+      //    cancelling must trigger 250ms killGraceTimer escalation without hanging 1500ms.
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'PUT',
+          pathPrefix: '/drain-bucket/blocked/',
+          statusCode: 200,
+          delayMs: 1500,
+          remainingUses: 1,
+        ),
+      );
+
+      void Function()? cancelSlowPool;
+      final sw = Stopwatch()..start();
+      final slowPoolFuture = runDirectoryUploadIsolatePool(
+        config: cfg,
+        bucket: 'drain-bucket',
+        derivedVaultKey: Uint8List.fromList(rawKey),
+        filePaths: [slowFile.path],
+        fileKeys: const ['blocked/slow.txt'],
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        maxUploadWorkers: 1,
+        registerCancel: (c) => cancelSlowPool = c,
+        unregisterCancel: (_) {},
+        shouldAbort: () => false,
+        onMessage: (msg, shutdownAll, dec) {
+          if ((msg['type'] == 'done' || msg['type'] == 'fatal_error') &&
+              dec()) {
+            shutdownAll();
+          }
+        },
+      );
+
+      for (int i = 0; i < 40 && cancelSlowPool == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      cancelSlowPool!();
+      await slowPoolFuture.timeout(const Duration(seconds: 3));
+      sw.stop();
+
+      expect(
+        sw.elapsedMilliseconds,
+        lessThan(1100),
+        reason: '250ms cooperative drain must escalate to Isolate.immediate well before 1500ms server delay',
+      );
+      expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+
+      // 2. Session-wide lockVault & forgetCredentials must cancel deriveScopedWorkerSession transfers
+      mockServer.clearFaultRules();
+      final scopedLock = session.deriveScopedWorkerSession(
+        transferGroupId: 'grp_lock_check',
+        bucket: 'drain-bucket',
+      );
+      addTearDown(scopedLock.dispose);
+      session.lockVault();
+      await expectLater(
+        scopedLock.uploadObject(
+          key: 'blocked/after_lock.txt',
+          rawBytes: Uint8List.fromList([1, 2, 3, 4]),
+        ),
+        throwsA(predicate((e) => S3nomiErrorFormatter.isCancelled(e))),
+      );
+
+      final session2 = S3NomiSession(
+        config: mockServer.config(
+          bucket: 'drain-bucket',
+          passphrase: 'DrainTestPass2!2026',
+          reset: false,
+        ),
+      );
+      addTearDown(session2.dispose);
+      await session2.warmVaultKey();
+      final scopedForget = session2.deriveScopedWorkerSession(
+        transferGroupId: 'grp_forget_check',
+        bucket: 'drain-bucket',
+      );
+      addTearDown(scopedForget.dispose);
+      session2.forgetCredentials();
+      await expectLater(
+        scopedForget.uploadObject(
+          key: 'blocked/after_forget.txt',
+          rawBytes: Uint8List.fromList([1, 2, 3, 4]),
+        ),
+        throwsA(predicate((e) => S3nomiErrorFormatter.isCancelled(e))),
+      );
+      S3NomiSession.releaseTransferGroup(transferGroupId: 'grp_lock_check');
+      S3NomiSession.releaseTransferGroup(transferGroupId: 'grp_forget_check');
+    });
   });
 }

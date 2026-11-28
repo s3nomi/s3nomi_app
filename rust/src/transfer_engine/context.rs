@@ -139,11 +139,11 @@ pub fn resolve_upload_client_and_bucket(
     catalog: &BucketCatalogStore,
     bucket: Option<String>,
 ) -> Result<(S3HttpClient, String), S3nomiError> {
-    let http_client = vault_auth.require_http_client()?;
     let target_bucket = catalog.resolve_target_bucket(bucket);
     if !target_bucket.is_empty() {
         validate_bucket_name(&target_bucket)?;
     }
+    let http_client = vault_auth.require_http_client_for_bucket(&target_bucket)?;
     Ok((http_client, target_bucket))
 }
 
@@ -246,7 +246,7 @@ pub fn prepare_download_target(
     let expected_size = obj_meta
         .map(|o| o.size_bytes.max(o.file_length))
         .unwrap_or(0);
-    let http_client = vault_auth.require_http_client()?;
+    let http_client = vault_auth.require_http_client_for_bucket(&target_bucket)?;
     if target_bucket.trim().is_empty() {
         return Err(S3nomiError::invalid_bucket_name(
             "Target bucket cannot be empty",
@@ -334,11 +334,13 @@ pub fn for_each_gateway_object_page_from_credentials<F>(
 where
     F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
+    let clean_bucket = bucket.trim();
     let http_client = S3HttpClient::new(
         endpoint.to_string(),
         access_key.to_string(),
         secret_key.to_string(),
-    );
+    )
+    .with_bucket_scope(clean_bucket);
     if !http_client.is_configured() {
         if endpoint.trim().is_empty() {
             return Err(S3nomiError::invalid_endpoint(
@@ -352,7 +354,6 @@ where
     if !is_endpoint_secure(endpoint) {
         return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
     }
-    let clean_bucket = bucket.trim();
     if clean_bucket.is_empty() {
         return Ok(());
     }

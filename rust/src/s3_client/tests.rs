@@ -2902,3 +2902,69 @@ fn test_s3_client_list_multipart_uploads_pagination_fallbacks_and_errors() {
         S3nomiErrorCode::Cancelled
     );
 }
+
+#[test]
+fn test_scoped_cancel_isolates_buckets_and_transfer_groups_while_endpoint_cascades() {
+    use super::cancel::{
+        cancel_bucket_transfers, cancel_endpoint_transfers, cancel_transfer_group,
+        current_bucket_cancel_flag, current_endpoint_cancel_flag, register_transfer_group_flag,
+        release_transfer_group,
+    };
+
+    let ep1 = "http://127.0.0.1:49101";
+    let ep2 = "http://127.0.0.1:49102";
+
+    let ep1_flag = current_endpoint_cancel_flag(ep1);
+    let ep2_flag = current_endpoint_cancel_flag(ep2);
+    let bucket_a_flag = current_bucket_cancel_flag(ep1, "bucket-a");
+    let bucket_b_flag = current_bucket_cancel_flag(ep1, "bucket-b");
+
+    let g1 = register_transfer_group_flag(ep1, "bucket-a", "grp_31_7_a1");
+    let g2 = register_transfer_group_flag(ep1, "bucket-a", "grp_31_7_a2");
+    let gb = register_transfer_group_flag(ep1, "bucket-b", "grp_31_7_b1");
+    let gep2 = register_transfer_group_flag(ep2, "bucket-a", "grp_31_7_ep2");
+
+    assert!(!ep1_flag.load(Ordering::Acquire));
+    assert!(!bucket_a_flag.load(Ordering::Acquire));
+    assert!(!g1.load(Ordering::Acquire));
+
+    // 1. Cancel transfer group g1: ONLY g1 aborts; sibling g2 in same bucket, bucket-b, ep1, and ep2 stay active
+    cancel_transfer_group("grp_31_7_a1");
+    assert!(g1.load(Ordering::Acquire));
+    assert!(!g2.load(Ordering::Acquire));
+    assert!(!gb.load(Ordering::Acquire));
+    assert!(!bucket_a_flag.load(Ordering::Acquire));
+    assert!(!bucket_b_flag.load(Ordering::Acquire));
+    assert!(!ep1_flag.load(Ordering::Acquire));
+    assert!(!ep2_flag.load(Ordering::Acquire));
+    assert!(!gep2.load(Ordering::Acquire));
+
+    // Late registration of recently cancelled group returns pre-cancelled flag
+    let g1_late = register_transfer_group_flag(ep1, "bucket-a", "grp_31_7_a1");
+    assert!(g1_late.load(Ordering::Acquire));
+
+    // 2. Cancel bucket-a: bucket_a_flag and g2 abort; bucket-b, gb, ep1_flag, and ep2 stay active
+    let bucket_a_fresh = cancel_bucket_transfers(ep1, "bucket-a");
+    assert!(bucket_a_flag.load(Ordering::Acquire));
+    assert!(g2.load(Ordering::Acquire));
+    assert!(!bucket_a_fresh.load(Ordering::Acquire));
+    assert!(!bucket_b_flag.load(Ordering::Acquire));
+    assert!(!gb.load(Ordering::Acquire));
+    assert!(!ep1_flag.load(Ordering::Acquire));
+    assert!(!ep2_flag.load(Ordering::Acquire));
+    assert!(!gep2.load(Ordering::Acquire));
+
+    // 3. Cancel endpoint ep1: cascades to bucket-a fresh, bucket-b, gb, and ep1_flag; ep2 stays untouched
+    let ep1_fresh = cancel_endpoint_transfers(ep1);
+    assert!(ep1_flag.load(Ordering::Acquire));
+    assert!(!ep1_fresh.load(Ordering::Acquire));
+    assert!(bucket_a_fresh.load(Ordering::Acquire));
+    assert!(bucket_b_flag.load(Ordering::Acquire));
+    assert!(gb.load(Ordering::Acquire));
+    assert!(!ep2_flag.load(Ordering::Acquire));
+    assert!(!gep2.load(Ordering::Acquire));
+
+    // Clean release on unused group does not panic or affect ep2
+    release_transfer_group("grp_31_7_ep2");
+    assert!(!gep2.load(Ordering::Acquire));
+}

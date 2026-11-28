@@ -1042,6 +1042,185 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'UploadDialog enforces vault canary verification on mismatched buckets and initializes canary on empty lazy buckets',
+      (tester) async {
+        mockServer.reset();
+
+        final otherSession = S3NomiSession(
+          config: mockServer.config(
+            bucket: 'mismatched-canary-bucket',
+            passphrase: 'OtherBucketPassphrase!2026',
+            reset: false,
+          ),
+        );
+        addTearDown(otherSession.dispose);
+        expect(
+          await tester.runAsync(
+            () => otherSession.initializeBucketVaultCanary(
+              bucket: 'mismatched-canary-bucket',
+            ),
+          ),
+          isTrue,
+        );
+        expect(
+          await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(
+              'mismatched-canary-bucket',
+              '.s3nomi-vault-canary.v3',
+            ),
+          ),
+          isNotNull,
+        );
+
+        final session = S3NomiSession(
+          config: mockServer.config(
+            bucket: 'lazy-studio-bucket',
+            passphrase: 'PrimaryStudioPassphrase!2026',
+            reset: false,
+          ),
+        );
+        addTearDown(session.dispose);
+        final connStatus = await tester.runAsync(
+          () => session.verifyAndConnect(),
+        );
+        expect(connStatus!.isConnected, isTrue);
+        expect(session.isVaultCanaryEnforcementActive(), isTrue);
+        expect(
+          await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(
+              'lazy-studio-bucket',
+              '.s3nomi-vault-canary.v3',
+            ),
+          ),
+          isNull,
+          reason: 'Lazy unmaterialized bucket must not create .s3nomi-vault-canary.v3 before first write',
+        );
+
+        ObjectMetadata? mismatchedUpload;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('canary_mismatch_app'),
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                key: const ValueKey('canary_mismatch_dialog'),
+                bucket: 'mismatched-canary-bucket',
+                session: session,
+                onUploaded: (item) => mismatchedUpload = item,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          mismatchedUpload,
+          isNull,
+          reason: 'Payload Studio must reject uploads to a bucket with a mismatched .s3nomi-vault-canary.v3',
+        );
+        expect(find.byKey(AppKeys.snackbarUploadError), findsOneWidget);
+        expect(
+          find.textContaining('Vault passphrase mismatch'),
+          findsOneWidget,
+        );
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
+        await tester.pumpAndSettle();
+        expect(
+          await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(
+              'mismatched-canary-bucket',
+              'confidential_document.txt',
+            ),
+          ),
+          isNull,
+        );
+        expect(
+          session.listObjects(bucket: 'mismatched-canary-bucket'),
+          isEmpty,
+        );
+
+        ObjectMetadata? lazyUpload;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('canary_lazy_init_app'),
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                key: const ValueKey('canary_lazy_init_dialog'),
+                bucket: 'lazy-studio-bucket',
+                session: session,
+                onUploaded: (item) => lazyUpload = item,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(lazyUpload, isNotNull);
+        expect(lazyUpload!.key, equals('confidential_document.txt'));
+        expect(
+          await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(
+              'lazy-studio-bucket',
+              '.s3nomi-vault-canary.v3',
+            ),
+          ),
+          isNotNull,
+          reason: 'First Payload Studio write to an empty lazy bucket must initialize .s3nomi-vault-canary.v3',
+        );
+        expect(
+          await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(
+              'lazy-studio-bucket',
+              'confidential_document.txt',
+            ),
+          ),
+          isNotNull,
+        );
+
+        final wrongPassSession = S3NomiSession(
+          config: mockServer.config(
+            bucket: 'lazy-studio-bucket',
+            passphrase: 'WrongLazyPassphrase!2026',
+            reset: false,
+          ),
+        );
+        addTearDown(wrongPassSession.dispose);
+        final wrongPassErr = await tester.runAsync<Object?>(() async {
+          try {
+            await wrongPassSession.probeBucketVaultStatus();
+            return null;
+          } catch (e) {
+            return e;
+          }
+        });
+        expect(wrongPassErr, isNotNull);
+        expect(wrongPassErr.toString(), contains('Vault passphrase mismatch'));
+      },
+    );
   });
 }
 

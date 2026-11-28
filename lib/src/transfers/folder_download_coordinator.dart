@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
+import '../rust/frb_generated.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
@@ -82,7 +83,8 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   required List<ObjectMetadata> filesToDownload,
   required FolderDownloadExecutionContext ctx,
   required String Function(ObjectMetadata obj) fileNameOf,
-  required Future<bool> Function(ObjectMetadata obj) downloadSingleFile,
+  required Future<bool> Function(S3NomiSession session, ObjectMetadata obj)
+  downloadSingleFile,
 }) async {
   final item = DownloadingFolderItem(
     key: normalizedPrefix,
@@ -96,6 +98,14 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   );
   ctx.controller.mutate(() => ctx.controller.downloadingFolders.add(item));
 
+  final groupId = nextTransferGroupId('folder_dl');
+  final scoped = deriveScopedSessionOrBorrow(
+    ctx.session,
+    transferGroupId: groupId,
+    bucket: ctx.bucket,
+  );
+  final opSession = scoped.session;
+
   int downloaded = 0, failed = 0, lastUiMs = 0;
   Object? lastError;
   bool cancelled = false;
@@ -105,7 +115,13 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
     cancelled = true;
     item.timer?.cancel();
     TransferWorkerPoolLimiter.notifyWaiters();
-    if (!ctx.session.isDisposed) ctx.session.cancelActiveTransfers();
+    if (scoped.ownsSession && RustLib.instance.initialized) {
+      try {
+        S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+      } catch (_) {}
+    } else if (!ctx.session.isDisposed) {
+      ctx.session.cancelActiveTransfers();
+    }
   }
 
   ctx.controller.registerCancel(cancelDownload);
@@ -139,7 +155,7 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
               }
 
               try {
-                if (!await downloadSingleFile(obj)) continue;
+                if (!await downloadSingleFile(opSession, obj)) continue;
                 downloaded++;
               } catch (e) {
                 failed++;
@@ -206,6 +222,14 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
     rethrow;
   } finally {
     ctx.controller.unregisterCancel(cancelDownload);
+    if (scoped.ownsSession && !opSession.isDisposed) {
+      opSession.dispose();
+    }
+    if (scoped.ownsSession && RustLib.instance.initialized) {
+      try {
+        S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
+      } catch (_) {}
+    }
   }
 }
 
@@ -332,11 +356,11 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
           final rel = relByKey[obj.key]!;
           return rel.substring(rel.lastIndexOf('/') + 1);
         },
-        downloadSingleFile: (obj) async {
+        downloadSingleFile: (session, obj) async {
           final targetFile = '$targetDir/${relByKey[obj.key]!}';
           if (kIsWeb) {
             return await streamDownloadObjectOnWeb(
-                  session: ctx.session,
+                  session: session,
                   key: obj.key,
                   targetPathOrName: targetFile,
                   bucket: ctx.bucket,
@@ -345,7 +369,7 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
                 null;
           }
           createLocalParentDirectorySync(targetFile);
-          await ctx.session.downloadObjectToPath(
+          await session.downloadObjectToPath(
             key: obj.key,
             targetPath: targetFile,
             overwrite: overwrite,
@@ -421,9 +445,9 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
             .replaceAll('\\', '/');
         return rel.substring(rel.lastIndexOf('/') + 1);
       },
-      downloadSingleFile: (obj) async {
+      downloadSingleFile: (session, obj) async {
         await AndroidSafBridge.streamDownloadObjectToSafTreeFile(
-          session: ctx.session,
+          session: session,
           treeUri: pickedTree.treeUri,
           folderDirName: folderDirName,
           relPath: obj.key
@@ -449,13 +473,26 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
   ) async {
     DownloadingFolderItem? item;
     bool cancelled = false;
+    final groupId = nextTransferGroupId('web_folder_dl');
+    final scoped = deriveScopedSessionOrBorrow(
+      ctx.session,
+      transferGroupId: groupId,
+      bucket: ctx.bucket,
+    );
+    final opSession = scoped.session;
 
     void cancelDownload() {
       if (cancelled) return;
       cancelled = true;
       item?.timer?.cancel();
       TransferWorkerPoolLimiter.notifyWaiters();
-      if (!ctx.session.isDisposed) ctx.session.cancelActiveTransfers();
+      if (scoped.ownsSession && RustLib.instance.initialized) {
+        try {
+          S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+        } catch (_) {}
+      } else if (!ctx.session.isDisposed) {
+        ctx.session.cancelActiveTransfers();
+      }
     }
 
     ctx.controller.registerCancel(cancelDownload);
@@ -499,7 +536,7 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
       }
 
       final outcome = await downloadFolderOnWeb(
-        session: ctx.session,
+        session: opSession,
         folderDirName: folderDirName,
         files: webFiles,
         emptySubdirs: discovered.emptySubdirs,
@@ -564,6 +601,14 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
       rethrow;
     } finally {
       ctx.controller.unregisterCancel(cancelDownload);
+      if (scoped.ownsSession && !opSession.isDisposed) {
+        opSession.dispose();
+      }
+      if (scoped.ownsSession && RustLib.instance.initialized) {
+        try {
+          S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
+        } catch (_) {}
+      }
     }
   }
 }

@@ -117,9 +117,12 @@ pub fn session_delete_remote_objects(
 ) -> Result<(), S3nomiError> {
     let (http_client, current_bucket) = {
         let inner = session.read_inner();
+        let current_bucket = inner.catalog.resolve_target_bucket(bucket);
         (
-            inner.vault_auth.require_http_client()?,
-            inner.catalog.resolve_target_bucket(bucket),
+            inner
+                .vault_auth
+                .require_http_client_for_bucket(&current_bucket)?,
+            current_bucket,
         )
     };
     delete_remote_objects_batch(&http_client, &current_bucket, keys)
