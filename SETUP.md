@@ -162,6 +162,14 @@ flutter run -d macos
 flutter run -d windows
 ```
 
+### Darwin App Store Connect & TestFlight Export Compliance (iOS / macOS)
+Because `s3nomi_app` compiles custom non-OS Rust payload cryptography (`ChaCha20-Poly1305`, `Argon2id`, and `BLAKE3` under `rust/src/crypto_v3/`), both [`ios/Runner/Info.plist`](ios/Runner/Info.plist) and [`macos/Runner/Info.plist`](macos/Runner/Info.plist) declare `ITSAppUsesNonExemptEncryption = true` (`<true/>`) and intentionally omit `ITSEncryptionExportComplianceCode` from source control.
+
+Before submitting commercial or TestFlight builds to App Store Connect:
+1. Complete your distribution entity's U.S. BIS encryption self-classification / Encryption Registration Number (ERN) / notification requirements under ECCN `5D002` (15 C.F.R. § 740.17(b) / § 742.15(b) / § 740.13(e); see [`COMPLIANCE.md`](COMPLIANCE.md)).
+2. Obtain the `ITSEncryptionExportComplianceCode` UUID issued by App Store Connect for your app record.
+3. Inject `<key>ITSEncryptionExportComplianceCode</key><string>...</string>` during your release packaging (for example, via an untracked Xcode `.xcconfig` build setting or CI archive step) rather than committing placeholder compliance codes to the repository.
+
 ### Web (`256 MiB` Shared-Memory WASM + Cross-Origin Isolation)
 The Web build runs `64 MiB` Argon2id KDF and `8 MiB` streaming AEAD transfers on Web Workers backed by `SharedArrayBuffer` (`4096` pages / `256 MiB` bounded shared WebAssembly linear memory):
 ```bash

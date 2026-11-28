@@ -881,7 +881,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         ..GatewaySnapshot::default()
     });
     assert_eq!(session.get_quota_info().used_bytes, 1_400);
-    assert_eq!(session.get_quota_info().monthly_used_bytes, 1_400);
+    assert_eq!(session.get_quota_info().monthly_used_bytes, 1_650);
 
     // 2. Add a stale local object before starting a streamed sync, then complete
     //    upload_object, add_object, and create_folder while the sync is in flight.
@@ -894,7 +894,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         file_length: 300,
     });
     assert_eq!(session.get_quota_info().used_bytes, 1_700);
-    assert_eq!(session.get_quota_info().monthly_used_bytes, 1_700);
+    assert_eq!(session.get_quota_info().monthly_used_bytes, 1_950);
 
     session.begin_object_sync();
     session.apply_object_page(vec![ObjectMetadata {
@@ -957,10 +957,14 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
     );
     assert!(!keys.contains(&"stale_before_sync.bin".to_string()));
 
-    // Quota must reflect the 300-byte reduction from pruning stale_before_sync.bin
+    // Quota `used_bytes` reflects the 300-byte reduction from pruning stale_before_sync.bin,
+    // while cumulative `monthly_used_bytes` retains all prior ingress without subtracting pruned bytes.
     let expected_used = 1_400 + uploaded.size_bytes + 500;
     assert_eq!(session.get_quota_info().used_bytes, expected_used);
-    assert_eq!(session.get_quota_info().monthly_used_bytes, expected_used);
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        1_950 + uploaded.size_bytes + 500
+    );
 }
 
 #[test]
@@ -1795,7 +1799,7 @@ fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjust
     assert!(session.list_objects().is_empty());
     let qi_after_prune = session.get_quota_info();
     assert_eq!(qi_after_prune.used_bytes, 300);
-    assert_eq!(qi_after_prune.monthly_used_bytes, 300);
+    assert_eq!(qi_after_prune.monthly_used_bytes, 500);
 
     session.select_bucket("bucket-a".into());
     session.begin_object_sync();
@@ -1810,7 +1814,7 @@ fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjust
     session.finish_object_sync(true);
     let qi_after_resize = session.get_quota_info();
     assert_eq!(qi_after_resize.used_bytes, 450);
-    assert_eq!(qi_after_resize.monthly_used_bytes, 450);
+    assert_eq!(qi_after_resize.monthly_used_bytes, 650);
 }
 
 #[test]
@@ -2254,4 +2258,138 @@ fn test_live_vm_and_list_buckets_quota_headers_end_to_end() {
             assert!(deleted_cnt >= 3);
         }
     }
+}
+
+#[test]
+fn test_session_monthly_used_bytes_cumulative_across_deletes_shrink_prune_and_month_rollover() {
+    let srv = TestS3Server::start_permissive();
+    let session = sample_keyed_session(ConnectionConfig {
+        endpoint: srv.endpoint(),
+        tenant: "monthly-tenant".into(),
+        bucket: "primary-bucket".into(),
+        access_key: "AK_MONTH".into(),
+        secret_key: "SK_MONTH".into(),
+        passphrase: String::new(),
+    });
+    session.add_bucket("secondary-bucket".into()).unwrap();
+    session.select_bucket("primary-bucket".into());
+
+    // Seed gateway baseline: 1_000 used, 2_000 monthly used.
+    session.apply_gateway_snapshot(GatewaySnapshot {
+        tenant_used_bytes: Some(1_000),
+        tenant_monthly_used_bytes: Some(2_000),
+        tenant_quota_bytes: Some(100_000),
+        tenant_monthly_quota_bytes: Some(50_000),
+        buckets: vec!["primary-bucket".into(), "secondary-bucket".into()],
+        ..GatewaySnapshot::default()
+    });
+    assert_eq!(session.get_quota_info().used_bytes, 1_000);
+    assert_eq!(session.get_quota_info().monthly_used_bytes, 2_000);
+
+    // 1. Upload increments both used_bytes and monthly_used_bytes.
+    let uploaded_obj = session
+        .upload_object("obj.bin".into(), vec![0xAB; 256])
+        .unwrap();
+    let folder_obj = session
+        .upload_object("docs/note.bin".into(), vec![0xCD; 128])
+        .unwrap();
+    let shrink_obj = session
+        .upload_object("shrink.bin".into(), vec![0xEF; 512])
+        .unwrap();
+    session.add_object(ObjectMetadata {
+        key: "prune_me.bin".into(),
+        size_bytes: 300,
+        last_modified_epoch_ms: 10,
+        data_map: "autonomi://dm-prune".into(),
+        batch_offset: 0,
+        file_length: 300,
+    });
+
+    session.select_bucket("secondary-bucket".into());
+    let bucket_obj = session
+        .upload_object("sec.bin".into(), vec![0x11; 200])
+        .unwrap();
+    session.select_bucket("primary-bucket".into());
+
+    let added_total = uploaded_obj.size_bytes
+        + folder_obj.size_bytes
+        + shrink_obj.size_bytes
+        + 300
+        + bucket_obj.size_bytes;
+    let expected_monthly = 2_000 + added_total;
+    assert_eq!(session.get_quota_info().used_bytes, 1_000 + added_total);
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        expected_monthly
+    );
+
+    // 2. Shrinking overwrite decrements used_bytes while monthly_used_bytes stays unchanged.
+    session.add_object(ObjectMetadata {
+        key: "shrink.bin".into(),
+        size_bytes: 100,
+        last_modified_epoch_ms: 20,
+        data_map: "autonomi://dm-shrink-v2".into(),
+        batch_offset: 0,
+        file_length: 100,
+    });
+    let after_shrink_used = 1_000 + added_total - (shrink_obj.size_bytes - 100);
+    assert_eq!(session.get_quota_info().used_bytes, after_shrink_used);
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        expected_monthly
+    );
+
+    // 3. Single object delete decrements used_bytes while monthly_used_bytes stays unchanged.
+    assert!(session.remove_object("obj.bin".into()).unwrap());
+    let after_obj_del_used = after_shrink_used - uploaded_obj.size_bytes;
+    assert_eq!(session.get_quota_info().used_bytes, after_obj_del_used);
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        expected_monthly
+    );
+
+    // 4. Folder delete decrements used_bytes while monthly_used_bytes stays unchanged.
+    assert!(session.delete_folder("docs/".into()).unwrap() >= 1);
+    let after_folder_del_used = after_obj_del_used - folder_obj.size_bytes;
+    assert_eq!(session.get_quota_info().used_bytes, after_folder_del_used);
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        expected_monthly
+    );
+
+    // 5. Bucket delete decrements used_bytes while monthly_used_bytes stays unchanged.
+    assert!(session.delete_bucket("secondary-bucket".into()).unwrap());
+    let after_bucket_del_used = after_folder_del_used - bucket_obj.size_bytes;
+    assert_eq!(session.get_quota_info().used_bytes, after_bucket_del_used);
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        expected_monthly
+    );
+
+    // 6. Remote-delete prune decrements used_bytes while monthly_used_bytes stays unchanged.
+    session.begin_object_sync();
+    session.apply_object_page(vec![ObjectMetadata {
+        key: "shrink.bin".into(),
+        size_bytes: 100,
+        last_modified_epoch_ms: 20,
+        data_map: "autonomi://dm-shrink-v2".into(),
+        batch_offset: 0,
+        file_length: 100,
+    }]);
+    session.finish_object_sync(true);
+    assert_eq!(
+        session.get_quota_info().used_bytes,
+        after_bucket_del_used - 300
+    );
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        expected_monthly
+    );
+
+    // 7. Authoritative snapshot refresh across UTC month rollover resets monthly_used_bytes to 0.
+    session.apply_gateway_snapshot(GatewaySnapshot {
+        tenant_monthly_used_bytes: Some(0),
+        ..GatewaySnapshot::default()
+    });
+    assert_eq!(session.get_quota_info().monthly_used_bytes, 0);
 }

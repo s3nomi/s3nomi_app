@@ -341,11 +341,11 @@ fn test_quota_tracker_fallbacks_and_saturating_deltas() {
     quota.on_spawned_server_attached();
     assert_eq!(quota.total_quota_bytes(), 50 * 1024 * 1024 * 1024);
 
-    // Saturating subtraction never underflows below 0
+    // Saturating subtraction never underflows below 0, and local deletion/shrink does NOT subtract cumulative monthly_used_bytes
     quota.adjust_local_quota_delta(10_000, 0);
     quota.adjust_local_pending_delta(10, 0);
     assert_eq!(quota.tenant_used_bytes(), Some(0));
-    assert_eq!(quota.monthly_used_bytes(), Some(0));
+    assert_eq!(quota.monthly_used_bytes(), Some(500));
     assert_eq!(quota.pending_uploads(), Some(0));
 }
 
@@ -537,13 +537,13 @@ fn test_bucket_catalog_inactive_lru_eviction_preserves_quota_and_re_streams() {
     assert_eq!(quota.monthly_used_bytes(), Some(7_000));
     assert_eq!(quota.pending_uploads(), Some(6));
 
-    // Deleting an evicted bucket (b2) cleanly removes its preserved summary counters
+    // Deleting an evicted bucket (b2) cleanly removes its preserved summary counters (monthly_used_bytes stays cumulative)
     assert!(!catalog.has_inactive_bucket_entry("b2"));
     assert!(catalog.delete_bucket_local("b2", &mut quota).is_some());
     assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_000);
     assert_eq!(catalog.local_counted_pending_uploads(), 5);
     assert_eq!(quota.tenant_used_bytes(), Some(6_000));
-    assert_eq!(quota.monthly_used_bytes(), Some(6_000));
+    assert_eq!(quota.monthly_used_bytes(), Some(7_000));
     assert_eq!(quota.pending_uploads(), Some(5));
 
     // Object-count cap: exceeding MAX_CACHED_INACTIVE_OBJECTS (50,000) evicts oldest heavy bucket
@@ -574,7 +574,7 @@ fn test_bucket_catalog_inactive_lru_eviction_preserves_quota_and_re_streams() {
         6_000 + 300_000 + 250_000
     );
     assert_eq!(quota.tenant_used_bytes(), Some(6_000 + 300_000 + 250_000));
-    assert_eq!(quota.monthly_used_bytes(), Some(6_000 + 300_000 + 250_000));
+    assert_eq!(quota.monthly_used_bytes(), Some(7_000 + 300_000 + 250_000));
 
     // `clear_cached_objects` clears all cached objects and evicted summaries
     catalog.clear_cached_objects();
@@ -672,7 +672,7 @@ fn test_bucket_catalog_evicted_aborted_restream_snapshot_merge_and_direct_mutati
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 6);
         assert_eq!(catalog.local_counted_pending_uploads(), 6);
         assert_eq!(quota.tenant_used_bytes(), Some(6_000));
-        assert_eq!(quota.monthly_used_bytes(), Some(6_000));
+        assert_eq!(quota.monthly_used_bytes(), Some(7_000));
         assert_eq!(quota.pending_uploads(), Some(6));
     }
 
@@ -773,7 +773,7 @@ fn test_bucket_catalog_evicted_aborted_restream_snapshot_merge_and_direct_mutati
         assert!(!catalog.has_evicted_summary("b0"));
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 5_400);
         assert_eq!(quota.tenant_used_bytes(), Some(5_400));
-        assert_eq!(quota.monthly_used_bytes(), Some(5_400));
+        assert_eq!(quota.monthly_used_bytes(), Some(6_000));
         assert_eq!(quota.pending_uploads(), Some(5));
 
         // 3c. Shrunken snapshot WITH /metrics pre-applied does NOT double-subtract
@@ -801,7 +801,7 @@ fn test_bucket_catalog_evicted_aborted_restream_snapshot_merge_and_direct_mutati
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 5_000);
         assert_eq!(catalog.local_counted_pending_uploads(), 5);
         assert_eq!(quota.tenant_used_bytes(), Some(5_000));
-        assert_eq!(quota.monthly_used_bytes(), Some(5_000));
+        assert_eq!(quota.monthly_used_bytes(), Some(6_000));
         assert_eq!(quota.pending_uploads(), Some(5));
     }
 }
@@ -1043,7 +1043,7 @@ fn test_bucket_catalog_upsert_on_evicted_bucket_tracks_quota_and_pending_without
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 5);
         assert_eq!(catalog.local_counted_pending_uploads(), 5);
         assert_eq!(quota.tenant_used_bytes(), Some(6_000));
-        assert_eq!(quota.monthly_used_bytes(), Some(6_000));
+        assert_eq!(quota.monthly_used_bytes(), Some(6_500));
         assert_eq!(quota.pending_uploads(), Some(5));
     }
 
@@ -1242,7 +1242,7 @@ fn test_bucket_catalog_upsert_on_evicted_bucket_tracks_quota_and_pending_without
         assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 5_200);
         assert_eq!(quota.tenant_used_bytes(), Some(5_200));
-        assert_eq!(quota.monthly_used_bytes(), Some(5_200));
+        assert_eq!(quota.monthly_used_bytes(), Some(6_300));
         assert_eq!(quota.pending_uploads(), Some(5));
     }
 }
@@ -2133,4 +2133,116 @@ fn test_bucket_catalog_evicted_mixed_pending_partial_restream_remove_and_upsert_
             assert_eq!(quota.pending_uploads(), Some(extra));
         }
     }
+}
+
+#[test]
+fn test_quota_tracker_cumulative_monthly_ignores_deletes_and_resets_on_authoritative_refresh() {
+    let mut catalog = BucketCatalogStore::new("b-main".into());
+    assert!(catalog.add_bucket_local("b-extra").unwrap());
+    let mut quota = QuotaTracker::new();
+
+    // Seed baseline from authoritative gateway telemetry.
+    quota.apply_snapshot_telemetry(
+        Some(100_000),
+        Some(1_000),
+        Some(2_000),
+        Some(50_000),
+        Some(0),
+        None,
+        None,
+    );
+    assert_eq!(quota.tenant_used_bytes(), Some(1_000));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_000));
+
+    // 1. Direct delta: growth increments both; shrink decrements tenant_used_bytes ONLY.
+    quota.adjust_local_quota_delta(100, 350);
+    assert_eq!(quota.tenant_used_bytes(), Some(1_250));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_250));
+    quota.adjust_local_quota_delta(350, 50);
+    assert_eq!(quota.tenant_used_bytes(), Some(950));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_250));
+
+    // Re-seed clean catalog-aligned baseline for BucketCatalogStore mutation checks.
+    quota.apply_snapshot_telemetry(
+        Some(100_000),
+        Some(0),
+        Some(500),
+        Some(50_000),
+        Some(0),
+        None,
+        None,
+    );
+
+    // 2. Upload (`after_local > before_local`) increments both tenant_used_bytes and monthly_used_bytes.
+    catalog.upsert_objects(
+        "b-main",
+        vec![
+            make_obj("solo.bin", 400, "autonomi://dm1", 10),
+            make_obj("dir/a.bin", 300, "autonomi://dm2", 11),
+            make_obj("dir/b.bin", 200, "autonomi://dm3", 12),
+            make_obj("shrink.bin", 500, "autonomi://dm4", 13),
+        ],
+        &mut quota,
+    );
+    catalog.upsert_objects(
+        "b-extra",
+        vec![make_obj("bucket_item.bin", 600, "autonomi://dm5", 14)],
+        &mut quota,
+    );
+    assert_eq!(quota.tenant_used_bytes(), Some(2_000));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_500));
+
+    // 3. Shrinking overwrite (`before_local > after_local`): tenant_used_bytes drops 350B, monthly stays 2_500.
+    catalog.upsert_objects(
+        "b-main",
+        vec![make_obj("shrink.bin", 150, "autonomi://dm4-v2", 15)],
+        &mut quota,
+    );
+    assert_eq!(quota.tenant_used_bytes(), Some(1_650));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_500));
+
+    // 4. Object delete (`remove_keys`): tenant_used_bytes drops 400B, monthly stays 2_500.
+    let mut rm = HashSet::new();
+    rm.insert("solo.bin".to_string());
+    assert_eq!(catalog.remove_keys("b-main", &rm, &mut quota), 1);
+    assert_eq!(quota.tenant_used_bytes(), Some(1_250));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_500));
+
+    // 5. Folder delete (`remove_prefix`): tenant_used_bytes drops 500B, monthly stays 2_500.
+    assert_eq!(catalog.remove_prefix("b-main", "dir/", &mut quota), 2);
+    assert_eq!(quota.tenant_used_bytes(), Some(750));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_500));
+
+    // 6. Bucket delete (`delete_bucket_local`): tenant_used_bytes drops 600B, monthly stays 2_500.
+    assert!(catalog.delete_bucket_local("b-extra", &mut quota).is_some());
+    assert_eq!(quota.tenant_used_bytes(), Some(150));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_500));
+
+    // 7. Remote-delete prune (`finish_page_sync(true)`): tenant_used_bytes drops 150B to 0, monthly stays 2_500.
+    catalog.begin_page_sync();
+    assert_eq!(catalog.finish_page_sync(true, &mut quota), 0);
+    assert_eq!(quota.tenant_used_bytes(), Some(0));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_500));
+
+    // 8. Authoritative snapshot/metrics refresh across UTC month rollover resets monthly_used_bytes cleanly.
+    quota.apply_snapshot_telemetry(None, None, Some(0), None, None, None, None);
+    assert_eq!(quota.monthly_used_bytes(), Some(0));
+
+    quota.adjust_local_quota_delta(0, 128);
+    assert_eq!(quota.monthly_used_bytes(), Some(128));
+    quota.apply_metrics_status(
+        &ConnectionStatus {
+            is_connected: true,
+            message: "ok".into(),
+            spool_used_bytes: Some(0),
+            spool_max_bytes: Some(1024),
+            pending_uploads: Some(0),
+            tenant_used_bytes: Some(0),
+            tenant_quota_bytes: Some(100_000),
+            tenant_monthly_used_bytes: Some(0),
+            tenant_monthly_quota_bytes: Some(50_000),
+        },
+        false,
+    );
+    assert_eq!(quota.monthly_used_bytes(), Some(0));
 }

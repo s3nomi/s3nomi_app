@@ -683,7 +683,8 @@ fn test_verify_and_connect_auth_lazy_bucket_and_restricted_metrics() {
     assert_eq!(q.used_display, "5.00 MB");
     assert_eq!(q.monthly_used_display, "2.00 MB");
 
-    // Adding and removing local objects adjusts server-reported tenant_used_bytes and monthly_used_bytes immediately
+    // Adding local objects increments both server-reported tenant_used_bytes and monthly_used_bytes;
+    // removing local objects decrements tenant_used_bytes only (cumulative monthly_used_bytes stays unchanged).
     quota_session.add_object(ObjectMetadata {
         key: "extra.bin".into(),
         size_bytes: 1_048_576,
@@ -702,7 +703,7 @@ fn test_verify_and_connect_auth_lazy_bucket_and_restricted_metrics() {
     );
     let q_after_rem = quota_session.get_quota_info();
     assert_eq!(q_after_rem.used_bytes, 5_242_880);
-    assert_eq!(q_after_rem.monthly_used_bytes, 2_097_152);
+    assert_eq!(q_after_rem.monthly_used_bytes, 3_145_728);
 }
 
 #[test]
@@ -2029,12 +2030,12 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
         .catalog
         .is_unverified_listed_pending("auto-bucket", "spooled_init.bin"));
 
-    // Deleting "auto-bucket" must promote its unverified pending key and decrement both quota and pending_uploads
+    // Deleting "auto-bucket" must promote its unverified pending key and decrement tenant_used_bytes and pending_uploads (leaving cumulative monthly_used_bytes untouched)
     assert!(session.delete_bucket("auto-bucket".into()).unwrap());
     assert_eq!(session.current_bucket(), "second-bucket");
     let qi = session.get_quota_info();
     assert_eq!(qi.used_bytes, 0);
-    assert_eq!(qi.monthly_used_bytes, 0);
+    assert_eq!(qi.monthly_used_bytes, 500);
     assert_eq!(qi.pending_uploads, 0);
 
     // Attempting to add objects into deleted "auto-bucket" or invalid "__batch__" must be ignored

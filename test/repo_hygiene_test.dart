@@ -2392,15 +2392,17 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(iosPlist, contains('<string>S3nomi</string>'));
       expect(macPlist, contains('<string>S3nomi</string>'));
       expect(
-        RegExp(r'<key>ITSAppUsesNonExemptEncryption</key>\s*<false/>')
+        RegExp(r'<key>ITSAppUsesNonExemptEncryption</key>\s*<true/>')
             .hasMatch(iosPlist),
         isTrue,
       );
       expect(
-        RegExp(r'<key>ITSAppUsesNonExemptEncryption</key>\s*<false/>')
+        RegExp(r'<key>ITSAppUsesNonExemptEncryption</key>\s*<true/>')
             .hasMatch(macPlist),
         isTrue,
       );
+      expect(iosPlist, isNot(contains('ITSEncryptionExportComplianceCode')));
+      expect(macPlist, isNot(contains('ITSEncryptionExportComplianceCode')));
       expect(
         RegExp(r'<key>UIFileSharingEnabled</key>\s*<true/>').hasMatch(iosPlist),
         isTrue,
@@ -3088,6 +3090,20 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(privacyDoc, contains('CA92.1'));
       expect(agentDoc, isNot(contains('maximum: 16384` WASM pages')));
       expect(agentDoc, contains('`maximum: 4096` WASM pages = `256 MiB`'));
+
+      final setupDoc = File('SETUP.md').readAsStringSync();
+      expect(complianceDoc, contains('ITSAppUsesNonExemptEncryption = true'));
+      expect(complianceDoc, contains('ITSEncryptionExportComplianceCode'));
+      expect(
+        complianceDoc,
+        isNot(contains('ITSAppUsesNonExemptEncryption = false')),
+      );
+      expect(setupDoc, contains('ITSAppUsesNonExemptEncryption = true'));
+      expect(setupDoc, contains('ITSEncryptionExportComplianceCode'));
+      expect(
+        setupDoc,
+        isNot(contains('ITSAppUsesNonExemptEncryption = false')),
+      );
     });
 
     test('All active Markdown documentation files contain zero broken Markdown links or nonexistent repo paths', () {

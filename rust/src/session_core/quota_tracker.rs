@@ -168,9 +168,6 @@ impl QuotaTracker {
             if let Some(used) = self.tenant_used_bytes {
                 self.tenant_used_bytes = Some(used.saturating_sub(removed));
             }
-            if let Some(monthly) = self.monthly_used_bytes {
-                self.monthly_used_bytes = Some(monthly.saturating_sub(removed));
-            }
         }
     }
 
