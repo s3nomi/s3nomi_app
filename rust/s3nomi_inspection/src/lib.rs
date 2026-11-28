@@ -211,6 +211,34 @@ mod tests {
         }
     }
 
+    fn resolve_s3nomi_root(override_val: Option<&str>, manifest_dir: &Path) -> std::path::PathBuf {
+        override_val
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| manifest_dir.join("../../../s3nomi"))
+    }
+
+    #[test]
+    fn test_resolve_s3nomi_root_honors_nonempty_override() {
+        let manifest_dir = Path::new("/workspace/rust/s3nomi_inspection");
+        assert_eq!(
+            resolve_s3nomi_root(None, manifest_dir),
+            manifest_dir.join("../../../s3nomi")
+        );
+        assert_eq!(
+            resolve_s3nomi_root(Some(""), manifest_dir),
+            manifest_dir.join("../../../s3nomi")
+        );
+        assert_eq!(
+            resolve_s3nomi_root(Some("   \t"), manifest_dir),
+            manifest_dir.join("../../../s3nomi")
+        );
+        assert_eq!(
+            resolve_s3nomi_root(Some("/nonexistent/s3nomi"), manifest_dir),
+            std::path::PathBuf::from("/nonexistent/s3nomi")
+        );
+    }
+
     #[test]
     fn test_fallback_sources_match_s3nomi_gateway_inspection() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -219,7 +247,9 @@ mod tests {
             "legacy single-file fallback/inspection.rs must be removed in favor of fallback/inspection/"
         );
 
-        let s3nomi_inspection_dir = manifest_dir.join("../../../s3nomi/src/gateway/inspection");
+        let s3nomi_root =
+            resolve_s3nomi_root(std::env::var("S3NOMI_DIR").ok().as_deref(), manifest_dir);
+        let s3nomi_inspection_dir = s3nomi_root.join("src/gateway/inspection");
         let fallback_inspection_dir = manifest_dir.join("fallback/inspection");
         if s3nomi_inspection_dir.is_dir() {
             let mut live_files = std::collections::BTreeMap::new();
@@ -250,7 +280,7 @@ mod tests {
             }
         }
 
-        let s3nomi_mimetype_dir = manifest_dir.join("../../../s3nomi/patches/mimetype/src");
+        let s3nomi_mimetype_dir = s3nomi_root.join("patches/mimetype/src");
         let fallback_mimetype_dir = manifest_dir.join("fallback/mimetype");
         if s3nomi_mimetype_dir.is_dir() {
             let mut live_files = std::collections::BTreeMap::new();

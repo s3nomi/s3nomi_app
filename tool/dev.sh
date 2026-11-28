@@ -1383,6 +1383,7 @@ Codegen, WASM & Full Pre-PR Gate Subcommands:
       Prints this usage guide.
 
 Environment Knobs:
+  S3NOMI_DIR=<path>           Override sibling `s3nomi` checkout (defaults to `/nonexistent/s3nomi` in `quick`, `codegen`, `wasm`, and `ci`)
   S3NOMI_SKIP_CARGO_BUILD=1   Reuse prebuilt `rust/target/{dev-ffi,release}/` in `flutter test`
   S3NOMI_TEST_CONCURRENCY=<N> Override hardware-paced `flutter test --concurrency` (default: min(4, cpus/2))
   S3NOMI_SKIP_WASM=1          Skip strict WASM checks in `quick` / WASM build in `ci`
@@ -1395,6 +1396,7 @@ cmd_verify_web_pkg() {
 }
 
 cmd_quick() {
+  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local skip_wasm=0
   if [[ "${S3NOMI_SKIP_WASM:-0}" == "1" || "${S3NOMI_SKIP_WASM:-}" == "true" ]]; then
     skip_wasm=1
@@ -1453,6 +1455,7 @@ cmd_rust() {
 }
 
 cmd_codegen() {
+  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local check_only=0
   local git_clean=0
   while [[ $# -gt 0 ]]; do
@@ -1525,6 +1528,7 @@ cmd_codegen() {
 }
 
 cmd_wasm() {
+  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local check_only=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1612,6 +1616,7 @@ cmd_fmt() {
 }
 
 cmd_ci() {
+  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local skip_wasm=0
   if [[ "${S3NOMI_SKIP_WASM:-0}" == "1" || "${S3NOMI_SKIP_WASM:-}" == "true" ]]; then
     skip_wasm=1

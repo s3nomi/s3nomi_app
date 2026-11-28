@@ -1381,6 +1381,37 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     );
 }
 
+fn resolve_s3nomi_root_from_rust_manifest(
+    override_val: Option<&str>,
+    rust_manifest_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    override_val
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| rust_manifest_dir.join("../../s3nomi"))
+}
+
+#[test]
+fn test_resolve_s3nomi_root_from_rust_manifest_honors_override() {
+    let manifest_dir = std::path::Path::new("/workspace/rust");
+    assert_eq!(
+        resolve_s3nomi_root_from_rust_manifest(None, manifest_dir),
+        manifest_dir.join("../../s3nomi")
+    );
+    assert_eq!(
+        resolve_s3nomi_root_from_rust_manifest(Some(""), manifest_dir),
+        manifest_dir.join("../../s3nomi")
+    );
+    assert_eq!(
+        resolve_s3nomi_root_from_rust_manifest(Some("  \n"), manifest_dir),
+        manifest_dir.join("../../s3nomi")
+    );
+    assert_eq!(
+        resolve_s3nomi_root_from_rust_manifest(Some("/nonexistent/s3nomi"), manifest_dir),
+        std::path::PathBuf::from("/nonexistent/s3nomi")
+    );
+}
+
 #[test]
 fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
     use std::collections::BTreeMap;
@@ -1403,7 +1434,10 @@ fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
     }
 
     let rust_manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let s3nomi_root = rust_manifest_dir.join("../../s3nomi");
+    let s3nomi_root = resolve_s3nomi_root_from_rust_manifest(
+        std::env::var("S3NOMI_DIR").ok().as_deref(),
+        rust_manifest_dir,
+    );
     let fallback_root = rust_manifest_dir.join("s3nomi_inspection/fallback");
 
     assert!(
@@ -1425,14 +1459,16 @@ fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
         assert_eq!(
             live_files.keys().collect::<Vec<_>>(),
             fallback_files.keys().collect::<Vec<_>>(),
-            "s3nomi_inspection/fallback/inspection file list drifted from ../../s3nomi/src/gateway/inspection \
-             (run ./tool/sync_inspection_fallback.sh)"
+            "s3nomi_inspection/fallback/inspection file list drifted from {}/src/gateway/inspection \
+             (run ./tool/sync_inspection_fallback.sh)",
+            s3nomi_root.display()
         );
         for (rel, live_src) in &live_files {
             assert_eq!(
                 live_src, &fallback_files[rel],
-                "s3nomi_inspection/fallback/inspection/{rel} drifted from ../../s3nomi/src/gateway/inspection/{rel} \
-                 (run ./tool/sync_inspection_fallback.sh)"
+                "s3nomi_inspection/fallback/inspection/{rel} drifted from {}/src/gateway/inspection/{rel} \
+                 (run ./tool/sync_inspection_fallback.sh)",
+                s3nomi_root.display()
             );
         }
     }
@@ -1447,14 +1483,16 @@ fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
         assert_eq!(
             live_files.keys().collect::<Vec<_>>(),
             fallback_files.keys().collect::<Vec<_>>(),
-            "s3nomi_inspection/fallback/mimetype file list drifted from ../../s3nomi/patches/mimetype/src \
-             (run ./tool/sync_inspection_fallback.sh)"
+            "s3nomi_inspection/fallback/mimetype file list drifted from {}/patches/mimetype/src \
+             (run ./tool/sync_inspection_fallback.sh)",
+            s3nomi_root.display()
         );
         for (rel, live_src) in &live_files {
             assert_eq!(
                 live_src, &fallback_files[rel],
-                "s3nomi_inspection/fallback/mimetype/{rel} drifted from ../../s3nomi/patches/mimetype/src/{rel} \
-                 (run ./tool/sync_inspection_fallback.sh)"
+                "s3nomi_inspection/fallback/mimetype/{rel} drifted from {}/patches/mimetype/src/{rel} \
+                 (run ./tool/sync_inspection_fallback.sh)",
+                s3nomi_root.display()
             );
         }
     }
