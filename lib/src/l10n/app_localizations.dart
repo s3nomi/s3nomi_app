@@ -2954,6 +2954,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'S3nomi daemon active on port {port} (PID {pid})'**
   String localServerDaemonActiveDetail(String port, String pid);
+
+  /// Non-blocking status banner shown while saved S3 credentials and vault key are hydrating from the OS keychain after startup.
+  ///
+  /// In en, this message translates to:
+  /// **'Restoring saved credentials from OS keychain…'**
+  String get keychainHydratingBannerLabel;
 }
 
 class _AppLocalizationsDelegate

@@ -1915,4 +1915,8 @@ class AppLocalizationsEs extends AppLocalizations {
   String localServerDaemonActiveDetail(String port, String pid) {
     return 'Demonio S3nomi activo en el puerto $port (PID $pid)';
   }
+
+  @override
+  String get keychainHydratingBannerLabel =>
+      'Restaurando credenciales guardadas desde el llavero del sistema…';
 }

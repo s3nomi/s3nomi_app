@@ -28,7 +28,7 @@ pub fn put_folder_marker_remote(
     Ok(ObjectMetadata {
         key: clean_folder_key,
         size_bytes: 0,
-        last_modified_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        last_modified_epoch_ms: crate::utc_time::now_unix_millis(),
         data_map,
         batch_offset: 0,
         file_length: 0,

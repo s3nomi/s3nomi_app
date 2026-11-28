@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -557,5 +560,431 @@ void main() {
         );
       },
     );
+
+    test('restorePreferencesIntoSession is non-blocking with stalled keychain, and hydrateKeychainSecretsIntoSession respects timeout and error fallback', () async {
+      final prefs = InMemoryPreferencesBackend();
+      await prefs.setString(
+        AppPersistenceService.prefKeyEndpoint,
+        mockServer.endpoint,
+      );
+      await prefs.setString(
+        AppPersistenceService.prefKeyTenant,
+        'stalled-tenant',
+      );
+      await prefs.setString(
+        AppPersistenceService.prefKeyBucket,
+        'stalled-bucket',
+      );
+      await prefs.setString(
+        AppPersistenceService.prefKeyThemeMode,
+        AppThemeMode.dark.name,
+      );
+      await prefs.setString(
+        AppPersistenceService.prefKeyDesignSystem,
+        AppDesignSystem.cupertino.name,
+      );
+      await prefs.setString(
+        AppPersistenceService.prefKeyLanguage,
+        AppLanguagePreference.es.name,
+      );
+      await prefs.setBool(
+        AppPersistenceService.prefKeyRememberCredentials,
+        true,
+      );
+      await prefs.setBool(AppPersistenceService.prefKeyRememberVaultKey, true);
+
+      final stalledKeychain = _StalledOrFailingKeychainBackend(
+        stallForever: true,
+      );
+      final stalledService = AppPersistenceService(
+        prefs: prefs,
+        keychain: stalledKeychain,
+        forceWebMode: false,
+      );
+
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(session.dispose);
+
+      // Phase 1: fast non-sensitive prefs restore MUST NOT invoke Keychain reads at all.
+      final snap = await stalledService.restorePreferencesIntoSession(session);
+      expect(stalledKeychain.readCalls, equals(0));
+      expect(snap.rememberCredentials, isTrue);
+      expect(snap.rememberVaultKey, isTrue);
+      expect(session.getThemeMode(), equals(AppThemeMode.dark));
+      expect(session.getDesignSystem(), equals(AppDesignSystem.cupertino));
+      expect(session.getLanguagePreference(), equals(AppLanguagePreference.es));
+      expect(session.getConfig().endpoint, equals(mockServer.endpoint));
+      expect(session.getConfig().tenant, equals('stalled-tenant'));
+      expect(session.getConfig().bucket, equals('stalled-bucket'));
+      expect(session.getConfig().accessKey, isEmpty);
+      expect(session.getConfig().secretKey, isEmpty);
+
+      // Phase 2: stalled D-Bus keychain hits bounded timeout cleanly without hanging or throwing.
+      final timedOutResult = await stalledService
+          .hydrateKeychainSecretsIntoSession(
+            session,
+            snapshot: snap,
+            timeout: const Duration(milliseconds: 60),
+          );
+      expect(stalledKeychain.readCalls, equals(1));
+      expect(timedOutResult.timedOut, isTrue);
+      expect(timedOutResult.hadError, isFalse);
+      expect(timedOutResult.hasCredentials, isFalse);
+      expect(stalledService.isHydratingKeychain, isFalse);
+      expect(session.getConfig().accessKey, isEmpty);
+      expect(session.hasVaultKey(), isFalse);
+
+      // Error path: keychain throwing PlatformException degrades cleanly without crashing.
+      final failingKeychain = _StalledOrFailingKeychainBackend(
+        throwError: PlatformException(code: 'DBUS_ERR', message: 'locked'),
+      );
+      final failingService = AppPersistenceService(
+        prefs: prefs,
+        keychain: failingKeychain,
+        forceWebMode: false,
+      );
+      final errorResult = await failingService
+          .hydrateKeychainSecretsIntoSession(
+            session,
+            snapshot: snap,
+            timeout: const Duration(seconds: 1),
+          );
+      expect(errorResult.hadError, isTrue);
+      expect(errorResult.timedOut, isFalse);
+      expect(failingService.isHydratingKeychain, isFalse);
+
+      // Success path: delayed keychain hydrates credentials & vault key after first frame.
+      final delayedCompleter = Completer<String?>();
+      final delayedKeychain = _ControllableKeychainBackend(
+        onRead: (account) {
+          if (account == AppPersistenceService.keychainAccountS3Credentials) {
+            return delayedCompleter.future;
+          }
+          return Future<String?>.value(
+            jsonEncode(<String, String>{
+              'endpoint': mockServer.endpoint,
+              'tenant': 'stalled-tenant',
+              'derivedKeyHex': List<String>.filled(64, 'a').join(),
+            }),
+          );
+        },
+      );
+      final delayedService = AppPersistenceService(
+        prefs: prefs,
+        keychain: delayedKeychain,
+        forceWebMode: false,
+      );
+      final hydrationFuture = delayedService.hydrateKeychainSecretsIntoSession(
+        session,
+        snapshot: snap,
+        timeout: const Duration(seconds: 2),
+      );
+      expect(delayedService.isHydratingKeychain, isTrue);
+      delayedCompleter.complete(
+        jsonEncode(<String, String>{
+          'endpoint': mockServer.endpoint,
+          'accessKey': 'AKIA_HYDRATED',
+          'secretKey': 'SK_HYDRATED',
+        }),
+      );
+      final okResult = await hydrationFuture;
+      expect(okResult.timedOut, isFalse);
+      expect(okResult.hadError, isFalse);
+      expect(okResult.hasCredentials, isTrue);
+      expect(okResult.importedVaultKey, isTrue);
+      expect(delayedService.isHydratingKeychain, isFalse);
+      expect(session.getConfig().accessKey, equals('AKIA_HYDRATED'));
+      expect(session.getConfig().secretKey, equals('SK_HYDRATED'));
+      expect(session.hasVaultKey(), isTrue);
+    });
+
+    test('In-flight hydration cannot resurrect credentials/vault after forgetAllCredentials, lockVault, or setRememberToggles opt-out, and preserves partial credentials when vault-key lookup times out or fails', () async {
+      final prefs = InMemoryPreferencesBackend();
+      await prefs.setString(
+        AppPersistenceService.prefKeyEndpoint,
+        mockServer.endpoint,
+      );
+      await prefs.setString(AppPersistenceService.prefKeyTenant, 'race-tenant');
+      await prefs.setString(AppPersistenceService.prefKeyBucket, 'race-bucket');
+      await prefs.setBool(
+        AppPersistenceService.prefKeyRememberCredentials,
+        true,
+      );
+      await prefs.setBool(AppPersistenceService.prefKeyRememberVaultKey, true);
+
+      // 1. forgetAllCredentials while hydration is in flight -> zero resurrection.
+      final credsCompleter1 = Completer<String?>();
+      final svc1 = AppPersistenceService(
+        prefs: prefs,
+        keychain: _ControllableKeychainBackend(
+          onRead: (account) {
+            if (account == AppPersistenceService.keychainAccountS3Credentials) {
+              return credsCompleter1.future;
+            }
+            return Future<String?>.value(
+              jsonEncode(<String, String>{
+                'endpoint': mockServer.endpoint,
+                'tenant': 'race-tenant',
+                'derivedKeyHex': List<String>.filled(64, 'c').join(),
+              }),
+            );
+          },
+        ),
+        forceWebMode: false,
+      );
+      final sForget = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(sForget.dispose);
+      final snapForget = await svc1.restorePreferencesIntoSession(sForget);
+      final fForget = svc1.hydrateKeychainSecretsIntoSession(
+        sForget,
+        snapshot: snapForget,
+        timeout: const Duration(seconds: 2),
+      );
+      expect(svc1.isHydratingKeychain, isTrue);
+
+      await svc1.forgetAllCredentials(sForget);
+
+      credsCompleter1.complete(
+        jsonEncode(<String, String>{
+          'endpoint': mockServer.endpoint,
+          'accessKey': 'AKIA_STALE',
+          'secretKey': 'SK_STALE',
+        }),
+      );
+      final resForget = await fForget;
+      expect(resForget.invalidatedCredentials, isTrue);
+      expect(resForget.invalidatedVaultKey, isTrue);
+      expect(resForget.hasCredentials, isFalse);
+      expect(resForget.importedVaultKey, isFalse);
+      expect(resForget.snapshot.rememberCredentials, isFalse);
+      expect(resForget.snapshot.rememberVaultKey, isFalse);
+      expect(sForget.getConfig().accessKey, isEmpty);
+      expect(sForget.getConfig().secretKey, isEmpty);
+      expect(sForget.hasVaultKey(), isFalse);
+
+      // 2. lockVault while hydration is in flight -> vault key stays locked.
+      await prefs.setBool(
+        AppPersistenceService.prefKeyRememberCredentials,
+        true,
+      );
+      await prefs.setBool(AppPersistenceService.prefKeyRememberVaultKey, true);
+      final vaultCompleter2 = Completer<String?>();
+      final svc2 = AppPersistenceService(
+        prefs: prefs,
+        keychain: _ControllableKeychainBackend(
+          onRead: (account) {
+            if (account == AppPersistenceService.keychainAccountS3Credentials) {
+              return Future<String?>.value(
+                jsonEncode(<String, String>{
+                  'endpoint': mockServer.endpoint,
+                  'accessKey': 'AKIA_LOCK_TEST',
+                  'secretKey': 'SK_LOCK_TEST',
+                }),
+              );
+            }
+            return vaultCompleter2.future;
+          },
+        ),
+        forceWebMode: false,
+      );
+      final sLock = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(sLock.dispose);
+      final snapLock = await svc2.restorePreferencesIntoSession(sLock);
+      final fLock = svc2.hydrateKeychainSecretsIntoSession(
+        sLock,
+        snapshot: snapLock,
+        timeout: const Duration(seconds: 2),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await svc2.lockVault(sLock);
+
+      vaultCompleter2.complete(
+        jsonEncode(<String, String>{
+          'endpoint': mockServer.endpoint,
+          'tenant': 'race-tenant',
+          'derivedKeyHex': List<String>.filled(64, 'd').join(),
+        }),
+      );
+      final resLock = await fLock;
+      expect(resLock.invalidatedVaultKey, isTrue);
+      expect(resLock.importedVaultKey, isFalse);
+      expect(resLock.vaultKeyHex, isNull);
+      expect(resLock.snapshot.rememberVaultKey, isFalse);
+      expect(sLock.hasVaultKey(), isFalse);
+
+      // 3. setRememberToggles(false) while hydration is in flight -> opted-out secrets not applied.
+      await prefs.setBool(
+        AppPersistenceService.prefKeyRememberCredentials,
+        true,
+      );
+      await prefs.setBool(AppPersistenceService.prefKeyRememberVaultKey, true);
+      final credsCompleter3 = Completer<String?>();
+      final svc3 = AppPersistenceService(
+        prefs: prefs,
+        keychain: _ControllableKeychainBackend(
+          onRead: (_) => credsCompleter3.future,
+        ),
+        forceWebMode: false,
+      );
+      final sOptOut = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(sOptOut.dispose);
+      final snapOptOut = await svc3.restorePreferencesIntoSession(sOptOut);
+      final fOptOut = svc3.hydrateKeychainSecretsIntoSession(
+        sOptOut,
+        snapshot: snapOptOut,
+        timeout: const Duration(seconds: 2),
+      );
+      await svc3.setRememberToggles(
+        rememberCredentials: false,
+        rememberVaultKey: false,
+      );
+      credsCompleter3.complete(
+        jsonEncode(<String, String>{
+          'endpoint': mockServer.endpoint,
+          'accessKey': 'AKIA_OPTOUT',
+          'secretKey': 'SK_OPTOUT',
+        }),
+      );
+      final resOptOut = await fOptOut;
+      expect(resOptOut.invalidatedCredentials, isTrue);
+      expect(resOptOut.hasCredentials, isFalse);
+      expect(sOptOut.getConfig().accessKey, isEmpty);
+      expect(sOptOut.getConfig().secretKey, isEmpty);
+      expect(sOptOut.hasVaultKey(), isFalse);
+
+      // 4. FAIL-3: s3_credentials_v1 succeeds, vault_derived_key_v1 times out -> partial creds still applied!
+      await prefs.setBool(
+        AppPersistenceService.prefKeyRememberCredentials,
+        true,
+      );
+      await prefs.setBool(AppPersistenceService.prefKeyRememberVaultKey, true);
+      final partialTimeoutSvc = AppPersistenceService(
+        prefs: prefs,
+        keychain: _ControllableKeychainBackend(
+          onRead: (account) {
+            if (account == AppPersistenceService.keychainAccountS3Credentials) {
+              return Future<String?>.value(
+                jsonEncode(<String, String>{
+                  'endpoint': mockServer.endpoint,
+                  'accessKey': 'AKIA_PARTIAL_OK',
+                  'secretKey': 'SK_PARTIAL_OK',
+                }),
+              );
+            }
+            return Completer<String?>().future;
+          },
+        ),
+        forceWebMode: false,
+      );
+      final sPartial = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(sPartial.dispose);
+      final snapPartial = await partialTimeoutSvc.restorePreferencesIntoSession(
+        sPartial,
+      );
+      final resPartial = await partialTimeoutSvc
+          .hydrateKeychainSecretsIntoSession(
+            sPartial,
+            snapshot: snapPartial,
+            timeout: const Duration(milliseconds: 60),
+          );
+      expect(resPartial.timedOut, isTrue);
+      expect(resPartial.hadError, isFalse);
+      expect(resPartial.hasCredentials, isTrue);
+      expect(resPartial.importedVaultKey, isFalse);
+      expect(sPartial.getConfig().accessKey, equals('AKIA_PARTIAL_OK'));
+      expect(sPartial.getConfig().secretKey, equals('SK_PARTIAL_OK'));
+      expect(sPartial.hasVaultKey(), isFalse);
+
+      // 5. FAIL-3 error variant: vault_derived_key_v1 throws -> partial creds still applied with hadError == true.
+      final partialErrorSvc = AppPersistenceService(
+        prefs: prefs,
+        keychain: _ControllableKeychainBackend(
+          onRead: (account) {
+            if (account == AppPersistenceService.keychainAccountS3Credentials) {
+              return Future<String?>.value(
+                jsonEncode(<String, String>{
+                  'endpoint': mockServer.endpoint,
+                  'accessKey': 'AKIA_PARTIAL_ERR',
+                  'secretKey': 'SK_PARTIAL_ERR',
+                }),
+              );
+            }
+            return Future<String?>.error(
+              PlatformException(code: 'DBUS_ERR', message: 'vault read failed'),
+            );
+          },
+        ),
+        forceWebMode: false,
+      );
+      final sPartialErr = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(sPartialErr.dispose);
+      final snapPartialErr = await partialErrorSvc
+          .restorePreferencesIntoSession(sPartialErr);
+      final resPartialErr = await partialErrorSvc
+          .hydrateKeychainSecretsIntoSession(
+            sPartialErr,
+            snapshot: snapPartialErr,
+            timeout: const Duration(seconds: 1),
+          );
+      expect(resPartialErr.hadError, isTrue);
+      expect(resPartialErr.timedOut, isFalse);
+      expect(resPartialErr.hasCredentials, isTrue);
+      expect(resPartialErr.importedVaultKey, isFalse);
+      expect(sPartialErr.getConfig().accessKey, equals('AKIA_PARTIAL_ERR'));
+      expect(sPartialErr.getConfig().secretKey, equals('SK_PARTIAL_ERR'));
+      expect(sPartialErr.hasVaultKey(), isFalse);
+    });
   });
+}
+
+class _StalledOrFailingKeychainBackend implements KeychainBackend {
+  final bool stallForever;
+  final Object? throwError;
+  int readCalls = 0;
+
+  _StalledOrFailingKeychainBackend({
+    this.stallForever = false,
+    this.throwError,
+  });
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<String?> readSecret(String account) {
+    readCalls++;
+    if (throwError != null) {
+      return Future<String?>.error(throwError!);
+    }
+    if (stallForever) {
+      return Completer<String?>().future;
+    }
+    return Future<String?>.value(null);
+  }
+
+  @override
+  Future<void> writeSecret(String account, String value) async {}
+
+  @override
+  Future<bool> deleteSecret(String account) async => false;
+}
+
+class _ControllableKeychainBackend implements KeychainBackend {
+  final Future<String?> Function(String account) onRead;
+
+  _ControllableKeychainBackend({required this.onRead});
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<String?> readSecret(String account) => onRead(account);
+
+  @override
+  Future<void> writeSecret(String account, String value) async {}
+
+  @override
+  Future<bool> deleteSecret(String account) async => false;
 }

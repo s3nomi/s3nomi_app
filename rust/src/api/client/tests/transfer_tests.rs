@@ -2489,7 +2489,7 @@ fn test_session_cleanup_stale_multipart_uploads_and_prepare_abort_requests() {
             "test-bucket",
             "orphan-recent.bin",
             "uid-orphan-recent",
-            chrono::Utc::now().to_rfc3339(),
+            crate::utc_time::UtcDateTime::now().format_rfc3339_millis(),
         );
     });
 

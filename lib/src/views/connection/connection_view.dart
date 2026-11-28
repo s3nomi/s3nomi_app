@@ -858,6 +858,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                         _auth.hasPassphraseTextListenable,
                     hasCredentialTextListenable:
                         _auth.hasCredentialTextListenable,
+                    isHydratingKeychainListenable:
+                        _auth.isHydratingKeychainListenable,
                     onRememberCredentialsChanged: _auth.setRememberCredentials,
                     onRememberVaultKeyChanged: _auth.setRememberVaultKey,
                     onLockVault: () => _auth.lockVault(

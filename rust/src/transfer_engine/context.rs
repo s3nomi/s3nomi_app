@@ -314,7 +314,7 @@ pub fn build_uploaded_object_metadata(
     ObjectMetadata {
         key: clean_key,
         size_bytes: payload_len,
-        last_modified_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        last_modified_epoch_ms: crate::utc_time::now_unix_millis(),
         data_map: committed_or_spooled_datamap(&res.data_map),
         batch_offset: res.batch_offset,
         file_length: res.file_length,

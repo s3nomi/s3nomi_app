@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +16,7 @@ import 'vault_session_actions.dart';
 class ConnectionAuthController extends ChangeNotifier {
   S3NomiSession _activeSession;
   final bool Function()? _devBinariesProbe;
+  late final AppPersistenceService _persistence;
 
   late final TextEditingController endpointCtrl;
   late final TextEditingController tenantCtrl;
@@ -35,10 +37,30 @@ class ConnectionAuthController extends ChangeNotifier {
   final ValueNotifier<bool> _hasTrackedServerNotifier = ValueNotifier<bool>(
     false,
   );
+  final ValueNotifier<bool> _isHydratingKeychainNotifier = ValueNotifier<bool>(
+    false,
+  );
 
   int _sessionEpoch = 0;
   int _persistenceToggleEpoch = 0;
+  int _lastHandledHydrationGeneration = 0;
+  int _invalidatedUpToHydrationSequence = 0;
+  int _hydrationToggleSyncSuppressedUpToSequence = 0;
+  bool _userModifiedPersistenceToggles = false;
   Future<void>? _pendingToggleSync;
+
+  String _baselineEndpoint = '';
+  String _baselineTenant = '';
+  String _baselineAccessKey = '';
+  String _baselineSecretKey = '';
+  String _baselinePassphrase = '';
+  bool _dirtyEndpoint = false;
+  bool _dirtyTenant = false;
+  bool _dirtyAccessKey = false;
+  bool _dirtySecretKey = false;
+  bool _dirtyPassphrase = false;
+  bool _isApplyingProgrammaticText = false;
+  bool _vaultInvalidatedByUser = false;
 
   bool _isConnecting = false;
   bool _isStartingServer = false;
@@ -72,11 +94,17 @@ class ConnectionAuthController extends ChangeNotifier {
     bool Function()? areDevBinariesAvailableOverride,
   }) : _activeSession = session,
        _devBinariesProbe = areDevBinariesAvailableOverride {
+    _persistence = AppPersistenceService.instance;
     _detectDevBinaries();
     final cfg = _activeSession.getConfig();
     _lastSyncedBucket = cfg.bucket.isNotEmpty
         ? cfg.bucket
         : _activeSession.currentBucket();
+    _baselineEndpoint = cfg.endpoint;
+    _baselineTenant = cfg.tenant;
+    _baselineAccessKey = cfg.accessKey;
+    _baselineSecretKey = cfg.secretKey;
+    _baselinePassphrase = cfg.passphrase;
     endpointCtrl = TextEditingController(text: cfg.endpoint);
     tenantCtrl = TextEditingController(text: cfg.tenant);
     bucketCtrl = TextEditingController(text: _lastSyncedBucket);
@@ -95,6 +123,16 @@ class ConnectionAuthController extends ChangeNotifier {
     passphraseCtrl.addListener(_onControllerTextEdited);
     confirmPassphraseCtrl.addListener(_onControllerTextEdited);
 
+    _isHydratingKeychainNotifier.value = _persistence.isHydratingKeychain;
+    _lastHandledHydrationGeneration =
+        _persistence.hydrationEventListenable.value?.generation ?? 0;
+    _persistence.isHydratingKeychainListenable.addListener(
+      _onHydrationProgressChanged,
+    );
+    _persistence.hydrationEventListenable.addListener(
+      _onKeychainHydrationEvent,
+    );
+
     unawaited(syncPersistenceToggles());
   }
 
@@ -104,6 +142,7 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get isConnecting => _isConnecting;
   bool get isStartingServer => _isStartingServer;
   bool get isBusy => _isConnecting || _isStartingServer;
+  bool get isHydratingKeychain => _isHydratingKeychainNotifier.value;
   String? get statusMessage => _statusMessage;
   bool get isSuccess => _isSuccess;
   bool get isConfirmPromptBanner => _isConfirmPromptBanner;
@@ -123,6 +162,8 @@ class ConnectionAuthController extends ChangeNotifier {
       _canPreservePrederivedKeyNotifier;
   ValueListenable<bool> get hasTrackedServerListenable =>
       _hasTrackedServerNotifier;
+  ValueListenable<bool> get isHydratingKeychainListenable =>
+      _isHydratingKeychainNotifier;
 
   void _detectDevBinaries() {
     if (_devBinariesProbe != null) {
@@ -181,6 +222,13 @@ class ConnectionAuthController extends ChangeNotifier {
 
   void _onControllerTextEdited() {
     if (_isDisposed) return;
+    if (!_isApplyingProgrammaticText) {
+      if (endpointCtrl.text != _baselineEndpoint) _dirtyEndpoint = true;
+      if (tenantCtrl.text != _baselineTenant) _dirtyTenant = true;
+      if (accessKeyCtrl.text != _baselineAccessKey) _dirtyAccessKey = true;
+      if (secretKeyCtrl.text != _baselineSecretKey) _dirtySecretKey = true;
+      if (passphraseCtrl.text != _baselinePassphrase) _dirtyPassphrase = true;
+    }
     _syncDerivedFieldFlags();
     if (_awaitingNewVaultConfirmation) {
       if (passphraseCtrl.text.trim().isEmpty ||
@@ -191,6 +239,119 @@ class ConnectionAuthController extends ChangeNotifier {
         confirmPassphraseCtrl.clear();
         notifyListeners();
       }
+    }
+  }
+
+  void _onHydrationProgressChanged() {
+    if (_isDisposed) return;
+    _isHydratingKeychainNotifier.value = _persistence.isHydratingKeychain;
+  }
+
+  void _onKeychainHydrationEvent() {
+    if (_isDisposed) return;
+    final event = _persistence.hydrationEventListenable.value;
+    if (event == null || event.generation <= _lastHandledHydrationGeneration) {
+      return;
+    }
+    _lastHandledHydrationGeneration = event.generation;
+    if (!identical(event.session, _activeSession) ||
+        _activeSession.isDisposed) {
+      return;
+    }
+    if (_isConnecting ||
+        _isStartingServer ||
+        _activeSession.isGatewaySessionActive() ||
+        _vaultInvalidatedByUser ||
+        event.hydrationSequence <= _invalidatedUpToHydrationSequence) {
+      return;
+    }
+
+    final res = event.result;
+    final credsEpochChanged =
+        event.startCredentialsInvalidationEpoch !=
+        _persistence.credentialsInvalidationEpoch;
+    final vaultEpochChanged =
+        event.startVaultKeyInvalidationEpoch !=
+        _persistence.vaultKeyInvalidationEpoch;
+    if (res.invalidatedCredentials || credsEpochChanged) {
+      return;
+    }
+
+    final snapEndpointNorm = res.snapshot.endpoint.trim().replaceAll(
+      RegExp(r'/+$'),
+      '',
+    );
+    final curEndpointNorm = endpointCtrl.text.trim().replaceAll(
+      RegExp(r'/+$'),
+      '',
+    );
+    final sameEndpoint = !_dirtyEndpoint || curEndpointNorm == snapEndpointNorm;
+    final sameTenant =
+        !_dirtyTenant || tenantCtrl.text.trim() == res.snapshot.tenant;
+
+    if (sameEndpoint && sameTenant) {
+      _isApplyingProgrammaticText = true;
+      try {
+        if (!_dirtyAccessKey &&
+            accessKeyCtrl.text.isEmpty &&
+            res.accessKey.isNotEmpty) {
+          _baselineAccessKey = res.accessKey;
+          accessKeyCtrl.text = res.accessKey;
+        }
+        if (!_dirtySecretKey &&
+            secretKeyCtrl.text.isEmpty &&
+            res.secretKey.isNotEmpty) {
+          _baselineSecretKey = res.secretKey;
+          secretKeyCtrl.text = res.secretKey;
+        }
+      } finally {
+        _isApplyingProgrammaticText = false;
+      }
+    }
+
+    final userEditedAuthContext =
+        _dirtyEndpoint ||
+        _dirtyTenant ||
+        _dirtyAccessKey ||
+        _dirtySecretKey ||
+        _dirtyPassphrase;
+    if (userEditedAuthContext && !_activeSession.isGatewaySessionActive()) {
+      if (res.importedVaultKey && _activeSession.hasVaultKey()) {
+        _activeSession.lockVault();
+      }
+      if (!sameEndpoint || !sameTenant || _dirtyAccessKey || _dirtySecretKey) {
+        final curCfg = _activeSession.getConfig();
+        _activeSession.updateConfig(
+          config: ConnectionConfig(
+            endpoint: curCfg.endpoint,
+            tenant: curCfg.tenant,
+            bucket: curCfg.bucket,
+            accessKey: (sameEndpoint && sameTenant && !_dirtyAccessKey)
+                ? accessKeyCtrl.text.trim()
+                : '',
+            secretKey: (sameEndpoint && sameTenant && !_dirtySecretKey)
+                ? secretKeyCtrl.text.trim()
+                : '',
+            passphrase: curCfg.passphrase,
+          ),
+        );
+      }
+    }
+
+    _syncDerivedFieldFlags();
+
+    final canSyncTogglesFromHydration =
+        !_userModifiedPersistenceToggles &&
+        event.hydrationSequence > _hydrationToggleSyncSuppressedUpToSequence &&
+        !res.invalidatedVaultKey &&
+        !vaultEpochChanged;
+    if (canSyncTogglesFromHydration &&
+        (_rememberCredentials != res.snapshot.rememberCredentials ||
+            _rememberVaultKey != res.snapshot.rememberVaultKey)) {
+      _persistenceToggleEpoch++;
+      _rememberCredentials = res.snapshot.rememberCredentials;
+      _rememberVaultKey = res.snapshot.rememberVaultKey;
+      notifyListeners();
     }
   }
 
@@ -268,10 +429,29 @@ class ConnectionAuthController extends ChangeNotifier {
     required bool sessionOrRevisionChanged,
   }) {
     if (_isDisposed) return;
+    final prevSession = _activeSession;
     _activeSession = nextSession;
     if (sessionOrRevisionChanged) {
+      final sameSession = identical(prevSession, nextSession);
       _sessionEpoch++;
       _persistenceToggleEpoch++;
+      if (sameSession) {
+        _invalidatedUpToHydrationSequence = math.max(
+          _invalidatedUpToHydrationSequence,
+          _persistence.currentHydrationSequence,
+        );
+        _hydrationToggleSyncSuppressedUpToSequence = math.max(
+          _hydrationToggleSyncSuppressedUpToSequence,
+          _persistence.currentHydrationSequence,
+        );
+      } else {
+        _userModifiedPersistenceToggles = false;
+        _hydrationToggleSyncSuppressedUpToSequence = 0;
+      }
+      _vaultInvalidatedByUser = false;
+      _lastHandledHydrationGeneration =
+          _persistence.hydrationEventListenable.value?.generation ??
+          _lastHandledHydrationGeneration;
       // Disowning in-flight opEpoch operations requires clearing busy flags on
       // both session swaps and same-session securityRevision invalidations.
       _isConnecting = false;
@@ -285,12 +465,27 @@ class ConnectionAuthController extends ChangeNotifier {
       _lastSyncedBucket = cfg.bucket.isNotEmpty
           ? cfg.bucket
           : _activeSession.currentBucket();
-      endpointCtrl.text = cfg.endpoint;
-      tenantCtrl.text = cfg.tenant;
-      bucketCtrl.text = _lastSyncedBucket;
-      accessKeyCtrl.text = cfg.accessKey;
-      secretKeyCtrl.text = cfg.secretKey;
-      passphraseCtrl.text = cfg.passphrase;
+      _isApplyingProgrammaticText = true;
+      try {
+        _baselineEndpoint = cfg.endpoint;
+        _baselineTenant = cfg.tenant;
+        _baselineAccessKey = cfg.accessKey;
+        _baselineSecretKey = cfg.secretKey;
+        _baselinePassphrase = cfg.passphrase;
+        _dirtyEndpoint = false;
+        _dirtyTenant = false;
+        _dirtyAccessKey = false;
+        _dirtySecretKey = false;
+        _dirtyPassphrase = false;
+        endpointCtrl.text = cfg.endpoint;
+        tenantCtrl.text = cfg.tenant;
+        bucketCtrl.text = _lastSyncedBucket;
+        accessKeyCtrl.text = cfg.accessKey;
+        secretKeyCtrl.text = cfg.secretKey;
+        passphraseCtrl.text = cfg.passphrase;
+      } finally {
+        _isApplyingProgrammaticText = false;
+      }
       _resetSecretVisibilityAndConfirmation();
       _syncDerivedFieldFlags();
       notifyListeners();
@@ -302,7 +497,12 @@ class ConnectionAuthController extends ChangeNotifier {
     if (activeBucket.isNotEmpty && activeBucket != _lastSyncedBucket) {
       _lastSyncedBucket = activeBucket;
       if (bucketCtrl.text.trim() != activeBucket) {
-        bucketCtrl.text = activeBucket;
+        _isApplyingProgrammaticText = true;
+        try {
+          bucketCtrl.text = activeBucket;
+        } finally {
+          _isApplyingProgrammaticText = false;
+        }
       }
     }
     _syncDerivedFieldFlags();
@@ -329,6 +529,17 @@ class ConnectionAuthController extends ChangeNotifier {
   void setRememberCredentials(bool enabled) {
     if (isBusy || _isDisposed) return;
     _persistenceToggleEpoch++;
+    _userModifiedPersistenceToggles = true;
+    _hydrationToggleSyncSuppressedUpToSequence = math.max(
+      _hydrationToggleSyncSuppressedUpToSequence,
+      _persistence.currentHydrationSequence,
+    );
+    if (!enabled) {
+      _invalidatedUpToHydrationSequence = math.max(
+        _invalidatedUpToHydrationSequence,
+        _persistence.currentHydrationSequence,
+      );
+    }
     final nextVault = enabled ? _rememberVaultKey : false;
     _rememberCredentials = enabled;
     _rememberVaultKey = nextVault;
@@ -344,6 +555,11 @@ class ConnectionAuthController extends ChangeNotifier {
   void setRememberVaultKey(bool enabled) {
     if (!_rememberCredentials || isBusy || _isDisposed) return;
     _persistenceToggleEpoch++;
+    _userModifiedPersistenceToggles = true;
+    _hydrationToggleSyncSuppressedUpToSequence = math.max(
+      _hydrationToggleSyncSuppressedUpToSequence,
+      _persistence.currentHydrationSequence,
+    );
     _rememberVaultKey = enabled;
     notifyListeners();
     unawaited(
@@ -731,12 +947,25 @@ class ConnectionAuthController extends ChangeNotifier {
       if (_isDisposed || !isMounted() || _sessionEpoch != opEpoch) return;
       final l10n = resolveL10n();
 
-      endpointCtrl.text = info.endpoint;
-      tenantCtrl.text = info.tenant;
-      bucketCtrl.text = info.bucket;
-      _lastSyncedBucket = info.bucket;
-      accessKeyCtrl.text = info.accessKey;
-      secretKeyCtrl.text = info.secretKey;
+      _isApplyingProgrammaticText = true;
+      try {
+        _baselineEndpoint = info.endpoint;
+        _baselineTenant = info.tenant;
+        _baselineAccessKey = info.accessKey;
+        _baselineSecretKey = info.secretKey;
+        _dirtyEndpoint = false;
+        _dirtyTenant = false;
+        _dirtyAccessKey = false;
+        _dirtySecretKey = false;
+        endpointCtrl.text = info.endpoint;
+        tenantCtrl.text = info.tenant;
+        bucketCtrl.text = info.bucket;
+        _lastSyncedBucket = info.bucket;
+        accessKeyCtrl.text = info.accessKey;
+        secretKeyCtrl.text = info.secretKey;
+      } finally {
+        _isApplyingProgrammaticText = false;
+      }
       _syncDerivedFieldFlags();
 
       if (_isDisposed || !isMounted() || _sessionEpoch != opEpoch) return;
@@ -831,12 +1060,28 @@ class ConnectionAuthController extends ChangeNotifier {
     _sessionEpoch++;
     final opEpoch = _sessionEpoch;
     _persistenceToggleEpoch++;
+    _vaultInvalidatedByUser = true;
+    _invalidatedUpToHydrationSequence = math.max(
+      _invalidatedUpToHydrationSequence,
+      _persistence.currentHydrationSequence,
+    );
+    _hydrationToggleSyncSuppressedUpToSequence = math.max(
+      _hydrationToggleSyncSuppressedUpToSequence,
+      _persistence.currentHydrationSequence,
+    );
     await VaultSessionActions.lockVaultWithFeedback(
       context: context,
       session: targetSession,
       shouldCommitUi: () => !_isDisposed && _sessionEpoch == opEpoch,
       onAfterPersistence: () {
-        passphraseCtrl.clear();
+        _isApplyingProgrammaticText = true;
+        try {
+          _baselinePassphrase = '';
+          _dirtyPassphrase = false;
+          passphraseCtrl.clear();
+        } finally {
+          _isApplyingProgrammaticText = false;
+        }
         _resetSecretVisibilityAndConfirmation();
         _rememberVaultKey = false;
         _isSuccess = false;
@@ -859,14 +1104,34 @@ class ConnectionAuthController extends ChangeNotifier {
     _sessionEpoch++;
     final opEpoch = _sessionEpoch;
     _persistenceToggleEpoch++;
+    _vaultInvalidatedByUser = true;
+    _invalidatedUpToHydrationSequence = math.max(
+      _invalidatedUpToHydrationSequence,
+      _persistence.currentHydrationSequence,
+    );
+    _hydrationToggleSyncSuppressedUpToSequence = math.max(
+      _hydrationToggleSyncSuppressedUpToSequence,
+      _persistence.currentHydrationSequence,
+    );
     await VaultSessionActions.forgetCredentialsWithFeedback(
       context: context,
       session: targetSession,
       shouldCommitUi: () => !_isDisposed && _sessionEpoch == opEpoch,
       onAfterPersistence: () {
-        accessKeyCtrl.clear();
-        secretKeyCtrl.clear();
-        passphraseCtrl.clear();
+        _isApplyingProgrammaticText = true;
+        try {
+          _baselineAccessKey = '';
+          _baselineSecretKey = '';
+          _baselinePassphrase = '';
+          _dirtyAccessKey = false;
+          _dirtySecretKey = false;
+          _dirtyPassphrase = false;
+          accessKeyCtrl.clear();
+          secretKeyCtrl.clear();
+          passphraseCtrl.clear();
+        } finally {
+          _isApplyingProgrammaticText = false;
+        }
         _resetSecretVisibilityAndConfirmation();
         _rememberCredentials = false;
         _rememberVaultKey = false;
@@ -884,6 +1149,12 @@ class ConnectionAuthController extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _persistence.isHydratingKeychainListenable.removeListener(
+      _onHydrationProgressChanged,
+    );
+    _persistence.hydrationEventListenable.removeListener(
+      _onKeychainHydrationEvent,
+    );
     endpointCtrl.removeListener(_onControllerTextEdited);
     tenantCtrl.removeListener(_onControllerTextEdited);
     bucketCtrl.removeListener(_onControllerTextEdited);
@@ -902,6 +1173,7 @@ class ConnectionAuthController extends ChangeNotifier {
     _hasCredentialTextNotifier.dispose();
     _canPreservePrederivedKeyNotifier.dispose();
     _hasTrackedServerNotifier.dispose();
+    _isHydratingKeychainNotifier.dispose();
     super.dispose();
   }
 

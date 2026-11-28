@@ -10,9 +10,7 @@ fn test_aws_sigv4_signing_determinism() {
 
     assert!(client.is_configured());
 
-    let fixed_time = DateTime::parse_from_rfc3339("2026-10-11T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let fixed_time = UtcDateTime::parse_rfc3339("2026-10-11T00:00:00Z").unwrap();
 
     let headers = client.sign_request(
         "PUT",
@@ -127,7 +125,7 @@ fn test_parse_list_objects_preserves_last_modified() {
     for rec in &recs[2..] {
         assert_eq!(
             rec.last_modified,
-            DateTime::<Utc>::UNIX_EPOCH.timestamp_millis()
+            UtcDateTime::UNIX_EPOCH.timestamp_millis()
         );
         assert_eq!(rec.last_modified, 0);
     }
@@ -538,7 +536,7 @@ fn test_sign_request_host_excludes_base_path() {
         "ak".to_string(),
         "sk".to_string(),
     );
-    let now = Some(Utc::now());
+    let now = Some(UtcDateTime::now());
     let ha = a.sign_request("GET", "/b", "", &[], &[], now);
     let hb = b.sign_request("GET", "/b", "", &[], &[], now);
     // Same host authority => identical signatures.
@@ -795,9 +793,7 @@ fn test_s3_client_new_trims_whitespace_and_xml_strips_leading_slashes() {
         "ak-test".to_string(),
         "sk-test".to_string(),
     );
-    let fixed_dt = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let fixed_dt = UtcDateTime::parse_rfc3339("2026-01-01T00:00:00Z").unwrap();
     let headers = client.sign_request("GET", "/bucket/key", "", &[], b"", Some(fixed_dt));
     let clean_headers =
         clean_client.sign_request("GET", "/bucket/key", "", &[], b"", Some(fixed_dt));
@@ -1323,8 +1319,7 @@ fn test_s3_client_cancel_flag_aborts_retry_loops_and_batch_delete() {
 
 #[test]
 fn test_sign_request_has_no_backdoor_header_for_wrong_secret_key() {
-    use chrono::TimeZone;
-    let fixed_dt = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+    let fixed_dt = UtcDateTime::from_ymd_hms(2026, 6, 15, 12, 0, 0).unwrap();
     let client_wrong = S3HttpClient::new(
         "http://127.0.0.1:9000".into(),
         "AKIA_MOCK_TEST".into(),
@@ -1375,9 +1370,7 @@ fn test_sign_request_has_no_backdoor_header_for_wrong_secret_key() {
 
 #[test]
 fn test_sign_request_strips_default_ports_and_cancel_aborts_transport_retries() {
-    let fixed_dt = chrono::DateTime::parse_from_rfc3339("2026-03-29T12:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let fixed_dt = UtcDateTime::parse_rfc3339("2026-03-29T12:00:00Z").unwrap();
 
     let http_default = S3HttpClient::new(
         "http://s3.example.com:80".to_string(),
@@ -1752,9 +1745,7 @@ fn test_sigv4_host_header_lowercasing_matches_normalized_url() {
         "AKIA_HOST_CASE".to_string(),
         "SECRET_HOST_CASE".to_string(),
     );
-    let fixed_now = DateTime::parse_from_rfc3339("2026-11-14T18:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let fixed_now = UtcDateTime::parse_rfc3339("2026-11-14T18:00:00Z").unwrap();
     let headers_mixed =
         client_mixed.sign_request("GET", "/bucket-1", "list-type=2", &[], b"", Some(fixed_now));
     let headers_lower =
@@ -2777,9 +2768,8 @@ fn test_parse_list_multipart_uploads_xml_root_scoping_timestamps_and_markers() {
     assert_eq!(page.uploads.len(), 3);
     assert_eq!(page.uploads[0].key, "folder/file & 1.bin");
     assert_eq!(page.uploads[0].upload_id, "u1");
-    let expected_ms = DateTime::parse_from_rfc3339("2026-11-27T10:00:00.250Z")
+    let expected_ms = UtcDateTime::parse_rfc3339("2026-11-27T10:00:00.250Z")
         .unwrap()
-        .with_timezone(&Utc)
         .timestamp_millis();
     assert_eq!(page.uploads[0].initiated_ms, Some(expected_ms));
     // Malformed or missing <Initiated> must remain None (NEVER 0 / UNIX_EPOCH)

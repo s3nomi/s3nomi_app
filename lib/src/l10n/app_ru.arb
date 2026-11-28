@@ -463,5 +463,6 @@
   "gatewayHttpErrorStatusDetail": "Шлюз вернул код ошибки HTTP: {statusCode}",
   "gatewayMetricsNotConfirmedDetail": "Соединение с узлом установлено, но метрики S3nomi не подтверждены.",
   "localServerAlreadyActiveDetail": "Сервер S3nomi уже активен на порту {port}",
-  "localServerDaemonActiveDetail": "Демон S3nomi активен на порту {port} (PID {pid})"
+  "localServerDaemonActiveDetail": "Демон S3nomi активен на порту {port} (PID {pid})",
+  "keychainHydratingBannerLabel": "Восстановление сохранённых учётных данных из связки ключей ОС…"
 }

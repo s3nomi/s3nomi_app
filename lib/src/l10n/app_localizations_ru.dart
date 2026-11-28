@@ -1900,4 +1900,8 @@ class AppLocalizationsRu extends AppLocalizations {
   String localServerDaemonActiveDetail(String port, String pid) {
     return 'Демон S3nomi активен на порту $port (PID $pid)';
   }
+
+  @override
+  String get keychainHydratingBannerLabel =>
+      'Восстановление сохранённых учётных данных из связки ключей ОС…';
 }

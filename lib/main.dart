@@ -112,7 +112,8 @@ Future<void> main() async {
   await AndroidSafBridge.initAndroidDownloadsDirBridge();
   await AppleStorageBridge.initAppleDownloadsDirBridge();
   final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-  await AppPersistenceService.instance.restoreIntoSession(session);
+  final initialSnapshot = await AppPersistenceService.instance
+      .restorePreferencesIntoSession(session);
 
   // Gracefully stop any spawned local daemon on process signals while preserving s3nomi.db & spool/ (29.9)
   if (!kIsWeb) {
@@ -126,6 +127,20 @@ Future<void> main() async {
   }
 
   runApp(S3nomiApp(session: session));
+
+  if (AppPersistenceService.instance.isOsKeychainSupported() &&
+      initialSnapshot.rememberCredentials) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!session.isDisposed) {
+        unawaited(
+          AppPersistenceService.instance.hydrateKeychainSecretsIntoSession(
+            session,
+            snapshot: initialSnapshot,
+          ),
+        );
+      }
+    });
+  }
 }
 
 class S3nomiApp extends StatefulWidget {

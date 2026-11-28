@@ -4,7 +4,7 @@ use super::xml::{classify_s3_xml_error_code, parse_s3_error_xml};
 use super::{HttpResponse, HttpTransportError, S3HttpClient};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{ensure_endpoint_secure_transport, SPOOLED_DATAMAP};
-use chrono::Utc;
+use crate::utc_time::now_unix_millis;
 use reqwest::header::HeaderMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -462,7 +462,7 @@ impl S3HttpClient {
                     RetryDecision::Retry => {
                         if attempt < max_attempts {
                             let base_ms = 100u64 * (1 << (attempt - 1));
-                            let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
+                            let jitter_ms = now_unix_millis().rem_euclid(50) as u64;
                             if cancellable_sleep(
                                 Duration::from_millis(base_ms + jitter_ms),
                                 &self.cancel_flag,

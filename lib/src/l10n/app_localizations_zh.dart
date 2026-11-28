@@ -1784,4 +1784,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String localServerDaemonActiveDetail(String port, String pid) {
     return 'S3nomi 守护进程已在端口 $port 上激活 (PID $pid)';
   }
+
+  @override
+  String get keychainHydratingBannerLabel => '正在从系统钥匙串恢复已保存的凭据…';
 }

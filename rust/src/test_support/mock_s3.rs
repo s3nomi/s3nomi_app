@@ -819,8 +819,7 @@ impl MockS3Store {
                 MultipartUploadSession {
                     bucket: bucket.clone(),
                     key: key.clone(),
-                    initiated: chrono::Utc::now()
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    initiated: crate::utc_time::UtcDateTime::now().format_rfc3339_millis(),
                     parts: BTreeMap::new(),
                 },
             );

@@ -463,5 +463,6 @@
   "gatewayHttpErrorStatusDetail": "La pasarela devolvió el estado de error HTTP: {statusCode}",
   "gatewayMetricsNotConfirmedDetail": "Conectado al host, pero las métricas de S3nomi no se confirmaron.",
   "localServerAlreadyActiveDetail": "El servidor S3nomi ya está activo en el puerto {port}",
-  "localServerDaemonActiveDetail": "Demonio S3nomi activo en el puerto {port} (PID {pid})"
+  "localServerDaemonActiveDetail": "Demonio S3nomi activo en el puerto {port} (PID {pid})",
+  "keychainHydratingBannerLabel": "Restaurando credenciales guardadas desde el llavero del sistema…"
 }

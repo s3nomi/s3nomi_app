@@ -1,6 +1,6 @@
 use super::S3HttpClient;
 use crate::s3_utils::{hex_encode, sha256_hex};
-use chrono::{DateTime, Utc};
+use crate::utc_time::UtcDateTime;
 use hmac::{Hmac, Mac};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::Sha256;
@@ -34,7 +34,7 @@ impl S3HttpClient {
         query: &str,
         extra_headers: &[(&str, &str)],
         payload: &[u8],
-        date_time: Option<DateTime<Utc>>,
+        date_time: Option<UtcDateTime>,
     ) -> HeaderMap {
         let payload_hash = sha256_hex(payload);
         self.sign_request_with_payload_hash(
@@ -54,11 +54,11 @@ impl S3HttpClient {
         query: &str,
         extra_headers: &[(&str, &str)],
         payload_hash: &str,
-        date_time: Option<DateTime<Utc>>,
+        date_time: Option<UtcDateTime>,
     ) -> HeaderMap {
-        let now = date_time.unwrap_or_else(Utc::now);
-        let date_iso = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let date_stamp = now.format("%Y%m%d").to_string();
+        let now = date_time.unwrap_or_else(UtcDateTime::now);
+        let date_iso = now.format_sigv4_iso();
+        let date_stamp = now.format_sigv4_date();
 
         let is_https =
             self.endpoint.len() >= 8 && self.endpoint[..8].eq_ignore_ascii_case("https://");

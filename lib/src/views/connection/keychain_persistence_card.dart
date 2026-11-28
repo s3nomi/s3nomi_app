@@ -16,6 +16,7 @@ class KeychainPersistenceCard extends StatelessWidget {
   final bool isBusy;
   final ValueListenable<bool> hasPassphraseTextListenable;
   final ValueListenable<bool> hasCredentialTextListenable;
+  final ValueListenable<bool>? isHydratingKeychainListenable;
   final ValueChanged<bool> onRememberCredentialsChanged;
   final ValueChanged<bool> onRememberVaultKeyChanged;
   final VoidCallback onLockVault;
@@ -29,6 +30,7 @@ class KeychainPersistenceCard extends StatelessWidget {
     required this.isBusy,
     required this.hasPassphraseTextListenable,
     required this.hasCredentialTextListenable,
+    this.isHydratingKeychainListenable,
     required this.onRememberCredentialsChanged,
     required this.onRememberVaultKeyChanged,
     required this.onLockVault,
@@ -76,6 +78,64 @@ class KeychainPersistenceCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
+            if (isHydratingKeychainListenable != null)
+              ValueListenableBuilder<bool>(
+                valueListenable: isHydratingKeychainListenable!,
+                builder: (hydratingCtx, isHydrating, _) {
+                  if (!isHydrating) return const SizedBox.shrink();
+                  final isDark =
+                      Theme.of(hydratingCtx).brightness == Brightness.dark;
+                  final fg = isDark
+                      ? Colors.lightBlue.shade100
+                      : const Color(0xFF1E3A8A);
+                  final bg = Colors.blue.withAlpha(isDark ? 30 : 20);
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Semantics(
+                      liveRegion: true,
+                      attributedLabel: AppAccessibility.attributed(
+                        hydratingCtx,
+                        l10n.keychainHydratingBannerLabel,
+                      ),
+                      child: Container(
+                        key: AppKeys.bannerKeychainHydrating,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: fg),
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: fg,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                l10n.keychainHydratingBannerLabel,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: fg,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
             if (keychainSupported) ...[
               SwitchListTile.adaptive(
                 key: AppKeys.switchRememberCredentials,

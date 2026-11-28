@@ -1880,4 +1880,8 @@ class AppLocalizationsAr extends AppLocalizations {
   String localServerDaemonActiveDetail(String port, String pid) {
     return 'خادم S3nomi الخلفي نشط على المنفذ $port (معرّف العملية $pid)';
   }
+
+  @override
+  String get keychainHydratingBannerLabel =>
+      'جارٍ استعادة بيانات الاعتماد المحفوظة من سلسلة مفاتيح النظام…';
 }

@@ -99,6 +99,16 @@ mod linux_secret_service {
     type GHashTableInsertFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int;
     type GHashTableUnrefFn = unsafe extern "C" fn(*mut c_void);
     type GErrorFreeFn = unsafe extern "C" fn(*mut GError);
+    type GCancellableNewFn = unsafe extern "C" fn() -> *mut c_void;
+    type GCancellableCancelFn = unsafe extern "C" fn(*mut c_void);
+    type GObjectUnrefFn = unsafe extern "C" fn(*mut c_void);
+
+    #[derive(Copy, Clone)]
+    struct GioCancellableApi {
+        g_cancellable_new: GCancellableNewFn,
+        g_cancellable_cancel: GCancellableCancelFn,
+        g_object_unref: GObjectUnrefFn,
+    }
 
     type SecretPasswordStorevSyncFn = unsafe extern "C" fn(
         *const SecretSchema,
@@ -134,6 +144,7 @@ mod linux_secret_service {
         secret_password_lookupv_sync: SecretPasswordLookupvSyncFn,
         secret_password_clearv_sync: SecretPasswordClearvSyncFn,
         secret_password_free: SecretPasswordFreeFn,
+        gio_cancellable: Option<GioCancellableApi>,
     }
 
     unsafe fn resolve_sym<F: Copy>(handle: *mut c_void, symbol: &CStr) -> Result<F, S3nomiError> {
@@ -183,6 +194,29 @@ mod linux_secret_service {
                     c"secret_password_clearv_sync",
                 )?,
                 secret_password_free: resolve_sym(secret_handle, c"secret_password_free")?,
+                gio_cancellable: {
+                    let gio_handle = libc::dlopen(c"libgio-2.0.so.0".as_ptr(), flags);
+                    let gobj_handle = libc::dlopen(c"libgobject-2.0.so.0".as_ptr(), flags);
+                    if !gio_handle.is_null() && !gobj_handle.is_null() {
+                        match (
+                            resolve_sym::<GCancellableNewFn>(gio_handle, c"g_cancellable_new"),
+                            resolve_sym::<GCancellableCancelFn>(
+                                gio_handle,
+                                c"g_cancellable_cancel",
+                            ),
+                            resolve_sym::<GObjectUnrefFn>(gobj_handle, c"g_object_unref"),
+                        ) {
+                            (Ok(new_fn), Ok(cancel_fn), Ok(unref_fn)) => Some(GioCancellableApi {
+                                g_cancellable_new: new_fn,
+                                g_cancellable_cancel: cancel_fn,
+                                g_object_unref: unref_fn,
+                            }),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                },
             })
         })
     }
@@ -279,6 +313,13 @@ mod linux_secret_service {
         write_secret_to_collection(account, secret, c"default")
     }
 
+    const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
+    struct SendCancellablePtr(*mut c_void);
+    // SAFETY: GLib `GCancellable` (`g_cancellable_cancel`) is explicitly documented as
+    // thread-safe, and we join the watchdog thread before calling `g_object_unref`.
+    unsafe impl Send for SendCancellablePtr {}
+
     pub(crate) fn read_secret(account: &str) -> Result<Option<String>, S3nomiError> {
         let api = load_libsecret_api().as_ref().map_err(Clone::clone)?;
         let clean_account = validate_keychain_account(account)?;
@@ -287,14 +328,59 @@ mod linux_secret_service {
 
         unsafe {
             let mut gerr: *mut GError = std::ptr::null_mut();
+            let cancellable = api
+                .gio_cancellable
+                .map(|gio| (gio.g_cancellable_new)())
+                .filter(|p| !p.is_null())
+                .unwrap_or(std::ptr::null_mut());
+
+            let watchdog = if !cancellable.is_null() {
+                api.gio_cancellable.map(|gio| {
+                    let cancel_fn = gio.g_cancellable_cancel;
+                    let ptr = SendCancellablePtr(cancellable);
+                    let state = std::sync::Arc::new((
+                        std::sync::Mutex::new(false),
+                        std::sync::Condvar::new(),
+                    ));
+                    let state_bg = std::sync::Arc::clone(&state);
+                    let handle = std::thread::spawn(move || {
+                        let raw_ptr = ptr;
+                        let (lock, cvar) = &*state_bg;
+                        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        let (guard, _timeout_res) = cvar
+                            .wait_timeout_while(guard, READ_TIMEOUT, |done| !*done)
+                            .unwrap_or_else(|p| p.into_inner());
+                        if !*guard {
+                            (cancel_fn)(raw_ptr.0);
+                        }
+                    });
+                    (state, handle)
+                })
+            } else {
+                None
+            };
+
             let pw_ptr = with_account_attrs(api, &account_cstr, |attrs| {
                 (api.secret_password_lookupv_sync)(
                     &S3NOMI_SECRET_SCHEMA,
                     attrs,
-                    std::ptr::null_mut(),
+                    cancellable,
                     &mut gerr,
                 )
             });
+
+            if let Some((state, handle)) = watchdog {
+                let (lock, cvar) = &*state;
+                *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                cvar.notify_all();
+                let _ = handle.join();
+            }
+            if !cancellable.is_null() {
+                if let Some(gio) = api.gio_cancellable {
+                    (gio.g_object_unref)(cancellable);
+                }
+            }
+
             if !gerr.is_null() {
                 return Err(S3nomiError::internal(format!(
                     "Linux Secret Service lookup failed: {}",

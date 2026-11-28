@@ -1890,4 +1890,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String localServerDaemonActiveDetail(String port, String pid) {
     return 'S3nomi daemon active on port $port (PID $pid)';
   }
+
+  @override
+  String get keychainHydratingBannerLabel =>
+      'Restoring saved credentials from OS keychain…';
 }

@@ -1,7 +1,7 @@
 use super::types::{MultipartUploadPage, MultipartUploadRecord, S3ObjectPage, S3ObjectRecord};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{normalize_etag, normalize_object_key, validate_object_key, SPOOLED_DATAMAP};
-use chrono::{DateTime, Utc};
+use crate::utc_time::{parse_rfc3339_to_epoch_millis, UtcDateTime};
 use quick_xml::events::{BytesRef, Event};
 use quick_xml::Reader;
 
@@ -302,9 +302,7 @@ pub fn parse_s3_iso8601_millis(raw: &str) -> Option<i64> {
     if trimmed.is_empty() {
         return None;
     }
-    DateTime::parse_from_rfc3339(trimmed)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
+    parse_rfc3339_to_epoch_millis(trimmed)
 }
 
 pub fn parse_list_multipart_uploads_page_xml(
@@ -521,10 +519,9 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                     let key = normalize_object_key(&self.cur_key).to_string();
                     let size_bytes = self.cur_size.trim().parse::<u64>().unwrap_or(0);
                     let etag = normalize_etag(&self.cur_etag);
-                    let last_modified = DateTime::parse_from_rfc3339(self.cur_last_modified.trim())
-                        .ok()
-                        .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
-                        .unwrap_or_else(|| DateTime::<Utc>::UNIX_EPOCH.timestamp_millis());
+                    let last_modified =
+                        parse_rfc3339_to_epoch_millis(self.cur_last_modified.trim())
+                            .unwrap_or_else(|| UtcDateTime::UNIX_EPOCH.timestamp_millis());
                     self.records.push(S3ObjectRecord {
                         key,
                         size_bytes,

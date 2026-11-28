@@ -1893,4 +1893,8 @@ class AppLocalizationsHi extends AppLocalizations {
   String localServerDaemonActiveDetail(String port, String pid) {
     return 'पोर्ट $port पर S3nomi डेमन सक्रिय है (PID $pid)';
   }
+
+  @override
+  String get keychainHydratingBannerLabel =>
+      'OS कीचेन से सहेजे गए क्रेडेंशियल पुनर्स्थापित किए जा रहे हैं…';
 }

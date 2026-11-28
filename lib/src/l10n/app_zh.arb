@@ -463,5 +463,6 @@
   "gatewayHttpErrorStatusDetail": "网关返回 HTTP 错误状态码：{statusCode}",
   "gatewayMetricsNotConfirmedDetail": "已连接至主机，但未能确认 S3nomi 指标接口。",
   "localServerAlreadyActiveDetail": "S3nomi 服务器已在端口 {port} 上运行",
-  "localServerDaemonActiveDetail": "S3nomi 守护进程已在端口 {port} 上激活 (PID {pid})"
+  "localServerDaemonActiveDetail": "S3nomi 守护进程已在端口 {port} 上激活 (PID {pid})",
+  "keychainHydratingBannerLabel": "正在从系统钥匙串恢复已保存的凭据…"
 }

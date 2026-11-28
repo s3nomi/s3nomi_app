@@ -299,6 +299,50 @@ class PersistedPreferenceSnapshot {
   });
 }
 
+class KeychainHydrationResult {
+  final PersistedPreferenceSnapshot snapshot;
+  final String accessKey;
+  final String secretKey;
+  final String? vaultKeyHex;
+  final bool importedVaultKey;
+  final bool timedOut;
+  final bool hadError;
+  final bool invalidatedCredentials;
+  final bool invalidatedVaultKey;
+
+  const KeychainHydrationResult({
+    required this.snapshot,
+    this.accessKey = '',
+    this.secretKey = '',
+    this.vaultKeyHex,
+    this.importedVaultKey = false,
+    this.timedOut = false,
+    this.hadError = false,
+    this.invalidatedCredentials = false,
+    this.invalidatedVaultKey = false,
+  });
+
+  bool get hasCredentials => accessKey.isNotEmpty && secretKey.isNotEmpty;
+}
+
+class KeychainHydrationEvent {
+  final S3NomiSession session;
+  final KeychainHydrationResult result;
+  final int generation;
+  final int hydrationSequence;
+  final int startCredentialsInvalidationEpoch;
+  final int startVaultKeyInvalidationEpoch;
+
+  const KeychainHydrationEvent({
+    required this.session,
+    required this.result,
+    required this.generation,
+    this.hydrationSequence = 0,
+    this.startCredentialsInvalidationEpoch = 0,
+    this.startVaultKeyInvalidationEpoch = 0,
+  });
+}
+
 /// Manages persistence of non-sensitive connection/UI preferences (`SharedPreferences`)
 /// and explicit opt-in OS Keychain secrets (`29.4`).
 class AppPersistenceService {
@@ -318,6 +362,7 @@ class AppPersistenceService {
 
   static const String keychainAccountS3Credentials = 's3_credentials_v1';
   static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
+  static const Duration defaultKeychainHydrationTimeout = Duration(seconds: 4);
 
   static AppPersistenceService _defaultInstance = AppPersistenceService();
   static AppPersistenceService? _debugOverride;
@@ -338,6 +383,58 @@ class AppPersistenceService {
   final PreferencesBackend _prefs;
   final KeychainBackend _keychain;
   final bool _forceWebMode;
+  final ValueNotifier<bool> _isHydratingKeychainNotifier = ValueNotifier<bool>(
+    false,
+  );
+  final ValueNotifier<KeychainHydrationEvent?> _hydrationEventNotifier =
+      ValueNotifier<KeychainHydrationEvent?>(null);
+  int _activeHydrationCount = 0;
+  int _hydrationGeneration = 0;
+  int _nextHydrationSequence = 0;
+  int _credentialsInvalidationEpoch = 0;
+  int _vaultKeyInvalidationEpoch = 0;
+  final Expando<int> _sessionCredentialsInvalidationEpochs = Expando<int>(
+    's3nomiCredentialsInvalidationEpoch',
+  );
+  final Expando<int> _sessionVaultKeyInvalidationEpochs = Expando<int>(
+    's3nomiVaultKeyInvalidationEpoch',
+  );
+  Future<void>? _pendingRememberPrefsWrite;
+  bool? _knownRememberCredentials;
+  bool? _knownRememberVaultKey;
+  int _rememberPrefsEpoch = 0;
+
+  ValueListenable<bool> get isHydratingKeychainListenable =>
+      _isHydratingKeychainNotifier;
+  bool get isHydratingKeychain => _isHydratingKeychainNotifier.value;
+  ValueListenable<KeychainHydrationEvent?> get hydrationEventListenable =>
+      _hydrationEventNotifier;
+  int get currentHydrationSequence => _nextHydrationSequence;
+  int get credentialsInvalidationEpoch => _credentialsInvalidationEpoch;
+  int get vaultKeyInvalidationEpoch => _vaultKeyInvalidationEpoch;
+
+  Future<void> _enqueueRememberPrefsWrite(Future<void> Function() writeFn) {
+    final prior = _pendingRememberPrefsWrite;
+    late final Future<void> next;
+    Future<void> runWrite() async {
+      if (prior != null) {
+        try {
+          await prior;
+        } catch (_) {}
+      }
+      try {
+        await writeFn();
+      } finally {
+        if (identical(_pendingRememberPrefsWrite, next)) {
+          _pendingRememberPrefsWrite = null;
+        }
+      }
+    }
+
+    next = runWrite();
+    _pendingRememberPrefsWrite = next;
+    return next;
+  }
 
   AppPersistenceService({
     PreferencesBackend? prefs,
@@ -408,6 +505,12 @@ class AppPersistenceService {
   }
 
   Future<PersistedPreferenceSnapshot> loadSnapshot() async {
+    final pendingWrite = _pendingRememberPrefsWrite;
+    if (pendingWrite != null) {
+      try {
+        await pendingWrite;
+      } catch (_) {}
+    }
     final endpoint = _sanitizePersistedEndpoint(
       await _prefs.getString(prefKeyEndpoint),
     );
@@ -445,6 +548,7 @@ class AppPersistenceService {
     final fastMode = await _prefs.getBool(prefKeyFastMode) ?? true;
 
     final keychainSupported = isOsKeychainSupported();
+    final readEpoch = _rememberPrefsEpoch;
     final rememberCreds =
         keychainSupported &&
         (await _prefs.getBool(prefKeyRememberCredentials) ?? false);
@@ -452,6 +556,10 @@ class AppPersistenceService {
         keychainSupported &&
         rememberCreds &&
         (await _prefs.getBool(prefKeyRememberVaultKey) ?? false);
+    if (_rememberPrefsEpoch == readEpoch) {
+      _knownRememberCredentials = rememberCreds;
+      _knownRememberVaultKey = rememberVault;
+    }
 
     return PersistedPreferenceSnapshot(
       endpoint: endpoint,
@@ -468,25 +576,144 @@ class AppPersistenceService {
     );
   }
 
-  /// Restores non-sensitive preferences and (on native OS Keychains when opted in)
-  /// saved S3 credentials + tenant-bound 256-bit vault key into [session] on startup.
-  Future<PersistedPreferenceSnapshot> restoreIntoSession(
+  /// Applies a non-sensitive [PersistedPreferenceSnapshot] into [session]
+  /// synchronously without touching OS Keychain / D-Bus.
+  void applyPreferencesSnapshotToSession(
     S3NomiSession session,
-  ) async {
-    final snap = await loadSnapshot();
+    PersistedPreferenceSnapshot snap,
+  ) {
+    if (session.isDisposed) return;
     session.setDesignSystem(system: snap.designSystem);
     session.setThemeMode(mode: snap.themeMode);
     session.setColorPreset(preset: snap.colorPreset);
     session.setScreenLayoutPreference(pref: snap.screenLayoutPref);
     session.setLanguagePreference(preference: snap.languagePreference);
     session.setFastMode(enabled: snap.fastMode);
+    session.updateConfig(
+      config: ConnectionConfig(
+        endpoint: snap.endpoint,
+        tenant: snap.tenant,
+        bucket: snap.bucket,
+        accessKey: '',
+        secretKey: '',
+        passphrase: '',
+      ),
+    );
+    // Restored profile remains unverified/inactive until the user clicks Connect (`29.30`).
+    session.setGatewaySessionActive(active: false);
+  }
+
+  /// Restores non-sensitive UI & connection profile preferences from `SharedPreferences`
+  /// into [session] without invoking any OS Keychain / D-Bus calls (`31.11`).
+  Future<PersistedPreferenceSnapshot> restorePreferencesIntoSession(
+    S3NomiSession session,
+  ) async {
+    final snap = await loadSnapshot();
+    applyPreferencesSnapshotToSession(session, snap);
+    return snap;
+  }
+
+  /// Asynchronously hydrates opt-in OS Keychain credentials and derived vault key
+  /// into [session] under a bounded [timeout], notifying listeners cleanly on completion
+  /// or timeout without blocking `runApp()` (`31.11`).
+  Future<KeychainHydrationResult> hydrateKeychainSecretsIntoSession(
+    S3NomiSession session, {
+    PersistedPreferenceSnapshot? snapshot,
+    Duration timeout = defaultKeychainHydrationTimeout,
+  }) async {
+    final hydrationSequence = ++_nextHydrationSequence;
+    final startCredsEpoch = _credentialsInvalidationEpoch;
+    final startVaultEpoch = _vaultKeyInvalidationEpoch;
+    final startSessionCredsEpoch =
+        _sessionCredentialsInvalidationEpochs[session] ?? 0;
+    final startSessionVaultEpoch =
+        _sessionVaultKeyInvalidationEpochs[session] ?? 0;
+
+    bool isCredentialsInvalidated() =>
+        _credentialsInvalidationEpoch != startCredsEpoch ||
+        (_sessionCredentialsInvalidationEpochs[session] ?? 0) !=
+            startSessionCredsEpoch;
+
+    bool isVaultKeyInvalidated() =>
+        isCredentialsInvalidated() ||
+        _vaultKeyInvalidationEpoch != startVaultEpoch ||
+        (_sessionVaultKeyInvalidationEpochs[session] ?? 0) !=
+            startSessionVaultEpoch;
+
+    var snap = snapshot ?? await loadSnapshot();
+    if (snapshot != null) {
+      final keychainOk = isOsKeychainSupported();
+      final effectiveCreds =
+          keychainOk &&
+          !isCredentialsInvalidated() &&
+          (_knownRememberCredentials ?? snap.rememberCredentials);
+      final effectiveVault =
+          effectiveCreds &&
+          !isVaultKeyInvalidated() &&
+          (_knownRememberVaultKey ?? snap.rememberVaultKey);
+      if (effectiveCreds != snap.rememberCredentials ||
+          effectiveVault != snap.rememberVaultKey) {
+        snap = PersistedPreferenceSnapshot(
+          endpoint: snap.endpoint,
+          tenant: snap.tenant,
+          bucket: snap.bucket,
+          designSystem: snap.designSystem,
+          themeMode: snap.themeMode,
+          colorPreset: snap.colorPreset,
+          screenLayoutPref: snap.screenLayoutPref,
+          languagePreference: snap.languagePreference,
+          fastMode: snap.fastMode,
+          rememberCredentials: effectiveCreds,
+          rememberVaultKey: effectiveVault,
+        );
+      }
+    }
+
+    if (session.isDisposed ||
+        !isOsKeychainSupported() ||
+        !snap.rememberCredentials ||
+        isCredentialsInvalidated()) {
+      return KeychainHydrationResult(
+        snapshot: snap,
+        invalidatedCredentials: isCredentialsInvalidated(),
+        invalidatedVaultKey: isVaultKeyInvalidated(),
+      );
+    }
+
+    _activeHydrationCount++;
+    _isHydratingKeychainNotifier.value = true;
 
     var restoredAccessKey = '';
     var restoredSecretKey = '';
+    String? restoredVaultKeyHex;
+    var importedVaultKey = false;
+    var timedOut = false;
+    var hadError = false;
+    final sw = Stopwatch()..start();
 
-    if (isOsKeychainSupported() && snap.rememberCredentials) {
-      final rawCreds = await _keychain.readSecret(keychainAccountS3Credentials);
-      if (rawCreds != null && rawCreds.isNotEmpty) {
+    Future<String?> readBounded(String account) {
+      final remaining = timeout - sw.elapsed;
+      if (remaining <= Duration.zero) {
+        return Future<String?>.error(
+          TimeoutException('OS Keychain lookup timed out', timeout),
+        );
+      }
+      return _keychain.readSecret(account).timeout(remaining);
+    }
+
+    Future<void> deleteBestEffort(String account) async {
+      final remaining = timeout - sw.elapsed;
+      if (remaining <= Duration.zero) return;
+      try {
+        await _keychain.deleteSecret(account).timeout(remaining);
+      } catch (_) {}
+    }
+
+    try {
+      final rawCreds = await readBounded(keychainAccountS3Credentials);
+      if (!isCredentialsInvalidated() &&
+          rawCreds != null &&
+          rawCreds.isNotEmpty) {
         try {
           final decoded = jsonDecode(rawCreds);
           if (decoded is Map) {
@@ -502,60 +729,175 @@ class AppPersistenceService {
               restoredAccessKey = ak;
               restoredSecretKey = sk;
             } else if (!isEndpointSecure(endpoint: savedEndpoint)) {
-              await _keychain.deleteSecret(keychainAccountS3Credentials);
-              await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
+              await deleteBestEffort(keychainAccountS3Credentials);
+              await deleteBestEffort(keychainAccountVaultDerivedKey);
             }
           }
         } catch (_) {
-          await _keychain.deleteSecret(keychainAccountS3Credentials);
+          await deleteBestEffort(keychainAccountS3Credentials);
         }
       }
-    }
 
-    session.updateConfig(
-      config: ConnectionConfig(
-        endpoint: snap.endpoint,
-        tenant: snap.tenant,
-        bucket: snap.bucket,
-        accessKey: restoredAccessKey,
-        secretKey: restoredSecretKey,
-        passphrase: '',
-      ),
-    );
-
-    if (isOsKeychainSupported() &&
-        snap.rememberVaultKey &&
-        restoredAccessKey.isNotEmpty &&
-        restoredSecretKey.isNotEmpty &&
-        snap.tenant.isNotEmpty) {
-      final rawVault = await _keychain.readSecret(
-        keychainAccountVaultDerivedKey,
-      );
-      if (rawVault != null && rawVault.isNotEmpty) {
+      if (snap.rememberVaultKey &&
+          !isVaultKeyInvalidated() &&
+          restoredAccessKey.isNotEmpty &&
+          restoredSecretKey.isNotEmpty &&
+          snap.tenant.isNotEmpty) {
         try {
-          final decoded = jsonDecode(rawVault);
-          if (decoded is Map) {
-            final savedEndpoint = _normalizeEndpointKey(
-              '${decoded['endpoint'] ?? ''}',
-            );
-            final savedTenant = '${decoded['tenant'] ?? ''}'.trim();
-            final keyHex = '${decoded['derivedKeyHex'] ?? ''}'.trim();
-            if (savedEndpoint == _normalizeEndpointKey(snap.endpoint) &&
-                savedTenant == snap.tenant &&
-                keyHex.length == 64) {
-              session.importVaultKeyHex(hexKey: keyHex);
-            } else {
-              await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
+          final rawVault = await readBounded(keychainAccountVaultDerivedKey);
+          if (!isVaultKeyInvalidated() &&
+              rawVault != null &&
+              rawVault.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(rawVault);
+              if (decoded is Map) {
+                final savedEndpoint = _normalizeEndpointKey(
+                  '${decoded['endpoint'] ?? ''}',
+                );
+                final savedTenant = '${decoded['tenant'] ?? ''}'.trim();
+                final keyHex = '${decoded['derivedKeyHex'] ?? ''}'.trim();
+                if (savedEndpoint == _normalizeEndpointKey(snap.endpoint) &&
+                    savedTenant == snap.tenant &&
+                    keyHex.length == 64) {
+                  restoredVaultKeyHex = keyHex;
+                } else {
+                  await deleteBestEffort(keychainAccountVaultDerivedKey);
+                }
+              }
+            } catch (_) {
+              await deleteBestEffort(keychainAccountVaultDerivedKey);
             }
           }
-        } catch (_) {
-          await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
+        } on TimeoutException {
+          timedOut = true;
+        } catch (e) {
+          hadError = true;
+          debugPrint(
+            'AppPersistenceService.hydrateKeychainSecretsIntoSession vault key error: $e',
+          );
         }
       }
+    } on TimeoutException {
+      timedOut = true;
+    } catch (e) {
+      hadError = true;
+      debugPrint(
+        'AppPersistenceService.hydrateKeychainSecretsIntoSession error: $e',
+      );
+    } finally {
+      if (isCredentialsInvalidated()) {
+        restoredAccessKey = '';
+        restoredSecretKey = '';
+      }
+      if (isVaultKeyInvalidated()) {
+        restoredVaultKeyHex = null;
+      }
+
+      if (!isCredentialsInvalidated() &&
+          !session.isDisposed &&
+          !session.isGatewaySessionActive() &&
+          restoredAccessKey.isNotEmpty &&
+          restoredSecretKey.isNotEmpty) {
+        final curCfg = session.getConfig();
+        final sameEndpoint =
+            _normalizeEndpointKey(curCfg.endpoint) ==
+            _normalizeEndpointKey(snap.endpoint);
+        final sameTenant = curCfg.tenant.trim() == snap.tenant;
+        if (sameEndpoint &&
+            sameTenant &&
+            curCfg.accessKey.trim().isEmpty &&
+            curCfg.secretKey.trim().isEmpty) {
+          session.updateConfig(
+            config: ConnectionConfig(
+              endpoint: curCfg.endpoint,
+              tenant: curCfg.tenant,
+              bucket: curCfg.bucket,
+              accessKey: restoredAccessKey,
+              secretKey: restoredSecretKey,
+              passphrase: curCfg.passphrase,
+            ),
+          );
+          if (!isVaultKeyInvalidated() &&
+              restoredVaultKeyHex != null &&
+              curCfg.passphrase.trim().isEmpty &&
+              !session.hasVaultKey()) {
+            session.importVaultKeyHex(hexKey: restoredVaultKeyHex);
+            importedVaultKey = true;
+          }
+          session.setGatewaySessionActive(active: false);
+        }
+      }
+
+      if (_activeHydrationCount > 0) {
+        _activeHydrationCount--;
+      }
+      _isHydratingKeychainNotifier.value = _activeHydrationCount > 0;
     }
 
-    // Restored profile remains unverified/inactive until the user clicks Connect (`29.30`).
-    session.setGatewaySessionActive(active: false);
+    final finalCredsInvalidated = isCredentialsInvalidated();
+    final finalVaultInvalidated = isVaultKeyInvalidated();
+    if (finalCredsInvalidated) {
+      restoredAccessKey = '';
+      restoredSecretKey = '';
+    }
+    if (finalVaultInvalidated) {
+      restoredVaultKeyHex = null;
+      importedVaultKey = false;
+    }
+    final effectiveSnapshot = (finalCredsInvalidated || finalVaultInvalidated)
+        ? PersistedPreferenceSnapshot(
+            endpoint: snap.endpoint,
+            tenant: snap.tenant,
+            bucket: snap.bucket,
+            designSystem: snap.designSystem,
+            themeMode: snap.themeMode,
+            colorPreset: snap.colorPreset,
+            screenLayoutPref: snap.screenLayoutPref,
+            languagePreference: snap.languagePreference,
+            fastMode: snap.fastMode,
+            rememberCredentials: finalCredsInvalidated
+                ? false
+                : snap.rememberCredentials,
+            rememberVaultKey: (finalCredsInvalidated || finalVaultInvalidated)
+                ? false
+                : snap.rememberVaultKey,
+          )
+        : snap;
+
+    final result = KeychainHydrationResult(
+      snapshot: effectiveSnapshot,
+      accessKey: restoredAccessKey,
+      secretKey: restoredSecretKey,
+      vaultKeyHex: restoredVaultKeyHex,
+      importedVaultKey: importedVaultKey,
+      timedOut: timedOut,
+      hadError: hadError,
+      invalidatedCredentials: finalCredsInvalidated,
+      invalidatedVaultKey: finalVaultInvalidated,
+    );
+    _hydrationEventNotifier.value = KeychainHydrationEvent(
+      session: session,
+      result: result,
+      generation: ++_hydrationGeneration,
+      hydrationSequence: hydrationSequence,
+      startCredentialsInvalidationEpoch: startCredsEpoch,
+      startVaultKeyInvalidationEpoch: startVaultEpoch,
+    );
+    return result;
+  }
+
+  /// Restores non-sensitive preferences and (on native OS Keychains when opted in)
+  /// saved S3 credentials + tenant-bound 256-bit vault key into [session] on startup.
+  Future<PersistedPreferenceSnapshot> restoreIntoSession(
+    S3NomiSession session, {
+    Duration keychainTimeout = defaultKeychainHydrationTimeout,
+  }) async {
+    final snap = await restorePreferencesIntoSession(session);
+    await hydrateKeychainSecretsIntoSession(
+      session,
+      snapshot: snap,
+      timeout: keychainTimeout,
+    );
     return snap;
   }
 
@@ -586,8 +928,19 @@ class AppPersistenceService {
     final keychainOk = isOsKeychainSupported();
     final effCreds = keychainOk && rememberCredentials;
     final effVault = effCreds && rememberVaultKey;
-    await _prefs.setBool(prefKeyRememberCredentials, effCreds);
-    await _prefs.setBool(prefKeyRememberVaultKey, effVault);
+    _rememberPrefsEpoch++;
+    _knownRememberCredentials = effCreds;
+    _knownRememberVaultKey = effVault;
+    if (!effCreds) {
+      _credentialsInvalidationEpoch++;
+      _vaultKeyInvalidationEpoch++;
+    } else if (!effVault) {
+      _vaultKeyInvalidationEpoch++;
+    }
+    await _enqueueRememberPrefsWrite(() async {
+      await _prefs.setBool(prefKeyRememberCredentials, effCreds);
+      await _prefs.setBool(prefKeyRememberVaultKey, effVault);
+    });
     if (!effCreds) {
       if (keychainOk) {
         await _keychain.deleteSecret(keychainAccountS3Credentials);
@@ -624,8 +977,25 @@ class AppPersistenceService {
     final keychainOk = isOsKeychainSupported();
     final effCreds = keychainOk && rememberCredentials;
     final effVault = effCreds && rememberVaultKey;
-    await _prefs.setBool(prefKeyRememberCredentials, effCreds);
-    await _prefs.setBool(prefKeyRememberVaultKey, effVault);
+    _rememberPrefsEpoch++;
+    _knownRememberCredentials = effCreds;
+    _knownRememberVaultKey = effVault;
+    if (!effCreds) {
+      _credentialsInvalidationEpoch++;
+      _vaultKeyInvalidationEpoch++;
+      _sessionCredentialsInvalidationEpochs[session] =
+          (_sessionCredentialsInvalidationEpochs[session] ?? 0) + 1;
+      _sessionVaultKeyInvalidationEpochs[session] =
+          (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
+    } else if (!effVault) {
+      _vaultKeyInvalidationEpoch++;
+      _sessionVaultKeyInvalidationEpochs[session] =
+          (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
+    }
+    await _enqueueRememberPrefsWrite(() async {
+      await _prefs.setBool(prefKeyRememberCredentials, effCreds);
+      await _prefs.setBool(prefKeyRememberVaultKey, effVault);
+    });
 
     if (!keychainOk) return;
 
@@ -674,8 +1044,15 @@ class AppPersistenceService {
   /// Locks the vault immediately (`session.lockVault()`) and removes any persisted
   /// derived vault key from the OS Keychain so the master passphrase is required again.
   Future<void> lockVault(S3NomiSession session) async {
+    _rememberPrefsEpoch++;
+    _knownRememberVaultKey = false;
+    _vaultKeyInvalidationEpoch++;
+    _sessionVaultKeyInvalidationEpochs[session] =
+        (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
     session.lockVault();
-    await _prefs.setBool(prefKeyRememberVaultKey, false);
+    await _enqueueRememberPrefsWrite(() async {
+      await _prefs.setBool(prefKeyRememberVaultKey, false);
+    });
     if (isOsKeychainSupported()) {
       await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
     }
@@ -684,9 +1061,20 @@ class AppPersistenceService {
   /// Zeroizes all S3 credentials + vault key in memory (`session.forgetCredentials()`)
   /// and deletes all saved secrets from the OS Keychain.
   Future<void> forgetAllCredentials(S3NomiSession session) async {
+    _rememberPrefsEpoch++;
+    _knownRememberCredentials = false;
+    _knownRememberVaultKey = false;
+    _credentialsInvalidationEpoch++;
+    _vaultKeyInvalidationEpoch++;
+    _sessionCredentialsInvalidationEpochs[session] =
+        (_sessionCredentialsInvalidationEpochs[session] ?? 0) + 1;
+    _sessionVaultKeyInvalidationEpochs[session] =
+        (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
     session.forgetCredentials();
-    await _prefs.setBool(prefKeyRememberCredentials, false);
-    await _prefs.setBool(prefKeyRememberVaultKey, false);
+    await _enqueueRememberPrefsWrite(() async {
+      await _prefs.setBool(prefKeyRememberCredentials, false);
+      await _prefs.setBool(prefKeyRememberVaultKey, false);
+    });
     if (isOsKeychainSupported()) {
       await _keychain.deleteSecret(keychainAccountS3Credentials);
       await _keychain.deleteSecret(keychainAccountVaultDerivedKey);

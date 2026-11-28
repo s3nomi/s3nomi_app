@@ -2062,6 +2062,16 @@ void main() {
       );
       expect(myAppCc, contains('gtk_window_set_icon_from_file'));
 
+      final linuxMainCc = File('linux/runner/main.cc').readAsStringSync();
+      expect(linuxMainCc, contains('getenv("GDK_BACKEND")'));
+      expect(linuxMainCc, contains('getenv("DISPLAY")'));
+      expect(linuxMainCc, contains('"x11,wayland"'));
+      expect(linuxMainCc, contains('"wayland"'));
+      expect(linuxMainCc, contains('setenv("GDK_BACKEND", target_backend, 0)'));
+      expect(linuxMainCc, contains('gdk_set_allowed_backends(target_backend)'));
+      expect(linuxMainCc, isNot(contains('setenv("GDK_BACKEND", "x11", 1)')));
+      expect(linuxMainCc, isNot(contains('gdk_set_allowed_backends("x11")')));
+
       final desktopFile = File('linux/runner/com.s3nomi.app.desktop');
       expect(desktopFile.existsSync(), isTrue);
       final desktopContent = desktopFile.readAsStringSync();

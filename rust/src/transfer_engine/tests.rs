@@ -780,8 +780,7 @@ fn test_abort_stale_multipart_uploads_protects_active_recent_future_and_missing_
     use std::sync::Arc;
     use std::time::Duration;
 
-    let now_dt = chrono::DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").unwrap();
-    let now_ms = now_dt.with_timezone(&chrono::Utc).timestamp_millis();
+    let now_ms = crate::utc_time::parse_rfc3339_to_epoch_millis("2026-11-28T12:00:00Z").unwrap();
 
     let mut store = MockS3Store::default();
     store.buckets.insert("cleanup-b".to_string());

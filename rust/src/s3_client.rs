@@ -1,6 +1,6 @@
 use crate::errors::S3nomiError;
 #[cfg(test)]
-use chrono::{DateTime, Utc};
+use crate::utc_time::UtcDateTime;
 #[cfg(not(target_arch = "wasm32"))]
 use reqwest::blocking::{Client as ReqwestClient, Response as HttpResponse};
 #[cfg(not(target_arch = "wasm32"))]

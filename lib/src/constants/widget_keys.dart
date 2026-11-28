@@ -62,6 +62,7 @@ abstract final class AppKeys {
   static const Key btnStartLocalServer = Key('btn_start_local_server');
   static const Key btnResetLocalDevSandbox = Key('btn_reset_local_dev_sandbox');
   static const Key cardKeychainPersistence = Key('card_keychain_persistence');
+  static const Key bannerKeychainHydrating = Key('banner_keychain_hydrating');
   static const Key switchRememberCredentials = Key(
     'switch_remember_credentials',
   );

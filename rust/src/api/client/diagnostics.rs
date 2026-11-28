@@ -1,4 +1,4 @@
-use chrono::Utc;
+use crate::utc_time::UtcDateTime;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -141,27 +141,35 @@ fn redact_authorization_headers(input: &str) -> String {
                     cursor += 1;
                 }
                 out.push_str(&input[last_copied..cursor]);
-                let val_end = if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
-                    let quote = bytes[cursor];
-                    out.push(quote as char);
-                    cursor += 1;
-                    let mut end = cursor;
-                    while end < bytes.len() && bytes[end] != quote && bytes[end] != b'\n' && bytes[end] != b'\r' {
-                        end += 1;
-                    }
-                    out.push_str("[REDACTED]");
-                    end
-                } else {
-                    let mut end = cursor;
-                    while end < bytes.len()
-                        && !matches!(bytes[end], b'\r' | b'\n' | b',' | b';' | b'"' | b'\'' | b'}' | b')')
-                    {
-                        end += 1;
-                    }
-                    let trimmed_end = input[cursor..end].trim_end().len() + cursor;
-                    out.push_str("[REDACTED]");
-                    trimmed_end
-                };
+                let val_end =
+                    if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
+                        let quote = bytes[cursor];
+                        out.push(quote as char);
+                        cursor += 1;
+                        let mut end = cursor;
+                        while end < bytes.len()
+                            && bytes[end] != quote
+                            && bytes[end] != b'\n'
+                            && bytes[end] != b'\r'
+                        {
+                            end += 1;
+                        }
+                        out.push_str("[REDACTED]");
+                        end
+                    } else {
+                        let mut end = cursor;
+                        while end < bytes.len()
+                            && !matches!(
+                                bytes[end],
+                                b'\r' | b'\n' | b',' | b';' | b'"' | b'\'' | b'}' | b')'
+                            )
+                        {
+                            end += 1;
+                        }
+                        let trimmed_end = input[cursor..end].trim_end().len() + cursor;
+                        out.push_str("[REDACTED]");
+                        trimmed_end
+                    };
                 last_copied = val_end;
                 idx = val_end;
                 continue;
@@ -199,7 +207,8 @@ fn redact_sensitive_key_values(input: &str) -> String {
                 }
                 if cursor < bytes.len() && (bytes[cursor] == b':' || bytes[cursor] == b'=') {
                     cursor += 1;
-                    while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t') {
+                    while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t')
+                    {
                         cursor += 1;
                     }
                     out.push_str(&input[last_copied..cursor]);
@@ -227,7 +236,17 @@ fn redact_sensitive_key_values(input: &str) -> String {
                         while end < bytes.len()
                             && !matches!(
                                 bytes[end],
-                                b' ' | b'\t' | b'\r' | b'\n' | b'&' | b',' | b';' | b'}' | b')' | b']' | b'"' | b'\''
+                                b' ' | b'\t'
+                                    | b'\r'
+                                    | b'\n'
+                                    | b'&'
+                                    | b','
+                                    | b';'
+                                    | b'}'
+                                    | b')'
+                                    | b']'
+                                    | b'"'
+                                    | b'\''
                             )
                         {
                             end += 1;
@@ -367,7 +386,11 @@ pub fn record_diagnostic_error_scoped(
 ) -> DiagnosticLogEntry {
     let clean_source = {
         let trimmed = source.trim();
-        let raw = if trimmed.is_empty() { "runtime" } else { trimmed };
+        let raw = if trimmed.is_empty() {
+            "runtime"
+        } else {
+            trimmed
+        };
         truncate_utf8_safe(&redact_diagnostic_str(raw), 64)
     };
     let clean_summary = {
@@ -386,7 +409,7 @@ pub fn record_diagnostic_error_scoped(
 
     let entry = DiagnosticLogEntry {
         id: NEXT_DIAGNOSTIC_ID.fetch_add(1, Ordering::Relaxed),
-        timestamp_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        timestamp_utc: UtcDateTime::now().format_rfc3339_secs(),
         source: clean_source,
         summary: clean_summary,
         details: clean_details,
@@ -490,7 +513,7 @@ pub fn export_diagnostic_report_scoped(
         "Version: {}\nPlatform: {}\nGenerated: {}\nRecorded Events: {}\n\n",
         redact_diagnostic_str(ver),
         redact_diagnostic_str(plat),
-        Utc::now().format("%Y-%m-%dT%H:%M:%SZ"),
+        UtcDateTime::now().format_rfc3339_secs(),
         entries.len()
     ));
 
@@ -532,21 +555,47 @@ mod tests {
         );
         let scrubbed = redact_diagnostic_text(raw.to_string());
 
-        assert!(!scrubbed.contains("SuperSecretPass!99"), "URL password leaked: {scrubbed}");
-        assert!(scrubbed.contains("https://[REDACTED]@s3.example.com:9000"), "URL host lost: {scrubbed}");
-        assert!(!scrubbed.contains("abcdef123456"), "SigV4 signature leaked: {scrubbed}");
-        assert!(!scrubbed.contains("AKIAIOSFODNN7EXAMPLE"), "Amz credential leaked: {scrubbed}");
-        assert!(!scrubbed.contains("my-metrics-secret-token-99"), "Bearer token leaked: {scrubbed}");
-        assert!(!scrubbed.contains("wJalrXUtnFEMI"), "Secret key leaked: {scrubbed}");
-        assert!(!scrubbed.contains("Correct-Horse-Battery-Staple"), "Passphrase leaked: {scrubbed}");
+        assert!(
+            !scrubbed.contains("SuperSecretPass!99"),
+            "URL password leaked: {scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("https://[REDACTED]@s3.example.com:9000"),
+            "URL host lost: {scrubbed}"
+        );
+        assert!(
+            !scrubbed.contains("abcdef123456"),
+            "SigV4 signature leaked: {scrubbed}"
+        );
+        assert!(
+            !scrubbed.contains("AKIAIOSFODNN7EXAMPLE"),
+            "Amz credential leaked: {scrubbed}"
+        );
+        assert!(
+            !scrubbed.contains("my-metrics-secret-token-99"),
+            "Bearer token leaked: {scrubbed}"
+        );
+        assert!(
+            !scrubbed.contains("wJalrXUtnFEMI"),
+            "Secret key leaked: {scrubbed}"
+        );
+        assert!(
+            !scrubbed.contains("Correct-Horse-Battery-Staple"),
+            "Passphrase leaked: {scrubbed}"
+        );
         assert!(
             !scrubbed.contains("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
             "256-bit hex key leaked: {scrubbed}"
         );
-        assert!(!scrubbed.contains("AKIA_LIVE_TENANT_KEY_01"), "AKIA token leaked: {scrubbed}");
+        assert!(
+            !scrubbed.contains("AKIA_LIVE_TENANT_KEY_01"),
+            "AKIA token leaked: {scrubbed}"
+        );
         // Non-secret Autonomi datamap coordinate URI is preserved
         assert!(
-            scrubbed.contains("autonomi://fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"),
+            scrubbed.contains(
+                "autonomi://fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+            ),
             "Autonomi datamap coordinate should remain readable: {scrubbed}"
         );
 
@@ -593,7 +642,10 @@ mod tests {
         let logs = list_diagnostic_logs();
         assert_eq!(logs.len(), MAX_DIAGNOSTIC_LOG_ENTRIES);
         // Newest-first ordering, oldest 15 evicted, secrets redacted
-        let newest_expected = format!("Error #{} secret_key=[REDACTED]", MAX_DIAGNOSTIC_LOG_ENTRIES + 14);
+        let newest_expected = format!(
+            "Error #{} secret_key=[REDACTED]",
+            MAX_DIAGNOSTIC_LOG_ENTRIES + 14
+        );
         let oldest_retained = "Error #15 secret_key=[REDACTED]";
         assert_eq!(logs.first().unwrap().summary, newest_expected);
         assert_eq!(logs.last().unwrap().summary, oldest_retained);
@@ -636,12 +688,10 @@ mod tests {
 
         assert_eq!(diagnostic_log_count_scoped(scope_a.clone()), 2);
         assert_eq!(diagnostic_log_count_scoped(scope_b.clone()), 1);
-        assert!(export_diagnostic_report_scoped(
-            "1.0.0".into(),
-            "linux".into(),
-            scope_b.clone()
-        )
-        .contains("Beta event 1"));
+        assert!(
+            export_diagnostic_report_scoped("1.0.0".into(), "linux".into(), scope_b.clone())
+                .contains("Beta event 1")
+        );
 
         clear_diagnostic_logs_scoped(scope_a.clone());
         assert_eq!(diagnostic_log_count_scoped(scope_a.clone()), 0);

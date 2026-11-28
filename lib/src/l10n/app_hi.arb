@@ -463,5 +463,6 @@
   "gatewayHttpErrorStatusDetail": "गेटवे ने HTTP त्रुटि स्थिति लौटाई: {statusCode}",
   "gatewayMetricsNotConfirmedDetail": "होस्ट से कनेक्ट हुआ, लेकिन S3nomi मेट्रिक्स की पुष्टि नहीं हुई।",
   "localServerAlreadyActiveDetail": "पोर्ट {port} पर S3nomi सर्वर पहले से सक्रिय है",
-  "localServerDaemonActiveDetail": "पोर्ट {port} पर S3nomi डेमन सक्रिय है (PID {pid})"
+  "localServerDaemonActiveDetail": "पोर्ट {port} पर S3nomi डेमन सक्रिय है (PID {pid})",
+  "keychainHydratingBannerLabel": "OS कीचेन से सहेजे गए क्रेडेंशियल पुनर्स्थापित किए जा रहे हैं…"
 }

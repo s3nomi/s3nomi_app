@@ -119,7 +119,7 @@ pub fn abort_stale_multipart_uploads(
     bucket: &str,
     min_age: Duration,
 ) -> Result<MultipartCleanupSummary, S3nomiError> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = crate::utc_time::now_unix_millis();
     abort_stale_multipart_uploads_at(http_client, bucket, min_age, now_ms)
 }
 

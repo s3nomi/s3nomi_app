@@ -463,5 +463,6 @@
   "gatewayHttpErrorStatusDetail": "أرجعت البوابة حالة خطأ HTTP: {statusCode}",
   "gatewayMetricsNotConfirmedDetail": "تم الاتصال بالمضيف، لكن لم يتم تأكيد مقاييس S3nomi.",
   "localServerAlreadyActiveDetail": "خادم S3nomi نشط بالفعل على المنفذ {port}",
-  "localServerDaemonActiveDetail": "خادم S3nomi الخلفي نشط على المنفذ {port} (معرّف العملية {pid})"
+  "localServerDaemonActiveDetail": "خادم S3nomi الخلفي نشط على المنفذ {port} (معرّف العملية {pid})",
+  "keychainHydratingBannerLabel": "جارٍ استعادة بيانات الاعتماد المحفوظة من سلسلة مفاتيح النظام…"
 }

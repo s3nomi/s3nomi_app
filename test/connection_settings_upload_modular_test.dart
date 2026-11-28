@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -684,6 +685,783 @@ void main() {
           );
         },
       );
+
+      testWidgets(
+        'Post-first-frame keychain hydration shows accessible indicator without 375dp/2.0x overflow, preserves dirty user edits, and incurs zero full-form rebuilds',
+        (tester) async {
+          addTearDown(() => AppPersistenceService.debugSetInstance(null));
+
+          final prefs = InMemoryPreferencesBackend();
+          await prefs.setString(
+            AppPersistenceService.prefKeyEndpoint,
+            mockServer.endpoint,
+          );
+          await prefs.setString(
+            AppPersistenceService.prefKeyTenant,
+            'test-tenant',
+          );
+          await prefs.setString(
+            AppPersistenceService.prefKeyBucket,
+            'hydrated-bucket',
+          );
+          await prefs.setBool(
+            AppPersistenceService.prefKeyRememberCredentials,
+            true,
+          );
+          await prefs.setBool(
+            AppPersistenceService.prefKeyRememberVaultKey,
+            true,
+          );
+
+          var credsCompleter = Completer<String?>();
+          final keychain = _DelayedHydrationKeychainBackend(
+            onRead: (account) {
+              if (account ==
+                  AppPersistenceService.keychainAccountS3Credentials) {
+                return credsCompleter.future;
+              }
+              return Future<String?>.value(
+                jsonEncode(<String, String>{
+                  'endpoint': mockServer.endpoint,
+                  'tenant': 'test-tenant',
+                  'derivedKeyHex': List<String>.filled(64, 'b').join(),
+                }),
+              );
+            },
+          );
+          final service = AppPersistenceService(
+            prefs: prefs,
+            keychain: keychain,
+            forceWebMode: false,
+          );
+          AppPersistenceService.debugSetInstance(service);
+
+          // Case 1: User edits accessKey & bucket while keychain is still hydrating -> dirty fields preserved, zero full-form rebuilds!
+          final session1 = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(session1.dispose);
+          final snap1 = await service.restorePreferencesIntoSession(session1);
+
+          await tester.binding.setSurfaceSize(const Size(375, 812));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+
+          var formBuilds = 0;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeColors.buildMaterialTheme(
+                getPresetDetails(preset: AppColorPreset.oceanBlue),
+                Brightness.light,
+              ),
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(375, 812),
+                  textScaler: TextScaler.linear(2.0),
+                ),
+                child: Scaffold(
+                  body: ConnectionView(
+                    session: session1,
+                    enableDevServerOverride: false,
+                    onFormBuilt: () => formBuilds++,
+                    onConnected: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          final baselineBuilds = formBuilds;
+
+          final hydration1 = service.hydrateKeychainSecretsIntoSession(
+            session1,
+            snapshot: snap1,
+            timeout: const Duration(seconds: 2),
+          );
+          await tester.pump();
+          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          expect(formBuilds, equals(baselineBuilds));
+
+          // User types into accessKey and bucket before keychain responds.
+          await tester.enterText(
+            find.byKey(AppKeys.inputAccessKey),
+            'USER_EDITED_AK',
+          );
+          await tester.enterText(
+            find.byKey(AppKeys.inputBucket),
+            'user-edited-bucket',
+          );
+          await tester.pump();
+          expect(formBuilds, equals(baselineBuilds));
+
+          credsCompleter.complete(
+            jsonEncode(<String, String>{
+              'endpoint': mockServer.endpoint,
+              'accessKey': 'KEYCHAIN_AK',
+              'secretKey': 'KEYCHAIN_SK',
+            }),
+          );
+          await tester.runAsync(() => hydration1);
+          await tester.pump();
+
+          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsNothing);
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
+                .controller
+                ?.text,
+            equals('USER_EDITED_AK'),
+          );
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputBucket))
+                .controller
+                ?.text,
+            equals('user-edited-bucket'),
+          );
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
+                .controller
+                ?.text,
+            equals('KEYCHAIN_SK'),
+          );
+          expect(
+            session1.hasVaultKey(),
+            isFalse,
+            reason:
+                'Edited accessKey must not trust keychain prederived vault key',
+          );
+          expect(formBuilds, equals(baselineBuilds));
+
+          // Case 2: Unedited form hydrates accessKey, secretKey, and Vault Key Ready with zero full-form rebuilds!
+          credsCompleter = Completer<String?>();
+          final session2 = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(session2.dispose);
+          final snap2 = await service.restorePreferencesIntoSession(session2);
+
+          var formBuilds2 = 0;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeColors.buildMaterialTheme(
+                getPresetDetails(preset: AppColorPreset.oceanBlue),
+                Brightness.dark,
+              ),
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(375, 812),
+                  textScaler: TextScaler.linear(2.0),
+                ),
+                child: Scaffold(
+                  body: ConnectionView(
+                    key: const ValueKey('unmodified_hydration_view'),
+                    session: session2,
+                    enableDevServerOverride: false,
+                    onFormBuilt: () => formBuilds2++,
+                    onConnected: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          final baselineBuilds2 = formBuilds2;
+
+          final hydration2 = service.hydrateKeychainSecretsIntoSession(
+            session2,
+            snapshot: snap2,
+            timeout: const Duration(seconds: 2),
+          );
+          await tester.pump();
+          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          credsCompleter.complete(
+            jsonEncode(<String, String>{
+              'endpoint': mockServer.endpoint,
+              'accessKey': 'KEYCHAIN_AK_2',
+              'secretKey': 'KEYCHAIN_SK_2',
+            }),
+          );
+          await tester.runAsync(() => hydration2);
+          await tester.pump();
+
+          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsNothing);
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
+                .controller
+                ?.text,
+            equals('KEYCHAIN_AK_2'),
+          );
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
+                .controller
+                ?.text,
+            equals('KEYCHAIN_SK_2'),
+          );
+          expect(session2.hasVaultKey(), isTrue);
+          expect(find.text('Vault Key Ready'), findsOneWidget);
+          expect(formBuilds2, equals(baselineBuilds2));
+        },
+      );
+
+      test('Hydration completing mid-connect never resets isConnecting or clobbers typed credentials', () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+
+        final prefs = InMemoryPreferencesBackend();
+        await prefs.setString(
+          AppPersistenceService.prefKeyEndpoint,
+          mockServer.endpoint,
+        );
+        await prefs.setString(
+          AppPersistenceService.prefKeyTenant,
+          'test-tenant',
+        );
+        await prefs.setString(
+          AppPersistenceService.prefKeyBucket,
+          'hydrated-bucket',
+        );
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberCredentials,
+          true,
+        );
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberVaultKey,
+          false,
+        );
+
+        final credsCompleter = Completer<String?>();
+        final keychain = _DelayedHydrationKeychainBackend(
+          onRead: (_) => credsCompleter.future,
+        );
+        final service = AppPersistenceService(
+          prefs: prefs,
+          keychain: keychain,
+          forceWebMode: false,
+        );
+        AppPersistenceService.debugSetInstance(service);
+
+        final session3 = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(session3.dispose);
+        final snap3 = await service.restorePreferencesIntoSession(session3);
+        final auth3 = ConnectionAuthController(
+          session: session3,
+          areDevBinariesAvailableOverride: () => false,
+        );
+        addTearDown(auth3.dispose);
+
+        final hydration3 = service.hydrateKeychainSecretsIntoSession(
+          session3,
+          snapshot: snap3,
+          timeout: const Duration(seconds: 2),
+        );
+        expect(auth3.isHydratingKeychain, isTrue);
+
+        auth3.endpointCtrl.text = mockServer.endpoint;
+        auth3.tenantCtrl.text = 'test-tenant';
+        auth3.bucketCtrl.text = 'mid-connect-bucket';
+        auth3.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
+        auth3.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
+        auth3.passphraseCtrl.text = 'MidConnectPass!2026';
+
+        final connectFuture3 = auth3.verifyConnection(
+          resolveL10n: () => lookupAppLocalizations(const Locale('en')),
+          isMounted: () => true,
+          announce: (_) {},
+          onConnected: () {},
+        );
+        expect(auth3.isConnecting, isTrue);
+
+        credsCompleter.complete(
+          jsonEncode(<String, String>{
+            'endpoint': mockServer.endpoint,
+            'accessKey': 'STALE_KEYCHAIN_AK',
+            'secretKey': 'STALE_KEYCHAIN_SK',
+          }),
+        );
+        await hydration3;
+        expect(auth3.isConnecting, isTrue);
+        expect(auth3.accessKeyCtrl.text, equals('AKIA_MOCK_TEST'));
+        expect(auth3.secretKeyCtrl.text, equals('SECRET_MOCK_TEST_KEY'));
+        expect(auth3.isHydratingKeychain, isFalse);
+        await connectFuture3;
+      });
+
+      test('In-flight hydration cannot revert remember toggles or resurrect credentials/vault across syncWithWidgetUpdate', () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+
+        final prefs = InMemoryPreferencesBackend();
+        await prefs.setString(
+          AppPersistenceService.prefKeyEndpoint,
+          mockServer.endpoint,
+        );
+        await prefs.setString(
+          AppPersistenceService.prefKeyTenant,
+          'test-tenant',
+        );
+        await prefs.setString(
+          AppPersistenceService.prefKeyBucket,
+          'race-bucket',
+        );
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberCredentials,
+          true,
+        );
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberVaultKey,
+          true,
+        );
+
+        // Case A (FAIL-2): Toggling setRememberVaultKey(false) then setRememberCredentials(false)
+        // while hydration is in flight must not revert switches or re-hydrate session.
+        var credsCompleter = Completer<String?>();
+        final keychain = _DelayedHydrationKeychainBackend(
+          onRead: (account) {
+            if (account == AppPersistenceService.keychainAccountS3Credentials) {
+              return credsCompleter.future;
+            }
+            return Future<String?>.value(
+              jsonEncode(<String, String>{
+                'endpoint': mockServer.endpoint,
+                'tenant': 'test-tenant',
+                'derivedKeyHex': List<String>.filled(64, 'e').join(),
+              }),
+            );
+          },
+        );
+        final service = AppPersistenceService(
+          prefs: prefs,
+          keychain: keychain,
+          forceWebMode: false,
+        );
+        AppPersistenceService.debugSetInstance(service);
+
+        final sessionA = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(sessionA.dispose);
+        final snapA = await service.restorePreferencesIntoSession(sessionA);
+        final authA = ConnectionAuthController(
+          session: sessionA,
+          areDevBinariesAvailableOverride: () => false,
+        );
+        addTearDown(authA.dispose);
+        await authA.syncPersistenceToggles();
+        expect(authA.rememberCredentials, isTrue);
+        expect(authA.rememberVaultKey, isTrue);
+
+        final hydrationA = service.hydrateKeychainSecretsIntoSession(
+          sessionA,
+          snapshot: snapA,
+          timeout: const Duration(seconds: 2),
+        );
+        expect(authA.isHydratingKeychain, isTrue);
+
+        authA.setRememberVaultKey(false);
+        expect(authA.rememberCredentials, isTrue);
+        expect(authA.rememberVaultKey, isFalse);
+
+        credsCompleter.complete(
+          jsonEncode(<String, String>{
+            'endpoint': mockServer.endpoint,
+            'accessKey': 'AKIA_OPT_VAULT',
+            'secretKey': 'SK_OPT_VAULT',
+          }),
+        );
+        await hydrationA;
+        expect(authA.rememberCredentials, isTrue);
+        expect(authA.rememberVaultKey, isFalse);
+        expect(sessionA.hasVaultKey(), isFalse);
+
+        // Now opt out of credentials completely while another hydration is in flight.
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberCredentials,
+          true,
+        );
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberVaultKey,
+          true,
+        );
+        credsCompleter = Completer<String?>();
+        final sessionB = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(sessionB.dispose);
+        final snapB = await service.restorePreferencesIntoSession(sessionB);
+        final authB = ConnectionAuthController(
+          session: sessionB,
+          areDevBinariesAvailableOverride: () => false,
+        );
+        addTearDown(authB.dispose);
+        await authB.syncPersistenceToggles();
+        expect(authB.rememberCredentials, isTrue);
+        expect(authB.rememberVaultKey, isTrue);
+
+        final hydrationB = service.hydrateKeychainSecretsIntoSession(
+          sessionB,
+          snapshot: snapB,
+          timeout: const Duration(seconds: 2),
+        );
+        authB.setRememberCredentials(false);
+        expect(authB.rememberCredentials, isFalse);
+        expect(authB.rememberVaultKey, isFalse);
+
+        credsCompleter.complete(
+          jsonEncode(<String, String>{
+            'endpoint': mockServer.endpoint,
+            'accessKey': 'AKIA_OPT_ALL',
+            'secretKey': 'SK_OPT_ALL',
+          }),
+        );
+        await hydrationB;
+        expect(authB.rememberCredentials, isFalse);
+        expect(authB.rememberVaultKey, isFalse);
+        expect(authB.accessKeyCtrl.text, isEmpty);
+        expect(authB.secretKeyCtrl.text, isEmpty);
+        expect(sessionB.getConfig().accessKey, isEmpty);
+        expect(sessionB.getConfig().secretKey, isEmpty);
+        expect(sessionB.hasVaultKey(), isFalse);
+
+        // Case B (FAIL-1): forgetAllCredentials + syncWithWidgetUpdate(sessionOrRevisionChanged: true)
+        // (matching SettingsView -> onVaultLocked -> securityRevision++) must not clear protection.
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberCredentials,
+          true,
+        );
+        await prefs.setBool(
+          AppPersistenceService.prefKeyRememberVaultKey,
+          true,
+        );
+        credsCompleter = Completer<String?>();
+        final sessionC = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(sessionC.dispose);
+        final snapC = await service.restorePreferencesIntoSession(sessionC);
+        final authC = ConnectionAuthController(
+          session: sessionC,
+          areDevBinariesAvailableOverride: () => false,
+        );
+        addTearDown(authC.dispose);
+        await authC.syncPersistenceToggles();
+
+        final hydrationC = service.hydrateKeychainSecretsIntoSession(
+          sessionC,
+          snapshot: snapC,
+          timeout: const Duration(seconds: 2),
+        );
+        await service.forgetAllCredentials(sessionC);
+        authC.syncWithWidgetUpdate(
+          nextSession: sessionC,
+          sessionOrRevisionChanged: true,
+        );
+
+        credsCompleter.complete(
+          jsonEncode(<String, String>{
+            'endpoint': mockServer.endpoint,
+            'accessKey': 'AKIA_RESURRECT',
+            'secretKey': 'SK_RESURRECT',
+          }),
+        );
+        await hydrationC;
+        await Future<void>.delayed(Duration.zero);
+        expect(sessionC.getConfig().accessKey, isEmpty);
+        expect(sessionC.getConfig().secretKey, isEmpty);
+        expect(sessionC.hasVaultKey(), isFalse);
+        expect(authC.accessKeyCtrl.text, isEmpty);
+        expect(authC.secretKeyCtrl.text, isEmpty);
+        expect(authC.passphraseCtrl.text, isEmpty);
+        expect(authC.rememberCredentials, isFalse);
+        expect(authC.rememberVaultKey, isFalse);
+      });
+
+      testWidgets(
+        'SettingsView Forget Credentials and Lock Vault during in-flight hydration prevent late resurrection via securityRevision bump',
+        (tester) async {
+          addTearDown(() => AppPersistenceService.debugSetInstance(null));
+          await tester.binding.setSurfaceSize(const Size(1024, 900));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+
+          final prefs = InMemoryPreferencesBackend();
+          await prefs.setString(
+            AppPersistenceService.prefKeyEndpoint,
+            mockServer.endpoint,
+          );
+          await prefs.setString(
+            AppPersistenceService.prefKeyTenant,
+            'test-tenant',
+          );
+          await prefs.setString(
+            AppPersistenceService.prefKeyBucket,
+            'settings-race-bucket',
+          );
+          await prefs.setBool(
+            AppPersistenceService.prefKeyRememberCredentials,
+            true,
+          );
+          await prefs.setBool(
+            AppPersistenceService.prefKeyRememberVaultKey,
+            true,
+          );
+
+          final credsCompleter = Completer<String?>();
+          final keychain = _DelayedHydrationKeychainBackend(
+            onRead: (account) {
+              if (account ==
+                  AppPersistenceService.keychainAccountS3Credentials) {
+                return credsCompleter.future;
+              }
+              return Future<String?>.value(
+                jsonEncode(<String, String>{
+                  'endpoint': mockServer.endpoint,
+                  'tenant': 'test-tenant',
+                  'derivedKeyHex': List<String>.filled(64, 'f').join(),
+                }),
+              );
+            },
+          );
+          final service = AppPersistenceService(
+            prefs: prefs,
+            keychain: keychain,
+            forceWebMode: false,
+          );
+          AppPersistenceService.debugSetInstance(service);
+
+          final session = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(session.dispose);
+          final snap = await service.restorePreferencesIntoSession(session);
+
+          var securityRevision = 0;
+          var activeIndex = 1;
+          late StateSetter setHostState;
+          final theme = ThemeColors.buildMaterialTheme(
+            getPresetDetails(preset: AppColorPreset.oceanBlue),
+            Brightness.light,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: StatefulBuilder(
+                builder: (context, setState) {
+                  setHostState = setState;
+                  return Scaffold(
+                    body: IndexedStack(
+                      index: activeIndex,
+                      children: [
+                        ConnectionView(
+                          session: session,
+                          securityRevision: securityRevision,
+                          enableDevServerOverride: false,
+                          onVaultLocked: () => setHostState(() {
+                            securityRevision++;
+                            activeIndex = 0;
+                          }),
+                          onConnected: () {},
+                        ),
+                        SettingsView(
+                          session: session,
+                          onVaultLocked: () => setHostState(() {
+                            securityRevision++;
+                            activeIndex = 0;
+                          }),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          final hydration = service.hydrateKeychainSecretsIntoSession(
+            session,
+            snapshot: snap,
+            timeout: const Duration(seconds: 2),
+          );
+          await tester.pump();
+
+          final forgetBtn = find.byKey(AppKeys.btnSettingsForgetCredentials);
+          await tester.ensureVisible(forgetBtn);
+          await tester.tap(forgetBtn);
+          await tester.pumpAndSettleAsync();
+          expect(securityRevision, equals(1));
+
+          credsCompleter.complete(
+            jsonEncode(<String, String>{
+              'endpoint': mockServer.endpoint,
+              'accessKey': 'AKIA_SETTINGS_RESURRECT',
+              'secretKey': 'SK_SETTINGS_RESURRECT',
+            }),
+          );
+          await tester.runAsync(() => hydration);
+          await tester.pumpAndSettleAsync();
+
+          expect(session.getConfig().accessKey, isEmpty);
+          expect(session.getConfig().secretKey, isEmpty);
+          expect(session.hasVaultKey(), isFalse);
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
+                .controller
+                ?.text,
+            isEmpty,
+          );
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
+                .controller
+                ?.text,
+            isEmpty,
+          );
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputPassphrase))
+                .controller
+                ?.text,
+            isEmpty,
+          );
+
+          // Also exercise SettingsView Lock Vault -> securityRevision++ while vault-key hydration is in flight.
+          await prefs.setBool(
+            AppPersistenceService.prefKeyRememberCredentials,
+            true,
+          );
+          await prefs.setBool(
+            AppPersistenceService.prefKeyRememberVaultKey,
+            true,
+          );
+          final vaultCompleter = Completer<String?>();
+          final service2 = AppPersistenceService(
+            prefs: prefs,
+            keychain: _DelayedHydrationKeychainBackend(
+              onRead: (account) {
+                if (account ==
+                    AppPersistenceService.keychainAccountS3Credentials) {
+                  return Future<String?>.value(
+                    jsonEncode(<String, String>{
+                      'endpoint': mockServer.endpoint,
+                      'accessKey': 'AKIA_LOCK_WIDGET',
+                      'secretKey': 'SK_LOCK_WIDGET',
+                    }),
+                  );
+                }
+                return vaultCompleter.future;
+              },
+            ),
+            forceWebMode: false,
+          );
+          AppPersistenceService.debugSetInstance(service2);
+          final session2 = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(session2.dispose);
+          final snap2 = await service2.restorePreferencesIntoSession(session2);
+          session2.importVaultKeyHex(
+            hexKey: List<String>.filled(64, 'a').join(),
+          );
+          expect(session2.hasVaultKey(), isTrue);
+
+          var securityRevision2 = 0;
+          var activeIndex2 = 1;
+          late StateSetter setHostState2;
+          await tester.pumpWidget(
+            MaterialApp(
+              key: const ValueKey('settings_lock_vault_race_app'),
+              theme: theme,
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: StatefulBuilder(
+                builder: (context, setState) {
+                  setHostState2 = setState;
+                  return Scaffold(
+                    body: IndexedStack(
+                      index: activeIndex2,
+                      children: [
+                        ConnectionView(
+                          session: session2,
+                          securityRevision: securityRevision2,
+                          enableDevServerOverride: false,
+                          onVaultLocked: () => setHostState2(() {
+                            securityRevision2++;
+                            activeIndex2 = 0;
+                          }),
+                          onConnected: () {},
+                        ),
+                        SettingsView(
+                          session: session2,
+                          onVaultLocked: () => setHostState2(() {
+                            securityRevision2++;
+                            activeIndex2 = 0;
+                          }),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          final hydration2 = service2.hydrateKeychainSecretsIntoSession(
+            session2,
+            snapshot: snap2,
+            timeout: const Duration(seconds: 2),
+          );
+          await tester.pump();
+
+          final lockBtn = find.byKey(AppKeys.btnSettingsLockVault);
+          await tester.ensureVisible(lockBtn);
+          await tester.tap(lockBtn);
+          await tester.pumpAndSettleAsync();
+          expect(securityRevision2, equals(1));
+          expect(session2.hasVaultKey(), isFalse);
+
+          vaultCompleter.complete(
+            jsonEncode(<String, String>{
+              'endpoint': mockServer.endpoint,
+              'tenant': 'test-tenant',
+              'derivedKeyHex': List<String>.filled(64, 'f').join(),
+            }),
+          );
+          await tester.runAsync(() => hydration2);
+          await tester.pumpAndSettleAsync();
+          expect(session2.hasVaultKey(), isFalse);
+          expect(
+            tester
+                .widget<TextField>(find.byKey(AppKeys.inputPassphrase))
+                .controller
+                ?.text,
+            isEmpty,
+          );
+          expect(
+            tester
+                .widget<SwitchListTile>(
+                  find.byKey(AppKeys.switchRememberVaultKey),
+                )
+                .value,
+            isFalse,
+          );
+        },
+      );
     },
   );
 
@@ -922,4 +1700,22 @@ final class _UnitStubPlatformFile extends PlatformFile {
 
   @override
   Stream<Uint8List> readAsByteStream() => const Stream<Uint8List>.empty();
+}
+
+class _DelayedHydrationKeychainBackend implements KeychainBackend {
+  final Future<String?> Function(String account) onRead;
+
+  _DelayedHydrationKeychainBackend({required this.onRead});
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<String?> readSecret(String account) => onRead(account);
+
+  @override
+  Future<void> writeSecret(String account, String value) async {}
+
+  @override
+  Future<bool> deleteSecret(String account) async => false;
 }

@@ -2851,5 +2851,9 @@
         "type": "String"
       }
     }
+  },
+  "keychainHydratingBannerLabel": "Restoring saved credentials from OS keychain…",
+  "@keychainHydratingBannerLabel": {
+    "description": "Non-blocking status banner shown while saved S3 credentials and vault key are hydrating from the OS keychain after startup."
   }
 }
