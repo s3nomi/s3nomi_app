@@ -50,11 +50,7 @@ pub fn effective_entropy_threshold(eval_len: usize) -> f64 {
 /// Returns `true` if `slice` (capped at [`MAX_INSPECTION_BYTES`]) matches any known unencrypted
 /// magic header or MIME format signature.
 #[inline]
-pub fn has_unencrypted_magic_header(
-    slice: &[u8],
-    entropy: f64,
-    effective_threshold: f64,
-) -> bool {
+pub fn has_unencrypted_magic_header(slice: &[u8], entropy: f64, effective_threshold: f64) -> bool {
     let bytes = &slice[..slice.len().min(MAX_INSPECTION_BYTES)];
     detect_unencrypted_format_slice(bytes, entropy, effective_threshold).is_some()
 }
@@ -111,8 +107,7 @@ fn evaluate_slice_security_status(
     });
 
     // 1. Magic byte & `mimetype` detection on outer slice and extracted container payload
-    if let Some(format_name) =
-        detect_unencrypted_format_slice(bytes, entropy, effective_threshold)
+    if let Some(format_name) = detect_unencrypted_format_slice(bytes, entropy, effective_threshold)
     {
         return PayloadSecurityStatus::UnencryptedPlaintext(format_name);
     }
@@ -166,10 +161,7 @@ pub fn check_slice_security_status_for_entropy(
 /// Evaluates a byte slice (capped at [`MAX_INSPECTION_BYTES`]) using magic-byte detection and
 /// Shannon entropy to classify payload encryption status, matching `check_payload_security_status`.
 #[inline]
-pub fn check_slice_security_status(
-    slice: &[u8],
-    entropy_threshold: f64,
-) -> PayloadSecurityStatus {
+pub fn check_slice_security_status(slice: &[u8], entropy_threshold: f64) -> PayloadSecurityStatus {
     evaluate_slice_security_status(slice, None, entropy_threshold)
 }
 
@@ -222,16 +214,40 @@ mod tests {
     #[test]
     fn test_fallback_sources_match_s3nomi_gateway_inspection() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let s3nomi_inspection = manifest_dir.join("../../../s3nomi/src/gateway/inspection.rs");
-        if s3nomi_inspection.is_file() {
-            let live = std::fs::read_to_string(&s3nomi_inspection).unwrap();
-            let fallback =
-                std::fs::read_to_string(manifest_dir.join("fallback/inspection.rs")).unwrap();
+        assert!(
+            !manifest_dir.join("fallback/inspection.rs").exists(),
+            "legacy single-file fallback/inspection.rs must be removed in favor of fallback/inspection/"
+        );
+
+        let s3nomi_inspection_dir = manifest_dir.join("../../../s3nomi/src/gateway/inspection");
+        let fallback_inspection_dir = manifest_dir.join("fallback/inspection");
+        if s3nomi_inspection_dir.is_dir() {
+            let mut live_files = std::collections::BTreeMap::new();
+            let mut fallback_files = std::collections::BTreeMap::new();
+            collect_relative_rs_files(
+                &s3nomi_inspection_dir,
+                &s3nomi_inspection_dir,
+                &mut live_files,
+            );
+            collect_relative_rs_files(
+                &fallback_inspection_dir,
+                &fallback_inspection_dir,
+                &mut fallback_files,
+            );
             assert_eq!(
-                live, fallback,
-                "fallback/inspection.rs must stay in sync with s3nomi/src/gateway/inspection.rs \
+                live_files.keys().collect::<Vec<_>>(),
+                fallback_files.keys().collect::<Vec<_>>(),
+                "fallback/inspection file tree must match s3nomi/src/gateway/inspection \
                  (run ./tool/sync_inspection_fallback.sh)"
             );
+            for (rel_path, live_src) in &live_files {
+                let fallback_src = &fallback_files[rel_path];
+                assert_eq!(
+                    live_src, fallback_src,
+                    "fallback/inspection/{rel_path} must stay in sync with s3nomi/src/gateway/inspection/{rel_path} \
+                     (run ./tool/sync_inspection_fallback.sh)"
+                );
+            }
         }
 
         let s3nomi_mimetype_dir = manifest_dir.join("../../../s3nomi/patches/mimetype/src");
@@ -287,8 +303,18 @@ mod tests {
         let pre_ent = compute_slice_entropy(sample);
         let pre_status =
             check_slice_security_status_for_entropy(sample, pre_ent, DEFAULT_ENTROPY_THRESHOLD);
-        assert_eq!(buf_status, slice_status, "Status mismatch on len={}", sample.len());
-        assert_eq!(buf_status, pre_status, "Precomputed-entropy status mismatch on len={}", sample.len());
+        assert_eq!(
+            buf_status,
+            slice_status,
+            "Status mismatch on len={}",
+            sample.len()
+        );
+        assert_eq!(
+            buf_status,
+            pre_status,
+            "Precomputed-entropy status mismatch on len={}",
+            sample.len()
+        );
     }
 
     #[test]

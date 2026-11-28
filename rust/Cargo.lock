@@ -1492,6 +1492,8 @@ name = "s3nomi_inspection"
 version = "0.1.0"
 dependencies = [
  "byteorder",
+ "hex",
+ "serde",
  "serde_json",
 ]
 

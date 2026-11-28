@@ -8,12 +8,15 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 S3NOMI_ROOT="${S3NOMI_DIR:-${REPO_ROOT}/../s3nomi}"
 FALLBACK_DIR="${REPO_ROOT}/rust/s3nomi_inspection/fallback"
 
-if [[ ! -f "${S3NOMI_ROOT}/src/gateway/inspection.rs" || ! -d "${S3NOMI_ROOT}/patches/mimetype/src" ]]; then
+if [[ ! -f "${S3NOMI_ROOT}/src/gateway/inspection/mod.rs" || ! -d "${S3NOMI_ROOT}/patches/mimetype/src" ]]; then
   echo "Error: Expected s3nomi sources not found under '${S3NOMI_ROOT}'." >&2
   exit 1
 fi
 
-cp "${S3NOMI_ROOT}/src/gateway/inspection.rs" "${FALLBACK_DIR}/inspection.rs"
+rm -f "${FALLBACK_DIR}/inspection.rs"
+rm -rf "${FALLBACK_DIR}/inspection"
+mkdir -p "${FALLBACK_DIR}/inspection"
+cp -R "${S3NOMI_ROOT}/src/gateway/inspection/." "${FALLBACK_DIR}/inspection/"
 rm -rf "${FALLBACK_DIR}/mimetype"
 mkdir -p "${FALLBACK_DIR}/mimetype"
 cp -R "${S3NOMI_ROOT}/patches/mimetype/src/." "${FALLBACK_DIR}/mimetype/"

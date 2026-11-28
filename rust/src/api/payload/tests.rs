@@ -1406,15 +1406,35 @@ fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
     let s3nomi_root = rust_manifest_dir.join("../../s3nomi");
     let fallback_root = rust_manifest_dir.join("s3nomi_inspection/fallback");
 
-    let live_inspection = s3nomi_root.join("src/gateway/inspection.rs");
-    if live_inspection.is_file() {
-        let live = std::fs::read_to_string(&live_inspection).unwrap();
-        let fallback = std::fs::read_to_string(fallback_root.join("inspection.rs")).unwrap();
+    assert!(
+        !fallback_root.join("inspection.rs").exists(),
+        "legacy single-file s3nomi_inspection/fallback/inspection.rs must not coexist with fallback/inspection/"
+    );
+
+    let live_inspection = s3nomi_root.join("src/gateway/inspection");
+    let fallback_inspection = fallback_root.join("inspection");
+    if live_inspection.is_dir() {
+        let mut live_files = BTreeMap::new();
+        let mut fallback_files = BTreeMap::new();
+        collect_rs_tree(&live_inspection, &live_inspection, &mut live_files);
+        collect_rs_tree(
+            &fallback_inspection,
+            &fallback_inspection,
+            &mut fallback_files,
+        );
         assert_eq!(
-            live, fallback,
-            "s3nomi_inspection/fallback/inspection.rs drifted from ../../s3nomi/src/gateway/inspection.rs \
+            live_files.keys().collect::<Vec<_>>(),
+            fallback_files.keys().collect::<Vec<_>>(),
+            "s3nomi_inspection/fallback/inspection file list drifted from ../../s3nomi/src/gateway/inspection \
              (run ./tool/sync_inspection_fallback.sh)"
         );
+        for (rel, live_src) in &live_files {
+            assert_eq!(
+                live_src, &fallback_files[rel],
+                "s3nomi_inspection/fallback/inspection/{rel} drifted from ../../s3nomi/src/gateway/inspection/{rel} \
+                 (run ./tool/sync_inspection_fallback.sh)"
+            );
+        }
     }
 
     let live_mimetype = s3nomi_root.join("patches/mimetype/src");

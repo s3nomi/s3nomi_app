@@ -11,7 +11,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_todo_5_23_bom_ordering_utf16_utf32_validation_p7s_and_cr_shebang() {
+    fn test_bom_ordering_utf16_utf32_validation_p7s_and_cr_shebang() {
         // 1. UTF-32LE ([0xFF, 0xFE, 0x00, 0x00]) must be reachable and not shadowed by UTF-16LE ([0xFF, 0xFE])
         let utf32_le_hi = [
             0xFF, 0xFE, 0x00, 0x00, b'H', 0x00, 0x00, 0x00, b'i', 0x00, 0x00, 0x00,
@@ -102,7 +102,7 @@ mod tests {
 
     #[cfg(feature = "sync")]
     #[test]
-    fn test_todo_5_25_sync_reader_handles_partial_reads_beyond_first_chunk() {
+    fn test_sync_reader_handles_partial_reads_beyond_first_chunk() {
         struct TinyChunkReader<'a> {
             data: &'a [u8],
             pos: usize,
@@ -145,7 +145,7 @@ mod tests {
 
     #[cfg(feature = "async")]
     #[tokio::test]
-    async fn test_todo_5_25_async_reader_handles_partial_reads_beyond_first_chunk() {
+    async fn test_async_reader_handles_partial_reads_beyond_first_chunk() {
         use std::pin::Pin;
         use std::task::{Context, Poll};
 

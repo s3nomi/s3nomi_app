@@ -10,4 +10,8 @@ async = []
 
 [dependencies]
 byteorder = "1"
+serde = "1.0"
 serde_json = "1.0"
+
+[dev-dependencies]
+hex = "0.4"

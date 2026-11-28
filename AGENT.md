@@ -33,7 +33,7 @@ Authoritative architecture map, fast inner-loop verification guide, step-by-step
 | [`rust/src/local_daemon/`](rust/src/local_daemon/mod.rs) | Local `s3nomi --devnet` sandbox engine (`discovery.rs`, `process_tree.rs`, `credentials_env.rs`, `launcher.rs`, `tests.rs`) parameterized by `DaemonEnvConfig` for hermetic testing. |
 | [`rust/src/api/`](rust/src/api/mod.rs) | Thin FRB facade: `mod.rs` (`FLUTTER_RUST_BRIDGE_HANDLER` `LazyLock` pool), `payload.rs` + `payload/tests.rs` (`S3nomiPayload` opaque studio handle), `client.rs` + `client/{config,diagnostics,errors,keychain,local_server,metrics,session,transfers}.rs` (`S3nomiSession`, `GatewayListSource`, `ConnectionConfig`, `LocalServerInfo`), and `client/tests/{mod,support,config_tests,local_server_tests,metrics_quota_tests,session_vault_tests,transfer_tests}.rs`. |
 | [`rust/src/test_support/`](rust/src/test_support/mod.rs) | Rust unit-test S3 mock server (`mock_s3.rs` — `TestS3Server`, `RecordedRequest`, `allocate_ephemeral_port`) supporting stateful CRUD, `Range`/`If-Match`, Multipart Upload, `/metrics`, and fault injection. |
-| [`rust/s3nomi_inspection/`](rust/s3nomi_inspection/Cargo.toml) | Rust 2024 workspace subcrate (`build.rs`, `src/lib.rs`, `fallback/inspection.rs`, `fallback/mimetype/**`) synced with `../s3nomi` via [`tool/sync_inspection_fallback.sh`](tool/sync_inspection_fallback.sh). |
+| [`rust/s3nomi_inspection/`](rust/s3nomi_inspection/Cargo.toml) | Rust 2024 workspace subcrate (`build.rs`, `src/lib.rs`, `fallback/inspection/**`, `fallback/mimetype/**`) synced with `../s3nomi` via [`tool/sync_inspection_fallback.sh`](tool/sync_inspection_fallback.sh). |
 
 ### 2.2 Flutter Presentation, Transfers & Platform Bridges (`lib/`)
 

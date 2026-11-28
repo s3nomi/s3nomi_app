@@ -1333,7 +1333,7 @@ void main() {
       final inspectionBuildRs = File('rust/s3nomi_inspection/build.rs')
           .readAsStringSync();
       expect(inspectionBuildRs, isNot(contains('frb_generated.rs')));
-      expect(inspectionBuildRs, contains('fallback_dir.join("inspection.rs")'));
+      expect(inspectionBuildRs, contains('fallback_dir.join("inspection")'));
 
       final genScript = File('tool/generate_frb.sh');
       expect(genScript.existsSync(), isTrue);
