@@ -212,7 +212,7 @@ impl QuotaTracker {
             if let Some(p) = self.pending_uploads {
                 self.pending_uploads = Some(p.min(actual_total_pending));
             }
-        } else if before_pending == after_pending {
+        } else if all_buckets_tracked || before_pending <= after_pending {
             let counted_plus_unverified =
                 after_pending.saturating_add(unverified_remaining_len as u64);
             if let Some(p) = self.pending_uploads {

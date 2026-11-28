@@ -48,9 +48,15 @@ enum ExplorerFocusSlot {
 /// Storage Explorer, including keyboard delete-target resolution, cross-view
 /// trigger focus restoration, sync-time pruning, and post-frame disposal.
 class ExplorerFocusRegistry {
+  static const int defaultMaxCachedRows = 512;
   static const int _maxPendingSessionEntries = 64;
   static final Map<int, ({String? bucket, String key})>
   _pendingRestoreObjectKeyBySession = <int, ({String? bucket, String key})>{};
+
+  final int maxCachedRows;
+
+  ExplorerFocusRegistry({this.maxCachedRows = defaultMaxCachedRows})
+    : assert(maxCachedRows > 0);
 
   /// Records an object key (optionally scoped to [bucket]) whose row should
   /// regain focus when returning to Storage Explorer for [session] (e.g. after
@@ -108,6 +114,8 @@ class ExplorerFocusRegistry {
   final Map<ExplorerFocusSlot, Map<String, FocusNode>> _slotMaps = {
     for (final slot in ExplorerFocusSlot.values) slot: <String, FocusNode>{},
   };
+  final Set<({bool isFolder, String id})> _rowLru =
+      <({bool isFolder, String id})>{};
   final List<FocusNode> _deferredDisposeNodes = <FocusNode>[];
 
   bool _flushScheduled = false;
@@ -119,6 +127,10 @@ class ExplorerFocusRegistry {
   String? get focusedFolderPrefix => _focusedFolderPrefix;
   String? get focusedObjectKey => _focusedObjectKey;
   bool get isDisposed => _isDisposed;
+
+  /// Number of distinct folder/object rows tracked in the LRU cache.
+  @visibleForTesting
+  int get cachedRowCount => _rowLru.length;
 
   /// Total number of cached row [FocusNode]s across all six [ExplorerFocusSlot]s.
   int get cachedNodeCount =>
@@ -133,18 +145,92 @@ class ExplorerFocusRegistry {
   FocusNode? peekNode(ExplorerFocusSlot slot, String id) =>
       _slotMaps[slot]![id];
 
+  void _touchRowLru(({bool isFolder, String id}) rowKey) {
+    _rowLru.remove(rowKey);
+    _rowLru.add(rowKey);
+  }
+
+  static List<ExplorerFocusSlot> _slotsForRowKind(bool isFolder) => isFolder
+      ? const [
+          ExplorerFocusSlot.folderScope,
+          ExplorerFocusSlot.folderTile,
+          ExplorerFocusSlot.folderOptions,
+        ]
+      : const [
+          ExplorerFocusSlot.objectScope,
+          ExplorerFocusSlot.objectTile,
+          ExplorerFocusSlot.objectOptions,
+        ];
+
+  bool _isRowEvictable(({bool isFolder, String id}) rowKey) {
+    if (rowKey.isFolder) {
+      if (_focusedFolderPrefix == rowKey.id) return false;
+    } else {
+      if (_focusedObjectKey == rowKey.id) return false;
+      if (_pendingRestoreObjectKeyBySession.values.any(
+        (entry) => entry.key == rowKey.id,
+      )) {
+        return false;
+      }
+    }
+    for (final slot in _slotsForRowKind(rowKey.isFolder)) {
+      final node = _slotMaps[slot]![rowKey.id];
+      if (node == null) continue;
+      if (node.context != null ||
+          node.hasFocus ||
+          identical(lastTriggerFocusNode, node)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _evictRow(({bool isFolder, String id}) rowKey) {
+    _rowLru.remove(rowKey);
+    for (final slot in _slotsForRowKind(rowKey.isFolder)) {
+      final removed = _slotMaps[slot]!.remove(rowKey.id);
+      if (removed != null) {
+        _deferredDisposeNodes.add(removed);
+      }
+    }
+  }
+
+  void _evictLruRowsIfNeeded({({bool isFolder, String id})? protectedRow}) {
+    final excess = _rowLru.length - maxCachedRows;
+    if (excess <= 0) return;
+    final victims = <({bool isFolder, String id})>[];
+    for (final rowKey in _rowLru) {
+      if (rowKey == protectedRow) continue;
+      if (_isRowEvictable(rowKey)) {
+        victims.add(rowKey);
+        if (victims.length >= excess) break;
+      }
+    }
+    if (victims.isEmpty) return;
+    for (final victim in victims) {
+      _evictRow(victim);
+    }
+    _scheduleDeferredDisposeFlush();
+  }
+
   /// Returns or lazily creates the [FocusNode] for `(slot, id)`.
   FocusNode nodeFor(ExplorerFocusSlot slot, String id) {
     assert(!_isDisposed, 'ExplorerFocusRegistry used after dispose()');
+    final currentRow = (isFolder: slot.isFolder, id: id);
+    _touchRowLru(currentRow);
     final map = _slotMaps[slot]!;
-    return map.putIfAbsent(id, () {
-      final node = FocusNode(
+    final node = map.putIfAbsent(id, () {
+      final created = FocusNode(
         debugLabel: '${slot.debugPrefix}$id',
         skipTraversal: slot.skipTraversal,
       );
-      node.addListener(() => _handleSlotFocusChange(slot, id, node));
-      return node;
+      created.addListener(() => _handleSlotFocusChange(slot, id, created));
+      return created;
     });
+    if (_rowLru.length > maxCachedRows) {
+      _evictLruRowsIfNeeded(protectedRow: currentRow);
+    }
+    return node;
   }
 
   void _handleSlotFocusChange(
@@ -319,6 +405,7 @@ class ExplorerFocusRegistry {
       final map = _slotMaps[slot]!;
       final staleIds = map.keys.where((k) => !allowed.contains(k)).toList();
       for (final id in staleIds) {
+        _rowLru.remove((isFolder: slot.isFolder, id: id));
         final removed = map.remove(id);
         if (removed != null) {
           if (identical(lastTriggerFocusNode, removed)) {
@@ -338,6 +425,10 @@ class ExplorerFocusRegistry {
       _focusedObjectKey = null;
     }
 
+    _scheduleDeferredDisposeFlush();
+  }
+
+  void _scheduleDeferredDisposeFlush() {
     if (_deferredDisposeNodes.isNotEmpty && !_flushScheduled) {
       _flushScheduled = true;
       try {
@@ -372,6 +463,7 @@ class ExplorerFocusRegistry {
     lastTriggerFocusNode = null;
     _focusedFolderPrefix = null;
     _focusedObjectKey = null;
+    _rowLru.clear();
     explorerFocusNode.dispose();
     fabUploadFocusNode.dispose();
     newFolderFocusNode.dispose();

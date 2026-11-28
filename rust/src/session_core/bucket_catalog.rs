@@ -6,26 +6,53 @@ use crate::s3_utils::{
     validate_and_normalize_object_key, validate_bucket_name, SPOOLED_DATAMAP,
 };
 use crate::session_core::QuotaTracker;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Poison sentinel assigned to `sync_bucket` if the active bucket is switched or deleted mid-sync,
 /// ensuring any late-arriving pages from a prior stream cannot mutate or prune the new bucket.
 const POISONED_SYNC_BUCKET: &str = "\0";
 
+/// Maximum number of inactive buckets whose full `Vec<ObjectMetadata>` stays cached in RAM.
+pub const MAX_CACHED_INACTIVE_BUCKETS: usize = 4;
+
+/// Maximum total `ObjectMetadata` entries cached across all inactive buckets in `bucket_objects`.
+pub const MAX_CACHED_INACTIVE_OBJECTS: usize = 50_000;
+
+/// Retained quota and pending-upload summary counters for an inactive bucket whose full
+/// object vector was evicted from `bucket_objects` to bound native/WASM RSS (`31.2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct EvictedBucketSummary {
+    used_bytes: u64,
+    total_pending: u64,
+    counted_pending: u64,
+}
+
 /// Invariant-enforcing multi-bucket object catalog & pending-upload accounting store (`30.11`).
 ///
 /// Privately owns all coupled catalog collections (`buckets`, `deleted_buckets`, `current_bucket`,
-/// `objects`, `bucket_objects`, `sync_seen_keys`, `sync_bucket`, `overwritten_datamaps`,
-/// `unverified_listed_pending`, `unverified_pre_metrics_bytes`, and `pending_pre_metrics_bytes`)
-/// so every insertion, deletion, bucket switch, datamap update, and snapshot/page sync keeps
-/// quota and pending-upload accounting strictly synchronized.
+/// `objects`, `active_object_index`, `bucket_objects`, `inactive_bucket_lru`,
+/// `evicted_bucket_summaries`, `post_eviction_local_keys`, `sync_seen_keys`, `sync_bucket`,
+/// `overwritten_datamaps`, `unverified_listed_pending`, `unverified_pre_metrics_bytes`, and
+/// `pending_pre_metrics_bytes`) so every insertion, deletion, bucket switch, datamap update,
+/// and snapshot/page sync keeps quota and pending-upload accounting strictly synchronized.
 #[derive(Clone, Debug, Default)]
 pub struct BucketCatalogStore {
     buckets: Vec<String>,
     deleted_buckets: HashSet<String>,
     current_bucket: String,
     objects: Vec<ObjectMetadata>,
+    /// Persistent `key -> index` lookup for `objects` (the active bucket), eliminating per-page
+    /// `HashMap` reconstruction during streamed gateway syncs (`31.2`).
+    active_object_index: HashMap<String, usize>,
     bucket_objects: HashMap<String, Vec<ObjectMetadata>>,
+    /// LRU order of inactive bucket names currently stored in `bucket_objects` (front = oldest).
+    inactive_bucket_lru: VecDeque<String>,
+    /// Preserved byte and pending-upload counters for inactive buckets evicted from `bucket_objects`.
+    evicted_bucket_summaries: HashMap<String, EvictedBucketSummary>,
+    /// Keys upserted locally (`upsert_objects`) into a bucket while it still carries an
+    /// `evicted_bucket_summaries` entry, so local uploads add cleanly on top of the evicted
+    /// summary without being swallowed by `.max(remote, evicted)`.
+    post_eviction_local_keys: HashMap<String, HashSet<String>>,
     /// Keys observed remotely during an in-flight streamed sync (`None` when idle).
     sync_seen_keys: Option<HashSet<String>>,
     sync_bucket: String,
@@ -41,6 +68,12 @@ pub struct BucketCatalogStore {
     /// Staged pre-metrics `(bucket, key) -> size_bytes` snapshot captured when `/metrics` is applied
     /// with `objects_listed == false`, promoted into `unverified_pre_metrics_bytes` on `begin_page_sync`.
     pending_pre_metrics_bytes: HashMap<(String, String), u64>,
+    /// Pre-metrics `bucket -> evicted.used_bytes` snapshot for evicted buckets not yet re-synced
+    /// after `/metrics` updated `tenant_used_bytes` / `monthly_used_bytes`.
+    unverified_evicted_pre_metrics_bytes: HashMap<String, u64>,
+    /// Staged pre-metrics `bucket -> evicted.used_bytes` snapshot captured when `/metrics` is applied
+    /// with `objects_listed == false`, promoted into `unverified_evicted_pre_metrics_bytes` on `begin_page_sync`.
+    pending_evicted_pre_metrics_bytes: HashMap<String, u64>,
 }
 
 impl BucketCatalogStore {
@@ -55,13 +88,19 @@ impl BucketCatalogStore {
             deleted_buckets: HashSet::new(),
             current_bucket: initial_bucket,
             objects: Vec::new(),
+            active_object_index: HashMap::new(),
             bucket_objects: HashMap::new(),
+            inactive_bucket_lru: VecDeque::new(),
+            evicted_bucket_summaries: HashMap::new(),
+            post_eviction_local_keys: HashMap::new(),
             sync_seen_keys: None,
             sync_bucket: String::new(),
             overwritten_datamaps: HashMap::new(),
             unverified_listed_pending: HashSet::new(),
             unverified_pre_metrics_bytes: HashMap::new(),
             pending_pre_metrics_bytes: HashMap::new(),
+            unverified_evicted_pre_metrics_bytes: HashMap::new(),
+            pending_evicted_pre_metrics_bytes: HashMap::new(),
         }
     }
 
@@ -126,7 +165,7 @@ impl BucketCatalogStore {
 
     pub fn list_folders_and_files(&self, prefix: &str) -> S3FolderListing {
         let clean_prefix = normalize_listing_prefix(prefix);
-        let mut subfolders_set = BTreeSet::new();
+        let mut folder_names = BTreeSet::new();
         let mut files = Vec::new();
 
         for obj in &self.objects {
@@ -139,16 +178,22 @@ impl BucketCatalogStore {
                     continue;
                 }
                 if let Some(slash_idx) = remainder.find('/') {
-                    let folder_name = &remainder[..=slash_idx];
-                    let full_subfolder = format!("{clean_prefix}{folder_name}");
-                    subfolders_set.insert(full_subfolder);
+                    folder_names.insert(&remainder[..=slash_idx]);
                 } else {
                     files.push(obj.clone());
                 }
             }
         }
 
-        let subfolders: Vec<String> = subfolders_set.into_iter().collect();
+        let subfolders: Vec<String> = folder_names
+            .into_iter()
+            .map(|folder_name| {
+                let mut full = String::with_capacity(clean_prefix.len() + folder_name.len());
+                full.push_str(&clean_prefix);
+                full.push_str(folder_name);
+                full
+            })
+            .collect();
         files.sort_by(|a, b| a.key.cmp(&b.key));
 
         S3FolderListing {
@@ -158,72 +203,195 @@ impl BucketCatalogStore {
         }
     }
 
+    fn is_post_eviction_local(&self, bucket: &str, key: &str) -> bool {
+        self.post_eviction_local_keys
+            .get(bucket)
+            .is_some_and(|keys| keys.contains(key))
+    }
+
+    fn bucket_used_bytes_from_slice(&self, bucket: &str, objs: &[ObjectMetadata]) -> u64 {
+        if let Some(evicted) = self.evicted_bucket_summaries.get(bucket) {
+            let local_keys = self.post_eviction_local_keys.get(bucket);
+            let mut remote_raw = 0u64;
+            let mut local_raw = 0u64;
+            for o in objs {
+                if local_keys.is_some_and(|keys| keys.contains(&o.key)) {
+                    local_raw = local_raw.saturating_add(o.size_bytes);
+                } else {
+                    remote_raw = remote_raw.saturating_add(o.size_bytes);
+                }
+            }
+            remote_raw.max(evicted.used_bytes).saturating_add(local_raw)
+        } else {
+            objs.iter().map(|o| o.size_bytes).sum()
+        }
+    }
+
+    fn bucket_total_pending_from_slice(&self, bucket: &str, objs: &[ObjectMetadata]) -> u64 {
+        if let Some(evicted) = self.evicted_bucket_summaries.get(bucket) {
+            let local_keys = self.post_eviction_local_keys.get(bucket);
+            let mut remote_pending = 0u64;
+            let mut local_pending = 0u64;
+            for o in objs {
+                if !is_committed_datamap(&o.data_map) {
+                    if local_keys.is_some_and(|keys| keys.contains(&o.key)) {
+                        local_pending = local_pending.saturating_add(1);
+                    } else {
+                        remote_pending = remote_pending.saturating_add(1);
+                    }
+                }
+            }
+            remote_pending
+                .max(evicted.total_pending)
+                .saturating_add(local_pending)
+        } else {
+            objs.iter()
+                .filter(|o| !is_committed_datamap(&o.data_map))
+                .count() as u64
+        }
+    }
+
+    fn bucket_counted_pending_from_slice(&self, bucket: &str, objs: &[ObjectMetadata]) -> u64 {
+        if let Some(evicted) = self.evicted_bucket_summaries.get(bucket) {
+            let local_keys = self.post_eviction_local_keys.get(bucket);
+            let mut remote_counted = 0u64;
+            let mut local_counted = 0u64;
+            for o in objs {
+                if !is_committed_datamap(&o.data_map)
+                    && !self
+                        .unverified_listed_pending
+                        .contains(&(bucket.to_string(), o.key.clone()))
+                {
+                    if local_keys.is_some_and(|keys| keys.contains(&o.key)) {
+                        local_counted = local_counted.saturating_add(1);
+                    } else {
+                        remote_counted = remote_counted.saturating_add(1);
+                    }
+                }
+            }
+            remote_counted
+                .max(evicted.counted_pending)
+                .saturating_add(local_counted)
+        } else {
+            objs.iter()
+                .filter(|o| {
+                    !is_committed_datamap(&o.data_map)
+                        && !self
+                            .unverified_listed_pending
+                            .contains(&(bucket.to_string(), o.key.clone()))
+                })
+                .count() as u64
+        }
+    }
+
     pub fn local_multi_bucket_used_bytes(&self) -> u64 {
-        let active_used: u64 = self.objects.iter().map(|o| o.size_bytes).sum();
-        let inactive_used: u64 = self
+        let active_used = if !self.current_bucket.is_empty() {
+            self.bucket_used_bytes_from_slice(&self.current_bucket, &self.objects)
+        } else {
+            self.objects.iter().map(|o| o.size_bytes).sum()
+        };
+        let inactive_cached: u64 = self
             .bucket_objects
             .iter()
             .filter(|(b, _)| *b != &self.current_bucket)
-            .flat_map(|(_, objs)| objs.iter())
-            .map(|o| o.size_bytes)
+            .map(|(b, objs)| self.bucket_used_bytes_from_slice(b, objs))
             .sum();
-        active_used.saturating_add(inactive_used)
+        let inactive_evicted: u64 = self
+            .evicted_bucket_summaries
+            .iter()
+            .filter(|(b, _)| *b != &self.current_bucket && !self.bucket_objects.contains_key(*b))
+            .map(|(_, s)| s.used_bytes)
+            .sum();
+        active_used
+            .saturating_add(inactive_cached)
+            .saturating_add(inactive_evicted)
     }
 
     pub fn local_multi_bucket_pending_uploads(&self) -> u64 {
-        let active_pending = self
-            .objects
-            .iter()
-            .filter(|o| !is_committed_datamap(&o.data_map))
-            .count() as u64;
-        let inactive_pending = self
+        let active_pending = if !self.current_bucket.is_empty() {
+            self.bucket_total_pending_from_slice(&self.current_bucket, &self.objects)
+        } else {
+            self.objects
+                .iter()
+                .filter(|o| !is_committed_datamap(&o.data_map))
+                .count() as u64
+        };
+        let inactive_cached: u64 = self
             .bucket_objects
             .iter()
             .filter(|(b, _)| *b != &self.current_bucket)
-            .flat_map(|(_, objs)| objs.iter())
-            .filter(|o| !is_committed_datamap(&o.data_map))
-            .count() as u64;
-        active_pending.saturating_add(inactive_pending)
+            .map(|(b, objs)| self.bucket_total_pending_from_slice(b, objs))
+            .sum();
+        let inactive_evicted: u64 = self
+            .evicted_bucket_summaries
+            .iter()
+            .filter(|(b, _)| *b != &self.current_bucket && !self.bucket_objects.contains_key(*b))
+            .map(|(_, s)| s.total_pending)
+            .sum();
+        active_pending
+            .saturating_add(inactive_cached)
+            .saturating_add(inactive_evicted)
     }
 
     pub fn local_counted_pending_uploads(&self) -> u64 {
         let active_bucket = &self.current_bucket;
-        let active_pending = self
-            .objects
-            .iter()
-            .filter(|o| {
-                !is_committed_datamap(&o.data_map)
-                    && !self
-                        .unverified_listed_pending
-                        .contains(&(active_bucket.clone(), o.key.clone()))
-            })
-            .count() as u64;
-        let inactive_pending = self
+        let active_pending = if !active_bucket.is_empty() {
+            self.bucket_counted_pending_from_slice(active_bucket, &self.objects)
+        } else {
+            self.objects
+                .iter()
+                .filter(|o| {
+                    !is_committed_datamap(&o.data_map)
+                        && !self
+                            .unverified_listed_pending
+                            .contains(&(active_bucket.clone(), o.key.clone()))
+                })
+                .count() as u64
+        };
+        let inactive_cached: u64 = self
             .bucket_objects
             .iter()
             .filter(|(b, _)| *b != active_bucket)
-            .flat_map(|(b, objs)| objs.iter().map(move |o| (b, o)))
-            .filter(|(b, o)| {
-                !is_committed_datamap(&o.data_map)
-                    && !self
-                        .unverified_listed_pending
-                        .contains(&((*b).clone(), o.key.clone()))
-            })
-            .count() as u64;
-        active_pending.saturating_add(inactive_pending)
+            .map(|(b, objs)| self.bucket_counted_pending_from_slice(b, objs))
+            .sum();
+        let inactive_evicted: u64 = self
+            .evicted_bucket_summaries
+            .iter()
+            .filter(|(b, _)| *b != active_bucket && !self.bucket_objects.contains_key(*b))
+            .map(|(_, s)| s.counted_pending)
+            .sum();
+        active_pending
+            .saturating_add(inactive_cached)
+            .saturating_add(inactive_evicted)
+    }
+
+    fn total_unverified_pending_uploads(&self) -> u64 {
+        self.local_multi_bucket_pending_uploads()
+            .saturating_sub(self.local_counted_pending_uploads())
     }
 
     pub fn all_buckets_tracked(&self) -> bool {
         self.buckets.is_empty()
-            || self
-                .buckets
-                .iter()
-                .all(|b| b == &self.current_bucket || self.bucket_objects.contains_key(b))
+            || self.buckets.iter().all(|b| {
+                !self.evicted_bucket_summaries.contains_key(b)
+                    && (b == &self.current_bucket || self.bucket_objects.contains_key(b))
+            })
+    }
+
+    fn all_buckets_known(&self) -> bool {
+        self.buckets.is_empty()
+            || self.buckets.iter().all(|b| {
+                b == &self.current_bucket
+                    || self.bucket_objects.contains_key(b)
+                    || self.evicted_bucket_summaries.contains_key(b)
+            })
     }
 
     pub fn clear_pre_metrics_tracking(&mut self) {
         self.unverified_pre_metrics_bytes.clear();
         self.pending_pre_metrics_bytes.clear();
+        self.unverified_evicted_pre_metrics_bytes.clear();
+        self.pending_evicted_pre_metrics_bytes.clear();
     }
 
     pub fn prepare_pre_metrics_for_snapshot(
@@ -243,9 +411,122 @@ impl BucketCatalogStore {
                 for o in &self.objects {
                     target_map.insert((active.clone(), o.key.clone()), o.size_bytes);
                 }
+                if let Some(evicted) = self.evicted_bucket_summaries.get(&active) {
+                    let evicted_map = if objects_listed {
+                        &mut self.unverified_evicted_pre_metrics_bytes
+                    } else {
+                        &mut self.pending_evicted_pre_metrics_bytes
+                    };
+                    evicted_map.insert(active, evicted.used_bytes);
+                }
             }
-        } else if objects_listed && !self.pending_pre_metrics_bytes.is_empty() {
+        } else if objects_listed
+            && (!self.pending_pre_metrics_bytes.is_empty()
+                || !self.pending_evicted_pre_metrics_bytes.is_empty())
+        {
             self.unverified_pre_metrics_bytes = std::mem::take(&mut self.pending_pre_metrics_bytes);
+            self.unverified_evicted_pre_metrics_bytes =
+                std::mem::take(&mut self.pending_evicted_pre_metrics_bytes);
+        }
+    }
+
+    fn rebuild_active_object_index(&mut self) {
+        self.active_object_index.clear();
+        self.active_object_index.reserve(self.objects.len());
+        for (idx, obj) in self.objects.iter().enumerate() {
+            self.active_object_index.insert(obj.key.clone(), idx);
+        }
+    }
+
+    fn touch_inactive_bucket_lru(&mut self, bucket: &str) {
+        self.inactive_bucket_lru.retain(|b| b != bucket);
+        self.inactive_bucket_lru.push_back(bucket.to_string());
+    }
+
+    fn remove_inactive_bucket(&mut self, bucket: &str) -> Option<Vec<ObjectMetadata>> {
+        self.inactive_bucket_lru.retain(|b| b != bucket);
+        self.bucket_objects.remove(bucket)
+    }
+
+    fn evict_inactive_buckets_if_needed(&mut self) {
+        let mut total_inactive_objects: usize = self.bucket_objects.values().map(Vec::len).sum();
+        while self.bucket_objects.len() > MAX_CACHED_INACTIVE_BUCKETS
+            || total_inactive_objects > MAX_CACHED_INACTIVE_OBJECTS
+        {
+            let Some(victim) = self.inactive_bucket_lru.pop_front() else {
+                break;
+            };
+            if victim == self.current_bucket {
+                continue;
+            }
+            if let Some(objs) = self.bucket_objects.remove(&victim) {
+                total_inactive_objects = total_inactive_objects.saturating_sub(objs.len());
+                let local_keys = self.post_eviction_local_keys.remove(&victim);
+                let mut remote_used = 0u64;
+                let mut local_used = 0u64;
+                let mut remote_total_pending = 0u64;
+                let mut local_total_pending = 0u64;
+                let mut remote_counted_pending = 0u64;
+                let mut local_counted_pending = 0u64;
+                for o in &objs {
+                    let is_local = local_keys
+                        .as_ref()
+                        .is_some_and(|keys| keys.contains(&o.key));
+                    let is_pending = !is_committed_datamap(&o.data_map);
+                    let is_counted = is_pending
+                        && !self
+                            .unverified_listed_pending
+                            .contains(&(victim.clone(), o.key.clone()));
+                    if is_local {
+                        local_used = local_used.saturating_add(o.size_bytes);
+                        if is_pending {
+                            local_total_pending = local_total_pending.saturating_add(1);
+                        }
+                        if is_counted {
+                            local_counted_pending = local_counted_pending.saturating_add(1);
+                        }
+                    } else {
+                        remote_used = remote_used.saturating_add(o.size_bytes);
+                        if is_pending {
+                            remote_total_pending = remote_total_pending.saturating_add(1);
+                        }
+                        if is_counted {
+                            remote_counted_pending = remote_counted_pending.saturating_add(1);
+                        }
+                    }
+                }
+                if remote_used > 0
+                    || remote_total_pending > 0
+                    || remote_counted_pending > 0
+                    || local_used > 0
+                    || local_total_pending > 0
+                    || local_counted_pending > 0
+                    || self.evicted_bucket_summaries.contains_key(&victim)
+                {
+                    let entry = self
+                        .evicted_bucket_summaries
+                        .entry(victim.clone())
+                        .or_default();
+                    entry.used_bytes = entry.used_bytes.max(remote_used).saturating_add(local_used);
+                    entry.total_pending = entry
+                        .total_pending
+                        .max(remote_total_pending)
+                        .saturating_add(local_total_pending);
+                    entry.counted_pending = entry
+                        .counted_pending
+                        .max(remote_counted_pending)
+                        .saturating_add(local_counted_pending)
+                        .min(entry.total_pending);
+                }
+                self.overwritten_datamaps.retain(|(b, _), _| b != &victim);
+                self.unverified_listed_pending.retain(|(b, _)| b != &victim);
+                self.unverified_pre_metrics_bytes
+                    .retain(|(b, _), _| b != &victim);
+                self.pending_pre_metrics_bytes
+                    .retain(|(b, _), _| b != &victim);
+                self.unverified_evicted_pre_metrics_bytes.remove(&victim);
+                self.pending_evicted_pre_metrics_bytes.remove(&victim);
+            }
         }
     }
 
@@ -253,11 +534,17 @@ impl BucketCatalogStore {
     /// preserving the registered bucket catalog and `current_bucket`.
     pub fn clear_cached_objects(&mut self) {
         self.objects.clear();
+        self.active_object_index.clear();
         self.bucket_objects.clear();
+        self.inactive_bucket_lru.clear();
+        self.evicted_bucket_summaries.clear();
+        self.post_eviction_local_keys.clear();
         self.overwritten_datamaps.clear();
         self.unverified_listed_pending.clear();
         self.unverified_pre_metrics_bytes.clear();
         self.pending_pre_metrics_bytes.clear();
+        self.unverified_evicted_pre_metrics_bytes.clear();
+        self.pending_evicted_pre_metrics_bytes.clear();
         self.sync_seen_keys = None;
         self.sync_bucket.clear();
     }
@@ -291,12 +578,17 @@ impl BucketCatalogStore {
             }
             let prev_bucket = std::mem::replace(&mut self.current_bucket, new_bucket);
             let prev_objects = std::mem::take(&mut self.objects);
+            self.active_object_index.clear();
             let next_objects = self
-                .bucket_objects
-                .remove(&self.current_bucket)
+                .remove_inactive_bucket(&self.current_bucket.clone())
                 .unwrap_or_default();
             if !prev_bucket.is_empty() {
-                self.bucket_objects.insert(prev_bucket, prev_objects);
+                if !prev_objects.is_empty()
+                    || !self.evicted_bucket_summaries.contains_key(&prev_bucket)
+                {
+                    self.touch_inactive_bucket_lru(&prev_bucket);
+                    self.bucket_objects.insert(prev_bucket, prev_objects);
+                }
                 self.clear_pre_metrics_tracking();
             } else {
                 self.overwritten_datamaps.retain(|(b, _), _| !b.is_empty());
@@ -306,8 +598,15 @@ impl BucketCatalogStore {
                     .retain(|(b, _), _| !b.is_empty());
                 self.pending_pre_metrics_bytes
                     .retain(|(b, _), _| !b.is_empty());
+                self.unverified_evicted_pre_metrics_bytes
+                    .retain(|b, _| !b.is_empty());
+                self.pending_evicted_pre_metrics_bytes
+                    .retain(|b, _| !b.is_empty());
+                self.post_eviction_local_keys.remove("");
             }
             self.objects = next_objects;
+            self.rebuild_active_object_index();
+            self.evict_inactive_buckets_if_needed();
         }
         &self.current_bucket
     }
@@ -403,9 +702,12 @@ impl BucketCatalogStore {
         );
         let before_local = self.local_multi_bucket_used_bytes();
         let before_pending = self.local_counted_pending_uploads();
+        let before_unverified = self.total_unverified_pending_uploads();
         self.deleted_buckets.insert(trimmed_bucket.to_string());
         self.buckets.remove(pos);
-        self.bucket_objects.remove(trimmed_bucket);
+        self.remove_inactive_bucket(trimmed_bucket);
+        self.evicted_bucket_summaries.remove(trimmed_bucket);
+        self.post_eviction_local_keys.remove(trimmed_bucket);
         self.overwritten_datamaps
             .retain(|(b, _), _| b != trimmed_bucket);
         self.unverified_listed_pending
@@ -414,31 +716,35 @@ impl BucketCatalogStore {
             .retain(|(b, _), _| b != trimmed_bucket);
         self.pending_pre_metrics_bytes
             .retain(|(b, _), _| b != trimmed_bucket);
+        self.unverified_evicted_pre_metrics_bytes
+            .remove(trimmed_bucket);
+        self.pending_evicted_pre_metrics_bytes
+            .remove(trimmed_bucket);
         if self.sync_seen_keys.is_some() && self.sync_bucket == trimmed_bucket {
             self.sync_bucket = POISONED_SYNC_BUCKET.to_string();
         }
         if self.current_bucket == trimmed_bucket {
             self.objects.clear();
+            self.active_object_index.clear();
             let next_bucket = self.buckets.first().cloned().unwrap_or_default();
             self.current_bucket.clear();
             self.switch_active_bucket(next_bucket);
         }
         let after_local = self.local_multi_bucket_used_bytes();
         let after_pending = self.local_counted_pending_uploads();
+        let after_unverified = self.total_unverified_pending_uploads();
+        let resolved_unverified = before_unverified.saturating_sub(after_unverified);
         quota.adjust_local_quota_delta(before_local, after_local);
         quota.adjust_local_pending_delta(before_pending, after_pending);
+        quota.reconcile_resolved_unverified_pending(
+            before_pending,
+            after_pending,
+            resolved_unverified,
+            self.all_buckets_known(),
+            after_unverified as usize,
+            self.local_multi_bucket_pending_uploads(),
+        );
         Some(self.current_bucket.clone())
-    }
-
-    fn existing_objects_in_bucket_mut(
-        &mut self,
-        target_bucket: &str,
-    ) -> Option<&mut Vec<ObjectMetadata>> {
-        if self.current_bucket == target_bucket {
-            Some(&mut self.objects)
-        } else {
-            self.bucket_objects.get_mut(target_bucket)
-        }
     }
 
     fn objects_in_bucket_mut(&mut self, target_bucket: &str) -> Option<&mut Vec<ObjectMetadata>> {
@@ -451,6 +757,7 @@ impl BucketCatalogStore {
             if !self.buckets.iter().any(|b| b == target_bucket) {
                 self.buckets.push(target_bucket.to_string());
             }
+            self.touch_inactive_bucket_lru(target_bucket);
             Some(
                 self.bucket_objects
                     .entry(target_bucket.to_string())
@@ -484,14 +791,71 @@ impl BucketCatalogStore {
         if matching_keys.is_empty() {
             return;
         }
-        let unaccounted = p.saturating_sub(self.local_counted_pending_uploads());
-        let remaining_unverified = self
-            .unverified_listed_pending
-            .len()
-            .saturating_sub(matching_keys.len()) as u64;
+        let counted_before = self.local_counted_pending_uploads();
+        let total_unverified_before = self
+            .local_multi_bucket_pending_uploads()
+            .saturating_sub(counted_before);
+        let unaccounted = p.saturating_sub(counted_before);
+        let effective_promoted_count =
+            if let Some(evicted) = self.evicted_bucket_summaries.get(bucket) {
+                let matching_set: HashSet<&str> =
+                    matching_keys.iter().map(|(_, k)| k.as_str()).collect();
+                let local_keys = self.post_eviction_local_keys.get(bucket);
+                let mut remote_counted_before = 0u64;
+                let mut matching_remote_pending = 0u64;
+                if let Some(objs) = self.objects_in_bucket(bucket) {
+                    for o in objs {
+                        if !is_committed_datamap(&o.data_map)
+                            && !local_keys.is_some_and(|keys| keys.contains(&o.key))
+                        {
+                            if !self
+                                .unverified_listed_pending
+                                .contains(&(bucket.to_string(), o.key.clone()))
+                            {
+                                remote_counted_before = remote_counted_before.saturating_add(1);
+                            } else if matching_set.contains(o.key.as_str()) {
+                                matching_remote_pending = matching_remote_pending.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+                let before_remote = remote_counted_before.max(evicted.counted_pending);
+                let after_remote = remote_counted_before
+                    .saturating_add(matching_remote_pending)
+                    .max(evicted.counted_pending);
+                after_remote.saturating_sub(before_remote)
+            } else {
+                matching_keys.len() as u64
+            };
+        let remaining_unverified = total_unverified_before.saturating_sub(effective_promoted_count);
         let must_promote = unaccounted.saturating_sub(remaining_unverified) as usize;
         for pair in matching_keys.into_iter().take(must_promote) {
             self.unverified_listed_pending.remove(&pair);
+        }
+    }
+
+    fn deduct_remote_object_from_evicted_summary(
+        &mut self,
+        bucket: &str,
+        size_bytes: u64,
+        was_pending: bool,
+        was_counted_pending: bool,
+    ) {
+        if let Some(evicted) = self.evicted_bucket_summaries.get_mut(bucket) {
+            evicted.used_bytes = evicted.used_bytes.saturating_sub(size_bytes);
+            if was_pending {
+                evicted.total_pending = evicted.total_pending.saturating_sub(1);
+            }
+            if was_counted_pending {
+                evicted.counted_pending = evicted.counted_pending.saturating_sub(1);
+            }
+            evicted.counted_pending = evicted.counted_pending.min(evicted.total_pending);
+        }
+        if let Some(pre) = self.unverified_evicted_pre_metrics_bytes.get_mut(bucket) {
+            *pre = pre.saturating_sub(size_bytes);
+        }
+        if let Some(pre) = self.pending_evicted_pre_metrics_bytes.get_mut(bucket) {
+            *pre = pre.saturating_sub(size_bytes);
         }
     }
 
@@ -532,12 +896,82 @@ impl BucketCatalogStore {
         );
         let before_local = self.local_multi_bucket_used_bytes();
         let before_pending = self.local_counted_pending_uploads();
+        let before_unverified = self.total_unverified_pending_uploads();
+        let is_evicted_target = self.evicted_bucket_summaries.contains_key(target_bucket);
         let mut cleared_overwritten: Vec<String> = Vec::new();
         let mut recorded_overwritten: Vec<(String, String)> = Vec::new();
         let mut added_keys: Vec<String> = Vec::with_capacity(normalized_items.len());
+        let mut evicted_deductions: Vec<(u64, bool, bool)> = Vec::new();
 
-        {
+        let is_active_target = self.current_bucket == target_bucket;
+        if is_active_target {
+            for item in normalized_items {
+                let item_key = item.key.clone();
+                let item_committed = is_committed_datamap(&item.data_map);
+                let mut prev_committed_dm = None;
+                let mut prev_remote_for_evicted = None;
+                if let Some(&idx) = self.active_object_index.get(&item_key) {
+                    if is_committed_datamap(&self.objects[idx].data_map) {
+                        prev_committed_dm = Some(self.objects[idx].data_map.clone());
+                    } else if is_evicted_target
+                        && !self.is_post_eviction_local(target_bucket, &item_key)
+                    {
+                        let was_counted = !self
+                            .unverified_listed_pending
+                            .contains(&(target_bucket.to_string(), item_key.clone()));
+                        prev_remote_for_evicted =
+                            Some((self.objects[idx].size_bytes, true, was_counted));
+                    }
+                    if prev_remote_for_evicted.is_none()
+                        && is_evicted_target
+                        && !self.is_post_eviction_local(target_bucket, &item_key)
+                    {
+                        prev_remote_for_evicted =
+                            Some((self.objects[idx].size_bytes, false, false));
+                    }
+                    self.objects[idx] = item;
+                } else {
+                    let idx = self.objects.len();
+                    self.active_object_index.insert(item_key.clone(), idx);
+                    self.objects.push(item);
+                }
+                if is_evicted_target {
+                    if let Some(deduction) = prev_remote_for_evicted {
+                        evicted_deductions.push(deduction);
+                    }
+                    self.post_eviction_local_keys
+                        .entry(target_bucket.to_string())
+                        .or_default()
+                        .insert(item_key.clone());
+                }
+                if item_committed {
+                    recorded_overwritten.retain(|(k, _)| k != &item_key);
+                    cleared_overwritten.push(item_key.clone());
+                } else if let Some(old_dm) = prev_committed_dm {
+                    cleared_overwritten.retain(|k| k != &item_key);
+                    recorded_overwritten.retain(|(k, _)| k != &item_key);
+                    recorded_overwritten.push((item_key.clone(), old_dm));
+                }
+                added_keys.push(item_key);
+            }
+        } else {
+            let mut local_keys_for_target = if is_evicted_target {
+                self.post_eviction_local_keys
+                    .remove(target_bucket)
+                    .unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
+            let unverified_snapshot = if is_evicted_target {
+                Some(self.unverified_listed_pending.clone())
+            } else {
+                None
+            };
             let Some(target_objects) = self.objects_in_bucket_mut(target_bucket) else {
+                if is_evicted_target && !local_keys_for_target.is_empty() {
+                    self.post_eviction_local_keys
+                        .insert(target_bucket.to_string(), local_keys_for_target);
+                }
                 return 0;
             };
             let mut index: HashMap<String, usize> = target_objects
@@ -553,11 +987,26 @@ impl BucketCatalogStore {
                     if is_committed_datamap(&target_objects[idx].data_map) {
                         prev_committed_dm = Some(target_objects[idx].data_map.clone());
                     }
+                    if is_evicted_target && !local_keys_for_target.contains(&item_key) {
+                        let prev_pending = !is_committed_datamap(&target_objects[idx].data_map);
+                        let prev_counted = prev_pending
+                            && unverified_snapshot.as_ref().is_none_or(|set| {
+                                !set.contains(&(target_bucket.to_string(), item_key.clone()))
+                            });
+                        evicted_deductions.push((
+                            target_objects[idx].size_bytes,
+                            prev_pending,
+                            prev_counted,
+                        ));
+                    }
                     target_objects[idx] = item;
                 } else {
                     let idx = target_objects.len();
                     index.insert(item_key.clone(), idx);
                     target_objects.push(item);
+                }
+                if is_evicted_target {
+                    local_keys_for_target.insert(item_key.clone());
                 }
                 if item_committed {
                     recorded_overwritten.retain(|(k, _)| k != &item_key);
@@ -569,6 +1018,19 @@ impl BucketCatalogStore {
                 }
                 added_keys.push(item_key);
             }
+            if is_evicted_target && !local_keys_for_target.is_empty() {
+                self.post_eviction_local_keys
+                    .insert(target_bucket.to_string(), local_keys_for_target);
+            }
+        }
+
+        for (size_bytes, was_pending, was_counted_pending) in evicted_deductions {
+            self.deduct_remote_object_from_evicted_summary(
+                target_bucket,
+                size_bytes,
+                was_pending,
+                was_counted_pending,
+            );
         }
 
         let upserted_count = added_keys.len();
@@ -593,10 +1055,23 @@ impl BucketCatalogStore {
                 }
             }
         }
+        if !is_active_target {
+            self.evict_inactive_buckets_if_needed();
+        }
         let after_local = self.local_multi_bucket_used_bytes();
         let after_pending = self.local_counted_pending_uploads();
+        let after_unverified = self.total_unverified_pending_uploads();
+        let resolved_unverified = before_unverified.saturating_sub(after_unverified);
         quota.adjust_local_quota_delta(before_local, after_local);
         quota.adjust_local_pending_delta(before_pending, after_pending);
+        quota.reconcile_resolved_unverified_pending(
+            before_pending,
+            after_pending,
+            resolved_unverified,
+            self.all_buckets_known(),
+            after_unverified as usize,
+            self.local_multi_bucket_pending_uploads(),
+        );
         upserted_count
     }
 
@@ -618,17 +1093,81 @@ impl BucketCatalogStore {
         );
         let before_local = self.local_multi_bucket_used_bytes();
         let before_pending = self.local_counted_pending_uploads();
+        let before_unverified = self.total_unverified_pending_uploads();
+        let is_evicted_target = self.evicted_bucket_summaries.contains_key(target_bucket);
+        let mut evicted_deductions: Vec<(u64, bool, bool)> = Vec::new();
+        let mut inactive_now_empty = false;
         let removed_count = if self.current_bucket == target_bucket {
+            if is_evicted_target {
+                for o in &self.objects {
+                    if clean_keys.contains(&o.key)
+                        && !self.is_post_eviction_local(target_bucket, &o.key)
+                    {
+                        let is_pending = !is_committed_datamap(&o.data_map);
+                        let is_counted = is_pending
+                            && !self
+                                .unverified_listed_pending
+                                .contains(&(target_bucket.to_string(), o.key.clone()));
+                        evicted_deductions.push((o.size_bytes, is_pending, is_counted));
+                    }
+                }
+            }
             let initial_len = self.objects.len();
             self.objects.retain(|o| !clean_keys.contains(&o.key));
-            initial_len - self.objects.len()
-        } else if let Some(objs) = self.bucket_objects.get_mut(target_bucket) {
-            let initial_len = objs.len();
-            objs.retain(|o| !clean_keys.contains(&o.key));
-            initial_len - objs.len()
+            let removed = initial_len - self.objects.len();
+            if removed > 0 {
+                self.rebuild_active_object_index();
+            }
+            removed
         } else {
-            0
+            let local_keys = self.post_eviction_local_keys.get(target_bucket).cloned();
+            let unverified_snapshot = if is_evicted_target {
+                Some(self.unverified_listed_pending.clone())
+            } else {
+                None
+            };
+            if let Some(objs) = self.bucket_objects.get_mut(target_bucket) {
+                if is_evicted_target {
+                    for o in objs.iter() {
+                        if clean_keys.contains(&o.key)
+                            && !local_keys
+                                .as_ref()
+                                .is_some_and(|keys| keys.contains(&o.key))
+                        {
+                            let is_pending = !is_committed_datamap(&o.data_map);
+                            let is_counted = is_pending
+                                && unverified_snapshot.as_ref().is_none_or(|set| {
+                                    !set.contains(&(target_bucket.to_string(), o.key.clone()))
+                                });
+                            evicted_deductions.push((o.size_bytes, is_pending, is_counted));
+                        }
+                    }
+                }
+                let initial_len = objs.len();
+                objs.retain(|o| !clean_keys.contains(&o.key));
+                inactive_now_empty = objs.is_empty();
+                initial_len - objs.len()
+            } else {
+                0
+            }
         };
+        for (size_bytes, was_pending, was_counted_pending) in evicted_deductions {
+            self.deduct_remote_object_from_evicted_summary(
+                target_bucket,
+                size_bytes,
+                was_pending,
+                was_counted_pending,
+            );
+        }
+        if inactive_now_empty && is_evicted_target {
+            self.remove_inactive_bucket(target_bucket);
+        }
+        if let Some(local_keys) = self.post_eviction_local_keys.get_mut(target_bucket) {
+            local_keys.retain(|k| !clean_keys.contains(k));
+            if local_keys.is_empty() {
+                self.post_eviction_local_keys.remove(target_bucket);
+            }
+        }
         self.overwritten_datamaps
             .retain(|(b, k), _| b != target_bucket || !clean_keys.contains(k));
         self.unverified_listed_pending
@@ -644,8 +1183,18 @@ impl BucketCatalogStore {
         }
         let after_local = self.local_multi_bucket_used_bytes();
         let after_pending = self.local_counted_pending_uploads();
+        let after_unverified = self.total_unverified_pending_uploads();
+        let resolved_unverified = before_unverified.saturating_sub(after_unverified);
         quota.adjust_local_quota_delta(before_local, after_local);
         quota.adjust_local_pending_delta(before_pending, after_pending);
+        quota.reconcile_resolved_unverified_pending(
+            before_pending,
+            after_pending,
+            resolved_unverified,
+            self.all_buckets_known(),
+            after_unverified as usize,
+            self.local_multi_bucket_pending_uploads(),
+        );
         removed_count
     }
 
@@ -670,17 +1219,81 @@ impl BucketCatalogStore {
         );
         let before_local = self.local_multi_bucket_used_bytes();
         let before_pending = self.local_counted_pending_uploads();
+        let before_unverified = self.total_unverified_pending_uploads();
+        let is_evicted_target = self.evicted_bucket_summaries.contains_key(target_bucket);
+        let mut evicted_deductions: Vec<(u64, bool, bool)> = Vec::new();
+        let mut inactive_now_empty = false;
         let removed_count = if self.current_bucket == target_bucket {
+            if is_evicted_target {
+                for o in &self.objects {
+                    if o.key.starts_with(clean_prefix)
+                        && !self.is_post_eviction_local(target_bucket, &o.key)
+                    {
+                        let is_pending = !is_committed_datamap(&o.data_map);
+                        let is_counted = is_pending
+                            && !self
+                                .unverified_listed_pending
+                                .contains(&(target_bucket.to_string(), o.key.clone()));
+                        evicted_deductions.push((o.size_bytes, is_pending, is_counted));
+                    }
+                }
+            }
             let initial_len = self.objects.len();
             self.objects.retain(|o| !o.key.starts_with(clean_prefix));
-            initial_len - self.objects.len()
-        } else if let Some(objs) = self.bucket_objects.get_mut(target_bucket) {
-            let initial_len = objs.len();
-            objs.retain(|o| !o.key.starts_with(clean_prefix));
-            initial_len - objs.len()
+            let removed = initial_len - self.objects.len();
+            if removed > 0 {
+                self.rebuild_active_object_index();
+            }
+            removed
         } else {
-            0
+            let local_keys = self.post_eviction_local_keys.get(target_bucket).cloned();
+            let unverified_snapshot = if is_evicted_target {
+                Some(self.unverified_listed_pending.clone())
+            } else {
+                None
+            };
+            if let Some(objs) = self.bucket_objects.get_mut(target_bucket) {
+                if is_evicted_target {
+                    for o in objs.iter() {
+                        if o.key.starts_with(clean_prefix)
+                            && !local_keys
+                                .as_ref()
+                                .is_some_and(|keys| keys.contains(&o.key))
+                        {
+                            let is_pending = !is_committed_datamap(&o.data_map);
+                            let is_counted = is_pending
+                                && unverified_snapshot.as_ref().is_none_or(|set| {
+                                    !set.contains(&(target_bucket.to_string(), o.key.clone()))
+                                });
+                            evicted_deductions.push((o.size_bytes, is_pending, is_counted));
+                        }
+                    }
+                }
+                let initial_len = objs.len();
+                objs.retain(|o| !o.key.starts_with(clean_prefix));
+                inactive_now_empty = objs.is_empty();
+                initial_len - objs.len()
+            } else {
+                0
+            }
         };
+        for (size_bytes, was_pending, was_counted_pending) in evicted_deductions {
+            self.deduct_remote_object_from_evicted_summary(
+                target_bucket,
+                size_bytes,
+                was_pending,
+                was_counted_pending,
+            );
+        }
+        if inactive_now_empty && is_evicted_target {
+            self.remove_inactive_bucket(target_bucket);
+        }
+        if let Some(local_keys) = self.post_eviction_local_keys.get_mut(target_bucket) {
+            local_keys.retain(|k| !k.starts_with(clean_prefix));
+            if local_keys.is_empty() {
+                self.post_eviction_local_keys.remove(target_bucket);
+            }
+        }
         self.overwritten_datamaps
             .retain(|(b, k), _| b != target_bucket || !k.starts_with(clean_prefix));
         self.unverified_listed_pending
@@ -696,14 +1309,28 @@ impl BucketCatalogStore {
         }
         let after_local = self.local_multi_bucket_used_bytes();
         let after_pending = self.local_counted_pending_uploads();
+        let after_unverified = self.total_unverified_pending_uploads();
+        let resolved_unverified = before_unverified.saturating_sub(after_unverified);
         quota.adjust_local_quota_delta(before_local, after_local);
         quota.adjust_local_pending_delta(before_pending, after_pending);
+        quota.reconcile_resolved_unverified_pending(
+            before_pending,
+            after_pending,
+            resolved_unverified,
+            self.all_buckets_known(),
+            after_unverified as usize,
+            self.local_multi_bucket_pending_uploads(),
+        );
         removed_count
     }
 
     pub fn begin_page_sync(&mut self) {
         if !self.pending_pre_metrics_bytes.is_empty() {
             self.unverified_pre_metrics_bytes = std::mem::take(&mut self.pending_pre_metrics_bytes);
+        }
+        if !self.pending_evicted_pre_metrics_bytes.is_empty() {
+            self.unverified_evicted_pre_metrics_bytes =
+                std::mem::take(&mut self.pending_evicted_pre_metrics_bytes);
         }
         self.sync_seen_keys = Some(HashSet::new());
         self.sync_bucket = self.current_bucket.clone();
@@ -727,8 +1354,9 @@ impl BucketCatalogStore {
         if let Some(seen) = self.sync_seen_keys.take() {
             // Never prune if the active bucket changed mid-sync or the stream failed.
             if complete && sync_bucket == self.current_bucket {
-                self.prune_unseen_in_active_bucket(|k| seen.contains(k), true, quota);
+                self.prune_unseen_in_active_bucket(|k| seen.contains(k), true, true, quota);
                 self.unverified_pre_metrics_bytes.clear();
+                self.unverified_evicted_pre_metrics_bytes.clear();
             }
         }
         self.objects.len()
@@ -749,12 +1377,18 @@ impl BucketCatalogStore {
         if objects_listed {
             let remote_keys: HashSet<String> =
                 normalized_objects.iter().map(|o| o.key.clone()).collect();
-            self.prune_unseen_in_active_bucket(|k| remote_keys.contains(k), adjust_pending, quota);
+            self.prune_unseen_in_active_bucket(
+                |k| remote_keys.contains(k),
+                adjust_pending,
+                false,
+                quota,
+            );
         }
 
         self.merge_normalized_remote_records(normalized_objects, adjust_pending, quota);
 
         if objects_listed {
+            self.reconcile_and_remove_active_evicted_summary(adjust_pending, quota);
             self.clear_pre_metrics_tracking();
         }
         self.objects.len()
@@ -774,10 +1408,111 @@ impl BucketCatalogStore {
             .collect()
     }
 
+    fn clear_active_evicted_summary_for_reconcile(
+        &mut self,
+        active_bucket: &str,
+        adjust_pending: bool,
+    ) -> (u64, u64) {
+        let Some(evicted) = self.evicted_bucket_summaries.remove(active_bucket) else {
+            self.unverified_evicted_pre_metrics_bytes
+                .remove(active_bucket);
+            self.post_eviction_local_keys.remove(active_bucket);
+            return (0, 0);
+        };
+        let local_keys = self.post_eviction_local_keys.remove(active_bucket);
+        let remote_used_after: u64 = self
+            .objects
+            .iter()
+            .filter(|o| {
+                !local_keys
+                    .as_ref()
+                    .is_some_and(|keys| keys.contains(&o.key))
+            })
+            .map(|o| o.size_bytes)
+            .sum();
+        let evicted_unverified_pruned = self
+            .unverified_evicted_pre_metrics_bytes
+            .remove(active_bucket)
+            .map(|evicted_pre| {
+                remote_used_after.max(evicted.used_bytes).saturating_sub(
+                    remote_used_after.max(evicted.used_bytes.saturating_sub(evicted_pre)),
+                )
+            })
+            .unwrap_or(0);
+        let resolved_evicted_unverified = if adjust_pending {
+            if evicted.counted_pending > 0 {
+                let mut promotable: Vec<String> = self
+                    .unverified_listed_pending
+                    .iter()
+                    .filter(|(b, _)| b == active_bucket)
+                    .map(|(_, k)| k.clone())
+                    .collect();
+                promotable.sort();
+                for k in promotable
+                    .into_iter()
+                    .take(evicted.counted_pending as usize)
+                {
+                    self.unverified_listed_pending
+                        .remove(&(active_bucket.to_string(), k));
+                }
+            }
+            let remaining_unverified_in_active = self
+                .unverified_listed_pending
+                .iter()
+                .filter(|(b, _)| b == active_bucket)
+                .count() as u64;
+            let evicted_unverified = evicted
+                .total_pending
+                .saturating_sub(evicted.counted_pending);
+            evicted_unverified.saturating_sub(remaining_unverified_in_active)
+        } else {
+            0
+        };
+        (evicted_unverified_pruned, resolved_evicted_unverified)
+    }
+
+    fn reconcile_and_remove_active_evicted_summary(
+        &mut self,
+        adjust_pending: bool,
+        quota: &mut QuotaTracker,
+    ) {
+        let active_bucket = self.current_bucket.clone();
+        if !self.evicted_bucket_summaries.contains_key(&active_bucket) {
+            self.unverified_evicted_pre_metrics_bytes
+                .remove(&active_bucket);
+            self.post_eviction_local_keys.remove(&active_bucket);
+            return;
+        }
+        let before_local = self.local_multi_bucket_used_bytes();
+        let before_pending = self.local_counted_pending_uploads();
+        let (unverified_pruned_bytes, resolved_evicted_unverified) =
+            self.clear_active_evicted_summary_for_reconcile(&active_bucket, adjust_pending);
+        let after_local = self.local_multi_bucket_used_bytes();
+        let after_pending = self.local_counted_pending_uploads();
+        quota.adjust_local_quota_delta(
+            before_local.saturating_sub(unverified_pruned_bytes),
+            after_local,
+        );
+        if adjust_pending {
+            quota.adjust_local_pending_delta(before_pending, after_pending);
+            if resolved_evicted_unverified > 0 {
+                quota.reconcile_resolved_unverified_pending(
+                    before_pending,
+                    after_pending,
+                    resolved_evicted_unverified,
+                    self.all_buckets_known(),
+                    self.total_unverified_pending_uploads() as usize,
+                    self.local_multi_bucket_pending_uploads(),
+                );
+            }
+        }
+    }
+
     fn prune_unseen_in_active_bucket<F>(
         &mut self,
         keep_key: F,
         adjust_pending: bool,
+        clear_evicted_summary: bool,
         quota: &mut QuotaTracker,
     ) where
         F: Fn(&str) -> bool,
@@ -804,24 +1539,81 @@ impl BucketCatalogStore {
 
         let before_local = self.local_multi_bucket_used_bytes();
         let before_pending = self.local_counted_pending_uploads();
-        let mut unverified_pruned_bytes = 0u64;
+        let evicted_before = self
+            .evicted_bucket_summaries
+            .get(&active_bucket)
+            .map(|e| e.used_bytes);
+        let mut remote_before = 0u64;
+        let mut remote_pruned_unverified = 0u64;
+        let mut local_pruned_unverified = 0u64;
         for o in &self.objects {
+            let is_local = self.is_post_eviction_local(&active_bucket, &o.key);
+            if !is_local {
+                remote_before = remote_before.saturating_add(o.size_bytes);
+            }
             if !keep_key(&o.key) {
                 if let Some(&pre_bytes) = self
                     .unverified_pre_metrics_bytes
                     .get(&(active_bucket.clone(), o.key.clone()))
                 {
-                    unverified_pruned_bytes = unverified_pruned_bytes.saturating_add(pre_bytes);
+                    if is_local {
+                        local_pruned_unverified = local_pruned_unverified.saturating_add(pre_bytes);
+                    } else {
+                        remote_pruned_unverified =
+                            remote_pruned_unverified.saturating_add(pre_bytes);
+                    }
                 }
             }
         }
+        let initial_len = self.objects.len();
         self.objects.retain(|o| keep_key(&o.key));
+        if self.objects.len() != initial_len {
+            self.rebuild_active_object_index();
+        }
+        if let Some(local_keys) = self.post_eviction_local_keys.get_mut(&active_bucket) {
+            local_keys.retain(|k| keep_key(k));
+            if local_keys.is_empty() {
+                self.post_eviction_local_keys.remove(&active_bucket);
+            }
+        }
         self.overwritten_datamaps
             .retain(|(b, k), _| b != &active_bucket || keep_key(k));
         self.unverified_listed_pending
             .retain(|(b, k)| b != &active_bucket || keep_key(k));
         self.unverified_pre_metrics_bytes
             .retain(|(b, k), _| b != &active_bucket || keep_key(k));
+
+        let mut resolved_evicted_unverified = 0u64;
+        let unverified_pruned_bytes = if clear_evicted_summary {
+            let evicted_pre = self
+                .unverified_evicted_pre_metrics_bytes
+                .get(&active_bucket)
+                .copied()
+                .unwrap_or(0);
+            let (_, resolved_evicted) =
+                self.clear_active_evicted_summary_for_reconcile(&active_bucket, adjust_pending);
+            resolved_evicted_unverified = resolved_evicted;
+            let evicted_before_val = evicted_before.unwrap_or(0);
+            let remote_evicted_unverified_pruned =
+                remote_before.max(evicted_before_val).saturating_sub(
+                    remote_before
+                        .saturating_sub(remote_pruned_unverified)
+                        .max(evicted_before_val.saturating_sub(evicted_pre)),
+                );
+            remote_evicted_unverified_pruned.saturating_add(local_pruned_unverified)
+        } else if let Some(evicted_before_val) = evicted_before {
+            // While `evicted_bucket_summaries[active_bucket]` remains in place (until
+            // `reconcile_and_remove_active_evicted_summary`), only remote unverified bytes
+            // above the `evicted.used_bytes` floor reduced `before_local -> after_local`.
+            let remote_unverified_pruned = remote_before.max(evicted_before_val).saturating_sub(
+                remote_before
+                    .saturating_sub(remote_pruned_unverified)
+                    .max(evicted_before_val),
+            );
+            remote_unverified_pruned.saturating_add(local_pruned_unverified)
+        } else {
+            remote_pruned_unverified.saturating_add(local_pruned_unverified)
+        };
 
         let after_local = self.local_multi_bucket_used_bytes();
         let after_pending = self.local_counted_pending_uploads();
@@ -831,6 +1623,16 @@ impl BucketCatalogStore {
         );
         if adjust_pending {
             quota.adjust_local_pending_delta(before_pending, after_pending);
+            if resolved_evicted_unverified > 0 {
+                quota.reconcile_resolved_unverified_pending(
+                    before_pending,
+                    after_pending,
+                    resolved_evicted_unverified,
+                    self.all_buckets_known(),
+                    self.total_unverified_pending_uploads() as usize,
+                    self.local_multi_bucket_pending_uploads(),
+                );
+            }
         }
     }
 
@@ -846,12 +1648,21 @@ impl BucketCatalogStore {
         let active_bucket = self.current_bucket.clone();
         let before_pending = self.local_counted_pending_uploads();
         let mut resolved_unverified_count = 0u64;
-        let mut index: HashMap<String, usize> = self
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(i, o)| (o.key.clone(), i))
-            .collect();
+        let evicted_used_opt = self
+            .evicted_bucket_summaries
+            .get(&active_bucket)
+            .map(|e| e.used_bytes);
+        let mut remote_used_pre_existing = if evicted_used_opt.is_some() {
+            let local_keys = self.post_eviction_local_keys.get(&active_bucket);
+            self.objects
+                .iter()
+                .filter(|o| !local_keys.is_some_and(|keys| keys.contains(&o.key)))
+                .map(|o| o.size_bytes)
+                .sum()
+        } else {
+            0
+        };
+        let mut newly_inserted_remote: HashSet<String> = HashSet::new();
 
         for mut rec in normalized_objects {
             let rec_key = rec.key.clone();
@@ -865,7 +1676,7 @@ impl BucketCatalogStore {
                 .remove(&(active_bucket.clone(), rec_key.clone()))
                 .is_some();
 
-            if let Some(&idx) = index.get(&rec_key) {
+            if let Some(&idx) = self.active_object_index.get(&rec_key) {
                 let prev_size_bytes = self.objects[idx].size_bytes;
                 let prev_committed = if is_committed_datamap(&self.objects[idx].data_map) {
                     Some((prev_size_bytes, self.objects[idx].data_map.clone()))
@@ -905,8 +1716,25 @@ impl BucketCatalogStore {
                     existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
                 }
                 let now_committed = is_committed_datamap(&existing.data_map);
-                if !had_pre_metrics && size_changed {
-                    quota.adjust_local_quota_delta(prev_size_bytes, new_size_bytes);
+                if size_changed {
+                    if let Some(evicted_used) = evicted_used_opt {
+                        if self.is_post_eviction_local(&active_bucket, &rec_key) {
+                            if !had_pre_metrics {
+                                quota.adjust_local_quota_delta(prev_size_bytes, new_size_bytes);
+                            }
+                        } else if !newly_inserted_remote.contains(&rec_key) {
+                            let before_remote_eff = remote_used_pre_existing.max(evicted_used);
+                            remote_used_pre_existing = remote_used_pre_existing
+                                .saturating_sub(prev_size_bytes)
+                                .saturating_add(new_size_bytes);
+                            let after_remote_eff = remote_used_pre_existing.max(evicted_used);
+                            if !had_pre_metrics {
+                                quota.adjust_local_quota_delta(before_remote_eff, after_remote_eff);
+                            }
+                        }
+                    } else if !had_pre_metrics {
+                        quota.adjust_local_quota_delta(prev_size_bytes, new_size_bytes);
+                    }
                 }
                 if now_committed {
                     self.overwritten_datamaps
@@ -945,7 +1773,10 @@ impl BucketCatalogStore {
                     self.unverified_listed_pending
                         .insert((active_bucket.clone(), rec_key.clone()));
                 }
-                index.insert(rec_key, self.objects.len());
+                if evicted_used_opt.is_some() {
+                    newly_inserted_remote.insert(rec_key.clone());
+                }
+                self.active_object_index.insert(rec_key, self.objects.len());
                 self.objects.push(rec);
             }
         }
@@ -957,8 +1788,8 @@ impl BucketCatalogStore {
                 before_pending,
                 after_pending,
                 resolved_unverified_count,
-                self.all_buckets_tracked(),
-                self.unverified_listed_pending.len(),
+                self.all_buckets_known(),
+                self.total_unverified_pending_uploads() as usize,
                 self.local_multi_bucket_pending_uploads(),
             );
         }
@@ -973,12 +1804,115 @@ impl BucketCatalogStore {
         if target_bucket.trim().is_empty() {
             return 0;
         }
+        let stale_datamaps = self.overwritten_datamaps.clone();
+        let is_active_target = self.current_bucket == target_bucket;
+        let promotable_keys: Vec<String> = {
+            let mut keys = Vec::new();
+            for upd in &updates {
+                let clean_key = normalize_object_key(&upd.key).to_string();
+                let candidate_dm = if is_committed_datamap(&upd.data_map) {
+                    normalize_manifest_datamap(&upd.data_map)
+                } else {
+                    upd.data_map.clone()
+                };
+                if !is_committed_datamap(&candidate_dm) {
+                    continue;
+                }
+                if stale_datamaps
+                    .get(&(target_bucket.to_string(), clean_key.clone()))
+                    .is_some_and(|old_dm| old_dm == &candidate_dm || old_dm == &upd.data_map)
+                {
+                    continue;
+                }
+                let existing_obj = if is_active_target {
+                    self.active_object_index
+                        .get(&clean_key)
+                        .map(|&idx| &self.objects[idx])
+                } else {
+                    self.bucket_objects
+                        .get(target_bucket)
+                        .and_then(|objs| objs.iter().find(|o| o.key == clean_key))
+                };
+                if let Some(obj) = existing_obj {
+                    if (upd.size_bytes > 0 && obj.size_bytes != upd.size_bytes)
+                        || (upd.last_modified_epoch_ms > 0
+                            && obj.last_modified_epoch_ms > upd.last_modified_epoch_ms)
+                    {
+                        continue;
+                    }
+                    if !is_committed_datamap(&obj.data_map) {
+                        keys.push(clean_key);
+                    }
+                }
+            }
+            keys
+        };
+        let all_buckets_known = self.all_buckets_known();
+        if !promotable_keys.is_empty() && all_buckets_known {
+            self.promote_unverified_pending_keys(
+                target_bucket,
+                promotable_keys.iter().map(String::as_str),
+                quota,
+            );
+        }
+
         let before_pending = self.local_counted_pending_uploads();
+        let is_evicted_target = self.evicted_bucket_summaries.contains_key(target_bucket);
         let mut updated_count = 0;
         let mut cleared_overwritten: Vec<String> = Vec::new();
-        let stale_datamaps = self.overwritten_datamaps.clone();
+        let mut evicted_pending_deductions: Vec<bool> = Vec::new();
 
-        if let Some(target_objects) = self.existing_objects_in_bucket_mut(target_bucket) {
+        if is_active_target {
+            for upd in updates {
+                let clean_key = normalize_object_key(&upd.key).to_string();
+                let candidate_dm = if is_committed_datamap(&upd.data_map) {
+                    normalize_manifest_datamap(&upd.data_map)
+                } else {
+                    upd.data_map.clone()
+                };
+                if stale_datamaps
+                    .get(&(target_bucket.to_string(), clean_key.clone()))
+                    .is_some_and(|old_dm| old_dm == &candidate_dm || old_dm == &upd.data_map)
+                {
+                    continue;
+                }
+                if let Some(&idx) = self.active_object_index.get(&clean_key) {
+                    let (was_committed, now_committed) = {
+                        let obj = &mut self.objects[idx];
+                        if (upd.size_bytes > 0 && obj.size_bytes != upd.size_bytes)
+                            || (upd.last_modified_epoch_ms > 0
+                                && obj.last_modified_epoch_ms > upd.last_modified_epoch_ms)
+                        {
+                            continue;
+                        }
+                        let was_committed = is_committed_datamap(&obj.data_map);
+                        obj.data_map = candidate_dm;
+                        if upd.batch_offset > 0 {
+                            obj.batch_offset = upd.batch_offset;
+                        }
+                        if upd.file_length > 0 {
+                            obj.file_length = upd.file_length;
+                        }
+                        (was_committed, is_committed_datamap(&obj.data_map))
+                    };
+                    if now_committed {
+                        if !was_committed
+                            && is_evicted_target
+                            && !self.is_post_eviction_local(target_bucket, &clean_key)
+                        {
+                            let was_counted_pending = !self
+                                .unverified_listed_pending
+                                .contains(&(target_bucket.to_string(), clean_key.clone()));
+                            evicted_pending_deductions.push(was_counted_pending);
+                        }
+                        cleared_overwritten.push(clean_key);
+                    }
+                    updated_count += 1;
+                }
+            }
+        } else if let Some(target_objects) = self.bucket_objects.get_mut(target_bucket) {
+            let local_keys = self.post_eviction_local_keys.get(target_bucket);
+            let unverified_pending = &self.unverified_listed_pending;
             for upd in updates {
                 let clean_key = normalize_object_key(&upd.key).to_string();
                 let candidate_dm = if is_committed_datamap(&upd.data_map) {
@@ -999,6 +1933,7 @@ impl BucketCatalogStore {
                     {
                         continue;
                     }
+                    let was_committed = is_committed_datamap(&obj.data_map);
                     obj.data_map = candidate_dm;
                     if upd.batch_offset > 0 {
                         obj.batch_offset = upd.batch_offset;
@@ -1007,11 +1942,28 @@ impl BucketCatalogStore {
                         obj.file_length = upd.file_length;
                     }
                     if is_committed_datamap(&obj.data_map) {
+                        if !was_committed
+                            && is_evicted_target
+                            && !local_keys.is_some_and(|keys| keys.contains(&clean_key))
+                        {
+                            let was_counted_pending = !unverified_pending
+                                .contains(&(target_bucket.to_string(), clean_key.clone()));
+                            evicted_pending_deductions.push(was_counted_pending);
+                        }
                         cleared_overwritten.push(clean_key);
                     }
                     updated_count += 1;
                 }
             }
+        }
+
+        for was_counted_pending in evicted_pending_deductions {
+            self.deduct_remote_object_from_evicted_summary(
+                target_bucket,
+                0,
+                true,
+                was_counted_pending,
+            );
         }
 
         let mut resolved_unverified_count = 0u64;
@@ -1032,8 +1984,8 @@ impl BucketCatalogStore {
             before_pending,
             after_pending,
             resolved_unverified_count,
-            self.all_buckets_tracked(),
-            self.unverified_listed_pending.len(),
+            self.all_buckets_known(),
+            self.total_unverified_pending_uploads() as usize,
             self.local_multi_bucket_pending_uploads(),
         );
         quota.raise_pending_floor(after_pending);
@@ -1060,6 +2012,31 @@ impl BucketCatalogStore {
     #[cfg(test)]
     pub(crate) fn has_inactive_bucket_entry(&self, bucket: &str) -> bool {
         self.bucket_objects.contains_key(bucket)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_evicted_summary(&self, bucket: &str) -> bool {
+        self.evicted_bucket_summaries.contains_key(bucket)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inactive_bucket_count(&self) -> usize {
+        self.bucket_objects.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inactive_cached_object_count(&self) -> usize {
+        self.bucket_objects.values().map(Vec::len).sum()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_object_index_matches_objects(&self) -> bool {
+        self.active_object_index.len() == self.objects.len()
+            && self
+                .objects
+                .iter()
+                .enumerate()
+                .all(|(i, o)| self.active_object_index.get(&o.key).copied() == Some(i))
     }
 
     #[cfg(test)]

@@ -25,10 +25,17 @@ typedef ExplorerSyncErrorCallback = void Function(
 /// Consolidates the session/bucket switch and widget-disposal teardown paths
 /// into [resetForSessionOrBucketChange] and [dispose].
 class ExplorerCatalogController extends ChangeNotifier {
+  static const Duration defaultMidStreamRefreshInterval = Duration(
+    milliseconds: 220,
+  );
+
   S3NomiSession _session;
   String? _explicitSelectedBucket;
   final ExplorerListingPruneCallback? _onListingUpdated;
   final VoidCallback? _onBucketsChanged;
+  @visibleForTesting
+  final Duration midStreamRefreshInterval;
+  final DateTime Function() _clock;
 
   List<String> _buckets = const <String>[];
   String _selectedBucket = '';
@@ -52,7 +59,10 @@ class ExplorerCatalogController extends ChangeNotifier {
     String? explicitSelectedBucket,
     this._onListingUpdated,
     this._onBucketsChanged,
-  }) : _explicitSelectedBucket = explicitSelectedBucket {
+    this.midStreamRefreshInterval = defaultMidStreamRefreshInterval,
+    @visibleForTesting DateTime Function()? clock,
+  }) : _explicitSelectedBucket = explicitSelectedBucket,
+       _clock = clock ?? DateTime.now {
     if (!_session.isDisposed) {
       if (explicitSelectedBucket != null &&
           explicitSelectedBucket.isNotEmpty &&
@@ -344,6 +354,8 @@ class ExplorerCatalogController extends ChangeNotifier {
         }
         capturedSession.beginObjectSync();
         var complete = false;
+        var hasRefreshedFirstPage = false;
+        DateTime? lastStreamRefreshAt;
         final streamSource = capturedSession.objectStreamSource();
         try {
           await for (final page in streamGatewayObjects(source: streamSource)) {
@@ -355,7 +367,19 @@ class ExplorerCatalogController extends ChangeNotifier {
               break;
             }
             capturedSession.applyObjectPage(page: page);
-            if (!_isDisposed && identical(capturedSession, _session)) {
+            final now = _clock();
+            final shouldRefreshMidStream =
+                !hasRefreshedFirstPage ||
+                lastStreamRefreshAt == null ||
+                now.difference(lastStreamRefreshAt) >= midStreamRefreshInterval;
+            if (shouldRefreshMidStream &&
+                !_isDisposed &&
+                identical(capturedSession, _session) &&
+                !capturedSession.isDisposed &&
+                generation == _syncGeneration &&
+                capturedSession.currentBucket() == syncBucket) {
+              hasRefreshedFirstPage = true;
+              lastStreamRefreshAt = now;
               refreshFromSession();
             }
           }
@@ -372,7 +396,10 @@ class ExplorerCatalogController extends ChangeNotifier {
             if (!capturedSession.isDisposed) {
               capturedSession.finishObjectSync(complete: complete);
             }
-            if (!_isDisposed && identical(capturedSession, _session)) {
+            if (!_isDisposed &&
+                identical(capturedSession, _session) &&
+                !capturedSession.isDisposed &&
+                capturedSession.currentBucket() == syncBucket) {
               refreshFromSession();
             }
           }
@@ -426,7 +453,9 @@ class ExplorerCatalogController extends ChangeNotifier {
         }
       }
 
-      if (!_isDisposed && identical(capturedSession, _session)) {
+      if (!_isDisposed &&
+          identical(capturedSession, _session) &&
+          generation == _syncGeneration) {
         refreshFromSession();
       }
     } catch (e) {
@@ -454,7 +483,12 @@ class ExplorerCatalogController extends ChangeNotifier {
     try {
       final isGatewayConfigured =
           source.bucket().trim().isNotEmpty && source.isConfigured();
-      if (!isGatewayConfigured) return;
+      if (!isGatewayConfigured || capturedSession.isDisposed) return;
+
+      final existingKeys = capturedSession
+          .listObjects(bucket: expectedBucket)
+          .map((o) => o.key)
+          .toSet();
 
       await for (final page in streamGatewayObjects(
         source: source,
@@ -467,10 +501,6 @@ class ExplorerCatalogController extends ChangeNotifier {
             capturedSession.currentBucket() != expectedBucket) {
           return;
         }
-        final existingKeys = capturedSession
-            .listObjects(bucket: expectedBucket)
-            .map((o) => o.key)
-            .toSet();
         final missing = page
             .where(
               (item) =>
@@ -480,10 +510,12 @@ class ExplorerCatalogController extends ChangeNotifier {
             )
             .toList();
         if (missing.isNotEmpty) {
-          capturedSession.addObjectsBatch(
-            items: missing,
-            bucket: expectedBucket,
-          );
+          // Use `applyObjectPage` rather than `addObjectsBatch` so remote
+          // `ListObjectsV2` records preserve any concurrently committed local
+          // `autonomi://` datamap and track `"spooled"` items as unverified
+          // remote listings.
+          capturedSession.applyObjectPage(page: missing);
+          existingKeys.addAll(missing.map((item) => item.key));
         }
       }
     } finally {

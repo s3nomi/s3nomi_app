@@ -395,6 +395,155 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'bounds cached row FocusNodes via LRU eviction without evicting attached, focused, trigger, or pending-restore rows',
+      (tester) async {
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+
+        // 1. Verify small custom bound (maxCachedRows: 3) evicts oldest unattached rows via post-frame queue
+        final bounded = ExplorerFocusRegistry(maxCachedRows: 3);
+        addTearDown(bounded.dispose);
+
+        final attachedScope = bounded.nodeFor(
+          ExplorerFocusSlot.objectScope,
+          'attached.txt',
+        );
+        final attachedTile = bounded.nodeFor(
+          ExplorerFocusSlot.objectTile,
+          'attached.txt',
+        );
+        final attachedOptions = bounded.nodeFor(
+          ExplorerFocusSlot.objectOptions,
+          'attached.txt',
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Focus(
+                focusNode: attachedScope,
+                child: Row(
+                  children: [
+                    Focus(
+                      focusNode: attachedTile,
+                      child: const SizedBox(width: 10, height: 10),
+                    ),
+                    Focus(
+                      focusNode: attachedOptions,
+                      child: const SizedBox(width: 10, height: 10),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(attachedTile.context, isNotNull);
+
+        final focusedTile = bounded.nodeFor(
+          ExplorerFocusSlot.objectTile,
+          'focused.txt',
+        );
+        bounded.markObjectFocused('focused.txt');
+        final triggerOptions = bounded.nodeFor(
+          ExplorerFocusSlot.objectOptions,
+          'trigger.txt',
+        );
+        bounded.lastTriggerFocusNode = triggerOptions;
+        ExplorerFocusRegistry.recordPendingObjectRestore(
+          session,
+          'pending.txt',
+        );
+        bounded.nodeFor(ExplorerFocusSlot.objectTile, 'pending.txt');
+        expect(focusedTile.context, isNull);
+
+        // Insert unattached, unprotected rows; oldest unattached rows must evict while all 4 protected rows stay intact
+        bounded.nodeFor(ExplorerFocusSlot.objectTile, 'evict_1.txt');
+        bounded.nodeFor(ExplorerFocusSlot.objectOptions, 'evict_1.txt');
+        bounded.nodeFor(ExplorerFocusSlot.objectTile, 'evict_2.txt');
+        bounded.nodeFor(ExplorerFocusSlot.objectTile, 'keep_mru.txt');
+
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectTile, 'evict_1.txt'),
+          isNull,
+        );
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectOptions, 'evict_1.txt'),
+          isNull,
+        );
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectTile, 'evict_2.txt'),
+          isNull,
+        );
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectTile, 'keep_mru.txt'),
+          isNotNull,
+        );
+
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectTile, 'attached.txt'),
+          isNotNull,
+        );
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectTile, 'focused.txt'),
+          isNotNull,
+        );
+        expect(bounded.resolveFocusedObjectKey(), equals('focused.txt'));
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectOptions, 'trigger.txt'),
+          same(triggerOptions),
+        );
+        expect(
+          bounded.peekNode(ExplorerFocusSlot.objectTile, 'pending.txt'),
+          isNotNull,
+        );
+        expect(bounded.pendingDeferredDisposeCount, greaterThan(0));
+
+        await tester.pump();
+        expect(bounded.pendingDeferredDisposeCount, equals(0));
+        expect(
+          ExplorerFocusRegistry.takePendingObjectRestore(session),
+          equals('pending.txt'),
+        );
+
+        // 2. Verify default cap (512 rows = 1,536 nodes) bounds scrolling through 600 unattached rows
+        final defaultRegistry = ExplorerFocusRegistry();
+        addTearDown(defaultRegistry.dispose);
+        for (int i = 0; i < 600; i++) {
+          final key = 'scroll_row_$i.bin';
+          defaultRegistry.nodeFor(ExplorerFocusSlot.objectScope, key);
+          defaultRegistry.nodeFor(ExplorerFocusSlot.objectTile, key);
+          defaultRegistry.nodeFor(ExplorerFocusSlot.objectOptions, key);
+        }
+        expect(
+          defaultRegistry.cachedRowCount,
+          equals(ExplorerFocusRegistry.defaultMaxCachedRows),
+        );
+        expect(
+          defaultRegistry.cachedNodeCount,
+          equals(ExplorerFocusRegistry.defaultMaxCachedRows * 3),
+        );
+        expect(
+          defaultRegistry.peekNode(
+            ExplorerFocusSlot.objectTile,
+            'scroll_row_0.bin',
+          ),
+          isNull,
+        );
+        expect(
+          defaultRegistry.peekNode(
+            ExplorerFocusSlot.objectTile,
+            'scroll_row_599.bin',
+          ),
+          isNotNull,
+        );
+        await tester.pump();
+        expect(defaultRegistry.pendingDeferredDisposeCount, equals(0));
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('ExplorerCatalogController Prefix Navigation, Pagination & Session Reset', () {
@@ -781,6 +930,148 @@ void main() {
 
       await freshBucketPoll;
       expect(controller.datamapPollInProgress, isFalse);
+    });
+
+    test('throttles mid-stream refreshFromSession in loadStateFromRust and hoists existingKeys in multi-page syncRemotePrefixIntoSession', () async {
+      final cfg = mockServer.config(bucket: 'throttle-sync-bucket');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!session.isDisposed) session.dispose();
+        mockServer.setListPageSize(null);
+      });
+      await session.addBucket(name: 'throttle-sync-bucket');
+
+      // Seed 25 remote objects and paginate at 2 items/page -> 13 streamed pages
+      for (int i = 0; i < 25; i++) {
+        final key = i < 7
+            ? 'deep/sub/file_${i.toString().padLeft(2, '0')}.bin'
+            : 'other/file_${i.toString().padLeft(2, '0')}.bin';
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: key,
+            sizeBytes: BigInt.from(128 + i),
+            lastModifiedEpochMs: 1700000000000 + i,
+            dataMap: 'autonomi://{"c":$i}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(128 + i),
+          ),
+          addToSession: false,
+        );
+      }
+      mockServer.setListPageSize(2);
+
+      // Clock advances 0ms for pages 1..5, then +250ms once mid-stream, then 0ms for remaining pages:
+      // Expect initial refresh + page 1 immediate + 1 mid-stream throttled tick + finally flush + post-sync flush
+      final startTime = DateTime(2026, 1, 1, 0, 0, 0);
+      var currentNow = startTime;
+      var listingCallbackCount = 0;
+      final controller = ExplorerCatalogController(
+        session: session,
+        explicitSelectedBucket: 'throttle-sync-bucket',
+        midStreamRefreshInterval: const Duration(milliseconds: 220),
+        clock: () => currentNow,
+        onListingUpdated: (subfolders, _) {
+          listingCallbackCount++;
+          // Simulate >= 220ms elapsed right after the first streamed page refreshes
+          if (subfolders.isNotEmpty && currentNow == startTime) {
+            currentNow = currentNow.add(const Duration(milliseconds: 250));
+          }
+        },
+      );
+      addTearDown(controller.dispose);
+      listingCallbackCount = 0;
+
+      await controller.loadStateFromRust(syncGateway: true);
+      expect(controller.hasCompletedInitialSync, isTrue);
+      expect(controller.subfolders, equals(['deep/', 'other/']));
+      expect(
+        listingCallbackCount,
+        lessThanOrEqualTo(5),
+        reason:
+            '13 streamed pages must throttle mid-stream refreshes instead of refreshing on every page (got $listingCallbackCount)',
+      );
+      expect(session.listObjects().length, equals(25));
+
+      // Verify multi-page syncRemotePrefixIntoSession with hoisted existingKeys
+      final prefixSession = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!prefixSession.isDisposed) prefixSession.dispose();
+      });
+      await prefixSession.addBucket(name: 'throttle-sync-bucket');
+      prefixSession.addObject(
+        item: ObjectMetadata(
+          key: 'deep/sub/file_00.bin',
+          sizeBytes: BigInt.from(128),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'autonomi://{"c":0}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(128),
+        ),
+      );
+      final prefixController = ExplorerCatalogController(
+        session: prefixSession,
+        explicitSelectedBucket: 'throttle-sync-bucket',
+      );
+      addTearDown(prefixController.dispose);
+
+      await prefixController.syncRemotePrefixIntoSession(
+        'deep/sub/',
+        'throttle-sync-bucket',
+      );
+      final syncedKeys = prefixSession.listObjects().map((o) => o.key).toSet();
+      expect(syncedKeys.length, equals(7));
+      for (int i = 0; i < 7; i++) {
+        expect(
+          syncedKeys.contains(
+            'deep/sub/file_${i.toString().padLeft(2, '0')}.bin',
+          ),
+          isTrue,
+        );
+      }
+      expect(syncedKeys.any((k) => k.startsWith('other/')), isFalse);
+
+      // Concurrent mid-stream upload/commit of a later-page key must not be downgraded to "spooled"
+      final concurrentSession = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!concurrentSession.isDisposed) concurrentSession.dispose();
+      });
+      await concurrentSession.addBucket(name: 'throttle-sync-bucket');
+      final concurrentController = ExplorerCatalogController(
+        session: concurrentSession,
+        explicitSelectedBucket: 'throttle-sync-bucket',
+      );
+      addTearDown(concurrentController.dispose);
+
+      var injectedMidStream = false;
+      await concurrentController.syncRemotePrefixIntoSession(
+        'deep/sub/',
+        'throttle-sync-bucket',
+        shouldContinue: () {
+          if (!injectedMidStream) {
+            injectedMidStream = true;
+            concurrentSession.addObject(
+              item: ObjectMetadata(
+                key: 'deep/sub/file_06.bin',
+                sizeBytes: BigInt.from(134),
+                lastModifiedEpochMs: 1700000000006,
+                dataMap: 'autonomi://{"c":"concurrent_commit"}',
+                batchOffset: BigInt.zero,
+                fileLength: BigInt.from(134),
+              ),
+            );
+          }
+          return true;
+        },
+      );
+      expect(injectedMidStream, isTrue);
+      final concurrentItem = concurrentSession.listObjects().singleWhere(
+        (o) => o.key == 'deep/sub/file_06.bin',
+      );
+      expect(
+        concurrentItem.dataMap,
+        equals('autonomi://{"c":"concurrent_commit"}'),
+      );
     });
   });
 
