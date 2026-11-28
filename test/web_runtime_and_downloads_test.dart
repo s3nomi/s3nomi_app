@@ -243,5 +243,551 @@ print("OK_ZIP64_65536")
         tmpDir.deleteSync(recursive: true);
       }
     });
+
+    test('web/mini-coi.js captures currentScript synchronously, bypasses HTTP cache on register, and handles SW lifecycle in Node VM', () {
+      final checkRes = Process.runSync('node', const [
+        '--check',
+        'web/mini-coi.js',
+      ]);
+      expect(
+        checkRes.exitCode,
+        equals(0),
+        reason: 'node --check web/mini-coi.js failed: ${checkRes.stderr}',
+      );
+
+      final nodeRes = Process.runSync('node', <String>[
+        '-e',
+        r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const miniCoiSrc = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+    removeItem(k) { map.delete(k); },
+    _map: map,
+  };
+}
+
+async function flushMicrotasks() {
+  await new Promise((r) => setTimeout(r, 15));
+}
+
+(async () => {
+  // 1. Legacy flutter_service_worker.js migration when crossOriginIsolated === true
+  // and document.currentScript becomes null immediately after sync script execution.
+  {
+    const registerCalls = [];
+    const storage = makeStorage({ __s3nomi_coi_reloaded: '1' });
+    const ctx = {
+      crossOriginIsolated: true,
+      sessionStorage: storage,
+      location: { reload() { throw new Error('unexpected reload'); } },
+      document: {
+        currentScript: {
+          src: 'https://app.example/mini-coi.js',
+          getAttribute: (name) => (name === 'scope' ? '/vault/' : null),
+        },
+      },
+      navigator: {
+        serviceWorker: {
+          getRegistration: () => Promise.resolve({
+            active: { scriptURL: 'https://app.example/flutter_service_worker.js' },
+          }),
+          register: (url, opts) => {
+            registerCalls.push({ url, opts });
+            return Promise.resolve({});
+          },
+        },
+      },
+    };
+    ctx.self = ctx;
+    vm.runInNewContext(miniCoiSrc, ctx);
+    // Simulate HTML spec: document.currentScript is null outside synchronous script execution
+    ctx.document.currentScript = null;
+    await flushMicrotasks();
+
+    assert.equal(storage.getItem('__s3nomi_coi_reloaded'), null);
+    assert.equal(registerCalls.length, 1);
+    assert.equal(registerCalls[0].url, 'https://app.example/mini-coi.js');
+    assert.equal(registerCalls[0].opts.scope, '/vault/');
+    assert.equal(registerCalls[0].opts.updateViaCache, 'none');
+  }
+
+  // 2. When mini-coi.js is already the active SW under crossOriginIsolated, do not re-register.
+  {
+    const registerCalls = [];
+    const ctx = {
+      crossOriginIsolated: true,
+      sessionStorage: makeStorage(),
+      location: { reload() {} },
+      document: {
+        currentScript: {
+          src: 'https://app.example/mini-coi.js',
+          getAttribute: () => null,
+        },
+      },
+      navigator: {
+        serviceWorker: {
+          getRegistration: () => Promise.resolve({
+            active: { scriptURL: 'https://app.example/mini-coi.js' },
+          }),
+          register: (url, opts) => {
+            registerCalls.push({ url, opts });
+            return Promise.resolve({});
+          },
+        },
+      },
+    };
+    ctx.self = ctx;
+    vm.runInNewContext(miniCoiSrc, ctx);
+    ctx.document.currentScript = null;
+    await flushMicrotasks();
+    assert.equal(registerCalls.length, 0);
+  }
+
+  // 3. Null currentScript is safely tolerated in both isolated and non-isolated branches.
+  for (const isolated of [true, false]) {
+    const registerCalls = [];
+    const ctx = {
+      crossOriginIsolated: isolated,
+      sessionStorage: makeStorage(),
+      location: { reload() {} },
+      document: { currentScript: null },
+      navigator: {
+        serviceWorker: {
+          addEventListener() {},
+          getRegistration: () => Promise.resolve({
+            active: { scriptURL: 'https://app.example/flutter_service_worker.js' },
+          }),
+          register: (url, opts) => {
+            registerCalls.push({ url, opts });
+            return Promise.resolve({});
+          },
+        },
+      },
+    };
+    ctx.self = ctx;
+    vm.runInNewContext(miniCoiSrc, ctx);
+    await flushMicrotasks();
+    assert.equal(registerCalls.length, 0);
+  }
+
+  // 4. Non-isolated registration passes updateViaCache: 'none', exposes registration promise,
+  // and reloads at most once across active-without-controller and controllerchange.
+  {
+    const registerCalls = [];
+    const listeners = {};
+    let reloadCount = 0;
+    const storage = makeStorage();
+    const ctx = {
+      crossOriginIsolated: false,
+      sessionStorage: storage,
+      location: { reload() { reloadCount += 1; } },
+      document: {
+        currentScript: {
+          src: 'https://app.example/mini-coi.js',
+          getAttribute: () => null,
+        },
+      },
+      navigator: {
+        serviceWorker: {
+          controller: null,
+          addEventListener(type, fn) {
+            listeners[type] = listeners[type] || [];
+            listeners[type].push(fn);
+          },
+          register: (url, opts) => {
+            registerCalls.push({ url, opts });
+            return Promise.resolve({ active: { scriptURL: url } });
+          },
+        },
+      },
+    };
+    ctx.self = ctx;
+    vm.runInNewContext(miniCoiSrc, ctx);
+    ctx.document.currentScript = null;
+    await flushMicrotasks();
+    for (const fn of listeners.controllerchange || []) {
+      fn();
+    }
+
+    assert.equal(registerCalls.length, 1);
+    assert.equal(registerCalls[0].url, 'https://app.example/mini-coi.js');
+    assert.equal(registerCalls[0].opts.scope, '.');
+    assert.equal(registerCalls[0].opts.updateViaCache, 'none');
+    assert.equal(typeof ctx.__s3nomiCoiRegistration?.then, 'function');
+    assert.equal(reloadCount, 1);
+    assert.equal(storage.getItem('__s3nomi_coi_reloaded'), '1');
+  }
+
+  // 5. WorkerGlobalScope (document === undefined): install, activate cache purge, and COOP/COEP fetch headers.
+  {
+    const swListeners = {};
+    const deletedCaches = [];
+    let skipWaitingCalled = false;
+    let claimed = false;
+
+    class MockHeaders {
+      constructor(init = {}) {
+        this._map = new Map();
+        if (init instanceof MockHeaders) {
+          for (const [k, v] of init._map.entries()) this._map.set(k, v);
+        } else {
+          for (const [k, v] of Object.entries(init)) this._map.set(k.toLowerCase(), v);
+        }
+      }
+      has(k) { return this._map.has(k.toLowerCase()); }
+      set(k, v) { this._map.set(k.toLowerCase(), v); }
+      get(k) { return this._map.get(k.toLowerCase()) || null; }
+    }
+
+    class MockResponse {
+      constructor(body, init = {}) {
+        this.body = body;
+        this.status = init.status ?? 200;
+        this.statusText = init.statusText ?? 'OK';
+        this.headers = init.headers instanceof MockHeaders ? init.headers : new MockHeaders(init.headers);
+      }
+      static error() { return new MockResponse(null, { status: 0 }); }
+    }
+
+    const ctx = {
+      URL,
+      Headers: MockHeaders,
+      Response: MockResponse,
+      location: { origin: 'https://app.example' },
+      caches: {
+        delete(name) {
+          deletedCaches.push(name);
+          return Promise.resolve(true);
+        },
+      },
+      skipWaiting() { skipWaitingCalled = true; },
+      clients: {
+        claim() {
+          claimed = true;
+          return Promise.resolve();
+        },
+      },
+      addEventListener(type, fn) { swListeners[type] = fn; },
+      fetch: () => Promise.resolve(new MockResponse('wasm-bytes', {
+        status: 200,
+        statusText: 'OK',
+        headers: { 'content-type': 'application/wasm' },
+      })),
+    };
+    ctx.self = ctx;
+    vm.runInNewContext(miniCoiSrc, ctx);
+
+    swListeners.install();
+    assert.equal(skipWaitingCalled, true);
+
+    let activateWait;
+    swListeners.activate({ waitUntil(p) { activateWait = p; } });
+    await activateWait;
+    assert.deepEqual([...deletedCaches], [
+      'flutter-app-manifest',
+      'flutter-temp-cache',
+      'flutter-app-cache',
+    ]);
+    assert.equal(claimed, true);
+
+    let sameOriginPromise;
+    swListeners.fetch({
+      request: { url: 'https://app.example/pkg/rust_lib_s3nomi_app_bg.wasm', mode: 'cors', cache: 'default' },
+      respondWith(p) { sameOriginPromise = p; },
+    });
+    const sameOriginResp = await sameOriginPromise;
+    assert.equal(sameOriginResp.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
+    assert.equal(sameOriginResp.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
+    assert.equal(sameOriginResp.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+
+    let crossOriginResponded = false;
+    swListeners.fetch({
+      request: { url: 'https://other.example/file.js', mode: 'cors', cache: 'default' },
+      respondWith() { crossOriginResponded = true; },
+    });
+    assert.equal(crossOriginResponded, false);
+  }
+
+  console.log('OK_MINI_COI_BEHAVIOR');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+''',
+        'web/mini-coi.js',
+      ]);
+      expect(
+        nodeRes.exitCode,
+        equals(0),
+        reason:
+            'Node mini-coi.js behavioral test failed:\n${nodeRes.stdout}\n${nodeRes.stderr}',
+      );
+      expect((nodeRes.stdout as String).trim(), equals('OK_MINI_COI_BEHAVIOR'));
+    });
+
+    test('web/index.html COI bootstrap avoids 1800ms race, awaits SW readiness/rejection, and surfaces DOM diagnostic when non-isolated', () {
+      final indexHtml = File('web/index.html').readAsStringSync();
+      final bodyMatch = RegExp(
+        r'<body>\s*<script>([\s\S]*?)</script>\s*</body>',
+      ).firstMatch(indexHtml);
+      expect(bodyMatch, isNotNull);
+      final bodyScript = bodyMatch!.group(1)!;
+
+      final nodeRes = Process.runSync('node', <String>[
+        '-e',
+        r'''
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+
+const scriptSrc = process.argv[1];
+// Compile check first
+new vm.Script(scriptSrc);
+
+function createFakeEnv(options = {}) {
+  let nextTimerId = 1;
+  const timers = new Map();
+  let nowMs = 0;
+
+  function makeEl(tagName) {
+    const el = {
+      tagName: tagName.toUpperCase(),
+      id: '',
+      src: '',
+      async: false,
+      type: '',
+      textContent: '',
+      style: {},
+      attributes: {},
+      children: [],
+      listeners: {},
+      parentNode: null,
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      addEventListener(t, fn) {
+        this.listeners[t] = this.listeners[t] || [];
+        this.listeners[t].push(fn);
+      },
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) {
+          this.children.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      },
+    };
+    return el;
+  }
+
+  function findById(node, id) {
+    if (node.id === id) return node;
+    for (const c of node.children) {
+      const found = findById(c, id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  const body = makeEl('body');
+  const document = {
+    body,
+    documentElement: body,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => findById(body, id),
+  };
+
+  const sessionMap = new Map(Object.entries(options.sessionStorage || {}));
+  const ctx = {
+    document,
+    sessionStorage: {
+      getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+      setItem: (k, v) => sessionMap.set(k, String(v)),
+      removeItem: (k) => sessionMap.delete(k),
+    },
+    navigator: options.navigator ?? {},
+    setTimeout(fn, delay) {
+      const id = nextTimerId++;
+      timers.set(id, { id, fn, delay, runAt: nowMs + (delay || 0) });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+  };
+  ctx.window = ctx;
+  ctx.window.crossOriginIsolated = Boolean(options.crossOriginIsolated);
+  if (options.coiRegistration !== undefined) {
+    ctx.window.__s3nomiCoiRegistration = options.coiRegistration;
+  }
+
+  function runAtOrBefore(targetMs) {
+    nowMs = targetMs;
+    const due = [...timers.values()]
+      .filter((t) => t.runAt <= nowMs)
+      .sort((a, b) => a.runAt - b.runAt);
+    for (const t of due) {
+      if (timers.has(t.id)) {
+        timers.delete(t.id);
+        t.fn();
+      }
+    }
+  }
+
+  vm.runInNewContext(scriptSrc, ctx);
+
+  return {
+    ctx,
+    body,
+    timers,
+    runAtOrBefore,
+    bootScripts: () => body.children.filter((c) => c.tagName === 'SCRIPT' && c.src === 'flutter_bootstrap.js'),
+    diagnostic: () => document.getElementById('s3nomi-coi-diagnostic'),
+  };
+}
+
+async function flushMicrotasks() {
+  await new Promise((r) => setTimeout(r, 10));
+}
+
+(async () => {
+  // 1. crossOriginIsolated === true boots immediately with zero diagnostic and zero timers.
+  {
+    const env = createFakeEnv({
+      crossOriginIsolated: true,
+      navigator: { serviceWorker: { ready: new Promise(() => {}) } },
+    });
+    assert.equal(env.bootScripts().length, 1);
+    assert.equal(env.diagnostic(), null);
+    assert.equal(env.timers.size, 0);
+  }
+
+  // 2. coiReloadAttempted === true while still !crossOriginIsolated boots AND shows dismissible alert diagnostic.
+  {
+    const env = createFakeEnv({
+      crossOriginIsolated: false,
+      sessionStorage: { __s3nomi_coi_reloaded: '1' },
+      navigator: { serviceWorker: { ready: new Promise(() => {}) } },
+    });
+    assert.equal(env.bootScripts().length, 1);
+    const diag = env.diagnostic();
+    assert.ok(diag);
+    assert.equal(diag.getAttribute('role'), 'alert');
+    assert.equal(diag.getAttribute('aria-live'), 'assertive');
+    const dismissBtn = diag.children[0].children[1];
+    assert.equal(dismissBtn.textContent, 'Dismiss');
+    dismissBtn.listeners.click[0]();
+    assert.equal(env.diagnostic(), null);
+  }
+
+  // 3. !navigator.serviceWorker while !crossOriginIsolated boots AND shows diagnostic.
+  {
+    const env = createFakeEnv({
+      crossOriginIsolated: false,
+      navigator: {},
+    });
+    assert.equal(env.bootScripts().length, 1);
+    assert.ok(env.diagnostic());
+  }
+
+  // 4. Slow SW (> 1800ms): does NOT schedule 1800ms timer, does NOT boot at 2500ms, falls back at 8000ms.
+  {
+    const never = new Promise(() => {});
+    const env = createFakeEnv({
+      crossOriginIsolated: false,
+      coiRegistration: never,
+      navigator: { serviceWorker: { ready: never } },
+    });
+    assert.equal(env.bootScripts().length, 0);
+    const scheduledDelays = [...env.timers.values()].map((t) => t.delay);
+    assert.ok(!scheduledDelays.includes(1800));
+    assert.ok(scheduledDelays.includes(8000));
+
+    env.runAtOrBefore(2500);
+    assert.equal(env.bootScripts().length, 0);
+    assert.equal(env.diagnostic(), null);
+
+    env.runAtOrBefore(8000);
+    assert.equal(env.bootScripts().length, 1);
+    assert.ok(env.diagnostic());
+  }
+
+  // 5. Installing SW waits for statechange -> 'activated' + ready, clears 8000ms fallback, then falls back after post-ready grace if still not isolated.
+  {
+    let resolveReady;
+    const readyPromise = new Promise((r) => { resolveReady = r; });
+    const workerListeners = {};
+    const worker = {
+      state: 'installing',
+      addEventListener(t, fn) { workerListeners[t] = fn; },
+      removeEventListener(t) { delete workerListeners[t]; },
+    };
+    const env = createFakeEnv({
+      crossOriginIsolated: false,
+      coiRegistration: Promise.resolve({ installing: worker }),
+      navigator: { serviceWorker: { ready: readyPromise } },
+    });
+    await flushMicrotasks();
+    assert.equal(env.bootScripts().length, 0);
+
+    worker.state = 'activated';
+    workerListeners.statechange();
+    resolveReady({});
+    await flushMicrotasks();
+
+    // Still waits 150ms grace for location.reload() before falling back
+    assert.equal(env.bootScripts().length, 0);
+    env.runAtOrBefore(150);
+    assert.equal(env.bootScripts().length, 1);
+    assert.ok(env.diagnostic());
+    assert.equal(env.timers.size, 0);
+  }
+
+  // 6. Registration rejection falls back immediately without waiting 8000ms.
+  {
+    const rejected = Promise.reject(new Error('SW blocked'));
+    rejected.catch(() => {});
+    const env = createFakeEnv({
+      crossOriginIsolated: false,
+      coiRegistration: rejected,
+      navigator: { serviceWorker: { ready: new Promise(() => {}) } },
+    });
+    await flushMicrotasks();
+    assert.equal(env.bootScripts().length, 1);
+    assert.ok(env.diagnostic());
+    assert.equal(env.timers.size, 0);
+  }
+
+  console.log('OK_INDEX_HTML_COI_BOOTSTRAP');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+''',
+        bodyScript,
+      ]);
+      expect(
+        nodeRes.exitCode,
+        equals(0),
+        reason:
+            'Node index.html COI bootstrap test failed:\n${nodeRes.stdout}\n${nodeRes.stderr}',
+      );
+      expect(
+        (nodeRes.stdout as String).trim(),
+        equals('OK_INDEX_HTML_COI_BOOTSTRAP'),
+      );
+    });
   });
 }

@@ -1732,6 +1732,65 @@ void main() {
         ),
       );
 
+      // 31.4: Synchronous currentScript capture & cache-bypassing SW registration in mini-coi.js
+      final currentScriptReads = RegExp(r'\bcurrentScript\b')
+          .allMatches(miniCoi)
+          .length;
+      final dCurrentScriptIdx = miniCoi.indexOf('d.currentScript');
+      final getRegIdx = miniCoi.indexOf('s.getRegistration');
+      final isolatedBranchIdx = miniCoi.indexOf(
+        'if (globalScope.crossOriginIsolated)',
+      );
+      expect(
+        dCurrentScriptIdx,
+        isNonNegative,
+        reason: 'web/mini-coi.js must capture d.currentScript synchronously',
+      );
+      expect(currentScriptReads, greaterThanOrEqualTo(1));
+      expect(
+        RegExp(r'\bd\.currentScript\b').allMatches(miniCoi).length,
+        equals(1),
+        reason: 'web/mini-coi.js must read d.currentScript exactly once synchronously (never inside async .then callbacks)',
+      );
+      expect(
+        dCurrentScriptIdx,
+        lessThan(isolatedBranchIdx),
+        reason: 'd.currentScript must be captured before entering crossOriginIsolated / getRegistration().then',
+      );
+      expect(
+        dCurrentScriptIdx,
+        lessThan(getRegIdx),
+        reason: 'd.currentScript must be captured synchronously before s.getRegistration()',
+      );
+      final registerCalls = RegExp(r'\bs\.register\s*\(')
+          .allMatches(miniCoi)
+          .length;
+      final updateViaCacheNone = RegExp(r"updateViaCache\s*:\s*'none'")
+          .allMatches(miniCoi)
+          .length;
+      expect(registerCalls, equals(2));
+      expect(
+        updateViaCacheNone,
+        equals(registerCalls),
+        reason: 'Both legacy migration and fallback s.register() calls in web/mini-coi.js must pass updateViaCache: \'none\'',
+      );
+
+      // 31.4: Eliminate 1800ms race in web/index.html; wait on SW ready with generous fallback + DOM diagnostic
+      expect(
+        RegExp(r'setTimeout\s*\(\s*loadFlutterBootstrap\s*,\s*1800\s*\)')
+            .hasMatch(indexHtml),
+        isFalse,
+        reason: 'Hardcoded 1800ms COI race must be removed from web/index.html',
+      );
+      expect(indexHtml.contains('1800'), isFalse);
+      expect(indexHtml, contains('navigator.serviceWorker.ready'));
+      expect(indexHtml, contains('COI_SW_FALLBACK_TIMEOUT_MS = 8000'));
+      expect(indexHtml, contains('s3nomi-coi-diagnostic'));
+      expect(indexHtml, contains("setAttribute('role', 'alert')"));
+      expect(indexHtml, contains('Cross-Origin Isolation Unavailable'));
+      expect(indexHtml.contains('innerHTML'), isFalse);
+      expect(indexHtml.contains('eval('), isFalse);
+
       expect(indexHtml, contains('<title>S3nomi</title>'));
       expect(indexHtml, contains('content="S3nomi"'));
       expect(indexHtml.contains('A new Flutter project.'), isFalse);

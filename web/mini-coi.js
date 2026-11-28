@@ -18,6 +18,13 @@
 
   if (typeof globalScope.document !== 'undefined') {
     const d = globalScope.document;
+    const currentScript = d.currentScript;
+    const scriptSrc = (currentScript && currentScript.src) || '';
+    const scriptScope =
+      (currentScript &&
+        typeof currentScript.getAttribute === 'function' &&
+        currentScript.getAttribute('scope')) ||
+      '.';
     const s = globalScope.navigator && globalScope.navigator.serviceWorker;
     if (globalScope.crossOriginIsolated) {
       try {
@@ -27,11 +34,11 @@
         s.getRegistration()
           .then((reg) => {
             const activeUrl = (reg && reg.active && reg.active.scriptURL) || '';
-            if (activeUrl.includes('flutter_service_worker.js')) {
-              const c = d.currentScript;
-              if (c && c.src) {
-                s.register(c.src, { scope: c.getAttribute('scope') || '.' }).catch(() => {});
-              }
+            if (activeUrl.includes('flutter_service_worker.js') && scriptSrc) {
+              s.register(scriptSrc, {
+                scope: scriptScope,
+                updateViaCache: 'none',
+              }).catch(() => {});
             }
           })
           .catch(() => {});
@@ -51,12 +58,18 @@
       globalScope.location.reload();
     };
 
-    s.addEventListener('controllerchange', reloadOnce);
-    const c = d.currentScript;
-    if (c && c.src) {
-      s.register(c.src, { scope: c.getAttribute('scope') || '.' })
+    if (typeof s.addEventListener === 'function') {
+      s.addEventListener('controllerchange', reloadOnce);
+    }
+    if (scriptSrc) {
+      const registrationPromise = s.register(scriptSrc, {
+        scope: scriptScope,
+        updateViaCache: 'none',
+      });
+      globalScope.__s3nomiCoiRegistration = registrationPromise;
+      registrationPromise
         .then((reg) => {
-          if (reg.active && !s.controller) {
+          if (reg && reg.active && !s.controller) {
             reloadOnce();
           }
         })
