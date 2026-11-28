@@ -44,6 +44,23 @@ pub struct GatewaySnapshot {
     pub spool_max_bytes: Option<u64>,
 }
 
+/// Summary of an orphaned S3 multipart upload cleanup pass (`31.5`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MultipartCleanupResult {
+    pub listed_count: u64,
+    pub aborted_count: u64,
+    pub skipped_active_count: u64,
+    pub skipped_recent_count: u64,
+    pub failed_count: u64,
+}
+
+/// Pre-signed `DELETE` request metadata for best-effort browser unload multipart aborts (`31.5`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedAbortRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
 pub(crate) struct S3nomiSessionInner {
     pub(crate) vault_auth: VaultAuthState,
     pub(crate) catalog: BucketCatalogStore,
@@ -1157,5 +1174,94 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn list_folders_and_files(&self, prefix: String) -> S3FolderListing {
         self.read_inner().catalog.list_folders_and_files(&prefix)
+    }
+
+    /// Lists and aborts orphaned S3 multipart uploads in `bucket` (defaulting to the active bucket)
+    /// older than `min_age_secs` (defaulting to `86_400`s = 24 hours) that do not match any active
+    /// local multipart upload on this endpoint (`31.5`).
+    pub fn cleanup_stale_multipart_uploads(
+        &self,
+        bucket: Option<String>,
+        min_age_secs: Option<u64>,
+    ) -> Result<MultipartCleanupResult, S3nomiError> {
+        let (http_client, target_bucket) = {
+            let inner = self.read_inner();
+            let http_client = inner.vault_auth.require_http_client()?;
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            (http_client, target_bucket)
+        };
+        let min_age = match min_age_secs {
+            Some(secs) => std::time::Duration::from_secs(secs),
+            None => crate::transfer_engine::DEFAULT_STALE_MULTIPART_AGE,
+        };
+        let summary = crate::transfer_engine::abort_stale_multipart_uploads(
+            &http_client,
+            &target_bucket,
+            min_age,
+        )?;
+        Ok(MultipartCleanupResult {
+            listed_count: summary.listed_count,
+            aborted_count: summary.aborted_count,
+            skipped_active_count: summary.skipped_active_count,
+            skipped_recent_count: summary.skipped_recent_count,
+            failed_count: summary.failed_count,
+        })
+    }
+
+    /// Prepares SigV4-signed `DELETE` abort requests for all locally active multipart uploads
+    /// matching this session's endpoint (for best-effort Web `pagehide`/`beforeunload` cleanup).
+    /// Excludes browser-forbidden Fetch headers (`host`, `content-length`, case-insensitive) and
+    /// never exposes `secret_key` (`31.5`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn prepare_active_multipart_abort_requests(&self) -> Vec<SignedAbortRequest> {
+        let http_client = {
+            let inner = self.read_inner();
+            let Ok(client) = inner.vault_auth.require_http_client() else {
+                return Vec::new();
+            };
+            client
+        };
+        if http_client.ensure_secure_transport().is_err() {
+            return Vec::new();
+        }
+        let active = crate::transfer_engine::active_uploads_for_endpoint(&http_client.endpoint);
+        if active.is_empty() {
+            return Vec::new();
+        }
+        active
+            .into_iter()
+            .filter_map(|(bucket, key, upload_id)| {
+                let clean_bucket = normalize_bucket_name(&bucket);
+                let clean_key = normalize_object_key(&key);
+                let clean_uid = upload_id.trim();
+                if clean_bucket.is_empty() || clean_key.is_empty() || clean_uid.is_empty() {
+                    return None;
+                }
+                if crate::s3_utils::validate_bucket_name(clean_bucket).is_err() {
+                    return None;
+                }
+                let path = crate::s3_utils::object_path(clean_bucket, clean_key);
+                let query = format!("uploadId={}", crate::s3_utils::uri_encode(clean_uid, false));
+                let url = format!("{}{}?{}", http_client.endpoint, path, query);
+                let signed_headers =
+                    http_client.sign_request("DELETE", &path, &query, &[], &[], None);
+                let headers: Vec<(String, String)> = signed_headers
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        let key_str = name.as_str();
+                        if key_str.eq_ignore_ascii_case("host")
+                            || key_str.eq_ignore_ascii_case("content-length")
+                        {
+                            return None;
+                        }
+                        value
+                            .to_str()
+                            .ok()
+                            .map(|val_str| (key_str.to_string(), val_str.to_string()))
+                    })
+                    .collect();
+                Some(SignedAbortRequest { url, headers })
+            })
+            .collect()
     }
 }

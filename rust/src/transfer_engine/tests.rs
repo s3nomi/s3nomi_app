@@ -768,3 +768,162 @@ fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_f
         "cursor must remain active when pending.len() (10) > max_probes (4)"
     );
 }
+
+#[test]
+fn test_abort_stale_multipart_uploads_protects_active_recent_future_and_missing_dates() {
+    use crate::s3_client::S3HttpClient;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, MockS3Store, TestS3Server};
+    use crate::transfer_engine::{
+        abort_stale_multipart_uploads_at, active_uploads_for_endpoint, is_upload_active,
+        PreparedUploadTarget, StreamingUploadCore,
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let now_dt = chrono::DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").unwrap();
+    let now_ms = now_dt.with_timezone(&chrono::Utc).timestamp_millis();
+
+    let mut store = MockS3Store::default();
+    store.buckets.insert("cleanup-b".to_string());
+    // Stale orphans (> 24h)
+    store.seed_multipart_upload(
+        "cleanup-b",
+        "stale-1.bin",
+        "uid-stale-1",
+        "2026-11-26T00:00:00Z",
+    );
+    store.seed_multipart_upload(
+        "cleanup-b",
+        "stale-fail.bin",
+        "uid-stale-fail",
+        "2026-11-26T01:00:00Z",
+    );
+    store.seed_multipart_upload(
+        "cleanup-b",
+        "stale-2.bin",
+        "uid-stale-2",
+        "2026-11-26T02:00:00Z",
+    );
+    // Young (< 24h), future-skewed, and missing/malformed timestamps (must be preserved)
+    store.seed_multipart_upload(
+        "cleanup-b",
+        "young.bin",
+        "uid-young",
+        "2026-11-28T06:00:00Z",
+    );
+    store.seed_multipart_upload(
+        "cleanup-b",
+        "future.bin",
+        "uid-future",
+        "2026-11-29T00:00:00Z",
+    );
+    store.seed_multipart_upload("cleanup-b", "nodate.bin", "uid-nodate", "");
+    store.seed_multipart_upload("cleanup-b", "baddate.bin", "uid-baddate", "invalid-date");
+
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(Arc::new(|req, _store| {
+            if req.method == "DELETE" && req.query_param("uploadId") == Some("uid-stale-fail") {
+                return HookAction::Respond(MockHttpResponse::s3_error(
+                    500,
+                    "InternalError",
+                    "simulated abort failure",
+                ));
+            }
+            HookAction::Delegate
+        })),
+    );
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    // Start 2 active streaming uploads (1 initial multipart, 1 promoted from <= 8 MiB)
+    // and 1 MultipartAbortGuard, and backdate their timestamps in MockS3Store to > 24h ago
+    // to prove active registry protects them even if older than min_age.
+    let active_core_1 = StreamingUploadCore::begin(
+        PreparedUploadTarget {
+            http_client: client.clone(),
+            target_bucket: "cleanup-b".to_string(),
+            clean_key: "active-big.bin".to_string(),
+        },
+        [7u8; 32],
+        10 * 1024 * 1024,
+        false,
+    )
+    .expect("begin big streaming upload");
+
+    let active_core_2 = StreamingUploadCore::begin(
+        PreparedUploadTarget {
+            http_client: client.clone(),
+            target_bucket: "cleanup-b".to_string(),
+            clean_key: "active-promoted.bin".to_string(),
+        },
+        [8u8; 32],
+        1024,
+        false,
+    )
+    .expect("begin small streaming upload");
+    assert!(active_core_2
+        .upload_chunk(vec![1u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN], false)
+        .expect("promote small upload to multipart")
+        .is_none());
+
+    let guard_uid = client
+        .create_multipart_upload("cleanup-b", "active-guard.bin")
+        .expect("create guard upload");
+    let mut abort_guard = crate::transfer_engine::MultipartAbortGuard::new(
+        &client,
+        "cleanup-b",
+        "active-guard.bin",
+        &guard_uid,
+    );
+
+    let active_for_ep = active_uploads_for_endpoint(&srv.endpoint());
+    assert_eq!(active_for_ep.len(), 3);
+
+    // Backdate the 3 active uploads in mock store to 48h ago
+    srv.with_store(|st| {
+        for sess in st.multipart_uploads.values_mut() {
+            if sess.bucket == "cleanup-b"
+                && (sess.key == "active-big.bin"
+                    || sess.key == "active-promoted.bin"
+                    || sess.key == "active-guard.bin")
+            {
+                sess.initiated = "2026-11-26T00:00:00Z".to_string();
+            }
+        }
+    });
+
+    let summary = abort_stale_multipart_uploads_at(
+        &client,
+        "cleanup-b",
+        Duration::from_secs(24 * 60 * 60),
+        now_ms,
+    )
+    .expect("stale cleanup should succeed past single abort error");
+
+    assert_eq!(summary.listed_count, 10);
+    assert_eq!(summary.aborted_count, 2);
+    assert_eq!(summary.failed_count, 1);
+    assert_eq!(summary.skipped_active_count, 3);
+    assert_eq!(summary.skipped_recent_count, 4);
+
+    srv.with_store(|st| {
+        assert!(st.aborted_upload_ids.contains(&"uid-stale-1".to_string()));
+        assert!(st.aborted_upload_ids.contains(&"uid-stale-2".to_string()));
+        assert!(!st.multipart_uploads.contains_key("uid-stale-1"));
+        assert!(!st.multipart_uploads.contains_key("uid-stale-2"));
+        assert!(st.multipart_uploads.contains_key("uid-young"));
+        assert!(st.multipart_uploads.contains_key("uid-future"));
+        assert!(st.multipart_uploads.contains_key("uid-nodate"));
+        assert!(st.multipart_uploads.contains_key("uid-baddate"));
+    });
+
+    // Defusing / aborting / dropping unregisters cleanly
+    assert!(is_upload_active(&srv.endpoint(), "cleanup-b", &guard_uid));
+    abort_guard.defuse();
+    drop(abort_guard);
+    assert!(!is_upload_active(&srv.endpoint(), "cleanup-b", &guard_uid));
+
+    active_core_1.abort().expect("abort active core 1");
+    drop(active_core_2);
+    assert!(active_uploads_for_endpoint(&srv.endpoint()).is_empty());
+}

@@ -789,5 +789,33 @@ async function flushMicrotasks() {
         equals('OK_INDEX_HTML_COI_BOOTSTRAP'),
       );
     });
+
+    test('platform_io_web.dart <= 15 lines, zero dart:js_interop_unsafe, and web_lifecycle.dart wires pagehide/beforeunload keepalive DELETE', () {
+      final platformWebLines = File('lib/src/utils/platform_io_web.dart')
+          .readAsLinesSync();
+      expect(platformWebLines.length, lessThanOrEqualTo(15));
+      expect(
+        platformWebLines.join('\n'),
+        contains("export 'web/web_lifecycle.dart';"),
+      );
+
+      final lifecycleSrc = File('lib/src/utils/web/web_lifecycle.dart')
+          .readAsStringSync();
+      expect(lifecycleSrc, contains('registerWebUnloadCancelHook'));
+      expect(lifecycleSrc, contains("'pagehide'"));
+      expect(lifecycleSrc, contains("'beforeunload'"));
+      expect(lifecycleSrc, contains("method: 'DELETE'"));
+      expect(lifecycleSrc, contains('keepalive: true'));
+      expect(lifecycleSrc, contains('prepareActiveMultipartAbortRequests'));
+      expect(lifecycleSrc, contains('cancelActiveTransfers'));
+      expect(lifecycleSrc, isNot(contains('dart:js_interop_unsafe')));
+
+      final domTypesSrc = File('lib/src/utils/web/fsa_dom_types.dart')
+          .readAsStringSync();
+      expect(domTypesSrc, contains('FetchHeaders'));
+      expect(domTypesSrc, contains('FetchRequestInit'));
+      expect(domTypesSrc, contains('jsFetch'));
+      expect(domTypesSrc, isNot(contains('dart:js_interop_unsafe')));
+    });
   });
 }

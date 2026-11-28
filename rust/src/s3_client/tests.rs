@@ -2737,3 +2737,168 @@ fn test_manifest_stream_filtering_skips_megabyte_datamap_json_and_discards_non_p
     assert_eq!(retried[0].etag, "clean-attempt-2");
     assert_eq!(retried[0].datamap, "autonomi://right-attempt-2");
 }
+
+#[test]
+fn test_parse_list_multipart_uploads_xml_root_scoping_timestamps_and_markers() {
+    // 1. Namespaced root, CDATA/entities, nested <Initiator>/<Owner> traps, and mixed <Initiated> timestamps
+    let xml = "\u{feff}<s3:ListMultipartUploadsResult xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+        <s3:Bucket>b</s3:Bucket>\
+        <s3:IsTruncated>true</s3:IsTruncated>\
+        <s3:NextKeyMarker>k2</s3:NextKeyMarker>\
+        <s3:NextUploadIdMarker>u2</s3:NextUploadIdMarker>\
+        <s3:Upload>\
+            <s3:Key><![CDATA[/folder/file & 1.bin]]></s3:Key>\
+            <s3:UploadId>u1</s3:UploadId>\
+            <s3:Initiator><s3:ID>init-1</s3:ID><s3:Key>trap-key</s3:Key><s3:UploadId>trap-uid</s3:UploadId></s3:Initiator>\
+            <s3:Owner><s3:ID>owner-1</s3:ID><s3:Initiated>1999-01-01T00:00:00Z</s3:Initiated></s3:Owner>\
+            <s3:Initiated>2026-11-27T12:00:00.250+02:00</s3:Initiated>\
+        </s3:Upload>\
+        <s3:Upload>\
+            <s3:Key>bad-date.bin</s3:Key>\
+            <s3:UploadId>u2</s3:UploadId>\
+            <s3:Initiated>not-a-timestamp</s3:Initiated>\
+        </s3:Upload>\
+        <s3:Upload>\
+            <s3:Key>missing-date.bin</s3:Key>\
+            <s3:UploadId>u3</s3:UploadId>\
+        </s3:Upload>\
+        <s3:Upload>\
+            <s3:Key>empty-uid.bin</s3:Key>\
+            <s3:UploadId>   </s3:UploadId>\
+            <s3:Initiated>2026-11-27T12:00:00Z</s3:Initiated>\
+        </s3:Upload>\
+    </s3:ListMultipartUploadsResult>";
+
+    let page = parse_list_multipart_uploads_page_xml(xml)
+        .expect("valid ListMultipartUploadsResult should parse");
+    assert!(page.is_truncated);
+    assert_eq!(page.next_key_marker.as_deref(), Some("k2"));
+    assert_eq!(page.next_upload_id_marker.as_deref(), Some("u2"));
+    assert_eq!(page.uploads.len(), 3);
+    assert_eq!(page.uploads[0].key, "folder/file & 1.bin");
+    assert_eq!(page.uploads[0].upload_id, "u1");
+    let expected_ms = DateTime::parse_from_rfc3339("2026-11-27T10:00:00.250Z")
+        .unwrap()
+        .with_timezone(&Utc)
+        .timestamp_millis();
+    assert_eq!(page.uploads[0].initiated_ms, Some(expected_ms));
+    // Malformed or missing <Initiated> must remain None (NEVER 0 / UNIX_EPOCH)
+    assert_eq!(page.uploads[1].upload_id, "u2");
+    assert_eq!(page.uploads[1].initiated_ms, None);
+    assert_eq!(page.uploads[2].upload_id, "u3");
+    assert_eq!(page.uploads[2].initiated_ms, None);
+
+    // 2. Empty root <ListMultipartUploadsResult/> is accepted
+    let empty_page = parse_list_multipart_uploads_page_xml("<ListMultipartUploadsResult/>")
+        .expect("empty root should be allowed");
+    assert!(empty_page.uploads.is_empty());
+    assert!(!empty_page.is_truncated);
+
+    // 3. Rejects IsTruncated=true without markers
+    let err = parse_list_multipart_uploads_page_xml(
+        "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated></ListMultipartUploadsResult>",
+    )
+    .expect_err("truncated page without markers must fail");
+    assert!(err.message.contains("missing"));
+
+    // 4. Rejects wrong root element
+    assert!(parse_list_multipart_uploads_page_xml("<ListBucketResult/>").is_err());
+}
+
+#[test]
+fn test_s3_client_list_multipart_uploads_pagination_fallbacks_and_errors() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::{MockHttpResponse, MockS3Store, TestS3Server};
+
+    // 1. Multi-page stateful pagination on TestS3Server
+    let mut store = MockS3Store {
+        list_uploads_page_size: Some(2),
+        ..MockS3Store::default()
+    };
+    store.seed_multipart_upload("mpu-b", "a.bin", "uid-1", "2026-11-25T00:00:00Z");
+    store.seed_multipart_upload("mpu-b", "b.bin", "uid-2", "2026-11-26T00:00:00Z");
+    store.seed_multipart_upload("mpu-b", "b.bin", "uid-3", "2026-11-27T00:00:00Z");
+    store.seed_multipart_upload("other-b", "z.bin", "uid-9", "2026-11-25T00:00:00Z");
+    let srv = TestS3Server::start_with_store_and_hook(store, None);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let listed = client
+        .list_multipart_uploads("mpu-b")
+        .expect("paginated list_multipart_uploads should succeed");
+    assert_eq!(listed.len(), 3);
+    assert_eq!(
+        listed
+            .iter()
+            .map(|u| u.upload_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["uid-1", "uid-2", "uid-3"]
+    );
+    let get_reqs: Vec<_> = srv
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.method == "GET" && r.path == "/mpu-b")
+        .collect();
+    assert_eq!(
+        get_reqs.len(),
+        2,
+        "expected 2 paginated GET ?uploads= calls"
+    );
+    assert!(get_reqs[0].has_query_flag("uploads"));
+    assert_eq!(get_reqs[1].query_param("key-marker"), Some("b.bin"));
+    assert_eq!(get_reqs[1].query_param("upload-id-marker"), Some("uid-2"));
+
+    // 2. Duplicate cursor loop guard
+    let dup_srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200).with_xml(
+            "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated>\
+             <NextKeyMarker>k1</NextKeyMarker><NextUploadIdMarker>u1</NextUploadIdMarker>\
+             <Upload><Key>k1</Key><UploadId>u1</UploadId></Upload></ListMultipartUploadsResult>",
+        ),
+        MockHttpResponse::status(200).with_xml(
+            "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated>\
+             <NextKeyMarker>k1</NextKeyMarker><NextUploadIdMarker>u1</NextUploadIdMarker>\
+             <Upload><Key>k1</Key><UploadId>u1</UploadId></Upload></ListMultipartUploadsResult>",
+        ),
+    ]);
+    let dup_client = S3HttpClient::new(dup_srv.endpoint(), "ak".into(), "sk".into());
+    let dup_err = dup_client
+        .list_multipart_uploads("b")
+        .expect_err("duplicate pagination cursor must fail");
+    assert!(dup_err.message.contains("duplicate pagination cursor"));
+
+    // 3. Graceful 404 NoSuchBucket / NotFound and 501 NotImplemented + retry on 503 SlowDown + fail on 403/401/500
+    let fallback_srv = TestS3Server::from_responses([
+        MockHttpResponse::s3_error(404, "NoSuchBucket", "no such bucket"),
+        MockHttpResponse::s3_error(404, "NotFound", "not found"),
+        MockHttpResponse::s3_error(501, "NotImplemented", "not implemented"),
+        MockHttpResponse::s3_error(503, "SlowDown", "slow down"),
+        MockHttpResponse::status(200).with_xml("<ListMultipartUploadsResult><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>"),
+        MockHttpResponse::s3_error(403, "AccessDenied", "denied"),
+        MockHttpResponse::s3_error(401, "Unauthorized", "unauthorized"),
+        MockHttpResponse::s3_error(500, "InternalError", "server err"),
+    ]);
+    let fb_client = S3HttpClient::new(fallback_srv.endpoint(), "ak".into(), "sk".into());
+    assert!(fb_client.list_multipart_uploads("b").unwrap().is_empty());
+    assert!(fb_client.list_multipart_uploads("b").unwrap().is_empty());
+    assert!(fb_client.list_multipart_uploads("b").unwrap().is_empty());
+    assert!(fb_client.list_multipart_uploads("b").unwrap().is_empty());
+    assert_eq!(
+        fb_client.list_multipart_uploads("b").unwrap_err().code,
+        S3nomiErrorCode::AuthFailed
+    );
+    assert_eq!(
+        fb_client.list_multipart_uploads("b").unwrap_err().code,
+        S3nomiErrorCode::AuthFailed
+    );
+    assert_eq!(
+        fb_client.list_multipart_uploads("b").unwrap_err().code,
+        S3nomiErrorCode::Internal
+    );
+
+    // 4. Cancellation check
+    fb_client.set_cancelled(true);
+    assert_eq!(
+        fb_client.list_multipart_uploads("b").unwrap_err().code,
+        S3nomiErrorCode::Cancelled
+    );
+}

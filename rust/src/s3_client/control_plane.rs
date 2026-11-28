@@ -4,11 +4,12 @@ use super::retry::{
     DEFAULT_METRICS_TIMEOUT,
 };
 use super::types::{
-    parse_tenant_quota_headers, validate_non_empty_bucket, ManifestEntry, S3ObjectPage,
-    S3ObjectRecord, TenantQuotaHeaders,
+    parse_tenant_quota_headers, validate_non_empty_bucket, ManifestEntry, MultipartUploadPage,
+    MultipartUploadRecord, S3ObjectPage, S3ObjectRecord, TenantQuotaHeaders,
 };
 use super::xml::{
-    parse_list_buckets_xml_with_owner, parse_list_objects_page_xml, parse_s3_error_xml,
+    parse_list_buckets_xml_with_owner, parse_list_multipart_uploads_page_xml,
+    parse_list_objects_page_xml, parse_s3_error_xml,
 };
 use super::S3HttpClient;
 use crate::errors::S3nomiError;
@@ -212,6 +213,176 @@ impl S3HttpClient {
         }
         Err(S3nomiError::internal(
             "S3 ListObjectsV2 exceeded maximum page count",
+        ))
+    }
+
+    /// Fetches a single page of active multipart uploads (`GET /{bucket}?uploads=`).
+    /// Gracefully returns `Ok(None)` when the bucket does not exist (`404 NoSuchBucket`/`NotFound`)
+    /// or when the gateway does not implement `ListMultipartUploads` (`501 NotImplemented`).
+    pub fn list_multipart_uploads_page(
+        &self,
+        bucket: &str,
+        key_marker: Option<&str>,
+        upload_id_marker: Option<&str>,
+        max_uploads: u32,
+    ) -> Result<Option<MultipartUploadPage>, S3nomiError> {
+        let clean_bucket = validate_non_empty_bucket(bucket)?;
+        if clean_bucket.is_empty() {
+            return Ok(None);
+        }
+        let clean_key_marker = key_marker.filter(|s| !s.is_empty());
+        let clean_uid_marker = upload_id_marker.filter(|s| !s.is_empty());
+        let has_markers = clean_key_marker.is_some() || clean_uid_marker.is_some();
+        let path = bucket_list_path(clean_bucket);
+        let mut parts: Vec<(&str, String)> = vec![("uploads", String::new())];
+        if let Some(km) = clean_key_marker {
+            parts.push(("key-marker", uri_encode(km, false)));
+        }
+        if let Some(um) = clean_uid_marker {
+            parts.push(("upload-id-marker", uri_encode(um, false)));
+        }
+        if max_uploads > 0 {
+            parts.push(("max-uploads", max_uploads.to_string()));
+        }
+        parts.sort_by(|a, b| a.0.cmp(b.0));
+        let query = parts
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+
+        let xml_opt = self.execute_with_retry(
+            "S3 ListMultipartUploads",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if !status.is_success() {
+                    let code = status.as_u16();
+                    let err_text = resp.text().unwrap_or_default();
+                    let parsed_xml = parse_s3_error_xml(&err_text);
+                    if code == 501
+                        || parsed_xml
+                            .as_ref()
+                            .is_some_and(|x| x.code == "NotImplemented")
+                    {
+                        return RetryDecision::Done(None);
+                    }
+                    let is_missing_bucket = code == 404
+                        && !has_markers
+                        && match parsed_xml.as_ref() {
+                            Some(xml_err) => {
+                                matches!(xml_err.code.as_str(), "NoSuchBucket" | "NotFound")
+                            }
+                            None => true,
+                        };
+                    let is_lazy_400 = code == 400
+                        && !has_markers
+                        && parsed_xml
+                            .as_ref()
+                            .is_some_and(|x| x.code == "InvalidBucketName")
+                        && validate_bucket_name(clean_bucket).is_ok();
+                    if is_missing_bucket || is_lazy_400 {
+                        return RetryDecision::Done(None);
+                    }
+                    if Self::is_slow_down_response(code, &err_text) && attempt < max_attempts {
+                        return RetryDecision::Retry;
+                    }
+                    return RetryDecision::Fail(Self::classify_s3_http_error(
+                        "S3 ListMultipartUploads",
+                        status,
+                        &err_text,
+                    ));
+                }
+
+                match read_bounded_utf8_lossy_checked(
+                    resp,
+                    attempt,
+                    max_attempts,
+                    "S3 ListMultipartUploads",
+                    "Failed to parse response",
+                ) {
+                    RetryDecision::Done(t) => RetryDecision::Done(Some(t)),
+                    RetryDecision::Retry => RetryDecision::Retry,
+                    RetryDecision::Fail(err) => RetryDecision::Fail(err),
+                }
+            },
+        )?;
+
+        let Some(xml) = xml_opt else {
+            return Ok(None);
+        };
+        let page = parse_list_multipart_uploads_page_xml(&xml)?;
+        Ok(Some(page))
+    }
+
+    /// Lists all active multipart uploads in `bucket` across paginated `GET /{bucket}?uploads=` responses.
+    pub fn list_multipart_uploads(
+        &self,
+        bucket: &str,
+    ) -> Result<Vec<MultipartUploadRecord>, S3nomiError> {
+        let clean_bucket = validate_non_empty_bucket(bucket)?;
+        if clean_bucket.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut uploads = Vec::new();
+        let mut key_marker: Option<String> = None;
+        let mut upload_id_marker: Option<String> = None;
+        let mut seen_cursors: HashSet<(String, String)> = HashSet::new();
+        const MAX_PAGES: usize = 100_000;
+
+        for _ in 0..MAX_PAGES {
+            if self.is_cancelled() {
+                return Err(S3nomiError::cancelled());
+            }
+            let Some(page) = self.list_multipart_uploads_page(
+                clean_bucket,
+                key_marker.as_deref(),
+                upload_id_marker.as_deref(),
+                0,
+            )?
+            else {
+                return Ok(uploads);
+            };
+            uploads.extend(page.uploads);
+            if !page.is_truncated {
+                return Ok(uploads);
+            }
+            let next_key = page.next_key_marker.unwrap_or_default();
+            let next_uid = page.next_upload_id_marker.unwrap_or_default();
+            if next_key.is_empty() && next_uid.is_empty() {
+                return Err(S3nomiError::internal(
+                    "Invalid ListMultipartUploads response: truncated page without pagination markers",
+                ));
+            }
+            if !seen_cursors.insert((next_key.clone(), next_uid.clone())) {
+                return Err(S3nomiError::internal(format!(
+                    "S3 ListMultipartUploads returned duplicate pagination cursor ('{}', '{}')",
+                    next_key, next_uid
+                )));
+            }
+            key_marker = if next_key.is_empty() {
+                None
+            } else {
+                Some(next_key)
+            };
+            upload_id_marker = if next_uid.is_empty() {
+                None
+            } else {
+                Some(next_uid)
+            };
+        }
+        Err(S3nomiError::internal(
+            "S3 ListMultipartUploads exceeded maximum page count",
         ))
     }
 

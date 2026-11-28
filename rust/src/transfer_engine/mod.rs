@@ -10,6 +10,7 @@
 //! - [`folder_ops`]: folder marker creation, batch `DELETE`, and recursive prefix key discovery.
 //! - [`wasm_dom_download`]: WebAssembly DOM `<a download>` + `Blob` browser download trigger.
 
+pub mod active_uploads;
 pub mod context;
 pub mod datamap_sync;
 pub mod folder_ops;
@@ -18,6 +19,7 @@ pub mod streaming_download;
 pub mod streaming_upload;
 pub mod wasm_dom_download;
 
+pub use active_uploads::*;
 pub use context::*;
 pub use datamap_sync::*;
 pub use folder_ops::*;

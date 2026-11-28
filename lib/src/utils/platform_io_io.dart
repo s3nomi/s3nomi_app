@@ -16,6 +16,8 @@ void syncPlatformDocumentLocale({
   required bool isRtl,
 }) {}
 
+VoidCallback registerWebUnloadCancelHook(S3NomiSession session) => () {};
+
 int getEffectiveWebTransferWorkers() => 4;
 
 int toPlatformInt64(int value) => value;

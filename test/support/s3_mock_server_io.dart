@@ -409,6 +409,35 @@ class MockS3Server {
     _sendControlSync('clear_recorded_requests');
   }
 
+  void seedMultipartUpload({
+    required String bucket,
+    required String key,
+    required String uploadId,
+    String? initiatedIso8601,
+  }) {
+    _sendControlSync('seed_multipart_upload', <String, Object?>{
+      'bucket': bucket,
+      'key': key,
+      'uploadId': uploadId,
+      'initiatedIso8601': initiatedIso8601,
+    });
+  }
+
+  Future<List<Map<String, Object?>>> getActiveMultipartUploads({
+    String? bucket,
+  }) async {
+    final res = _sendControlSync(
+      'get_active_multipart_uploads',
+      <String, Object?>{'bucket': ?bucket},
+    );
+    final raw = res?['uploads'];
+    if (raw is! List) return const <Map<String, Object?>>[];
+    return raw
+        .whereType<Map>()
+        .map((m) => m.map((k, v) => MapEntry('$k', v)))
+        .toList();
+  }
+
   void setSyncCommitTimeoutMode({required bool timeout}) {
     _sendControlSync('set_timeout_mode', <String, Object?>{'timeout': timeout});
   }

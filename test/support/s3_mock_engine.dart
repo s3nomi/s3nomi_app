@@ -51,6 +51,18 @@ class S3MockStoredObject {
 
 enum S3SigV4AuthStatus { valid, invalidAccessKeyId, signatureDoesNotMatch }
 
+class S3MockMultipartMeta {
+  final String bucket;
+  final String key;
+  final String initiatedIso8601;
+
+  const S3MockMultipartMeta({
+    required this.bucket,
+    required this.key,
+    required this.initiatedIso8601,
+  });
+}
+
 class S3MockEngine {
   final Uint8List defaultEnvelopeBytes;
   final Set<String> _initialPersistentBuckets = <String>{};
@@ -64,6 +76,8 @@ class S3MockEngine {
       <String, Map<String, S3MockStoredObject>>{};
   final Map<String, Map<int, Uint8List>> multipartUploads =
       <String, Map<int, Uint8List>>{};
+  final Map<String, S3MockMultipartMeta> multipartUploadMeta =
+      <String, S3MockMultipartMeta>{};
   final List<String> abortedUploadIds = <String>[];
   final Set<String> persistentBuckets = <String>{};
   final Set<String> extraListedBuckets = <String>{};
@@ -152,6 +166,7 @@ class S3MockEngine {
     gatewayOwnerId = null;
     buckets.clear();
     multipartUploads.clear();
+    multipartUploadMeta.clear();
     abortedUploadIds.clear();
     spooledSyncKeysByBucket.clear();
     manifestOverrides.clear();
@@ -547,6 +562,48 @@ class S3MockEngine {
         recordedRequests.clear();
         return const <String, Object?>{'ok': true};
 
+      case 'seed_multipart_upload':
+        final bucket = (payload['bucket'] as String? ?? 'test-bucket').trim();
+        final rawKey = payload['key'] as String? ?? '';
+        final key = rawKey.replaceAll(RegExp(r'^/+'), '');
+        final uploadId = (payload['uploadId'] as String? ?? '').trim();
+        final initiated =
+            (payload['initiatedIso8601'] as String? ?? '').trim().isNotEmpty
+            ? (payload['initiatedIso8601'] as String).trim()
+            : DateTime.now().toUtc().toIso8601String();
+        if (bucket.isNotEmpty && key.isNotEmpty && uploadId.isNotEmpty) {
+          buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{});
+          multipartUploads[uploadId] = <int, Uint8List>{};
+          multipartUploadMeta[uploadId] = S3MockMultipartMeta(
+            bucket: bucket,
+            key: key,
+            initiatedIso8601: initiated,
+          );
+        }
+        return const <String, Object?>{'ok': true};
+
+      case 'get_active_multipart_uploads':
+        final filterBucket = (payload['bucket'] as String? ?? '').trim();
+        final list = <Map<String, Object?>>[];
+        for (final entry in multipartUploadMeta.entries) {
+          final meta = entry.value;
+          if (filterBucket.isNotEmpty && meta.bucket != filterBucket) {
+            continue;
+          }
+          list.add(<String, Object?>{
+            'bucket': meta.bucket,
+            'key': meta.key,
+            'uploadId': entry.key,
+            'initiated': meta.initiatedIso8601,
+          });
+        }
+        list.sort((a, b) {
+          final cmpKey = '${a['key']}'.compareTo('${b['key']}');
+          if (cmpKey != 0) return cmpKey;
+          return '${a['uploadId']}'.compareTo('${b['uploadId']}');
+        });
+        return <String, Object?>{'ok': true, 'uploads': list};
+
       case 'mode':
       case 'set_timeout_mode':
         final timeout = payload['timeout'] as bool? ?? true;
@@ -796,6 +853,10 @@ class S3MockEngine {
       }
 
       if (req.method == 'GET' && key.isEmpty) {
+        if (req.uri.queryParameters.containsKey('uploads')) {
+          await _handleListMultipartUploads(req, bucket);
+          return;
+        }
         await _handleListObjectsV2(req, bucket);
         return;
       }
@@ -805,6 +866,11 @@ class S3MockEngine {
           req.uri.queryParameters.containsKey('uploads')) {
         final uploadId = 'mpu-${++_mpuCounter}';
         multipartUploads[uploadId] = <int, Uint8List>{};
+        multipartUploadMeta[uploadId] = S3MockMultipartMeta(
+          bucket: bucket,
+          key: key,
+          initiatedIso8601: DateTime.now().toUtc().toIso8601String(),
+        );
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
         req.response.write(
@@ -841,6 +907,7 @@ class S3MockEngine {
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploadId')) {
         final uploadId = req.uri.queryParameters['uploadId']!;
+        multipartUploadMeta.remove(uploadId);
         final partsMap =
             multipartUploads.remove(uploadId) ?? const <int, Uint8List>{};
         final sortedNums = partsMap.keys.toList()..sort();
@@ -892,6 +959,7 @@ class S3MockEngine {
         if (uploadId != null) {
           abortedUploadIds.add(uploadId);
           multipartUploads.remove(uploadId);
+          multipartUploadMeta.remove(uploadId);
         }
         req.response.statusCode = 204;
         await req.response.close();
@@ -1128,6 +1196,93 @@ class S3MockEngine {
     req.response.statusCode = 200;
     req.response.headers.contentType = ContentType.json;
     req.response.write(jsonEncode(list));
+    await req.response.close();
+  }
+
+  Future<void> _handleListMultipartUploads(
+    HttpRequest req,
+    String bucket,
+  ) async {
+    final hasMultipartInBucket = multipartUploadMeta.values.any(
+      (m) => m.bucket == bucket,
+    );
+    if (!buckets.containsKey(bucket) && !hasMultipartInBucket) {
+      req.response.statusCode = 404;
+      req.response.headers.contentType = ContentType('application', 'xml');
+      req.response.write(
+        '<Error><Code>NoSuchBucket</Code>'
+        '<Message>The specified bucket does not exist</Message></Error>',
+      );
+      await req.response.close();
+      return;
+    }
+
+    final prefix = req.uri.queryParameters['prefix'] ?? '';
+    final keyMarker = req.uri.queryParameters['key-marker'];
+    final uidMarker = req.uri.queryParameters['upload-id-marker'];
+    final maxUploadsParam = int.tryParse(
+      req.uri.queryParameters['max-uploads'] ?? '',
+    );
+    final entries =
+        multipartUploadMeta.entries
+            .where(
+              (e) => e.value.bucket == bucket && e.value.key.startsWith(prefix),
+            )
+            .toList()
+          ..sort((a, b) {
+            final keyCmp = a.value.key.compareTo(b.value.key);
+            if (keyCmp != 0) return keyCmp;
+            return a.key.compareTo(b.key);
+          });
+
+    final filtered = entries.where((e) {
+      if (keyMarker != null &&
+          keyMarker.isNotEmpty &&
+          uidMarker != null &&
+          uidMarker.isNotEmpty) {
+        final keyCmp = e.value.key.compareTo(keyMarker);
+        if (keyCmp != 0) return keyCmp > 0;
+        return e.key.compareTo(uidMarker) > 0;
+      }
+      if (keyMarker != null && keyMarker.isNotEmpty) {
+        return e.value.key.compareTo(keyMarker) > 0;
+      }
+      if (uidMarker != null && uidMarker.isNotEmpty) {
+        return e.key.compareTo(uidMarker) > 0;
+      }
+      return true;
+    }).toList();
+
+    final maxPerPage = (maxUploadsParam != null && maxUploadsParam > 0)
+        ? maxUploadsParam
+        : (listPageSize ?? filtered.length);
+    final pageCount = maxPerPage.clamp(0, filtered.length);
+    final pageSlice = filtered.sublist(0, pageCount);
+    final isTruncated = pageCount < filtered.length;
+
+    final sb = StringBuffer('<ListMultipartUploadsResult>');
+    sb.write('<Bucket>${xmlEscape(bucket)}</Bucket>');
+    sb.write('<IsTruncated>$isTruncated</IsTruncated>');
+    if (isTruncated && pageSlice.isNotEmpty) {
+      final last = pageSlice.last;
+      sb.write('<NextKeyMarker>${xmlEscape(last.value.key)}</NextKeyMarker>');
+      sb.write(
+        '<NextUploadIdMarker>${xmlEscape(last.key)}</NextUploadIdMarker>',
+      );
+    }
+    for (final e in pageSlice) {
+      sb.write(
+        '<Upload>'
+        '<Key>${xmlEscape(e.value.key)}</Key>'
+        '<UploadId>${xmlEscape(e.key)}</UploadId>'
+        '<Initiated>${xmlEscape(e.value.initiatedIso8601)}</Initiated>'
+        '</Upload>',
+      );
+    }
+    sb.write('</ListMultipartUploadsResult>');
+    req.response.statusCode = 200;
+    req.response.headers.contentType = ContentType('application', 'xml');
+    req.response.write(sb.toString());
     await req.response.close();
   }
 

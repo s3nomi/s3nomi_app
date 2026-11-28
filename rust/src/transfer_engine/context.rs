@@ -1,3 +1,4 @@
+use super::active_uploads::ActiveUploadRegistration;
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::errors::{S3nomiError, S3nomiErrorCode};
@@ -50,6 +51,7 @@ pub(crate) struct MultipartAbortGuard<'a> {
     key: &'a str,
     upload_id: &'a str,
     active: bool,
+    active_registration: ActiveUploadRegistration,
 }
 
 impl<'a> MultipartAbortGuard<'a> {
@@ -59,17 +61,21 @@ impl<'a> MultipartAbortGuard<'a> {
         key: &'a str,
         upload_id: &'a str,
     ) -> Self {
+        let active_registration =
+            ActiveUploadRegistration::register(&http_client.endpoint, bucket, key, upload_id);
         Self {
             http_client,
             bucket,
             key,
             upload_id,
             active: true,
+            active_registration,
         }
     }
 
     pub(crate) fn defuse(&mut self) {
         self.active = false;
+        self.active_registration.unregister();
     }
 }
 
@@ -80,6 +86,7 @@ impl Drop for MultipartAbortGuard<'_> {
                 .http_client
                 .abort_multipart_upload(self.bucket, self.key, self.upload_id);
         }
+        self.active_registration.unregister();
     }
 }
 

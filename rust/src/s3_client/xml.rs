@@ -1,4 +1,4 @@
-use super::types::{S3ObjectPage, S3ObjectRecord};
+use super::types::{MultipartUploadPage, MultipartUploadRecord, S3ObjectPage, S3ObjectRecord};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{normalize_etag, normalize_object_key, validate_object_key, SPOOLED_DATAMAP};
 use chrono::{DateTime, Utc};
@@ -292,6 +292,164 @@ pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
     Some(S3XmlError {
         code: clean_code.to_string(),
         message: visitor.message.trim().to_string(),
+    })
+}
+
+/// Parses an S3 RFC 3339 timestamp (`<Initiated>`) into UTC epoch milliseconds.
+/// Returns `None` on missing or malformed timestamps so unknown dates are never treated as stale.
+pub fn parse_s3_iso8601_millis(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
+}
+
+pub fn parse_list_multipart_uploads_page_xml(
+    xml: &str,
+) -> Result<MultipartUploadPage, S3nomiError> {
+    struct ListMultipartUploadsVisitor {
+        uploads: Vec<MultipartUploadRecord>,
+        is_truncated: bool,
+        next_key_marker: Option<String>,
+        next_upload_id_marker: Option<String>,
+        cur_key: String,
+        cur_upload_id: String,
+        cur_initiated: String,
+        cur_top_text: String,
+    }
+
+    impl RootScopedXmlVisitor for ListMultipartUploadsVisitor {
+        fn on_unexpected_root(&mut self, _found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
+            Ok(())
+        }
+
+        fn on_start(&mut self, path: &[String]) {
+            if path_eq(path, &["Upload"]) {
+                self.cur_key.clear();
+                self.cur_upload_id.clear();
+                self.cur_initiated.clear();
+            } else if path_eq(path, &["Upload", "Key"]) {
+                self.cur_key.clear();
+            } else if path_eq(path, &["Upload", "UploadId"]) {
+                self.cur_upload_id.clear();
+            } else if path_eq(path, &["Upload", "Initiated"]) {
+                self.cur_initiated.clear();
+            } else if path_eq(path, &["IsTruncated"])
+                || path_eq(path, &["NextKeyMarker"])
+                || path_eq(path, &["NextUploadIdMarker"])
+            {
+                self.cur_top_text.clear();
+            }
+        }
+
+        fn on_empty(&mut self, path: &[String]) {
+            if path_eq(path, &["IsTruncated"]) {
+                self.is_truncated = false;
+            } else if path_eq(path, &["NextKeyMarker"]) {
+                self.next_key_marker = None;
+            } else if path_eq(path, &["NextUploadIdMarker"]) {
+                self.next_upload_id_marker = None;
+            } else {
+                self.on_start(path);
+            }
+        }
+
+        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+            if path_eq(path, &["Upload", "Key"]) {
+                Some(&mut self.cur_key)
+            } else if path_eq(path, &["Upload", "UploadId"]) {
+                Some(&mut self.cur_upload_id)
+            } else if path_eq(path, &["Upload", "Initiated"]) {
+                Some(&mut self.cur_initiated)
+            } else if path_eq(path, &["IsTruncated"])
+                || path_eq(path, &["NextKeyMarker"])
+                || path_eq(path, &["NextUploadIdMarker"])
+            {
+                Some(&mut self.cur_top_text)
+            } else {
+                None
+            }
+        }
+
+        fn on_end(&mut self, path: &[String]) -> Result<(), S3nomiError> {
+            if path_eq(path, &["Upload"]) {
+                let clean_uid = self.cur_upload_id.trim();
+                if !clean_uid.is_empty() && validate_object_key(&self.cur_key).is_ok() {
+                    let key = normalize_object_key(&self.cur_key).to_string();
+                    let initiated_ms = parse_s3_iso8601_millis(&self.cur_initiated);
+                    self.uploads.push(MultipartUploadRecord {
+                        key,
+                        upload_id: clean_uid.to_string(),
+                        initiated_ms,
+                    });
+                }
+            } else if path_eq(path, &["IsTruncated"]) {
+                let trimmed = self.cur_top_text.trim();
+                if trimmed.eq_ignore_ascii_case("true") {
+                    self.is_truncated = true;
+                } else if trimmed.eq_ignore_ascii_case("false") || trimmed.is_empty() {
+                    self.is_truncated = false;
+                } else {
+                    return Err(S3nomiError::internal(format!(
+                        "Invalid ListMultipartUploads XML: invalid <IsTruncated> value '{trimmed}'"
+                    )));
+                }
+            } else if path_eq(path, &["NextKeyMarker"]) {
+                self.next_key_marker = if self.cur_top_text.is_empty() {
+                    None
+                } else {
+                    Some(self.cur_top_text.clone())
+                };
+            } else if path_eq(path, &["NextUploadIdMarker"]) {
+                self.next_upload_id_marker = if self.cur_top_text.is_empty() {
+                    None
+                } else {
+                    Some(self.cur_top_text.clone())
+                };
+            }
+            Ok(())
+        }
+    }
+
+    let mut visitor = ListMultipartUploadsVisitor {
+        uploads: Vec::new(),
+        is_truncated: false,
+        next_key_marker: None,
+        next_upload_id_marker: None,
+        cur_key: String::new(),
+        cur_upload_id: String::new(),
+        cur_initiated: String::new(),
+        cur_top_text: String::new(),
+    };
+    walk_root_scoped_xml(
+        xml,
+        "ListMultipartUploads",
+        "ListMultipartUploadsResult",
+        true,
+        &mut visitor,
+    )?;
+
+    let (next_key_marker, next_upload_id_marker) = if visitor.is_truncated {
+        let km = visitor.next_key_marker.filter(|m| !m.is_empty());
+        let um = visitor.next_upload_id_marker.filter(|m| !m.is_empty());
+        if km.is_none() && um.is_none() {
+            return Err(S3nomiError::internal(
+                "Invalid ListMultipartUploads XML: <IsTruncated>true</IsTruncated> missing <NextKeyMarker> / <NextUploadIdMarker>",
+            ));
+        }
+        (km, um)
+    } else {
+        (None, None)
+    };
+
+    Ok(MultipartUploadPage {
+        uploads: visitor.uploads,
+        is_truncated: visitor.is_truncated,
+        next_key_marker,
+        next_upload_id_marker,
     })
 }
 

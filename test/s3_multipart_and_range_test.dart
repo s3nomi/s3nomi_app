@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/utils/platform_io.dart';
 
 import '../test_driver/web_test_servers.dart';
 import 'support/s3_mock_engine.dart';
@@ -366,6 +367,106 @@ void main() {
         expect(engine.buckets.containsKey('shell-bucket'), isTrue);
         expect(engine.verifySigV4, isFalse);
         expect(engine.autoCommitSpooledOnManifest, isTrue);
+      });
+
+      test('cleanupStaleMultipartUploads aborts stale orphans while preserving young and active uploads, and prepareActiveMultipartAbortRequests omits Fetch-forbidden headers', () async {
+        final cfg = mockServer.config(
+          bucket: 'mpu-cleanup-bucket',
+          tenant: 'test-tenant',
+          accessKey: 'AKIA_MPU_CLEANUP',
+          secretKey: 'SECRET_MPU_CLEANUP',
+          passphrase: 'MpuCleanupPassphrase!2026',
+        );
+        final session = S3NomiSession(config: cfg);
+        addTearDown(session.dispose);
+
+        final now = DateTime.now().toUtc();
+        final staleIso = now
+            .subtract(const Duration(hours: 48))
+            .toIso8601String();
+        final recentIso = now
+            .subtract(const Duration(hours: 1))
+            .toIso8601String();
+
+        mockServer.seedMultipartUpload(
+          bucket: 'mpu-cleanup-bucket',
+          key: 'stale-orphan.bin',
+          uploadId: 'uid-stale-orphan',
+          initiatedIso8601: staleIso,
+        );
+        mockServer.seedMultipartUpload(
+          bucket: 'mpu-cleanup-bucket',
+          key: 'young-orphan.bin',
+          uploadId: 'uid-young-orphan',
+          initiatedIso8601: recentIso,
+        );
+
+        // Start an active streaming multipart upload (> 8 MiB)
+        final activeUpload = await session.beginStreamingUpload(
+          key: 'active-in-flight.bin',
+          totalPlaintextBytes: BigInt.from(10 * 1024 * 1024),
+          isSync: false,
+        );
+
+        // Verify prepareActiveMultipartAbortRequests returns signed DELETE without host/content-length or secretKey
+        final prepared = session.prepareActiveMultipartAbortRequests();
+        expect(prepared.length, equals(1));
+        expect(prepared.first.url, startsWith(mockServer.endpoint));
+        expect(
+          prepared.first.url,
+          contains('/mpu-cleanup-bucket/active-in-flight.bin?uploadId='),
+        );
+        expect(prepared.first.url, isNot(contains(cfg.secretKey)));
+        for (final (k, v) in prepared.first.headers) {
+          expect(k.toLowerCase(), isNot(equals('host')));
+          expect(k.toLowerCase(), isNot(equals('content-length')));
+          expect(v, isNot(contains(cfg.secretKey)));
+        }
+        expect(
+          prepared.first.headers.any(
+            (h) => h.$1.toLowerCase() == 'authorization',
+          ),
+          isTrue,
+        );
+
+        // Cleanup should abort only the 48h-old stale orphan, keeping young and active uploads
+        final summary = await session.cleanupStaleMultipartUploads();
+        expect(summary.listedCount, equals(BigInt.from(3)));
+        expect(summary.abortedCount, equals(BigInt.one));
+        expect(summary.skippedActiveCount, equals(BigInt.one));
+        expect(summary.skippedRecentCount, equals(BigInt.one));
+        expect(summary.failedCount, equals(BigInt.zero));
+
+        final remaining = await mockServer.getActiveMultipartUploads(
+          bucket: 'mpu-cleanup-bucket',
+        );
+        final remainingIds = remaining
+            .map((u) => u['uploadId'] as String)
+            .toSet();
+        expect(remainingIds, isNot(contains('uid-stale-orphan')));
+        expect(remainingIds, contains('uid-young-orphan'));
+        expect(remainingIds.length, equals(2));
+
+        await session.abortStreamingUpload(upload: activeUpload);
+        expect(session.prepareActiveMultipartAbortRequests(), isEmpty);
+
+        // 501 NotImplemented on GET /{bucket}?uploads= degrades gracefully
+        mockServer.addFaultRule(
+          S3MockFaultRule(
+            method: 'GET',
+            exactPath: '/mpu-cleanup-bucket',
+            statusCode: 501,
+            s3ErrorCode: 'NotImplemented',
+            remainingUses: 1,
+          ),
+        );
+        final fallbackSummary = await session.cleanupStaleMultipartUploads();
+        expect(fallbackSummary.listedCount, equals(BigInt.zero));
+        expect(fallbackSummary.abortedCount, equals(BigInt.zero));
+
+        final unloadDisposer = registerWebUnloadCancelHook(session);
+        unloadDisposer();
+        unloadDisposer();
       });
     },
   );

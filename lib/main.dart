@@ -140,6 +140,7 @@ class S3nomiApp extends StatefulWidget {
 
 class _S3nomiAppState extends State<S3nomiApp> with WidgetsBindingObserver {
   late final AppLifecycleListener _lifecycleListener;
+  VoidCallback? _webUnloadCancelDisposer;
 
   static void _stopSessionServerPreservingData(S3NomiSession targetSession) {
     if (targetSession.isDisposed) return;
@@ -152,6 +153,7 @@ class _S3nomiAppState extends State<S3nomiApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _webUnloadCancelDisposer = registerWebUnloadCancelHook(widget.session);
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: () async {
         _stopSessionServerPreservingData(widget.session);
@@ -174,12 +176,16 @@ class _S3nomiAppState extends State<S3nomiApp> with WidgetsBindingObserver {
   void didUpdateWidget(S3nomiApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.session, oldWidget.session)) {
+      _webUnloadCancelDisposer?.call();
+      _webUnloadCancelDisposer = registerWebUnloadCancelHook(widget.session);
       _stopSessionServerPreservingData(oldWidget.session);
     }
   }
 
   @override
   void dispose() {
+    _webUnloadCancelDisposer?.call();
+    _webUnloadCancelDisposer = null;
     WidgetsBinding.instance.removeObserver(this);
     _stopSessionServerPreservingData(widget.session);
     _lifecycleListener.dispose();

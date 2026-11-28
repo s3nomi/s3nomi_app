@@ -579,6 +579,9 @@ class ConnectionAuthController extends ChangeNotifier {
         _isConnecting = false;
         notifyListeners();
         announce(localizedStatus);
+        if (targetSession.currentBucket().trim().isNotEmpty) {
+          unawaited(_runPostConnectMultipartCleanup(targetSession));
+        }
         onConnected();
       } else if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final currentL10n = resolveL10n();
@@ -937,6 +940,21 @@ class ConnectionAuthController extends ChangeNotifier {
       return l10n.gatewayHttpErrorStatusDetail(httpMatch.group(1)!);
     }
     return rawMessage;
+  }
+
+  static Future<void> _runPostConnectMultipartCleanup(
+    S3NomiSession targetSession,
+  ) async {
+    try {
+      if (targetSession.isDisposed || !targetSession.isGatewaySessionActive()) {
+        return;
+      }
+      final bucket = targetSession.currentBucket().trim();
+      if (bucket.isEmpty) return;
+      await targetSession.cleanupStaleMultipartUploads(bucket: bucket);
+    } catch (_) {
+      // Best-effort post-connect housekeeping: never disrupt UX on 404/501/offline/dispose.
+    }
   }
 
   /// Maps canonical Rust local-daemon startup messages to localized

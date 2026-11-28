@@ -349,6 +349,7 @@ impl StoredMockObject {
 pub struct MultipartUploadSession {
     pub bucket: String,
     pub key: String,
+    pub initiated: String,
     pub parts: BTreeMap<u32, Vec<u8>>,
 }
 
@@ -403,6 +404,7 @@ pub struct MockS3Store {
     pub permissive_unmaterialized_buckets: bool,
     pub objects: BTreeMap<(String, String), StoredMockObject>,
     pub multipart_uploads: BTreeMap<String, MultipartUploadSession>,
+    pub list_uploads_page_size: Option<usize>,
     pub aborted_upload_ids: Vec<String>,
     pub next_upload_seq: usize,
     pub quota_headers: TenantQuotaHeadersConfig,
@@ -426,6 +428,7 @@ impl Default for MockS3Store {
             permissive_unmaterialized_buckets: false,
             objects: BTreeMap::new(),
             multipart_uploads: BTreeMap::new(),
+            list_uploads_page_size: None,
             aborted_upload_ids: Vec::new(),
             next_upload_seq: 1,
             quota_headers: TenantQuotaHeadersConfig::default(),
@@ -466,6 +469,28 @@ impl MockS3Store {
 
     pub fn get_object_mut(&mut self, bucket: &str, key: &str) -> Option<&mut StoredMockObject> {
         self.objects.get_mut(&(bucket.to_string(), key.to_string()))
+    }
+
+    pub fn seed_multipart_upload(
+        &mut self,
+        bucket: impl Into<String>,
+        key: impl Into<String>,
+        upload_id: impl Into<String>,
+        initiated: impl Into<String>,
+    ) {
+        let b = bucket.into();
+        let k = key.into();
+        let uid = upload_id.into();
+        self.buckets.insert(b.clone());
+        self.multipart_uploads.insert(
+            uid,
+            MultipartUploadSession {
+                bucket: b,
+                key: k,
+                initiated: initiated.into(),
+                parts: BTreeMap::new(),
+            },
+        );
     }
 
     fn handle_stateful(&mut self, req: &RecordedRequest) -> MockHttpResponse {
@@ -633,6 +658,81 @@ impl MockS3Store {
 
         // 5. Bucket-level operations (`raw_key_opt.is_none()`)
         if raw_key_opt.is_none() {
+            if req.method == "GET" && req.has_query_flag("uploads") {
+                if !self.permissive_unmaterialized_buckets
+                    && !self.buckets.contains(&bucket)
+                    && !self.multipart_uploads.values().any(|s| s.bucket == bucket)
+                {
+                    return MockHttpResponse::s3_error(
+                        404,
+                        "NoSuchBucket",
+                        "The specified bucket does not exist",
+                    );
+                }
+                let prefix = req
+                    .query_param("prefix")
+                    .map(percent_decode)
+                    .unwrap_or_default();
+                let key_marker = req.query_param("key-marker").map(percent_decode);
+                let uid_marker = req.query_param("upload-id-marker").map(percent_decode);
+                let max_uploads = req
+                    .query_param("max-uploads")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .or(self.list_uploads_page_size)
+                    .unwrap_or(1000)
+                    .max(1);
+
+                let mut matching: Vec<(&String, &MultipartUploadSession)> = self
+                    .multipart_uploads
+                    .iter()
+                    .filter(|(_, s)| s.bucket == bucket && s.key.starts_with(&prefix))
+                    .collect();
+                matching.sort_by(|(uid_a, s_a), (uid_b, s_b)| {
+                    s_a.key.cmp(&s_b.key).then_with(|| uid_a.cmp(uid_b))
+                });
+
+                let filtered: Vec<(&String, &MultipartUploadSession)> = matching
+                    .into_iter()
+                    .filter(
+                        |(uid, s)| match (key_marker.as_deref(), uid_marker.as_deref()) {
+                            (Some(km), Some(um)) => (s.key.as_str(), uid.as_str()) > (km, um),
+                            (Some(km), None) => s.key.as_str() > km,
+                            (None, Some(um)) => uid.as_str() > um,
+                            (None, None) => true,
+                        },
+                    )
+                    .collect();
+
+                let page_len = max_uploads.min(filtered.len());
+                let page_slice = &filtered[..page_len];
+                let is_truncated = page_len < filtered.len();
+
+                let mut xml = format!(
+                    "<ListMultipartUploadsResult><Bucket>{}</Bucket><IsTruncated>{}</IsTruncated>",
+                    xml_escape(&bucket),
+                    if is_truncated { "true" } else { "false" }
+                );
+                if is_truncated {
+                    if let Some((last_uid, last_sess)) = page_slice.last() {
+                        xml.push_str(&format!(
+                            "<NextKeyMarker>{}</NextKeyMarker><NextUploadIdMarker>{}</NextUploadIdMarker>",
+                            xml_escape(&last_sess.key),
+                            xml_escape(last_uid),
+                        ));
+                    }
+                }
+                for (uid, sess) in page_slice {
+                    xml.push_str(&format!(
+                        "<Upload><Key>{}</Key><UploadId>{}</UploadId><Initiated>{}</Initiated></Upload>",
+                        xml_escape(&sess.key),
+                        xml_escape(uid),
+                        xml_escape(&sess.initiated),
+                    ));
+                }
+                xml.push_str("</ListMultipartUploadsResult>");
+                return MockHttpResponse::status(200).with_xml(xml);
+            }
+
             if req.method == "GET" && req.query_param("list-type") == Some("2") {
                 if !self.permissive_unmaterialized_buckets && !self.buckets.contains(&bucket) {
                     return MockHttpResponse::s3_error(
@@ -719,6 +819,8 @@ impl MockS3Store {
                 MultipartUploadSession {
                     bucket: bucket.clone(),
                     key: key.clone(),
+                    initiated: chrono::Utc::now()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                     parts: BTreeMap::new(),
                 },
             );

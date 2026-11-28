@@ -2650,6 +2650,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       for (final requiredPath in <String>[
         'lib/src/utils/web/fsa_dom_types.dart',
         'lib/src/utils/web/web_file_pickers.dart',
+        'lib/src/utils/web/web_lifecycle.dart',
         'lib/src/utils/web/web_stream_downloads.dart',
         'lib/src/utils/web/web_staging_fs.dart',
         'test/support/s3_mock_engine.dart',

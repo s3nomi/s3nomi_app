@@ -2473,3 +2473,85 @@ fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
     let _ = crate::fs_security::commit_part_file_exclusive_copy(&part2_dup, &dest2, &dest2, true);
     assert!(!part2_dup.exists());
 }
+
+#[test]
+fn test_session_cleanup_stale_multipart_uploads_and_prepare_abort_requests() {
+    let srv = TestS3Server::start();
+    srv.with_store(|st| {
+        st.buckets.insert("test-bucket".to_string());
+        st.seed_multipart_upload(
+            "test-bucket",
+            "orphan-old.bin",
+            "uid-orphan-old",
+            "2020-01-01T00:00:00Z",
+        );
+        st.seed_multipart_upload(
+            "test-bucket",
+            "orphan-recent.bin",
+            "uid-orphan-recent",
+            chrono::Utc::now().to_rfc3339(),
+        );
+    });
+
+    let mut cfg = sample_valid_config();
+    cfg.endpoint = srv.endpoint();
+    cfg.bucket = "test-bucket".to_string();
+    let session = sample_keyed_session(cfg.clone());
+
+    let other_srv = TestS3Server::start();
+    let mut other_cfg = sample_valid_config();
+    other_cfg.endpoint = other_srv.endpoint();
+    other_cfg.bucket = "test-bucket".to_string();
+    let other_session = sample_keyed_session(other_cfg);
+
+    let upload_sess = session
+        .begin_streaming_upload(
+            "active-stream.bin".to_string(),
+            10 * 1024 * 1024,
+            false,
+            None,
+        )
+        .expect("begin streaming upload");
+    let _other_upload = other_session
+        .begin_streaming_upload(
+            "other-stream.bin".to_string(),
+            10 * 1024 * 1024,
+            false,
+            None,
+        )
+        .expect("begin other endpoint streaming upload");
+
+    // prepare_active_multipart_abort_requests must only return requests for this session's endpoint,
+    // must omit Fetch-forbidden headers (host, content-length), and must never leak secret_key.
+    let prepared = session.prepare_active_multipart_abort_requests();
+    assert_eq!(prepared.len(), 1);
+    assert!(prepared[0].url.starts_with(&srv.endpoint()));
+    assert!(prepared[0]
+        .url
+        .contains("/test-bucket/active-stream.bin?uploadId="));
+    assert!(!prepared[0].url.contains(&cfg.secret_key));
+    for (k, v) in &prepared[0].headers {
+        assert!(!k.eq_ignore_ascii_case("host"));
+        assert!(!k.eq_ignore_ascii_case("content-length"));
+        assert!(!v.contains(&cfg.secret_key));
+    }
+    assert!(prepared[0]
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+
+    let cleanup = session
+        .cleanup_stale_multipart_uploads(None, None)
+        .expect("cleanup_stale_multipart_uploads should succeed");
+    assert_eq!(cleanup.listed_count, 3);
+    assert_eq!(cleanup.aborted_count, 1);
+    assert_eq!(cleanup.skipped_active_count, 1);
+    assert_eq!(cleanup.skipped_recent_count, 1);
+    assert_eq!(cleanup.failed_count, 0);
+
+    // After aborting the active upload, prepare_active_multipart_abort_requests returns empty.
+    session
+        .abort_streaming_upload(&upload_sess)
+        .expect("abort streaming upload");
+    assert!(session.prepare_active_multipart_abort_requests().is_empty());
+}

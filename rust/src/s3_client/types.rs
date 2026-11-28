@@ -25,6 +25,30 @@ pub struct S3ObjectPage {
     pub next_continuation_token: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MultipartUploadRecord {
+    pub key: String,
+    pub upload_id: String,
+    pub initiated_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MultipartUploadPage {
+    pub uploads: Vec<MultipartUploadRecord>,
+    pub is_truncated: bool,
+    pub next_key_marker: Option<String>,
+    pub next_upload_id_marker: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MultipartCleanupSummary {
+    pub listed_count: u64,
+    pub aborted_count: u64,
+    pub skipped_active_count: u64,
+    pub skipped_recent_count: u64,
+    pub failed_count: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PutObjectResult {
     pub key: String,

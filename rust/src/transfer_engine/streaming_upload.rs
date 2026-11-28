@@ -1,3 +1,4 @@
+use super::active_uploads::ActiveUploadRegistration;
 use super::context::{
     commit_uploaded_object_metadata, ensure_session_bucket_vault_verified_for_write,
     prepare_upload_target, PreparedUploadTarget,
@@ -26,6 +27,7 @@ struct StreamingUploadInner {
     clean_key: String,
     is_sync: bool,
     upload_id: Option<String>,
+    active_registration: Option<ActiveUploadRegistration>,
     encryptor: StreamEncryptorV3,
     completed_parts: Vec<(i32, String)>,
     total_wire_bytes: u64,
@@ -43,6 +45,9 @@ impl Drop for StreamingUploadInner {
                 );
             }
             self.finished_or_aborted = true;
+        }
+        if let Some(mut reg) = self.active_registration.take() {
+            reg.unregister();
         }
     }
 }
@@ -97,6 +102,14 @@ impl StreamingUploadCore {
         } else {
             None
         };
+        let active_registration = upload_id.as_ref().map(|uid| {
+            ActiveUploadRegistration::register(
+                &target.http_client.endpoint,
+                &target.target_bucket,
+                &target.clean_key,
+                uid,
+            )
+        });
 
         Ok(Self {
             inner: Mutex::new(StreamingUploadInner {
@@ -105,6 +118,7 @@ impl StreamingUploadCore {
                 clean_key: target.clean_key,
                 is_sync,
                 upload_id,
+                active_registration,
                 encryptor,
                 completed_parts: Vec::new(),
                 total_wire_bytes: 0,
@@ -135,6 +149,9 @@ impl StreamingUploadCore {
                 );
             }
             guard.finished_or_aborted = true;
+            if let Some(mut reg) = guard.active_registration.take() {
+                reg.unregister();
+            }
             return Err(S3nomiError::cancelled());
         }
 
@@ -152,6 +169,9 @@ impl StreamingUploadCore {
                     );
                 }
                 guard.finished_or_aborted = true;
+                if let Some(mut reg) = guard.active_registration.take() {
+                    reg.unregister();
+                }
                 return Err(e);
             }
         };
@@ -165,6 +185,12 @@ impl StreamingUploadCore {
                 let uid = guard
                     .http_client
                     .create_multipart_upload(&guard.target_bucket, &guard.clean_key)?;
+                guard.active_registration = Some(ActiveUploadRegistration::register(
+                    &guard.http_client.endpoint,
+                    &guard.target_bucket,
+                    &guard.clean_key,
+                    &uid,
+                ));
                 guard.upload_id = Some(uid);
             } else {
                 let target_bucket = guard.target_bucket.clone();
@@ -204,6 +230,9 @@ impl StreamingUploadCore {
                     &uid,
                 );
                 guard.finished_or_aborted = true;
+                if let Some(mut reg) = guard.active_registration.take() {
+                    reg.unregister();
+                }
                 return Err(e);
             }
         };
@@ -232,6 +261,9 @@ impl StreamingUploadCore {
                 .abort_multipart_upload(&target_bucket, &clean_key, &uid);
         }
         guard.finished_or_aborted = true;
+        if let Some(mut reg) = guard.active_registration.take() {
+            reg.unregister();
+        }
         let put_result = complete_res?;
         Ok(Some(CompletedStreamingUpload {
             target_bucket,
@@ -247,14 +279,17 @@ impl StreamingUploadCore {
             return Ok(());
         }
         guard.finished_or_aborted = true;
-        if let Some(ref uid) = guard.upload_id {
-            guard.http_client.abort_multipart_upload(
-                &guard.target_bucket,
-                &guard.clean_key,
-                uid,
-            )?;
+        let res = if let Some(ref uid) = guard.upload_id {
+            guard
+                .http_client
+                .abort_multipart_upload(&guard.target_bucket, &guard.clean_key, uid)
+        } else {
+            Ok(())
+        };
+        if let Some(mut reg) = guard.active_registration.take() {
+            reg.unregister();
         }
-        Ok(())
+        res
     }
 }
 

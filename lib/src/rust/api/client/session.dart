@@ -17,7 +17,7 @@ import 'transfers.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `mark_verified_uncommitted_keys`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `zeroize`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>
@@ -68,6 +68,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// endpoint across worker isolates) to abort immediately, while installing a fresh
   /// cancellation token so subsequent operations on this session proceed normally.
   void cancelActiveTransfers();
+
+  /// Lists and aborts orphaned S3 multipart uploads in `bucket` (defaulting to the active bucket)
+  /// older than `min_age_secs` (defaulting to `86_400`s = 24 hours) that do not match any active
+  /// local multipart upload on this endpoint (`31.5`).
+  Future<MultipartCleanupResult> cleanupStaleMultipartUploads({
+    String? bucket,
+    BigInt? minAgeSecs,
+  });
 
   Future<bool> createFolder({required String folderPath, String? bucket});
 
@@ -194,6 +202,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Snapshot of what is needed to stream the current bucket's listing. Returned as an
   /// opaque handle so `secret_key` stays in Rust memory while releasing the session lock.
   GatewayListSource objectStreamSource();
+
+  /// Prepares SigV4-signed `DELETE` abort requests for all locally active multipart uploads
+  /// matching this session's endpoint (for best-effort Web `pagehide`/`beforeunload` cleanup).
+  /// Excludes browser-forbidden Fetch headers (`host`, `content-length`, case-insensitive) and
+  /// never exposes `secret_key` (`31.5`).
+  List<SignedAbortRequest> prepareActiveMultipartAbortRequests();
 
   /// Pre-flight check for `ConnectionView` (`29.5`, `29.8`, `29.47`): enforces secure transport
   /// (`HTTPS` or loopback), authenticates S3 credentials (`ListBuckets`), checks bucket access,
@@ -403,4 +417,65 @@ class GatewaySnapshot {
           pendingUploads == other.pendingUploads &&
           spoolUsedBytes == other.spoolUsedBytes &&
           spoolMaxBytes == other.spoolMaxBytes;
+}
+
+/// Summary of an orphaned S3 multipart upload cleanup pass (`31.5`).
+class MultipartCleanupResult {
+  final BigInt listedCount;
+  final BigInt abortedCount;
+  final BigInt skippedActiveCount;
+  final BigInt skippedRecentCount;
+  final BigInt failedCount;
+
+  const MultipartCleanupResult({
+    required this.listedCount,
+    required this.abortedCount,
+    required this.skippedActiveCount,
+    required this.skippedRecentCount,
+    required this.failedCount,
+  });
+
+  static Future<MultipartCleanupResult> default_() =>
+      RustLib.instance.api.crateApiClientSessionMultipartCleanupResultDefault();
+
+  @override
+  int get hashCode =>
+      listedCount.hashCode ^
+      abortedCount.hashCode ^
+      skippedActiveCount.hashCode ^
+      skippedRecentCount.hashCode ^
+      failedCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MultipartCleanupResult &&
+          runtimeType == other.runtimeType &&
+          listedCount == other.listedCount &&
+          abortedCount == other.abortedCount &&
+          skippedActiveCount == other.skippedActiveCount &&
+          skippedRecentCount == other.skippedRecentCount &&
+          failedCount == other.failedCount;
+}
+
+/// Pre-signed `DELETE` request metadata for best-effort browser unload multipart aborts (`31.5`).
+class SignedAbortRequest {
+  final String url;
+  final List<(String, String)> headers;
+
+  const SignedAbortRequest({required this.url, required this.headers});
+
+  static Future<SignedAbortRequest> default_() =>
+      RustLib.instance.api.crateApiClientSessionSignedAbortRequestDefault();
+
+  @override
+  int get hashCode => url.hashCode ^ headers.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SignedAbortRequest &&
+          runtimeType == other.runtimeType &&
+          url == other.url &&
+          headers == other.headers;
 }

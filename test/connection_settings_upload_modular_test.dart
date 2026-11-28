@@ -818,6 +818,80 @@ void main() {
         expect(closedCalls, equals(1));
       },
     );
+
+    test('ConnectionAuthController.verifyConnection triggers non-blocking post-connect stale multipart cleanup', () async {
+      final cfg = mockServer.config(
+        bucket: 'post-connect-cleanup-bucket',
+        tenant: 'test-tenant',
+        accessKey: 'AKIA_POST_CONN',
+        secretKey: 'SECRET_POST_CONN',
+        passphrase: 'PostConnectPassphrase!2026',
+      );
+      mockServer.seedMultipartUpload(
+        bucket: 'post-connect-cleanup-bucket',
+        key: 'stale-leftover.bin',
+        uploadId: 'uid-post-connect-stale',
+        initiatedIso8601: DateTime.now()
+            .toUtc()
+            .subtract(const Duration(hours: 36))
+            .toIso8601String(),
+      );
+      mockServer.seedMultipartUpload(
+        bucket: 'post-connect-cleanup-bucket',
+        key: 'fresh-leftover.bin',
+        uploadId: 'uid-post-connect-fresh',
+        initiatedIso8601: DateTime.now()
+            .toUtc()
+            .subtract(const Duration(minutes: 15))
+            .toIso8601String(),
+      );
+
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      final auth = ConnectionAuthController(session: session);
+      addTearDown(auth.dispose);
+
+      auth.endpointCtrl.text = cfg.endpoint;
+      auth.tenantCtrl.text = cfg.tenant;
+      auth.bucketCtrl.text = cfg.bucket;
+      auth.accessKeyCtrl.text = cfg.accessKey;
+      auth.secretKeyCtrl.text = cfg.secretKey;
+      auth.passphraseCtrl.text = cfg.passphrase;
+      auth.confirmPassphraseCtrl.text = cfg.passphrase;
+
+      var connected = 0;
+      // First pass prompts to confirm new empty vault; second pass connects.
+      await auth.verifyConnection(
+        resolveL10n: () => lookupAppLocalizations(const Locale('en')),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () => connected++,
+      );
+      expect(connected, equals(0));
+      expect(auth.awaitingNewVaultConfirmation, isTrue);
+
+      await auth.verifyConnection(
+        resolveL10n: () => lookupAppLocalizations(const Locale('en')),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () => connected++,
+      );
+      expect(connected, equals(1));
+
+      // Poll briefly for the unawaited post-connect background cleanup to finish.
+      for (int i = 0; i < 40; i++) {
+        final remaining = await mockServer.getActiveMultipartUploads(
+          bucket: cfg.bucket,
+        );
+        final ids = remaining.map((u) => u['uploadId'] as String).toSet();
+        if (!ids.contains('uid-post-connect-stale')) {
+          expect(ids, contains('uid-post-connect-fresh'));
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      fail('Expected background post-connect cleanup to abort stale orphan');
+    });
   });
 }
 

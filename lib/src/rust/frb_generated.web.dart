@@ -239,7 +239,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<(String, String)> dco_decode_list_record_string_string(dynamic raw);
+
+  @protected
+  List<SignedAbortRequest> dco_decode_list_signed_abort_request(dynamic raw);
+
+  @protected
   LocalServerInfo dco_decode_local_server_info(dynamic raw);
+
+  @protected
+  MultipartCleanupResult dco_decode_multipart_cleanup_result(dynamic raw);
 
   @protected
   ObjectMetadata dco_decode_object_metadata(dynamic raw);
@@ -266,6 +275,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PassphraseStrengthInfo dco_decode_passphrase_strength_info(dynamic raw);
 
   @protected
+  (String, String) dco_decode_record_string_string(dynamic raw);
+
+  @protected
   S3FolderListing dco_decode_s_3_folder_listing(dynamic raw);
 
   @protected
@@ -273,6 +285,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   S3nomiErrorCode dco_decode_s_3_nomi_error_code(dynamic raw);
+
+  @protected
+  SignedAbortRequest dco_decode_signed_abort_request(dynamic raw);
 
   @protected
   StorageQuotaInfo dco_decode_storage_quota_info(dynamic raw);
@@ -508,7 +523,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<(String, String)> sse_decode_list_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SignedAbortRequest> sse_decode_list_signed_abort_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalServerInfo sse_decode_local_server_info(SseDeserializer deserializer);
+
+  @protected
+  MultipartCleanupResult sse_decode_multipart_cleanup_result(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ObjectMetadata sse_decode_object_metadata(SseDeserializer deserializer);
@@ -541,6 +571,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  (String, String) sse_decode_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   S3FolderListing sse_decode_s_3_folder_listing(SseDeserializer deserializer);
 
   @protected
@@ -548,6 +583,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   S3nomiErrorCode sse_decode_s_3_nomi_error_code(SseDeserializer deserializer);
+
+  @protected
+  SignedAbortRequest sse_decode_signed_abort_request(
+    SseDeserializer deserializer,
+  );
 
   @protected
   StorageQuotaInfo sse_decode_storage_quota_info(SseDeserializer deserializer);
@@ -833,8 +873,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_record_string_string(
+    List<(String, String)> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_signed_abort_request(
+    List<SignedAbortRequest> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_local_server_info(
     LocalServerInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_multipart_cleanup_result(
+    MultipartCleanupResult self,
     SseSerializer serializer,
   );
 
@@ -881,6 +939,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_record_string_string(
+    (String, String) self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_s_3_folder_listing(
     S3FolderListing self,
     SseSerializer serializer,
@@ -892,6 +956,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_s_3_nomi_error_code(
     S3nomiErrorCode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_signed_abort_request(
+    SignedAbortRequest self,
     SseSerializer serializer,
   );
 

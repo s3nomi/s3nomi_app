@@ -230,6 +230,24 @@ external void jsWindowAddEventListener(String type, JSFunction listener);
 @JS('removeEventListener')
 external void jsWindowRemoveEventListener(String type, JSFunction listener);
 
+@JS('Headers')
+extension type FetchHeaders._(JSObject _) implements JSObject {
+  external factory FetchHeaders();
+  external void append(String name, String value);
+}
+
+extension type FetchRequestInit._(JSObject _) implements JSObject {
+  external factory FetchRequestInit({
+    String? method,
+    FetchHeaders? headers,
+    bool? keepalive,
+    String? mode,
+  });
+}
+
+@JS('fetch')
+external JSPromise<JSAny?> jsFetch(String resource, [FetchRequestInit? init]);
+
 // Shared Web picker capability & error classification helpers.
 
 bool isAutomatedWebDriver() {
