@@ -38,6 +38,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         storageChannel?.setMethodCallHandler(null)
         storageChannel = null
+        safHandler.cleanupOnEngineDetach()
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

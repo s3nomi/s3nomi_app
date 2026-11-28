@@ -1423,6 +1423,170 @@ impl Drop for AtomicPartFile {
     }
 }
 
+/// Default maximum age (`24h`) before crash-orphaned `.s3nomi.part*` staging files are swept.
+pub const STALE_PART_FILE_MAX_AGE: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_s3nomi_part_filename(name: &str) -> bool {
+    if !name.starts_with('.') {
+        return false;
+    }
+    name.ends_with(".s3nomi.part")
+        || name.starts_with(".s3nomi.part")
+        || name.contains(".s3nomi.part.")
+}
+
+/// Sweeps crash-orphaned `.s3nomi.part*` files in `dir` whose modification time is at least
+/// `max_age` older than `SystemTime::now()`, validating `dir` and each entry without following
+/// symlinks (`O_NOFOLLOW` / `(dev, ino)` verification). Returns `Ok(0)` if `dir` does not exist.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sweep_stale_part_files(
+    dir: &std::path::Path,
+    max_age: std::time::Duration,
+) -> Result<usize, S3nomiError> {
+    sweep_stale_part_files_at(dir, max_age, std::time::SystemTime::now())
+}
+
+/// Clock-injectable implementation of [`sweep_stale_part_files`] for deterministic testing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sweep_stale_part_files_at(
+    dir: &std::path::Path,
+    max_age: std::time::Duration,
+    now: std::time::SystemTime,
+) -> Result<usize, S3nomiError> {
+    use std::path::{Component, PathBuf};
+
+    if dir.as_os_str().is_empty() {
+        return Ok(0);
+    }
+    if let Some(raw_s) = dir.to_str() {
+        if raw_s.trim().is_empty() {
+            return Ok(0);
+        }
+        if raw_s.contains('\0') {
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: sweep directory cannot contain null bytes",
+            ));
+        }
+        if raw_s.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: sweep directory cannot contain '..' segments",
+            ));
+        }
+    }
+
+    let normalized = normalize_platform_system_root_path(dir);
+    let mut cur = PathBuf::new();
+    for comp in normalized.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                }
+            }
+            Component::ParentDir => {
+                return Err(S3nomiError::filesystem_security(
+                    "Path traversal error: sweep directory cannot contain '..' segments",
+                ));
+            }
+            Component::Normal(part) => {
+                #[cfg(windows)]
+                validate_windows_os_component(part)?;
+                cur.push(part);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(S3nomiError::filesystem_security(format!(
+                                "Path traversal error: refusing symlink in sweep directory '{}'",
+                                cur.display()
+                            )));
+                        }
+                        if !meta.file_type().is_dir() {
+                            return Err(S3nomiError::filesystem_security(format!(
+                                "Sweep path '{}' is not a directory",
+                                cur.display()
+                            )));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+                    Err(ref e) if is_os_symlink_open_error(e) => {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: refusing symlink in sweep directory '{}': {e}",
+                            cur.display()
+                        )));
+                    }
+                    Err(e) => {
+                        return Err(S3nomiError::internal(format!(
+                            "Failed to inspect sweep directory '{}': {e}",
+                            cur.display()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    let entries = match std::fs::read_dir(&normalized) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => {
+            return Err(S3nomiError::internal(format!(
+                "Failed to list sweep directory '{}': {e}",
+                normalized.display()
+            )));
+        }
+    };
+
+    let mut removed = 0usize;
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if !is_s3nomi_part_filename(name_str) {
+            continue;
+        }
+        let entry_path = normalized.join(&file_name);
+        let meta = match std::fs::symlink_metadata(&entry_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            // Future timestamp (`modified > now`): never wrap, preserve file.
+            continue;
+        };
+        if age < max_age {
+            continue;
+        }
+
+        let label = entry_path.display().to_string();
+        match open_nofollow_read_fd(&entry_path, &meta, &label, false) {
+            Ok((file, _fd_meta)) => {
+                drop(file);
+                if std::fs::remove_file(&entry_path).is_ok() {
+                    removed += 1;
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1695,6 +1859,121 @@ mod tests {
             read_secure_daemon_file_to_string(&cred_path, 4096).unwrap(),
             "AWS_ACCESS_KEY_ID=\"test\"\n"
         );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn test_sweep_stale_part_files_age_symlink_and_missing_dir_guards() {
+        use std::time::{Duration, SystemTime};
+
+        let sandbox = unique_test_sandbox("sweep_parts");
+        let missing_dir = sandbox.join("does_not_exist");
+        assert_eq!(
+            sweep_stale_part_files(&missing_dir, STALE_PART_FILE_MAX_AGE).unwrap(),
+            0,
+            "missing directory must return Ok(0) gracefully"
+        );
+
+        let dl_dir = sandbox.join("mobile_downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+
+        let now = SystemTime::now();
+        let old_mtime = now - Duration::from_secs(25 * 60 * 60);
+        let young_mtime = now - Duration::from_secs(2 * 60 * 60);
+        let future_mtime = now + Duration::from_secs(60 * 60);
+
+        // 1. Stale .s3nomi.part* files (> 24h old) -> must be swept
+        let stale_atomic_part = dl_dir.join(".report.pdf.4242.0123456789abcdef.s3nomi.part");
+        {
+            let f = std::fs::File::create(&stale_atomic_part).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+        let stale_prefix_part = dl_dir.join(".s3nomi.part.orphan_tmp");
+        {
+            let f = std::fs::File::create(&stale_prefix_part).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+
+        // 2. Young (< 24h) and future-timestamped .s3nomi.part* files -> must be preserved
+        let young_part = dl_dir.join(".fresh.bin.4242.fedcba9876543210.s3nomi.part");
+        {
+            let f = std::fs::File::create(&young_part).unwrap();
+            f.set_modified(young_mtime).unwrap();
+        }
+        let future_part = dl_dir.join(".clock_skew.bin.4242.1111222233334444.s3nomi.part");
+        {
+            let f = std::fs::File::create(&future_part).unwrap();
+            f.set_modified(future_mtime).unwrap();
+        }
+
+        // 3. Normal non-.s3nomi.part* files (> 24h old) -> must be preserved regardless of age
+        let old_normal = dl_dir.join("quarterly_report.pdf");
+        {
+            let f = std::fs::File::create(&old_normal).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+        let old_dotfile = dl_dir.join(".hidden_notes.txt");
+        {
+            let f = std::fs::File::create(&old_dotfile).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+
+        // 4. Directory named like a part file -> must be skipped
+        let dir_named_part = dl_dir.join(".subdir.s3nomi.part");
+        std::fs::create_dir_all(&dir_named_part).unwrap();
+
+        // 5. Symlinked .s3nomi.part* entry -> must be skipped without deleting target
+        let outside_dir = sandbox.join("outside_secret");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let protected_target = outside_dir.join("victim.txt");
+        {
+            let f = std::fs::File::create(&protected_target).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_part = dl_dir.join(".evil.4242.aaaaaaaaaaaaaaaa.s3nomi.part");
+            symlink(&protected_target, &sym_part).unwrap();
+        }
+
+        let swept = sweep_stale_part_files_at(&dl_dir, STALE_PART_FILE_MAX_AGE, now).unwrap();
+        assert_eq!(swept, 2);
+
+        assert!(!stale_atomic_part.exists());
+        assert!(!stale_prefix_part.exists());
+        assert!(young_part.exists());
+        assert!(future_part.exists());
+        assert!(old_normal.exists());
+        assert!(old_dotfile.exists());
+        assert!(dir_named_part.exists());
+        assert!(
+            protected_target.exists(),
+            "symlinked .s3nomi.part* must never delete symlink target"
+        );
+        #[cfg(unix)]
+        assert!(
+            dl_dir
+                .join(".evil.4242.aaaaaaaaaaaaaaaa.s3nomi.part")
+                .symlink_metadata()
+                .is_ok(),
+            "symlink entry itself must be skipped by sweep"
+        );
+
+        // Also exercise real-clock wrapper `sweep_stale_part_files` directly
+        let swept_real = sweep_stale_part_files(&dl_dir, STALE_PART_FILE_MAX_AGE).unwrap();
+        assert_eq!(swept_real, 0);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_dir = sandbox.join("sym_downloads");
+            symlink(&dl_dir, &sym_dir).unwrap();
+            let err = sweep_stale_part_files(&sym_dir, STALE_PART_FILE_MAX_AGE).unwrap_err();
+            assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+        }
 
         let _ = std::fs::remove_dir_all(&sandbox);
     }

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -22,17 +23,29 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal class SafStorageHandler(private val context: Context) {
     companion object {
         private const val MAX_STREAM_READ_CHUNK_BYTES = 16 * 1024 * 1024
         private const val MAX_TREE_DEPTH = 64
+        internal const val STALE_STREAM_IDLE_TIMEOUT_MS = 15L * 60L * 1000L
+        private const val REAP_CHECK_INTERVAL_MS = 60L * 1000L
     }
 
     private data class WriteStreamEntry(
         val uri: Uri,
         val stream: OutputStream,
+        val createdNew: Boolean = true,
+        @Volatile var lastActivityMs: Long = SystemClock.elapsedRealtime(),
+        @Volatile var closed: Boolean = false,
+    )
+
+    private data class ReadStreamEntry(
+        val stream: InputStream,
+        @Volatile var lastActivityMs: Long = SystemClock.elapsedRealtime(),
+        @Volatile var closed: Boolean = false,
     )
 
     private data class PendingPicker(
@@ -61,29 +74,153 @@ internal class SafStorageHandler(private val context: Context) {
     private val ioExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val treeLock = Any()
+    private val reapLock = Any()
+    private var reapScheduled = false
+    private val lastReapElapsedMs = AtomicLong(0L)
     private val nextHandleId = AtomicInteger(1)
     private val openWriteStreams = ConcurrentHashMap<Int, WriteStreamEntry>()
-    private val openReadStreams = ConcurrentHashMap<Int, InputStream>()
+    private val openReadStreams = ConcurrentHashMap<Int, ReadStreamEntry>()
     private val pendingPicker = AtomicReference<PendingPicker?>(null)
+
+    private val periodicReapRunnable = Runnable {
+        synchronized(reapLock) {
+            reapScheduled = false
+        }
+        if (!ioExecutor.isShutdown) {
+            try {
+                ioExecutor.execute {
+                    reapStaleStreams()
+                    if (openWriteStreams.isNotEmpty() || openReadStreams.isNotEmpty()) {
+                        scheduleIdleReapCheck()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun scheduleIdleReapCheck() {
+        if (ioExecutor.isShutdown) return
+        synchronized(reapLock) {
+            if (reapScheduled) return
+            reapScheduled = true
+        }
+        mainHandler.postDelayed(periodicReapRunnable, REAP_CHECK_INTERVAL_MS)
+    }
+
+    fun reapStaleStreams(nowMs: Long = SystemClock.elapsedRealtime()): Int {
+        lastReapElapsedMs.set(nowMs)
+        var reaped = 0
+
+        for ((handleId, entry) in openWriteStreams) {
+            if (nowMs - entry.lastActivityMs < STALE_STREAM_IDLE_TIMEOUT_MS) {
+                continue
+            }
+            var shouldDeleteAndRemove = false
+            synchronized(entry) {
+                if (!entry.closed && (nowMs - entry.lastActivityMs) >= STALE_STREAM_IDLE_TIMEOUT_MS) {
+                    entry.closed = true
+                    try {
+                        entry.stream.close()
+                    } catch (_: Exception) {
+                    }
+                    shouldDeleteAndRemove = true
+                }
+            }
+            if (shouldDeleteAndRemove) {
+                if (entry.createdNew) {
+                    try {
+                        DocumentsContract.deleteDocument(contentResolver, entry.uri)
+                    } catch (_: Exception) {
+                    }
+                }
+                openWriteStreams.remove(handleId, entry)
+                reaped++
+            }
+        }
+
+        for ((handleId, entry) in openReadStreams) {
+            if (nowMs - entry.lastActivityMs < STALE_STREAM_IDLE_TIMEOUT_MS) {
+                continue
+            }
+            var shouldRemove = false
+            synchronized(entry) {
+                if (!entry.closed && (nowMs - entry.lastActivityMs) >= STALE_STREAM_IDLE_TIMEOUT_MS) {
+                    entry.closed = true
+                    try {
+                        entry.stream.close()
+                    } catch (_: Exception) {
+                    }
+                    shouldRemove = true
+                }
+            }
+            if (shouldRemove) {
+                openReadStreams.remove(handleId, entry)
+                reaped++
+            }
+        }
+
+        return reaped
+    }
+
+    private fun reapStaleStreamsIfDue(nowMs: Long = SystemClock.elapsedRealtime()) {
+        val last = lastReapElapsedMs.get()
+        if (nowMs - last >= REAP_CHECK_INTERVAL_MS &&
+            lastReapElapsedMs.compareAndSet(last, nowMs)
+        ) {
+            reapStaleStreams(nowMs)
+        }
+    }
+
+    fun closeAllStreams(deleteIncompleteCreatedDocs: Boolean = true) {
+        mainHandler.removeCallbacks(periodicReapRunnable)
+        synchronized(reapLock) {
+            reapScheduled = false
+        }
+
+        for ((handleId, entry) in openWriteStreams) {
+            var didClose = false
+            synchronized(entry) {
+                if (!entry.closed) {
+                    entry.closed = true
+                    try {
+                        entry.stream.close()
+                    } catch (_: Exception) {
+                    }
+                    didClose = true
+                }
+            }
+            if (didClose && deleteIncompleteCreatedDocs && entry.createdNew) {
+                try {
+                    DocumentsContract.deleteDocument(contentResolver, entry.uri)
+                } catch (_: Exception) {
+                }
+            }
+            openWriteStreams.remove(handleId, entry)
+        }
+
+        for ((handleId, entry) in openReadStreams) {
+            synchronized(entry) {
+                if (!entry.closed) {
+                    entry.closed = true
+                    try {
+                        entry.stream.close()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            openReadStreams.remove(handleId, entry)
+        }
+    }
+
+    fun cleanupOnEngineDetach() {
+        pendingPicker.getAndSet(null)
+        closeAllStreams(deleteIncompleteCreatedDocs = true)
+    }
 
     fun close() {
         pendingPicker.getAndSet(null)?.result?.success(null)
-
-        for ((_, entry) in openWriteStreams) {
-            try {
-                entry.stream.close()
-            } catch (_: Exception) {
-            }
-        }
-        openWriteStreams.clear()
-
-        for ((_, stream) in openReadStreams) {
-            try {
-                stream.close()
-            } catch (_: Exception) {
-            }
-        }
-        openReadStreams.clear()
+        closeAllStreams(deleteIncompleteCreatedDocs = true)
         ioExecutor.shutdownNow()
     }
 
@@ -175,10 +312,17 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
+            reapStaleStreams()
             val uri = Uri.parse(uriStr)
             val out = openTruncatingOutputStream(uri)
             val id = nextHandleId.getAndIncrement()
-            openWriteStreams[id] = WriteStreamEntry(uri, out)
+            openWriteStreams[id] = WriteStreamEntry(
+                uri = uri,
+                stream = out,
+                createdNew = true,
+                lastActivityMs = SystemClock.elapsedRealtime(),
+            )
+            scheduleIdleReapCheck()
             id
         }
     }
@@ -198,11 +342,25 @@ internal class SafStorageHandler(private val context: Context) {
         }
         ioExecutor.execute {
             try {
+                var alreadyClosed = false
                 synchronized(entry) {
-                    if (bytes.isNotEmpty()) {
-                        entry.stream.write(bytes)
+                    if (entry.closed) {
+                        alreadyClosed = true
+                    } else {
+                        entry.lastActivityMs = SystemClock.elapsedRealtime()
+                        if (bytes.isNotEmpty()) {
+                            entry.stream.write(bytes)
+                        }
+                        entry.lastActivityMs = SystemClock.elapsedRealtime()
                     }
                 }
+                if (alreadyClosed) {
+                    mainHandler.post {
+                        result.error("invalid_handle", "Write stream handle $handleId is closed", null)
+                    }
+                    return@execute
+                }
+                reapStaleStreamsIfDue()
                 val written = bytes.size
                 mainHandler.post { result.success(written) }
             } catch (e: Exception) {
@@ -222,9 +380,15 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
+            reapStaleStreamsIfDue()
             val entry = openWriteStreams.remove(handleId)
                 ?: throw IOException("Write stream handle $handleId is not open")
             synchronized(entry) {
+                if (entry.closed) {
+                    throw IOException("Write stream handle $handleId is already closed")
+                }
+                entry.closed = true
+                entry.lastActivityMs = SystemClock.elapsedRealtime()
                 entry.stream.use { out ->
                     out.flush()
                     if (out is FileOutputStream) {
@@ -244,9 +408,12 @@ internal class SafStorageHandler(private val context: Context) {
         val uriStr = call.argument<String>("uri")
         val deleteDoc = call.argument<Boolean>("deleteDocument") ?: true
         runIo(result) {
+            reapStaleStreamsIfDue()
             val entry = if (handleId != null) openWriteStreams.remove(handleId) else null
             if (entry != null) {
                 synchronized(entry) {
+                    entry.closed = true
+                    entry.lastActivityMs = SystemClock.elapsedRealtime()
                     try {
                         entry.stream.close()
                     } catch (_: Exception) {
@@ -395,6 +562,7 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
+            reapStaleStreams()
             val segments = parseSafeRelativeSegments(relPath)
                 ?: throw SecurityException("Path traversal or invalid segment in '$relPath'")
             val treeUri = Uri.parse(treeUriStr)
@@ -451,7 +619,13 @@ internal class SafStorageHandler(private val context: Context) {
             }
 
             val handleId = nextHandleId.getAndIncrement()
-            openWriteStreams[handleId] = WriteStreamEntry(targetUri, out)
+            openWriteStreams[handleId] = WriteStreamEntry(
+                uri = targetUri,
+                stream = out,
+                createdNew = createdNew,
+                lastActivityMs = SystemClock.elapsedRealtime(),
+            )
+            scheduleIdleReapCheck()
             mapOf(
                 "handleId" to handleId,
                 "uri" to targetUri.toString(),
@@ -527,11 +701,16 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
+            reapStaleStreams()
             val uri = Uri.parse(uriStr)
             val input = contentResolver.openInputStream(uri)
                 ?: throw IOException("Unable to open selected document for reading")
             val id = nextHandleId.getAndIncrement()
-            openReadStreams[id] = input
+            openReadStreams[id] = ReadStreamEntry(
+                stream = input,
+                lastActivityMs = SystemClock.elapsedRealtime(),
+            )
+            scheduleIdleReapCheck()
             id
         }
     }
@@ -543,41 +722,63 @@ internal class SafStorageHandler(private val context: Context) {
             result.error("invalid_args", "Invalid handleId or maxBytes", null)
             return
         }
-        val stream = openReadStreams[handleId]
-        if (stream == null) {
+        val entry = openReadStreams[handleId]
+        if (entry == null) {
             result.error("invalid_handle", "Read stream handle $handleId is not open", null)
             return
         }
         val targetLen = requestedMax.coerceAtMost(MAX_STREAM_READ_CHUNK_BYTES)
-        runIo(result) {
-            synchronized(stream) {
-                val buffer = ByteArray(targetLen)
-                try {
-                    var totalRead = 0
-                    while (totalRead < targetLen) {
-                        val n = stream.read(buffer, totalRead, targetLen - totalRead)
-                        if (n < 0) {
-                            break
-                        }
-                        if (n == 0) {
-                            continue
-                        }
-                        totalRead += n
-                    }
-                    if (totalRead == 0) {
-                        buffer.fill(0)
-                        null
-                    } else if (totalRead == targetLen) {
-                        buffer
+        ioExecutor.execute {
+            try {
+                var alreadyClosed = false
+                var readResult: ByteArray? = null
+                synchronized(entry) {
+                    if (entry.closed) {
+                        alreadyClosed = true
                     } else {
-                        val exact = buffer.copyOf(totalRead)
-                        buffer.fill(0)
-                        exact
+                        entry.lastActivityMs = SystemClock.elapsedRealtime()
+                        val buffer = ByteArray(targetLen)
+                        try {
+                            var totalRead = 0
+                            while (totalRead < targetLen) {
+                                val n = entry.stream.read(buffer, totalRead, targetLen - totalRead)
+                                if (n < 0) {
+                                    break
+                                }
+                                if (n == 0) {
+                                    continue
+                                }
+                                totalRead += n
+                            }
+                            entry.lastActivityMs = SystemClock.elapsedRealtime()
+                            readResult = if (totalRead == 0) {
+                                buffer.fill(0)
+                                null
+                            } else if (totalRead == targetLen) {
+                                buffer
+                            } else {
+                                val exact = buffer.copyOf(totalRead)
+                                buffer.fill(0)
+                                exact
+                            }
+                        } catch (e: Exception) {
+                            buffer.fill(0)
+                            throw e
+                        }
                     }
-                } catch (e: Exception) {
-                    buffer.fill(0)
-                    throw e
                 }
+                if (alreadyClosed) {
+                    mainHandler.post {
+                        result.error("invalid_handle", "Read stream handle $handleId is closed", null)
+                    }
+                    return@execute
+                }
+                reapStaleStreamsIfDue()
+                mainHandler.post { result.success(readResult) }
+            } catch (t: SecurityException) {
+                mainHandler.post { result.error("security_error", t.message ?: "Access denied", null) }
+            } catch (t: Exception) {
+                mainHandler.post { result.error("io_error", t.message ?: t.toString(), null) }
             }
         }
     }
@@ -589,11 +790,14 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
-            val stream = openReadStreams.remove(handleId)
-            if (stream != null) {
-                synchronized(stream) {
+            reapStaleStreamsIfDue()
+            val entry = openReadStreams.remove(handleId)
+            if (entry != null) {
+                synchronized(entry) {
+                    entry.closed = true
+                    entry.lastActivityMs = SystemClock.elapsedRealtime()
                     try {
-                        stream.close()
+                        entry.stream.close()
                     } catch (_: Exception) {
                     }
                 }

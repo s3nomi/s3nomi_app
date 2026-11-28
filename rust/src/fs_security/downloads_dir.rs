@@ -125,6 +125,19 @@ pub fn resolve_apple_platform_downloads_dir(
     Some(normalize_darwin_system_root_path(&dl, fs_root))
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn trigger_mobile_downloads_stale_part_sweep(dir: &str) {
+    let dir_owned = dir.to_string();
+    let _ = std::thread::Builder::new()
+        .name("s3nomi-part-sweep".to_string())
+        .spawn(move || {
+            let _ = super::sweep_stale_part_files(
+                std::path::Path::new(&dir_owned),
+                super::STALE_PART_FILE_MAX_AGE,
+            );
+        });
+}
+
 /// Registers (or clears when `path` is `None`) a host-provided writable Downloads directory,
 /// used on mobile platforms such as Android where `dirs::download_dir()` and `$HOME` are unset.
 pub fn set_platform_downloads_dir_override(path: Option<String>) -> Result<(), S3nomiError> {
@@ -132,10 +145,17 @@ pub fn set_platform_downloads_dir_override(path: Option<String>) -> Result<(), S
         Some(raw) => Some(validate_downloads_dir_path(&raw)?),
         None => None,
     };
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let sweep_target = validated.clone();
     let mut guard = platform_downloads_dir_override_store()
         .write()
         .unwrap_or_else(|p| p.into_inner());
     *guard = validated;
+    drop(guard);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(dir) = sweep_target {
+        trigger_mobile_downloads_stale_part_sweep(&dir);
+    }
     Ok(())
 }
 

@@ -859,5 +859,56 @@ void main() {
         expect(roundTrip!.intoBytes(), equals(Uint8List.fromList(secretBytes)));
       },
     );
+
+    test('Android SafStorageHandler enforces 15-minute monotonic idle stream reaper and MainActivity cleans up on engine detach (31.6)', () {
+      final safHandlerSource = File(
+        'android/app/src/main/kotlin/com/s3nomi/app/SafStorageHandler.kt',
+      ).readAsStringSync();
+      final mainActivitySource = File(
+        'android/app/src/main/kotlin/com/s3nomi/app/MainActivity.kt',
+      ).readAsStringSync();
+
+      expect(safHandlerSource, contains('SystemClock.elapsedRealtime()'));
+      expect(
+        safHandlerSource,
+        contains('STALE_STREAM_IDLE_TIMEOUT_MS = 15L * 60L * 1000L'),
+      );
+      expect(safHandlerSource, contains('reapStaleStreams'));
+      expect(safHandlerSource, contains('lastActivityMs'));
+
+      final reapStartIdx = safHandlerSource.indexOf('fun reapStaleStreams(');
+      final reapDueIdx = safHandlerSource.indexOf(
+        'private fun reapStaleStreamsIfDue(',
+      );
+      expect(reapStartIdx, greaterThan(0));
+      expect(reapDueIdx, greaterThan(reapStartIdx));
+      final reapBody = safHandlerSource.substring(reapStartIdx, reapDueIdx);
+      expect(
+        reapBody,
+        matches(
+          RegExp(
+            r'if\s*\(shouldDeleteAndRemove\)\s*\{\s*if\s*\(entry\.createdNew\)\s*\{[\s\S]*?DocumentsContract\.deleteDocument\(contentResolver,\s*entry\.uri\)[\s\S]*?\}\s*openWriteStreams\.remove\(handleId,\s*entry\)',
+          ),
+        ),
+        reason:
+            'reapStaleStreams must guard DocumentsContract.deleteDocument behind '
+            'entry.createdNew so idle overwrite streams preserve pre-existing files',
+      );
+      expect(safHandlerSource, contains('fun closeAllStreams('));
+      expect(safHandlerSource, contains('fun cleanupOnEngineDetach()'));
+
+      final cleanUpIdx = mainActivitySource.indexOf(
+        'override fun cleanUpFlutterEngine(',
+      );
+      final onDestroyIdx = mainActivitySource.indexOf(
+        'override fun onDestroy()',
+      );
+      expect(cleanUpIdx, greaterThan(0));
+      expect(onDestroyIdx, greaterThan(cleanUpIdx));
+      expect(
+        mainActivitySource.substring(cleanUpIdx, onDestroyIdx),
+        contains('safHandler.cleanupOnEngineDetach()'),
+      );
+    });
   });
 }

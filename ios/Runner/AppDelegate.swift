@@ -1,3 +1,4 @@
+import Darwin
 import Flutter
 import Foundation
 import UIKit
@@ -49,10 +50,12 @@ final class S3nomiIosStorageBridge: NSObject,
   private weak var registrar: FlutterPluginRegistrar?
   private let channel: FlutterMethodChannel
   private let ioQueue = DispatchQueue(label: "com.s3nomi.app.ios_storage_io", qos: .userInitiated)
+  private let stateLock = NSLock()
   private let keychainHandler: S3nomiKeychainHandler
 
   private var nextHandleId: Int = 1
   private var openExportStreams: [Int: OpenExportStream] = [:]
+  private var activeExportDirs: Set<String> = []
   private var activeScopedDirs: [Int: SecurityScopedDir] = [:]
   private var pendingPickerMode: PendingPickerMode?
 
@@ -67,18 +70,32 @@ final class S3nomiIosStorageBridge: NSObject,
     self.channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
     }
+    self.ioQueue.async { [weak self] in
+      self?.sweepStaleExportStagingDirectories()
+    }
   }
 
   deinit {
-    for (_, entry) in activeScopedDirs where entry.hasSecurityScope {
+    stateLock.lock()
+    let scoped = activeScopedDirs
+    activeScopedDirs.removeAll()
+    let streams = openExportStreams
+    openExportStreams.removeAll()
+    activeExportDirs.removeAll()
+    let pending = pendingPickerMode
+    pendingPickerMode = nil
+    stateLock.unlock()
+
+    for (_, entry) in scoped where entry.hasSecurityScope {
       entry.url.stopAccessingSecurityScopedResource()
     }
-    activeScopedDirs.removeAll()
-    for (_, stream) in openExportStreams {
+    for (_, stream) in streams {
       try? stream.fileHandle.close()
       Self.scrubAndDeleteDirectory(stream.dirURL)
     }
-    openExportStreams.removeAll()
+    if case .exportFile(let dirURL, _, _) = pending {
+      Self.scrubAndDeleteDirectory(dirURL)
+    }
   }
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -124,7 +141,8 @@ final class S3nomiIosStorageBridge: NSObject,
   }
 
   private func handleGetAppDownloadsDir(result: @escaping FlutterResult) {
-    ioQueue.async {
+    ioQueue.async { [weak self] in
+      self?.sweepStaleExportStagingDirectories()
       guard let docURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
         DispatchQueue.main.async { result(nil) }
         return
@@ -146,9 +164,7 @@ final class S3nomiIosStorageBridge: NSObject,
     let safeName = Self.sanitizeFileName(rawName)
 
     ioQueue.async { [weak self] in
-      let exportRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        .resolvingSymlinksInPath()
-        .appendingPathComponent("s3nomi_export", isDirectory: true)
+      let exportRoot = Self.exportRootURL()
       let stagingDir = exportRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
       let fileURL = stagingDir.appendingPathComponent(safeName, isDirectory: false)
 
@@ -173,19 +189,22 @@ final class S3nomiIosStorageBridge: NSObject,
           throw CocoaError(.fileWriteUnknown)
         }
         let handle = try FileHandle(forWritingTo: fileURL)
+        guard let self = self else {
+          try? handle.close()
+          Self.scrubAndDeleteDirectory(stagingDir)
+          return
+        }
+        self.stateLock.lock()
+        let id = self.nextHandleId
+        self.nextHandleId += 1
+        self.openExportStreams[id] = OpenExportStream(
+          fileHandle: handle,
+          fileURL: fileURL,
+          dirURL: stagingDir
+        )
+        self.stateLock.unlock()
+
         DispatchQueue.main.async {
-          guard let self = self else {
-            try? handle.close()
-            Self.scrubAndDeleteDirectory(stagingDir)
-            return
-          }
-          let id = self.nextHandleId
-          self.nextHandleId += 1
-          self.openExportStreams[id] = OpenExportStream(
-            fileHandle: handle,
-            fileURL: fileURL,
-            dirURL: stagingDir
-          )
           result([
             "handleId": id,
             "fileName": safeName,
@@ -208,9 +227,21 @@ final class S3nomiIosStorageBridge: NSObject,
 
   private func handleWriteExportStreamChunk(args: [String: Any], result: @escaping FlutterResult) {
     guard let handleId = args["handleId"] as? Int,
-          let typedBytes = args["bytes"] as? FlutterStandardTypedData,
-          let stream = openExportStreams[handleId]
+          let typedBytes = args["bytes"] as? FlutterStandardTypedData
     else {
+      result(
+        FlutterError(
+          code: "invalid_handle",
+          message: "No open iOS export stream for handle",
+          details: nil
+        )
+      )
+      return
+    }
+    stateLock.lock()
+    let stream = openExportStreams[handleId]
+    stateLock.unlock()
+    guard let stream = stream else {
       result(
         FlutterError(
           code: "invalid_handle",
@@ -243,9 +274,24 @@ final class S3nomiIosStorageBridge: NSObject,
   }
 
   private func handleFinishAndPresentExportStream(args: [String: Any], result: @escaping FlutterResult) {
-    guard let handleId = args["handleId"] as? Int,
-          let stream = openExportStreams.removeValue(forKey: handleId)
-    else {
+    guard let handleId = args["handleId"] as? Int else {
+      result(
+        FlutterError(
+          code: "invalid_handle",
+          message: "No open iOS export stream for handle",
+          details: nil
+        )
+      )
+      return
+    }
+    stateLock.lock()
+    let removedStream = openExportStreams.removeValue(forKey: handleId)
+    if let s = removedStream {
+      activeExportDirs.insert(s.dirURL.standardizedFileURL.path)
+      activeExportDirs.insert(s.dirURL.resolvingSymlinksInPath().path)
+    }
+    stateLock.unlock()
+    guard let stream = removedStream else {
       result(
         FlutterError(
           code: "invalid_handle",
@@ -263,6 +309,7 @@ final class S3nomiIosStorageBridge: NSObject,
       } catch {
         try? stream.fileHandle.close()
         Self.scrubAndDeleteDirectory(stream.dirURL)
+        self?.unmarkActiveExportDir(stream.dirURL)
         DispatchQueue.main.async {
           result(
             FlutterError(
@@ -280,8 +327,14 @@ final class S3nomiIosStorageBridge: NSObject,
           Self.scrubAndDeleteDirectory(stream.dirURL)
           return
         }
-        if self.pendingPickerMode != nil {
-          self.ioQueue.async { Self.scrubAndDeleteDirectory(stream.dirURL) }
+        self.stateLock.lock()
+        let pickerBusy = self.pendingPickerMode != nil
+        self.stateLock.unlock()
+        if pickerBusy {
+          self.ioQueue.async { [weak self] in
+            Self.scrubAndDeleteDirectory(stream.dirURL)
+            self?.unmarkActiveExportDir(stream.dirURL)
+          }
           result(
             FlutterError(
               code: "picker_busy",
@@ -292,7 +345,10 @@ final class S3nomiIosStorageBridge: NSObject,
           return
         }
         guard let presenter = self.topViewController() else {
-          self.ioQueue.async { Self.scrubAndDeleteDirectory(stream.dirURL) }
+          self.ioQueue.async { [weak self] in
+            Self.scrubAndDeleteDirectory(stream.dirURL)
+            self?.unmarkActiveExportDir(stream.dirURL)
+          }
           result(
             FlutterError(
               code: "no_presenter",
@@ -302,11 +358,13 @@ final class S3nomiIosStorageBridge: NSObject,
           )
           return
         }
+        self.stateLock.lock()
         self.pendingPickerMode = .exportFile(
           dirURL: stream.dirURL,
           fileURL: stream.fileURL,
           result: result
         )
+        self.stateLock.unlock()
         let picker = UIDocumentPickerViewController(forExporting: [stream.fileURL], asCopy: true)
         picker.delegate = self
         picker.presentationController?.delegate = self
@@ -320,13 +378,21 @@ final class S3nomiIosStorageBridge: NSObject,
       result(true)
       return
     }
-    guard let stream = openExportStreams.removeValue(forKey: handleId) else {
+    stateLock.lock()
+    let stream = openExportStreams.removeValue(forKey: handleId)
+    if let s = stream {
+      activeExportDirs.insert(s.dirURL.standardizedFileURL.path)
+      activeExportDirs.insert(s.dirURL.resolvingSymlinksInPath().path)
+    }
+    stateLock.unlock()
+    guard let stream = stream else {
       result(true)
       return
     }
-    ioQueue.async {
+    ioQueue.async { [weak self] in
       try? stream.fileHandle.close()
       Self.scrubAndDeleteDirectory(stream.dirURL)
+      self?.unmarkActiveExportDir(stream.dirURL)
       DispatchQueue.main.async {
         result(true)
       }
@@ -334,7 +400,10 @@ final class S3nomiIosStorageBridge: NSObject,
   }
 
   private func handlePickSecurityScopedDirectory(result: @escaping FlutterResult) {
-    if pendingPickerMode != nil {
+    stateLock.lock()
+    let busy = pendingPickerMode != nil
+    stateLock.unlock()
+    if busy {
       result(
         FlutterError(
           code: "picker_busy",
@@ -354,7 +423,9 @@ final class S3nomiIosStorageBridge: NSObject,
       )
       return
     }
+    stateLock.lock()
     pendingPickerMode = .directory(result: result)
+    stateLock.unlock()
     let picker = UIDocumentPickerViewController(
       forOpeningContentTypes: [.folder],
       asCopy: false
@@ -369,10 +440,11 @@ final class S3nomiIosStorageBridge: NSObject,
     args: [String: Any],
     result: @escaping FlutterResult
   ) {
-    if let handleId = args["handleId"] as? Int,
-       let entry = activeScopedDirs.removeValue(forKey: handleId)
-    {
-      if entry.hasSecurityScope {
+    if let handleId = args["handleId"] as? Int {
+      stateLock.lock()
+      let entry = activeScopedDirs.removeValue(forKey: handleId)
+      stateLock.unlock()
+      if let entry = entry, entry.hasSecurityScope {
         entry.url.stopAccessingSecurityScopedResource()
       }
     }
@@ -380,11 +452,12 @@ final class S3nomiIosStorageBridge: NSObject,
   }
 
   private func handleScrubPickerTempFiles(result: @escaping FlutterResult) {
-    ioQueue.async {
+    ioQueue.async { [weak self] in
       let pickerRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         .resolvingSymlinksInPath()
         .appendingPathComponent("flutter_file_picker", isDirectory: true)
       Self.scrubAndDeleteDirectory(pickerRoot)
+      self?.sweepStaleExportStagingDirectories()
       DispatchQueue.main.async {
         result(true)
       }
@@ -394,14 +467,18 @@ final class S3nomiIosStorageBridge: NSObject,
   // MARK: - UIDocumentPickerDelegate & UIAdaptivePresentationControllerDelegate
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    guard let mode = pendingPickerMode else { return }
+    stateLock.lock()
+    let mode = pendingPickerMode
     pendingPickerMode = nil
+    stateLock.unlock()
+    guard let mode = mode else { return }
 
     switch mode {
     case .exportFile(let dirURL, let fileURL, let callback):
       let savedName = urls.first?.lastPathComponent ?? fileURL.lastPathComponent
-      ioQueue.async {
+      ioQueue.async { [weak self] in
         Self.scrubAndDeleteDirectory(dirURL)
+        self?.unmarkActiveExportDir(dirURL)
       }
       callback(savedName)
 
@@ -415,9 +492,11 @@ final class S3nomiIosStorageBridge: NSObject,
       let displayName = pickedURL.lastPathComponent.isEmpty
         ? "folder"
         : pickedURL.lastPathComponent
+      stateLock.lock()
       let id = nextHandleId
       nextHandleId += 1
       activeScopedDirs[id] = SecurityScopedDir(url: pickedURL, hasSecurityScope: hasScope)
+      stateLock.unlock()
       callback([
         "handleId": id,
         "path": resolvedPath,
@@ -447,12 +526,16 @@ final class S3nomiIosStorageBridge: NSObject,
   }
 
   private func finishCancelledPicker() {
-    guard let mode = pendingPickerMode else { return }
+    stateLock.lock()
+    let mode = pendingPickerMode
     pendingPickerMode = nil
+    stateLock.unlock()
+    guard let mode = mode else { return }
     switch mode {
     case .exportFile(let dirURL, _, let callback):
-      ioQueue.async {
+      ioQueue.async { [weak self] in
         Self.scrubAndDeleteDirectory(dirURL)
+        self?.unmarkActiveExportDir(dirURL)
       }
       callback(nil)
     case .directory(let callback):
@@ -483,33 +566,190 @@ final class S3nomiIosStorageBridge: NSObject,
     return top
   }
 
+  private static func exportRootURL() -> URL {
+    URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+      .resolvingSymlinksInPath()
+      .appendingPathComponent("s3nomi_export", isDirectory: true)
+  }
+
+  private func unmarkActiveExportDir(_ dirURL: URL) {
+    stateLock.lock()
+    activeExportDirs.remove(dirURL.standardizedFileURL.path)
+    activeExportDirs.remove(dirURL.resolvingSymlinksInPath().path)
+    stateLock.unlock()
+  }
+
+  private func activeExportDirectoryPathsSnapshot() -> Set<String> {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    var paths = activeExportDirs
+    for (_, stream) in openExportStreams {
+      paths.insert(stream.dirURL.standardizedFileURL.path)
+      paths.insert(stream.dirURL.resolvingSymlinksInPath().path)
+    }
+    if case .exportFile(let dirURL, _, _) = pendingPickerMode {
+      paths.insert(dirURL.standardizedFileURL.path)
+      paths.insert(dirURL.resolvingSymlinksInPath().path)
+    }
+    return paths
+  }
+
+  private func sweepStaleExportStagingDirectories() {
+    let exportRoot = Self.exportRootURL()
+    let fm = FileManager.default
+
+    var rootStat = stat()
+    guard lstat(exportRoot.path, &rootStat) == 0 else { return }
+    let rootMode = rootStat.st_mode & S_IFMT
+    if rootMode == S_IFLNK {
+      return
+    }
+    guard rootMode == S_IFDIR else { return }
+    if let rootVals = try? exportRoot.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+       rootVals.isSymbolicLink == true || rootVals.isDirectory != true
+    {
+      return
+    }
+
+    guard let children = try? fm.contentsOfDirectory(
+      at: exportRoot,
+      includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey],
+      options: []
+    ) else {
+      return
+    }
+
+    let activePaths = activeExportDirectoryPathsSnapshot()
+    for childURL in children {
+      let standardized = childURL.standardizedFileURL.path
+      let resolved = childURL.resolvingSymlinksInPath().path
+      var st = stat()
+      guard lstat(childURL.path, &st) == 0 else { continue }
+      let mode = st.st_mode & S_IFMT
+      let resourceVals = try? childURL.resourceValues(
+        forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+      )
+      if mode == S_IFLNK || resourceVals?.isSymbolicLink == true {
+        // Never follow symlinks inside s3nomi_export; unlink only the symlink entry itself.
+        _ = Darwin.unlink(childURL.path)
+        continue
+      }
+      if activePaths.contains(standardized) || activePaths.contains(resolved) {
+        continue
+      }
+      if mode == S_IFDIR {
+        Self.scrubAndDeleteDirectory(childURL)
+      } else if mode == S_IFREG {
+        Self.zeroScrubRegularFile(childURL)
+        _ = Darwin.unlink(childURL.path)
+      } else {
+        _ = Darwin.unlink(childURL.path)
+      }
+    }
+  }
+
+  private static func zeroScrubRegularFile(_ fileURL: URL) {
+    let path = fileURL.path
+    if let vals = try? fileURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+       vals.isSymbolicLink == true || vals.isRegularFile != true
+    {
+      return
+    }
+    var preStat = stat()
+    guard lstat(path, &preStat) == 0,
+          (preStat.st_mode & S_IFMT) == S_IFREG
+    else {
+      return
+    }
+    let fd = Darwin.open(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { return }
+    defer { _ = Darwin.close(fd) }
+
+    var fdStat = stat()
+    guard fstat(fd, &fdStat) == 0,
+          (fdStat.st_mode & S_IFMT) == S_IFREG,
+          fdStat.st_dev == preStat.st_dev,
+          fdStat.st_ino == preStat.st_ino
+    else {
+      return
+    }
+
+    let totalSize = Int64(fdStat.st_size)
+    if totalSize > 0 {
+      let zeroChunk = [UInt8](repeating: 0, count: 65536)
+      var remaining = totalSize
+      zeroChunk.withUnsafeBytes { rawBuf in
+        guard let basePtr = rawBuf.baseAddress else { return }
+        while remaining > 0 {
+          let step = Int(min(remaining, Int64(zeroChunk.count)))
+          var offset = 0
+          while offset < step {
+            let written = Darwin.write(fd, basePtr.advanced(by: offset), step - offset)
+            if written <= 0 {
+              if written < 0 && errno == EINTR {
+                continue
+              }
+              remaining = 0
+              break
+            }
+            offset += written
+          }
+          if remaining > 0 {
+            remaining -= Int64(step)
+          }
+        }
+      }
+      _ = Darwin.fsync(fd)
+    }
+  }
+
   private static func scrubAndDeleteDirectory(_ dirURL: URL) {
     let fm = FileManager.default
-    guard fm.fileExists(atPath: dirURL.path) else { return }
-    if let enumerator = fm.enumerator(
+    var dirStat = stat()
+    guard lstat(dirURL.path, &dirStat) == 0 else { return }
+    let dirMode = dirStat.st_mode & S_IFMT
+    if let dirVals = try? dirURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+       dirVals.isSymbolicLink == true
+    {
+      _ = Darwin.unlink(dirURL.path)
+      return
+    }
+    if dirMode == S_IFLNK {
+      _ = Darwin.unlink(dirURL.path)
+      return
+    }
+    if dirMode == S_IFREG {
+      zeroScrubRegularFile(dirURL)
+      _ = Darwin.unlink(dirURL.path)
+      return
+    }
+    guard dirMode == S_IFDIR else {
+      _ = Darwin.unlink(dirURL.path)
+      return
+    }
+
+    if let children = try? fm.contentsOfDirectory(
       at: dirURL,
-      includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+      includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey],
       options: []
     ) {
-      let zeroChunk = Data(count: 65536)
-      for case let fileURL as URL in enumerator {
-        if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-           vals.isRegularFile == true,
-           let size = vals.fileSize,
-           size > 0,
-           let fh = try? FileHandle(forWritingTo: fileURL)
-        {
-          var remaining = size
-          while remaining > 0 {
-            let step = min(remaining, zeroChunk.count)
-            try? fh.write(contentsOf: step == zeroChunk.count ? zeroChunk : zeroChunk.prefix(step))
-            remaining -= step
-          }
-          try? fh.synchronize()
-          try? fh.close()
+      for child in children {
+        var childStat = stat()
+        guard lstat(child.path, &childStat) == 0 else { continue }
+        let childMode = childStat.st_mode & S_IFMT
+        let childVals = try? child.resourceValues(forKeys: [.isSymbolicLinkKey])
+        if childMode == S_IFLNK || childVals?.isSymbolicLink == true {
+          _ = Darwin.unlink(child.path)
+        } else if childMode == S_IFDIR {
+          scrubAndDeleteDirectory(child)
+        } else if childMode == S_IFREG {
+          zeroScrubRegularFile(child)
+          _ = Darwin.unlink(child.path)
+        } else {
+          _ = Darwin.unlink(child.path)
         }
       }
     }
-    try? fm.removeItem(at: dirURL)
+    _ = Darwin.rmdir(dirURL.path)
   }
 }

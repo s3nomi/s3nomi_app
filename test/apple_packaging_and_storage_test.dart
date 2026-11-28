@@ -782,5 +782,43 @@ void main() {
         expect(roundTrip!.intoBytes(), equals(Uint8List.fromList(iosBytes)));
       },
     );
+
+    test('iOS AppDelegate sweeps stale s3nomi_export staging dirs with zero-scrub, symlink guards, and active stream exclusion (31.6)', () {
+      final swiftSource = File('ios/Runner/AppDelegate.swift')
+          .readAsStringSync();
+
+      expect(swiftSource, contains('sweepStaleExportStagingDirectories'));
+      expect(swiftSource, contains('s3nomi_export'));
+      expect(swiftSource, contains('isSymbolicLinkKey'));
+      expect(swiftSource, contains('lstat('));
+      expect(swiftSource, contains('O_NOFOLLOW'));
+      expect(swiftSource, contains('Darwin.fsync'));
+      expect(swiftSource, contains('activeExportDirectoryPathsSnapshot'));
+      expect(swiftSource, contains('openExportStreams'));
+      expect(swiftSource, contains('stateLock'));
+
+      // Invoked both on startup (S3nomiIosStorageBridge.init / getAppDownloadsDir) and scrubPickerTempFiles
+      final initBlockStart = swiftSource.indexOf(
+        'init(registrar: FlutterPluginRegistrar)',
+      );
+      final deinitStart = swiftSource.indexOf('deinit {', initBlockStart);
+      expect(initBlockStart, greaterThan(0));
+      expect(deinitStart, greaterThan(initBlockStart));
+      expect(
+        swiftSource.substring(initBlockStart, deinitStart),
+        contains('sweepStaleExportStagingDirectories()'),
+      );
+
+      final scrubStart = swiftSource.indexOf(
+        'private func handleScrubPickerTempFiles',
+      );
+      final scrubEnd = swiftSource.indexOf('func documentPicker(', scrubStart);
+      expect(scrubStart, greaterThan(0));
+      expect(scrubEnd, greaterThan(scrubStart));
+      expect(
+        swiftSource.substring(scrubStart, scrubEnd),
+        contains('sweepStaleExportStagingDirectories()'),
+      );
+    });
   });
 }
