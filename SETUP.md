@@ -97,7 +97,7 @@ parent_dir/
 │   └── target/release/   # Compiled 's3nomi' and 'onboard' binaries
 └── s3nomi_app/           # Flutter + Rust Zero-Knowledge Client Application (this repo)
     ├── lib/              # Adaptive UI shells, views, transfer coordinators & bridges
-    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection') & FFI
+    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection'; 88 .rs files: 66 + 22) & FFI
     ├── test/             # 31 focused unit/widget/hygiene suites + test/support/ S3MockEngine
     ├── integration_test/ # 8 desktop & Chrome integration driver suites
     ├── tool/             # dev.sh, generate_frb.sh, build_web_wasm.sh, drive_chrome.sh
@@ -107,10 +107,10 @@ parent_dir/
 ### When `../s3nomi` Is Optional vs Needed
 
 1. **Standalone Mode (`../s3nomi` Absent — 100% Hermetic):**
-   - `cargo build`, `./tool/dev.sh rust`, `./tool/dev.sh quick`, `./tool/dev.sh ci`, `flutter build {linux,macos,windows,apk,ios,web}`, and all `MockS3Server`-backed driver suites work **out of the box** without `../s3nomi` or `anvil`.
+   - `cargo build`, `./tool/dev.sh rust`, `./tool/dev.sh quick`, `./tool/dev.sh ci`, `flutter build {linux,macos,windows,apk,ios,web}`, and all `MockS3Server`-backed driver suites work **out of the box** without `../s3nomi` or `anvil`. (`tool/dev.sh` defaults `S3NOMI_DIR=/nonexistent/s3nomi` in `quick`, `codegen`, `wasm`, and `ci` so standalone CI stays hermetic even when `../s3nomi` is present on disk.)
    - [`rust/s3nomi_inspection/build.rs`](rust/s3nomi_inspection/build.rs) compiles the byte-synced [`rust/s3nomi_inspection/fallback/`](rust/s3nomi_inspection/fallback/inspection/mod.rs) tree without requiring any environment flags, and client/WASM binaries never embed upstream server sources.
 2. **Sibling Integration Mode (`../s3nomi` or `$S3NOMI_DIR` Present):**
-   - **Shared Inspection Sync (`tool/sync_inspection_fallback.sh`):** Synchronizes `rust/s3nomi_inspection/fallback/` with upstream `../s3nomi/src/gateway/inspection/` and `../s3nomi/patches/mimetype/src` (verified by `test_fallback_sources_match_s3nomi_gateway_inspection`).
+   - **Shared Inspection Sync (`tool/sync_inspection_fallback.sh`):** Synchronizes `rust/s3nomi_inspection/fallback/` with upstream `../s3nomi/src/gateway/inspection/` and `../s3nomi/patches/mimetype/src` (verified by `S3NOMI_DIR`-honoring fallback-sync tests in `rust/s3nomi_inspection/src/lib.rs` and `rust/src/api/payload/tests.rs` — `test_fallback_sources_match_s3nomi_gateway_inspection`).
    - **Live `--devnet` Daemons (`onboard` & `s3nomi`):** Used by [`scripts/test_server.sh`](scripts/test_server.sh), [`test/support/s3nomi_fixture.dart`](test/support/s3nomi_fixture.dart) (`@Tags(['live-daemon'])` [`test/s3nomi_backend_test.dart`](test/s3nomi_backend_test.dart)), [`integration_test/view_coverage_test.dart`](integration_test/view_coverage_test.dart), and the desktop Dev Sandbox launcher (`rust/src/local_daemon/` behind `rust/src/api/client/local_server.rs`).
 
 ---
@@ -145,7 +145,7 @@ flutter pub get
 flutter doctor -v
 ```
 
-If you modify `#[flutter_rust_bridge::frb]` signatures in `rust/src/api/*` or localization catalogs in `lib/src/l10n/app_{en,es}.arb`:
+If you modify `#[flutter_rust_bridge::frb]` signatures in `rust/src/api/*` or the `465`-key localization catalogs across `6` locales in `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb`:
 ```bash
 ./tool/dev.sh codegen
 ./tool/dev.sh wasm   # Required whenever rust/src/api/* changes Web FFI exports/hash
@@ -183,7 +183,7 @@ flutter build web --release
 
 > [!IMPORTANT]
 > **Mandatory Production Web & Reverse-Proxy Headers:**
-> 1. **Web Host (`build/web/`):** Emit `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` so `SharedArrayBuffer` activates on first load without a Service Worker reload ([`web/mini-coi.js`](web/mini-coi.js) and [`web/flutter_service_worker.js`](web/flutter_service_worker.js) provide automatic fallback isolation on static hosts).
+> 1. **Web Host (`build/web/`):** Emit `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` so `SharedArrayBuffer` activates on first load without a Service Worker reload. On static hosts lacking native headers, [`web/mini-coi.js`](web/mini-coi.js) captures `d.currentScript` synchronously, exposes `window.__s3nomiCoiRegistration`, and registers with `updateViaCache: 'none'` (also served as [`web/flutter_service_worker.js`](web/flutter_service_worker.js)), while [`web/index.html`](web/index.html) awaits `navigator.serviceWorker.ready` (plus a `150ms` post-ready reload window and `COI_SW_FALLBACK_TIMEOUT_MS = 8000`) and displays an accessible `#s3nomi-coi-diagnostic` `role="alert"` banner if `!window.crossOriginIsolated`.
 > 2. **`s3nomi` Gateway Reverse Proxy:** When connecting cross-origin from a browser to `s3nomi`, front the gateway with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, emit `Cross-Origin-Resource-Policy: cross-origin`, and explicitly list `ETag`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, and `x-s3nomi-tenant-monthly-quota-bytes` in `Access-Control-Expose-Headers` (browsers do not expand `x-s3nomi-*` prefix wildcards).
 > 3. **Web Redeploy Cache Coherency & Nginx Header Inheritance:** Serve `index.html`, `flutter_bootstrap.js`, `flutter.js`, `mini-coi.js`, `flutter_service_worker.js`, `manifest.json`, `version.json`, and un-hashed Dart/WASM entrypoints (`main.dart.js`, `main.dart.wasm`, `main.dart.mjs`, [`web/pkg/rust_lib_s3nomi_app.js`](web/pkg/rust_lib_s3nomi_app.js), and [`web/pkg/rust_lib_s3nomi_app_bg.wasm`](web/pkg/rust_lib_s3nomi_app_bg.wasm), served under `/pkg/` in `build/web/`) with `Cache-Control: no-cache, must-revalidate` (retaining `ETag` / `Last-Modified` for `304 Not Modified` revalidation) so returning clients never mix stale JS/WASM ABI bundles after a redeploy. In Nginx ([`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf)), any `location` block containing `add_header` suppresses all `server`-level `add_header` directives, so the entrypoint `location` block explicitly re-declares `Strict-Transport-Security`, `Referrer-Policy`, `X-Content-Type-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, and `Cross-Origin-Resource-Policy` with `always`.
 
@@ -217,10 +217,10 @@ curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
 ## 9. Verification & Test Suites (`./tool/dev.sh`)
 
 ```bash
-# 1. Rust workspace unit tests (217 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy
+# 1. Rust workspace unit tests (259 tests: 244 in rust_lib_s3nomi_app + 15 in s3nomi_inspection) + clippy
 ./tool/dev.sh rust
 
-# 2. Fast parallel Dart, widget & hygiene tests (200+ tests, building --profile dev-ffi once)
+# 2. Fast parallel Dart, widget & hygiene tests (233 fast test definitions / 234 test-runner passes across 30 non-live suites — 31 total suites in test/, excluding 1 @Tags(['build-smoke']) test in test/repo_hygiene_test.dart and 10 @Tags(['live-daemon']) tests in test/s3nomi_backend_test.dart — building --profile dev-ffi once)
 ./tool/dev.sh quick
 
 # 3. Single cone inner-loop check (<15s)
@@ -284,3 +284,19 @@ flutter test -d linux integration_test/live_driver_walkthrough_test.dart
 ### 4. Importing `package:flutter/material.dart` or Raw `Key('...')` Fails Hygiene Tests
 - **Cause:** `s3nomi_app` enforces decoupled `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` imports ([`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)) and centralized `AppKeys` constants ([`test/widget_keys_hygiene_test.dart`](test/widget_keys_hygiene_test.dart)).
 - **Remedy:** Replace framework Material/Cupertino imports with `package:material_ui` / `package:cupertino_ui` and move widget keys into [`lib/src/constants/widget_keys.dart`](lib/src/constants/widget_keys.dart).
+
+### 5. Linux Pure-Wayland Startup & Keyring Hydration (`31.11`)
+- **Pure-Wayland Sessions:** [`linux/runner/main.cc`](linux/runner/main.cc) honors any explicit non-empty `GDK_BACKEND` override without restricting `gdk_set_allowed_backends()`. When unset, it prefers `"x11,wayland"` if `DISPLAY` is non-empty (avoiding Mesa/XWayland EGL stalls) and falls back cleanly to `"wayland"` on pure-Wayland systems without XWayland.
+- **Locked/Stalled Keyring (`libsecret`):** [`lib/main.dart`](lib/main.dart) restores non-sensitive `SharedPreferences` pre-`runApp()` via `restorePreferencesIntoSession` and hydrates OS Keychain secrets post-first-frame (`addPostFrameCallback` -> `hydrateKeychainSecretsIntoSession`), bounded on Linux by a `4s` `GCancellable` D-Bus watchdog in [`rust/src/api/client/keychain.rs`](rust/src/api/client/keychain.rs) so a locked or unresponsive keyring never blocks startup.
+
+### 6. Enterprise Proxies & Private OS CA Roots (`31.9`)
+- **Loopback Proxy Bypass:** `S3HttpClient` ([`rust/src/s3_client.rs`](rust/src/s3_client.rs)) configures `reqwest::Proxy::custom(resolve_proxy_for_url)` to unconditionally bypass `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` for loopback targets (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`, `localhost`, `*.localhost`) while honoring `NO_PROXY` for remote endpoints, and initializes the shared client fallibly via `OnceLock<Result<ReqwestClient, String>>` (`Policy::none()` always enforced).
+- **Private Enterprise Root CAs:** `rust/Cargo.toml` enables both `rustls-tls-native-roots` and `rustls-tls-webpki-roots` on `reqwest`, trusting host OS trust stores (corporate/self-signed enterprise CAs installed in the system trust store) alongside Mozilla's bundled WebPKI roots.
+
+### 7. Ostree Linux (`/home -> /var/home`) & Android (`/sdcard`) Mount Symlinks (`31.10`)
+- **Cause:** Immutable Linux distributions (Fedora Silverblue/Kinoite ostree `/home -> /var/home`) and Android external storage (`/sdcard -> /storage/self/primary -> /storage/emulated/0`) place valid user home/downloads directories behind OS-managed top-level symlinks.
+- **Behavior:** `normalize_platform_system_root_path` ([`rust/src/fs_security.rs`](rust/src/fs_security.rs)) safely resolves allowlisted system/mount-point ancestor symlinks up to `4` hops only after verifying trusted ownership (`uid == 0`, or `0` / `1000` on Android) and non-world-writable directory permissions, while preserving strict leaf `O_NOFOLLOW` + `(dev, ino)` anti-TOCTOU checks on user files.
+
+### 8. `chrono` Removal & `cargo audit --deny warnings` Cleanliness (`31.11`)
+- **Background:** `chrono` (and transitive `iana-time-zone` / `num-traits`) were removed from `rust/Cargo.toml` and `rust/Cargo.lock` to remediate `RUSTSEC-2026-0543` and replaced with the zero-dependency Howard Hinnant UTC/RFC 3339 module [`rust/src/utc_time.rs`](rust/src/utc_time.rs).
+- **Remedy:** Keep `chrono` absent from `rust/Cargo.toml` (enforced by [`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)) and run `./tool/dev.sh ci --skip-wasm` (or `cargo audit --deny warnings` inside `rust/`).

@@ -2926,12 +2926,15 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         );
       }
 
-      // Enforce IP-free WASM size budget (< 3.5 MiB) & absence of proprietary server paths / DRM crates (29.10d)
+      // Enforce IP-free WASM size budget (< 3.5 MiB) & absence of proprietary server paths / DRM crates (29.10d) and chrono removal (31.11)
       final cargoTomlSrc = File('rust/Cargo.toml').readAsStringSync();
       expect(cargoTomlSrc, isNot(contains('skrifa')));
       expect(cargoTomlSrc, isNot(contains('ab_glyph_rasterizer')));
       expect(cargoTomlSrc, isNot(contains('obfstr')));
+      expect(cargoTomlSrc, isNot(contains('chrono')));
       expect(cargoTomlSrc, isNot(contains('[build-dependencies]')));
+      final specDoc = File('SPECIFICATION.md').readAsStringSync();
+      expect(specDoc, isNot(contains('| `chrono` |')));
 
       final wasmBytes = File('web/pkg/rust_lib_s3nomi_app_bg.wasm')
           .readAsBytesSync();

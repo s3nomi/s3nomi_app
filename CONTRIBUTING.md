@@ -7,14 +7,14 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
 ## 1. Core Architectural & Code Hygiene Mandates
 
 1. **Thin FRB Facade & Pure-Rust Domain Core:**
-   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{crypto_v3,fs_security,s3_client,session_core,transfer_engine,local_daemon}/` (plus `rust/s3nomi_inspection/`).
+   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{crypto_v3,fs_security,s3_client,session_core,transfer_engine,local_daemon}/` and `rust/src/utc_time.rs` (plus `rust/s3nomi_inspection/`).
    - **Never** hand-edit generated files (`rust/src/frb_generated.rs`, `lib/src/rust/**`, or `lib/src/l10n/app_localizations*.dart`). Regenerate them via `./tool/dev.sh codegen` (and `./tool/dev.sh wasm` whenever `rust/src/api/*` changes).
 2. **Decoupled UI Package Imports (Enforced by CI):**
    - Hand-written Dart files in `lib/`, `test/`, `integration_test/`, and `test_driver/` must import `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` (plus `package:fluent_ui/fluent_ui.dart` where needed) — **never** `package:flutter/material.dart` or `package:flutter/cupertino.dart` (enforced by [`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)).
 3. **Compile-Time Cross-Language Contracts:**
    - **Errors:** Return structured `Result<T, S3nomiError>` (`rust/src/errors.rs`) and format user-facing errors through [`lib/src/utils/s3nomi_error_formatter.dart`](lib/src/utils/s3nomi_error_formatter.dart) — never branch on English error substrings.
    - **Widget Keys:** Declare all widget and semantic keys in [`lib/src/constants/widget_keys.dart`](lib/src/constants/widget_keys.dart) (`AppKeys`); raw `Key('...')` / `ValueKey('...')` literals in `lib/` fail [`test/widget_keys_hygiene_test.dart`](test/widget_keys_hygiene_test.dart).
-   - **Localization (`en` + `es`):** Add every user-facing string to both [`lib/src/l10n/app_en.arb`](lib/src/l10n/app_en.arb) (with `@key.description` metadata) and [`lib/src/l10n/app_es.arb`](lib/src/l10n/app_es.arb) (enforced by [`test/localization_hygiene_test.dart`](test/localization_hygiene_test.dart)).
+   - **Localization (6 locales):** Add every user-facing string (`465` keys) across all 6 ARB bundles: [`lib/src/l10n/app_en.arb`](lib/src/l10n/app_en.arb) (with `@key.description` metadata) plus `lib/src/l10n/app_{es,ar,zh,ru,hi}.arb` (enforced by [`test/localization_hygiene_test.dart`](test/localization_hygiene_test.dart)).
 4. **Zero-Knowledge v3 Security, Transport & Filesystem Guards:**
    - Preserve v3 `S3N\x03` `8 MiB` STREAM ChaCha20-Poly1305 framing (`32B` header with `16B` CSPRNG salt + `8B` CSPRNG base nonce, `12B` derived per-chunk nonces, and `37B` per-chunk Poly1305 AAD), `64 MiB` (`65,536 KiB, t = 3, p = 1`) per-tenant Argon2id key derivation, verbatim non-empty passphrases, `.s3nomi-vault-canary.v3` constant-time checks, and `zeroize::Zeroize` / `ZeroizeOnDrop` memory scrubbing.
    - Enforce `https://` for all non-loopback endpoints, SSRF/IMDS/redirect blocking (`Policy::none()`), and `rust/src/fs_security.rs` `O_NOFOLLOW` + `(dev, ino)` + sibling `.s3nomi.part` (`AtomicPartFile`) guards.
@@ -29,7 +29,7 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
 Use [`./tool/dev.sh`](tool/dev.sh) for fast cone-scoped checks during development and full pre-PR verification:
 
 ```bash
-# 1. Rust workspace unit tests (217 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy -D warnings
+# 1. Rust workspace unit tests (259 tests: 244 in rust_lib_s3nomi_app + 15 in s3nomi_inspection) + clippy -D warnings
 ./tool/dev.sh rust
 
 # Optional: Rust line/branch coverage audit (nightly llvm-cov)
@@ -45,7 +45,7 @@ Use [`./tool/dev.sh`](tool/dev.sh) for fast cone-scoped checks during developmen
 # 4. Format changed hand-written Rust & Dart files safely
 ./tool/dev.sh fmt --check
 
-# 5. Full pre-PR CI gate (use --skip-wasm only when rust/src/api/* and web/ are untouched)
+# 5. Full pre-PR CI gate (defaults S3NOMI_DIR=/nonexistent/s3nomi unless overridden; use --skip-wasm only when rust/src/api/* and web/ are untouched)
 ./tool/dev.sh ci
 ```
 
@@ -78,5 +78,5 @@ Before submitting a PR, verify:
 - [ ] `./tool/dev.sh fmt --check` passes and `git status` shows no stale or untracked generated files under `rust/src/frb_generated.rs`, `lib/src/rust/`, `lib/src/l10n/`, or `web/pkg/`.
 - [ ] Pure-Dart hygiene guards (`test/repo_hygiene_test.dart`, `test/widget_keys_hygiene_test.dart`, `test/localization_hygiene_test.dart`) pass, including zero broken documentation paths.
 - [ ] Affected `integration_test/*.dart` driver suites pass on desktop/Chrome.
-- [ ] All new UI controls work across Material 3, Cupertino, and Fluent UI with EN/ES translations, `AppKeys` constants, `Semantics`, $\ge 48 \times 48\text{ dp}$ targets, and $2.0\times$ text scaling.
+- [ ] All new UI controls work across Material 3, Cupertino, and Fluent UI with 6-locale (`en`, `es`, `ar` RTL, `zh`, `ru`, `hi`) translations, `AppKeys` constants, `Semantics`, $\ge 48 \times 48\text{ dp}$ targets, and $2.0\times$ text scaling.
 - [ ] Commits follow Conventional Commits format (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`).

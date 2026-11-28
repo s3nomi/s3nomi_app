@@ -4,8 +4,8 @@
 [![Rust](https://img.shields.io/badge/Rust-2021%20%2F%202024-000000?logo=rust)](https://rust-lang.org)
 [![WCAG 2.1 AA/AAA](https://img.shields.io/badge/Accessibility-WCAG%202.1%20AA%2FAAA-success)](#2-universal-accessibility-wcag-21-aa--aaa)
 [![Security: Zero-Knowledge Payloads](https://img.shields.io/badge/Security-ZK%20Payloads%20%28v3%20STREAM%29-critical)](#1-zero-knowledge-cryptographic-vault--metadata-scope)
-[![Rust Tests: 217 Passed](https://img.shields.io/badge/Rust%20Tests-217%20Passed-brightgreen)](#1-rust-workspace-unit-tests--clippy)
-[![Flutter Tests: 200+ Passed](https://img.shields.io/badge/Flutter%20Tests-200%2B%20Passed-brightgreen)](#2-flutter-unit-widget--hygiene-tests)
+[![Rust Tests: 259 Passed](https://img.shields.io/badge/Rust%20Tests-259%20Passed-brightgreen)](#1-rust-workspace-unit-tests--clippy)
+[![Flutter Tests: 225+ Passed](https://img.shields.io/badge/Flutter%20Tests-225%2B%20Passed-brightgreen)](#2-flutter-unit-widget--hygiene-tests)
 
 **`s3nomi_app`** is a high-performance, cross-platform client application for **[S3nomi](https://s3nomi.net)**, an S3-compatible cloud storage gateway backed by the decentralized **Autonomi** peer-to-peer storage network.
 
@@ -23,22 +23,25 @@ Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter 
 │  ├─ Storage Explorer & Studio (views/explorer/, views/upload_studio/):      │
 │  │   Virtual S3 folders, breadcrumbs, context menus, drag-and-drop, studio  │
 │  ├─ Transfer Coordinators & Workers (transfers/, utils/folder_transfer_*):  │
-│  │   4-slot TransferWorkerPoolLimiter across Native Isolates & Web slices   │
-│  └─ Host Bridges & Services (utils/): NativeKeychainBridge, AndroidSafBridge,│
-│      AppleStorageBridge, AppPersistenceService, AppDiagnosticLogger, ZIP    │
+│  │   4-slot TransferWorkerPoolLimiter, BackgroundTransferKeepalive,         │
+│  │   web_lifecycle.dart unload aborts, Native Isolates & Web slices         │
+│  └─ Host Bridges & Services (utils/): NativeKeychainBridge (4s DBus guard), │
+│      AndroidSafBridge, AppleStorageBridge, AppPersistenceService, ZIP       │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │ flutter_rust_bridge 2.13 (RustAutoOpaque)
                                        ▼ (Opaque handles + structured S3nomiError)
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ Pure-Rust Workspace Engine (rust/src/ + rust/s3nomi_inspection/)            │
-│  ├─ v3 Crypto Engine (crypto_v3/): 64 MiB per-tenant Argon2id + BLAKE3 KDF, │
-│  │   8 MiB STREAM ChaCha20-Poly1305 (S3N\x03), .s3nomi-vault-canary.v3      │
+│  ├─ v3 Crypto Engine (crypto_v3/, utc_time.rs): 64 MiB per-tenant Argon2id  │
+│  │   + BLAKE3 KDF, 8 MiB STREAM ChaCha20-Poly1305 (S3N\x03), vault canary   │
 │  ├─ Pre-Flight Inspection (s3nomi_inspection/): Server-identical 256 KiB    │
 │  │   size-scaled Shannon entropy & 60+ structural container/magic parsers   │
-│  ├─ S3 SigV4 Transport (s3_client/, s3_utils.rs): Native reqwest + wasm32   │
-│  │   sync XHR/Atomics.wait, Multipart Upload, Range/If-Match, SSRF guards   │
+│  ├─ S3 SigV4 Transport (s3_client/, s3_utils.rs): Native reqwest (OS +      │
+│  │   WebPKI roots, loopback proxy bypass), hierarchical CancelRegistry,     │
+│  │   wasm32 sync XHR/Atomics.wait, Multipart Upload, Range/If-Match, SSRF   │
 │  ├─ Session, Transfers & FS Security (session_core/, transfer_engine/,      │
-│  │   fs_security.rs): Sub-stores, O_NOFOLLOW + (dev, ino), AtomicPartFile   │
+│  │   active_uploads.rs, fs_security.rs): LRU catalog, O_NOFOLLOW + (dev,ino)│
+│  │   + ostree/Android mount normalization, AtomicPartFile, 24h part sweep   │
 │  └─ Local Sandbox Orchestrator (local_daemon/): Spawns onboard & s3nomi,    │
 │      stopping the daemon cleanly on exit while preserving s3nomi.db & spool │
 └──────────────────────────────────────┬──────────────────────────────────────┘
@@ -65,7 +68,7 @@ Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter 
 
 ### 2. Universal Accessibility (WCAG 2.1 AA & AAA)
 - **Certified High-Contrast Presets:** 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) compliant with WCAG AAA text contrast ($\ge 7.0:1$, up to $21.0:1$).
-- **Fluid Dynamic Type:** Verified across `375 dp` mobile and desktop viewports to reflow with **zero layout overflow exceptions** under $2.0\times$ (200%) text magnification in English (`en`) and Spanish (`es`).
+- **Fluid Dynamic Type:** Verified across `375 dp` mobile and desktop viewports to reflow with **zero layout overflow exceptions** under $2.0\times$ (200%) text magnification across **6 locales** (`en`, `es`, `ar` RTL, `zh`, `ru`, `hi`).
 - **Assistive Technology & Screen Reader Parity:** Explicit `Semantics` headers, live regions (`liveRegion: true`), deterministic focus restoration (`AppAccessibility`), and `AppAccessibility.announce` vocalizations across every view and dialog with **zero semantic exclusions** (see [`ACCESSIBILITY.md`](ACCESSIBILITY.md) and [`COMPLIANCE.md`](COMPLIANCE.md)).
 - **Touch & Tap Standards:** Interactive controls meet or exceed the $48\times 48\text{ dp}$ minimum touch target size.
 
@@ -74,12 +77,12 @@ Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter 
   - **Windows** $\rightarrow$ **Fluent UI** (`fluent_ui` `FluentApp`, Acrylic styling, `NavigationView`).
   - **macOS / iOS** $\rightarrow$ **Cupertino** (`CupertinoApp`, SF-style sidebar, `CupertinoTabBar`).
   - **Android / Linux / BSD** $\rightarrow$ **Material 3** (`MaterialApp`, `ThemeData(useMaterial3: true)`, `NavigationRail` / `NavigationBar`).
-- **Instant Runtime Override:** Switch brightness modes, color presets, layout modes, and locales (`en`/`es`) in place without interrupting active transfers, or switch design systems (`MaterialShell` / `CupertinoShell` / `FluentShell`) from `SettingsView` while preserving `S3NomiSession` and cleanly aborting in-flight explorer transfers on shell unmount (`ShellNavigationMixin`).
+- **Instant Runtime Override:** Switch brightness modes, color presets, layout modes, and locales (`en`/`es`/`ar`/`zh`/`ru`/`hi`, with `AppLanguagePreference.system` first-start resolution) in place without interrupting active transfers, or switch design systems (`MaterialShell` / `CupertinoShell` / `FluentShell`) from `SettingsView` while preserving `S3NomiSession` and cleanly aborting in-flight explorer transfers on shell unmount (`ShellNavigationMixin`).
 
 ### 4. Streaming Multi-Gigabyte Transfers, Platform Storage Bridges & Zero-Copy FFI
-- **Bounded `8 MiB` Streaming Up to `~80 GiB`:** Single `PutObject` ($\le 8\text{ MiB}$) and S3 Multipart Upload ($> 8\text{ MiB}$ up to `10,000` parts with RAII `AbortMultipartUpload` cleanup), paired with desktop streaming `GET` into `AtomicPartFile` (including macOS sandboxed `Downloads` symlink resolution via `AppleStorageBridge`) and chunked `Range` + `If-Match` streaming downloads (`StreamingDownloadCore`) across `AndroidSafBridge` SAF DocumentTree/CreateDocument on Android, `AppleStorageBridge` Save-to-Files on iOS, and `FileSystemWritableFileStream` / `Blob` / streaming ZIP `zip_stream_writer.dart` on Web.
+- **Bounded `8 MiB` Streaming Up to `~80 GiB`:** Single `PutObject` ($\le 8\text{ MiB}$) and S3 Multipart Upload ($> 8\text{ MiB}$ up to `10,000` parts with RAII `AbortMultipartUpload`, `active_uploads.rs` `24h` post-connect orphan sweeps, and Web `pagehide`/`beforeunload` `keepalive: true` CORS `DELETE` aborts via `web_lifecycle.dart`), paired with desktop streaming `GET` into `AtomicPartFile` (including trusted-UID ostree/Android mount-symlink normalization, `24h` mobile `.s3nomi.part*` startup sweeps, and macOS sandboxed `Downloads` symlink resolution via `AppleStorageBridge`) and chunked `Range` + `If-Match` streaming downloads (`StreamingDownloadCore`) across `AndroidSafBridge` (`15m` idle stream reaper + `TransferForegroundService` `dataSync` keepalive), `AppleStorageBridge` (`beginBackgroundTransferTask` + `s3nomi_export/` zero-scrub), `BackgroundTransferKeepalive`, and Web `FileSystemWritableFileStream` / `Blob` / streaming ZIP `zip_stream_writer.dart`.
 - **4-Worker Isolate & Web Slice Pool:** Directory uploads and downloads are bounded by `TransferWorkerPoolLimiter` (`maxGlobalWorkers = 4`), warming the `64 MiB` Argon2id master key once off the UI thread and distributing files across `Isolate.spawn` workers (`lib/src/utils/folder_transfer_workers_io.dart`) or Web Worker slices (`lib/src/utils/folder_transfer_workers_web.dart`) over bounded shared WebAssembly memory (`maximum: 4096` WASM pages = `256 MiB`).
-- **Dual Upload Modes:** Toggle between Fast Mode (immediate gateway spooling) and Synchronous Mode (`x-s3nomi-sync: true`, blocking until `autonomi://` datamap consensus) with background `/_s3nomi/manifest` and parallel `HEAD` datamap reconciliation.
+- **Dual Upload Modes & Hierarchical Cancellation:** Toggle between Fast Mode (immediate gateway spooling) and Synchronous Mode (`x-s3nomi-sync: true`, blocking until `autonomi://` datamap consensus) with stream-filtered `/_s3nomi/manifest` reconciliation, bounded round-robin `HEAD` polling (`128` probes/sweep), and bucket/group-scoped `CancelRegistry` cancellation.
 
 ---
 
@@ -88,7 +91,7 @@ Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter 
 For full platform prerequisites, toolchain installation, Web reverse-proxy setup, and troubleshooting across Linux, macOS, Windows, Android, iOS, and Web, see **[`SETUP.md`](SETUP.md)**.
 
 ### 1. Hermetic Standalone Builds vs Optional `../s3nomi` Sibling Repository
-- **Standalone Out-of-the-Box Mode (Default):** `s3nomi_app` compiles, lints, and runs all `217` Rust workspace tests and `200+` fast Flutter unit/widget tests **100% hermetically** without `../s3nomi` checked out (`rust/s3nomi_inspection/build.rs` compiles its verified `fallback/` snapshot, and client binaries / `web/pkg/*.wasm` never embed upstream server sources).
+- **Standalone Out-of-the-Box Mode (Default):** `s3nomi_app` compiles, lints, and runs all `259` Rust workspace tests (`244` in `rust_lib_s3nomi_app` + `15` in `s3nomi_inspection`) and `225+` fast Flutter unit/widget tests **100% hermetically** without `../s3nomi` checked out (`rust/s3nomi_inspection/build.rs` compiles its verified `fallback/` snapshot, `tool/dev.sh` defaults `S3NOMI_DIR=/nonexistent/s3nomi` across `quick`/`codegen`/`wasm`/`ci`, and client binaries / `web/pkg/*.wasm` never embed upstream server sources).
 - **Full Sibling Integration Mode (`../s3nomi` or `$S3NOMI_DIR`):** Placing the companion `s3nomi` repository alongside `s3nomi_app` (`parent_dir/{s3nomi,s3nomi_app}`) and installing Foundry's `anvil` additionally:
   1. Synchronizes `rust/s3nomi_inspection/fallback/` with upstream `s3nomi/src/gateway/inspection.rs` via [`tool/sync_inspection_fallback.sh`](tool/sync_inspection_fallback.sh).
   2. Enables live `s3nomi --devnet` integration fixtures via [`scripts/test_server.sh`](scripts/test_server.sh), [`test/support/s3nomi_fixture.dart`](test/support/s3nomi_fixture.dart), [`integration_test/view_coverage_test.dart`](integration_test/view_coverage_test.dart), and the desktop **Start Local S3nomi Server (Dev Sandbox)** launcher (which gracefully stops the daemon on app exit via `stopSpawnedServer()` while preserving `s3nomi.db` and `spool/`).
@@ -99,7 +102,7 @@ Requires Flutter `3.47+` (Dart `^3.13.0`) and Rust `1.85+`:
 # Fetch Flutter workspace packages
 flutter pub get
 
-# Run fast cone verification (l10n + web/pkg ABI check + flutter analyze + cargo check + 200+ fast tests)
+# Run fast cone verification (l10n + web/pkg ABI check + flutter analyze + cargo check + 225+ fast tests)
 ./tool/dev.sh quick
 ```
 
@@ -142,11 +145,11 @@ For production Web deployments, serve `build/web/` with `Cross-Origin-Opener-Pol
 ```bash
 ./tool/dev.sh rust
 ```
-- **Workspace Unit Tests:** **217 passed; 0 failed** (`215` in `rust_lib_s3nomi_app` + `2` parity guards in `s3nomi_inspection`), enforced alongside `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo audit`.
+- **Workspace Unit Tests:** **259 passed; 0 failed** (`244` in `rust_lib_s3nomi_app` + `15` in `s3nomi_inspection`), enforced alongside `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo audit`.
 
 ### 2. Flutter Unit, Widget & Hygiene Tests
 ```bash
-# All 200+ fast parallel unit, widget, mock-S3, and repo/key/l10n hygiene tests
+# All 233 fast test definitions / 234 test-runner passes across 30 non-live suites (31 total suites in test/, excluding 1 @Tags(['build-smoke']) test in test/repo_hygiene_test.dart and 10 @Tags(['live-daemon']) tests in test/s3nomi_backend_test.dart)
 ./tool/dev.sh quick
 
 # Full 7-stage pre-PR CI gate (codegen --check, hermetic cargo check, rust, audit, wasm --check, analyze, test)
