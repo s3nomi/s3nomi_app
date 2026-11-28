@@ -352,6 +352,10 @@ pub(crate) fn parse_raw_response_headers(raw_headers: &str) -> HeaderMap {
     resp_headers
 }
 
+/// Deserialized object/version metadata record from `GET /_s3nomi/manifest/{bucket}`.
+///
+/// Intentionally omits `datamap_json` so `serde` skips nested chunk-tree JSON tokens via
+/// `serde::de::IgnoredAny` without allocating `serde_json::Value` ASTs (`31.1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManifestEntry {
     #[serde(default)]
@@ -362,8 +366,6 @@ pub struct ManifestEntry {
     pub etag: String,
     #[serde(default)]
     pub datamap: String,
-    #[serde(default)]
-    pub datamap_json: serde_json::Value,
     #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
     pub batch_offset: u64,
     #[serde(default, deserialize_with = "deserialize_non_negative_u64")]

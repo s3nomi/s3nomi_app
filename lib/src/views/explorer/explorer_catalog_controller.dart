@@ -38,6 +38,8 @@ class ExplorerCatalogController extends ChangeNotifier {
   bool _fastMode = true;
 
   Timer? _datamapPollingTimer;
+  bool _datamapPollInProgress = false;
+  int _datamapPollGeneration = 0;
   int _bucketSwitchGeneration = 0;
   int _syncGeneration = 0;
   bool _syncInProgress = false;
@@ -73,6 +75,7 @@ class ExplorerCatalogController extends ChangeNotifier {
   int get bucketSwitchGeneration => _bucketSwitchGeneration;
   int get syncGeneration => _syncGeneration;
   bool get syncInProgress => _syncInProgress;
+  bool get datamapPollInProgress => _datamapPollInProgress;
   bool get hasCompletedInitialSync => _hasCompletedInitialSync;
   String? get gatewaySyncError => _gatewaySyncError;
   bool get isDisposed => _isDisposed;
@@ -127,7 +130,10 @@ class ExplorerCatalogController extends ChangeNotifier {
     _datamapPollingTimer?.cancel();
     if (_isDisposed) return;
     _datamapPollingTimer = Timer.periodic(interval, (_) {
-      if (!_isDisposed && isViewActive()) {
+      if (!_isDisposed &&
+          !_datamapPollInProgress &&
+          !_syncInProgress &&
+          isViewActive()) {
         unawaited(
           pollDatamapsFromGateway(onDatamapsConfirmed: onDatamapsConfirmed),
         );
@@ -137,21 +143,30 @@ class ExplorerCatalogController extends ChangeNotifier {
 
   /// Polls `/_s3nomi/manifest/{bucket}` (or `HEAD` fallbacks) for pending
   /// Autonomi datamaps on the current bucket.
+  ///
+  /// Skips overlapping invocations while a prior poll is still in flight so
+  /// slow sequential `wasm32` `HEAD` sweeps cannot saturate FRB Web Workers.
   Future<int> pollDatamapsFromGateway({
     ValueChanged<int>? onDatamapsConfirmed,
   }) async {
-    if (_isDisposed || _session.isDisposed) return 0;
+    if (_isDisposed || _datamapPollInProgress || _session.isDisposed) return 0;
+    final capturedSession = _session;
+    final initialBucket = capturedSession.currentBucket();
+    if (initialBucket.trim().isEmpty) return 0;
+    final generation = _syncGeneration;
+    final bucketGen = _bucketSwitchGeneration;
+    final pollGen = ++_datamapPollGeneration;
+    _datamapPollInProgress = true;
     try {
-      final capturedSession = _session;
-      final generation = _syncGeneration;
-      final initialBucket = capturedSession.currentBucket();
       final pending = await capturedSession.fetchPendingDatamaps(
         bucket: initialBucket,
       );
       if (_isDisposed ||
+          pollGen != _datamapPollGeneration ||
           !identical(capturedSession, _session) ||
           capturedSession.isDisposed ||
           generation != _syncGeneration ||
+          bucketGen != _bucketSwitchGeneration ||
           capturedSession.currentBucket() != initialBucket) {
         return 0;
       }
@@ -167,6 +182,10 @@ class ExplorerCatalogController extends ChangeNotifier {
     } catch (e) {
       debugPrint('Datamap polling error: $e');
       return 0;
+    } finally {
+      if (pollGen == _datamapPollGeneration) {
+        _datamapPollInProgress = false;
+      }
     }
   }
 
@@ -500,6 +519,8 @@ class ExplorerCatalogController extends ChangeNotifier {
     _session = newSession;
     _explicitSelectedBucket = explicitSelectedBucket;
     _currentPrefix = '';
+    _datamapPollGeneration++;
+    _datamapPollInProgress = false;
     _syncGeneration++;
     _syncInProgress = false;
     _hasCompletedInitialSync = false;
@@ -543,6 +564,8 @@ class ExplorerCatalogController extends ChangeNotifier {
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
+    _datamapPollGeneration++;
+    _datamapPollInProgress = false;
     _syncGeneration++;
     _syncInProgress = false;
     _datamapPollingTimer?.cancel();

@@ -2,11 +2,79 @@ use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_client::{run_cancellable_work_queue, ManifestEntry, S3HttpClient};
-use crate::s3_utils::{is_committed_datamap, is_endpoint_secure, normalize_manifest_datamap};
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use crate::s3_utils::{
+    is_committed_datamap, is_endpoint_secure, normalize_bucket_name, normalize_manifest_datamap,
+    normalize_object_key,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 const MAX_CONCURRENT_HEADS: usize = 16;
+
+/// Maximum number of `HEAD` fallback probes issued in a single datamap polling sweep (`31.1`).
+///
+/// Prevents sequential `wasm32` `HEAD` sweeps over hundreds of spooled objects from exceeding
+/// the 60-second timer window or saturating FRB Web Workers when `/_s3nomi/manifest/{bucket}`
+/// is unavailable, while advancing FIFO/round-robin across ticks so tail keys never starve.
+pub const MAX_HEAD_PROBES_PER_SWEEP: usize = 128;
+
+const MAX_TRACKED_HEAD_CURSORS: usize = 64;
+
+/// Key-anchored round-robin cursor for bounded `HEAD` fallback sweeps (`31.1`).
+///
+/// Anchors the next sweep at `next_key` (falling back to `fallback_index % pending.len()` if
+/// `next_key` was deleted between sweeps) so neither committed removals ahead of the cursor nor
+/// persistently spooled head-of-line objects can skip or starve pending keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadProbeCursor {
+    pub next_key: String,
+    pub fallback_index: usize,
+}
+
+fn head_probe_cursor_registry() -> &'static Mutex<BTreeMap<(String, String), HeadProbeCursor>> {
+    static REGISTRY: OnceLock<Mutex<BTreeMap<(String, String), HeadProbeCursor>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn normalize_cursor_scope(endpoint: &str, bucket: &str) -> (String, String) {
+    (
+        endpoint.trim().trim_end_matches('/').to_string(),
+        normalize_bucket_name(bucket).to_string(),
+    )
+}
+
+fn load_head_probe_cursor(endpoint: &str, bucket: &str) -> Option<HeadProbeCursor> {
+    let scope = normalize_cursor_scope(endpoint, bucket);
+    head_probe_cursor_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&scope)
+        .cloned()
+}
+
+fn store_head_probe_cursor(endpoint: &str, bucket: &str, cursor: Option<HeadProbeCursor>) {
+    let scope = normalize_cursor_scope(endpoint, bucket);
+    if scope.0.is_empty() || scope.1.is_empty() {
+        return;
+    }
+    let mut guard = head_probe_cursor_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    match cursor {
+        Some(next) => {
+            if !guard.contains_key(&scope) && guard.len() >= MAX_TRACKED_HEAD_CURSORS {
+                if let Some(evict_key) = guard.keys().next().cloned() {
+                    guard.remove(&evict_key);
+                }
+            }
+            guard.insert(scope, next);
+        }
+        None => {
+            guard.remove(&scope);
+        }
+    }
+}
 
 pub struct DatamapSyncOutcome {
     pub updates: Vec<ObjectMetadata>,
@@ -14,8 +82,9 @@ pub struct DatamapSyncOutcome {
 }
 
 /// Resolves newly committed Autonomi `autonomi://` datamaps for `pending` objects via
-/// `/_s3nomi/manifest/{bucket}`, falling back to bounded concurrent `HEAD` probes via
-/// [`run_cancellable_work_queue`] when the manifest endpoint is unavailable (`30.12`).
+/// streaming `/_s3nomi/manifest/{bucket}` filtering (`31.1`), falling back to bounded
+/// round-robin `HEAD` probes via [`run_cancellable_work_queue`] when the manifest endpoint
+/// is unavailable (`30.12`, `31.1`).
 pub fn collect_datamap_updates_remote(
     http_client: &S3HttpClient,
     endpoint: &str,
@@ -35,12 +104,18 @@ pub fn collect_datamap_updates_remote(
         };
     }
 
-    if let Ok(manifest_entries) = http_client.get_bucket_manifest(target_bucket) {
-        return reconcile_manifest_datamap_entries(
+    let wanted_keys: HashSet<String> = pending
+        .iter()
+        .map(|obj| normalize_object_key(&obj.key).to_string())
+        .collect();
+
+    if let Ok(by_key) = http_client.get_bucket_manifest_for_keys(target_bucket, &wanted_keys) {
+        store_head_probe_cursor(endpoint, target_bucket, None);
+        return reconcile_manifest_datamap_by_key(
             target_bucket,
             pending,
             overwritten_datamaps,
-            manifest_entries,
+            &by_key,
         );
     }
 
@@ -51,12 +126,16 @@ pub fn collect_datamap_updates_remote(
         };
     }
 
-    let (updates, verified_uncommitted_keys) = collect_datamap_updates_via_head_with_verified(
+    let mut cursor = load_head_probe_cursor(endpoint, target_bucket);
+    let (updates, verified_uncommitted_keys) = collect_datamap_updates_via_head_bounded(
         http_client,
         target_bucket,
         pending,
         overwritten_datamaps,
+        MAX_HEAD_PROBES_PER_SWEEP,
+        &mut cursor,
     );
+    store_head_probe_cursor(endpoint, target_bucket, cursor);
     DatamapSyncOutcome {
         updates,
         verified_uncommitted_keys,
@@ -69,10 +148,21 @@ pub fn reconcile_manifest_datamap_entries(
     overwritten_datamaps: &HashMap<(String, String), String>,
     manifest_entries: Vec<ManifestEntry>,
 ) -> DatamapSyncOutcome {
-    let mut by_key: HashMap<String, ManifestEntry> = HashMap::with_capacity(manifest_entries.len());
-    for entry in manifest_entries {
+    let wanted_keys: HashSet<String> = pending
+        .iter()
+        .map(|obj| normalize_object_key(&obj.key).to_string())
+        .collect();
+    let mut by_key: HashMap<String, ManifestEntry> = HashMap::with_capacity(wanted_keys.len());
+    for mut entry in manifest_entries {
         if entry.is_latest == Some(false) {
             continue;
+        }
+        let clean_key = normalize_object_key(&entry.key);
+        if !wanted_keys.contains(clean_key) {
+            continue;
+        }
+        if clean_key.len() != entry.key.len() {
+            entry.key = clean_key.to_string();
         }
         match by_key.entry(entry.key.clone()) {
             std::collections::hash_map::Entry::Vacant(v) => {
@@ -86,10 +176,20 @@ pub fn reconcile_manifest_datamap_entries(
         }
     }
 
+    reconcile_manifest_datamap_by_key(target_bucket, pending, overwritten_datamaps, &by_key)
+}
+
+fn reconcile_manifest_datamap_by_key(
+    target_bucket: &str,
+    pending: &[ObjectMetadata],
+    overwritten_datamaps: &HashMap<(String, String), String>,
+    by_key: &HashMap<String, ManifestEntry>,
+) -> DatamapSyncOutcome {
     let mut updates = Vec::new();
     let mut resolved_keys = HashSet::new();
     for obj in pending {
-        if let Some(entry) = by_key.get(&obj.key) {
+        let lookup_key = normalize_object_key(&obj.key);
+        if let Some(entry) = by_key.get(lookup_key) {
             let normalized = normalize_manifest_datamap(&entry.datamap);
             if is_committed_datamap(&normalized) {
                 let size_matches = entry.size == obj.size_bytes;
@@ -128,61 +228,123 @@ pub fn reconcile_manifest_datamap_entries(
     }
 }
 
-/// Concurrent `HEAD` fallback shared across WASM and Native via [`run_cancellable_work_queue`].
-pub fn collect_datamap_updates_via_head_with_verified(
+fn select_head_probe_batch<'a>(
+    pending: &'a [ObjectMetadata],
+    max_probes: usize,
+    cursor: Option<&HeadProbeCursor>,
+) -> (usize, Vec<&'a ObjectMetadata>) {
+    if pending.is_empty() || max_probes == 0 {
+        return (0, Vec::new());
+    }
+    if pending.len() <= max_probes {
+        return (0, pending.iter().collect());
+    }
+    let start = match cursor {
+        Some(c) => pending
+            .iter()
+            .position(|o| o.key == c.next_key)
+            .unwrap_or(c.fallback_index % pending.len()),
+        None => 0,
+    };
+    let batch = (0..max_probes)
+        .map(|offset| &pending[(start + offset) % pending.len()])
+        .collect();
+    (start, batch)
+}
+
+fn advance_head_probe_cursor(
+    pending: &[ObjectMetadata],
+    start: usize,
+    max_probes: usize,
+    contiguous_completed: usize,
+) -> Option<HeadProbeCursor> {
+    if pending.is_empty() || max_probes == 0 || pending.len() <= max_probes {
+        return None;
+    }
+    let next_idx = (start + contiguous_completed.min(max_probes)) % pending.len();
+    Some(HeadProbeCursor {
+        next_key: pending[next_idx].key.clone(),
+        fallback_index: next_idx,
+    })
+}
+
+/// Bounded round-robin `HEAD` fallback shared across WASM and Native (`31.1`).
+pub fn collect_datamap_updates_via_head_bounded(
     http_client: &S3HttpClient,
     current_bucket: &str,
     pending: &[ObjectMetadata],
     overwritten_datamaps: &HashMap<(String, String), String>,
+    max_probes: usize,
+    cursor: &mut Option<HeadProbeCursor>,
 ) -> (Vec<ObjectMetadata>, Vec<String>) {
-    if pending.is_empty() {
+    let (start, batch) = select_head_probe_batch(pending, max_probes, cursor.as_ref());
+    if batch.is_empty() {
+        *cursor = None;
         return (Vec::new(), Vec::new());
     }
+
+    let indexed_batch: Vec<(usize, &ObjectMetadata)> = batch.into_iter().enumerate().collect();
+    let completed_flags: Vec<AtomicBool> = (0..indexed_batch.len())
+        .map(|_| AtomicBool::new(false))
+        .collect();
     let updates_mutex: Mutex<Vec<ObjectMetadata>> = Mutex::new(Vec::new());
     let uncommitted_mutex: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     let _ = run_cancellable_work_queue(
-        pending,
+        &indexed_batch,
         MAX_CONCURRENT_HEADS,
         &http_client.cancel_flag,
-        |obj| match http_client.head_object(current_bucket, &obj.key) {
-            Ok(head_res) => {
-                if is_committed_datamap(&head_res.data_map) {
-                    let old_dm =
-                        overwritten_datamaps.get(&(current_bucket.to_string(), obj.key.clone()));
-                    let was_overwritten = old_dm.is_some();
-                    let normalized_dm = normalize_manifest_datamap(&head_res.data_map);
-                    if !(was_overwritten
-                        && head_res.file_length > 0
-                        && head_res.file_length != obj.size_bytes)
-                        && !old_dm.is_some_and(|prev| {
-                            prev == &head_res.data_map || prev == &normalized_dm
-                        })
-                    {
-                        let mut updated = obj.clone();
-                        updated.data_map = head_res.data_map;
-                        if head_res.batch_offset > 0 {
-                            updated.batch_offset = head_res.batch_offset;
+        |(batch_idx, obj)| {
+            let res = match http_client.head_object(current_bucket, &obj.key) {
+                Ok(head_res) => {
+                    if is_committed_datamap(&head_res.data_map) {
+                        let old_dm = overwritten_datamaps
+                            .get(&(current_bucket.to_string(), obj.key.clone()));
+                        let was_overwritten = old_dm.is_some();
+                        let normalized_dm = normalize_manifest_datamap(&head_res.data_map);
+                        if !(was_overwritten
+                            && head_res.file_length > 0
+                            && head_res.file_length != obj.size_bytes)
+                            && !old_dm.is_some_and(|prev| {
+                                prev == &head_res.data_map || prev == &normalized_dm
+                            })
+                        {
+                            let mut updated = (*obj).clone();
+                            updated.data_map = head_res.data_map;
+                            if head_res.batch_offset > 0 {
+                                updated.batch_offset = head_res.batch_offset;
+                            }
+                            if head_res.file_length > 0 {
+                                updated.file_length = head_res.file_length;
+                            }
+                            let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.push(updated);
+                        } else {
+                            let mut guard =
+                                uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.push(obj.key.clone());
                         }
-                        if head_res.file_length > 0 {
-                            updated.file_length = head_res.file_length;
-                        }
-                        let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.push(updated);
                     } else {
                         let mut guard = uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
                         guard.push(obj.key.clone());
                     }
-                } else {
-                    let mut guard = uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.push(obj.key.clone());
+                    Ok(())
                 }
-                Ok(())
+                Err(e) if e.code == S3nomiErrorCode::NotFound => Ok(()),
+                Err(e) => Err(e),
+            };
+            if res.is_ok() {
+                completed_flags[*batch_idx].store(true, Ordering::Release);
             }
-            Err(e) if e.code == S3nomiErrorCode::NotFound => Ok(()),
-            Err(e) => Err(e),
+            res
         },
     );
+
+    let contiguous_completed = completed_flags
+        .iter()
+        .take_while(|done| done.load(Ordering::Acquire))
+        .count();
+    *cursor = advance_head_probe_cursor(pending, start, max_probes, contiguous_completed);
 
     (
         updates_mutex
@@ -191,6 +353,24 @@ pub fn collect_datamap_updates_via_head_with_verified(
         uncommitted_mutex
             .into_inner()
             .unwrap_or_else(|e| e.into_inner()),
+    )
+}
+
+/// Concurrent `HEAD` fallback shared across WASM and Native via [`run_cancellable_work_queue`].
+pub fn collect_datamap_updates_via_head_with_verified(
+    http_client: &S3HttpClient,
+    current_bucket: &str,
+    pending: &[ObjectMetadata],
+    overwritten_datamaps: &HashMap<(String, String), String>,
+) -> (Vec<ObjectMetadata>, Vec<String>) {
+    let mut cursor = None;
+    collect_datamap_updates_via_head_bounded(
+        http_client,
+        current_bucket,
+        pending,
+        overwritten_datamaps,
+        MAX_HEAD_PROBES_PER_SWEEP,
+        &mut cursor,
     )
 }
 

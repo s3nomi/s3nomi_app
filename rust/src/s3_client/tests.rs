@@ -2632,3 +2632,108 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
         "MAX_CONTROL_PLANE_BODY_BYTES overflow and single-shot /metrics truncation must not retry"
     );
 }
+
+#[test]
+fn test_manifest_stream_filtering_skips_megabyte_datamap_json_and_discards_non_pending_entries() {
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+    use std::collections::HashSet;
+
+    // Build a >4 MiB manifest JSON array with 256 non-pending committed entries carrying large
+    // nested `datamap_json` chunk trees, historical `is_latest: false` versions, an invalid
+    // traversal key, and 2 pending keys (`target-a.bin` and `nested/target-b.bin`).
+    let big_chunk_hex = "a1b2c3d4e5f60718".repeat(1024); // 16 KiB string per entry -> >4 MiB total
+    let mut json = String::with_capacity(5 * 1024 * 1024);
+    json.push('[');
+    for idx in 0..256usize {
+        if idx > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(
+            r#"{{"key":"committed/item-{idx:04}.bin","size":8192,"etag":"\"etag-{idx}\"","datamap":"autonomi://dm-{idx}","datamap_json":{{"version":3,"chunks":[{{"index":0,"address":"{big_chunk_hex}","meta":{{"nested":[1,2,3,true,null]}}}}]}},"batch_offset":0,"file_length":8192,"is_latest":true}}"#
+        ));
+    }
+    // Historical superseded version for `target-a.bin` (`is_latest: false`) must be skipped
+    json.push_str(&format!(
+        r#",{{"key":"target-a.bin","size":512,"etag":"\"old\"","datamap":"autonomi://superseded-old","datamap_json":{{"blob":"{big_chunk_hex}"}},"is_latest":false}}"#
+    ));
+    // Ambiguous `is_latest: null` entry followed by authoritative `is_latest: true` entry
+    json.push_str(&format!(
+        r#",{{"key":"/target-a.bin","size":1024,"etag":"\"cand\"","datamap":"autonomi://candidate-null","datamap_json":{{"blob":"{big_chunk_hex}"}},"is_latest":null}}"#
+    ));
+    json.push_str(&format!(
+        r#",{{"key":"target-a.bin","size":1024,"etag":"\"latest-a\"","datamap":"autonomi://confirmed-a","datamap_json":{{"chunks":["{big_chunk_hex}"]}},"batch_offset":64,"file_length":1024,"is_latest":true}}"#
+    ));
+    // Second wanted key (still spooled) + invalid traversal key
+    json.push_str(
+        r#",{"key":"/nested/target-b.bin","size":4096,"etag":"\"spooled-b\"","datamap":"spooled","datamap_json":null,"is_latest":true}"#,
+    );
+    json.push_str(
+        r#",{"key":"../traversal.bin","size":99,"etag":"\"bad\"","datamap":"autonomi://bad","is_latest":true}]"#,
+    );
+    assert!(
+        json.len() > 4 * 1024 * 1024,
+        "manifest fixture should exceed 4 MiB on the wire"
+    );
+
+    // Also verify retry accumulator reset: attempt 1 emits a valid entry then truncates mid-stream
+    // below declared `Content-Length`; attempt 2 serves clean final entry.
+    let truncated_first_attempt = br#"[{"key":"target-a.bin","size":1024,"etag":"\"stale-attempt-1\"","datamap":"autonomi://wrong-attempt-1","is_latest":true},{"key":"cut"#.to_vec();
+    let clean_second_attempt = br#"[{"key":"target-a.bin","size":1024,"etag":"\"clean-attempt-2\"","datamap":"autonomi://right-attempt-2","is_latest":true}]"#.to_vec();
+
+    let srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200)
+            .with_header("content-type", "application/json")
+            .with_body(json.into_bytes()),
+        MockHttpResponse::status(200)
+            .with_declared_content_length(4096)
+            .with_body(truncated_first_attempt),
+        MockHttpResponse::status(200)
+            .with_header("content-type", "application/json")
+            .with_body(clean_second_attempt),
+    ]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let wanted: HashSet<String> = [
+        "target-a.bin".to_string(),
+        "nested/target-b.bin".to_string(),
+    ]
+    .into_iter()
+    .collect();
+
+    let filtered = client
+        .get_bucket_manifest_for_keys("vault-scale", &wanted)
+        .expect("streaming manifest filter should succeed on >4 MiB datamap_json payload");
+    assert_eq!(
+        filtered.len(),
+        2,
+        "all 256 non-pending entries and traversal keys must be discarded during streaming"
+    );
+    let entry_a = filtered.get("target-a.bin").expect("target-a present");
+    assert_eq!(entry_a.etag, "latest-a");
+    assert_eq!(entry_a.datamap, "autonomi://confirmed-a");
+    assert_eq!(entry_a.batch_offset, 64);
+    assert_eq!(entry_a.file_length, 1024);
+
+    let entry_b = filtered
+        .get("nested/target-b.bin")
+        .expect("nested/target-b present");
+    assert_eq!(entry_b.datamap, "spooled");
+    assert_eq!(entry_b.size, 4096);
+
+    // Empty wanted set skips HTTP call while still validating bucket name
+    assert!(client
+        .get_bucket_manifest_for_keys("vault-scale", &HashSet::new())
+        .unwrap()
+        .is_empty());
+    assert!(client
+        .get_bucket_manifest_for_keys("../bad", &wanted)
+        .is_err());
+
+    // Truncated attempt 1 must discard partial state before attempt 2 runs
+    let retried = client
+        .get_bucket_manifest("vault-scale")
+        .expect("attempt 2 should recover cleanly");
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].etag, "clean-attempt-2");
+    assert_eq!(retried[0].datamap, "autonomi://right-attempt-2");
+}

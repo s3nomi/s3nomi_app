@@ -397,249 +397,392 @@ void main() {
     );
   });
 
-  group(
-    'ExplorerCatalogController Prefix Navigation, Pagination & Session Reset',
-    () {
-      test('pure prefix helpers, navigation, fast-mode sync, paginated loadStateFromRust, gatewaySyncError, datamap polling, and cross-bucket/cross-session reset lifecycles', () async {
-        expect(
-          ExplorerCatalogController.isDirectChildFolder('docs/', ''),
-          isTrue,
-        );
-        expect(
-          ExplorerCatalogController.isDirectChildFolder('docs/sub/', ''),
-          isFalse,
-        );
-        expect(
-          ExplorerCatalogController.isDirectChildFolder('docs/sub/', 'docs/'),
-          isTrue,
-        );
-        expect(
-          ExplorerCatalogController.isDirectChildFile('readme.md', ''),
-          isTrue,
-        );
-        expect(
-          ExplorerCatalogController.isDirectChildFile('docs/readme.md', ''),
-          isFalse,
-        );
-        expect(
-          ExplorerCatalogController.isDirectChildFile(
-            'docs/readme.md',
-            'docs/',
-          ),
-          isTrue,
-        );
-        expect(
-          ExplorerCatalogController.parentPrefixOf('a/b/c/'),
-          equals('a/b/'),
-        );
-        expect(ExplorerCatalogController.parentPrefixOf('a/'), equals(''));
-        expect(ExplorerCatalogController.parentPrefixOf(''), equals(''));
+  group('ExplorerCatalogController Prefix Navigation, Pagination & Session Reset', () {
+    test('pure prefix helpers, navigation, fast-mode sync, paginated loadStateFromRust, gatewaySyncError, datamap polling, and cross-bucket/cross-session reset lifecycles', () async {
+      expect(
+        ExplorerCatalogController.isDirectChildFolder('docs/', ''),
+        isTrue,
+      );
+      expect(
+        ExplorerCatalogController.isDirectChildFolder('docs/sub/', ''),
+        isFalse,
+      );
+      expect(
+        ExplorerCatalogController.isDirectChildFolder('docs/sub/', 'docs/'),
+        isTrue,
+      );
+      expect(
+        ExplorerCatalogController.isDirectChildFile('readme.md', ''),
+        isTrue,
+      );
+      expect(
+        ExplorerCatalogController.isDirectChildFile('docs/readme.md', ''),
+        isFalse,
+      );
+      expect(
+        ExplorerCatalogController.isDirectChildFile('docs/readme.md', 'docs/'),
+        isTrue,
+      );
+      expect(
+        ExplorerCatalogController.parentPrefixOf('a/b/c/'),
+        equals('a/b/'),
+      );
+      expect(ExplorerCatalogController.parentPrefixOf('a/'), equals(''));
+      expect(ExplorerCatalogController.parentPrefixOf(''), equals(''));
 
-        final cfg = mockServer.config(bucket: 'catalog-unit-bucket');
-        final session = S3NomiSession(config: cfg);
-        final remoteWriter = S3NomiSession(config: cfg);
-        addTearDown(() {
-          if (!session.isDisposed) session.dispose();
-          if (!remoteWriter.isDisposed) remoteWriter.dispose();
-        });
-        await session.addBucket(name: 'catalog-unit-bucket');
-        await session.addBucket(name: 'second-unit-bucket');
-        session.selectBucket(name: 'catalog-unit-bucket');
-        await session.createFolder(folderPath: 'team/reports/');
-
-        var bucketsChangedCalls = 0;
-        var prunedListingCalls = 0;
-        final controller = ExplorerCatalogController(
-          session: session,
-          explicitSelectedBucket: 'catalog-unit-bucket',
-          onBucketsChanged: () => bucketsChangedCalls++,
-          onListingUpdated: (_, _) => prunedListingCalls++,
-        );
-        addTearDown(controller.dispose);
-
-        expect(controller.selectedBucket, equals('catalog-unit-bucket'));
-        expect(controller.subfolders, equals(['team/']));
-        expect(bucketsChangedCalls, equals(1));
-        expect(prunedListingCalls, greaterThanOrEqualTo(1));
-
-        // Upload an object via remoteWriter (not yet in local `session`), then run `loadStateFromRust`
-        await remoteWriter.uploadObject(
-          key: 'remote_synced.txt',
-          rawBytes: utf8.encode('Gateway synced payload'),
-        );
-        expect(
-          controller.files.any((f) => f.key == 'remote_synced.txt'),
-          isFalse,
-        );
-        await controller.loadStateFromRust(syncGateway: true);
-        expect(controller.hasCompletedInitialSync, isTrue);
-        expect(controller.gatewaySyncError, isNull);
-        expect(
-          controller.files.any((f) => f.key == 'remote_synced.txt'),
-          isTrue,
-        );
-
-        controller.navigateToPrefix('team/');
-        expect(controller.currentPrefix, equals('team/'));
-        expect(controller.subfolders, equals(['team/reports/']));
-
-        expect(controller.navigateUp(), equals(''));
-        expect(controller.currentPrefix, equals(''));
-        expect(controller.navigateUp(), isNull);
-
-        controller.setFastMode(false);
-        expect(controller.fastMode, isFalse);
-        expect(session.isFastMode(), isFalse);
-
-        // Seed remote committed datamap for locally spooled item and test pollDatamapsFromGateway
-        mockServer.seedObject(
-          session,
-          ObjectMetadata(
-            key: 'spooled_doc.bin',
-            sizeBytes: BigInt.from(256),
-            lastModifiedEpochMs: 1700000000000,
-            dataMap: 'autonomi://{"chunks":["confirmed_99"]}',
-            batchOffset: BigInt.zero,
-            fileLength: BigInt.from(256),
-          ),
-          addToSession: false,
-        );
-        session.addObject(
-          item: ObjectMetadata(
-            key: 'spooled_doc.bin',
-            sizeBytes: BigInt.from(256),
-            lastModifiedEpochMs: 1700000000000,
-            dataMap: 'spooled',
-            batchOffset: BigInt.zero,
-            fileLength: BigInt.from(256),
-          ),
-        );
-
-        int? confirmedCount;
-        final updated = await controller.pollDatamapsFromGateway(
-          onDatamapsConfirmed: (c) => confirmedCount = c,
-        );
-        expect(updated, equals(1));
-        expect(confirmedCount, equals(1));
-        expect(
-          controller.files
-              .singleWhere((f) => f.key == 'spooled_doc.bin')
-              .dataMap,
-          equals('autonomi://{"chunks":["confirmed_99"]}'),
-        );
-
-        // Resetting for empty `second-unit-bucket` MUST immediately clear stale subfolders/files
-        // before any async gateway sync runs (preventing cross-bucket chimera state)
-        final oldGen = controller.bucketSwitchGeneration;
-        var abortCalled = false;
-        controller.navigateToPrefix('team/');
-        controller.resetForSessionOrBucketChange(
-          previousSession: session,
-          newSession: session,
-          explicitSelectedBucket: 'second-unit-bucket',
-          nextBucket: 'second-unit-bucket',
-          onAbortViewTransfers: () => abortCalled = true,
-        );
-        expect(abortCalled, isTrue);
-        expect(controller.bucketSwitchGeneration, equals(oldGen + 1));
-        expect(
-          controller.isSameBucketGeneration('catalog-unit-bucket', oldGen),
-          isFalse,
-        );
-        expect(controller.selectedBucket, equals('second-unit-bucket'));
-        expect(controller.currentPrefix, isEmpty);
-        expect(controller.subfolders, isEmpty);
-        expect(controller.files, isEmpty);
-        // Same-session bucket switch (`['catalog-unit-bucket', 'second-unit-bucket']` unchanged)
-        // must NOT fire spurious `onBucketsChanged` callbacks!
-        expect(bucketsChangedCalls, equals(1));
-
-        // Swap to a session pointing at an closed/unreachable local port to test gatewaySyncError + dismiss
-        final deadServer = await ServerSocket.bind(
-          InternetAddress.loopbackIPv4,
-          0,
-        );
-        final deadPort = deadServer.port;
-        await deadServer.close();
-        final deadSession = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: 'http://127.0.0.1:$deadPort',
-            tenant: 'err-tenant',
-            bucket: 'err-bucket',
-            accessKey: 'AKIA_ERR',
-            secretKey: 'SECRET_ERR',
-            passphrase: 'UnitVaultPassphrase!2026',
-          ),
-        );
-        addTearDown(() {
-          if (!deadSession.isDisposed) deadSession.dispose();
-        });
-        deadSession.setFastMode(enabled: false);
-
-        controller.resetForSessionOrBucketChange(
-          previousSession: session,
-          newSession: deadSession,
-          explicitSelectedBucket: 'err-bucket',
-          nextBucket: 'err-bucket',
-        );
-        expect(identical(controller.session, deadSession), isTrue);
-        expect(controller.buckets, equals(['err-bucket']));
-        expect(controller.fastMode, isFalse);
-        // Switching from `['catalog-unit-bucket', 'second-unit-bucket']` -> `['err-bucket']` fires `onBucketsChanged`
-        expect(bucketsChangedCalls, equals(2));
-
-        String? reportedErr;
-        bool? reportedChanged;
-        await controller.loadStateFromRust(
-          syncGateway: true,
-          showSyncErrorSnackBar: true,
-          onSyncError: (err, {required changed, required showSnackBar}) {
-            reportedErr = err;
-            reportedChanged = changed;
-          },
-        );
-        expect(controller.gatewaySyncError, isNotNull);
-        expect(reportedErr, equals(controller.gatewaySyncError));
-        expect(reportedChanged, isTrue);
-
-        controller.dismissGatewaySyncError();
-        expect(controller.gatewaySyncError, isNull);
-
-        // Swapping from 1-bucket `deadSession` -> 0-bucket live `emptyLiveSession` MUST fire `onBucketsChanged`!
-        final emptyLiveSession = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        addTearDown(() {
-          if (!emptyLiveSession.isDisposed) emptyLiveSession.dispose();
-        });
-        controller.resetForSessionOrBucketChange(
-          previousSession: deadSession,
-          newSession: emptyLiveSession,
-          explicitSelectedBucket: null,
-          nextBucket: '',
-        );
-        expect(controller.buckets, isEmpty);
-        expect(bucketsChangedCalls, equals(3));
-
-        // Swapping from 0-bucket `emptyLiveSession` -> already-disposed session keeps `buckets` empty (no spurious increment)
-        final disposedSession = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        disposedSession.dispose();
-        controller.resetForSessionOrBucketChange(
-          previousSession: emptyLiveSession,
-          newSession: disposedSession,
-          explicitSelectedBucket: null,
-          nextBucket: '',
-        );
-        expect(controller.buckets, isEmpty);
-        expect(controller.subfolders, isEmpty);
-        expect(controller.files, isEmpty);
-        expect(controller.fastMode, isTrue);
-        expect(bucketsChangedCalls, equals(3));
+      final cfg = mockServer.config(bucket: 'catalog-unit-bucket');
+      final session = S3NomiSession(config: cfg);
+      final remoteWriter = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!session.isDisposed) session.dispose();
+        if (!remoteWriter.isDisposed) remoteWriter.dispose();
       });
-    },
-  );
+      await session.addBucket(name: 'catalog-unit-bucket');
+      await session.addBucket(name: 'second-unit-bucket');
+      session.selectBucket(name: 'catalog-unit-bucket');
+      await session.createFolder(folderPath: 'team/reports/');
+
+      var bucketsChangedCalls = 0;
+      var prunedListingCalls = 0;
+      final controller = ExplorerCatalogController(
+        session: session,
+        explicitSelectedBucket: 'catalog-unit-bucket',
+        onBucketsChanged: () => bucketsChangedCalls++,
+        onListingUpdated: (_, _) => prunedListingCalls++,
+      );
+      addTearDown(controller.dispose);
+
+      expect(controller.selectedBucket, equals('catalog-unit-bucket'));
+      expect(controller.subfolders, equals(['team/']));
+      expect(bucketsChangedCalls, equals(1));
+      expect(prunedListingCalls, greaterThanOrEqualTo(1));
+
+      // Upload an object via remoteWriter (not yet in local `session`), then run `loadStateFromRust`
+      await remoteWriter.uploadObject(
+        key: 'remote_synced.txt',
+        rawBytes: utf8.encode('Gateway synced payload'),
+      );
+      expect(
+        controller.files.any((f) => f.key == 'remote_synced.txt'),
+        isFalse,
+      );
+      await controller.loadStateFromRust(syncGateway: true);
+      expect(controller.hasCompletedInitialSync, isTrue);
+      expect(controller.gatewaySyncError, isNull);
+      expect(controller.files.any((f) => f.key == 'remote_synced.txt'), isTrue);
+
+      controller.navigateToPrefix('team/');
+      expect(controller.currentPrefix, equals('team/'));
+      expect(controller.subfolders, equals(['team/reports/']));
+
+      expect(controller.navigateUp(), equals(''));
+      expect(controller.currentPrefix, equals(''));
+      expect(controller.navigateUp(), isNull);
+
+      controller.setFastMode(false);
+      expect(controller.fastMode, isFalse);
+      expect(session.isFastMode(), isFalse);
+
+      // Seed remote committed datamap for locally spooled item and test pollDatamapsFromGateway
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
+          key: 'spooled_doc.bin',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'autonomi://{"chunks":["confirmed_99"]}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+        addToSession: false,
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'spooled_doc.bin',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+
+      int? confirmedCount;
+      final updated = await controller.pollDatamapsFromGateway(
+        onDatamapsConfirmed: (c) => confirmedCount = c,
+      );
+      expect(updated, equals(1));
+      expect(confirmedCount, equals(1));
+      expect(
+        controller.files.singleWhere((f) => f.key == 'spooled_doc.bin').dataMap,
+        equals('autonomi://{"chunks":["confirmed_99"]}'),
+      );
+
+      // Resetting for empty `second-unit-bucket` MUST immediately clear stale subfolders/files
+      // before any async gateway sync runs (preventing cross-bucket chimera state)
+      final oldGen = controller.bucketSwitchGeneration;
+      var abortCalled = false;
+      controller.navigateToPrefix('team/');
+      controller.resetForSessionOrBucketChange(
+        previousSession: session,
+        newSession: session,
+        explicitSelectedBucket: 'second-unit-bucket',
+        nextBucket: 'second-unit-bucket',
+        onAbortViewTransfers: () => abortCalled = true,
+      );
+      expect(abortCalled, isTrue);
+      expect(controller.bucketSwitchGeneration, equals(oldGen + 1));
+      expect(
+        controller.isSameBucketGeneration('catalog-unit-bucket', oldGen),
+        isFalse,
+      );
+      expect(controller.selectedBucket, equals('second-unit-bucket'));
+      expect(controller.currentPrefix, isEmpty);
+      expect(controller.subfolders, isEmpty);
+      expect(controller.files, isEmpty);
+      // Same-session bucket switch (`['catalog-unit-bucket', 'second-unit-bucket']` unchanged)
+      // must NOT fire spurious `onBucketsChanged` callbacks!
+      expect(bucketsChangedCalls, equals(1));
+
+      // Swap to a session pointing at an closed/unreachable local port to test gatewaySyncError + dismiss
+      final deadServer = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      final deadPort = deadServer.port;
+      await deadServer.close();
+      final deadSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:$deadPort',
+          tenant: 'err-tenant',
+          bucket: 'err-bucket',
+          accessKey: 'AKIA_ERR',
+          secretKey: 'SECRET_ERR',
+          passphrase: 'UnitVaultPassphrase!2026',
+        ),
+      );
+      addTearDown(() {
+        if (!deadSession.isDisposed) deadSession.dispose();
+      });
+      deadSession.setFastMode(enabled: false);
+
+      controller.resetForSessionOrBucketChange(
+        previousSession: session,
+        newSession: deadSession,
+        explicitSelectedBucket: 'err-bucket',
+        nextBucket: 'err-bucket',
+      );
+      expect(identical(controller.session, deadSession), isTrue);
+      expect(controller.buckets, equals(['err-bucket']));
+      expect(controller.fastMode, isFalse);
+      // Switching from `['catalog-unit-bucket', 'second-unit-bucket']` -> `['err-bucket']` fires `onBucketsChanged`
+      expect(bucketsChangedCalls, equals(2));
+
+      String? reportedErr;
+      bool? reportedChanged;
+      await controller.loadStateFromRust(
+        syncGateway: true,
+        showSyncErrorSnackBar: true,
+        onSyncError: (err, {required changed, required showSnackBar}) {
+          reportedErr = err;
+          reportedChanged = changed;
+        },
+      );
+      expect(controller.gatewaySyncError, isNotNull);
+      expect(reportedErr, equals(controller.gatewaySyncError));
+      expect(reportedChanged, isTrue);
+
+      controller.dismissGatewaySyncError();
+      expect(controller.gatewaySyncError, isNull);
+
+      // Swapping from 1-bucket `deadSession` -> 0-bucket live `emptyLiveSession` MUST fire `onBucketsChanged`!
+      final emptyLiveSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(() {
+        if (!emptyLiveSession.isDisposed) emptyLiveSession.dispose();
+      });
+      controller.resetForSessionOrBucketChange(
+        previousSession: deadSession,
+        newSession: emptyLiveSession,
+        explicitSelectedBucket: null,
+        nextBucket: '',
+      );
+      expect(controller.buckets, isEmpty);
+      expect(bucketsChangedCalls, equals(3));
+
+      // Swapping from 0-bucket `emptyLiveSession` -> already-disposed session keeps `buckets` empty (no spurious increment)
+      final disposedSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      disposedSession.dispose();
+      controller.resetForSessionOrBucketChange(
+        previousSession: emptyLiveSession,
+        newSession: disposedSession,
+        explicitSelectedBucket: null,
+        nextBucket: '',
+      );
+      expect(controller.buckets, isEmpty);
+      expect(controller.subfolders, isEmpty);
+      expect(controller.files, isEmpty);
+      expect(controller.fastMode, isTrue);
+      expect(bucketsChangedCalls, equals(3));
+    });
+
+    test('ExplorerCatalogController guards overlapping datamap polling ticks and isolates poll generation across bucket switches', () async {
+      final cfg = mockServer.config(bucket: 'poll-guard-bucket');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!session.isDisposed) session.dispose();
+      });
+      await session.addBucket(name: 'poll-guard-bucket');
+      await session.addBucket(name: 'other-poll-bucket');
+      session.selectBucket(name: 'poll-guard-bucket');
+
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'slow_spooled.bin',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+
+      mockServer.clearFaultRules();
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'GET',
+          exactPath: '/_s3nomi/manifest/poll-guard-bucket',
+          statusCode: 200,
+          contentType: 'application/json',
+          delayMs: 260,
+          rawBody: jsonEncode([
+            <String, Object?>{
+              'key': 'slow_spooled.bin',
+              'size': 256,
+              'etag': '"etag-slow"',
+              'datamap': 'autonomi://{"chunks":["slow_confirmed_1"]}',
+              'datamap_json': <String, Object?>{
+                'chunks': List<String>.filled(32, 'deadbeef'),
+              },
+              'batch_offset': 0,
+              'file_length': 256,
+              'is_latest': true,
+            },
+          ]),
+        ),
+      );
+      addTearDown(mockServer.clearFaultRules);
+      mockServer.clearRecordedRequests();
+
+      final controller = ExplorerCatalogController(
+        session: session,
+        explicitSelectedBucket: 'poll-guard-bucket',
+      );
+      addTearDown(controller.dispose);
+
+      var confirmedTotal = 0;
+      var pollingActive = true;
+      controller.startDatamapPolling(
+        interval: const Duration(milliseconds: 25),
+        isViewActive: () => pollingActive,
+        onDatamapsConfirmed: (c) => confirmedTotal += c,
+      );
+
+      // Wait long enough (~130ms) for 4-5 periodic 25ms ticks to fire while the
+      // 260ms manifest HTTP response is still in flight.
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(controller.datamapPollInProgress, isTrue);
+
+      // An explicit overlapping poll invocation must also short-circuit cleanly.
+      final skippedOverlap = await controller.pollDatamapsFromGateway();
+      expect(skippedOverlap, equals(0));
+
+      final midFlightManifestRequests = (await mockServer.getRecordedRequests())
+          .where((r) => r.path == '/_s3nomi/manifest/poll-guard-bucket')
+          .toList();
+      expect(
+        midFlightManifestRequests.length,
+        equals(1),
+        reason: 'Overlapping timer ticks must not dispatch concurrent fetchPendingDatamaps calls while a poll is in flight',
+      );
+
+      // Stop further ticks and let the in-flight 260ms poll finish.
+      pollingActive = false;
+      await Future<void>.delayed(const Duration(milliseconds: 240));
+      expect(controller.datamapPollInProgress, isFalse);
+      expect(confirmedTotal, equals(1));
+      expect(
+        controller.files
+            .singleWhere((f) => f.key == 'slow_spooled.bin')
+            .dataMap,
+        equals('autonomi://{"chunks":["slow_confirmed_1"]}'),
+      );
+
+      // Verify bucket switch mid-poll resets `datamapPollInProgress` immediately and
+      // prevents the aborted poll's `finally` from clobbering a new bucket's in-flight poll.
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'switch_spooled.bin',
+          sizeBytes: BigInt.from(128),
+          lastModifiedEpochMs: 1700000001000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(128),
+        ),
+      );
+      session.addObject(
+        bucket: 'other-poll-bucket',
+        item: ObjectMetadata(
+          key: 'other_spooled.bin',
+          sizeBytes: BigInt.from(128),
+          lastModifiedEpochMs: 1700000002000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(128),
+        ),
+      );
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'GET',
+          exactPath: '/_s3nomi/manifest/other-poll-bucket',
+          statusCode: 200,
+          contentType: 'application/json',
+          delayMs: 320,
+          rawBody: '[]',
+        ),
+      );
+
+      final staleBucketPoll = controller.pollDatamapsFromGateway();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(controller.datamapPollInProgress, isTrue);
+
+      controller.resetForSessionOrBucketChange(
+        previousSession: session,
+        newSession: session,
+        explicitSelectedBucket: 'other-poll-bucket',
+        nextBucket: 'other-poll-bucket',
+      );
+      expect(controller.datamapPollInProgress, isFalse);
+
+      final freshBucketPoll = controller.pollDatamapsFromGateway();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(controller.datamapPollInProgress, isTrue);
+
+      expect(await staleBucketPoll, equals(0));
+      // Stale poll #1 completed, while poll #2 (`other-poll-bucket`, 320ms) is still running:
+      expect(
+        controller.datamapPollInProgress,
+        isTrue,
+        reason: 'Aborted prior-generation poll finally block must not clear datamapPollInProgress of a newer poll',
+      );
+
+      await freshBucketPoll;
+      expect(controller.datamapPollInProgress, isFalse);
+    });
+  });
 
   group('ExplorerDropHandler Desktop & Web Directory Drop Flows', () {
     test('collectWebDroppedDirectory flattens nested directories and records empty folders', () async {

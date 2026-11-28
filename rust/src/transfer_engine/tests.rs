@@ -570,3 +570,201 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
         "delete_remote_objects_batch must never delete .s3nomi-vault-canary.v3"
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_fallback() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, MockS3Store, TestS3Server};
+
+    // 1. Streaming manifest path: serve a >2 MiB manifest with large `datamap_json` trees and 200
+    //    unrelated objects; verify zero `HEAD` fallback requests and exact pending reconciliation.
+    let chunk_pad = "0123456789abcdef".repeat(768);
+    let mut big_manifest = String::with_capacity(3 * 1024 * 1024);
+    big_manifest.push('[');
+    for i in 0..200usize {
+        if i > 0 {
+            big_manifest.push(',');
+        }
+        big_manifest.push_str(&format!(
+            r#"{{"key":"archive/obj-{i:04}.bin","size":1024,"etag":"\"e-{i}\"","datamap":"autonomi://arch-{i}","datamap_json":{{"pad":"{chunk_pad}"}},"is_latest":true}}"#
+        ));
+    }
+    big_manifest.push_str(&format!(
+        r#",{{"key":"pending_committed.bin","size":512,"etag":"\"pc\"","datamap":"autonomi://committed_ok","datamap_json":{{"pad":"{chunk_pad}"}},"batch_offset":32,"file_length":512,"is_latest":true}}"#
+    ));
+    big_manifest.push_str(
+        r#",{"key":"pending_spooled.bin","size":768,"etag":"\"ps\"","datamap":"spooled","datamap_json":null,"is_latest":true}]"#,
+    );
+
+    let manifest_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_header("content-type", "application/json")
+        .with_body(big_manifest.into_bytes())]);
+    let manifest_client = S3HttpClient::new(
+        manifest_srv.endpoint(),
+        "AKIA_TEST".into(),
+        "SK_TEST".into(),
+    );
+    let manifest_pending = vec![
+        ObjectMetadata {
+            key: "pending_committed.bin".to_string(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 1,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 0,
+        },
+        ObjectMetadata {
+            key: "pending_spooled.bin".to_string(),
+            size_bytes: 768,
+            last_modified_epoch_ms: 2,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 0,
+        },
+    ];
+    let manifest_ep = manifest_srv.endpoint();
+    let manifest_outcome = collect_datamap_updates_remote(
+        &manifest_client,
+        &manifest_ep,
+        "b-manifest",
+        &manifest_pending,
+        &HashMap::new(),
+    );
+    assert_eq!(manifest_srv.request_count(), 1);
+    assert_eq!(manifest_outcome.updates.len(), 1);
+    assert_eq!(manifest_outcome.updates[0].key, "pending_committed.bin");
+    assert_eq!(
+        manifest_outcome.updates[0].data_map,
+        "autonomi://committed_ok"
+    );
+    assert_eq!(manifest_outcome.updates[0].batch_offset, 32);
+    assert_eq!(
+        manifest_outcome.verified_uncommitted_keys,
+        vec!["pending_spooled.bin".to_string()]
+    );
+
+    // 2. Bounded FIFO/round-robin `HEAD` fallback (`MAX_HEAD_PROBES_PER_SWEEP = 128`):
+    //    Seed 300 pending objects (`k_000` .. `k_299`) where `k_000 .. k_249` remain `"spooled"`
+    //    and `k_250 .. k_299` (50 tail objects) are committed (`autonomi://tail_...`).
+    //    Return generic 404 on `/_s3nomi/manifest/b-head` so `collect_datamap_updates_remote`
+    //    falls back to `HEAD` probes.
+    let mut store = MockS3Store {
+        permissive_unmaterialized_buckets: true,
+        ..MockS3Store::default()
+    };
+    let mut pending: Vec<ObjectMetadata> = Vec::with_capacity(300);
+    for idx in 0..300usize {
+        let key = format!("k_{idx:03}.bin");
+        let remote_dm = if idx >= 250 {
+            format!("autonomi://tail_{idx:03}_committed")
+        } else {
+            "spooled".to_string()
+        };
+        store.put_object("b-head", &key, vec![0x11u8; 64], &remote_dm);
+        pending.push(ObjectMetadata {
+            key,
+            size_bytes: 64,
+            last_modified_epoch_ms: idx as i64,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 64,
+        });
+    }
+
+    let head_srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(Arc::new(|req, _store| {
+            if req.method == "GET" && req.path.starts_with("/_s3nomi/manifest/") {
+                return HookAction::Respond(
+                    MockHttpResponse::status(404)
+                        .with_body(b"404 manifest route unavailable".to_vec()),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+    let head_ep = head_srv.endpoint();
+    let head_client = S3HttpClient::new(head_ep.clone(), "AKIA_TEST".into(), "SK_TEST".into());
+
+    let count_heads = |srv: &TestS3Server| -> usize {
+        srv.recorded_requests()
+            .into_iter()
+            .filter(|r| r.method == "HEAD")
+            .count()
+    };
+
+    // Sweep 1: probes `k_000 .. k_127` (128 HEADs max), 0 updates because 0..128 are spooled.
+    let sweep1 =
+        collect_datamap_updates_remote(&head_client, &head_ep, "b-head", &pending, &HashMap::new());
+    assert_eq!(count_heads(&head_srv), MAX_HEAD_PROBES_PER_SWEEP);
+    assert!(sweep1.updates.is_empty());
+    assert_eq!(
+        sweep1.verified_uncommitted_keys.len(),
+        MAX_HEAD_PROBES_PER_SWEEP
+    );
+
+    // Sweep 2: even though `k_000 .. k_127` are STILL in `pending`, round-robin advances to
+    // `k_128 .. k_255` (next 128 HEADs), discovering `k_250 .. k_255` (6 committed updates).
+    let sweep2 =
+        collect_datamap_updates_remote(&head_client, &head_ep, "b-head", &pending, &HashMap::new());
+    assert_eq!(count_heads(&head_srv), MAX_HEAD_PROBES_PER_SWEEP * 2);
+    assert_eq!(sweep2.updates.len(), 6);
+    let resolved_sweep2: std::collections::HashSet<String> =
+        sweep2.updates.iter().map(|u| u.key.clone()).collect();
+    for idx in 250..256usize {
+        assert!(resolved_sweep2.contains(&format!("k_{idx:03}.bin")));
+    }
+
+    // Remove the 6 committed items from `pending` (simulating `apply_datamap_updates` shrinking
+    // `pending` from 300 -> 294 items) and verify Sweep 3 anchors on `"k_256.bin"` without
+    // skipping any tail items (`k_256 .. k_299` = 44 committed updates)!
+    pending.retain(|o| !resolved_sweep2.contains(&o.key));
+    assert_eq!(pending.len(), 294);
+
+    let sweep3 =
+        collect_datamap_updates_remote(&head_client, &head_ep, "b-head", &pending, &HashMap::new());
+    assert_eq!(count_heads(&head_srv), MAX_HEAD_PROBES_PER_SWEEP * 3);
+    assert_eq!(
+        sweep3.updates.len(),
+        44,
+        "key-anchored round-robin cursor must resolve all remaining 44 committed tail keys without index-shift skips"
+    );
+
+    // 3. Mid-sweep cancellation preserves contiguous completed prefix in `HeadProbeCursor`.
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_flag_hook = cancel_flag.clone();
+    let seen_heads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_heads_hook = seen_heads.clone();
+    let mut cancel_store = MockS3Store {
+        permissive_unmaterialized_buckets: true,
+        ..MockS3Store::default()
+    };
+    for o in &pending[..10] {
+        cancel_store.put_object("b-cancel", &o.key, vec![1u8; 8], "spooled");
+    }
+    let cancel_srv = TestS3Server::start_with_store_and_hook(
+        cancel_store,
+        Some(Arc::new(move |req, _s| {
+            if req.method == "HEAD" && seen_heads_hook.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
+                cancel_flag_hook.store(true, Ordering::Release);
+            }
+            HookAction::Delegate
+        })),
+    );
+    let cancel_client =
+        S3HttpClient::new(cancel_srv.endpoint(), "AKIA_TEST".into(), "SK_TEST".into())
+            .with_cancel_flag(cancel_flag);
+    let mut custom_cursor = None;
+    let _ = collect_datamap_updates_via_head_bounded(
+        &cancel_client,
+        "b-cancel",
+        &pending[..10],
+        &HashMap::new(),
+        4,
+        &mut custom_cursor,
+    );
+    assert!(
+        custom_cursor.is_some(),
+        "cursor must remain active when pending.len() (10) > max_probes (4)"
+    );
+}

@@ -7,6 +7,7 @@ use crate::s3_utils::{ensure_endpoint_secure_transport, SPOOLED_DATAMAP};
 use chrono::Utc;
 use reqwest::header::HeaderMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Hard cap on objects buffered in memory by `get_object` (1 GiB).
@@ -135,6 +136,174 @@ pub(crate) fn read_bounded_utf8_lossy_checked(
         }
         RetryDecision::Retry => RetryDecision::Retry,
         RetryDecision::Fail(err) => RetryDecision::Fail(err),
+    }
+}
+
+struct BoundedResponseReader<'a> {
+    inner: HttpResponse,
+    max_bytes: u64,
+    cancel_flag: &'a AtomicBool,
+    bytes_read: u64,
+    exceeded_limit: bool,
+    cancelled: bool,
+    io_error: Option<std::io::Error>,
+}
+
+impl Read for BoundedResponseReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel_flag.load(Ordering::Acquire) {
+            self.cancelled = true;
+            return Err(std::io::Error::other("request cancelled"));
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining_allowed = self
+            .max_bytes
+            .saturating_add(1)
+            .saturating_sub(self.bytes_read);
+        if remaining_allowed == 0 {
+            self.exceeded_limit = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "response exceeds size limit",
+            ));
+        }
+        let cap = (buf.len() as u64).min(remaining_allowed) as usize;
+        match self.inner.read(&mut buf[..cap]) {
+            Ok(0) => Ok(0),
+            Ok(n) => {
+                self.bytes_read = self.bytes_read.saturating_add(n as u64);
+                if self.bytes_read > self.max_bytes {
+                    self.exceeded_limit = true;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "response exceeds size limit",
+                    ));
+                }
+                Ok(n)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                if self.cancel_flag.load(Ordering::Acquire) {
+                    self.cancelled = true;
+                    return Err(std::io::Error::other("request cancelled"));
+                }
+                Err(e)
+            }
+            Err(e) => {
+                self.io_error = Some(std::io::Error::new(e.kind(), e.to_string()));
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Streams and parses a control-plane JSON response body without buffering the full body in RAM,
+/// while preserving `MAX_CONTROL_PLANE_BODY_BYTES` enforcement, cancellation checks, transport
+/// I/O retry semantics, and wire `Content-Length` truncation detection (`31.1`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stream_bounded_json_checked<T, P>(
+    resp: HttpResponse,
+    attempt: u32,
+    max_attempts: u32,
+    op_label: &str,
+    read_err_prefix: &str,
+    json_err_prefix: &str,
+    cancel_flag: &AtomicBool,
+    parse_fn: P,
+) -> RetryDecision<T>
+where
+    P: FnOnce(&mut dyn Read) -> Result<T, serde_json::Error>,
+{
+    let declared = resp.content_length();
+    if let Some(len) = declared {
+        if len > MAX_CONTROL_PLANE_BODY_BYTES {
+            return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(format!(
+                "{op_label} response exceeds size limit ({len} > {MAX_CONTROL_PLANE_BODY_BYTES} bytes)"
+            )));
+        }
+    }
+
+    let mut reader = BoundedResponseReader {
+        inner: resp,
+        max_bytes: MAX_CONTROL_PLANE_BODY_BYTES,
+        cancel_flag,
+        bytes_read: 0,
+        exceeded_limit: false,
+        cancelled: false,
+        io_error: None,
+    };
+
+    let parse_res = {
+        let mut buf_reader = std::io::BufReader::with_capacity(64 * 1024, &mut reader);
+        parse_fn(&mut buf_reader)
+    };
+
+    if reader.cancelled || cancel_flag.load(Ordering::Acquire) {
+        return RetryDecision::Fail(S3nomiError::cancelled());
+    }
+    if reader.exceeded_limit {
+        return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(format!(
+            "{op_label} response exceeds size limit ({MAX_CONTROL_PLANE_BODY_BYTES} bytes)"
+        )));
+    }
+    if let Some(io_err) = reader.io_error.take() {
+        return if attempt < max_attempts {
+            RetryDecision::Retry
+        } else {
+            RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                "{read_err_prefix}: {io_err}"
+            )))
+        };
+    }
+
+    if declared.is_some() || parse_res.is_ok() {
+        let mut scratch = [0u8; 8192];
+        loop {
+            match reader.read(&mut scratch) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted && !reader.cancelled => {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+        if reader.cancelled || cancel_flag.load(Ordering::Acquire) {
+            return RetryDecision::Fail(S3nomiError::cancelled());
+        }
+        if reader.exceeded_limit {
+            return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(format!(
+                "{op_label} response exceeds size limit ({MAX_CONTROL_PLANE_BODY_BYTES} bytes)"
+            )));
+        }
+        if let Some(io_err) = reader.io_error.take() {
+            return if attempt < max_attempts {
+                RetryDecision::Retry
+            } else {
+                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                    "{read_err_prefix}: {io_err}"
+                )))
+            };
+        }
+    }
+
+    if let Some(expected_len) = declared {
+        if reader.bytes_read < expected_len {
+            return if attempt < max_attempts {
+                RetryDecision::Retry
+            } else {
+                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                    "Incomplete response body: received {} of {} bytes",
+                    reader.bytes_read, expected_len
+                )))
+            };
+        }
+    }
+
+    match parse_res {
+        Ok(val) => RetryDecision::Done(val),
+        Err(e) => RetryDecision::Fail(S3nomiError::internal(format!("{json_err_prefix}: {e}"))),
     }
 }
 

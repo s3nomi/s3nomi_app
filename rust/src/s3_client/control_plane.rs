@@ -1,5 +1,8 @@
 use super::cancel::run_cancellable_work_queue;
-use super::retry::{read_bounded_utf8_lossy_checked, RetryDecision, DEFAULT_METRICS_TIMEOUT};
+use super::retry::{
+    read_bounded_utf8_lossy_checked, stream_bounded_json_checked, RetryDecision,
+    DEFAULT_METRICS_TIMEOUT,
+};
 use super::types::{
     parse_tenant_quota_headers, validate_non_empty_bucket, ManifestEntry, S3ObjectPage,
     S3ObjectRecord, TenantQuotaHeaders,
@@ -15,7 +18,7 @@ use crate::s3_utils::{
     validate_object_key, validate_tenant_name,
 };
 use reqwest::header::HeaderValue;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 impl S3HttpClient {
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), S3nomiError> {
@@ -306,21 +309,65 @@ impl S3HttpClient {
         Ok((buckets, resolved_quota))
     }
 
-    /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}?versions=true`)
-    /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
+    /// Stream-deserializes the SigV4-authenticated bucket manifest
+    /// (`GET /_s3nomi/manifest/{bucket}?versions=true`) element-by-element without buffering the
+    /// full response `String` or allocating a `Vec<ManifestEntry>` for non-matching entries (`31.1`).
+    ///
     /// Queries `versions=true` so `s3nomi` sets `is_latest: Some(is_first_committed && !shadowed_by_spool)`.
-    /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
-    pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, S3nomiError> {
+    /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(init_attempt())`.
+    pub fn fold_bucket_manifest<S, Init, Fold>(
+        &self,
+        bucket: &str,
+        mut init_attempt: Init,
+        mut fold_entry: Fold,
+    ) -> Result<S, S3nomiError>
+    where
+        Init: FnMut() -> S,
+        Fold: FnMut(&mut S, ManifestEntry),
+    {
+        struct FilteredManifestVisitor<'a, S, Fold> {
+            state: &'a mut S,
+            fold_entry: &'a mut Fold,
+        }
+
+        impl<'de, S, Fold> serde::de::Visitor<'de> for FilteredManifestVisitor<'_, S, Fold>
+        where
+            Fold: FnMut(&mut S, ManifestEntry),
+        {
+            type Value = ();
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON array of bucket manifest entries")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while let Some(mut entry) = seq.next_element::<ManifestEntry>()? {
+                    if validate_object_key(&entry.key).is_ok() {
+                        let clean_key = normalize_object_key(&entry.key);
+                        if clean_key.len() != entry.key.len() {
+                            entry.key = clean_key.to_string();
+                        }
+                        entry.etag = normalize_etag(&entry.etag);
+                        (self.fold_entry)(self.state, entry);
+                    }
+                }
+                Ok(())
+            }
+        }
+
         let clean_bucket = normalize_bucket_name(bucket);
         if clean_bucket.is_empty() {
-            return Ok(Vec::new());
+            return Ok(init_attempt());
         }
         validate_bucket_name(clean_bucket)?;
         let path = bucket_manifest_path(clean_bucket);
         let query = "versions=true";
         let url = format!("{}{}?{}", self.endpoint, path, query);
 
-        let json_body_opt = self.execute_with_retry(
+        let state_opt = self.execute_with_retry(
             "S3 GET manifest",
             4,
             |_| {
@@ -334,14 +381,30 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if status.is_success() {
-                    return match read_bounded_utf8_lossy_checked(
+                    let mut attempt_state = init_attempt();
+                    let fold_ref = &mut fold_entry;
+                    return match stream_bounded_json_checked(
                         resp,
                         attempt,
                         max_attempts,
                         "S3 GET manifest",
                         "Failed to read manifest response",
+                        "Failed to parse bucket manifest JSON",
+                        &self.cancel_flag,
+                        |reader| {
+                            let mut de = serde_json::Deserializer::from_reader(reader);
+                            serde::Deserializer::deserialize_seq(
+                                &mut de,
+                                FilteredManifestVisitor {
+                                    state: &mut attempt_state,
+                                    fold_entry: fold_ref,
+                                },
+                            )?;
+                            de.end()?;
+                            Ok(())
+                        },
                     ) {
-                        RetryDecision::Done(body) => RetryDecision::Done(Some(body)),
+                        RetryDecision::Done(()) => RetryDecision::Done(Some(attempt_state)),
                         RetryDecision::Retry => RetryDecision::Retry,
                         RetryDecision::Fail(err) => RetryDecision::Fail(err),
                     };
@@ -365,24 +428,54 @@ impl S3HttpClient {
             },
         )?;
 
-        let Some(json_body) = json_body_opt else {
-            return Ok(Vec::new());
-        };
+        Ok(state_opt.unwrap_or_else(&mut init_attempt))
+    }
 
-        let entries: Vec<ManifestEntry> = serde_json::from_str(&json_body).map_err(|e| {
-            S3nomiError::internal(format!("Failed to parse bucket manifest JSON: {}", e))
-        })?;
-
-        let mut sanitized = Vec::with_capacity(entries.len());
-        for mut entry in entries {
-            let raw_key = entry.key.clone();
-            entry.key = normalize_object_key(&raw_key).to_string();
-            entry.etag = normalize_etag(&entry.etag);
-            if validate_object_key(&raw_key).is_ok() {
-                sanitized.push(entry);
-            }
+    /// Stream-filters `GET /_s3nomi/manifest/{bucket}?versions=true` against `wanted_keys`
+    /// (`normalize_object_key`-normalized), discarding non-pending entries and historical
+    /// (`is_latest == Some(false)`) versions immediately during JSON deserialization (`31.1`).
+    pub fn get_bucket_manifest_for_keys(
+        &self,
+        bucket: &str,
+        wanted_keys: &HashSet<String>,
+    ) -> Result<HashMap<String, ManifestEntry>, S3nomiError> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() {
+            return Ok(HashMap::new());
         }
-        Ok(sanitized)
+        validate_bucket_name(clean_bucket)?;
+        if wanted_keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.fold_bucket_manifest(
+            clean_bucket,
+            || HashMap::with_capacity(wanted_keys.len()),
+            |by_key, entry| {
+                if entry.is_latest == Some(false) || !wanted_keys.contains(&entry.key) {
+                    return;
+                }
+                match by_key.entry(entry.key.clone()) {
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        v.insert(entry);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut o) => {
+                        if entry.is_latest == Some(true) && o.get().is_latest != Some(true) {
+                            o.insert(entry);
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}?versions=true`)
+    /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
+    /// Queries `versions=true` so `s3nomi` sets `is_latest: Some(is_first_committed && !shadowed_by_spool)`.
+    /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
+    pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, S3nomiError> {
+        self.fold_bucket_manifest(bucket, Vec::new, |entries, entry| {
+            entries.push(entry);
+        })
     }
 
     /// Lists and deletes all objects in `bucket` (plus any `extra_keys` known locally).
