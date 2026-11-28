@@ -46,6 +46,10 @@ abstract final class AppleStorageBridge {
     'com.s3nomi.app/apple_storage',
   );
 
+  static final Set<VoidCallback> _backgroundExpirationListeners =
+      <VoidCallback>{};
+  static bool _incomingMethodHandlerRegistered = false;
+
   static bool get isIOSPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
@@ -53,6 +57,83 @@ abstract final class AppleStorageBridge {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
   static bool get isApplePlatform => isIOSPlatform || isMacOSPlatform;
+
+  static void _ensureIncomingMethodCallHandler() {
+    if (_incomingMethodHandlerRegistered) return;
+    _incomingMethodHandlerRegistered = true;
+    channel.setMethodCallHandler(_handleIncomingMethodCall);
+  }
+
+  static Future<Object?> _handleIncomingMethodCall(MethodCall call) async {
+    if (call.method == 'onBackgroundTransferExpiring') {
+      for (final listener in List<VoidCallback>.from(
+        _backgroundExpirationListeners,
+      )) {
+        try {
+          listener();
+        } catch (e) {
+          debugPrint('AppleStorageBridge expiration listener error: $e');
+        }
+      }
+      return true;
+    }
+    return null;
+  }
+
+  /// Registers a callback invoked when iOS signals `onBackgroundTransferExpiring`
+  /// via `UIApplication.beginBackgroundTask` expiration handler. Returns an
+  /// idempotent unsubscribe callback.
+  static VoidCallback registerBackgroundExpirationListener(
+    VoidCallback listener,
+  ) {
+    _backgroundExpirationListeners.add(listener);
+    if (isIOSPlatform) {
+      _ensureIncomingMethodCallHandler();
+    }
+    return () => unregisterBackgroundExpirationListener(listener);
+  }
+
+  static void unregisterBackgroundExpirationListener(VoidCallback listener) {
+    _backgroundExpirationListeners.remove(listener);
+  }
+
+  /// Acquires an iOS `UIApplication.beginBackgroundTask` lease so multi-minute
+  /// transfers survive brief backgrounding or screen locks. Returns `null` on
+  /// non-iOS platforms, headless widget tests, or if the OS denies a task.
+  static Future<int?> beginBackgroundTransferTask({String? name}) async {
+    if (!isIOSPlatform) return null;
+    _ensureIncomingMethodCallHandler();
+    try {
+      final args = <String, Object?>{};
+      if (name != null && name.trim().isNotEmpty) {
+        args['name'] = name.trim();
+      }
+      return await channel.invokeMethod<int>(
+        'beginBackgroundTransferTask',
+        args,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (e) {
+      debugPrint('AppleStorageBridge.beginBackgroundTransferTask error: $e');
+      return null;
+    }
+  }
+
+  /// Ends a previously acquired iOS `UIBackgroundTaskIdentifier` lease.
+  static Future<void> endBackgroundTransferTask(int? taskId) async {
+    if (!isIOSPlatform || taskId == null) return;
+    try {
+      await channel.invokeMethod<bool>(
+        'endBackgroundTransferTask',
+        <String, Object?>{'taskId': taskId},
+      );
+    } on MissingPluginException {
+      // Headless widget tests without a registered mock channel.
+    } on PlatformException catch (e) {
+      debugPrint('AppleStorageBridge.endBackgroundTransferTask error: $e');
+    }
+  }
 
   /// Queries Apple's native writable directory at startup (`Documents/` on iOS exposed to
   /// the Files app via `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`;

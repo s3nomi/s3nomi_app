@@ -57,6 +57,7 @@ final class S3nomiIosStorageBridge: NSObject,
   private var openExportStreams: [Int: OpenExportStream] = [:]
   private var activeExportDirs: Set<String> = []
   private var activeScopedDirs: [Int: SecurityScopedDir] = [:]
+  private var activeBackgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
   private var pendingPickerMode: PendingPickerMode?
 
   init(registrar: FlutterPluginRegistrar) {
@@ -82,10 +83,21 @@ final class S3nomiIosStorageBridge: NSObject,
     let streams = openExportStreams
     openExportStreams.removeAll()
     activeExportDirs.removeAll()
+    let bgTasks = activeBackgroundTasks
+    activeBackgroundTasks.removeAll()
     let pending = pendingPickerMode
     pendingPickerMode = nil
     stateLock.unlock()
 
+    for (_, bgTaskId) in bgTasks where bgTaskId != .invalid {
+      if Thread.isMainThread {
+        UIApplication.shared.endBackgroundTask(bgTaskId)
+      } else {
+        DispatchQueue.main.async {
+          UIApplication.shared.endBackgroundTask(bgTaskId)
+        }
+      }
+    }
     for (_, entry) in scoped where entry.hasSecurityScope {
       entry.url.stopAccessingSecurityScopedResource()
     }
@@ -103,6 +115,10 @@ final class S3nomiIosStorageBridge: NSObject,
     switch call.method {
     case "getAppDownloadsDir":
       handleGetAppDownloadsDir(result: result)
+    case "beginBackgroundTransferTask":
+      handleBeginBackgroundTransferTask(args: args, result: result)
+    case "endBackgroundTransferTask":
+      handleEndBackgroundTransferTask(args: args, result: result)
     case "openExportWriteStream":
       handleOpenExportWriteStream(args: args, result: result)
     case "writeExportStreamChunk":
@@ -125,6 +141,88 @@ final class S3nomiIosStorageBridge: NSObject,
       keychainHandler.delete(args: args, result: result)
     default:
       result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func handleBeginBackgroundTransferTask(
+    args: [String: Any],
+    result: @escaping FlutterResult
+  ) {
+    let rawName = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let taskName = (rawName?.isEmpty == false) ? rawName! : "s3nomi.transfer"
+
+    let startOnMain = { [weak self] in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      self.stateLock.lock()
+      let handleId = self.nextHandleId
+      self.nextHandleId += 1
+      self.stateLock.unlock()
+
+      let bgTaskId = UIApplication.shared.beginBackgroundTask(withName: taskName) { [weak self] in
+        self?.handleBackgroundTaskExpiration(handleId: handleId)
+      }
+      if bgTaskId == .invalid {
+        result(nil)
+        return
+      }
+
+      self.stateLock.lock()
+      self.activeBackgroundTasks[handleId] = bgTaskId
+      self.stateLock.unlock()
+      result(handleId)
+    }
+
+    if Thread.isMainThread {
+      startOnMain()
+    } else {
+      DispatchQueue.main.async(execute: startOnMain)
+    }
+  }
+
+  private func handleBackgroundTaskExpiration(handleId: Int) {
+    stateLock.lock()
+    let removed = activeBackgroundTasks.removeValue(forKey: handleId)
+    stateLock.unlock()
+    guard let taskToEnd = removed, taskToEnd != .invalid else { return }
+
+    let endOnMain = { [weak self] in
+      self?.channel.invokeMethod("onBackgroundTransferExpiring", arguments: ["taskId": handleId])
+      UIApplication.shared.endBackgroundTask(taskToEnd)
+    }
+    if Thread.isMainThread {
+      endOnMain()
+    } else {
+      DispatchQueue.main.async(execute: endOnMain)
+    }
+  }
+
+  private func handleEndBackgroundTransferTask(
+    args: [String: Any],
+    result: @escaping FlutterResult
+  ) {
+    guard let handleId = args["taskId"] as? Int else {
+      result(false)
+      return
+    }
+    stateLock.lock()
+    let removed = activeBackgroundTasks.removeValue(forKey: handleId)
+    stateLock.unlock()
+    guard let taskToEnd = removed, taskToEnd != .invalid else {
+      result(true)
+      return
+    }
+
+    let endOnMain = {
+      UIApplication.shared.endBackgroundTask(taskToEnd)
+      result(true)
+    }
+    if Thread.isMainThread {
+      endOnMain()
+    } else {
+      DispatchQueue.main.async(execute: endOnMain)
     }
   }
 

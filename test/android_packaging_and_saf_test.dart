@@ -13,6 +13,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/transfers/explorer_transfer_controller.dart';
+import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
@@ -29,11 +31,16 @@ class FakeAndroidSafProvider {
   String appDownloadsDir;
   bool cancelNextCreateDocument = false;
   bool cancelNextTreePick = false;
+  bool simulateStartNotAllowed = false;
+  bool throwPlatformOnStartNotAllowed = false;
   String nextPickedTreeUri =
       'content://com.android.externalstorage.documents/tree/primary%3ADocuments';
   String nextPickedTreeDisplayName = 'Documents';
 
   int _nextHandle = 100;
+  final Set<int> activeForegroundTokens = <int>{};
+  int beginForegroundCount = 0;
+  int endForegroundCount = 0;
   final Map<int, BytesBuilder> _openWrites = <int, BytesBuilder>{};
   final Map<int, String> _openWriteUris = <int, String>{};
   final Map<int, ({Uint8List data, int offset})> _openReads =
@@ -253,6 +260,28 @@ class FakeAndroidSafProvider {
         _openReads.remove(id);
         return true;
 
+      case 'beginBackgroundTransfer':
+        if (simulateStartNotAllowed) {
+          if (throwPlatformOnStartNotAllowed) {
+            throw PlatformException(
+              code: 'foreground_start_not_allowed',
+              message: 'ForegroundServiceStartNotAllowedException simulated',
+            );
+          }
+          return null;
+        }
+        final id = _nextHandle++;
+        activeForegroundTokens.add(id);
+        beginForegroundCount++;
+        return id;
+
+      case 'endBackgroundTransfer':
+        final id = args['tokenId'] as int?;
+        if (id != null && activeForegroundTokens.remove(id)) {
+          endForegroundCount++;
+        }
+        return true;
+
       default:
         throw MissingPluginException('Unhandled method ${call.method}');
     }
@@ -412,6 +441,9 @@ void main() {
         const expectedUri =
             'content://com.android.providers.downloads.documents/document/report_v3.bin';
         expect(saf.savedDocuments[expectedUri], equals(payloadBytes));
+        expect(saf.beginForegroundCount, greaterThanOrEqualTo(1));
+        expect(saf.endForegroundCount, equals(saf.beginForegroundCount));
+        expect(saf.activeForegroundTokens, isEmpty);
 
         // 3. Wrong passphrase / decryption error deletes the newly created SAF document via abortDocumentWriteStream.
         final wrongCfg = ConnectionConfig(
@@ -557,6 +589,9 @@ void main() {
           saf.savedDocuments['content://saf.test/tree_doc/project/README.md'],
           equals(readmeBytes),
         );
+        expect(saf.beginForegroundCount, greaterThanOrEqualTo(1));
+        expect(saf.endForegroundCount, equals(saf.beginForegroundCount));
+        expect(saf.activeForegroundTokens, isEmpty);
         await tester.pump(const Duration(seconds: 3));
       },
     );
@@ -645,6 +680,9 @@ void main() {
           ),
           isTrue,
         );
+        expect(saf.beginForegroundCount, greaterThanOrEqualTo(1));
+        expect(saf.endForegroundCount, equals(saf.beginForegroundCount));
+        expect(saf.activeForegroundTokens, isEmpty);
       },
     );
 
@@ -908,6 +946,213 @@ void main() {
       expect(
         mainActivitySource.substring(cleanUpIdx, onDestroyIdx),
         contains('safHandler.cleanupOnEngineDetach()'),
+      );
+    });
+
+    testWidgets(
+      'Android foreground transfer lease survives ForegroundServiceStartNotAllowedException, MissingPluginException, and download errors',
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_android_fg_resilience_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        final saf = FakeAndroidSafProvider(appDownloadsDir: tempDir.path)
+          ..simulateStartNotAllowed = true
+          ..throwPlatformOnStartNotAllowed = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              AndroidSafBridge.channel,
+              saf.handleMethodCall,
+            );
+
+        final baseCfg = mockServer.config();
+        final session = S3NomiSession(config: baseCfg);
+        addTearDown(session.dispose);
+        final payloadBytes = Uint8List.fromList(
+          utf8.encode('ANDROID_FG_RESILIENCE_V3_PAYLOAD'),
+        );
+        await tester.runAsync(
+          () => session.uploadObject(
+            key: 'resilience/note.txt',
+            rawBytes: payloadBytes,
+          ),
+        );
+        session.selectBucket(name: baseCfg.bucket);
+
+        await tester.pumpWidget(_wrapExplorer(session));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
+        await tester.pumpAndSettleAsync();
+
+        // 1. OS rejects foreground start with PlatformException -> SAF download still succeeds.
+        await tester.tap(
+          find.byKey(AppKeys.fileTile(0)),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFile));
+        await pumpUntilFound(
+          tester,
+          find.byKey(AppKeys.snackbarDownloadSuccess),
+        );
+        expect(
+          saf.savedDocuments['content://com.android.providers.downloads.documents/document/note.txt'],
+          equals(payloadBytes),
+        );
+        expect(saf.activeForegroundTokens, isEmpty);
+
+        // 2. MethodChannel throws MissingPluginException for begin/endBackgroundTransfer -> still succeeds.
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(AndroidSafBridge.channel, (call) async {
+              if (call.method == 'beginBackgroundTransfer' ||
+                  call.method == 'endBackgroundTransfer') {
+                throw MissingPluginException('Missing ${call.method}');
+              }
+              return saf.handleMethodCall(call);
+            });
+        ScaffoldMessenger.of(tester.element(find.byType(StorageExplorerView)))
+            .clearSnackBars();
+        await tester.pump();
+        await tester.tap(
+          find.byKey(AppKeys.fileTile(0)),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFile));
+        await pumpUntilFound(
+          tester,
+          find.byKey(AppKeys.snackbarDownloadSuccess),
+        );
+        expect(saf.activeForegroundTokens, isEmpty);
+
+        // 3. Failing download with active foreground lease releases lease cleanly in finally.
+        saf.simulateStartNotAllowed = false;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              AndroidSafBridge.channel,
+              saf.handleMethodCall,
+            );
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+        late BuildContext hostCtx;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) {
+                  hostCtx = ctx;
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        );
+        final service = SingleFileTransferService(
+          host: ExplorerTransferHost(
+            getSession: () => session,
+            getBucketSwitchGeneration: () => 0,
+            getCurrentPrefix: () => '',
+            setCurrentPrefixRaw: (_) {},
+            getSubfolders: () => const <String>[],
+            getFastMode: () => true,
+            getSyncInProgress: () => false,
+            getMaxWorkers: () => 2,
+            isMounted: () => true,
+            isSameBucketSession: (_, _) => true,
+            refreshLocalState: () {},
+            loadStateFromRust: ({bool syncGateway = true}) async {},
+            syncRemotePrefixIntoSession: (_, _) async {},
+          ),
+          controller: ctrl,
+          downloadSaver:
+              ({
+                required session,
+                required key,
+                required leafName,
+                required bucket,
+              }) async {
+                throw StateError('Simulated Android SAF failure');
+              },
+        );
+        await service.downloadObject(hostCtx, 'resilience/note.txt');
+        await tester.pump();
+        expect(saf.beginForegroundCount, greaterThanOrEqualTo(1));
+        expect(saf.endForegroundCount, equals(saf.beginForegroundCount));
+        expect(saf.activeForegroundTokens, isEmpty);
+      },
+    );
+
+    test('AndroidManifest.xml, TransferForegroundService.kt, and MainActivity.kt satisfy dataSync foreground service and <= 160-line contracts (31.8)', () {
+      final manifestSource = File('android/app/src/main/AndroidManifest.xml')
+          .readAsStringSync();
+      expect(manifestSource, contains('android.permission.FOREGROUND_SERVICE'));
+      expect(
+        manifestSource,
+        contains('android.permission.FOREGROUND_SERVICE_DATA_SYNC'),
+      );
+      expect(manifestSource, contains('android.permission.POST_NOTIFICATIONS'));
+      expect(
+        manifestSource,
+        contains('android:name=".TransferForegroundService"'),
+      );
+      expect(manifestSource, contains('android:exported="false"'));
+      expect(
+        manifestSource,
+        contains('android:foregroundServiceType="dataSync"'),
+      );
+
+      final fgServiceSource = File(
+        'android/app/src/main/kotlin/com/s3nomi/app/TransferForegroundService.kt',
+      ).readAsStringSync();
+      expect(fgServiceSource, contains('NotificationChannel'));
+      expect(fgServiceSource, contains('NotificationManager.IMPORTANCE_LOW'));
+      expect(
+        fgServiceSource,
+        contains('ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC'),
+      );
+      expect(
+        fgServiceSource,
+        contains('ForegroundServiceStartNotAllowedException'),
+      );
+      expect(fgServiceSource, contains('STOP_FOREGROUND_REMOVE'));
+      expect(fgServiceSource, contains('onTaskRemoved'));
+      expect(fgServiceSource, contains('class TransferKeepaliveBridge'));
+
+      final mainActivityLines = File(
+        'android/app/src/main/kotlin/com/s3nomi/app/MainActivity.kt',
+      ).readAsLinesSync();
+      expect(mainActivityLines.length, lessThanOrEqualTo(160));
+      final mainActivitySource = mainActivityLines.join('\n');
+      expect(mainActivitySource, isNot(contains('DEPRECATION')));
+      expect(mainActivitySource, contains('"beginBackgroundTransfer"'));
+      expect(mainActivitySource, contains('"endBackgroundTransfer"'));
+      expect(mainActivitySource, contains('transferKeepalive.releaseAll()'));
+
+      final cleanUpIdx = mainActivitySource.indexOf(
+        'override fun cleanUpFlutterEngine(',
+      );
+      final onDestroyIdx = mainActivitySource.indexOf(
+        'override fun onDestroy()',
+      );
+      final handleIdx = mainActivitySource.indexOf(
+        'private fun handleMethodCall(',
+      );
+      expect(cleanUpIdx, greaterThan(0));
+      expect(onDestroyIdx, greaterThan(cleanUpIdx));
+      expect(handleIdx, greaterThan(onDestroyIdx));
+      expect(
+        mainActivitySource.substring(cleanUpIdx, onDestroyIdx),
+        contains('transferKeepalive.releaseAll()'),
+      );
+      expect(
+        mainActivitySource.substring(onDestroyIdx, handleIdx),
+        contains('transferKeepalive.releaseAll()'),
       );
     });
   });

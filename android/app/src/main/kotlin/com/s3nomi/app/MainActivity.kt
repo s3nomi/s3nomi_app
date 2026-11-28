@@ -16,6 +16,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private val safHandler = SafStorageHandler(this)
     private val keystoreHandler = AndroidKeystoreHandler(this)
+    private val transferKeepalive = TransferKeepaliveBridge(this)
     private var storageChannel: MethodChannel? = null
 
     private val createDocumentLauncher: ActivityResultLauncher<Intent> =
@@ -38,6 +39,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         storageChannel?.setMethodCallHandler(null)
         storageChannel = null
+        transferKeepalive.releaseAll()
         safHandler.cleanupOnEngineDetach()
         super.cleanUpFlutterEngine(flutterEngine)
     }
@@ -45,6 +47,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         storageChannel?.setMethodCallHandler(null)
         storageChannel = null
+        transferKeepalive.releaseAll()
         safHandler.close()
         super.onDestroy()
     }
@@ -52,6 +55,8 @@ class MainActivity : FlutterFragmentActivity() {
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getAppDownloadsDir" -> safHandler.getAppDownloadsDir(result)
+            "beginBackgroundTransfer" -> result.success(transferKeepalive.acquire(call.argument<String>("reason")))
+            "endBackgroundTransfer" -> result.success(transferKeepalive.release(call.argument<Int>("tokenId")))
             "createDocument" -> launchCreateDocumentPicker(call, result)
             "openDocumentWriteStream" -> safHandler.openDocumentWriteStream(call, result)
             "writeDocumentStreamChunk" -> safHandler.writeDocumentStreamChunk(call, result)

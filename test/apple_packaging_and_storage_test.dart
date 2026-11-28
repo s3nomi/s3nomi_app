@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,7 +14,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/transfers/explorer_transfer_controller.dart';
+import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/utils/apple_storage_bridge.dart';
+import 'package:s3nomi_app/src/utils/background_transfer_keepalive.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
@@ -41,6 +45,9 @@ class FakeAppleStorageProvider {
   final Set<int> activeSecurityScopedHandles = <int>{};
   final List<int> acquiredSecurityScopedHandles = <int>[];
   final List<int> releasedSecurityScopedHandles = <int>[];
+  final Set<int> activeBackgroundTasks = <int>{};
+  int acquiredBackgroundTaskCount = 0;
+  int endedBackgroundTaskCount = 0;
   int scrubPickerTempCalls = 0;
 
   FakeAppleStorageProvider({required this.appDownloadsDir});
@@ -122,6 +129,19 @@ class FakeAppleStorageProvider {
 
       case 'scrubPickerTempFiles':
         scrubPickerTempCalls++;
+        return true;
+
+      case 'beginBackgroundTransferTask':
+        final id = _nextHandle++;
+        activeBackgroundTasks.add(id);
+        acquiredBackgroundTaskCount++;
+        return id;
+
+      case 'endBackgroundTransferTask':
+        final id = args['taskId'] as int?;
+        if (id != null && activeBackgroundTasks.remove(id)) {
+          endedBackgroundTaskCount++;
+        }
         return true;
 
       default:
@@ -292,6 +312,12 @@ void main() {
           fakeApple.exportedFiles['quarterly_statement.pdf'],
           equals(payloadBytes),
         );
+        expect(fakeApple.acquiredBackgroundTaskCount, greaterThanOrEqualTo(1));
+        expect(
+          fakeApple.endedBackgroundTaskCount,
+          equals(fakeApple.acquiredBackgroundTaskCount),
+        );
+        expect(fakeApple.activeBackgroundTasks, isEmpty);
 
         // 3. Wrong passphrase fails AEAD verification on Chunk 0 without leaving exported files.
         final wrongSession = S3NomiSession(
@@ -420,6 +446,12 @@ void main() {
         expect(fakeApple.acquiredSecurityScopedHandles.length, equals(2));
         expect(fakeApple.releasedSecurityScopedHandles.length, equals(2));
         expect(fakeApple.activeSecurityScopedHandles, isEmpty);
+        expect(fakeApple.acquiredBackgroundTaskCount, greaterThanOrEqualTo(2));
+        expect(
+          fakeApple.endedBackgroundTaskCount,
+          equals(fakeApple.acquiredBackgroundTaskCount),
+        );
+        expect(fakeApple.activeBackgroundTasks, isEmpty);
 
         await tester.pump(const Duration(seconds: 3));
       },
@@ -819,6 +851,224 @@ void main() {
         swiftSource.substring(scrubStart, scrubEnd),
         contains('sweepStaleExportStagingDirectories()'),
       );
+    });
+
+    testWidgets(
+      'iOS background transfer task releases on wrong-passphrase AEAD failure and cancels active transfers on onBackgroundTransferExpiring',
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_ios_bg_expire_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        final fakeApple = FakeAppleStorageProvider(
+          appDownloadsDir: tempDir.path,
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              AppleStorageBridge.channel,
+              fakeApple.handleMethodCall,
+            );
+
+        final baseCfg = mockServer.config();
+        final uploadSession = S3NomiSession(config: baseCfg);
+        addTearDown(uploadSession.dispose);
+        await tester.runAsync(
+          () => uploadSession.uploadObject(
+            key: 'secrets/budget.pdf',
+            rawBytes: Uint8List.fromList(utf8.encode('ENCRYPTED_IOS_BUDGET')),
+          ),
+        );
+
+        // 1. Wrong-passphrase download failure through SingleFileTransferService still releases background task.
+        final wrongSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: baseCfg.endpoint,
+            tenant: baseCfg.tenant,
+            bucket: baseCfg.bucket,
+            accessKey: baseCfg.accessKey,
+            secretKey: baseCfg.secretKey,
+            passphrase: 'WrongIOSPassphrase!MustFailAEAD',
+          ),
+        );
+        addTearDown(wrongSession.dispose);
+        wrongSession.selectBucket(name: baseCfg.bucket);
+
+        await tester.pumpWidget(_wrapExplorer(wrongSession));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(
+          find.byKey(AppKeys.fileTile(0)),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFile));
+        await pumpUntilFound(
+          tester,
+          find.byKey(AppKeys.snackbarDownloadFailed),
+        );
+
+        expect(fakeApple.acquiredBackgroundTaskCount, greaterThanOrEqualTo(1));
+        expect(
+          fakeApple.endedBackgroundTaskCount,
+          equals(fakeApple.acquiredBackgroundTaskCount),
+        );
+        expect(fakeApple.activeBackgroundTasks, isEmpty);
+
+        // 2. Active transfer registers expiration listener; iOS onBackgroundTransferExpiring cancels cleanly.
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+        final slowSession = S3NomiSession(config: baseCfg);
+        addTearDown(slowSession.dispose);
+
+        late BuildContext hostCtx;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) {
+                  hostCtx = ctx;
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        );
+
+        final downloadStarted = Completer<void>();
+        final downloadReleased = Completer<void>();
+        bool cancelCallbackInvoked = false;
+        ctrl.registerCancel(() {
+          cancelCallbackInvoked = true;
+          if (!downloadReleased.isCompleted) {
+            downloadReleased.complete();
+          }
+        });
+
+        final service = SingleFileTransferService(
+          host: ExplorerTransferHost(
+            getSession: () => slowSession,
+            getBucketSwitchGeneration: () => 0,
+            getCurrentPrefix: () => '',
+            setCurrentPrefixRaw: (_) {},
+            getSubfolders: () => const <String>[],
+            getFastMode: () => true,
+            getSyncInProgress: () => false,
+            getMaxWorkers: () => 2,
+            isMounted: () => true,
+            isSameBucketSession: (_, _) => true,
+            refreshLocalState: () {},
+            loadStateFromRust: ({bool syncGateway = true}) async {},
+            syncRemotePrefixIntoSession: (_, _) async {},
+          ),
+          controller: ctrl,
+          downloadSaver:
+              ({
+                required session,
+                required key,
+                required leafName,
+                required bucket,
+              }) async {
+                if (!downloadStarted.isCompleted) downloadStarted.complete();
+                await downloadReleased.future;
+                return null;
+              },
+        );
+
+        final beforeAcquire = fakeApple.acquiredBackgroundTaskCount;
+        var downloadDone = false;
+        unawaited(
+          service
+              .downloadObject(hostCtx, 'secrets/budget.pdf')
+              .then((_) => downloadDone = true),
+        );
+        for (
+          int i = 0;
+          i < 40 &&
+              (!downloadStarted.isCompleted ||
+                  fakeApple.activeBackgroundTasks.isEmpty);
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(downloadStarted.isCompleted, isTrue);
+        expect(
+          fakeApple.acquiredBackgroundTaskCount,
+          greaterThan(beforeAcquire),
+        );
+        expect(fakeApple.activeBackgroundTasks, isNotEmpty);
+
+        final activeTaskId = fakeApple.activeBackgroundTasks.first;
+        final encoded = const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onBackgroundTransferExpiring', <String, Object?>{
+            'taskId': activeTaskId,
+          }),
+        );
+        await tester.runAsync(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .handlePlatformMessage(
+                AppleStorageBridge.channel.name,
+                encoded,
+                (_) {},
+              ),
+        );
+        for (int i = 0; i < 40 && !downloadDone; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        await tester.runAsync(
+          () => BackgroundTransferKeepalive.instance.debugPendingTransitions,
+        );
+        await tester.pump();
+
+        expect(downloadDone, isTrue);
+        expect(cancelCallbackInvoked, isTrue);
+        expect(fakeApple.activeBackgroundTasks, isEmpty);
+        expect(
+          fakeApple.endedBackgroundTaskCount,
+          equals(fakeApple.acquiredBackgroundTaskCount),
+        );
+      },
+    );
+
+    test('iOS AppDelegate exposes beginBackgroundTransferTask / endBackgroundTransferTask with main-thread safety, single-end lock, expiration callback, and deinit cleanup (31.8)', () {
+      final swiftSource = File('ios/Runner/AppDelegate.swift')
+          .readAsStringSync();
+
+      expect(swiftSource, contains('activeBackgroundTasks'));
+      expect(swiftSource, contains('case "beginBackgroundTransferTask":'));
+      expect(swiftSource, contains('case "endBackgroundTransferTask":'));
+      expect(
+        swiftSource,
+        contains('UIApplication.shared.beginBackgroundTask(withName:'),
+      );
+      expect(swiftSource, contains('UIApplication.shared.endBackgroundTask('));
+      expect(swiftSource, contains('onBackgroundTransferExpiring'));
+      expect(swiftSource, contains('Thread.isMainThread'));
+      expect(swiftSource, contains('DispatchQueue.main.async'));
+
+      final deinitStart = swiftSource.indexOf('deinit {');
+      final handleStart = swiftSource.indexOf(
+        'private func handle(_ call: FlutterMethodCall',
+      );
+      expect(deinitStart, greaterThan(0));
+      expect(handleStart, greaterThan(deinitStart));
+      final deinitBody = swiftSource.substring(deinitStart, handleStart);
+      expect(deinitBody, contains('activeBackgroundTasks'));
+      expect(deinitBody, contains('endBackgroundTask('));
     });
   });
 }

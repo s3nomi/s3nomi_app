@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../utils/background_transfer_keepalive.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 
@@ -85,7 +86,14 @@ class ExplorerTransferController extends ChangeNotifier {
   final List<VoidCallback> _activeTransferCancels = <VoidCallback>[];
   final _TransferProgressNotifier _progressNotifier =
       _TransferProgressNotifier();
+  final BackgroundTransferKeepalive _keepalive;
+  final Set<Object> _activeKeepaliveTokens = <Object>{};
+  Object? _sharedKeepaliveLease;
+  VoidCallback? _expirationUnsubscribe;
   bool _isDisposed = false;
+
+  ExplorerTransferController({BackgroundTransferKeepalive? keepalive})
+    : _keepalive = keepalive ?? BackgroundTransferKeepalive.instance;
 
   Set<String> _renderedScanning = const <String>{};
   List<UploadingFolderItem> _renderedUploading = const <UploadingFolderItem>[];
@@ -106,6 +114,62 @@ class ExplorerTransferController extends ChangeNotifier {
 
   void unregisterCancel(VoidCallback cancel) =>
       _activeTransferCancels.remove(cancel);
+
+  /// Acquires a per-transfer keepalive token backed by the shared
+  /// [BackgroundTransferKeepalive] coordinator. Safe across overlapping
+  /// transfers, errors, and controller disposal.
+  Object acquireTransferKeepalive({String? reason}) {
+    final token = Object();
+    if (_isDisposed) return token;
+    _activeKeepaliveTokens.add(token);
+    if (_sharedKeepaliveLease == null) {
+      _sharedKeepaliveLease = _keepalive.acquire(reason: reason);
+      _expirationUnsubscribe ??= _keepalive.addExpirationListener(
+        cancelActiveTransfers,
+      );
+    }
+    return token;
+  }
+
+  /// Releases a token returned by [acquireTransferKeepalive] idempotently.
+  void releaseTransferKeepalive(Object? token) {
+    if (token == null || !_activeKeepaliveTokens.remove(token)) return;
+    if (_activeKeepaliveTokens.isEmpty) {
+      _releaseSharedKeepaliveIfIdle();
+    }
+  }
+
+  void _releaseSharedKeepaliveIfIdle() {
+    final lease = _sharedKeepaliveLease;
+    if (lease == null) return;
+    _sharedKeepaliveLease = null;
+    _expirationUnsubscribe?.call();
+    _expirationUnsubscribe = null;
+    unawaited(_keepalive.release(lease));
+  }
+
+  /// Executes [action] while keeping a mobile background execution lease alive,
+  /// releasing idempotently in `finally` regardless of success, error, or cancel.
+  Future<T> runWithBackgroundKeepalive<T>(
+    Future<T> Function() action, {
+    String? reason,
+  }) async {
+    final token = acquireTransferKeepalive(reason: reason);
+    try {
+      return await action();
+    } finally {
+      releaseTransferKeepalive(token);
+    }
+  }
+
+  /// Cancels all currently running explorer transfers (for example when iOS
+  /// signals background task expiration).
+  void cancelActiveTransfers() {
+    if (_isDisposed) return;
+    abortActiveTransfers(clearLocalDirOwnership: false);
+    _progressNotifier.notify();
+    notifyListeners();
+  }
 
   void recordRenderedStructure() {
     _renderedScanning = Set<String>.unmodifiable(scanningFolders);
@@ -625,7 +689,10 @@ class ExplorerTransferController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_isDisposed) return;
     _isDisposed = true;
+    _activeKeepaliveTokens.clear();
+    _releaseSharedKeepaliveIfIdle();
     abortActiveTransfers(clearLocalDirOwnership: true);
     _progressNotifier.dispose();
     super.dispose();

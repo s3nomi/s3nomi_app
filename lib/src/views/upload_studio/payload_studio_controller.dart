@@ -10,6 +10,7 @@ import '../../rust/frb_generated.dart';
 import '../../transfers/worker_batch_runner.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/background_transfer_keepalive.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 
@@ -170,6 +171,7 @@ class PayloadStudioController extends ChangeNotifier {
   final Future<void> Function(String path)? _pickedTempScrubber;
   final Future<void> Function()? _warmKeyHook;
   final int? _customMaxBytes;
+  final BackgroundTransferKeepalive _keepalive;
 
   S3NomiPayload? _payload;
   int _sessionEpoch = 0;
@@ -186,6 +188,8 @@ class PayloadStudioController extends ChangeNotifier {
   S3NomiSession? _uploadingSession;
   String? _uploadingBucket;
   String? _uploadingGroupId;
+  Object? _activeKeepaliveLease;
+  VoidCallback? _expirationUnsubscribe;
   bool _uploadCancelIssued = false;
   bool _isDisposed = false;
   String? _blake3Hash;
@@ -202,6 +206,7 @@ class PayloadStudioController extends ChangeNotifier {
     Future<void> Function(String path)? scrubPickedTempPathOverride,
     Future<void> Function()? warmVaultKeyOverride,
     int? maxPayloadBytesOverride,
+    BackgroundTransferKeepalive? keepalive,
   }) : _activeSession = session,
        _activeBucket = bucket,
        _activePrefix = prefix,
@@ -210,7 +215,8 @@ class PayloadStudioController extends ChangeNotifier {
        _nativeFilePicker = pickNativeFileOverride,
        _pickedTempScrubber = scrubPickedTempPathOverride,
        _warmKeyHook = warmVaultKeyOverride,
-       _customMaxBytes = maxPayloadBytesOverride {
+       _customMaxBytes = maxPayloadBytesOverride,
+       _keepalive = keepalive ?? BackgroundTransferKeepalive.instance {
     if (initialPlaintext != null) {
       recomputeFromText(initialPlaintext);
     }
@@ -383,7 +389,15 @@ class PayloadStudioController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_isDisposed) return;
     _isDisposed = true;
+    final lease = _activeKeepaliveLease;
+    _activeKeepaliveLease = null;
+    _expirationUnsubscribe?.call();
+    _expirationUnsubscribe = null;
+    if (lease != null) {
+      unawaited(_keepalive.release(lease));
+    }
     cancelActiveUploadIfRunning();
     _disposePayloadIfDisposedAndIdle();
     super.dispose();
@@ -939,6 +953,11 @@ class PayloadStudioController extends ChangeNotifier {
     _uploadingBucket = targetBucket;
     _uploadingGroupId = null;
     _uploadCancelIssued = false;
+    final keepaliveLease = _keepalive.acquire(reason: 'payload_studio_upload');
+    _activeKeepaliveLease = keepaliveLease;
+    _expirationUnsubscribe ??= _keepalive.addExpirationListener(
+      cancelActiveUploadIfRunning,
+    );
     notifyListeners();
 
     String? uploadGroupId;
@@ -1058,6 +1077,12 @@ class PayloadStudioController extends ChangeNotifier {
       _uploadingSession = null;
       _uploadingBucket = null;
       _uploadingGroupId = null;
+      if (identical(_activeKeepaliveLease, keepaliveLease)) {
+        _activeKeepaliveLease = null;
+      }
+      _expirationUnsubscribe?.call();
+      _expirationUnsubscribe = null;
+      unawaited(_keepalive.release(keepaliveLease));
       _finalizeAfterAsyncFlagCleared(notifyWhenNormal: true);
     }
   }

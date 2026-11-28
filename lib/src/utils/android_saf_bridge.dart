@@ -99,6 +99,40 @@ abstract final class AndroidSafBridge {
     return null;
   }
 
+  /// Acquires a reference-counted Android `dataSync` foreground service lease
+  /// so active transfers survive screen locks and app switches. Returns `null`
+  /// when unavailable (non-Android, headless tests, or OS background restriction).
+  static Future<int?> beginBackgroundTransfer({String? reason}) async {
+    if (!isAndroidPlatform) return null;
+    try {
+      final args = <String, Object?>{};
+      if (reason != null && reason.trim().isNotEmpty) {
+        args['reason'] = reason.trim();
+      }
+      return await channel.invokeMethod<int>('beginBackgroundTransfer', args);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (e) {
+      debugPrint('AndroidSafBridge.beginBackgroundTransfer error: $e');
+      return null;
+    }
+  }
+
+  /// Releases a previously acquired Android foreground service transfer lease.
+  static Future<void> endBackgroundTransfer(int? tokenId) async {
+    if (!isAndroidPlatform || tokenId == null) return;
+    try {
+      await channel.invokeMethod<bool>(
+        'endBackgroundTransfer',
+        <String, Object?>{'tokenId': tokenId},
+      );
+    } on MissingPluginException {
+      // Headless widget tests without a registered storage mock channel.
+    } on PlatformException catch (e) {
+      debugPrint('AndroidSafBridge.endBackgroundTransfer error: $e');
+    }
+  }
+
   static Future<AndroidSafPickedDocument?> createDocument({
     required String fileName,
     String? mimeType,

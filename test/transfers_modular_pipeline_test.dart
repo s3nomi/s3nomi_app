@@ -15,9 +15,11 @@ import 'package:s3nomi_app/src/transfers/folder_download_coordinator.dart';
 import 'package:s3nomi_app/src/transfers/folder_upload_coordinator.dart';
 import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/transfers/worker_batch_runner.dart';
+import 'package:s3nomi_app/src/utils/background_transfer_keepalive.dart';
 import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
+import 'package:s3nomi_app/src/views/upload_studio/payload_studio_controller.dart';
 
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
@@ -985,5 +987,248 @@ void main() {
         expect(ctrl.inFlightDownloadKeys, isEmpty);
       },
     );
+  });
+
+  group('BackgroundTransferKeepalive & ExplorerTransferController Lease Lifecycle (31.8)', () {
+    test('overlapping acquireTransferKeepalive tokens refcount a single native lease and release idempotently', () async {
+      int beginCalls = 0;
+      int endCalls = 0;
+      final endedHandles = <int?>[];
+      final keepalive = BackgroundTransferKeepalive(
+        beginLease: ({reason}) async {
+          beginCalls++;
+          return 700 + beginCalls;
+        },
+        endLease: (handleId) async {
+          endCalls++;
+          endedHandles.add(handleId);
+        },
+      );
+
+      final ctrl = ExplorerTransferController(keepalive: keepalive);
+      addTearDown(ctrl.dispose);
+
+      final t1 = ctrl.acquireTransferKeepalive(reason: 'upload_1');
+      final t2 = ctrl.acquireTransferKeepalive(reason: 'upload_2');
+      await keepalive.debugPendingTransitions;
+
+      expect(beginCalls, equals(1));
+      expect(endCalls, equals(0));
+      expect(keepalive.hasActiveLeases, isTrue);
+
+      ctrl.releaseTransferKeepalive(t1);
+      await keepalive.debugPendingTransitions;
+      expect(endCalls, equals(0));
+      expect(keepalive.hasActiveLeases, isTrue);
+
+      ctrl.releaseTransferKeepalive(t2);
+      await keepalive.debugPendingTransitions;
+      expect(endCalls, equals(1));
+      expect(endedHandles, equals(<int?>[701]));
+      expect(keepalive.hasActiveLeases, isFalse);
+
+      // Duplicate release is an idempotent no-op.
+      ctrl.releaseTransferKeepalive(t2);
+      await keepalive.debugPendingTransitions;
+      expect(endCalls, equals(1));
+    });
+
+    test('dispose() mid-flight aborts active transfers and releases lease once without double-ending in finally', () async {
+      int beginCalls = 0;
+      int endCalls = 0;
+      final keepalive = BackgroundTransferKeepalive(
+        beginLease: ({reason}) async {
+          beginCalls++;
+          return 801;
+        },
+        endLease: (handleId) async {
+          endCalls++;
+        },
+      );
+
+      final ctrl = ExplorerTransferController(keepalive: keepalive);
+      bool aborted = false;
+      ctrl.registerCancel(() => aborted = true);
+
+      final t1 = ctrl.acquireTransferKeepalive(reason: 'long_sync');
+      await keepalive.debugPendingTransitions;
+      expect(beginCalls, equals(1));
+      expect(keepalive.hasActiveLeases, isTrue);
+
+      ctrl.dispose();
+      await keepalive.debugPendingTransitions;
+      expect(aborted, isTrue);
+      expect(endCalls, equals(1));
+      expect(keepalive.hasActiveLeases, isFalse);
+
+      // Late finally release and duplicate dispose must not double-end.
+      ctrl.releaseTransferKeepalive(t1);
+      ctrl.dispose();
+      await keepalive.debugPendingTransitions;
+      expect(endCalls, equals(1));
+
+      // runWithBackgroundKeepalive also releases on thrown exception.
+      final ctrl2 = ExplorerTransferController(keepalive: keepalive);
+      addTearDown(ctrl2.dispose);
+      await expectLater(
+        () => ctrl2.runWithBackgroundKeepalive<void>(
+          () async => throw StateError('boom'),
+          reason: 'failing_op',
+        ),
+        throwsStateError,
+      );
+      await keepalive.debugPendingTransitions;
+      expect(beginCalls, equals(2));
+      expect(endCalls, equals(2));
+      expect(keepalive.hasActiveLeases, isFalse);
+    });
+
+    test('release before in-flight begin resolves cancels native handle cleanly without leaking', () async {
+      final beginCompleter = Completer<int?>();
+      int beginCalls = 0;
+      final endedHandles = <int?>[];
+      final keepalive = BackgroundTransferKeepalive(
+        beginLease: ({reason}) {
+          beginCalls++;
+          return beginCompleter.future;
+        },
+        endLease: (handleId) async {
+          endedHandles.add(handleId);
+        },
+      );
+
+      final ctrl = ExplorerTransferController(keepalive: keepalive);
+      addTearDown(ctrl.dispose);
+
+      final token = ctrl.acquireTransferKeepalive(reason: 'race_test');
+      // Let microtask enter beginLease and suspend on beginCompleter.future.
+      await Future<void>.delayed(Duration.zero);
+      expect(beginCalls, equals(1));
+      expect(endedHandles, isEmpty);
+
+      ctrl.releaseTransferKeepalive(token);
+      expect(keepalive.hasActiveLeases, isFalse);
+
+      beginCompleter.complete(99);
+      await keepalive.debugPendingTransitions;
+
+      expect(endedHandles, equals(<int?>[99]));
+      expect(keepalive.hasActiveLeases, isFalse);
+      expect(keepalive.isNativeLeaseActive, isFalse);
+    });
+
+    testWidgets(
+      'BackgroundTransferKeepalive handles MissingPluginException cleanly on iOS and Android',
+      (tester) async {
+        final keepalive = BackgroundTransferKeepalive();
+        for (final platform in <TargetPlatform>[
+          TargetPlatform.iOS,
+          TargetPlatform.android,
+        ]) {
+          debugDefaultTargetPlatformOverride = platform;
+          try {
+            final result = await tester.runAsync(
+              () => keepalive.runWithLease<String>(() async {
+                expect(keepalive.hasActiveLeases, isTrue);
+                return 'ok_${platform.name}';
+              }, reason: 'missing_plugin_check'),
+            );
+            expect(result, equals('ok_${platform.name}'));
+            expect(keepalive.hasActiveLeases, isFalse);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        }
+      },
+    );
+
+    test('PayloadStudioController acquires keepalive during submitUpload and cancels on expiration', () async {
+      int beginCalls = 0;
+      int endCalls = 0;
+      VoidCallback? triggerExpiration;
+      final keepalive = BackgroundTransferKeepalive(
+        beginLease: ({reason}) async {
+          beginCalls++;
+          return beginCalls;
+        },
+        endLease: (_) async {
+          endCalls++;
+        },
+        registerExpirationListener: (listener) {
+          triggerExpiration = listener;
+          return () {
+            if (identical(triggerExpiration, listener)) {
+              triggerExpiration = null;
+            }
+          };
+        },
+      );
+
+      final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+
+      final studio = PayloadStudioController(
+        session: session,
+        bucket: session.currentBucket(),
+        initialPlaintext:
+            'Payload Studio background keepalive regression check!',
+        keepalive: keepalive,
+      );
+      addTearDown(studio.dispose);
+
+      // 1. Normal upload acquires and releases keepalive cleanly.
+      final encRes = await studio.encryptInPlace();
+      expect(encRes, isA<PayloadStudioEncrypted>());
+      final okResult = await studio.submitUpload('studio/keepalive_ok.txt');
+      await keepalive.debugPendingTransitions;
+      expect(okResult, isA<PayloadStudioSubmitUploaded>());
+      expect(beginCalls, equals(1));
+      expect(endCalls, equals(1));
+      expect(keepalive.hasActiveLeases, isFalse);
+
+      // 2. Expiration callback during warmVaultKey/encrypt phase cancels cleanly and releases lease.
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_studio_expire_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final highEntropyFile = File('${tempDir.path}/entropy_16k.bin')
+        ..writeAsBytesSync(
+          Uint8List.fromList(
+            List<int>.generate(16 * 1024, (i) => (i * 131 + 17) & 0xff),
+          ),
+        );
+      final warmStarted = Completer<void>();
+      final warmHold = Completer<void>();
+      final studioExpire = PayloadStudioController(
+        session: session,
+        bucket: session.currentBucket(),
+        warmVaultKeyOverride: () async {
+          if (!warmStarted.isCompleted) warmStarted.complete();
+          await warmHold.future;
+        },
+        keepalive: keepalive,
+      );
+      addTearDown(studioExpire.dispose);
+      final loaded = studioExpire.loadLocalFileFromPath(highEntropyFile.path);
+      expect(loaded, isA<PayloadStudioFileLoaded>());
+
+      final submitFuture = studioExpire.submitUpload(
+        'studio/keepalive_expired.txt',
+      );
+      await warmStarted.future;
+      await Future<void>.delayed(Duration.zero);
+      expect(beginCalls, equals(2));
+      expect(triggerExpiration, isNotNull);
+
+      triggerExpiration!.call();
+      warmHold.complete();
+      final expiredResult = await submitFuture;
+      await keepalive.debugPendingTransitions;
+      expect(expiredResult, isA<PayloadStudioSubmitAborted>());
+      expect(endCalls, equals(2));
+      expect(keepalive.hasActiveLeases, isFalse);
+    });
   });
 }

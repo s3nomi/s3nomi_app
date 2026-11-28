@@ -712,36 +712,38 @@ class FolderDownloadCoordinator {
                     )));
 
     try {
-      final outcome = await sink.execute(
-        FolderDownloadExecutionContext(
-          host: host,
-          controller: controller,
-          bucket: initialBucket,
-          bucketGen: initialBucketGen,
-          discoverObjects: () => _discoverPrefixObjects(
-            normalizedPrefix: normalizedPrefix,
-            initialBucket: initialBucket,
-            initialBucketGen: initialBucketGen,
+      await controller.runWithBackgroundKeepalive(() async {
+        final outcome = await sink.execute(
+          FolderDownloadExecutionContext(
+            host: host,
+            controller: controller,
+            bucket: initialBucket,
+            bucketGen: initialBucketGen,
+            discoverObjects: () => _discoverPrefixObjects(
+              normalizedPrefix: normalizedPrefix,
+              initialBucket: initialBucket,
+              initialBucketGen: initialBucketGen,
+            ),
+            confirmOverwrite: confirmOverwrite,
           ),
-          confirmOverwrite: confirmOverwrite,
-        ),
-      );
-      if (outcome == null ||
-          !context.mounted ||
-          !host.isSameBucketSession(initialBucket, initialBucketGen)) {
-        return;
-      }
-      controller.completeFolderDownloadWithFeedback(
-        context,
-        downloadItem: outcome.downloadItem,
-        folderDirName: outcome.folderDirName,
-        targetLabel: outcome.destinationLabel,
-        downloadedFiles: outcome.downloadedFiles,
-        failedFiles: outcome.failedFiles,
-        lastError: outcome.lastError,
-        lastErrorCode: outcome.lastErrorCode,
-        isExplorerMounted: host.isMounted,
-      );
+        );
+        if (outcome == null ||
+            !context.mounted ||
+            !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        controller.completeFolderDownloadWithFeedback(
+          context,
+          downloadItem: outcome.downloadItem,
+          folderDirName: outcome.folderDirName,
+          targetLabel: outcome.destinationLabel,
+          downloadedFiles: outcome.downloadedFiles,
+          failedFiles: outcome.failedFiles,
+          lastError: outcome.lastError,
+          lastErrorCode: outcome.lastErrorCode,
+          isExplorerMounted: host.isMounted,
+        );
+      }, reason: 'download_folder');
     } catch (e) {
       if (context.mounted &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {
