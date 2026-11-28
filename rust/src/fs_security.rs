@@ -66,10 +66,100 @@ fn is_os_symlink_open_error(err: &std::io::Error) -> bool {
     false
 }
 
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn is_world_writable_non_sticky(mode: u32) -> bool {
+    (mode & 0o002) != 0 && (mode & 0o1000) == 0
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn is_trusted_system_uid(uid: u32, trusted_root_uid: Option<u32>) -> bool {
+    if uid == 0 {
+        return true;
+    }
+    #[cfg(target_os = "android")]
+    if uid == 1000 {
+        return true;
+    }
+    trusted_root_uid.is_some_and(|root_uid| uid == root_uid)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn is_safe_system_dir_metadata(meta: &std::fs::Metadata, trusted_root_uid: Option<u32>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.file_type().is_dir()
+        && !meta.file_type().is_symlink()
+        && is_trusted_system_uid(meta.uid(), trusted_root_uid)
+        && !is_world_writable_non_sticky(meta.mode())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn is_safe_system_symlink_metadata(
+    meta: &std::fs::Metadata,
+    trusted_root_uid: Option<u32>,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.file_type().is_symlink() && is_trusted_system_uid(meta.uid(), trusted_root_uid)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn resolve_unix_system_symlink_target_rel(
+    prefix_comps: &[std::ffi::OsString],
+    target: &std::path::Path,
+    fs_root: &std::path::Path,
+) -> Option<Vec<std::ffi::OsString>> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    if target.as_os_str().as_bytes().contains(&0) {
+        return None;
+    }
+
+    let mut resolved: Vec<OsString> = Vec::new();
+    let tail: std::path::PathBuf;
+    let comps: std::path::Components<'_> = if target.is_relative() {
+        // Resolve relative symlink against its parent directory inside `fs_root`.
+        if let Some((_, parent_comps)) = prefix_comps.split_last() {
+            resolved.extend_from_slice(parent_comps);
+        }
+        target.components()
+    } else if fs_root == std::path::Path::new("/") {
+        tail = target.strip_prefix("/").ok()?.to_path_buf();
+        tail.components()
+    } else if let Ok(stripped) = target.strip_prefix(fs_root) {
+        tail = stripped.to_path_buf();
+        tail.components()
+    } else if let Ok(stripped) = target.strip_prefix("/") {
+        // Rebase OS-style absolute symlinks (e.g. `/var/home` or `/storage/emulated/0`)
+        // into the injected `fs_root` test seam without escaping `fs_root`.
+        tail = stripped.to_path_buf();
+        tail.components()
+    } else {
+        return None;
+    };
+
+    for comp in comps {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Reject `..` escaping above `fs_root`.
+                resolved.pop()?;
+            }
+            Component::Normal(seg) => resolved.push(seg.to_os_string()),
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+
+    if resolved.is_empty() || resolved == prefix_comps {
+        return None;
+    }
+    Some(resolved)
+}
+
 /// Normalizes Apple Signed System Volume (SSV) root symlinks (`/var -> private/var`,
 /// `/tmp -> private/tmp`, `/etc -> private/etc`) under `fs_root` after verifying that the
 /// top-level symlink genuinely targets `private/<seg>` and both `private` and `private/<seg>`
-/// are real non-symlink directories (`29.65`, `30.8`).
+/// are real non-symlink directories owned by a trusted system UID with safe permissions (`29.65`, `30.8`, `31.10`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn normalize_darwin_system_root_path(
     path: &std::path::Path,
@@ -95,23 +185,51 @@ pub fn normalize_darwin_system_root_path(
     let private_parent = fs_root.join("private");
     let private_target = private_parent.join(first_str);
 
-    let is_expected_ssv_link = root_link
-        .symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
+    let Ok(link_meta) = root_link.symlink_metadata() else {
+        return path.to_path_buf();
+    };
+    let Ok(private_meta) = private_parent.symlink_metadata() else {
+        return path.to_path_buf();
+    };
+    let Ok(target_meta) = private_target.symlink_metadata() else {
+        return path.to_path_buf();
+    };
+
+    #[cfg(unix)]
+    let (link_safe, private_safe, target_safe) = {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(fs_root_meta) = fs_root.symlink_metadata() else {
+            return path.to_path_buf();
+        };
+        if !fs_root_meta.file_type().is_dir() || fs_root_meta.file_type().is_symlink() {
+            return path.to_path_buf();
+        }
+        let trusted_root_uid = if fs_root == Path::new("/") {
+            None
+        } else {
+            Some(fs_root_meta.uid())
+        };
+        (
+            is_safe_system_symlink_metadata(&link_meta, trusted_root_uid),
+            is_safe_system_dir_metadata(&private_meta, trusted_root_uid),
+            is_safe_system_dir_metadata(&target_meta, trusted_root_uid),
+        )
+    };
+    #[cfg(not(unix))]
+    let (link_safe, private_safe, target_safe) = (
+        link_meta.file_type().is_symlink(),
+        private_meta.file_type().is_dir() && !private_meta.file_type().is_symlink(),
+        target_meta.file_type().is_dir() && !target_meta.file_type().is_symlink(),
+    );
+
+    let is_expected_ssv_link = link_safe
         && std::fs::read_link(&root_link)
             .map(|target| {
                 target == Path::new("private").join(first_str) || target == private_target
             })
             .unwrap_or(false)
-        && private_parent
-            .symlink_metadata()
-            .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
-            .unwrap_or(false)
-        && private_target
-            .symlink_metadata()
-            .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
-            .unwrap_or(false);
+        && private_safe
+        && target_safe;
 
     if !is_expected_ssv_link {
         return path.to_path_buf();
@@ -124,17 +242,217 @@ pub fn normalize_darwin_system_root_path(
     rewritten
 }
 
+/// Normalizes Unix/Linux/Android system and mount-point ancestor symlinks (such as ostree
+/// `/home -> var/home`, `/var/roothome`, `/tmp`, `/var`, `/etc`, `/opt`, `/mnt`, `/media`,
+/// `/run/media`, and Android `/sdcard -> /storage/self/primary -> /storage/emulated/0`) under
+/// `fs_root` after verifying that both the symlink prefix and every directory in the resolved
+/// target chain pass strict ownership (`uid == 0`, or `0 | 1000` on Android, or `fs_root` owner
+/// in injected test roots) and non-sticky world-writable (`(mode & 0o002) != 0 && (mode & 0o1000) == 0`)
+/// checks (`31.10`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn normalize_unix_system_root_path(
+    path: &std::path::Path,
+    fs_root: &std::path::Path,
+) -> std::path::PathBuf {
+    #[cfg(not(unix))]
+    {
+        let _ = fs_root;
+        return path.to_path_buf();
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::fs::MetadataExt;
+        use std::path::{Component, Path, PathBuf};
+
+        const MAX_SYSTEM_SYMLINK_HOPS: usize = 4;
+        const ALLOWED_SYSTEM_PREFIXES: &[&[&str]] = &[
+            &["home"],
+            &["root"],
+            &["var"],
+            &["tmp"],
+            &["etc"],
+            &["opt"],
+            &["mnt"],
+            &["media"],
+            &["sdcard"],
+            &["var", "roothome"],
+            &["var", "home"],
+            &["var", "tmp"],
+            &["run", "media"],
+            &["mnt", "sdcard"],
+            &["storage", "self", "primary"],
+        ];
+
+        let Ok(rel) = path.strip_prefix(fs_root) else {
+            return path.to_path_buf();
+        };
+
+        let mut cur_rel: Vec<OsString> = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) => cur_rel.push(seg.to_os_string()),
+                Component::CurDir => {}
+                Component::ParentDir | Component::Prefix(_) | Component::RootDir => {
+                    return path.to_path_buf();
+                }
+            }
+        }
+        if cur_rel.is_empty() {
+            return path.to_path_buf();
+        }
+
+        let Ok(fs_root_meta) = std::fs::symlink_metadata(fs_root) else {
+            return path.to_path_buf();
+        };
+        if !fs_root_meta.file_type().is_dir() || fs_root_meta.file_type().is_symlink() {
+            return path.to_path_buf();
+        }
+        let trusted_root_uid = if fs_root == Path::new("/") {
+            None
+        } else {
+            Some(fs_root_meta.uid())
+        };
+
+        let is_allowed_prefix = |comps: &[OsString]| -> bool {
+            ALLOWED_SYSTEM_PREFIXES.iter().any(|prefix| {
+                prefix.len() == comps.len() && prefix.iter().zip(comps).all(|(p, c)| c == *p)
+            })
+        };
+        let has_prefix_candidate = |comps: &[OsString]| -> bool {
+            ALLOWED_SYSTEM_PREFIXES.iter().any(|prefix| {
+                prefix.len() >= comps.len()
+                    && prefix[..comps.len()]
+                        .iter()
+                        .zip(comps)
+                        .all(|(p, c)| c == *p)
+            })
+        };
+
+        let mut rewrote_any = false;
+        let mut hops = 0usize;
+        let mut verified_target_depth = 0usize;
+
+        while hops < MAX_SYSTEM_SYMLINK_HOPS {
+            let max_prefix_len = cur_rel.len().min(3);
+            let mut matched_symlink_len: Option<usize> = None;
+
+            let mut probe = fs_root.to_path_buf();
+            for prefix_len in 1..=max_prefix_len {
+                if !has_prefix_candidate(&cur_rel[..prefix_len]) {
+                    break;
+                }
+                probe.push(&cur_rel[prefix_len - 1]);
+                let Ok(meta) = std::fs::symlink_metadata(&probe) else {
+                    break;
+                };
+                if meta.file_type().is_symlink() {
+                    if is_allowed_prefix(&cur_rel[..prefix_len])
+                        && is_safe_system_symlink_metadata(&meta, trusted_root_uid)
+                    {
+                        matched_symlink_len = Some(prefix_len);
+                    } else {
+                        return path.to_path_buf();
+                    }
+                    break;
+                }
+                if !meta.file_type().is_dir() {
+                    break;
+                }
+                if !is_safe_system_dir_metadata(&meta, trusted_root_uid) {
+                    return path.to_path_buf();
+                }
+            }
+
+            let Some(sym_len) = matched_symlink_len else {
+                break;
+            };
+
+            let sym_path: PathBuf = std::iter::once(fs_root.as_os_str())
+                .chain(cur_rel[..sym_len].iter().map(|s| s.as_os_str()))
+                .collect();
+            let Ok(target) = std::fs::read_link(&sym_path) else {
+                return path.to_path_buf();
+            };
+            let Some(target_rel) =
+                resolve_unix_system_symlink_target_rel(&cur_rel[..sym_len], &target, fs_root)
+            else {
+                return path.to_path_buf();
+            };
+
+            let mut next_rel = Vec::with_capacity(target_rel.len() + (cur_rel.len() - sym_len));
+            next_rel.extend(target_rel.iter().cloned());
+            next_rel.extend_from_slice(&cur_rel[sym_len..]);
+
+            verified_target_depth =
+                verified_target_depth.saturating_sub(sym_len) + target_rel.len();
+            cur_rel = next_rel;
+            rewrote_any = true;
+            hops += 1;
+        }
+
+        if !rewrote_any || hops >= MAX_SYSTEM_SYMLINK_HOPS {
+            return path.to_path_buf();
+        }
+
+        let mut check_dir = fs_root.to_path_buf();
+        for comp in &cur_rel[..verified_target_depth.min(cur_rel.len())] {
+            check_dir.push(comp);
+            let Ok(meta) = std::fs::symlink_metadata(&check_dir) else {
+                return path.to_path_buf();
+            };
+            if !is_safe_system_dir_metadata(&meta, trusted_root_uid) {
+                return path.to_path_buf();
+            }
+        }
+
+        let mut rewritten = fs_root.to_path_buf();
+        for comp in cur_rel {
+            rewritten.push(comp);
+        }
+        rewritten
+    }
+}
+
 /// Normalizes OS-managed root symlinks on the active target platform (`/var`, `/tmp`, `/etc`
-/// on macOS/iOS; no-op on Linux, Windows, and Android).
+/// on macOS/iOS; root-owned system and mount-point symlinks on Linux/Android/Unix; no-op on Windows).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn normalize_platform_system_root_path(path: &std::path::Path) -> std::path::PathBuf {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        return normalize_darwin_system_root_path(path, std::path::Path::new("/"));
+        normalize_darwin_system_root_path(path, std::path::Path::new("/"))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    {
+        normalize_unix_system_root_path(path, std::path::Path::new("/"))
+    }
+    #[cfg(not(unix))]
     {
         path.to_path_buf()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum SystemRootMode<'a> {
+    Platform,
+    Darwin(&'a std::path::Path),
+    UnixSystem(&'a std::path::Path),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn normalize_with_mode(path: &std::path::Path, mode: SystemRootMode<'_>) -> std::path::PathBuf {
+    match mode {
+        SystemRootMode::Platform => normalize_platform_system_root_path(path),
+        SystemRootMode::Darwin(fs_root) => normalize_darwin_system_root_path(path, fs_root),
+        SystemRootMode::UnixSystem(fs_root) => {
+            let inner = normalize_unix_system_root_path(path, fs_root);
+            if fs_root == std::path::Path::new("/") {
+                inner
+            } else {
+                normalize_platform_system_root_path(&inner)
+            }
+        }
     }
 }
 
@@ -172,6 +490,30 @@ pub fn validate_downloads_dir_path_with_darwin_root(
     raw: &str,
     darwin_fs_root: Option<&std::path::Path>,
 ) -> Result<String, S3nomiError> {
+    let mode = match darwin_fs_root {
+        Some(fs_root) => SystemRootMode::Darwin(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    validate_downloads_dir_path_with_mode(raw, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_downloads_dir_path_with_system_root(
+    raw: &str,
+    system_fs_root: Option<&std::path::Path>,
+) -> Result<String, S3nomiError> {
+    let mode = match system_fs_root {
+        Some(fs_root) => SystemRootMode::UnixSystem(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    validate_downloads_dir_path_with_mode(raw, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_downloads_dir_path_with_mode(
+    raw: &str,
+    mode: SystemRootMode<'_>,
+) -> Result<String, S3nomiError> {
     use std::path::{Component, Path, PathBuf};
 
     let trimmed = raw.trim();
@@ -192,10 +534,7 @@ pub fn validate_downloads_dir_path_with_darwin_root(
     }
 
     let raw_path = Path::new(trimmed);
-    let normalized_p = match darwin_fs_root {
-        Some(fs_root) => normalize_darwin_system_root_path(raw_path, fs_root),
-        None => normalize_platform_system_root_path(raw_path),
-    };
+    let normalized_p = normalize_with_mode(raw_path, mode);
 
     let mut cur = PathBuf::new();
     for comp in normalized_p.components() {
@@ -245,7 +584,7 @@ pub fn validate_downloads_dir_path_with_darwin_root(
     Ok(normalized_p.to_string_lossy().to_string())
 }
 
-/// Walks every component of `file_path` (after Apple SSV root normalization), rejecting
+/// Walks every component of `file_path` (after platform/system root normalization), rejecting
 /// `..` segments, null bytes, trailing directory slashes, Windows ADS/DOS-device components,
 /// symlinks at any ancestor or leaf, non-directory ancestors, directory leaves, and
 /// existing files when `overwrite == false`.
@@ -254,7 +593,7 @@ pub fn verify_path_no_symlinks(
     file_path: &std::path::Path,
     overwrite: bool,
 ) -> Result<(), S3nomiError> {
-    verify_path_no_symlinks_with_darwin_root(file_path, overwrite, None)
+    verify_path_no_symlinks_with_mode(file_path, overwrite, SystemRootMode::Platform)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -262,6 +601,32 @@ pub fn verify_path_no_symlinks_with_darwin_root(
     file_path: &std::path::Path,
     overwrite: bool,
     darwin_fs_root: Option<&std::path::Path>,
+) -> Result<(), S3nomiError> {
+    let mode = match darwin_fs_root {
+        Some(fs_root) => SystemRootMode::Darwin(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    verify_path_no_symlinks_with_mode(file_path, overwrite, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_path_no_symlinks_with_system_root(
+    file_path: &std::path::Path,
+    overwrite: bool,
+    system_fs_root: Option<&std::path::Path>,
+) -> Result<(), S3nomiError> {
+    let mode = match system_fs_root {
+        Some(fs_root) => SystemRootMode::UnixSystem(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    verify_path_no_symlinks_with_mode(file_path, overwrite, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn verify_path_no_symlinks_with_mode(
+    file_path: &std::path::Path,
+    overwrite: bool,
+    mode: SystemRootMode<'_>,
 ) -> Result<(), S3nomiError> {
     use std::path::{Component, PathBuf};
 
@@ -283,10 +648,7 @@ pub fn verify_path_no_symlinks_with_darwin_root(
         }
     }
 
-    let normalized = match darwin_fs_root {
-        Some(fs_root) => normalize_darwin_system_root_path(file_path, fs_root),
-        None => normalize_platform_system_root_path(file_path),
-    };
+    let normalized = normalize_with_mode(file_path, mode);
     let scan_path = normalized.as_path();
 
     let _ = scan_path
@@ -373,6 +735,28 @@ pub fn prepare_canonical_parent_and_leaf(
     file_path: &std::path::Path,
     overwrite: bool,
 ) -> Result<std::path::PathBuf, S3nomiError> {
+    prepare_canonical_parent_and_leaf_with_mode(file_path, overwrite, SystemRootMode::Platform)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prepare_canonical_parent_and_leaf_with_system_root(
+    file_path: &std::path::Path,
+    overwrite: bool,
+    system_fs_root: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let mode = match system_fs_root {
+        Some(fs_root) => SystemRootMode::UnixSystem(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    prepare_canonical_parent_and_leaf_with_mode(file_path, overwrite, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_canonical_parent_and_leaf_with_mode(
+    file_path: &std::path::Path,
+    overwrite: bool,
+    mode: SystemRootMode<'_>,
+) -> Result<std::path::PathBuf, S3nomiError> {
     use std::path::{Component, Path, PathBuf};
 
     if let Some(raw_s) = file_path.to_str() {
@@ -393,7 +777,7 @@ pub fn prepare_canonical_parent_and_leaf(
         }
     }
 
-    let normalized = normalize_platform_system_root_path(file_path);
+    let normalized = normalize_with_mode(file_path, mode);
     let scan_path = normalized.as_path();
 
     let file_name = scan_path
@@ -497,8 +881,8 @@ pub fn prepare_canonical_parent_and_leaf(
     })?;
 
     let resolved_target = canonical_parent.join(file_name);
-    verify_path_no_symlinks(&resolved_target, overwrite)?;
-    verify_path_no_symlinks(scan_path, overwrite)?;
+    verify_path_no_symlinks_with_mode(&resolved_target, overwrite, mode)?;
+    verify_path_no_symlinks_with_mode(scan_path, overwrite, mode)?;
 
     Ok(resolved_target)
 }
@@ -509,6 +893,28 @@ pub fn prepare_canonical_parent_and_leaf(
 pub fn validate_and_prepare_download_target(
     target_path: &str,
     overwrite: bool,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    validate_and_prepare_download_target_with_mode(target_path, overwrite, SystemRootMode::Platform)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_and_prepare_download_target_with_system_root(
+    target_path: &str,
+    overwrite: bool,
+    system_fs_root: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let mode = match system_fs_root {
+        Some(fs_root) => SystemRootMode::UnixSystem(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    validate_and_prepare_download_target_with_mode(target_path, overwrite, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_and_prepare_download_target_with_mode(
+    target_path: &str,
+    overwrite: bool,
+    mode: SystemRootMode<'_>,
 ) -> Result<std::path::PathBuf, S3nomiError> {
     if target_path.trim().is_empty() {
         return Err(S3nomiError::filesystem_security(
@@ -532,8 +938,8 @@ pub fn validate_and_prepare_download_target(
     }
 
     let file_path = std::path::Path::new(target_path);
-    verify_path_no_symlinks(file_path, overwrite)?;
-    let resolved_target = prepare_canonical_parent_and_leaf(file_path, overwrite)?;
+    verify_path_no_symlinks_with_mode(file_path, overwrite, mode)?;
+    let resolved_target = prepare_canonical_parent_and_leaf_with_mode(file_path, overwrite, mode)?;
 
     if !overwrite {
         match std::fs::symlink_metadata(&resolved_target) {
@@ -651,14 +1057,14 @@ fn open_nofollow_read_fd(
     Ok((file, fd_meta))
 }
 
-/// Opens a regular local file for reading with Apple SSV root normalization, component-by-component
+/// Opens a regular local file for reading with platform/system root normalization, component-by-component
 /// symlink and Windows ADS/DOS-device rejection, `O_NOFOLLOW`, and Unix `(dev, ino)` TOCTOU verification.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_verified_regular_file_read(
     file_path: &str,
     max_bytes: u64,
 ) -> Result<(std::fs::File, u64), S3nomiError> {
-    open_verified_regular_file_read_with_darwin_root(file_path, max_bytes, None)
+    open_verified_regular_file_read_with_mode(file_path, max_bytes, SystemRootMode::Platform)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -666,6 +1072,32 @@ pub fn open_verified_regular_file_read_with_darwin_root(
     file_path: &str,
     max_bytes: u64,
     darwin_fs_root: Option<&std::path::Path>,
+) -> Result<(std::fs::File, u64), S3nomiError> {
+    let mode = match darwin_fs_root {
+        Some(fs_root) => SystemRootMode::Darwin(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    open_verified_regular_file_read_with_mode(file_path, max_bytes, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_verified_regular_file_read_with_system_root(
+    file_path: &str,
+    max_bytes: u64,
+    system_fs_root: Option<&std::path::Path>,
+) -> Result<(std::fs::File, u64), S3nomiError> {
+    let mode = match system_fs_root {
+        Some(fs_root) => SystemRootMode::UnixSystem(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    open_verified_regular_file_read_with_mode(file_path, max_bytes, mode)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_verified_regular_file_read_with_mode(
+    file_path: &str,
+    max_bytes: u64,
+    mode: SystemRootMode<'_>,
 ) -> Result<(std::fs::File, u64), S3nomiError> {
     use std::path::{Component, Path, PathBuf};
 
@@ -687,10 +1119,7 @@ pub fn open_verified_regular_file_read_with_darwin_root(
     }
 
     let raw_path = Path::new(raw_label);
-    let normalized = match darwin_fs_root {
-        Some(fs_root) => normalize_darwin_system_root_path(raw_path, fs_root),
-        None => normalize_platform_system_root_path(raw_path),
-    };
+    let normalized = normalize_with_mode(raw_path, mode);
     let path = normalized.as_path();
 
     let mut cur = PathBuf::new();
@@ -1184,8 +1613,34 @@ pub fn commit_part_file_to_target(
     overwrite: bool,
     remove_part_on_already_exists: bool,
 ) -> Result<(), S3nomiError> {
-    if let Err(e) = verify_path_no_symlinks(resolved_target, overwrite)
-        .and_then(|()| verify_path_no_symlinks(original_file_path, overwrite))
+    commit_part_file_to_target_with_system_root(
+        temp_path,
+        resolved_target,
+        original_file_path,
+        overwrite,
+        remove_part_on_already_exists,
+        None,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn commit_part_file_to_target_with_system_root(
+    temp_path: &std::path::Path,
+    resolved_target: &std::path::Path,
+    original_file_path: &std::path::Path,
+    overwrite: bool,
+    remove_part_on_already_exists: bool,
+    system_fs_root: Option<&std::path::Path>,
+) -> Result<(), S3nomiError> {
+    if let Err(e) =
+        verify_path_no_symlinks_with_system_root(resolved_target, overwrite, system_fs_root)
+            .and_then(|()| {
+                verify_path_no_symlinks_with_system_root(
+                    original_file_path,
+                    overwrite,
+                    system_fs_root,
+                )
+            })
     {
         if remove_part_on_already_exists || e.code != S3nomiErrorCode::AlreadyExists {
             let _ = std::fs::remove_file(temp_path);
@@ -1372,18 +1827,29 @@ impl AtomicPartFile {
 
     /// Commits the staged `.part` file to `resolved_target`, removing `.part` on error.
     pub fn commit_to_target(
-        mut self,
+        self,
         resolved_target: &std::path::Path,
         original_file_path: &std::path::Path,
         overwrite: bool,
     ) -> Result<(), S3nomiError> {
+        self.commit_to_target_with_system_root(resolved_target, original_file_path, overwrite, None)
+    }
+
+    pub fn commit_to_target_with_system_root(
+        mut self,
+        resolved_target: &std::path::Path,
+        original_file_path: &std::path::Path,
+        overwrite: bool,
+        system_fs_root: Option<&std::path::Path>,
+    ) -> Result<(), S3nomiError> {
         self.sync_and_close()?;
-        commit_part_file_to_target(
+        commit_part_file_to_target_with_system_root(
             &self.temp_path,
             resolved_target,
             original_file_path,
             overwrite,
             true,
+            system_fs_root,
         )?;
         self.committed = true;
         Ok(())
@@ -1455,6 +1921,16 @@ pub fn sweep_stale_part_files_at(
     max_age: std::time::Duration,
     now: std::time::SystemTime,
 ) -> Result<usize, S3nomiError> {
+    sweep_stale_part_files_at_with_system_root(dir, max_age, now, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sweep_stale_part_files_at_with_system_root(
+    dir: &std::path::Path,
+    max_age: std::time::Duration,
+    now: std::time::SystemTime,
+    system_fs_root: Option<&std::path::Path>,
+) -> Result<usize, S3nomiError> {
     use std::path::{Component, PathBuf};
 
     if dir.as_os_str().is_empty() {
@@ -1476,7 +1952,11 @@ pub fn sweep_stale_part_files_at(
         }
     }
 
-    let normalized = normalize_platform_system_root_path(dir);
+    let mode = match system_fs_root {
+        Some(fs_root) => SystemRootMode::UnixSystem(fs_root),
+        None => SystemRootMode::Platform,
+    };
+    let normalized = normalize_with_mode(dir, mode);
     let mut cur = PathBuf::new();
     for comp in normalized.components() {
         match comp {
@@ -1975,6 +2455,366 @@ mod tests {
             assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
         }
 
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unix_system_ostree_mount_point_normalization_and_safety_guards() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::path::Path;
+        use std::time::{Duration, SystemTime};
+
+        // Direct UID / mode helper checks for real-root (`trusted_root_uid == None`) enforcement.
+        assert!(is_trusted_system_uid(0, None));
+        #[cfg(not(target_os = "android"))]
+        assert!(!is_trusted_system_uid(1000, None));
+        #[cfg(target_os = "android")]
+        assert!(is_trusted_system_uid(1000, None));
+        assert!(!is_trusted_system_uid(1023, None));
+        assert!(is_world_writable_non_sticky(0o40777));
+        assert!(!is_world_writable_non_sticky(0o41777));
+        assert!(!is_world_writable_non_sticky(0o40755));
+
+        let sandbox = normalize_platform_system_root_path(&unique_test_sandbox("unix_sys_root"));
+
+        // 1. Ostree relative `/home -> var/home` across full file/download/part/sweep lifecycle
+        let rel_root = sandbox.join("ostree_rel");
+        let rel_var_home_alice_dl = rel_root.join("var/home/alice/Downloads");
+        std::fs::create_dir_all(&rel_var_home_alice_dl).unwrap();
+        symlink(Path::new("var/home"), rel_root.join("home")).unwrap();
+
+        let alice_dl_via_home = rel_root.join("home/alice/Downloads");
+        let validated_dl = validate_downloads_dir_path_with_system_root(
+            &alice_dl_via_home.to_string_lossy(),
+            Some(&rel_root),
+        )
+        .expect("ostree /home -> var/home Downloads dir must validate");
+        assert_eq!(
+            Path::new(&validated_dl),
+            rel_var_home_alice_dl.as_path(),
+            "Downloads dir should normalize to /var/home/alice/Downloads"
+        );
+
+        let target_via_home = alice_dl_via_home.join("nested/report.bin");
+        verify_path_no_symlinks_with_system_root(&target_via_home, false, Some(&rel_root))
+            .expect("verify_path_no_symlinks must accept ostree /home -> var/home");
+
+        let resolved_target = validate_and_prepare_download_target_with_system_root(
+            &target_via_home.to_string_lossy(),
+            false,
+            Some(&rel_root),
+        )
+        .expect("validate_and_prepare_download_target must create nested dir under /var/home");
+        let canonical_dl_nested =
+            std::fs::canonicalize(rel_var_home_alice_dl.join("nested")).unwrap();
+        assert_eq!(resolved_target, canonical_dl_nested.join("report.bin"));
+
+        let mut part = AtomicPartFile::create_sibling(&canonical_dl_nested, &target_via_home)
+            .expect("AtomicPartFile::create_sibling in ostree parent");
+        part.file_mut()
+            .unwrap()
+            .write_all(b"ostree-relative-ok")
+            .unwrap();
+        part.commit_to_target_with_system_root(
+            &resolved_target,
+            &target_via_home,
+            false,
+            Some(&rel_root),
+        )
+        .expect("commit_to_target must succeed under ostree /home -> var/home");
+        assert_eq!(
+            std::fs::read(&resolved_target).unwrap(),
+            b"ostree-relative-ok"
+        );
+
+        let (mut read_f, read_len) = open_verified_regular_file_read_with_system_root(
+            &target_via_home.to_string_lossy(),
+            1024 * 1024,
+            Some(&rel_root),
+        )
+        .expect("open_verified_regular_file_read must open file via ostree /home -> var/home");
+        assert_eq!(read_len, b"ostree-relative-ok".len() as u64);
+        let mut buf = Vec::new();
+        read_f.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"ostree-relative-ok");
+
+        // Stale `.s3nomi.part` sweep through `/home/alice/Downloads/...`
+        let now = SystemTime::now();
+        let old_mtime = now - Duration::from_secs(26 * 60 * 60);
+        let stale_part = alice_dl_via_home.join("nested/.stale.123.abcd.s3nomi.part");
+        {
+            let real_stale = rel_var_home_alice_dl.join("nested/.stale.123.abcd.s3nomi.part");
+            let f = std::fs::File::create(&real_stale).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+        let swept = sweep_stale_part_files_at_with_system_root(
+            stale_part.parent().unwrap(),
+            STALE_PART_FILE_MAX_AGE,
+            now,
+            Some(&rel_root),
+        )
+        .expect("sweep_stale_part_files_at must work through ostree /home -> var/home");
+        assert_eq!(swept, 1);
+
+        // 2. Ostree OS-style absolute `/home -> /var/home` under injected test root
+        let abs_root = sandbox.join("ostree_abs");
+        let abs_var_home_bob = abs_root.join("var/home/bob/Downloads");
+        std::fs::create_dir_all(&abs_var_home_bob).unwrap();
+        symlink(Path::new("/var/home"), abs_root.join("home")).unwrap();
+
+        let bob_dl = abs_root.join("home/bob/Downloads");
+        assert_eq!(
+            validate_downloads_dir_path_with_system_root(
+                &bob_dl.to_string_lossy(),
+                Some(&abs_root)
+            )
+            .unwrap(),
+            abs_var_home_bob.to_string_lossy()
+        );
+        let bob_file_real = abs_var_home_bob.join("notes.txt");
+        std::fs::write(&bob_file_real, b"ostree-absolute-ok").unwrap();
+        let bob_file_via_home = bob_dl.join("notes.txt");
+        let (_, bob_len) = open_verified_regular_file_read_with_system_root(
+            &bob_file_via_home.to_string_lossy(),
+            4096,
+            Some(&abs_root),
+        )
+        .expect("absolute /var/home symlink target under system_root must open");
+        assert_eq!(bob_len, b"ostree-absolute-ok".len() as u64);
+
+        // 3. Reject non-system user symlink inside `/home/user/evil_link/file` and leaf symlink (`O_NOFOLLOW`)
+        let outside_dir = sandbox.join("outside_secret");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let secret_file = outside_dir.join("secret.txt");
+        std::fs::write(&secret_file, b"TOP_SECRET").unwrap();
+
+        symlink(&outside_dir, rel_var_home_alice_dl.join("evil_link")).unwrap();
+        let evil_ancestor_path = alice_dl_via_home.join("evil_link/secret.txt");
+        assert_eq!(
+            verify_path_no_symlinks_with_system_root(&evil_ancestor_path, false, Some(&rel_root))
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(
+            open_verified_regular_file_read_with_system_root(
+                &evil_ancestor_path.to_string_lossy(),
+                4096,
+                Some(&rel_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        let leaf_sym = alice_dl_via_home.join("leaf_sym.txt");
+        symlink(&secret_file, rel_var_home_alice_dl.join("leaf_sym.txt")).unwrap();
+        assert_eq!(
+            open_verified_regular_file_read_with_system_root(
+                &leaf_sym.to_string_lossy(),
+                4096,
+                Some(&rel_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        // 4. Mount-point prefixes: `/mnt`, `/media`, `/run/media`, `/var/roothome`, `/tmp`, `/etc`,
+        //    and Android `/sdcard -> /storage/self/primary -> /storage/emulated/0`
+        let mount_root = sandbox.join("mounts");
+        std::fs::create_dir_all(mount_root.join("var/mnt/nas/bucket")).unwrap();
+        std::fs::create_dir_all(mount_root.join("run")).unwrap();
+        std::fs::create_dir_all(mount_root.join("var/run_media_real/bob/sd")).unwrap();
+        std::fs::create_dir_all(mount_root.join("var/home/root/dl")).unwrap();
+        std::fs::create_dir_all(mount_root.join("var/tmp_real/work")).unwrap();
+        std::fs::create_dir_all(mount_root.join("var/etc_real/s3nomi")).unwrap();
+        std::fs::create_dir_all(mount_root.join("storage/emulated/0/Download")).unwrap();
+        std::fs::create_dir_all(mount_root.join("storage/self")).unwrap();
+
+        symlink(Path::new("var/mnt"), mount_root.join("mnt")).unwrap();
+        symlink(Path::new("run/media"), mount_root.join("media")).unwrap();
+        symlink(
+            Path::new("/var/run_media_real"),
+            mount_root.join("run/media"),
+        )
+        .unwrap();
+        symlink(Path::new("home/root"), mount_root.join("var/roothome")).unwrap();
+        symlink(Path::new("var/tmp_real"), mount_root.join("tmp")).unwrap();
+        symlink(Path::new("var/etc_real"), mount_root.join("etc")).unwrap();
+        symlink(
+            Path::new("/storage/emulated/0"),
+            mount_root.join("storage/self/primary"),
+        )
+        .unwrap();
+        symlink(
+            Path::new("/storage/self/primary"),
+            mount_root.join("sdcard"),
+        )
+        .unwrap();
+
+        std::fs::write(mount_root.join("var/mnt/nas/bucket/a.bin"), b"mnt").unwrap();
+        std::fs::write(mount_root.join("var/run_media_real/bob/sd/b.bin"), b"media").unwrap();
+        std::fs::write(mount_root.join("var/home/root/dl/c.bin"), b"roothome").unwrap();
+        std::fs::write(mount_root.join("var/tmp_real/work/d.bin"), b"tmp").unwrap();
+        std::fs::write(mount_root.join("var/etc_real/s3nomi/e.bin"), b"etc").unwrap();
+        std::fs::write(
+            mount_root.join("storage/emulated/0/Download/f.bin"),
+            b"sdcard",
+        )
+        .unwrap();
+
+        for (p, expected_len) in [
+            (mount_root.join("mnt/nas/bucket/a.bin"), 3u64),
+            (mount_root.join("media/bob/sd/b.bin"), 5u64),
+            (mount_root.join("run/media/bob/sd/b.bin"), 5u64),
+            (mount_root.join("var/roothome/dl/c.bin"), 8u64),
+            (mount_root.join("tmp/work/d.bin"), 3u64),
+            (mount_root.join("etc/s3nomi/e.bin"), 3u64),
+            (mount_root.join("sdcard/Download/f.bin"), 6u64),
+        ] {
+            let (_, len) = open_verified_regular_file_read_with_system_root(
+                &p.to_string_lossy(),
+                4096,
+                Some(&mount_root),
+            )
+            .unwrap_or_else(|e| panic!("expected {} to succeed, got: {e:?}", p.display()));
+            assert_eq!(len, expected_len);
+        }
+
+        // Also verify direct 1-hop Android `/sdcard -> /storage/emulated/0`
+        let android_direct_root = sandbox.join("android_direct");
+        std::fs::create_dir_all(android_direct_root.join("storage/emulated/0/Download")).unwrap();
+        symlink(
+            Path::new("/storage/emulated/0"),
+            android_direct_root.join("sdcard"),
+        )
+        .unwrap();
+        std::fs::write(
+            android_direct_root.join("storage/emulated/0/Download/g.bin"),
+            b"sdcard-direct",
+        )
+        .unwrap();
+        let (_, sd_direct_len) = open_verified_regular_file_read_with_system_root(
+            &android_direct_root
+                .join("sdcard/Download/g.bin")
+                .to_string_lossy(),
+            4096,
+            Some(&android_direct_root),
+        )
+        .expect("1-hop Android /sdcard -> /storage/emulated/0 must succeed");
+        assert_eq!(sd_direct_len, b"sdcard-direct".len() as u64);
+
+        // User-created symlink under `/mnt` must still be rejected
+        symlink(&outside_dir, mount_root.join("var/mnt/evil_mount")).unwrap();
+        assert_eq!(
+            verify_path_no_symlinks_with_system_root(
+                &mount_root.join("mnt/evil_mount/secret.txt"),
+                false,
+                Some(&mount_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        // 5. World-writable target directory WITHOUT sticky bit (`0o777`) MUST BE REJECTED,
+        //    whereas sticky world-writable (`0o1777`, e.g. `/tmp`) MUST BE ACCEPTED.
+        let perm_root = sandbox.join("perm_check");
+        let perm_target = perm_root.join("var/tmp_target");
+        std::fs::create_dir_all(perm_target.join("sub")).unwrap();
+        std::fs::write(perm_target.join("sub/file.bin"), b"sticky-ok").unwrap();
+        symlink(Path::new("var/tmp_target"), perm_root.join("tmp")).unwrap();
+
+        std::fs::set_permissions(&perm_target, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            open_verified_regular_file_read_with_system_root(
+                &perm_root.join("tmp/sub/file.bin").to_string_lossy(),
+                4096,
+                Some(&perm_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity,
+            "non-sticky world-writable 0o777 target directory must be rejected"
+        );
+        assert_eq!(
+            validate_downloads_dir_path_with_system_root(
+                &perm_root.join("tmp/sub").to_string_lossy(),
+                Some(&perm_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        std::fs::set_permissions(&perm_target, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        let (_, sticky_len) = open_verified_regular_file_read_with_system_root(
+            &perm_root.join("tmp/sub/file.bin").to_string_lossy(),
+            4096,
+            Some(&perm_root),
+        )
+        .expect("sticky world-writable 0o1777 target directory (like /tmp) must be accepted");
+        assert_eq!(sticky_len, b"sticky-ok".len() as u64);
+
+        // Intermediate directory of a multi-component system symlink (`/var` for `/var/roothome`)
+        // that is non-sticky world-writable (`0o777`) MUST also be rejected.
+        let unsafe_parent_root = sandbox.join("unsafe_parent");
+        let unsafe_var_dir = unsafe_parent_root.join("var");
+        let safe_target_root = unsafe_parent_root.join("sysroot/roothome");
+        std::fs::create_dir_all(&unsafe_var_dir).unwrap();
+        std::fs::create_dir_all(&safe_target_root).unwrap();
+        std::fs::write(safe_target_root.join("note.txt"), b"blocked").unwrap();
+        symlink(&safe_target_root, unsafe_var_dir.join("roothome")).unwrap();
+        std::fs::set_permissions(&unsafe_var_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            open_verified_regular_file_read_with_system_root(
+                &unsafe_parent_root
+                    .join("var/roothome/note.txt")
+                    .to_string_lossy(),
+                4096,
+                Some(&unsafe_parent_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity,
+            "non-sticky world-writable intermediate /var parent must reject /var/roothome symlink"
+        );
+        let _ = std::fs::set_permissions(&unsafe_var_dir, std::fs::Permissions::from_mode(0o755));
+
+        // 6. Relative symlink escaping `system_root` (`../outside_secret`) and symlink cycle must be rejected
+        let escape_root = sandbox.join("escape_check");
+        std::fs::create_dir_all(&escape_root).unwrap();
+        symlink(Path::new("../outside_secret"), escape_root.join("home")).unwrap();
+        assert_eq!(
+            verify_path_no_symlinks_with_system_root(
+                &escape_root.join("home/secret.txt"),
+                false,
+                Some(&escape_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        let cycle_root = sandbox.join("cycle_check");
+        std::fs::create_dir_all(cycle_root.join("var")).unwrap();
+        symlink(Path::new("var/home"), cycle_root.join("home")).unwrap();
+        symlink(Path::new("../home"), cycle_root.join("var/home")).unwrap();
+        assert_eq!(
+            verify_path_no_symlinks_with_system_root(
+                &cycle_root.join("home/alice/file.txt"),
+                false,
+                Some(&cycle_root),
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        let _ = std::fs::set_permissions(&perm_target, std::fs::Permissions::from_mode(0o755));
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 }

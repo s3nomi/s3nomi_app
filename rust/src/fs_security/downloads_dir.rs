@@ -327,7 +327,9 @@ pub fn get_platform_downloads_dir() -> String {
                     std::path::Path::new("/data/user"),
                     std::path::Path::new("/data/data"),
                 ) {
-                    return android_dir.to_string_lossy().to_string();
+                    return super::normalize_platform_system_root_path(&android_dir)
+                        .to_string_lossy()
+                        .to_string();
                 }
             }
         }
@@ -357,7 +359,7 @@ pub fn get_platform_downloads_dir() -> String {
         let env_hp = std::env::var("HOMEPATH").ok();
         let os_home = dirs::home_dir();
         let cur_dir = std::env::current_dir().ok();
-        resolve_desktop_downloads_dir_fallback(
+        let resolved = resolve_desktop_downloads_dir_fallback(
             cfg!(windows),
             xdg_dl.as_deref(),
             os_dl.as_deref(),
@@ -367,9 +369,10 @@ pub fn get_platform_downloads_dir() -> String {
             env_hp.as_deref(),
             os_home.as_deref(),
             cur_dir.as_deref(),
-        )
-        .to_string_lossy()
-        .to_string()
+        );
+        super::normalize_platform_system_root_path(&resolved)
+            .to_string_lossy()
+            .to_string()
     }
 }
 
@@ -527,5 +530,54 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&fake_root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_desktop_downloads_dir_with_ostree_system_root_normalization() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "s3nomi_ostree_dl_unit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let norm_sandbox = super::super::normalize_platform_system_root_path(&sandbox);
+
+        let fake_root = norm_sandbox.join("ostree_root");
+        let real_dl = fake_root.join("var/home/alice/Downloads");
+        std::fs::create_dir_all(&real_dl).unwrap();
+        symlink(Path::new("var/home"), fake_root.join("home")).unwrap();
+
+        let fallback_via_home = resolve_desktop_downloads_dir_fallback(
+            false,
+            None,
+            None,
+            Some(&fake_root.join("home/alice").to_string_lossy()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            super::super::normalize_unix_system_root_path(&fallback_via_home, &fake_root),
+            real_dl
+        );
+        assert_eq!(
+            super::super::validate_downloads_dir_path_with_system_root(
+                &fallback_via_home.to_string_lossy(),
+                Some(&fake_root),
+            )
+            .unwrap(),
+            real_dl.to_string_lossy()
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 }
