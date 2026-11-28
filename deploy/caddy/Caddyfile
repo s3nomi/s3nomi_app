@@ -16,7 +16,9 @@ app.s3nomi.example.com {
 		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 	}
 
-	@entrypoints path / /index.html /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json
+	# Always revalidate HTML, bootstrap, un-hashed Dart/WASM entrypoints, and Service Worker scripts
+	# so redeploys take effect immediately (file_server retains ETag / Last-Modified for 304 Not Modified).
+	@entrypoints path / /index.html /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json /main.dart.js /main.dart.wasm /main.dart.mjs /pkg/rust_lib_s3nomi_app.js /pkg/rust_lib_s3nomi_app_bg.wasm
 	header @entrypoints Cache-Control "no-cache, must-revalidate"
 
 	try_files {path} /index.html

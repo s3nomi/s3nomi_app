@@ -1844,6 +1844,136 @@ void main() {
         reason: 'S3MockEngine CORS exposed headers must stay in lockstep with reverse-proxy configs',
       );
     });
+
+    test('Production Nginx and Caddy revalidate un-hashed Dart/WASM entrypoints and preserve Nginx entrypoint security headers', () {
+      final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
+      final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
+
+      const revalidatedAssetPaths = <String>[
+        '/index.html',
+        '/flutter_bootstrap.js',
+        '/flutter.js',
+        '/mini-coi.js',
+        '/flutter_service_worker.js',
+        '/manifest.json',
+        '/version.json',
+        '/main.dart.js',
+        '/main.dart.wasm',
+        '/main.dart.mjs',
+        '/pkg/rust_lib_s3nomi_app.js',
+        '/pkg/rust_lib_s3nomi_app_bg.wasm',
+      ];
+
+      // 1. Nginx: verify entrypoint `location ~*` regex matches every un-hashed
+      //    Dart/WASM/bootstrap asset, keeps ETag/Last-Modified enabled, and
+      //    re-declares all server-level security headers with `always`.
+      final nginxLower = nginxConf.toLowerCase();
+      expect(nginxLower, isNot(contains('etag off')));
+      expect(nginxLower, isNot(contains('if_modified_since off')));
+
+      final nginxLocationMatch = RegExp(
+        r'location\s+~\*\s+(\S+)\s*\{([\s\S]*?)\}',
+      ).firstMatch(nginxConf);
+      expect(
+        nginxLocationMatch,
+        isNotNull,
+        reason: 'Expected Nginx entrypoint regex location block in deploy/nginx/s3nomi.conf',
+      );
+      final nginxPattern = nginxLocationMatch!.group(1)!;
+      final nginxLocationBody = nginxLocationMatch.group(2)!;
+      final nginxMatcher = RegExp(nginxPattern, caseSensitive: false);
+      for (final assetPath in revalidatedAssetPaths) {
+        expect(
+          nginxMatcher.hasMatch(assetPath),
+          isTrue,
+          reason:
+              'Nginx entrypoint location regex ($nginxPattern) must match $assetPath',
+        );
+      }
+
+      final requiredHeaderPatterns = <String, RegExp>{
+        'Cross-Origin-Opener-Policy': RegExp(
+          r'add_header\s+Cross-Origin-Opener-Policy\s+"same-origin"\s+always;',
+        ),
+        'Cross-Origin-Embedder-Policy': RegExp(
+          r'add_header\s+Cross-Origin-Embedder-Policy\s+"require-corp"\s+always;',
+        ),
+        'Cross-Origin-Resource-Policy': RegExp(
+          r'add_header\s+Cross-Origin-Resource-Policy\s+"same-origin"\s+always;',
+        ),
+        'X-Content-Type-Options': RegExp(
+          r'add_header\s+X-Content-Type-Options\s+"nosniff"\s+always;',
+        ),
+        'Referrer-Policy': RegExp(
+          r'add_header\s+Referrer-Policy\s+"strict-origin-when-cross-origin"\s+always;',
+        ),
+        'Strict-Transport-Security': RegExp(
+          r'add_header\s+Strict-Transport-Security\s+"max-age=63072000; includeSubDomains; preload"\s+always;',
+        ),
+        'Cache-Control': RegExp(
+          r'add_header\s+Cache-Control\s+"no-cache, must-revalidate"\s+always;',
+        ),
+      };
+      for (final entry in requiredHeaderPatterns.entries) {
+        expect(
+          entry.value.hasMatch(nginxLocationBody),
+          isTrue,
+          reason:
+              'Nginx entrypoint location block must declare ${entry.key} with `always` so server-level add_header suppression does not drop security headers',
+        );
+      }
+
+      // Ensure static fallback `location /` in the web app server block does not
+      // declare partial `add_header` directives that would suppress server headers.
+      final nginxWebStaticFallback = RegExp(
+        r'location\s+/\s*\{\s*try_files\s+\$uri\s+\$uri/\s+/index\.html;\s*\}',
+      ).firstMatch(nginxConf);
+      expect(
+        nginxWebStaticFallback,
+        isNotNull,
+        reason: 'Expected static SPA fallback `location /` without partial add_header overrides',
+      );
+
+      // 2. Caddy: verify `@entrypoints` matcher covers `/` and every un-hashed
+      //    Dart/WASM/bootstrap asset with `Cache-Control "no-cache, must-revalidate"`,
+      //    while retaining HSTS, Referrer-Policy, and COI headers.
+      final caddyEntrypointsMatch = RegExp(r'@entrypoints\s+path\s+([^\n]+)')
+          .firstMatch(caddyConf);
+      expect(
+        caddyEntrypointsMatch,
+        isNotNull,
+        reason: 'Expected `@entrypoints path ...` matcher in deploy/caddy/Caddyfile',
+      );
+      final caddyPaths = caddyEntrypointsMatch!
+          .group(1)!
+          .trim()
+          .split(RegExp(r'\s+'))
+          .toSet();
+      expect(caddyPaths, contains('/'));
+      for (final assetPath in revalidatedAssetPaths) {
+        expect(
+          caddyPaths,
+          contains(assetPath),
+          reason: 'Caddy @entrypoints matcher missing $assetPath',
+        );
+      }
+      expect(
+        RegExp(
+          r'header\s+@entrypoints\s+Cache-Control\s+"no-cache, must-revalidate"',
+        ).hasMatch(caddyConf),
+        isTrue,
+      );
+      expect(
+        caddyConf,
+        contains('Referrer-Policy "strict-origin-when-cross-origin"'),
+      );
+      expect(
+        caddyConf,
+        contains(
+          'Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"',
+        ),
+      );
+    });
   });
 
   group('Native Platform Packaging, Manifests & Cargokit Hygiene', () {
