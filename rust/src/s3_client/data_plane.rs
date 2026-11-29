@@ -1,5 +1,6 @@
 use super::retry::{
-    read_bounded_body_checked, read_bounded_utf8_lossy_checked, RetryDecision, MAX_OBJECT_BYTES,
+    read_bounded_body_checked, read_bounded_utf8_lossy_checked, RetryDecision,
+    BUFFERED_OBJECT_LIMIT,
 };
 use super::types::{
     parse_s3nomi_commit_headers, resolve_206_total_object_size, validate_non_empty_bucket,
@@ -430,9 +431,9 @@ impl S3HttpClient {
             )));
         }
         let max_slice = end_inclusive.saturating_sub(start).saturating_add(1);
-        if max_slice > MAX_OBJECT_BYTES {
+        if max_slice > BUFFERED_OBJECT_LIMIT {
             return Err(S3nomiError::object_too_large_for_buffer(format!(
-                "Requested Range slice ({max_slice} bytes) exceeds limit {MAX_OBJECT_BYTES}"
+                "Requested Range slice ({max_slice} bytes) exceeds limit {BUFFERED_OBJECT_LIMIT}"
             )));
         }
         validate_non_empty_bucket(bucket)?;
@@ -528,11 +529,11 @@ impl S3HttpClient {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or(""),
                     );
-                    let full = match read_bounded_body_checked(
+                    let mut full = match read_bounded_body_checked(
                         resp,
                         attempt,
                         max_attempts,
-                        MAX_OBJECT_BYTES,
+                        BUFFERED_OBJECT_LIMIT,
                         16 << 20,
                         "Failed reading GET body",
                         |declared, cap| match declared {
@@ -555,9 +556,20 @@ impl S3HttpClient {
                         )));
                     }
                     let slice_end = (end_inclusive.saturating_add(1)).min(total_len) as usize;
-                    let sliced = full[start as usize..slice_end].to_vec();
+                    // In-place range extraction (`32.1`): `full` is a local owned `Vec<u8>` of up
+                    // to `BUFFERED_OBJECT_LIMIT` (64 MiB on `wasm32`). Allocating a *second*
+                    // `sliced` buffer (even fallibly) doubles the simultaneous live footprint to
+                    // 2x on the shared 256 MiB WASM heap. `copy_within` + `truncate` shifts the
+                    // requested window to offset 0 and releases the tail with zero new allocation,
+                    // keeping peak at 1x while transferring ownership of `full` out of this scope.
+                    full.copy_within(start as usize..slice_end, 0);
+                    // Scrub the shifted-out tail before truncating (`32.1` zeroize rule for
+                    // in-place compaction) so object-body remnants never remain in spare
+                    // capacity once `full` is handed out and later dropped.
+                    zeroize::Zeroize::zeroize(&mut full[slice_end - start as usize..]);
+                    full.truncate(slice_end - start as usize);
                     return RetryDecision::Done(RangeObjectResult {
-                        bytes: sliced,
+                        bytes: full,
                         total_object_size: total_len,
                         etag,
                     });
@@ -706,7 +718,7 @@ impl S3HttpClient {
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
-        let cap = max_bytes.clamp(1, MAX_OBJECT_BYTES);
+        let cap = max_bytes.clamp(1, BUFFERED_OBJECT_LIMIT);
         let client = self.http_client()?;
 
         self.execute_with_retry(
@@ -795,7 +807,7 @@ impl S3HttpClient {
                         resp,
                         attempt,
                         max_attempts,
-                        MAX_OBJECT_BYTES,
+                        BUFFERED_OBJECT_LIMIT,
                         64 << 20,
                         "Failed to read response body",
                         |declared, limit| match declared {

@@ -10,11 +10,41 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Hard cap on objects buffered in memory by `get_object` (1 GiB).
+/// Hard cap on objects buffered in memory by `get_object` on native targets (1 GiB).
 pub const MAX_OBJECT_BYTES: u64 = 1 << 30;
 
-/// Hard cap on control-plane XML/JSON/metrics HTTP bodies buffered in memory (256 MiB).
+/// Hard cap on control-plane XML/JSON/metrics HTTP bodies buffered in memory on native
+/// targets (256 MiB).
 pub const MAX_CONTROL_PLANE_BODY_BYTES: u64 = 256 << 20;
+
+/// `wasm32` control-plane body ceiling (32 MiB), enforced instead of
+/// `MAX_CONTROL_PLANE_BODY_BYTES` on `wasm32` because the hard-capped `256 MiB`
+/// (`4096` pages) shared `WebAssembly.Memory` (`tool/build_web_wasm.sh`) is simultaneously
+/// shared across 2–4 FRB Web Workers, the `64 MiB` Argon2id KDF arena, `BucketCatalogStore`,
+/// `S3nomiPayload` buffers, and concurrent `8 MiB` transfer chunk frames (`32.1`).
+pub const MAX_WASM_CONTROL_PLANE_BODY_BYTES: u64 = 32 << 20;
+
+/// `wasm32` ceiling for a single fully buffered object response (64 MiB), enforced instead of
+/// `MAX_OBJECT_BYTES` on `wasm32` so a large buffered `GET` returns a clean
+/// `ObjectTooLargeForBuffer` error rather than exhausting the shared WASM heap and trapping
+/// the Web Worker under `panic = "abort"` (`32.1`).
+pub const MAX_WASM_BUFFERED_OBJECT_BYTES: u64 = 64 << 20;
+
+/// Target-aware control-plane body ceiling: `MAX_WASM_CONTROL_PLANE_BODY_BYTES` (`32 MiB`) on
+/// `wasm32`, `MAX_CONTROL_PLANE_BODY_BYTES` (`256 MiB`) elsewhere (`32.1`).
+pub const CONTROL_PLANE_BODY_LIMIT: u64 = if cfg!(target_arch = "wasm32") {
+    MAX_WASM_CONTROL_PLANE_BODY_BYTES
+} else {
+    MAX_CONTROL_PLANE_BODY_BYTES
+};
+
+/// Target-aware fully buffered object ceiling: `MAX_WASM_BUFFERED_OBJECT_BYTES` (`64 MiB`) on
+/// `wasm32`, `MAX_OBJECT_BYTES` (`1 GiB`) elsewhere (`32.1`).
+pub const BUFFERED_OBJECT_LIMIT: u64 = if cfg!(target_arch = "wasm32") {
+    MAX_WASM_BUFFERED_OBJECT_BYTES
+} else {
+    MAX_OBJECT_BYTES
+};
 
 /// Default total wall-clock timeout for lightweight control-plane S3 requests
 /// (`ListBuckets`, `ListObjectsV2`, `HeadObject`, `DeleteObject`, `GET /_s3nomi/manifest/{bucket}`).
@@ -34,10 +64,51 @@ pub const DEFAULT_METRICS_TIMEOUT: Duration = Duration::from_secs(5);
 /// timeouts upward for large payloads so 100 MiB–1 GiB transfers do not abort mid-stream.
 pub const MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC: u64 = 512 * 1024;
 
+/// Fixed read window used by `read_bounded_body_checked` (`32.1`) so buffered-body growth is
+/// driven exclusively by fallible `Vec::try_reserve` calls instead of `read_to_end`'s
+/// infallible doubling strategy (an allocator OOM mid-growth is a `panic = "abort"`
+/// `unreachable` trap on `wasm32`).
+const BOUNDED_READ_CHUNK_BYTES: usize = 64 * 1024;
+
 pub(crate) enum RetryDecision<T> {
     Done(T),
     Retry,
     Fail(S3nomiError),
+}
+
+/// Returns `true` when the response body is NOT transparently decompressed by the transport
+/// (i.e. `Content-Encoding` is absent or `identity`). Wire-vs-decoded sign-trichotomy (`32.1`):
+/// `Content-Length` is the *compressed wire* size whenever a non-identity `Content-Encoding`
+/// (gzip / br / zstd) is in effect — browsers (XHR) and decompressing HTTP stacks transparently
+/// decode, so the decoded byte count `D` legitimately differs from the wire metadata `M` in BOTH
+/// directions (`D > M` for typical compression, `D < M` for tiny payloads where the compression
+/// framing overhead exceeds the savings). Enforcing `D < M` as truncation under a non-identity
+/// `Content-Encoding` falsely rejects perfectly complete responses, so lower-bound completeness
+/// checks are only sound for identity bodies; upper-bound ceiling checks remain valid in every
+/// regime.
+pub(crate) fn wire_completeness_checkable(headers: &HeaderMap) -> bool {
+    // Native targets compile `reqwest` with `default-features = false` (NO gzip/brotli/zstd
+    // decompression), so the body handed to us is the RAW WIRE stream: `D == M` regime even when
+    // a non-identity `Content-Encoding` header is present. Skipping the `D < M` completeness check
+    // on native would let a truncated encoded response pass as complete — a truncation-bypass
+    // security regression — so completeness is ALWAYS checkable off `wasm32`.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = headers;
+        true
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        headers
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| {
+                let s = s.trim().to_ascii_lowercase();
+                !s.is_empty() && s != "identity"
+            })
+            .map(|encoded| !encoded)
+            .unwrap_or(true)
+    }
 }
 
 /// Reads an HTTP response body up to `max_bytes`, bounding initial `Vec::with_capacity`
@@ -58,6 +129,9 @@ where
     F: Fn(Option<u64>, u64) -> String,
 {
     let declared = resp.content_length();
+    // Wire-vs-decoded sign-trichotomy (`32.1`): see `wire_completeness_checkable` — the
+    // lower-bound `D < M` completeness check below is only sound for identity bodies.
+    let completeness_checkable = wire_completeness_checkable(resp.headers());
     if let Some(len) = declared {
         if len > max_bytes {
             return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(too_large_msg(
@@ -71,39 +145,80 @@ where
         .unwrap_or(0)
         .min(max_bytes)
         .min(max_prealloc_bytes as u64) as usize;
-    let mut buf = Vec::with_capacity(prealloc);
+    // Fallible preallocation (`32.1`): on `wasm32` an infallible `Vec::with_capacity` OOM is a
+    // `panic = "abort"` `unreachable` trap inside a Web Worker holding `dlmalloc`/session locks,
+    // permanently deadlocking the tab. `try_reserve_exact` converts allocator pressure into a
+    // clean `ObjectTooLargeForBuffer` error instead.
+    let mut buf: Vec<u8> = Vec::new();
+    if prealloc > 0 && buf.try_reserve_exact(prealloc).is_err() {
+        return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(too_large_msg(
+            declared, max_bytes,
+        )));
+    }
 
-    match resp.take(max_bytes.saturating_add(1)).read_to_end(&mut buf) {
-        Ok(_) => {
-            if (buf.len() as u64) > max_bytes {
-                return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(
-                    too_large_msg(None, max_bytes),
-                ));
-            }
-            if let Some(expected_len) = declared {
-                if (buf.len() as u64) < expected_len {
-                    if attempt < max_attempts {
-                        return RetryDecision::Retry;
-                    }
-                    return RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
-                        "Incomplete response body: received {} of {} bytes",
-                        buf.len(),
-                        expected_len
-                    )));
+    // Bounded, fallible growth loop (`32.1`): `Read::read_to_end` grows the `Vec` infallibly
+    // with a doubling strategy, so a missing/undersized `Content-Length` preallocation followed
+    // by a long streamed body performs multiple infallible reallocations. Under `panic = "abort"`
+    // on `wasm32` any allocation failure mid-growth is an `unreachable` trap inside the Web
+    // Worker holding `dlmalloc`/session locks. Reading through a fixed 64 KiB window and
+    // `try_reserve`-ing before each extend converts allocator pressure into a clean
+    // `ObjectTooLargeForBuffer` error instead.
+    let mut stream = resp.take(max_bytes.saturating_add(1));
+    let mut chunk: Vec<u8> = Vec::new();
+    if chunk.try_reserve_exact(BOUNDED_READ_CHUNK_BYTES).is_err() {
+        return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(too_large_msg(
+            declared, max_bytes,
+        )));
+    }
+    chunk.resize(BOUNDED_READ_CHUNK_BYTES, 0);
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                // Ceiling BEFORE reserve (`32.1`): on the `(max_bytes + 1)` sentinel byte at
+                // `len == capacity == max_bytes`, `Vec::try_reserve` would double capacity to
+                // `2 * max_bytes` (e.g. 128 MiB for a 64 MiB limit) just to fail 2 lines later —
+                // an allocator OOM `unreachable` trap under `panic = "abort"` on `wasm32`.
+                if (buf.len() as u64).saturating_add(n as u64) > max_bytes {
+                    return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(
+                        too_large_msg(None, max_bytes),
+                    ));
                 }
+                if buf.try_reserve(n).is_err() {
+                    return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(
+                        too_large_msg(None, max_bytes),
+                    ));
+                }
+                buf.extend_from_slice(&chunk[..n]);
             }
-            RetryDecision::Done(buf)
-        }
-        Err(e) => {
-            if attempt < max_attempts {
-                RetryDecision::Retry
-            } else {
-                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
-                    "{read_err_prefix}: {e}"
-                )))
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return if attempt < max_attempts {
+                    RetryDecision::Retry
+                } else {
+                    RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                        "{read_err_prefix}: {e}"
+                    )))
+                };
             }
         }
     }
+    // Only enforce the lower-bound `D < M` completeness check for identity bodies (`32.1`).
+    if completeness_checkable {
+        if let Some(expected_len) = declared {
+            if (buf.len() as u64) < expected_len {
+                if attempt < max_attempts {
+                    return RetryDecision::Retry;
+                }
+                return RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                    "Incomplete response body: received {} of {} bytes",
+                    buf.len(),
+                    expected_len
+                )));
+            }
+        }
+    }
+    RetryDecision::Done(buf)
 }
 
 /// Reads a bounded control-plane XML/JSON HTTP body, verifying wire `Content-Length`
@@ -119,7 +234,7 @@ pub(crate) fn read_bounded_utf8_lossy_checked(
         resp,
         attempt,
         max_attempts,
-        MAX_CONTROL_PLANE_BODY_BYTES,
+        CONTROL_PLANE_BODY_LIMIT,
         4 << 20,
         read_err_prefix,
         |declared, cap| match declared {
@@ -199,7 +314,8 @@ impl Read for BoundedResponseReader<'_> {
 }
 
 /// Streams and parses a control-plane JSON response body without buffering the full body in RAM,
-/// while preserving `MAX_CONTROL_PLANE_BODY_BYTES` enforcement, cancellation checks, transport
+/// while preserving the target-aware `CONTROL_PLANE_BODY_LIMIT` enforcement (`256 MiB` native /
+/// `32 MiB` `wasm32`, `32.1`), cancellation checks, transport
 /// I/O retry semantics, and wire `Content-Length` truncation detection (`31.1`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stream_bounded_json_checked<T, P>(
@@ -215,18 +331,24 @@ pub(crate) fn stream_bounded_json_checked<T, P>(
 where
     P: FnOnce(&mut dyn Read) -> Result<T, serde_json::Error>,
 {
+    let max_cp_bytes = CONTROL_PLANE_BODY_LIMIT;
     let declared = resp.content_length();
+    // Wire-vs-decoded sign-trichotomy (`32.1`, same class as `read_bounded_body_checked`):
+    // under a non-identity `Content-Encoding` the transport transparently decompresses, so
+    // `reader.bytes_read` (decoded `D`) legitimately differs from the wire `Content-Length`
+    // `M` in BOTH directions and the lower-bound `D < M` truncation check below is unsound.
+    let completeness_checkable = wire_completeness_checkable(resp.headers());
     if let Some(len) = declared {
-        if len > MAX_CONTROL_PLANE_BODY_BYTES {
+        if len > max_cp_bytes {
             return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(format!(
-                "{op_label} response exceeds size limit ({len} > {MAX_CONTROL_PLANE_BODY_BYTES} bytes)"
+                "{op_label} response exceeds size limit ({len} > {max_cp_bytes} bytes)"
             )));
         }
     }
 
     let mut reader = BoundedResponseReader {
         inner: resp,
-        max_bytes: MAX_CONTROL_PLANE_BODY_BYTES,
+        max_bytes: max_cp_bytes,
         cancel_flag,
         bytes_read: 0,
         exceeded_limit: false,
@@ -244,7 +366,7 @@ where
     }
     if reader.exceeded_limit {
         return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(format!(
-            "{op_label} response exceeds size limit ({MAX_CONTROL_PLANE_BODY_BYTES} bytes)"
+            "{op_label} response exceeds size limit ({max_cp_bytes} bytes)"
         )));
     }
     if let Some(io_err) = reader.io_error.take() {
@@ -274,7 +396,7 @@ where
         }
         if reader.exceeded_limit {
             return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(format!(
-                "{op_label} response exceeds size limit ({MAX_CONTROL_PLANE_BODY_BYTES} bytes)"
+                "{op_label} response exceeds size limit ({max_cp_bytes} bytes)"
             )));
         }
         if let Some(io_err) = reader.io_error.take() {
@@ -288,16 +410,19 @@ where
         }
     }
 
-    if let Some(expected_len) = declared {
-        if reader.bytes_read < expected_len {
-            return if attempt < max_attempts {
-                RetryDecision::Retry
-            } else {
-                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
-                    "Incomplete response body: received {} of {} bytes",
-                    reader.bytes_read, expected_len
-                )))
-            };
+    // Only enforce the lower-bound `D < M` completeness check for identity bodies (`32.1`).
+    if completeness_checkable {
+        if let Some(expected_len) = declared {
+            if reader.bytes_read < expected_len {
+                return if attempt < max_attempts {
+                    RetryDecision::Retry
+                } else {
+                    RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                        "Incomplete response body: received {} of {} bytes",
+                        reader.bytes_read, expected_len
+                    )))
+                };
+            }
         }
     }
 

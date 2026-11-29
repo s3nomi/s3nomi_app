@@ -9,13 +9,19 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::crypto_v3::{
     derive_key_from_passphrase_sync, generate_nonce as generate_csprng_nonce,
     open_first_chunk_v3_preview, open_v3_envelope_in_place, seal_single_chunk_v3_in_place,
-    seal_v3_slice, ENVELOPE_OVERHEAD_LEN, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN,
+    seal_v3_in_place, seal_v3_slice, ENVELOPE_OVERHEAD_LEN, ENVELOPE_TAG_LEN,
+    STREAM_CHUNK_PLAIN_LEN,
 };
 use crate::errors::S3nomiError;
 
 /// Maximum in-memory buffer size for `S3nomiPayload` studio/preview handles (64 MiB).
 /// Larger files use streaming file/multipart APIs (`crate::crypto_v3::MAX_STREAM_UPLOAD_BYTES`).
 pub const MAX_PAYLOAD_BUFFER_BYTES: usize = 64 * 1024 * 1024;
+
+/// Fixed read window (`64 KiB`) for bounded, fallible file/stream reads in `S3nomiPayload`
+/// (`32.1`), mirroring `crate::s3_client::retry::BOUNDED_READ_CHUNK_BYTES`.
+#[cfg(not(target_arch = "wasm32"))]
+const BOUNDED_READ_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Maximum number of leading bytes inspected for magic headers and Shannon entropy,
 /// shared directly with `s3nomi::gateway::inspection::MAX_INSPECTION_BYTES` (256 KiB).
@@ -77,7 +83,15 @@ impl S3nomiPayload {
                 MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
             )));
         }
-        let mut buf = vec![0u8; len];
+        // Fallible preallocation (`32.1`): on `wasm32` an infallible `vec![0u8; len]` OOM is a
+        // `panic = "abort"` trap inside the Web Worker; surface `ObjectTooLargeForBuffer` instead.
+        let mut buf: Vec<u8> = Vec::new();
+        if len > 0 && buf.try_reserve_exact(len).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {len} bytes for random payload buffer"
+            )));
+        }
+        buf.resize(len, 0);
         getrandom::getrandom(&mut buf)
             .map_err(|e| S3nomiError::internal(format!("Failed to generate random bytes: {e}")))?;
         Ok(Self {
@@ -188,7 +202,14 @@ impl S3nomiPayload {
         key.zeroize();
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
-        self.data.reserve_exact(ENVELOPE_TAG_LEN);
+        // Fallible tag reservation (`32.1`): avoid an allocator-abort trap on `wasm32`.
+        self.data.try_reserve_exact(ENVELOPE_TAG_LEN).map_err(|_| {
+            S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {} bytes for the AEAD tag on a {} byte payload",
+                ENVELOPE_TAG_LEN,
+                self.data.len()
+            ))
+        })?;
         let tag = cipher
             .encrypt_in_place_detached(nonce, b"", &mut *self.data)
             .map_err(|e| S3nomiError::internal(format!("Encryption failure: {e}")))?;
@@ -239,8 +260,19 @@ impl S3nomiPayload {
             )));
         }
         let end = offset.saturating_add(length).min(self.data.len());
+        let chunk_len = end - offset;
+        // Fallible reservation (`32.1`): `to_vec()` on a slice of up to 64 MiB is an infallible
+        // allocation; on the shared 256 MiB `wasm32` heap an OOM there is a `panic = "abort"`
+        // trap inside the Web Worker. `try_reserve_exact` surfaces it as a clean error instead.
+        let mut chunk: Vec<u8> = Vec::new();
+        if chunk_len > 0 && chunk.try_reserve_exact(chunk_len).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {chunk_len} bytes for payload chunk slice"
+            )));
+        }
+        chunk.extend_from_slice(&self.data[offset..end]);
         Ok(S3nomiPayload {
-            data: Zeroizing::new(self.data[offset..end].to_vec()),
+            data: Zeroizing::new(chunk),
             encrypted: self.encrypted,
             envelope_encrypted: false,
         })
@@ -261,7 +293,10 @@ impl S3nomiPayload {
         if self.data.len() <= STREAM_CHUNK_PLAIN_LEN {
             seal_single_chunk_v3_in_place(&mut self.data, *key_guard)?;
         } else {
-            self.data = seal_v3_slice(&self.data, *key_guard)?;
+            // In-place multi-chunk seal (`32.1`): `seal_v3_slice(&self.data)` would allocate a
+            // second full-size wire buffer (>2x simultaneous heap peak, ~136 MiB for a 64 MiB
+            // payload) on the shared 256 MiB `wasm32` heap.
+            seal_v3_in_place(&mut self.data, *key_guard)?;
         }
         self.encrypted = true;
         self.envelope_encrypted = true;
@@ -278,7 +313,20 @@ impl S3nomiPayload {
         let key_guard = Zeroizing::new(key);
         key.zeroize();
         if self.envelope_encrypted {
-            return Ok(bytes::Bytes::copy_from_slice(&self.data));
+            // Fallible copy (`32.1`): `Bytes::copy_from_slice` performs an infallible
+            // allocation of up to 64 MiB; on the shared 256 MiB `wasm32` heap (already
+            // burdened by the 64 MiB Argon2id arena and sibling Web Workers) an OOM there
+            // is a `panic = "abort"` `unreachable` trap. Reserve fallibly first and surface
+            // `ObjectTooLargeForBuffer` instead.
+            let len = self.data.len();
+            let mut vec: Vec<u8> = Vec::new();
+            if len > 0 && vec.try_reserve_exact(len).is_err() {
+                return Err(S3nomiError::object_too_large_for_buffer(format!(
+                    "Unable to reserve {len} bytes for envelope bytes copy"
+                )));
+            }
+            vec.extend_from_slice(&self.data);
+            return Ok(bytes::Bytes::from(vec));
         }
         let mut envelope = seal_v3_slice(&self.data, *key_guard)?;
         let vec = std::mem::take(&mut *envelope);
@@ -431,20 +479,63 @@ impl S3nomiPayload {
                 crate::crypto_v3::ENVELOPE_HEADER_LEN
                     + file_len.div_ceil(STREAM_CHUNK_PLAIN_LEN) * ENVELOPE_TAG_LEN
             };
-            let mut data = Zeroizing::new(Vec::with_capacity(
-                file_len.saturating_add(reserve_overhead),
-            ));
-            file.take(max_bytes + 1)
-                .read_to_end(&mut data)
-                .map_err(|e| {
-                    S3nomiError::internal(format!("Failed to read file {file_path}: {e}"))
-                })?;
-            if (data.len() as u64) > max_bytes {
+            let mut reserved: Vec<u8> = Vec::new();
+            // Fallible preallocation (`32.1`): surface `ObjectTooLargeForBuffer` instead of an
+            // allocator abort when the file + envelope overhead reservation cannot be honored.
+            if reserved
+                .try_reserve_exact(file_len.saturating_add(reserve_overhead))
+                .is_err()
+            {
                 return Err(S3nomiError::object_too_large_for_buffer(format!(
-                    "File size ({} MB) exceeds maximum permitted allocation of {} MB",
-                    data.len() / (1024 * 1024),
-                    MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+                    "Unable to reserve {} bytes to buffer file {file_path}",
+                    file_len.saturating_add(reserve_overhead)
                 )));
+            }
+            let mut data = Zeroizing::new(reserved);
+            // Bounded, fallible growth loop (`32.1`): `Read::read_to_end` grows the `Vec`
+            // infallibly with a doubling strategy, so a file that outgrew the `file_len`
+            // reservation (race or filesystem discrepancy) would perform infallible
+            // reallocations — a `panic = "abort"` `unreachable` trap on `wasm32`. Read
+            // through a fixed 64 KiB window and `try_reserve` before every extend so
+            // allocator pressure surfaces as a clean `ObjectTooLargeForBuffer` error.
+            let mut chunk: Vec<u8> = Vec::new();
+            if chunk.try_reserve_exact(BOUNDED_READ_CHUNK_BYTES).is_err() {
+                return Err(S3nomiError::object_too_large_for_buffer(format!(
+                    "Unable to reserve {BOUNDED_READ_CHUNK_BYTES} bytes to stream file {file_path}"
+                )));
+            }
+            chunk.resize(BOUNDED_READ_CHUNK_BYTES, 0);
+            let mut stream = file.take(max_bytes + 1);
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        // Ceiling BEFORE reserve (`32.1`): on the `(max_bytes + 1)` sentinel byte
+                        // at `len == capacity == max_bytes`, `Vec::try_reserve` would double
+                        // capacity to `2 * max_bytes` (128 MiB for the 64 MiB limit) just to fail
+                        // 2 lines later — an allocator OOM `unreachable` trap under
+                        // `panic = "abort"` on `wasm32`.
+                        if (data.len() as u64).saturating_add(n as u64) > max_bytes {
+                            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                                "File size ({} MB) exceeds maximum permitted allocation of {} MB",
+                                data.len() / (1024 * 1024),
+                                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+                            )));
+                        }
+                        if data.try_reserve(n).is_err() {
+                            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                                "Unable to reserve memory while reading file {file_path}"
+                            )));
+                        }
+                        data.extend_from_slice(&chunk[..n]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        return Err(S3nomiError::internal(format!(
+                            "Failed to read file {file_path}: {e}"
+                        )))
+                    }
+                }
             }
             Ok(Self {
                 data,

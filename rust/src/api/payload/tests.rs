@@ -458,6 +458,48 @@ fn test_from_file_and_get_data_branches() {
 }
 
 #[test]
+fn test_from_file_bounded_multichunk_read_and_fallible_envelope_copy() {
+    // `32.1`: `from_file` now reads through a fixed 64 KiB window with `try_reserve`
+    // before every extend (no infallible `read_to_end` doubling growth). Verify a file
+    // spanning several 64 KiB windows reassembles byte-exactly, capacity stays exact,
+    // and `to_envelope_bytes_with_key` on an already-envelope-encrypted payload copies
+    // via the fallible `try_reserve_exact` path instead of `Bytes::copy_from_slice`.
+    let key = *SAMPLE_PAYLOAD_TEST_KEY;
+    let temp_dir = crate::test_support::TempTestDir::new("payload_bounded_multichunk");
+    let temp_file = temp_dir.join("multichunk.bin");
+    let content: Vec<u8> = (0..(160 * 1024 + 7usize))
+        .map(|i| ((i.wrapping_mul(101).wrapping_add(7)) & 0xFF) as u8)
+        .collect();
+    std::fs::write(&temp_file, &content).expect("write multichunk file");
+
+    let payload = S3nomiPayload::from_file(&temp_file.to_string_lossy()).expect("from_file");
+    assert_eq!(payload.len(), content.len());
+    assert_eq!(payload.get_data(), content.as_slice());
+    // Exact pre-reservation (`file_len + ENVELOPE_OVERHEAD_LEN`) is preserved across the
+    // bounded read loop — no infallible doubling reallocation happened.
+    assert_eq!(
+        payload.data.capacity(),
+        content.len() + ENVELOPE_OVERHEAD_LEN
+    );
+
+    let mut payload = payload;
+    payload
+        .encrypt_envelope_with_key(key)
+        .expect("in-place envelope encrypt");
+    let encrypted_view = payload.get_data().to_vec();
+    let copied = payload
+        .to_envelope_bytes_with_key(key)
+        .expect("fallible envelope bytes copy on already-encrypted payload");
+    assert_eq!(&copied[..], encrypted_view.as_slice());
+
+    let mut verify = S3nomiPayload::new(copied.to_vec());
+    verify
+        .decrypt_envelope_with_key(key)
+        .expect("decrypt envelope copy");
+    assert_eq!(verify.get_data(), content.as_slice());
+}
+
+#[test]
 fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
     let master_key = *SAMPLE_PAYLOAD_TEST_KEY;
 

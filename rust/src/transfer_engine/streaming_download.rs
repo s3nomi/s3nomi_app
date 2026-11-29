@@ -67,7 +67,7 @@ impl StreamingDownloadCore {
 
         // If header configured a larger `chunk_shift` (e.g. 24 = 16 MiB) than our initial 8 MiB probe,
         // fetch the exact remainder of chunk 0 using `If-Match`.
-        let mut raw_chunk0 = first_range.bytes;
+        let mut raw_chunk0 = Zeroizing::new(first_range.bytes);
         if (raw_chunk0.len() as u64) < expected_end0 {
             let extra = target.http_client.get_object_range(
                 &target.target_bucket,
@@ -80,6 +80,15 @@ impl StreamingDownloadCore {
                     Some(first_range.etag.as_str())
                 },
             )?;
+            // Fallible growth (`32.1`): an infallible `extend_from_slice` realloc of a chunk
+            // up to 16 MiB on the shared `wasm32` heap is a `panic = "abort"` trap; reserve
+            // first and surface `ObjectTooLargeForBuffer` instead.
+            raw_chunk0.try_reserve(extra.bytes.len()).map_err(|_| {
+                S3nomiError::object_too_large_for_buffer(format!(
+                    "Unable to reserve {} bytes to complete chunk 0 of '{trimmed_key}'",
+                    extra.bytes.len()
+                ))
+            })?;
             raw_chunk0.extend_from_slice(&extra.bytes);
         } else if (raw_chunk0.len() as u64) > expected_end0 {
             raw_chunk0.truncate(expected_end0 as usize);
@@ -95,7 +104,17 @@ impl StreamingDownloadCore {
             StreamDecryptorV3::from_header_bytes(*key_guard, &raw_chunk0[..ENVELOPE_HEADER_LEN])
                 .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
         let is_final = layout.total_chunks == 1;
-        let mut frame0 = Zeroizing::new(raw_chunk0[ENVELOPE_HEADER_LEN..].to_vec());
+        // In-place frame 0 compaction (`32.1`): the previous implementation copied
+        // `raw_chunk0[32..]` into a second `frame0` buffer while `raw_chunk0` stayed live
+        // (2x simultaneous peak, up to ~32 MiB for a 16 MiB chunk). Instead, shift the
+        // `[ciphertext || tag]` frame leftward over the 32-byte header in-place, zeroize the
+        // stale ciphertext/tag tail BEFORE truncating (so no un-zeroized remnants survive in
+        // `len..capacity` spare capacity), and decrypt in place — `1x` peak.
+        let frame0_len = raw_chunk0.len() - ENVELOPE_HEADER_LEN;
+        raw_chunk0.copy_within(ENVELOPE_HEADER_LEN.., 0);
+        Zeroize::zeroize(&mut raw_chunk0[frame0_len..]);
+        raw_chunk0.truncate(frame0_len);
+        let mut frame0: Zeroizing<Vec<u8>> = raw_chunk0;
         if let Err(e) = decryptor.decrypt_chunk_in_place(&mut frame0, is_final) {
             return Err(diagnose_object_decryption_error(
                 &target.http_client,

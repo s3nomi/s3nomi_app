@@ -1364,9 +1364,16 @@ Codegen, WASM & Full Pre-PR Gate Subcommands:
 
   wasm [--check]
       Builds the release 256 MiB threaded WebAssembly bundle via
-      `./tool/build_web_wasm.sh` and runs `verify-web-pkg`. With `--check`,
-      verifies pre-build and post-build ABI/import/export manifest parity
-      non-destructively.
+      `./tool/build_web_wasm.sh` (plus the test-only `--cfg s3nomi_it_hooks`
+      artifact in `test/web/pkg-it/` via `./tool/build_web_wasm_it.sh`, `32.1`)
+      and runs `verify-web-pkg`. With `--check`, verifies pre-build and
+      post-build ABI/import/export manifest parity non-destructively (the
+      test-only artifact is left to `wasm-it` / `ci`).
+
+  wasm-it
+      Rebuilds ONLY the test-only `--cfg s3nomi_it_hooks` WebAssembly artifact
+      in `test/web/pkg-it/` via `./tool/build_web_wasm_it.sh` (drives
+      `test/web/wasm_xhr_stream_it.mjs`; never shipped, `32.1`).
 
   ci [--skip-wasm]
       Full local pre-PR gate mirroring `.github/workflows/ci.yml`:
@@ -1566,13 +1573,36 @@ cmd_wasm() {
       exit 1
     fi
 
+    # Rebuild the test-only `--cfg s3nomi_it_hooks` artifact fresh from source and run
+    # the real-artifact Node integration test, so `cmd_wasm --check` (and therefore CI
+    # `wasm-verification`) always exercises the CURRENT compiled streaming/ceiling paths
+    # regardless of whether `flutter test` runs afterwards (`32.1`).
+    if ! ./tool/build_web_wasm_it.sh; then
+      restore_active_snapshot
+      exit 1
+    fi
+    if ! node test/web/wasm_xhr_stream_it.mjs; then
+      restore_active_snapshot
+      exit 1
+    fi
+
     # Restore original `web/pkg/` after non-destructive `--check` verification so
     # standalone/nightly builds never dirty `git status` on clean checkouts.
     restore_active_snapshot
   else
     ./tool/build_web_wasm.sh
     cmd_verify_web_pkg
+    ./tool/build_web_wasm_it.sh
   fi
+}
+
+cmd_wasm_it() {
+  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
+  if [[ $# -gt 0 ]]; then
+    echo "Error: Unknown option for 'wasm-it': $1" >&2
+    exit 2
+  fi
+  ./tool/build_web_wasm_it.sh
 }
 
 cmd_fmt() {
@@ -1672,6 +1702,10 @@ cmd_ci() {
   else
     echo "==> [CI 5/7] Building & verifying 256 MiB threaded WebAssembly bundle..."
     cmd_wasm --check
+    # Rebuild the test-only `--cfg s3nomi_it_hooks` artifact fresh from source so the
+    # real-artifact Node integration test in step 7 exercises current code, not a
+    # potentially stale committed `test/web/pkg-it/` copy (`32.1`).
+    ./tool/build_web_wasm_it.sh
   fi
 
   echo "==> [CI 6/7] Building locked dev-ffi native library & running flutter analyze..."
@@ -1725,6 +1759,9 @@ case "${SUBCMD}" in
     ;;
   wasm)
     cmd_wasm "$@"
+    ;;
+  wasm-it)
+    cmd_wasm_it "$@"
     ;;
   verify-web-pkg)
     cmd_verify_web_pkg "$@"

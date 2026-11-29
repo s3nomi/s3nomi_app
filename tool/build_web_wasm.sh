@@ -39,6 +39,20 @@ flutter_rust_bridge_codegen build-web \
 
 rm -f web/pkg/.gitignore
 
+# Release-surface guard (`32.1`): the shipped bundle must NEVER contain the test-only
+# `#[wasm_bindgen]` XHR integration hooks. Those live exclusively in the test-only
+# `test/web/pkg-it/` artifact built by `tool/build_web_wasm_it.sh` with
+# `RUSTFLAGS="--cfg s3nomi_it_hooks"`.
+if grep -q "s3nomiIt" web/pkg/rust_lib_s3nomi_app.js; then
+  echo "Error: web/pkg/rust_lib_s3nomi_app.js exports test-only integration hooks (s3nomiIt*). The" >&2
+  echo "       production build must not pass --cfg s3nomi_it_hooks (see tool/build_web_wasm_it.sh)." >&2
+  exit 1
+fi
+if grep -aq "s3nomiIt" web/pkg/rust_lib_s3nomi_app_bg.wasm; then
+  echo "Error: web/pkg/rust_lib_s3nomi_app_bg.wasm exports test-only integration hooks (s3nomiIt*)." >&2
+  exit 1
+fi
+
 if ! grep -Eq "maximum:[[:space:]]*${MAX_WASM_MEMORY_PAGES}[^0-9]" web/pkg/rust_lib_s3nomi_app.js; then
   echo "Error: web/pkg/rust_lib_s3nomi_app.js does not have expected shared WebAssembly.Memory maximum=${MAX_WASM_MEMORY_PAGES}." >&2
   grep -n "WebAssembly.Memory" web/pkg/rust_lib_s3nomi_app.js >&2 || true

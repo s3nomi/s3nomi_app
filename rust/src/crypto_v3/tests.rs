@@ -6,6 +6,62 @@ use super::*;
 use crate::errors::S3nomiErrorCode;
 
 #[test]
+fn test_seal_v3_in_place_multi_chunk_parity_and_single_copy_peak() {
+    let master_key = [0x5Eu8; 32];
+
+    // Multi-chunk sizes around the 8 MiB boundary (MIN shift keeps the test fast:
+    // chunk = 64 KiB at MIN_STREAM_CHUNK_SHIFT, but seal_v3_in_place uses the
+    // DEFAULT 8 MiB framing — exercise both single- and multi-chunk regimes).
+    for plain_len in [
+        0usize,
+        1,
+        STREAM_CHUNK_PLAIN_LEN - 1,
+        STREAM_CHUNK_PLAIN_LEN,
+        STREAM_CHUNK_PLAIN_LEN + 1,
+        STREAM_CHUNK_PLAIN_LEN * 2 + 7_777,
+    ] {
+        let plaintext: Vec<u8> = (0..plain_len)
+            .map(|i| ((i.wrapping_mul(211).wrapping_add(97)) & 0xFF) as u8)
+            .collect();
+
+        // Reference wire bytes from the borrowed-slice sealer.
+        let reference = seal_v3_slice(&plaintext, master_key).expect("seal_v3_slice reference");
+
+        // In-place seal of an owned buffer: exact wire length, and for multi-chunk inputs the
+        // capacity grows by ONLY the `32 + num_chunks * 16` overhead (never a second full-size
+        // buffer — the `>2x` peak the borrowed sealer would create on the shared 256 MiB heap).
+        let mut owned: Vec<u8> = Vec::with_capacity(plain_len);
+        owned.extend_from_slice(&plaintext);
+        let hdr = seal_v3_in_place(&mut owned, master_key).expect("seal_v3_in_place");
+        assert_eq!(owned.len(), reference.len());
+        assert_eq!(&owned[..ENVELOPE_HEADER_LEN], &hdr.encode());
+        if plain_len > STREAM_CHUNK_PLAIN_LEN {
+            let num_chunks = plain_len.div_ceil(STREAM_CHUNK_PLAIN_LEN);
+            assert!(
+                owned.capacity() <= plain_len + ENVELOPE_HEADER_LEN + num_chunks * ENVELOPE_TAG_LEN,
+                "in-place seal must grow capacity by only the wire overhead, not a 2x full copy"
+            );
+        }
+
+        // Byte-exact parity with `seal_v3_slice` is impossible (fresh random salt/nonce), so
+        // verify the wire format cryptographically: `open_v3_envelope_in_place` recovers the
+        // exact plaintext from the in-place-sealed buffer.
+        let mut opened = Zeroizing::new(owned.clone());
+        open_v3_envelope_in_place(&mut opened, master_key).expect("open in-place-sealed envelope");
+        assert_eq!(opened.as_slice(), plaintext.as_slice());
+
+        // Wrong key fails AEAD cleanly.
+        let mut opened_wrong = Zeroizing::new(owned);
+        assert_eq!(
+            open_v3_envelope_in_place(&mut opened_wrong, [0x9Fu8; 32])
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::AeadDecryptionFailed
+        );
+    }
+}
+
+#[test]
 fn test_unified_single_chunk_seal_and_open_parity_across_all_paths() {
     let master_key = [0x7Au8; 32];
 
@@ -286,4 +342,97 @@ fn test_vault_canary_v3_direct_mismatch_transplant_and_tamper_matrix() {
         assert_eq!(err.code, S3nomiErrorCode::Internal);
         assert!(err.contains("Corrupt or tampered vault canary"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// `32.1` atomic in-place seal (`ensure_seal_capacity`) regression tests.
+//
+// Both `seal_single_chunk_v3_in_place` and `seal_v3_in_place` call
+// `ensure_seal_capacity` as their FIRST buffer-touching step, so a failed
+// reservation leaves the caller's buffer byte-identical (and the caller's
+// `encrypted` / `envelope_encrypted` flags truthful) instead of headerless
+// ciphertext still labelled as plaintext.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_ensure_seal_capacity_failure_leaves_caller_buffer_byte_identical() {
+    let plaintext: Vec<u8> = (0..4096usize)
+        .map(|i| ((i.wrapping_mul(197).wrapping_add(31)) & 0xFF) as u8)
+        .collect();
+    let mut buf: Vec<u8> = Vec::with_capacity(plaintext.len());
+    buf.extend_from_slice(&plaintext);
+    let ptr = buf.as_ptr();
+    let snapshot = buf.clone();
+
+    // `usize::MAX` can never be reserved: the fallible reservation must fail cleanly...
+    let err = ensure_seal_capacity(&mut buf, usize::MAX).unwrap_err();
+    assert_eq!(err.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+    // ...and because it runs BEFORE any encryption, the caller's buffer is untouched:
+    // same allocation, same length, byte-identical plaintext (never ciphertext).
+    assert_eq!(buf.as_ptr(), ptr);
+    assert_eq!(buf.len(), plaintext.len());
+    assert_eq!(buf, snapshot);
+}
+
+#[test]
+fn test_ensure_seal_capacity_noop_preserves_pointer_and_relocation_preserves_bytes() {
+    let plaintext: Vec<u8> = (0..1000usize)
+        .map(|i| ((i.wrapping_mul(101).wrapping_add(7)) & 0xFF) as u8)
+        .collect();
+
+    // Already-sufficient capacity: complete no-op, exact heap pointer preserved
+    // (the `S3nomiPayload::from_file` fast path).
+    let mut pre: Vec<u8> = Vec::with_capacity(plaintext.len() + ENVELOPE_OVERHEAD_LEN);
+    pre.extend_from_slice(&plaintext);
+    let pre_ptr = pre.as_ptr();
+    ensure_seal_capacity(&mut pre, plaintext.len() + ENVELOPE_OVERHEAD_LEN).expect("noop");
+    assert_eq!(pre.as_ptr(), pre_ptr);
+    assert_eq!(pre.as_slice(), plaintext.as_slice());
+
+    // Insufficient capacity: plaintext relocated into a fresh exact-capacity vector.
+    let mut tight: Vec<u8> = Vec::with_capacity(plaintext.len());
+    tight.extend_from_slice(&plaintext);
+    let total = plaintext.len() + ENVELOPE_OVERHEAD_LEN;
+    ensure_seal_capacity(&mut tight, total).expect("relocating growth");
+    assert!(tight.capacity() >= total);
+    assert_eq!(tight.len(), plaintext.len());
+    assert_eq!(tight.as_slice(), plaintext.as_slice());
+}
+
+#[test]
+fn test_in_place_seals_reserve_capacity_before_mutating_and_stay_byte_correct() {
+    let master_key = [0xC1u8; 32];
+
+    // Unreserved single-chunk seal: capacity growth happens up-front via
+    // `ensure_seal_capacity`, then encryption mutates in place. Wire output must
+    // still open back to the exact plaintext (proves the relocation path is
+    // byte-correct end-to-end, not just non-corrupting).
+    let plaintext: Vec<u8> = (0..2048usize)
+        .map(|i| ((i.wrapping_mul(251).wrapping_add(13)) & 0xFF) as u8)
+        .collect();
+    let mut single: Vec<u8> = Vec::with_capacity(plaintext.len());
+    single.extend_from_slice(&plaintext);
+    seal_single_chunk_v3_in_place(&mut single, master_key).expect("atomic single-chunk seal");
+    assert_eq!(single.capacity(), plaintext.len() + ENVELOPE_OVERHEAD_LEN);
+    let mut opened = Zeroizing::new(single);
+    open_v3_envelope_in_place(&mut opened, master_key).expect("open");
+    assert_eq!(opened.as_slice(), plaintext.as_slice());
+
+    // Unreserved multi-chunk seal (> 8 MiB): same capacity-first contract; the
+    // Phase-2 resize now only grows into pre-reserved space.
+    let big_len = STREAM_CHUNK_PLAIN_LEN + 4096;
+    let big_plain: Vec<u8> = (0..big_len)
+        .map(|i| ((i.wrapping_mul(181).wrapping_add(57)) & 0xFF) as u8)
+        .collect();
+    let mut multi: Vec<u8> = Vec::with_capacity(big_len);
+    multi.extend_from_slice(&big_plain);
+    seal_v3_in_place(&mut multi, master_key).expect("atomic multi-chunk seal");
+    let num_chunks = big_len.div_ceil(STREAM_CHUNK_PLAIN_LEN);
+    assert!(
+        multi.capacity() >= big_len + ENVELOPE_HEADER_LEN + num_chunks * ENVELOPE_TAG_LEN,
+        "capacity must be pre-acquired for the full wire length before encryption"
+    );
+    let mut opened_big = Zeroizing::new(multi);
+    open_v3_envelope_in_place(&mut opened_big, master_key).expect("open big");
+    assert_eq!(opened_big.as_slice(), big_plain.as_slice());
 }

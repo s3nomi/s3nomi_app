@@ -817,5 +817,91 @@ async function flushMicrotasks() {
       expect(domTypesSrc, contains('jsFetch'));
       expect(domTypesSrc, isNot(contains('dart:js_interop_unsafe')));
     });
+
+    test('32.1 compiled web/pkg WASM artifact streams XHR bodies in bounded windows under wasm32 ceilings', () {
+      // Real-artifact integration test — no source-string inspection, no re-implementation
+      // simulation. It exercises TWO compiled artifacts in Node with a mock `XMLHttpRequest`
+      // on `globalThis`:
+      //   * the SHIPPED `web/pkg/` bundle for release-surface hygiene: no `instanceof String`
+      //     in the glue and ZERO `s3nomiIt*` test-hook exports in the shipped glue/WASM bytes
+      //     (the `--cfg s3nomi_it_hooks` hooks must never leak into production artifacts),
+      //   * the TEST-ONLY `test/web/pkg-it/` bundle (identical source compiled with
+      //     `--cfg s3nomi_it_hooks` via `./tool/build_web_wasm_it.sh`, same 256 MiB
+      //     shared-memory rustflags), whose thin hooks drive the genuine compiled Rust code
+      //     paths end-to-end:
+      //       - `wasm_http::RequestBuilder::send()` -> `ResponseBody` classification, including
+      //         the primitive-string `Window` `x-user-defined` fallback discriminated by
+      //         `typeof` (an `instanceof String` check yields an empty body),
+      //       - `std::io::Read::read` streaming via bounded `Uint8Array::subarray(..).copy_to(..)`
+      //         windows with observable WASM linear-memory headroom (a 24 MiB body streamed in
+      //         64 KiB windows must grow the heap by < 4 MiB, while the same body buffered via
+      //         `Response::bytes()` must grow it — proving the probe is meaningful),
+      //       - `Response::bytes()` / `Response::text()` wasm32 ceilings (32 MiB control-plane /
+      //         64 MiB buffered object) returning clean `objectTooLargeForBuffer` errors with the
+      //         worker still responsive afterwards (no `panic = "abort"` allocator trap).
+      final wasmPkg = File('web/pkg/rust_lib_s3nomi_app_bg.wasm');
+      final glue = File('web/pkg/rust_lib_s3nomi_app.js');
+      expect(
+        wasmPkg.existsSync(),
+        isTrue,
+        reason:
+            'web/pkg artifact missing — run ./tool/build_web_wasm.sh '
+            '(or ./tool/dev.sh wasm) before the test suite',
+      );
+      expect(glue.existsSync(), isTrue);
+
+      // `test/web/pkg-it/` is `.gitignore`d (ephemeral test-only bundle), so a fresh
+      // developer checkout or the GitHub Actions `dart-analyze-and-test` job never has it
+      // pre-built. Auto-build it here when the WASM toolchain is available, and defer
+      // cleanly (skip) when `wasm-pack` / `flutter_rust_bridge_codegen` are absent or
+      // `S3NOMI_SKIP_WASM=1` — `tool/dev.sh cmd_wasm --check` (CI `wasm-verification`,
+      // which HAS wasm-pack) also runs `build_web_wasm_it.sh` + the Node test directly,
+      // so the real-artifact path is always exercised somewhere in CI (`32.1`).
+      final skipWasm = Platform.environment['S3NOMI_SKIP_WASM'] == '1';
+      bool onPath(String exe) {
+        final pathVar = Platform.environment['PATH'] ?? '';
+        // NOTE: split on ':' (the PATH separator), NOT `Platform.pathSeparator`
+        // (the FILE separator '/') — the latter yields one bogus entry, makes
+        // `onPath` always false, and silently skips the auto-build (the exact
+        // "silent-skip theater" the release gate rejects, `32.1`).
+        return pathVar.split(':').any((dir) => File('$dir/$exe').existsSync());
+      }
+
+      final itWasmPkg = File('test/web/pkg-it/rust_lib_s3nomi_app_bg.wasm');
+      final itGlue = File('test/web/pkg-it/rust_lib_s3nomi_app.js');
+      final toolchainReady =
+          onPath('wasm-pack') && onPath('flutter_rust_bridge_codegen');
+      if (!itWasmPkg.existsSync() || !itGlue.existsSync()) {
+        if (skipWasm || !toolchainReady) {
+          return; // Deferred: no WASM toolchain in this environment (native-only CI).
+        }
+        final build = Process.runSync(
+          './tool/build_web_wasm_it.sh',
+          <String>[],
+          runInShell: true,
+        );
+        expect(
+          build.exitCode,
+          equals(0),
+          reason:
+              './tool/build_web_wasm_it.sh failed while auto-building the test-only '
+              'pkg-it artifact:\n${build.stdout}\n${build.stderr}',
+        );
+      }
+      expect(itWasmPkg.existsSync(), isTrue);
+      expect(itGlue.existsSync(), isTrue);
+
+      final itRes = Process.runSync('node', <String>[
+        'test/web/wasm_xhr_stream_it.mjs',
+      ]);
+      expect(
+        itRes.exitCode,
+        equals(0),
+        reason:
+            'Real-artifact WASM XHR integration test failed:\n'
+            '${itRes.stdout}\n${itRes.stderr}',
+      );
+      expect((itRes.stdout as String).trim(), equals('OK_WASM_XHR_STREAM_IT'));
+    });
   });
 }

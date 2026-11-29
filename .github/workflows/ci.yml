@@ -139,6 +139,16 @@ jobs:
           git diff --exit-code web/pkg/package.json
           ./tool/dev.sh verify-web-pkg --compare-manifest "${RUNNER_TEMP}/committed_web_pkg.manifest"
 
+      - name: Set up Node.js for real-artifact WASM integration test
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build test-only WASM artifact & run real-artifact XHR streaming integration test
+        run: |
+          ./tool/build_web_wasm_it.sh
+          node test/web/wasm_xhr_stream_it.mjs
+
       - name: Upload verified WebAssembly package artifact
         uses: actions/upload-artifact@v4
         with:

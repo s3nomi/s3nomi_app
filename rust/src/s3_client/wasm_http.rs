@@ -353,32 +353,55 @@ impl RequestBuilder {
             }
         }
 
-        let resp_bytes = js_sys::Reflect::get(&xhr, &JsValue::from_str("response"))
+        // Retain the XHR response as a JS-side view (`32.1`): the `ArrayBuffer` / JS string stays
+        // in the JS engine's heap, OUTSIDE the hard-capped 256 MiB shared `WebAssembly.Memory`,
+        // and is copied into caller buffers only in bounded slices by `std::io::Read::read`
+        // (`Uint8Array::subarray(..).copy_to(..)`). Eagerly materializing the full body into a
+        // Rust `Vec` upfront previously exhausted the shared WASM heap during 60 s manifest
+        // polling and, under
+        // `panic = "abort"`, trapped the Web Worker while holding `dlmalloc`/session locks.
+        let body = js_sys::Reflect::get(&xhr, &JsValue::from_str("response"))
             .ok()
             .filter(|v| !v.is_null() && !v.is_undefined())
             .map(|v| {
                 if v.is_instance_of::<js_sys::ArrayBuffer>() {
-                    js_sys::Uint8Array::new(&v).to_vec()
-                } else if let Some(s) = v.as_string() {
-                    s.encode_utf16().map(|u| (u & 0xff) as u8).collect()
+                    ResponseBody::ArrayBuffer(js_sys::Uint8Array::new(&v))
+                } else if v.js_typeof() == JsValue::from_str("string") {
+                    // `Window` `x-user-defined` fallback: `XMLHttpRequest.response` is a
+                    // *primitive* string here, for which `instanceof String` is `false`, so the
+                    // discriminator must be `typeof` (`32.1`). Keep the JS string itself (never
+                    // `as_string()`, which would copy the full body into the WASM heap) and mask
+                    // each UTF-16 code unit to its low 8 bits lazily during `read`.
+                    ResponseBody::Text(v.unchecked_into::<js_sys::JsString>())
                 } else {
-                    Vec::new()
+                    ResponseBody::Empty
                 }
             })
-            .unwrap_or_default();
+            .unwrap_or(ResponseBody::Empty);
 
         Ok(Response {
             status,
             headers: resp_headers,
-            body: std::io::Cursor::new(bytes::Bytes::from(resp_bytes)),
+            body,
+            pos: 0,
         })
     }
+}
+
+/// JS-side view over an `XMLHttpRequest` response body kept outside WASM linear memory (`32.1`).
+enum ResponseBody {
+    /// View over the XHR `ArrayBuffer` (`responseType = "arraybuffer"`, Web Worker path).
+    ArrayBuffer(js_sys::Uint8Array),
+    /// `x-user-defined` text response on `Window`; bytes are the low 8 bits of each code unit.
+    Text(js_sys::JsString),
+    Empty,
 }
 
 pub struct Response {
     status: reqwest::StatusCode,
     headers: HeaderMap,
-    body: std::io::Cursor<bytes::Bytes>,
+    body: ResponseBody,
+    pos: usize,
 }
 
 impl Response {
@@ -388,23 +411,243 @@ impl Response {
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
     }
+
+    /// Byte length of the retained JS-side body view without copying any bytes into WASM memory.
+    fn body_byte_len(&self) -> usize {
+        match &self.body {
+            ResponseBody::ArrayBuffer(view) => view.byte_length() as usize,
+            ResponseBody::Text(text) => text.length() as usize,
+            ResponseBody::Empty => 0,
+        }
+    }
+
+    /// Effective body length for ceiling and completeness guards (`32.1`).
+    ///
+    /// Browser `XMLHttpRequest` **always** transparently decompresses non-identity
+    /// `Content-Encoding` (`gzip` / `br` / `zstd`) into `xhr.response`, so the wire
+    /// `Content-Length` header (compressed size `M`) is unsound metadata for the decoded
+    /// stream `D` in BOTH directions (`D > M` typical, `D < M` for tiny payloads where
+    /// framing overhead exceeds savings). Whenever a non-identity `Content-Encoding` is
+    /// present, report the retained JS-side `Uint8Array::byte_length()` / string length
+    /// (the actual decoded size) instead, so `read_bounded_body_checked` /
+    /// `stream_bounded_json_checked` enforce their ceilings against `D` in `O(1)` before
+    /// any WASM allocation and never falsely flag `D < M` as truncation.
     pub fn content_length(&self) -> Option<u64> {
-        self.headers
+        let transparently_decoded = self
+            .headers
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| {
+                let s = s.trim().to_ascii_lowercase();
+                !s.is_empty() && s != "identity"
+            })
+            .unwrap_or(false);
+        if transparently_decoded {
+            return Some(self.body_byte_len() as u64);
+        }
+        // Identity (or absent) encoding: clamp the parsed header UP to the retained JS-side
+        // byte length (`32.1`). A lying understated `Content-Length` (`16` on a 70 MiB identity
+        // body) must NOT bypass the `O(1)` pre-read `len > max_bytes` ceiling rejection and copy
+        // 64 MiB into irreversible WASM linear memory before the streamed check fires. The
+        // `.max` clamp still preserves `actual < hdr_len` truncation detection, because
+        // `body_byte_len()` is the FULL retained XHR body length (an XHR response is complete by
+        // the time `send()` returns), so a genuinely truncated body reports its true short length
+        // only when the transport itself delivered fewer bytes than the header promised — which
+        // the lower-bound `D < M` completeness guard in `read_bounded_body_checked` catches.
+        let hdr_len = self
+            .headers
             .get("content-length")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .or_else(|| Some(self.body.get_ref().len() as u64))
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let body_len = self.body_byte_len() as u64;
+        Some(hdr_len.map(|h| h.max(body_len)).unwrap_or(body_len))
     }
-    pub fn bytes(self) -> Result<bytes::Bytes, HttpError> {
-        Ok(self.body.into_inner())
+
+    /// Materializes the full body into a Rust `Vec<u8>` only after checking the retained JS
+    /// `Uint8Array::byte_length()` against `limit` and pre-reserving fallibly, so an oversized
+    /// buffered response yields a clean `ObjectTooLargeForBuffer` error instead of an allocator
+    /// OOM `unreachable` trap under `panic = "abort"` (`32.1`). The fill loop reads through a
+    /// fixed 8 KiB window and `try_reserve`s before every extend — never `read_to_end`, whose
+    /// infallible doubling growth would itself be a `panic = "abort"` trap point.
+    fn read_all_bounded(&mut self, limit: u64, what: &str) -> Result<Vec<u8>, S3nomiError> {
+        let len = self.body_byte_len();
+        if (len as u64) > limit {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "{what} body ({len} bytes) exceeds the {limit} byte in-memory ceiling"
+            )));
+        }
+        let mut vec: Vec<u8> = Vec::new();
+        if len > 0 && vec.try_reserve_exact(len).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {len} bytes for {what} body"
+            )));
+        }
+        let mut scratch = [0u8; 8192];
+        loop {
+            match std::io::Read::read(self, &mut scratch) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if vec.try_reserve(n).is_err() {
+                        return Err(S3nomiError::object_too_large_for_buffer(format!(
+                            "Unable to reserve memory while reading {what} body"
+                        )));
+                    }
+                    vec.extend_from_slice(&scratch[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(S3nomiError::stream_interrupted(format!(
+                        "Failed to read {what} body: {e}"
+                    )))
+                }
+            }
+        }
+        Ok(vec)
     }
-    pub fn text(self) -> Result<String, HttpError> {
-        Ok(String::from_utf8_lossy(self.body.get_ref()).into_owned())
+
+    pub fn bytes(mut self) -> Result<bytes::Bytes, S3nomiError> {
+        Ok(bytes::Bytes::from(self.read_all_bounded(
+            BUFFERED_OBJECT_LIMIT,
+            "buffered response",
+        )?))
+    }
+
+    pub fn text(mut self) -> Result<String, S3nomiError> {
+        let raw = self.read_all_bounded(CONTROL_PLANE_BODY_LIMIT, "control-plane response")?;
+        Ok(String::from_utf8_lossy(&raw).into_owned())
     }
 }
 
 impl std::io::Read for Response {
+    /// Copies at most `buf.len()` bytes from the JS-side view into `buf` via
+    /// `Uint8Array::subarray(pos, end).copy_to(..)` (`32.1`), so streaming consumers such as
+    /// `stream_bounded_json_checked` / `fold_bucket_manifest` touch only the bounded read
+    /// window (e.g. `64 KiB`) of WASM linear memory regardless of the raw response size.
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.body.read(buf)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        match &self.body {
+            ResponseBody::Empty => Ok(0),
+            ResponseBody::ArrayBuffer(view) => {
+                let len = view.byte_length() as usize;
+                if self.pos >= len {
+                    return Ok(0);
+                }
+                let end = len.min(self.pos.saturating_add(buf.len()));
+                let n = end - self.pos;
+                view.subarray(self.pos as u32, end as u32)
+                    .copy_to(&mut buf[..n]);
+                self.pos = end;
+                Ok(n)
+            }
+            ResponseBody::Text(text) => {
+                let len = text.length() as usize;
+                if self.pos >= len {
+                    return Ok(0);
+                }
+                let end = len.min(self.pos.saturating_add(buf.len()));
+                let n = end - self.pos;
+                for (i, out) in buf[..n].iter_mut().enumerate() {
+                    *out = ((text.char_code_at((self.pos + i) as u32) as u32) & 0xFF) as u8;
+                }
+                self.pos = end;
+                Ok(n)
+            }
+        }
+    }
+}
+
+/// `--cfg s3nomi_it_hooks`-gated `#[wasm_bindgen]` integration hooks (`32.1`).
+///
+/// Compiled ONLY when the crate is built with `RUSTFLAGS="--cfg s3nomi_it_hooks"`, which is
+/// NEVER used by the shipped `web/pkg/` release bundle (`tool/build_web_wasm.sh` fails closed
+/// if any `s3nomiIt*` export leaks into the production glue or WASM binary). Only
+/// `tool/build_web_wasm_it.sh` passes the cfg to produce the test-only `test/web/pkg-it/`
+/// artifact exercised end-to-end by `test/web/wasm_xhr_stream_it.mjs`, which injects a mock
+/// `XMLHttpRequest` on `globalThis` and drives the genuine `send()` → `ResponseBody`
+/// classification → bounded `Uint8Array::subarray(..).copy_to(..)` streaming path, the
+/// `Response::bytes()` / `Response::text()` wasm32 heap ceilings, and the primitive-string
+/// `Window` `x-user-defined` fallback inside the compiled WASM binary. They perform no
+/// privileged work: they only read a caller-supplied URL through the same XHR shim the app
+/// uses and return checksums/lengths/error tags as strings.
+#[allow(unexpected_cfgs)] // `s3nomi_it_hooks` is injected via RUSTFLAGS by tool/build_web_wasm_it.sh
+mod it_hooks_gate {
+    #[cfg(s3nomi_it_hooks)]
+    pub mod integration_hooks {
+        use super::super::ReqwestClient;
+        use crate::s3_client::retry::{BUFFERED_OBJECT_LIMIT, CONTROL_PLANE_BODY_LIMIT};
+        use wasm_bindgen::prelude::wasm_bindgen;
+
+        /// 32-bit FNV-1a, mirrored by the Node integration test to verify byte-exact reassembly.
+        fn fnv1a32(mut hash: u32, bytes: &[u8]) -> u32 {
+            for &b in bytes {
+                hash ^= u32::from(b);
+                hash = hash.wrapping_mul(0x0100_0193);
+            }
+            hash
+        }
+
+        /// Reports the compiled-in target-aware ceilings: `"cp=<CONTROL_PLANE_BODY_LIMIT>;obj=<BUFFERED_OBJECT_LIMIT>"`.
+        #[wasm_bindgen(js_name = s3nomiItLimits)]
+        pub fn it_limits() -> String {
+            format!("cp={CONTROL_PLANE_BODY_LIMIT};obj={BUFFERED_OBJECT_LIMIT}")
+        }
+
+        /// Streams the XHR response for `url` through `std::io::Read::read` in `chunk_len`-byte
+        /// windows (the real bounded `subarray`/`copy_to` path) and returns
+        /// `"ok:<status>:<totalBytes>:<fnv1a32-hex>"` or `"err:<detail>"`.
+        #[wasm_bindgen(js_name = s3nomiItStreamXhr)]
+        pub fn it_stream_xhr(url: &str, chunk_len: u32) -> String {
+            let window = (chunk_len.max(1) as usize).min(1 << 20);
+            let mut buf: Vec<u8> = Vec::new();
+            if buf.try_reserve_exact(window).is_err() {
+                return "err:reserve".to_string();
+            }
+            buf.resize(window, 0);
+            let client = ReqwestClient::default();
+            let mut resp = match client.get(url).send() {
+                Ok(r) => r,
+                Err(e) => return format!("err:send:{e}"),
+            };
+            let mut total: usize = 0;
+            let mut hash: u32 = 0x811c_9dc5;
+            loop {
+                match std::io::Read::read(&mut resp, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        total += n;
+                        hash = fnv1a32(hash, &buf[..n]);
+                    }
+                    Err(e) => return format!("err:read:{e}"),
+                }
+            }
+            format!("ok:{}:{}:{:08x}", resp.status().as_u16(), total, hash)
+        }
+
+        /// Buffers the XHR response for `url` via `Response::bytes()` (or `Response::text()` when
+        /// `as_text`) and returns `"ok:<len>"` or `"err:<wireTag>:<message>"` — a clean
+        /// `objectTooLargeForBuffer` error (never an allocator trap) above the wasm32 ceilings.
+        #[wasm_bindgen(js_name = s3nomiItBufferXhr)]
+        pub fn it_buffer_xhr(url: &str, as_text: bool) -> String {
+            let client = ReqwestClient::default();
+            let resp = match client.get(url).send() {
+                Ok(r) => r,
+                Err(e) => return format!("err:send:{e}"),
+            };
+            let outcome = if as_text {
+                resp.text()
+                    .map(|s| s.len())
+                    .map_err(|e| (e.code.as_wire_tag().to_string(), e.message))
+            } else {
+                resp.bytes()
+                    .map(|b| b.len())
+                    .map_err(|e| (e.code.as_wire_tag().to_string(), e.message))
+            };
+            match outcome {
+                Ok(len) => format!("ok:{len}"),
+                Err((tag, msg)) => format!("err:{tag}:{msg}"),
+            }
+        }
     }
 }

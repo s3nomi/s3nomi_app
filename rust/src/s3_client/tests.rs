@@ -1925,6 +1925,48 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
 }
 
 #[test]
+fn test_get_object_range_200_ok_fallback_multichunk_fallible_slice() {
+    // `32.1`: a server that ignores `Range` and answers `200 OK` with a body spanning many
+    // 64 KiB bounded read windows must still produce a byte-exact, exactly-sized slice via the
+    // fallible `try_reserve_exact` + `extend_from_slice` path (no infallible `.to_vec()`).
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    const BODY_LEN: usize = 200 * 1024 + 7; // spans 4 x 64 KiB read windows
+    let body: Vec<u8> = (0..BODY_LEN).map(|i| (i as u32 % 251) as u8).collect();
+    let srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200)
+            .with_header("ETag", "\"multi-etag\"")
+            .with_body(body.clone()),
+        MockHttpResponse::status(200)
+            .with_header("ETag", "\"multi-etag\"")
+            .with_body(body.clone()),
+    ]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let (start, end_incl) = (65_000usize, 131_071usize);
+    let res = client
+        .get_object_range("b1", "multi.bin", start as u64, end_incl as u64, None)
+        .unwrap();
+    assert_eq!(res.bytes, body[start..=end_incl]);
+    assert_eq!(res.bytes.len(), end_incl - start + 1);
+    assert!(res.bytes.capacity() >= res.bytes.len());
+    assert_eq!(res.total_object_size, BODY_LEN as u64);
+    assert_eq!(res.etag, "multi-etag");
+
+    // Zero-length slice at the very end of the body must also succeed cleanly.
+    let tail = client
+        .get_object_range(
+            "b1",
+            "multi.bin",
+            (BODY_LEN - 1) as u64,
+            (BODY_LEN + 99) as u64,
+            None,
+        )
+        .unwrap();
+    assert_eq!(tail.bytes, vec![body[BODY_LEN - 1]]);
+}
+
+#[test]
 fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
     use reqwest::header::{HeaderMap, HeaderValue};
 
@@ -3332,4 +3374,296 @@ fn test_s3_client_enforces_policy_none_on_302_found_and_propagates_init_error() 
         );
     }
     assert_eq!(target_srv.raw_accepted_connections(), 0);
+}
+
+#[test]
+fn test_wasm32_response_ceilings_leave_headroom_in_256_mib_shared_wasm_heap() {
+    // `tool/build_web_wasm.sh` hard-caps the shared `WebAssembly.Memory` at 4096 pages.
+    const SHARED_WASM_MEMORY_BYTES: u64 = 268_435_456;
+    const ARGON2ID_KDF_ARENA_BYTES: u64 = 64 << 20;
+
+    assert_eq!(MAX_WASM_CONTROL_PLANE_BODY_BYTES, 32 << 20);
+    assert_eq!(MAX_WASM_BUFFERED_OBJECT_BYTES, 64 << 20);
+    const _: () = assert!(MAX_WASM_CONTROL_PLANE_BODY_BYTES < MAX_CONTROL_PLANE_BODY_BYTES);
+    const _: () = assert!(MAX_WASM_BUFFERED_OBJECT_BYTES < MAX_OBJECT_BYTES);
+
+    // One buffered object + one control-plane body + the Argon2id arena must still leave
+    // headroom inside the hard-capped shared heap for FRB workers and 8 MiB transfer frames.
+    let worst_case = MAX_WASM_BUFFERED_OBJECT_BYTES
+        + MAX_WASM_CONTROL_PLANE_BODY_BYTES
+        + ARGON2ID_KDF_ARENA_BYTES;
+    assert!(
+        worst_case < SHARED_WASM_MEMORY_BYTES,
+        "wasm32 ceilings must leave shared-heap headroom (worst case {worst_case})"
+    );
+    // The native ceilings each equal or exceed the entire shared WASM heap (`32.1` root cause).
+    const _: () = assert!(MAX_CONTROL_PLANE_BODY_BYTES >= SHARED_WASM_MEMORY_BYTES);
+    const _: () = assert!(MAX_OBJECT_BYTES > SHARED_WASM_MEMORY_BYTES);
+
+    if cfg!(not(target_arch = "wasm32")) {
+        assert_eq!(CONTROL_PLANE_BODY_LIMIT, MAX_CONTROL_PLANE_BODY_BYTES);
+        assert_eq!(BUFFERED_OBJECT_LIMIT, MAX_OBJECT_BYTES);
+    } else {
+        assert_eq!(CONTROL_PLANE_BODY_LIMIT, MAX_WASM_CONTROL_PLANE_BODY_BYTES);
+        assert_eq!(BUFFERED_OBJECT_LIMIT, MAX_WASM_BUFFERED_OBJECT_BYTES);
+    }
+}
+
+#[test]
+fn test_fold_bucket_manifest_streams_multi_megabyte_versioned_manifest_in_bounded_windows() {
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    // Simulate weeks of versioned uploads: a >4 MiB manifest (64x the 64 KiB streaming window)
+    // with historical (`is_latest: false`) versions and multi-KiB nested `datamap_json` chunk
+    // trees skipped via `serde::de::IgnoredAny` (`31.1`), consumed by the 60 s datamap polling
+    // fold path in bounded read windows with zero full-body buffering (`32.1`).
+    let big_chunk_hex = "0123456789abcdef".repeat(2048); // 32 KiB hex per entry
+    let mut json = String::with_capacity(8 * 1024 * 1024);
+    json.push('[');
+    for idx in 0..128usize {
+        if idx > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(
+            r#"{{"key":"item-{idx:04}.bin","size":8192,"etag":"\"etag-{idx}\"","datamap":"autonomi://dm-{idx}","datamap_json":{{"version":3,"chunks":[{{"index":0,"address":"{big_chunk_hex}","meta":{{"nested":[1,2,3,true,null]}}}}]}},"batch_offset":0,"file_length":8192,"is_latest":{}}}"#,
+            if idx % 2 == 0 { "true" } else { "false" }
+        ));
+    }
+    json.push(']');
+    assert!(
+        json.len() > 4 * 1024 * 1024,
+        "manifest must exceed 4 MiB, got {} bytes",
+        json.len()
+    );
+
+    let srv = TestS3Server::from_responses([MockHttpResponse::status(200).with_json(json)]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let folded = client
+        .fold_bucket_manifest(
+            "active-bucket",
+            Vec::<ManifestEntry>::new,
+            |state, entry| {
+                state.push(entry);
+            },
+        )
+        .expect("fold_bucket_manifest must stream the multi-MiB versioned manifest");
+    assert_eq!(folded.len(), 128);
+    assert_eq!(folded[0].key, "item-0000.bin");
+    assert_eq!(folded[127].key, "item-0127.bin");
+    assert_eq!(folded[0].is_latest, Some(true));
+    assert_eq!(folded[1].is_latest, Some(false));
+    assert_eq!(
+        srv.request_count(),
+        1,
+        "streamed manifest fold must consume exactly one request"
+    );
+}
+
+#[test]
+fn test_declared_length_above_target_ceilings_fail_fast_with_object_too_large_for_buffer() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    // `wasm32`: 32 MiB / 64 MiB ceilings; native: 256 MiB / 1 GiB. Oversized declared
+    // `Content-Length` must fail permanently with `ObjectTooLargeForBuffer` *before* any body
+    // allocation, so a huge manifest/object can never reach the WASM allocator (`32.1`).
+    let srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200).with_declared_content_length(CONTROL_PLANE_BODY_LIMIT + 1),
+        MockHttpResponse::status(200).with_declared_content_length(BUFFERED_OBJECT_LIMIT + 1),
+    ]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let manifest_err = client
+        .fold_bucket_manifest("b1", || (), |_: &mut (), _: ManifestEntry| {})
+        .expect_err("declared manifest length above CONTROL_PLANE_BODY_LIMIT must fail");
+    assert_eq!(
+        manifest_err.code,
+        S3nomiErrorCode::ObjectTooLargeForBuffer,
+        "oversized manifest fold must fail cleanly, got: {manifest_err}"
+    );
+
+    let object_err = client.get_object("b1", "big.bin").unwrap_err();
+    assert_eq!(
+        object_err.code,
+        S3nomiErrorCode::ObjectTooLargeForBuffer,
+        "oversized buffered GET must fail cleanly, got: {object_err}"
+    );
+
+    assert_eq!(
+        srv.request_count(),
+        2,
+        "ObjectTooLargeForBuffer must fail permanently without retry on both paths"
+    );
+}
+
+#[test]
+fn test_wire_completeness_checkable_only_for_identity_encoding() {
+    use crate::s3_client::retry::wire_completeness_checkable;
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+    // Wire-vs-decoded sign-trichotomy (`32.1`): the lower-bound `D < M` completeness guard is
+    // only sound when the transport does NOT transparently decompress the body.
+    let headers = |v: &str| {
+        let mut m = HeaderMap::new();
+        m.insert(
+            HeaderName::from_static("content-encoding"),
+            HeaderValue::from_str(v).unwrap(),
+        );
+        m
+    };
+    assert!(wire_completeness_checkable(&HeaderMap::new()));
+    assert!(wire_completeness_checkable(&headers("identity")));
+    assert!(wire_completeness_checkable(&headers(" IDENTITY ")));
+    assert!(wire_completeness_checkable(&headers("")));
+
+    // Target-aware (`32.1`): native `reqwest` is compiled with `default-features = false`
+    // (NO gzip/brotli/zstd decompression) and yields RAW wire bytes, so `D == M` even under a
+    // non-identity `Content-Encoding` — skipping the `D < M` guard there would be a
+    // truncation-bypass security regression. Only `wasm32` (browser XHR) transparently
+    // decompresses, where the guard is unsound and must be disabled.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        assert!(wire_completeness_checkable(&headers("gzip")));
+        assert!(wire_completeness_checkable(&headers("GZIP")));
+        assert!(wire_completeness_checkable(&headers("br")));
+        assert!(wire_completeness_checkable(&headers("zstd")));
+        assert!(wire_completeness_checkable(&headers("gzip, identity")));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        assert!(!wire_completeness_checkable(&headers("gzip")));
+        assert!(!wire_completeness_checkable(&headers("GZIP")));
+        assert!(!wire_completeness_checkable(&headers("br")));
+        assert!(!wire_completeness_checkable(&headers("zstd")));
+        assert!(!wire_completeness_checkable(&headers("gzip, identity")));
+    }
+}
+
+/// Minimal IEEE CRC-32 (reflected) for building a hermetic gzip member in tests.
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Wraps `plain` in a valid gzip member using an uncompressed (stored) DEFLATE block, so the
+/// compressed wire size is strictly LARGER than the decoded payload — the exact `D < M` regime
+/// a tiny gzip response produces in a transparently-decompressing transport (`32.1`).
+fn gzip_stored(plain: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(plain.len() + 21);
+    out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+    out.push(0x01); // BFINAL=1, BTYPE=00 (stored)
+    out.extend_from_slice(&(plain.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(!(plain.len() as u16)).to_le_bytes());
+    out.extend_from_slice(plain);
+    out.extend_from_slice(&crc32_ieee(plain).to_le_bytes());
+    out.extend_from_slice(&(plain.len() as u32).to_le_bytes());
+    out
+}
+
+#[test]
+fn test_content_encoded_body_smaller_than_wire_length_is_not_false_truncation() {
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    // Wire-vs-decoded sign-trichotomy (`32.1`): under a non-identity `Content-Encoding`
+    // (gzip / br / zstd) the transport transparently decompresses, so the decoded body `D`
+    // legitimately differs from the wire `Content-Length` `M` in BOTH directions. A tiny gzip
+    // payload whose framing overhead makes `D < M` is a COMPLETE response and must never be
+    // falsely rejected as `StreamInterrupted` by the lower-bound completeness check — on both
+    // the buffered (`read_bounded_body_checked`) and the streaming JSON
+    // (`stream_bounded_json_checked` / `fold_bucket_manifest`) path.
+    let plain = vec![0x5au8; 10];
+    let wire = gzip_stored(&plain);
+    assert!(
+        wire.len() > plain.len(),
+        "stored-block gzip must be larger than the 10-byte payload (D < M regime), got {}",
+        wire.len()
+    );
+    let manifest_plain =
+        br#"[{"key":"gz.bin","size":10,"etag":"\"e1\"","is_latest":true}]"#.to_vec();
+    let manifest_wire = gzip_stored(&manifest_plain);
+
+    let srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200)
+            .with_header("content-encoding", "gzip")
+            .with_declared_content_length(wire.len() as u64)
+            .with_body(wire.clone()),
+        MockHttpResponse::status(200)
+            .with_header("content-encoding", "gzip")
+            .with_declared_content_length(manifest_wire.len() as u64)
+            .with_body(manifest_wire.clone()),
+        MockHttpResponse::status(200)
+            .with_header("content-encoding", "identity")
+            .with_declared_content_length(100)
+            .with_body(vec![0x5au8; 80]),
+        MockHttpResponse::status(200)
+            .with_header("content-encoding", "identity")
+            .with_declared_content_length(100)
+            .with_body(vec![0x5au8; 80]),
+        MockHttpResponse::status(200)
+            .with_header("content-encoding", "identity")
+            .with_declared_content_length(100)
+            .with_body(vec![0x5au8; 80]),
+        MockHttpResponse::status(200)
+            .with_header("content-encoding", "identity")
+            .with_declared_content_length(100)
+            .with_body(vec![0x5au8; 80]),
+    ]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    // Whether or not the local HTTP stack decompresses gzip, a complete gzip member with
+    // `D < M` decoded length must succeed in exactly one attempt (no false truncation retry).
+    let got = client
+        .get_object("b1", "small_gz.bin")
+        .expect("complete gzip body with decoded length below wire Content-Length must NOT be a false truncation");
+    assert!(
+        got == plain || got == wire,
+        "body must be the intact decoded or raw payload"
+    );
+
+    let folded = client.fold_bucket_manifest("b1", Vec::<ManifestEntry>::new, |state, entry| {
+        state.push(entry);
+    });
+    // On a transparently-decompressing transport (`wasm32` browser XHR) the parser sees the
+    // decoded JSON and folding succeeds. On native, `reqwest` is compiled with
+    // `default-features = false` (NO gzip/brotli/zstd) and yields the raw gzip wire bytes, so
+    // the JSON parse fails with `Internal` — the invariant under test is that the `D < M`
+    // lower-bound guard NEVER fires as a false `StreamInterrupted` truncation in either regime.
+    match folded {
+        Ok(folded) => {
+            assert_eq!(folded.len(), 1);
+            assert_eq!(folded[0].key, "gz.bin");
+        }
+        Err(err) => {
+            use crate::errors::S3nomiErrorCode;
+            assert_ne!(
+                err.code,
+                S3nomiErrorCode::StreamInterrupted,
+                "complete gzip manifest with decoded length below wire Content-Length must NOT \
+                 be a false truncation: {err}"
+            );
+            assert_eq!(err.code, S3nomiErrorCode::Internal);
+        }
+    }
+
+    // `Content-Encoding: identity` (and absent encoding) keeps the `D < M` truncation guard
+    // fully active on the buffered path. Depending on the HTTP stack, an 80/100-byte body is
+    // rejected either by the transport's own framing check ("Failed to read response body") or
+    // by the lower-bound completeness guard ("Incomplete response body") — both classify as
+    // `StreamInterrupted` (same contract as `test_s3_client_get_object_retries_and_rejects_truncated_body`).
+    let err = client
+        .get_object("b1", "identity_trunc.bin")
+        .expect_err("identity body below wire Content-Length must still be rejected as truncated");
+    assert_eq!(err.code, crate::errors::S3nomiErrorCode::StreamInterrupted);
+    assert!(
+        err.contains("Incomplete response body") || err.contains("Failed to read response body"),
+        "Unexpected error message: {err}"
+    );
 }

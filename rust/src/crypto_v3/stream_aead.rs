@@ -13,6 +13,58 @@ use crate::crypto_v3::header::{
 use crate::crypto_v3::kdf::{derive_payload_key_v3, generate_base_nonce, generate_salt};
 use crate::errors::S3nomiError;
 
+/// Fallible exact-capacity `Zeroizing<Vec<u8>>` allocation (`32.1`): on `wasm32` an infallible
+/// `Vec::with_capacity` / `vec![0u8; n]` / `.to_vec()` OOM executes a `panic = "abort"`
+/// `unreachable` trap inside a Web Worker holding `dlmalloc` or `S3nomiSession.inner` locks,
+/// permanently deadlocking the browser tab. Converting allocator pressure into a clean
+/// `ObjectTooLargeForBuffer` error keeps the shared `256 MiB` heap recoverable.
+fn try_zeroized_vec(len: usize, what: &str) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
+    let mut v: Vec<u8> = Vec::new();
+    if len > 0 && v.try_reserve_exact(len).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Unable to reserve {len} bytes for {what}"
+        )));
+    }
+    Ok(Zeroizing::new(v))
+}
+
+/// Atomically guarantees `buf` has capacity for `total_len` bytes **before** the caller mutates
+/// a single plaintext byte (`32.1`, blind-audit atomic in-place seal fix).
+///
+/// In-place sealers MUST call this before any encryption so a failed reservation leaves the
+/// caller's buffer byte-identical (and the caller's `encrypted` / `envelope_encrypted` flags
+/// truthful) instead of a headerless ciphertext buffer still labelled as plaintext — which a
+/// later `to_envelope_bytes_with_key` / upload would silently re-encrypt into garbage.
+///
+/// Never grows a live plaintext buffer with `Vec::try_reserve*`: a moving reallocation frees the
+/// old plaintext block **without zeroizing** it. When `capacity < total_len`, allocate a fresh
+/// `try_reserve_exact(total_len)` vector, copy the plaintext, zeroize the ENTIRE old buffer
+/// (including spare capacity, which may hold plaintext remnants from earlier operations), and
+/// `mem::swap`. Transient peak equals a moving realloc; zero-cost when the caller already
+/// pre-reserved (e.g. `S3nomiPayload::from_file`).
+pub(crate) fn ensure_seal_capacity(buf: &mut Vec<u8>, total_len: usize) -> Result<(), S3nomiError> {
+    if buf.capacity() >= total_len {
+        return Ok(());
+    }
+    let mut fresh: Vec<u8> = Vec::new();
+    if fresh.try_reserve_exact(total_len).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Unable to reserve {total_len} bytes for v3 envelope seal"
+        )));
+    }
+    fresh.extend_from_slice(buf);
+    // Zeroize the whole old allocation (len + spare capacity) before handing it back to the
+    // allocator so no plaintext remnant survives the swap.
+    let old_cap = buf.capacity();
+    if buf.len() < old_cap {
+        buf.resize(old_cap, 0);
+    }
+    buf.zeroize();
+    std::mem::swap(buf, &mut fresh);
+    // `fresh` now owns the fully zeroized old buffer and drops here.
+    Ok(())
+}
+
 /// Pre-initialized single-chunk v3 header, wire bytes, and per-object AEAD subkey.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub(crate) struct SingleChunkV3Context {
@@ -100,10 +152,16 @@ pub(crate) fn decrypt_chunk_detached_raw(
 /// Seals a single-chunk (`<= 8 MiB`) plaintext buffer in-place into its `[32B header || ciphertext || 16B tag]`
 /// v3 STREAM wire format.
 ///
-/// - Encrypts `buf[..plaintext_len]` in-place **before** any capacity growth so no plaintext copy is
-///   ever left behind in freed allocator blocks if `reserve_exact` moves the buffer.
+/// - **Atomic capacity-first (`32.1`):** ALL capacity for the `48 B` wire overhead is acquired via
+///   `ensure_seal_capacity` **before** a single plaintext byte is encrypted. If the reservation
+///   fails, the caller's buffer is left byte-identical and its `encrypted` /
+///   `envelope_encrypted` flags stay truthful — never a headerless ciphertext buffer still
+///   labelled as plaintext.
 /// - Preserves the exact heap allocation pointer (`buf.as_ptr()`) with zero reallocations whenever
 ///   `buf.capacity() >= plaintext_len + ENVELOPE_OVERHEAD_LEN` (e.g. `S3nomiPayload::from_file`).
+///   When capacity must grow, the plaintext is copied into a fresh exact-capacity vector and the
+///   old buffer is fully zeroized before the swap (a moving `Vec::try_reserve` would free the old
+///   plaintext block unzeroized).
 pub fn seal_single_chunk_v3_in_place(
     buf: &mut Vec<u8>,
     mut master_key: [u8; 32],
@@ -121,6 +179,9 @@ pub fn seal_single_chunk_v3_in_place(
         .checked_add(ENVELOPE_OVERHEAD_LEN)
         .ok_or_else(|| S3nomiError::internal("Payload size overflow"))?;
 
+    // Reserve ALL wire-overhead capacity BEFORE mutating any byte (`32.1` atomic seal).
+    ensure_seal_capacity(buf, total_len)?;
+
     let ctx = init_single_chunk_v3_context(&key_guard)?;
     let mut tag = encrypt_chunk_detached_raw(
         ChunkAeadParams {
@@ -134,9 +195,6 @@ pub fn seal_single_chunk_v3_in_place(
         "Encryption failure",
     )?;
 
-    if buf.capacity() < total_len {
-        buf.reserve_exact(total_len - plaintext_len);
-    }
     buf.resize(total_len, 0);
     buf.copy_within(0..plaintext_len, ENVELOPE_HEADER_LEN);
     buf[..ENVELOPE_HEADER_LEN].copy_from_slice(&ctx.header_bytes);
@@ -166,7 +224,7 @@ pub fn seal_single_chunk_v3_slice(
         .ok_or_else(|| S3nomiError::internal("Payload size overflow"))?;
 
     let ctx = init_single_chunk_v3_context(&key_guard)?;
-    let mut envelope = Zeroizing::new(Vec::with_capacity(total_len));
+    let mut envelope = try_zeroized_vec(total_len, "single-chunk v3 envelope")?;
     envelope.extend_from_slice(&ctx.header_bytes);
     envelope.extend_from_slice(plaintext);
 
@@ -210,13 +268,120 @@ pub fn seal_v3_slice(
         })
         .ok_or_else(|| S3nomiError::internal("Payload size overflow"))?;
     let mut enc = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
-    let mut out = Zeroizing::new(Vec::with_capacity(total_len));
+    let mut out = try_zeroized_vec(total_len, "multi-chunk v3 STREAM wire")?;
     for (idx, chunk) in plaintext.chunks(STREAM_CHUNK_PLAIN_LEN).enumerate() {
         let is_final = idx + 1 == num_chunks;
         let frame = enc.encrypt_chunk(chunk, is_final)?;
         out.extend_from_slice(&frame);
     }
     Ok(out)
+}
+
+/// Seals an **already-owned** multi-chunk (`> 8 MiB`) plaintext buffer in-place into its v3
+/// STREAM wire representation (`32.1`).
+///
+/// `seal_v3_slice` on an owned buffer allocates a *second* full-size wire buffer
+/// (`~2.125x` simultaneous heap peak — e.g. `136 MiB` for a `64 MiB` payload on the shared
+/// `256 MiB` `wasm32` heap). This variant:
+/// 1. **Atomic capacity-first (`32.1`):** `ensure_seal_capacity` acquires the full
+///    `ENVELOPE_HEADER_LEN + num_chunks * ENVELOPE_TAG_LEN` wire overhead **before** any byte is
+///    mutated, so a failed reservation leaves the caller's buffer byte-identical and its
+///    `encrypted` / `envelope_encrypted` flags truthful (never headerless ciphertext labelled as
+///    plaintext). When capacity must grow, the plaintext is copied into a fresh exact-capacity
+///    vector and the old buffer is fully zeroized before the swap — never a moving
+///    `Vec::try_reserve` that frees the old plaintext block unzeroized.
+/// 2. Encrypts every `8 MiB` chunk **in place at its original offset** (collecting the detached
+///    `16 B` tags into a small `num_chunks * 16` scratch), so any relocation already happened at
+///    step 1 while the buffer still held plaintext.
+/// 3. Shifts each chunk rightward into its wire slot in reverse `(0..num_chunks).rev()` order
+///    (destination of chunk `i-1` always covers the stale source of chunk `i`, so every plaintext
+///    remnant is overwritten), writes each tag into its wire slot, and finally writes the `32 B`
+///    header. Peak footprint stays `1x` payload + overhead.
+pub fn seal_v3_in_place(
+    buf: &mut Vec<u8>,
+    mut master_key: [u8; 32],
+) -> Result<EnvelopeHeaderV3, S3nomiError> {
+    let key_guard = Zeroizing::new(master_key);
+    master_key.zeroize();
+
+    let plaintext_len = buf.len();
+    if plaintext_len <= STREAM_CHUNK_PLAIN_LEN {
+        return seal_single_chunk_v3_in_place(buf, *key_guard);
+    }
+
+    let num_chunks = plaintext_len.div_ceil(STREAM_CHUNK_PLAIN_LEN);
+    let total_len = ENVELOPE_HEADER_LEN
+        .checked_add(plaintext_len)
+        .and_then(|n| {
+            num_chunks
+                .checked_mul(ENVELOPE_TAG_LEN)
+                .and_then(|t| n.checked_add(t))
+        })
+        .ok_or_else(|| S3nomiError::internal("Payload size overflow"))?;
+
+    // Reserve ALL wire-overhead capacity BEFORE mutating any byte (`32.1` atomic seal).
+    ensure_seal_capacity(buf, total_len)?;
+
+    let salt = generate_salt()?;
+    let base_nonce = generate_base_nonce()?;
+    let header = EnvelopeHeaderV3::new(DEFAULT_STREAM_CHUNK_SHIFT, salt, base_nonce)?;
+    let header_bytes = header.encode();
+    let payload_key = derive_payload_key_v3(
+        &key_guard,
+        header.kdf_profile,
+        header.chunk_shift,
+        &header.salt,
+    );
+
+    // Phase 1: encrypt each chunk in place at its ORIGINAL offset, collecting detached tags.
+    let mut tags: Vec<u8> = Vec::new();
+    if tags
+        .try_reserve_exact(num_chunks * ENVELOPE_TAG_LEN)
+        .is_err()
+    {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Unable to reserve {} bytes of v3 STREAM tag scratch",
+            num_chunks * ENVELOPE_TAG_LEN
+        )));
+    }
+    for idx in 0..num_chunks {
+        let start = idx * STREAM_CHUNK_PLAIN_LEN;
+        let end = (start + STREAM_CHUNK_PLAIN_LEN).min(plaintext_len);
+        let is_final = idx + 1 == num_chunks;
+        let mut tag = encrypt_chunk_detached_raw(
+            ChunkAeadParams {
+                payload_key: &payload_key,
+                base_nonce: &header.base_nonce,
+                header_bytes: &header_bytes,
+                chunk_index: idx as u32,
+                is_final,
+            },
+            &mut buf[start..end],
+            &format!("Encryption failure on chunk {idx}"),
+        )?;
+        tags.extend_from_slice(&tag);
+        tag.zeroize();
+    }
+
+    // Phase 2: capacity for `total_len` was already guaranteed atomically BEFORE Phase 1
+    // (`ensure_seal_capacity`), so this resize never reallocates and can never fail — the
+    // buffer only ever grows into pre-reserved space here (`32.1` atomic seal).
+    debug_assert!(buf.capacity() >= total_len);
+    buf.resize(total_len, 0);
+
+    // Phase 3: shift chunks rightward in reverse order into their wire slots, then write tags.
+    for idx in (0..num_chunks).rev() {
+        let start = idx * STREAM_CHUNK_PLAIN_LEN;
+        let end = (start + STREAM_CHUNK_PLAIN_LEN).min(plaintext_len);
+        let chunk_len = end - start;
+        let dst = ENVELOPE_HEADER_LEN + idx * (STREAM_CHUNK_PLAIN_LEN + ENVELOPE_TAG_LEN);
+        buf.copy_within(start..end, dst);
+        buf[dst + chunk_len..dst + chunk_len + ENVELOPE_TAG_LEN]
+            .copy_from_slice(&tags[idx * ENVELOPE_TAG_LEN..(idx + 1) * ENVELOPE_TAG_LEN]);
+    }
+    tags.zeroize();
+    buf[..ENVELOPE_HEADER_LEN].copy_from_slice(&header_bytes);
+    Ok(header)
 }
 
 /// Authenticates and decrypts a single-chunk (`total_chunks == 1`) v3 STREAM envelope in-place.
@@ -313,7 +478,11 @@ pub fn open_single_chunk_v3(
     let mut tag = [0u8; ENVELOPE_TAG_LEN];
     tag.copy_from_slice(&wire_bytes[tag_offset..]);
 
-    let mut plain = Zeroizing::new(wire_bytes[ENVELOPE_HEADER_LEN..tag_offset].to_vec());
+    let mut plain = try_zeroized_vec(
+        tag_offset - ENVELOPE_HEADER_LEN,
+        "single-chunk v3 plaintext",
+    )?;
+    plain.extend_from_slice(&wire_bytes[ENVELOPE_HEADER_LEN..tag_offset]);
     decrypt_chunk_detached_raw(
         ChunkAeadParams {
             payload_key: &payload_key,
@@ -331,9 +500,12 @@ pub fn open_single_chunk_v3(
 }
 
 /// Authenticates and decrypts any single-chunk or multi-chunk v3 STREAM buffer in `buf`.
-/// Single-chunk buffers decrypt completely in-place with zero reallocation; multi-chunk buffers
-/// authenticate all frames into a single `Zeroizing<Vec<u8>>` before replacing `buf` so failed
-/// authentication on any chunk leaves `buf` unmodified.
+/// Single-chunk buffers decrypt completely in-place with zero reallocation. Multi-chunk buffers
+/// authenticate every frame into a bounded single-chunk scratch window first (a failed
+/// authentication on any chunk leaves `buf` unmodified), then re-decrypt in place and shift the
+/// plaintext leftward (`32.1`), so the simultaneous live footprint stays at `buf` + one chunk
+/// window (<= 16 MiB + tag) instead of doubling to full-ciphertext + full-plaintext on the
+/// shared 256 MiB WASM heap.
 pub fn open_v3_envelope_in_place(
     buf: &mut Zeroizing<Vec<u8>>,
     mut master_key: [u8; 32],
@@ -365,7 +537,20 @@ pub fn open_v3_envelope_in_place(
         &header.salt,
     ));
 
-    let mut plain_out = Zeroizing::new(Vec::with_capacity(total_plain_usize));
+    // True in-place multi-chunk open (`32.1`): the previous implementation allocated a second
+    // full-size `plain_out` (`*buf = plain_out`), peaking at 2x the payload (128 MiB for a
+    // 64 MiB object) on the hard-capped shared WASM heap. Instead:
+    //   Pass 1 (authenticate): decrypt every frame into a bounded one-chunk scratch window
+    //     (<= 16 MiB by `MAX_STREAM_CHUNK_SHIFT`) and discard it, so a tampered frame anywhere
+    //     leaves `buf` completely unmodified (same failure contract as before, zero full-size
+    //     second buffer).
+    //   Pass 2 (materialize): the keystream is deterministic and every tag verified in pass 1,
+    //     so each frame is re-decrypted directly at its wire position in `buf` and shifted
+    //     leftward via `copy_within`. The destination (`plain_written`) always trails the frame
+    //     ciphertext start (plaintext omits the 32B header + 16B tag per chunk), so earlier
+    //     shifts never clobber a later frame's ciphertext or tag.
+    let mut scratch: Zeroizing<Vec<u8>> =
+        try_zeroized_vec(header.chunk_plain_len(), "multi-chunk v3 decrypt window")?;
     for chunk_idx in 0..layout.total_chunks {
         let (raw_start, raw_end) = layout.chunk_wire_range(chunk_idx)?;
         let ct_start = if chunk_idx == 0 {
@@ -379,8 +564,14 @@ pub fn open_v3_envelope_in_place(
         let mut tag = [0u8; ENVELOPE_TAG_LEN];
         tag.copy_from_slice(&buf[tag_offset..ct_end]);
 
-        let out_start = plain_out.len();
-        plain_out.extend_from_slice(&buf[ct_start..tag_offset]);
+        let frame_len = tag_offset - ct_start;
+        scratch.clear();
+        if scratch.try_reserve(frame_len).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {frame_len} bytes for multi-chunk v3 decrypt window"
+            )));
+        }
+        scratch.extend_from_slice(&buf[ct_start..tag_offset]);
         let err_ctx = format!("Decryption failure on chunk {chunk_idx}");
         let res = decrypt_chunk_detached_raw(
             ChunkAeadParams {
@@ -390,7 +581,7 @@ pub fn open_v3_envelope_in_place(
                 chunk_index: chunk_idx,
                 is_final,
             },
-            &mut plain_out[out_start..],
+            &mut scratch[..],
             &tag,
             &err_ctx,
         );
@@ -398,7 +589,45 @@ pub fn open_v3_envelope_in_place(
         res?;
     }
 
-    *buf = plain_out;
+    let mut plain_written: usize = 0;
+    for chunk_idx in 0..layout.total_chunks {
+        let (raw_start, raw_end) = layout.chunk_wire_range(chunk_idx)?;
+        let ct_start = if chunk_idx == 0 {
+            ENVELOPE_HEADER_LEN
+        } else {
+            raw_start as usize
+        };
+        let ct_end = raw_end as usize;
+        let tag_offset = ct_end - ENVELOPE_TAG_LEN;
+        let is_final = chunk_idx + 1 == layout.total_chunks;
+        let mut tag = [0u8; ENVELOPE_TAG_LEN];
+        tag.copy_from_slice(&buf[tag_offset..ct_end]);
+
+        decrypt_chunk_detached_raw(
+            ChunkAeadParams {
+                payload_key: &payload_key,
+                base_nonce: &header.base_nonce,
+                header_bytes: &header_bytes,
+                chunk_index: chunk_idx,
+                is_final,
+            },
+            &mut buf[ct_start..tag_offset],
+            &tag,
+            "Decryption failure (post-authentication pass)",
+        )?;
+        tag.zeroize();
+
+        buf.copy_within(ct_start..tag_offset, plain_written);
+        plain_written += tag_offset - ct_start;
+    }
+
+    debug_assert_eq!(plain_written, total_plain_usize);
+    // CRITICAL ZEROIZE RULE (`32.1`): the leftward `copy_within` shifts leave decrypted
+    // plaintext remnants in `[total_plain_usize..len]` and, after `truncate`, in the `Vec`
+    // spare capacity `[len..capacity]`. Scrub the tail BEFORE truncating so un-zeroized
+    // plaintext never lingers in spare capacity of this `Zeroizing<Vec<u8>>`.
+    buf[total_plain_usize..].zeroize();
+    buf.truncate(total_plain_usize);
     Ok(())
 }
 
@@ -426,7 +655,11 @@ pub fn open_first_chunk_v3_preview(
         *key_guard,
         &leading_wire_bytes[..ENVELOPE_HEADER_LEN],
     )?;
-    let mut frame = Zeroizing::new(leading_wire_bytes[ENVELOPE_HEADER_LEN..end0 as usize].to_vec());
+    let mut frame = try_zeroized_vec(
+        end0 as usize - ENVELOPE_HEADER_LEN,
+        "v3 chunk 0 preview plaintext",
+    )?;
+    frame.extend_from_slice(&leading_wire_bytes[ENVELOPE_HEADER_LEN..end0 as usize]);
     decryptor.decrypt_chunk_in_place(&mut frame, is_final)?;
     Ok(frame)
 }
@@ -532,7 +765,7 @@ impl StreamEncryptorV3 {
             .and_then(|n| n.checked_add(ENVELOPE_TAG_LEN))
             .ok_or_else(|| S3nomiError::internal("STREAM frame size overflow"))?;
 
-        let mut out = Zeroizing::new(Vec::with_capacity(total_len));
+        let mut out = try_zeroized_vec(total_len, "v3 STREAM wire frame")?;
         if prefix_len > 0 {
             out.extend_from_slice(&self.header_bytes);
         }
@@ -756,7 +989,9 @@ pub fn decrypt_v3_reader_to_writer<R: Read, W: Write>(
     }
 
     let frame_wire_cap = decryptor.chunk_wire_len();
-    let mut frame_buf: Zeroizing<Vec<u8>> = Zeroizing::new(vec![0u8; frame_wire_cap]);
+    let mut frame_buf: Zeroizing<Vec<u8>> =
+        try_zeroized_vec(frame_wire_cap, "v3 STREAM decrypt frame")?;
+    frame_buf.resize(frame_wire_cap, 0);
     let mut plain_written: u64 = 0;
 
     // 1-byte lookahead carried across iterations

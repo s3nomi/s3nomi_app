@@ -49,3 +49,10 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 nots
+
+# Ephemeral `--cfg s3nomi_it_hooks` test-only WASM bundle (`32.1`) built on demand by
+# `./tool/build_web_wasm_it.sh` (or `./tool/dev.sh wasm-it`) and exercised by
+# `test/web/wasm_xhr_stream_it.mjs`. Compiled artifacts (`.wasm` / generated glue) must
+# never be tracked in git nor shipped — `tool/build_web_wasm.sh` fails closed if any
+# `s3nomiIt*` export leaks into the production `web/pkg/` bundle.
+/test/web/pkg-it/

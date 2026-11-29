@@ -8,7 +8,7 @@ use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::api::payload::{S3nomiPayload, MAX_PAYLOAD_BUFFER_BYTES};
 use crate::crypto_v3::{
-    seal_single_chunk_v3_in_place, seal_v3_slice, EnvelopeHeaderV3, V3WireLayout,
+    seal_single_chunk_v3_in_place, seal_v3_in_place, EnvelopeHeaderV3, V3WireLayout,
     ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::S3nomiError;
@@ -31,8 +31,11 @@ pub fn seal_raw_object_bytes(
         seal_single_chunk_v3_in_place(&mut raw, *key_guard)?;
         Ok(bytes::Bytes::from(std::mem::take(&mut *raw)))
     } else {
-        let mut env = seal_v3_slice(&raw, *key_guard)?;
-        Ok(bytes::Bytes::from(std::mem::take(&mut *env)))
+        // In-place multi-chunk seal (`32.1`): `seal_v3_slice(&raw)` would allocate a second
+        // full-size wire buffer (>2x simultaneous heap peak) on the shared 256 MiB `wasm32`
+        // heap while `raw` is still live.
+        seal_v3_in_place(&mut raw, *key_guard)?;
+        Ok(bytes::Bytes::from(std::mem::take(&mut *raw)))
     }
 }
 
@@ -134,7 +137,20 @@ pub fn session_upload_payload(
     let encrypted = if target.clean_key.ends_with('/') {
         bytes::Bytes::new()
     } else if payload.is_envelope_encrypted() {
-        bytes::Bytes::copy_from_slice(payload.get_data())
+        // Fallible copy (`32.1`): `Bytes::copy_from_slice` performs an infallible allocation of
+        // up to `MAX_PAYLOAD_BUFFER_BYTES` (64 MiB); on the shared `wasm32` heap that OOM is a
+        // `panic = "abort"` trap. Reserve exactly first and surface `ObjectTooLargeForBuffer`.
+        let src = payload.get_data();
+        let mut dst: Vec<u8> = Vec::new();
+        if !src.is_empty() && dst.try_reserve_exact(src.len()).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {} bytes for envelope upload of '{}'",
+                src.len(),
+                target.clean_key
+            )));
+        }
+        dst.extend_from_slice(src);
+        bytes::Bytes::from(dst)
     } else {
         let derived_key = Zeroizing::new(session.derive_vault_key()?);
         payload.to_envelope_bytes_with_key(*derived_key)?
@@ -248,10 +264,48 @@ pub fn try_seal_small_file_single_chunk(
     }
 
     let cap = (file_len as usize).saturating_add(ENVELOPE_OVERHEAD_LEN);
-    let mut raw = Zeroizing::new(Vec::with_capacity(cap));
-    file.take((STREAM_CHUNK_PLAIN_LEN as u64) + 1)
-        .read_to_end(&mut raw)
-        .map_err(|e| S3nomiError::internal(format!("Failed to read file {file_path}: {e}")))?;
+    let mut raw: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+    if cap > 0 && raw.try_reserve_exact(cap).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Unable to reserve {cap} bytes to seal file {file_path}"
+        )));
+    }
+    // Bounded, fallible growth loop (`32.1`): `Read::read_to_end` grows the `Vec` infallibly
+    // (doubling strategy); read through a fixed 64 KiB window and `try_reserve` before every
+    // extend so allocator pressure becomes a clean error instead of an abort. The read window
+    // itself is reserved fallibly too — an infallible `vec![0u8; 64 KiB]` OOM would be a
+    // `panic = "abort"` `unreachable` trap on the shared `wasm32` heap.
+    const SINGLE_CHUNK_READ_WINDOW_BYTES: usize = 64 * 1024;
+    let mut window: Vec<u8> = Vec::new();
+    if window
+        .try_reserve_exact(SINGLE_CHUNK_READ_WINDOW_BYTES)
+        .is_err()
+    {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Unable to reserve {SINGLE_CHUNK_READ_WINDOW_BYTES} bytes to seal file {file_path}"
+        )));
+    }
+    window.resize(SINGLE_CHUNK_READ_WINDOW_BYTES, 0);
+    let mut reader = file.take((STREAM_CHUNK_PLAIN_LEN as u64) + 1);
+    loop {
+        match reader.read(&mut window) {
+            Ok(0) => break,
+            Ok(n) => {
+                if raw.try_reserve(n).is_err() {
+                    return Err(S3nomiError::object_too_large_for_buffer(format!(
+                        "Unable to reserve memory while reading file {file_path}"
+                    )));
+                }
+                raw.extend_from_slice(&window[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(S3nomiError::internal(format!(
+                    "Failed to read file {file_path}: {e}"
+                )))
+            }
+        }
+    }
     if raw.len() <= STREAM_CHUNK_PLAIN_LEN {
         seal_single_chunk_v3_in_place(&mut raw, *key_guard)?;
         return Ok(Some(bytes::Bytes::from(std::mem::take(&mut *raw))));
@@ -284,7 +338,16 @@ pub fn stream_file_multipart_upload(
     let mut abort_guard =
         MultipartAbortGuard::new(http_client, target_bucket, clean_key, &upload_id);
     let mut encryptor = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
-    let mut plain_buf: Zeroizing<Vec<u8>> = Zeroizing::new(vec![0u8; STREAM_CHUNK_PLAIN_LEN]);
+    let mut plain_buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+    // Fallible preallocation (`32.1`): infallible `vec![0u8; 8 MiB]` OOM would abort.
+    plain_buf
+        .try_reserve_exact(STREAM_CHUNK_PLAIN_LEN)
+        .map_err(|_| {
+            S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {STREAM_CHUNK_PLAIN_LEN} bytes for multipart upload of '{clean_key}'"
+            ))
+        })?;
+    plain_buf.resize(STREAM_CHUNK_PLAIN_LEN, 0);
     let mut parts: Vec<(i32, String)> = Vec::new();
     let mut total_wire_bytes: u64 = 0;
     let mut carry_byte: Option<u8> = None;
