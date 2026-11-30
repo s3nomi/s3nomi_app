@@ -73,8 +73,55 @@ class AndroidSafConflictCheck {
 abstract final class AndroidSafBridge {
   static const MethodChannel channel = MethodChannel('com.s3nomi.app/storage');
 
+  static final Set<VoidCallback> _backgroundExpirationListeners =
+      <VoidCallback>{};
+  static bool _incomingMethodHandlerRegistered = false;
+
   static bool get isAndroidPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  static void _ensureIncomingMethodCallHandler() {
+    if (_incomingMethodHandlerRegistered) return;
+    _incomingMethodHandlerRegistered = true;
+    channel.setMethodCallHandler(_handleIncomingMethodCall);
+  }
+
+  static Future<Object?> _handleIncomingMethodCall(MethodCall call) async {
+    if (call.method == 'onBackgroundTransferExpiring') {
+      for (final listener in List<VoidCallback>.from(
+        _backgroundExpirationListeners,
+      )) {
+        try {
+          listener();
+        } catch (e) {
+          debugPrint('AndroidSafBridge expiration listener error: $e');
+        }
+      }
+      return true;
+    }
+    return null;
+  }
+
+  /// Registers a callback invoked when Android signals
+  /// `onBackgroundTransferExpiring` — dispatched by `MainActivity` when
+  /// `TransferForegroundService.onTimeout` fires after the Android 15+
+  /// (API 35+) 6-hour / rolling 24-hour `dataSync` foreground-service quota is
+  /// exhausted. Returns an idempotent unsubscribe callback. Existing incoming
+  /// storage-channel handlers are never clobbered: this bridge owns the Dart
+  /// side of `com.s3nomi.app/storage` exclusively for incoming callbacks.
+  static VoidCallback registerBackgroundExpirationListener(
+    VoidCallback listener,
+  ) {
+    _backgroundExpirationListeners.add(listener);
+    if (isAndroidPlatform) {
+      _ensureIncomingMethodCallHandler();
+    }
+    return () => unregisterBackgroundExpirationListener(listener);
+  }
+
+  static void unregisterBackgroundExpirationListener(VoidCallback listener) {
+    _backgroundExpirationListeners.remove(listener);
+  }
 
   /// Queries Android's app-scoped writable Downloads directory at startup and registers
   /// it in Rust so `getPlatformDownloadsDir()` / `downloadObjectToDownloadsFolder()`

@@ -1124,6 +1124,74 @@ void main() {
       expect(fgServiceSource, contains('onTaskRemoved'));
       expect(fgServiceSource, contains('class TransferKeepaliveBridge'));
 
+      // Android 15+ (API 35+) dataSync 6h/24h quota onTimeout handling (32.2).
+      expect(fgServiceSource, contains('override fun onTimeout(startId: Int)'));
+      expect(
+        fgServiceSource,
+        contains('override fun onTimeout(startId: Int, fgsType: Int)'),
+      );
+      // The two-argument onTimeout overload was introduced in API 35
+      // (VANILLA_ICE_CREAM), NOT API 34 (UPSIDE_DOWN_CAKE); every @TargetApi /
+      // @RequiresApi must name the exact level that introduced the API.
+      final twoArgTimeoutIdx = fgServiceSource.indexOf(
+        'override fun onTimeout(startId: Int, fgsType: Int)',
+      );
+      expect(
+        fgServiceSource.substring(0, twoArgTimeoutIdx),
+        contains('Build.VERSION_CODES.VANILLA_ICE_CREAM'),
+      );
+      expect(fgServiceSource, isNot(contains('UPSIDE_DOWN_CAKE')));
+      // FOREGROUND_SERVICE_TYPE_NONE is prohibited for API 34+ FGS and must never
+      // be used as a placeholder sentinel.
+      expect(fgServiceSource, isNot(contains('FOREGROUND_SERVICE_TYPE_NONE')));
+      // Every startForeground(...) promotion (including the unconditional one at
+      // the top of onStartCommand) must handle ForegroundServiceStartNotAllowedException
+      // and route it through the quota-expiration path instead of crashing. The catch
+      // clause itself must live ONLY inside a @TargetApi(Build.VERSION_CODES.S) helper:
+      // the class exists on API 31+ while minSdk is 24, so catching it directly in
+      // onStartCommand is a class-verification hazard / lint NewApi error.
+      final onStartCommandBody = fgServiceSource.substring(
+        fgServiceSource.indexOf('override fun onStartCommand('),
+        fgServiceSource.indexOf('private fun promoteToForeground('),
+      );
+      expect(onStartCommandBody, contains('promoteToForeground('));
+      expect(
+        onStartCommandBody,
+        isNot(contains('catch (e: ForegroundServiceStartNotAllowedException)')),
+      );
+      expect(onStartCommandBody, contains('handleDataSyncTimeout('));
+      final promoteHelperIdx = fgServiceSource.indexOf(
+        'private fun promoteToForeground(',
+      );
+      expect(promoteHelperIdx, greaterThan(0));
+      final api31HelperIdx = fgServiceSource.indexOf(
+        'private fun promoteWithFgsTypeApi31(',
+      );
+      expect(api31HelperIdx, greaterThan(promoteHelperIdx));
+      expect(
+        fgServiceSource.substring(0, api31HelperIdx),
+        contains('@TargetApi(Build.VERSION_CODES.S)'),
+      );
+      final api31HelperBody = fgServiceSource.substring(
+        api31HelperIdx,
+        fgServiceSource.indexOf('override fun onTaskRemoved('),
+      );
+      expect(
+        api31HelperBody,
+        contains('catch (e: ForegroundServiceStartNotAllowedException)'),
+      );
+      expect(fgServiceSource, contains('handleDataSyncTimeout'));
+      expect(fgServiceSource, contains('enterDataSyncQuotaCooldown'));
+      expect(fgServiceSource, contains('dataSyncQuotaCooldownActive'));
+      expect(fgServiceSource, contains('expirationNotifier'));
+      expect(fgServiceSource, contains('Handler(Looper.getMainLooper())'));
+      expect(fgServiceSource, contains('stopSelf(startId)'));
+      final acquireBody = fgServiceSource.substring(
+        fgServiceSource.indexOf('fun acquire(reason: String?): Int?'),
+        fgServiceSource.indexOf('fun release(tokenId: Int?): Boolean'),
+      );
+      expect(acquireBody, contains('dataSyncQuotaCooldownActive'));
+
       final mainActivityLines = File(
         'android/app/src/main/kotlin/com/s3nomi/app/MainActivity.kt',
       ).readAsLinesSync();
@@ -1133,6 +1201,28 @@ void main() {
       expect(mainActivitySource, contains('"beginBackgroundTransfer"'));
       expect(mainActivitySource, contains('"endBackgroundTransfer"'));
       expect(mainActivitySource, contains('transferKeepalive.releaseAll()'));
+
+      // Android 15+ dataSync quota timeout -> Dart onBackgroundTransferExpiring (32.2).
+      expect(
+        mainActivitySource,
+        contains('channel.invokeMethod("onBackgroundTransferExpiring", null)'),
+      );
+      expect(
+        mainActivitySource,
+        contains('TransferForegroundService.expirationNotifier = {'),
+      );
+      expect(mainActivitySource, contains('override fun onResume()'));
+      expect(
+        mainActivitySource,
+        contains('TransferForegroundService.clearDataSyncQuotaCooldown()'),
+      );
+      expect(
+        mainActivitySource
+                .split('TransferForegroundService.expirationNotifier = null')
+                .length -
+            1,
+        greaterThanOrEqualTo(2),
+      );
 
       final cleanUpIdx = mainActivitySource.indexOf(
         'override fun cleanUpFlutterEngine(',
@@ -1155,5 +1245,69 @@ void main() {
         contains('transferKeepalive.releaseAll()'),
       );
     });
+
+    testWidgets(
+      'AndroidSafBridge.registerBackgroundExpirationListener dispatches incoming onBackgroundTransferExpiring without clobbering outgoing storage calls (32.2)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final saf = FakeAndroidSafProvider(
+          appDownloadsDir: Directory.systemTemp.path,
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              AndroidSafBridge.channel,
+              saf.handleMethodCall,
+            );
+
+        int expirationCount = 0;
+        final unsubscribe =
+            AndroidSafBridge.registerBackgroundExpirationListener(
+              () => expirationCount++,
+            );
+        addTearDown(unsubscribe);
+
+        // Outgoing beginBackgroundTransfer still works (handler not clobbered).
+        final tokenId = await AndroidSafBridge.beginBackgroundTransfer(
+          reason: 'quota_sim',
+        );
+        expect(tokenId, isNotNull);
+        expect(saf.activeForegroundTokens, contains(tokenId));
+
+        // Simulate MainActivity dispatching the Android 15+ dataSync quota
+        // onTimeout callback onto the com.s3nomi.app/storage channel.
+        final encoded = const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onBackgroundTransferExpiring'),
+        );
+        await tester.runAsync(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .handlePlatformMessage(
+                AndroidSafBridge.channel.name,
+                encoded,
+                (_) {},
+              ),
+        );
+        expect(expirationCount, equals(1));
+
+        // Unsubscribing is idempotent and stops further dispatches.
+        unsubscribe();
+        await tester.runAsync(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .handlePlatformMessage(
+                AndroidSafBridge.channel.name,
+                encoded,
+                (_) {},
+              ),
+        );
+        expect(expirationCount, equals(1));
+
+        await AndroidSafBridge.endBackgroundTransfer(tokenId);
+        expect(saf.activeForegroundTokens, isEmpty);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
   });
 }

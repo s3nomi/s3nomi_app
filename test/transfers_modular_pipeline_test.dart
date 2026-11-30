@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
@@ -15,6 +16,7 @@ import 'package:s3nomi_app/src/transfers/folder_download_coordinator.dart';
 import 'package:s3nomi_app/src/transfers/folder_upload_coordinator.dart';
 import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/transfers/worker_batch_runner.dart';
+import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/utils/background_transfer_keepalive.dart';
 import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
@@ -1230,5 +1232,71 @@ void main() {
       expect(endCalls, equals(2));
       expect(keepalive.hasActiveLeases, isFalse);
     });
+
+    testWidgets(
+      'Android dataSync quota onTimeout dispatches onBackgroundTransferExpiring, cancels transfers, and never re-ends or re-promotes the dead native lease (32.2)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+        int beginCalls = 0;
+        int endCalls = 0;
+        final endedHandles = <int?>[];
+        final keepalive = BackgroundTransferKeepalive(
+          beginLease: ({reason}) async {
+            beginCalls++;
+            return 4200 + beginCalls;
+          },
+          endLease: (handleId) async {
+            endCalls++;
+            endedHandles.add(handleId);
+          },
+        );
+
+        final ctrl = ExplorerTransferController(keepalive: keepalive);
+        addTearDown(ctrl.dispose);
+        bool aborted = false;
+        ctrl.registerCancel(() => aborted = true);
+
+        final token = ctrl.acquireTransferKeepalive(
+          reason: 'cellular_folder_sync',
+        );
+        await keepalive.debugPendingTransitions;
+        expect(beginCalls, equals(1));
+        expect(keepalive.isNativeLeaseActive, isTrue);
+
+        // Simulate TransferForegroundService.onTimeout (Android 15+ 6h/24h
+        // dataSync quota) -> MainActivity invokeMethod(
+        // "onBackgroundTransferExpiring", null) on com.s3nomi.app/storage.
+        final encoded = const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onBackgroundTransferExpiring'),
+        );
+        await tester.runAsync(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .handlePlatformMessage(
+                AndroidSafBridge.channel.name,
+                encoded,
+                (_) {},
+              ),
+        );
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+        expect(aborted, isTrue);
+        expect(keepalive.isNativeLeaseActive, isFalse);
+        expect(endCalls, equals(1));
+        expect(endedHandles, equals(<int?>[4201]));
+
+        // The transfer's finally block releases the lease; because the
+        // expiration handler already dropped the stale native handle, the
+        // release must not double-end or re-promote the dead service.
+        ctrl.releaseTransferKeepalive(token);
+        await keepalive.debugPendingTransitions;
+        expect(endCalls, equals(1));
+        expect(keepalive.hasActiveLeases, isFalse);
+        expect(keepalive.isNativeLeaseActive, isFalse);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
   });
 }

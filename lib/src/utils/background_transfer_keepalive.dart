@@ -32,7 +32,7 @@ class BackgroundTransferKeepalive {
   Zone? _pendingZone;
   int? _nativeHandle;
   bool _nativeActive = false;
-  VoidCallback? _iosExpirationUnsubscribe;
+  VoidCallback? _nativeExpirationUnsubscribe;
 
   BackgroundTransferKeepalive({
     BackgroundLeaseBeginCallback? beginLease,
@@ -61,8 +61,11 @@ class BackgroundTransferKeepalive {
       _pendingTransition ?? Future<void>.value();
 
   /// Registers a callback invoked when the OS signals impending background
-  /// task expiration (iOS `onBackgroundTransferExpiring`). Does not touch
-  /// platform bindings until a lease is actually acquired on iOS.
+  /// execution teardown (iOS `onBackgroundTransferExpiring` from the
+  /// `UIApplication.beginBackgroundTask` expiration handler, or Android 15+
+  /// `Service.onTimeout` for the 6-hour / rolling 24-hour `dataSync`
+  /// foreground-service quota). Does not touch platform bindings until a
+  /// lease is actually acquired on iOS or Android.
   VoidCallback addExpirationListener(VoidCallback listener) {
     _expirationListeners.add(listener);
     return () => _expirationListeners.remove(listener);
@@ -76,7 +79,7 @@ class BackgroundTransferKeepalive {
     if (_leases.length == 1 &&
         (_hasNativeLeaseProvider ||
             _nativeActive ||
-            _iosExpirationUnsubscribe != null ||
+            _nativeExpirationUnsubscribe != null ||
             _pendingTransition != null)) {
       unawaited(_enqueueSync(reason));
     }
@@ -91,7 +94,7 @@ class BackgroundTransferKeepalive {
     if (_leases.isEmpty &&
         (_hasNativeLeaseProvider ||
             _nativeActive ||
-            _iosExpirationUnsubscribe != null ||
+            _nativeExpirationUnsubscribe != null ||
             _pendingTransition != null)) {
       return _enqueueSync(null);
     }
@@ -139,7 +142,7 @@ class BackgroundTransferKeepalive {
   Future<void> _syncNativeLeaseState(String? reason) async {
     try {
       if (_leases.isNotEmpty && !_nativeActive) {
-        _registerIosExpirationIfNeeded();
+        _registerNativeExpirationIfNeeded();
         final handle = await _beginNative(reason: reason);
         if (handle != null) {
           if (_leases.isNotEmpty) {
@@ -147,10 +150,10 @@ class BackgroundTransferKeepalive {
             _nativeActive = true;
           } else {
             await _endNative(handle);
-            _unregisterIosExpirationIfIdle();
+            _unregisterNativeExpirationIfIdle();
           }
         } else {
-          _unregisterIosExpirationIfIdle();
+          _unregisterNativeExpirationIfIdle();
         }
       } else if (_leases.isEmpty) {
         if (_nativeActive) {
@@ -159,33 +162,59 @@ class BackgroundTransferKeepalive {
           _nativeActive = false;
           await _endNative(handle);
         }
-        _unregisterIosExpirationIfIdle();
+        _unregisterNativeExpirationIfIdle();
       }
     } catch (e) {
       debugPrint('BackgroundTransferKeepalive transition error: $e');
     }
   }
 
-  void _registerIosExpirationIfNeeded() {
-    if (_iosExpirationUnsubscribe != null) return;
+  void _registerNativeExpirationIfNeeded() {
+    if (_nativeExpirationUnsubscribe != null) return;
     final customRegister = _customRegisterExpiration;
     if (customRegister != null) {
-      _iosExpirationUnsubscribe = customRegister(_handleNativeExpiration);
+      _nativeExpirationUnsubscribe = customRegister(_handleNativeExpiration);
     } else if (AppleStorageBridge.isIOSPlatform) {
-      _iosExpirationUnsubscribe =
+      _nativeExpirationUnsubscribe =
           AppleStorageBridge.registerBackgroundExpirationListener(
+            _handleNativeExpiration,
+          );
+    } else if (AndroidSafBridge.isAndroidPlatform) {
+      _nativeExpirationUnsubscribe =
+          AndroidSafBridge.registerBackgroundExpirationListener(
             _handleNativeExpiration,
           );
     }
   }
 
-  void _unregisterIosExpirationIfIdle() {
+  void _unregisterNativeExpirationIfIdle() {
     if (_leases.isNotEmpty) return;
-    _iosExpirationUnsubscribe?.call();
-    _iosExpirationUnsubscribe = null;
+    _nativeExpirationUnsubscribe?.call();
+    _nativeExpirationUnsubscribe = null;
   }
 
   void _handleNativeExpiration() {
+    // The OS already tore down the native background task / foreground
+    // service (iOS `beginBackgroundTask` expiration handler calls
+    // `endBackgroundTask` itself; Android 15+ `Service.onTimeout` clears
+    // `activeTokens` and calls `stopSelf(startId)`). Drop the stale native
+    // state so a later lease release never re-promotes or double-tracks a
+    // dead handle, fire the idempotent native `end` (both native handlers
+    // no-op once the OS has reclaimed the task, keeps bookkeeping
+    // symmetric), then notify listeners (e.g.
+    // `ExplorerTransferController.cancelActiveTransfers`).
+    final handle = _nativeHandle;
+    _nativeHandle = null;
+    _nativeActive = false;
+    if (handle != null) {
+      unawaited(
+        _endNative(handle).catchError((Object e) {
+          debugPrint(
+            'BackgroundTransferKeepalive post-expiration end error: $e',
+          );
+        }),
+      );
+    }
     for (final listener in List<VoidCallback>.from(_expirationListeners)) {
       try {
         listener();

@@ -2,6 +2,7 @@ package com.s3nomi.app
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.util.Log
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -34,11 +35,31 @@ class MainActivity : FlutterFragmentActivity() {
         storageChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).also {
             it.setMethodCallHandler(::handleMethodCall)
         }
+        TransferForegroundService.expirationNotifier = {
+            dispatchBackgroundTransferExpiring()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Android 15+ dataSync quota cooldown only blocks re-promotion while backgrounded;
+        // returning to the foreground re-enables foreground transfer leases.
+        TransferForegroundService.clearDataSyncQuotaCooldown()
+    }
+
+    private fun dispatchBackgroundTransferExpiring() {
+        val channel = storageChannel ?: return
+        try {
+            channel.invokeMethod("onBackgroundTransferExpiring", null)
+        } catch (e: RuntimeException) {
+            Log.w(CHANNEL, "Failed to dispatch onBackgroundTransferExpiring: ${e.message}")
+        }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         storageChannel?.setMethodCallHandler(null)
         storageChannel = null
+        TransferForegroundService.expirationNotifier = null
         transferKeepalive.releaseAll()
         safHandler.cleanupOnEngineDetach()
         super.cleanUpFlutterEngine(flutterEngine)
@@ -47,6 +68,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         storageChannel?.setMethodCallHandler(null)
         storageChannel = null
+        TransferForegroundService.expirationNotifier = null
         transferKeepalive.releaseAll()
         safHandler.close()
         super.onDestroy()
