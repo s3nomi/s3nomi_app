@@ -397,18 +397,18 @@ Future<void> runUploadWorkerBatchSlice({
             folderPath: cleanEmpty,
             bucket: bucket,
           )) {
-            final matches = activeSession
-                .listObjects(bucket: bucket)
-                .where((o) => o.key == cleanEmpty);
-            if (matches.isNotEmpty) {
-              final m = matches.first;
+            final marker = activeSession.getObjectMetadata(
+              key: cleanEmpty,
+              bucket: bucket,
+            );
+            if (marker != null) {
               createdEmptyFolders.add({
-                'key': m.key,
-                'dataMap': m.dataMap,
-                'sizeBytes': m.sizeBytes.toInt(),
-                'batchOffset': m.batchOffset.toInt(),
-                'fileLength': m.fileLength.toInt(),
-                'lastModifiedEpochMs': m.lastModifiedEpochMs.toInt(),
+                'key': marker.key,
+                'dataMap': marker.dataMap,
+                'sizeBytes': marker.sizeBytes.toInt(),
+                'batchOffset': marker.batchOffset.toInt(),
+                'fileLength': marker.fileLength.toInt(),
+                'lastModifiedEpochMs': marker.lastModifiedEpochMs.toInt(),
               });
             }
           }

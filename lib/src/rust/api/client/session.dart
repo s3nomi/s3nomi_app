@@ -173,6 +173,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   String? getMetricsToken();
 
+  /// `O(1)` point lookup of a single object's metadata by exact key (`32.6`), replacing the
+  /// `O(E × N)` full-bucket `listObjects()` clones in empty-folder creation loops. Returns
+  /// `None` when the key is absent or is the reserved `.s3nomi-vault-canary.v3` marker.
+  ObjectMetadata? getObjectMetadata({required String key, String? bucket});
+
   StorageQuotaInfo getQuotaInfo();
 
   AppScreenLayoutPreference getScreenLayoutPreference();

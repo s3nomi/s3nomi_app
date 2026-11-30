@@ -177,6 +177,34 @@ impl BucketCatalogStore {
             .unwrap_or_default()
     }
 
+    /// `O(1)` point lookup of a single visible (non-canary) object by exact key (`32.6`).
+    ///
+    /// On the active bucket this resolves through `active_object_index` instead of cloning
+    /// the whole `Vec<ObjectMetadata>` the way `list_visible_objects_in_bucket` does, so
+    /// empty-folder creation loops over `E` markers against an `N`-object bucket cost
+    /// `O(E)` instead of `O(E × N)` FFI/WASM allocations. Inactive buckets fall back to a
+    /// bounded scan of their already-cached vector (no full-catalog clone either).
+    pub fn get_visible_object_in_bucket(
+        &self,
+        target_bucket: &str,
+        key: &str,
+    ) -> Option<ObjectMetadata> {
+        if self.current_bucket == target_bucket {
+            let idx = *self.active_object_index.get(key)?;
+            let obj = self.objects.get(idx)?;
+            if is_vault_canary_key(&obj.key) {
+                return None;
+            }
+            Some(obj.clone())
+        } else {
+            self.bucket_objects
+                .get(target_bucket)?
+                .iter()
+                .find(|o| o.key == key && !is_vault_canary_key(&o.key))
+                .cloned()
+        }
+    }
+
     pub fn pending_datamap_objects_in_bucket(&self, target_bucket: &str) -> Vec<ObjectMetadata> {
         self.objects_in_bucket(target_bucket)
             .map(|objs| {

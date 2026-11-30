@@ -2465,6 +2465,97 @@ fn test_active_bucket_ingest_cap_halts_cleanly_without_oom() {
 }
 
 #[test]
+fn test_get_visible_object_in_bucket_point_lookup_active_and_inactive_buckets() {
+    let mut catalog = BucketCatalogStore::new("b0".into());
+    let mut quota = QuotaTracker::new();
+    catalog.add_bucket_local("b1").unwrap();
+
+    // Active bucket `b0`: point lookups resolve through `active_object_index`.
+    catalog.upsert_objects(
+        "b0",
+        vec![
+            make_obj("empty-dir/", 0, "autonomi://dm-dir", 10),
+            make_obj("file.bin", 42, "spooled", 11),
+        ],
+        &mut quota,
+    );
+    let marker = catalog
+        .get_visible_object_in_bucket("b0", "empty-dir/")
+        .expect("active-bucket point lookup must hit");
+    assert_eq!(marker.key, "empty-dir/");
+    assert_eq!(marker.size_bytes, 0);
+    assert_eq!(marker.data_map, "autonomi://dm-dir");
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b0", "file.bin")
+            .map(|o| o.size_bytes),
+        Some(42)
+    );
+    assert!(catalog
+        .get_visible_object_in_bucket("b0", "missing/")
+        .is_none());
+    assert!(catalog
+        .get_visible_object_in_bucket("no-such-bucket", "file.bin")
+        .is_none());
+
+    // Inactive bucket `b1`: cached-vector lookup, no full-catalog clone.
+    catalog.upsert_objects(
+        "b1",
+        vec![make_obj("other/empty/", 0, "autonomi://dm-b1", 20)],
+        &mut quota,
+    );
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b1", "other/empty/")
+            .map(|o| o.data_map),
+        Some("autonomi://dm-b1".to_string())
+    );
+    assert!(catalog
+        .get_visible_object_in_bucket("b1", "empty-dir/")
+        .is_none());
+
+    // Switching buckets keeps the O(1) active index correct for the new active bucket.
+    assert!(catalog.select_bucket_local("b1"));
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b1", "other/empty/")
+            .map(|o| o.key),
+        Some("other/empty/".to_string())
+    );
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b0", "file.bin")
+            .map(|o| o.size_bytes),
+        Some(42)
+    );
+}
+
+#[test]
+fn test_get_visible_object_in_bucket_hides_vault_canary_key() {
+    let mut catalog = BucketCatalogStore::new("b0".into());
+    let mut quota = QuotaTracker::new();
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        vec![
+            make_obj(VAULT_CANARY_OBJECT_KEY, 96, "autonomi://canary", 15),
+            make_obj("docs/", 0, "autonomi://dm", 16),
+        ],
+        &mut quota,
+    );
+    catalog.finish_page_sync(true, &mut quota);
+
+    assert!(catalog
+        .get_visible_object_in_bucket("b0", VAULT_CANARY_OBJECT_KEY)
+        .is_none());
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b0", "docs/")
+            .map(|o| o.key),
+        Some("docs/".to_string())
+    );
+}
+
+#[test]
 fn test_active_bucket_ingest_cap_never_exceeded_by_snapshot_merge() {
     let mut catalog = BucketCatalogStore::new("vault-cap-snap".into());
     let mut quota = QuotaTracker::new();

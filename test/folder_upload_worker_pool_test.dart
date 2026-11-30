@@ -320,6 +320,79 @@ void main() {
       expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(350)));
     });
 
+    test('S3NomiSession.getObjectMetadata resolves empty-folder markers via O(1) point lookup without listObjects clones', () {
+      final session = S3NomiSession(
+        config: mockServer.config(bucket: 'point-lookup-bucket'),
+      );
+      addTearDown(session.dispose);
+
+      // Seed a large catalog so a full `listObjects()` clone would be expensive while
+      // `getObjectMetadata` stays a single `active_object_index` hit.
+      session.addObjectsBatch(
+        items: [
+          for (int i = 0; i < 2000; i++)
+            ObjectMetadata(
+              key: 'bulk/obj_$i.bin',
+              sizeBytes: BigInt.from(8),
+              lastModifiedEpochMs: 1000 + i,
+              dataMap: 'autonomi://{"i":$i}',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(8),
+            ),
+        ],
+      );
+
+      expect(session.getObjectMetadata(key: 'empty-dir/'), isNull);
+
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'empty-dir/',
+          sizeBytes: BigInt.zero,
+          lastModifiedEpochMs: 4242,
+          dataMap: 'autonomi://folder-marker',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.zero,
+        ),
+      );
+
+      final marker = session.getObjectMetadata(key: 'empty-dir/');
+      expect(marker, isNotNull);
+      expect(marker!.key, equals('empty-dir/'));
+      expect(marker.dataMap, equals('autonomi://folder-marker'));
+      expect(marker.sizeBytes, equals(BigInt.zero));
+
+      // Leading-slash normalization matches the stored key.
+      expect(
+        session.getObjectMetadata(key: '/empty-dir/')?.dataMap,
+        equals('autonomi://folder-marker'),
+      );
+
+      // Cross-bucket point lookup targets the named bucket, not the active one.
+      session.addObjectsBatch(
+        items: [
+          ObjectMetadata(
+            key: 'other-empty/',
+            sizeBytes: BigInt.zero,
+            lastModifiedEpochMs: 99,
+            dataMap: 'autonomi://other-marker',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.zero,
+          ),
+        ],
+        bucket: 'secondary-lookup-bucket',
+      );
+      expect(
+        session
+            .getObjectMetadata(
+              key: 'other-empty/',
+              bucket: 'secondary-lookup-bucket',
+            )
+            ?.dataMap,
+        equals('autonomi://other-marker'),
+      );
+      expect(session.getObjectMetadata(key: 'other-empty/'), isNull);
+    });
+
     test('S3NomiSession.addObjectsBatch upserts batches in a single FFI call and tracks quota and pending counts', () {
       final session = S3NomiSession(
         config: mockServer.config(bucket: 'batch-Bucket'),

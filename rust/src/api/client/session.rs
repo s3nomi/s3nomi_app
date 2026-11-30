@@ -1039,6 +1039,23 @@ impl S3nomiSession {
         inner.catalog.list_visible_objects_in_bucket(&target_bucket)
     }
 
+    /// `O(1)` point lookup of a single object's metadata by exact key (`32.6`), replacing the
+    /// `O(E × N)` full-bucket `listObjects()` clones in empty-folder creation loops. Returns
+    /// `None` when the key is absent or is the reserved `.s3nomi-vault-canary.v3` marker.
+    #[flutter_rust_bridge::frb(sync, name = "get_object_metadata")]
+    pub fn get_object_metadata_in_bucket(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Option<ObjectMetadata> {
+        let clean_key = normalize_object_key(&key);
+        let inner = self.read_inner();
+        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+        inner
+            .catalog
+            .get_visible_object_in_bucket(&target_bucket, clean_key)
+    }
+
     #[flutter_rust_bridge::frb(ignore, name = "_rust_add_object")]
     pub fn add_object(&self, item: ObjectMetadata) {
         self.add_object_in_bucket(item, None);

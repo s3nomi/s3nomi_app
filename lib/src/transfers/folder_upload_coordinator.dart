@@ -281,11 +281,12 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
           );
           if (created && scoped.ownsSession && !ctx.session.isDisposed) {
             final cleanEmpty = s3NormalizeFolderPrefix(emptyKey);
-            final matches = opSession
-                .listObjects(bucket: ctx.bucket)
-                .where((o) => o.key == cleanEmpty);
-            if (matches.isNotEmpty) {
-              ctx.session.addObject(item: matches.first, bucket: ctx.bucket);
+            final marker = opSession.getObjectMetadata(
+              key: cleanEmpty,
+              bucket: ctx.bucket,
+            );
+            if (marker != null) {
+              ctx.session.addObject(item: marker, bucket: ctx.bucket);
             }
           }
         } catch (e) {
