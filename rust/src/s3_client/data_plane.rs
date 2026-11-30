@@ -284,7 +284,11 @@ impl S3HttpClient {
         let req_timeout = self.upload_timeout_for(total_wire_bytes, is_sync);
         let client = self.http_client()?;
 
-        self.execute_with_retry(
+        // `32.3`: set when a `send()` fails with a NON-connect transport error, proving the
+        // `POST ?uploadId=` bytes were handed to the gateway (post-dispatch read/write timeout
+        // or dropped socket) so the commit verdict is INDETERMINATE.
+        let post_dispatched = std::sync::atomic::AtomicBool::new(false);
+        let result = self.execute_with_retry(
             "S3 CompleteMultipartUpload",
             4,
             |_| {
@@ -296,12 +300,16 @@ impl S3HttpClient {
                     &payload_hash,
                     None,
                 );
-                client
+                let sent = client
                     .post(&url)
                     .headers(headers)
                     .body(xml_body.clone())
                     .timeout(req_timeout)
-                    .send()
+                    .send();
+                if sent.as_ref().err().is_some_and(|e| !e.is_connect()) {
+                    post_dispatched.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                sent
             },
             |attempt, max_attempts, resp| {
                 let status = resp.status();
@@ -342,6 +350,27 @@ impl S3HttpClient {
                 ) {
                     return RetryDecision::Done(spooled);
                 }
+                // `32.3`: a proxy `502`/`504` after the `POST ?uploadId=` was delivered is
+                // INDETERMINATE — the gateway may already have (or still be) assembling and
+                // committing the object. Reconcile via `HeadObject` before failing; NEVER let a
+                // blind retry/abort destroy up to ~80 GiB of committed parts.
+                if Self::is_indeterminate_commit_status(status.as_u16()) {
+                    if let Some(reconciled) = self.reconcile_indeterminate_commit(
+                        bucket,
+                        clean_key,
+                        total_wire_bytes,
+                        parts,
+                    ) {
+                        return RetryDecision::Done(reconciled);
+                    }
+                    return RetryDecision::Fail(Self::mark_indeterminate_commit_error(
+                        Self::classify_s3_http_error(
+                            "S3 CompleteMultipartUpload",
+                            status,
+                            &err_text,
+                        ),
+                    ));
+                }
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -352,7 +381,24 @@ impl S3HttpClient {
                     &err_text,
                 ))
             },
-        )
+        );
+        // `32.3`: a transport error AFTER the `POST ?uploadId=` was dispatched (read timeout,
+        // dropped socket) is equally INDETERMINATE. Reconcile via `HeadObject`; if the object
+        // is not provably materialized, mark the error so callers suppress `AbortMultipartUpload`.
+        if let Err(err) = result.as_ref() {
+            if post_dispatched.load(std::sync::atomic::Ordering::Relaxed)
+                && !matches!(err.code, crate::errors::S3nomiErrorCode::Cancelled)
+                && !Self::is_indeterminate_commit_error(err)
+            {
+                if let Some(reconciled) =
+                    self.reconcile_indeterminate_commit(bucket, clean_key, total_wire_bytes, parts)
+                {
+                    return Ok(reconciled);
+                }
+                return Err(Self::mark_indeterminate_commit_error(result.unwrap_err()));
+            }
+        }
+        result
     }
 
     /// Best-effort `AbortMultipartUpload` (`DELETE /{bucket}/{key}?uploadId=ID`) that executes
@@ -687,9 +733,16 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if status.is_success() {
-                    let commit_hdrs = parse_s3nomi_commit_headers(resp.headers());
+                    let resp_headers = resp.headers().clone();
+                    let commit_hdrs = parse_s3nomi_commit_headers(&resp_headers);
+                    let content_length = resp_headers
+                        .get("content-length")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok());
                     let _ = resp.bytes();
-                    return RetryDecision::Done(commit_hdrs.into_head_result(clean_key));
+                    return RetryDecision::Done(
+                        commit_hdrs.into_head_result(clean_key, content_length),
+                    );
                 }
 
                 let err_text = resp.text().unwrap_or_default();
@@ -700,6 +753,56 @@ impl S3HttpClient {
                 RetryDecision::Fail(Self::classify_s3_http_error("S3 HEAD", status, &err_text))
             },
         )
+    }
+
+    /// Reconciles an INDETERMINATE post-`CompleteMultipartUpload` outcome (`32.3`): after a
+    /// proxy `502`/`504` or post-dispatch transport timeout the client cannot know whether the
+    /// gateway assembled and committed (or is still committing) the object. Probes
+    /// `head_object(bucket, clean_key)` and only accepts the object as committed/spooled when
+    /// BOTH its declared wire size (`Content-Length`, falling back to `x-amz-meta-file-length`)
+    /// equals `total_wire_bytes` AND its `ETag` equals the composite multipart identity
+    /// `composite_multipart_etag(parts)` the gateway derives from the exact part `ETag`s this
+    /// client submitted (`<blake3_hex>-<part_count>`, mirroring the gateway's
+    /// `compute_composite_multipart_etag`). Size alone is ambiguous under routine same-size
+    /// overwrites: a stale object of identical length must NEVER be mistaken for this write.
+    /// Returns a `PutObjectResult` carrying the `ETag`, `x-amz-meta-datamap` (or `"spooled"`),
+    /// and batch coordinates on proof, or `None` when the `HEAD` fails (`404`/timeout) or the
+    /// size/identity does not match — the upload outcome then stays unknown and callers MUST
+    /// suppress `AbortMultipartUpload` (`32.3`).
+    fn reconcile_indeterminate_commit(
+        &self,
+        bucket: &str,
+        clean_key: &str,
+        total_wire_bytes: u64,
+        parts: &[(i32, String)],
+    ) -> Option<PutObjectResult> {
+        let head = self.head_object(bucket, clean_key).ok()?;
+        let declared_size = head.content_length.unwrap_or(head.file_length);
+        if declared_size != total_wire_bytes {
+            return None;
+        }
+        // Prove THIS write, not mere existence: the observed object ETag must equal the
+        // composite identity derived from the part ETags this client committed.
+        let expected_etag = crate::s3_utils::composite_multipart_etag(parts);
+        if normalize_etag(&head.etag).to_ascii_lowercase() != expected_etag {
+            return None;
+        }
+        let datamap = head.data_map.trim();
+        Some(PutObjectResult {
+            key: clean_key.to_string(),
+            etag: head.etag,
+            data_map: if datamap.is_empty() {
+                crate::s3_utils::SPOOLED_DATAMAP.to_string()
+            } else {
+                datamap.to_string()
+            },
+            batch_offset: head.batch_offset,
+            file_length: if head.file_length > 0 {
+                head.file_length
+            } else {
+                total_wire_bytes
+            },
+        })
     }
 
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, S3nomiError> {

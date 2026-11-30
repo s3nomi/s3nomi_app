@@ -98,6 +98,9 @@ pub struct HeadObjectResult {
     pub data_map: String,
     pub batch_offset: u64,
     pub file_length: u64,
+    /// Parsed `Content-Length` header (the authoritative wire size of the stored object),
+    /// used by the `32.3` indeterminate-commit `HeadObject` reconciliation probe.
+    pub content_length: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -168,13 +171,18 @@ impl S3nomiCommitHeaders {
         }
     }
 
-    pub(crate) fn into_head_result(self, clean_key: &str) -> HeadObjectResult {
+    pub(crate) fn into_head_result(
+        self,
+        clean_key: &str,
+        content_length: Option<u64>,
+    ) -> HeadObjectResult {
         HeadObjectResult {
             key: clean_key.to_string(),
             etag: self.etag,
             data_map: self.raw_datamap.unwrap_or_default(),
             batch_offset: self.batch_offset,
             file_length: self.file_length.unwrap_or(0),
+            content_length,
         }
     }
 }

@@ -81,7 +81,15 @@ pub fn upload_encrypted_envelope(
             &parts,
             is_sync,
             payload_len,
-        )?;
+        );
+        if let Err(err) = complete.as_ref() {
+            // `32.3`: an INDETERMINATE `502`/`504`/post-dispatch timeout must NOT trigger the
+            // RAII `AbortMultipartUpload` on drop — the gateway may already have committed.
+            if crate::s3_client::S3HttpClient::is_indeterminate_commit_error(err) {
+                abort_guard.suppress_abort_on_drop();
+            }
+        }
+        let complete = complete?;
         abort_guard.defuse();
         drop(abort_guard);
         complete
@@ -428,7 +436,15 @@ pub fn stream_file_multipart_upload(
         &parts,
         is_sync,
         total_wire_bytes,
-    )?;
+    );
+    if let Err(err) = res.as_ref() {
+        // `32.3`: an INDETERMINATE `502`/`504`/post-dispatch timeout must NOT trigger the
+        // RAII `AbortMultipartUpload` on drop — the gateway may already have committed.
+        if crate::s3_client::S3HttpClient::is_indeterminate_commit_error(err) {
+            abort_guard.suppress_abort_on_drop();
+        }
+    }
+    let res = res?;
     abort_guard.defuse();
     drop(abort_guard);
     Ok((total_wire_bytes, res))

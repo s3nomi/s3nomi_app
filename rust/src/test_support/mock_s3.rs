@@ -463,6 +463,30 @@ impl MockS3Store {
         self.objects.insert((b, obj.key.clone()), obj);
     }
 
+    /// Materializes a `MultipartUploadSession` as a committed object whose `ETag` is the
+    /// gateway's composite multipart identity (`composite_multipart_etag` over the session's
+    /// part `ETag`s), so fault-injection tests exercise the same `32.3` reconciliation proof
+    /// the real gateway produces.
+    pub fn materialize_multipart_session(
+        &mut self,
+        sess: MultipartUploadSession,
+        datamap: impl Into<String>,
+    ) {
+        let part_etags: Vec<(i32, String)> = sess
+            .parts
+            .keys()
+            .map(|n| (*n as i32, format!("part-etag-{n}")))
+            .collect();
+        let composite = crate::s3_utils::composite_multipart_etag(&part_etags);
+        let mut assembled = Vec::new();
+        for (_, part_bytes) in sess.parts {
+            assembled.extend_from_slice(&part_bytes);
+        }
+        let mut obj = StoredMockObject::new(sess.key.clone(), assembled, datamap);
+        obj.etag = composite;
+        self.put_object_record(sess.bucket, obj);
+    }
+
     pub fn get_object(&self, bucket: &str, key: &str) -> Option<&StoredMockObject> {
         self.objects.get(&(bucket.to_string(), key.to_string()))
     }
@@ -850,24 +874,26 @@ impl MockS3Store {
                 let Some(sess) = self.multipart_uploads.remove(&uid) else {
                     return MockHttpResponse::s3_error(404, "NoSuchUpload", "Upload ID not found");
                 };
-                let mut assembled = Vec::new();
-                for (_, part_bytes) in sess.parts {
-                    assembled.extend_from_slice(&part_bytes);
-                }
-                let is_sync = req
-                    .header("x-s3nomi-sync")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-                    || req.query_param("sync") == Some("true");
-                let dm = if is_sync {
-                    self.sync_datamap_uri.clone()
-                } else {
-                    "spooled".to_string()
+                // `32.3`: mirror the gateway's composite multipart ETag identity
+                // (`compute_composite_multipart_etag`) so the client's indeterminate-commit
+                // reconciliation probe can prove THIS write, not mere existence.
+                let dm = {
+                    let is_sync = req
+                        .header("x-s3nomi-sync")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                        || req.query_param("sync") == Some("true");
+                    if is_sync {
+                        self.sync_datamap_uri.clone()
+                    } else {
+                        "spooled".to_string()
+                    }
                 };
-                let mut obj = StoredMockObject::new(key.clone(), assembled, dm.clone());
-                obj.etag = format!("mpu-final-{}", obj.bytes.len());
+                self.materialize_multipart_session(sess, dm.clone());
+                let obj = self
+                    .get_object(&bucket, &key)
+                    .expect("materialized object present");
                 let final_etag = obj.etag.clone();
                 let flen = obj.file_length;
-                self.put_object_record(bucket, obj);
 
                 let xml = format!(
                     "<CompleteMultipartUploadResult><ETag>\"{}\"</ETag></CompleteMultipartUploadResult>",

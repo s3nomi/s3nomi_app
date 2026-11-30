@@ -926,3 +926,259 @@ fn test_abort_stale_multipart_uploads_protects_active_recent_future_and_missing_
     drop(active_core_2);
     assert!(active_uploads_for_endpoint(&srv.endpoint()).is_empty());
 }
+
+/// `32.3` helper: a `TestS3Server` that answers every `POST ?uploadId=`
+/// (`CompleteMultipartUpload`) with the scripted fault. When `materialize` is set, the first
+/// such request assembles the recorded parts into the object store (as a gateway that committed
+/// despite the proxy `504` would) before replying with the fault.
+#[cfg(not(target_arch = "wasm32"))]
+fn commit_fault_server(
+    fault: fn() -> crate::test_support::mock_s3::MockHttpResponse,
+    materialize: bool,
+) -> crate::test_support::mock_s3::TestS3Server {
+    use crate::test_support::mock_s3::{HookAction, TestS3Server};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let done = Arc::new(AtomicBool::new(false));
+    TestS3Server::with_hook(move |req, store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if materialize && !done.swap(true, Ordering::SeqCst) {
+                if let Some(sess) = req
+                    .query_param("uploadId")
+                    .and_then(|uid| store.multipart_uploads.remove(uid))
+                {
+                    store.materialize_multipart_session(sess, "spooled");
+                }
+            }
+            return HookAction::Respond(fault());
+        }
+        HookAction::Delegate
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn upload_id_deletes(srv: &crate::test_support::mock_s3::TestS3Server) -> Vec<String> {
+    srv.recorded_requests()
+        .into_iter()
+        .filter(|r| r.method == "DELETE" && r.has_query_flag("uploadId"))
+        .map(|r| r.request_line())
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn big_sealed_envelope() -> bytes::Bytes {
+    let plaintext = zeroize::Zeroizing::new(vec![
+        0x42u8;
+        crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN + 1024
+    ]);
+    seal_raw_object_bytes(plaintext, TEST_KEY).expect("seal multi-frame v3 envelope")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_streaming_upload_504_commit_reconciles_materialized_object_without_abort() {
+    use crate::test_support::mock_s3::MockHttpResponse;
+
+    // Gateway committed the assembled object but the proxy answered `504`: the final
+    // `upload_chunk` MUST reconcile via `HeadObject` into `Ok(...)` with ZERO
+    // `DELETE ?uploadId=` requests (`32.3`).
+    let srv = commit_fault_server(
+        || MockHttpResponse::status(504).with_text("<html>504 Gateway Time-out</html>"),
+        true,
+    );
+    let http_client = S3HttpClient::new(
+        srv.endpoint(),
+        "AKIA_TEST".to_string(),
+        "SK_TEST".to_string(),
+    );
+    let target = PreparedUploadTarget {
+        http_client,
+        target_bucket: "b1".to_string(),
+        clean_key: "reconciled.bin".to_string(),
+    };
+    let upload = StreamingUploadCore::begin(
+        target,
+        TEST_KEY,
+        (crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN as u64) * 2,
+        true,
+    )
+    .unwrap();
+    let c0 = vec![0x11u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN];
+    let c1 = vec![0x22u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN];
+    assert!(upload.upload_chunk(c0, false).unwrap().is_none());
+    let done = upload
+        .upload_chunk(c1, true)
+        .expect("504 with materialized object must reconcile to Ok")
+        .expect("final chunk completes");
+    assert_eq!(done.put_result.data_map, "spooled");
+    assert_eq!(done.put_result.key, "reconciled.bin");
+    assert_eq!(done.total_wire_bytes, done.put_result.file_length);
+    assert!(
+        upload_id_deletes(&srv).is_empty(),
+        "reconciled commit must NEVER issue DELETE ?uploadId="
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_streaming_upload_504_head_404_fails_indeterminate_without_abort() {
+    use crate::test_support::mock_s3::MockHttpResponse;
+
+    // `504` and `HEAD` still `404` (gateway may still be assembling): the error surfaces but
+    // `StreamingUploadCore` MUST suppress `AbortMultipartUpload` (`32.3`).
+    let srv = commit_fault_server(
+        || MockHttpResponse::status(504).with_text("<html>504 Gateway Time-out</html>"),
+        false,
+    );
+    let http_client = S3HttpClient::new(
+        srv.endpoint(),
+        "AKIA_TEST".to_string(),
+        "SK_TEST".to_string(),
+    );
+    let target = PreparedUploadTarget {
+        http_client,
+        target_bucket: "b1".to_string(),
+        clean_key: "unknown.bin".to_string(),
+    };
+    let upload = StreamingUploadCore::begin(
+        target,
+        TEST_KEY,
+        (crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN as u64) * 2,
+        true,
+    )
+    .unwrap();
+    let c0 = vec![0x11u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN];
+    let c1 = vec![0x22u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN];
+    assert!(upload.upload_chunk(c0, false).unwrap().is_none());
+    let err = match upload.upload_chunk(c1, true) {
+        Err(e) => e,
+        Ok(_) => panic!("504 + HEAD 404 must surface an error"),
+    };
+    assert!(
+        S3HttpClient::is_indeterminate_commit_error(&err),
+        "expected indeterminate-commit marker: {err}"
+    );
+    drop(upload);
+    assert!(
+        upload_id_deletes(&srv).is_empty(),
+        "indeterminate commit must NEVER issue DELETE ?uploadId= (24h sweep reaps orphans)"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_streaming_upload_deterministic_4xx_complete_still_aborts_immediately() {
+    use crate::test_support::mock_s3::MockHttpResponse;
+
+    // A deterministic `400 InvalidPart` rejection is DEFINITIVE: parts are worthless, so the
+    // core must still `AbortMultipartUpload` immediately (`32.3` negative control).
+    let srv = commit_fault_server(
+        || {
+            MockHttpResponse::s3_error(
+                400,
+                "InvalidPart",
+                "One or more parts could not be verified",
+            )
+        },
+        false,
+    );
+    let http_client = S3HttpClient::new(
+        srv.endpoint(),
+        "AKIA_TEST".to_string(),
+        "SK_TEST".to_string(),
+    );
+    let target = PreparedUploadTarget {
+        http_client,
+        target_bucket: "b1".to_string(),
+        clean_key: "rejected.bin".to_string(),
+    };
+    let upload = StreamingUploadCore::begin(
+        target,
+        TEST_KEY,
+        (crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN as u64) * 2,
+        true,
+    )
+    .unwrap();
+    let c0 = vec![0x11u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN];
+    let c1 = vec![0x22u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN];
+    assert!(upload.upload_chunk(c0, false).unwrap().is_none());
+    assert!(
+        upload.upload_chunk(c1, true).is_err(),
+        "InvalidPart must fail"
+    );
+    assert!(
+        !upload_id_deletes(&srv).is_empty(),
+        "deterministic 4xx complete rejection must still abort immediately"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_upload_encrypted_envelope_504_reconciles_and_head_404_suppresses_raii_abort() {
+    use crate::test_support::mock_s3::MockHttpResponse;
+
+    // `upload_encrypted_envelope` RAII `MultipartAbortGuard` path (`32.3`).
+    // (a) Gateway materialized despite proxy `504` -> `Ok` + zero aborts.
+    let srv_ok = commit_fault_server(
+        || MockHttpResponse::status(504).with_text("<html>504 Gateway Time-out</html>"),
+        true,
+    );
+    let client_ok = S3HttpClient::new(
+        srv_ok.endpoint(),
+        "AKIA_TEST".to_string(),
+        "SK_TEST".to_string(),
+    );
+    let envelope = big_sealed_envelope();
+    let wire_len = envelope.len() as u64;
+    let (len, res) =
+        upload_encrypted_envelope(&client_ok, "b1", "env_ok.bin", envelope.clone(), true)
+            .expect("materialized gateway object must reconcile to Ok");
+    assert_eq!(len, wire_len);
+    assert_eq!(res.file_length, wire_len);
+    assert_eq!(res.data_map, "spooled");
+    assert!(upload_id_deletes(&srv_ok).is_empty());
+
+    // (b) `504` + `HEAD` 404 -> indeterminate error, `MultipartAbortGuard` suppressed on drop.
+    let srv_unk = commit_fault_server(
+        || MockHttpResponse::status(504).with_text("<html>504 Gateway Time-out</html>"),
+        false,
+    );
+    let client_unk = S3HttpClient::new(
+        srv_unk.endpoint(),
+        "AKIA_TEST".to_string(),
+        "SK_TEST".to_string(),
+    );
+    let err = upload_encrypted_envelope(&client_unk, "b1", "env_unk.bin", envelope.clone(), true)
+        .expect_err("504 + HEAD 404 must surface an error");
+    assert!(
+        S3HttpClient::is_indeterminate_commit_error(&err),
+        "expected indeterminate-commit marker: {err}"
+    );
+    assert!(
+        upload_id_deletes(&srv_unk).is_empty(),
+        "RAII guard must NOT abort an indeterminate commit"
+    );
+
+    // (c) Deterministic `400 InvalidPart` -> guard still aborts on drop.
+    let srv_det = commit_fault_server(
+        || {
+            MockHttpResponse::s3_error(
+                400,
+                "InvalidPart",
+                "One or more parts could not be verified",
+            )
+        },
+        false,
+    );
+    let client_det = S3HttpClient::new(
+        srv_det.endpoint(),
+        "AKIA_TEST".to_string(),
+        "SK_TEST".to_string(),
+    );
+    let _ = upload_encrypted_envelope(&client_det, "b1", "env_det.bin", envelope, true)
+        .expect_err("InvalidPart must fail");
+    assert!(
+        !upload_id_deletes(&srv_det).is_empty(),
+        "deterministic 4xx must still trigger RAII AbortMultipartUpload"
+    );
+}

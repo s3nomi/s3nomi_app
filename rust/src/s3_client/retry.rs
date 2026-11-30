@@ -57,6 +57,12 @@ pub const DEFAULT_DATA_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 /// while waiting for the S3nomi gateway's decentralized Autonomi commit window.
 pub const DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Message marker prefixing a `CompleteMultipartUpload` failure whose outcome is INDETERMINATE:
+/// the `POST ?uploadId=` was dispatched but a `502`/`504`/transport timeout prevented the client
+/// from observing the gateway's verdict, and the `HeadObject` reconciliation probe could not
+/// prove the object was materialized (`32.3`).
+pub(crate) const INDETERMINATE_COMMIT_MARKER: &str = "[indeterminate-commit]";
+
 /// Default timeout for `/metrics` telemetry probes.
 pub const DEFAULT_METRICS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -524,6 +530,39 @@ impl S3HttpClient {
                     || err_text.contains("timed out waiting for decentralized Autonomi commit")
             }
         }
+    }
+
+    /// `502 Bad Gateway` / `504 Gateway Time-out` returned by an intermediate reverse proxy or
+    /// load balancer while the S3nomi gateway is still assembling parts and committing to
+    /// Autonomi P2P + EVM settlement: the `POST ?uploadId=` was delivered, so the commit outcome
+    /// is INDETERMINATE and MUST be reconciled via `HeadObject` before any abort (`32.3`).
+    pub(crate) fn is_indeterminate_commit_status(status: u16) -> bool {
+        status == 502 || status == 504
+    }
+
+    /// `true` when `err` was produced by `mark_indeterminate_commit_error`: the
+    /// `CompleteMultipartUpload` verdict is unknown (proxy `502`/`504` or post-dispatch
+    /// transport timeout) and the `HeadObject` probe could not prove rejection. Callers MUST
+    /// suppress `AbortMultipartUpload` so an in-progress or completed gateway commit is never
+    /// destroyed; the `24h` `abort_stale_multipart_uploads` sweep reaps genuine orphans (`32.3`).
+    pub(crate) fn is_indeterminate_commit_error(err: &S3nomiError) -> bool {
+        err.message.contains(INDETERMINATE_COMMIT_MARKER)
+    }
+
+    /// Marks an already-classified `CompleteMultipartUpload` failure as INDETERMINATE: the
+    /// `POST ?uploadId=` was dispatched but a `502`/`504`/transport timeout prevented the client
+    /// from observing the gateway's verdict, and the `HeadObject` reconciliation probe could not
+    /// prove the object was materialized. Callers MUST suppress `AbortMultipartUpload` for such
+    /// errors (the gateway may still be assembling/committing; the `24h`
+    /// `abort_stale_multipart_uploads` sweep reaps genuinely orphaned uploads) (`32.3`).
+    pub(crate) fn mark_indeterminate_commit_error(err: S3nomiError) -> S3nomiError {
+        if err.message.contains(INDETERMINATE_COMMIT_MARKER) {
+            return err;
+        }
+        S3nomiError::new(
+            err.code,
+            format!("{INDETERMINATE_COMMIT_MARKER} {}", err.message),
+        )
     }
 
     pub(crate) fn try_downgrade_sync_commit_timeout(

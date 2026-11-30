@@ -2579,10 +2579,11 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
     assert_eq!(put_res.batch_offset, 512);
     assert_eq!(put_res.file_length, 4096);
 
-    let head_res = parsed.into_head_result("doc.bin");
+    let head_res = parsed.into_head_result("doc.bin", Some(4096));
     assert_eq!(head_res.etag, "hdr-etag-99");
     assert_eq!(head_res.batch_offset, 512);
     assert_eq!(head_res.file_length, 4096);
+    assert_eq!(head_res.content_length, Some(4096));
 
     let downgraded = S3HttpClient::try_downgrade_sync_commit_timeout(
         true,
@@ -3665,5 +3666,275 @@ fn test_content_encoded_body_smaller_than_wire_length_is_not_false_truncation() 
     assert!(
         err.contains("Incomplete response body") || err.contains("Failed to read response body"),
         "Unexpected error message: {err}"
+    );
+}
+
+/// `32.3` helper: drives a full `CreateMultipartUpload` + one `UploadPart` against `srv` and
+/// returns the resulting `uploadId` so each indeterminate-commit test can script only the
+/// `POST ?uploadId=` (and `HEAD`) behavior under test.
+#[cfg(not(target_arch = "wasm32"))]
+fn seed_one_part_multipart(srv: &crate::test_support::mock_s3::TestS3Server) -> String {
+    use crate::test_support::mock_s3::TestS3Server;
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    let uid = client.create_multipart_upload("b1", "big.bin").unwrap();
+    let etag = client
+        .upload_part(
+            "b1",
+            "big.bin",
+            &uid,
+            1,
+            bytes::Bytes::from_static(b"part-one"),
+        )
+        .unwrap();
+    assert!(!etag.is_empty());
+    // Sanity: the client used for the scripted `complete_multipart_upload` below is built
+    // separately per test; `TestS3Server` records every request across clients.
+    let _: &TestS3Server = srv;
+    uid
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn delete_upload_requests(srv: &crate::test_support::mock_s3::TestS3Server) -> Vec<String> {
+    srv.recorded_requests()
+        .into_iter()
+        .filter(|r| r.method == "DELETE" && r.has_query_flag("uploadId"))
+        .map(|r| r.request_line())
+        .collect()
+}
+
+#[test]
+fn test_complete_multipart_upload_504_reconciles_committed_object_without_abort() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    // Gateway already materialized (committed) the assembled object when the intermediate
+    // proxy returned `504 Gateway Time-out`: `complete_multipart_upload` MUST reconcile via
+    // `HeadObject` and report success with ZERO `DELETE ?uploadId=` requests (`32.3`).
+    let materialized = std::sync::atomic::AtomicBool::new(false);
+    let srv = TestS3Server::with_hook(move |req, store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if !materialized.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if let Some(sess) = req
+                    .query_param("uploadId")
+                    .and_then(|uid| store.multipart_uploads.remove(uid))
+                {
+                    store.materialize_multipart_session(sess, "autonomi://recon-dm");
+                }
+            }
+            return HookAction::Respond(
+                MockHttpResponse::status(504).with_text("<html>504 Gateway Time-out</html>"),
+            );
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let res = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "part-etag-1".to_string())],
+            true,
+            8,
+        )
+        .expect("504 with materialized object must reconcile to Ok via HeadObject");
+    assert_eq!(res.key, "big.bin");
+    assert_eq!(res.data_map, "autonomi://recon-dm");
+    assert_eq!(res.file_length, 8);
+    assert!(!res.etag.is_empty());
+    assert!(
+        delete_upload_requests(&srv).is_empty(),
+        "reconciled commit must NEVER issue DELETE ?uploadId="
+    );
+}
+
+#[test]
+fn test_complete_multipart_upload_502_head_404_marks_indeterminate_and_suppresses_abort() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    // `502 Bad Gateway` and the object is NOT yet visible to `HEAD` (404): the verdict stays
+    // INDETERMINATE — the error must carry the indeterminate-commit marker so transfer-engine
+    // callers suppress `AbortMultipartUpload` (`32.3`).
+    let srv = TestS3Server::with_hook(move |req, _store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            return HookAction::Respond(
+                MockHttpResponse::status(502).with_text("<html>502 Bad Gateway</html>"),
+            );
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let err = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "part-etag-1".to_string())],
+            true,
+            8,
+        )
+        .expect_err("502 with HEAD 404 must fail (verdict unknown)");
+    assert!(
+        S3HttpClient::is_indeterminate_commit_error(&err),
+        "502 + HEAD 404 must be marked indeterminate: {err}"
+    );
+    assert!(delete_upload_requests(&srv).is_empty());
+}
+
+#[test]
+fn test_complete_multipart_upload_504_size_mismatch_marks_indeterminate() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    // Object exists but its wire size does NOT match `total_wire_bytes`: reconciliation must
+    // NOT accept it (could be a stale prior object) and the error stays indeterminate-marked.
+    let srv = TestS3Server::with_hook(move |req, store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if store.get_object("b1", "big.bin").is_none() {
+                store.put_object("b1", "big.bin", vec![0u8; 999], "autonomi://stale");
+            }
+            return HookAction::Respond(MockHttpResponse::status(504));
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let err = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "part-etag-1".to_string())],
+            true,
+            8,
+        )
+        .expect_err("size-mismatched HEAD must not reconcile");
+    assert!(
+        S3HttpClient::is_indeterminate_commit_error(&err),
+        "size mismatch after 504 must stay indeterminate: {err}"
+    );
+    assert!(delete_upload_requests(&srv).is_empty());
+}
+
+#[test]
+fn test_complete_multipart_upload_504_stale_same_size_object_is_not_accepted() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    // THE `32.3` identity-proof regression: a STALE prior object at the same key with the
+    // EXACT SAME wire size (routine re-upload of an edited same-length file). Size alone is
+    // ambiguous — reconciliation MUST verify the composite multipart ETag derived from THIS
+    // write's part ETags, reject the stale object, keep the verdict indeterminate, and never
+    // issue `DELETE ?uploadId=` (`32.3`).
+    let srv = TestS3Server::with_hook(move |req, store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if store.get_object("b1", "big.bin").is_none() {
+                // 8 bytes, same size as `total_wire_bytes`, but a DIFFERENT composite identity.
+                store.put_object("b1", "big.bin", vec![0xABu8; 8], "autonomi://stale-v1");
+            }
+            return HookAction::Respond(MockHttpResponse::status(504));
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let err = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "part-etag-1".to_string())],
+            true,
+            8,
+        )
+        .expect_err("stale same-size object must NOT be reconciled as this write");
+    assert!(
+        S3HttpClient::is_indeterminate_commit_error(&err),
+        "stale same-size object must stay indeterminate: {err}"
+    );
+    assert!(delete_upload_requests(&srv).is_empty());
+    // The stale object must remain untouched (no false Ok, no destructive abort).
+    let stale_present = srv.with_store(|s| s.get_object("b1", "big.bin").is_some());
+    assert!(stale_present, "stale object must remain at the key");
+}
+
+#[test]
+fn test_complete_multipart_upload_deterministic_4xx_is_not_indeterminate() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    // A deterministic `400 InvalidPart` rejection is a DEFINITIVE failure: it must NOT carry
+    // the indeterminate marker so callers still abort immediately and free the parts (`32.3`).
+    let srv = TestS3Server::with_hook(move |req, _store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            return HookAction::Respond(MockHttpResponse::s3_error(
+                400,
+                "InvalidPart",
+                "One or more uploaded parts could not be verified",
+            ));
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let err = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "bogus-etag".to_string())],
+            true,
+            8,
+        )
+        .expect_err("InvalidPart must fail");
+    assert!(
+        !S3HttpClient::is_indeterminate_commit_error(&err),
+        "deterministic 400 InvalidPart must NOT be indeterminate: {err}"
+    );
+}
+
+#[test]
+fn test_complete_multipart_upload_post_dispatch_socket_drop_reconciles_without_abort() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    // Socket dropped AFTER the `POST ?uploadId=` bytes were dispatched (transport error, not a
+    // connect failure): equally INDETERMINATE. With the object materialized on the gateway,
+    // the client must reconcile to `Ok` after exhausting transport retries, with zero aborts.
+    let materialized = std::sync::atomic::AtomicBool::new(false);
+    let srv = TestS3Server::with_hook(move |req, store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if !materialized.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if let Some(sess) = req
+                    .query_param("uploadId")
+                    .and_then(|uid| store.multipart_uploads.remove(uid))
+                {
+                    store.materialize_multipart_session(sess, "spooled");
+                }
+            }
+            return HookAction::Respond(MockHttpResponse::close_immediately());
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let res = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "part-etag-1".to_string())],
+            false,
+            8,
+        )
+        .expect("post-dispatch socket drop with materialized object must reconcile to Ok");
+    assert_eq!(res.data_map, "spooled");
+    assert_eq!(res.file_length, 8);
+    assert!(
+        delete_upload_requests(&srv).is_empty(),
+        "reconciled commit must NEVER issue DELETE ?uploadId="
     );
 }

@@ -340,6 +340,31 @@ pub fn normalize_etag(etag: &str) -> String {
     etag.trim().trim_matches('"').to_string()
 }
 
+/// Computes the S3nomi gateway's composite multipart `ETag` identity for the exact part list
+/// the client submitted to `CompleteMultipartUpload` (`32.3`). Mirrors the gateway's
+/// `compute_composite_multipart_etag` byte-for-byte: parts sorted by `part_number` ascending,
+/// each part `ETag` trimmed of surrounding double quotes, hex-decoded when valid hex (raw
+/// UTF-8 bytes otherwise), fed into a single BLAKE3 hash, producing
+/// `"<blake3_hex>-<part_count>"` (unquoted). An indeterminate post-`CompleteMultipartUpload`
+/// `HeadObject` reconciliation probe MUST match this value against the observed object `ETag`
+/// to prove the object at the key is the result of *this* write — size alone is ambiguous
+/// under routine same-size overwrites.
+pub fn composite_multipart_etag(parts: &[(i32, String)]) -> String {
+    let mut sorted = parts.to_vec();
+    sorted.sort_by_key(|(pn, _)| *pn);
+    let mut combined_hasher = blake3::Hasher::new();
+    for (_pn, etag) in &sorted {
+        let trimmed = etag.trim().trim_matches('"');
+        if let Ok(raw_bytes) = hex::decode(trimmed) {
+            combined_hasher.update(&raw_bytes);
+        } else {
+            combined_hasher.update(trimmed.as_bytes());
+        }
+    }
+    let combined_hash_hex = combined_hasher.finalize().to_hex().to_string();
+    format!("{combined_hash_hex}-{}", sorted.len())
+}
+
 /// Returns `true` if `stem` (case-insensitively) matches a reserved Windows DOS/Win32
 /// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, and superscript
 /// variants `COM¹`/`COM²`/`COM³`/`LPT¹`/`LPT²`/`LPT³`).
@@ -744,6 +769,31 @@ mod tests {
         );
         assert_eq!(format_rgb_hex(0x0f, 0x17, 0x2a), "#0f172a");
         assert_eq!(format_rgb_hex(0xff, 0x00, 0x80), "#ff0080");
+    }
+
+    #[test]
+    fn test_composite_multipart_etag_matches_gateway_formula() {
+        // Mirrors the gateway's `compute_composite_multipart_etag`: parts sorted by
+        // part_number, quoted ETags trimmed, valid-hex ETags hex-decoded (raw bytes
+        // otherwise), single BLAKE3 over the concatenation, suffixed `-<part_count>`.
+        let single = composite_multipart_etag(&[(1, "part-etag-1".to_string())]);
+        let expected_single = format!("{}-1", blake3::hash(b"part-etag-1").to_hex());
+        assert_eq!(single, expected_single);
+
+        // Hex-decodable ETags hash as raw bytes, and ordering is by part_number, not input order.
+        let multi =
+            composite_multipart_etag(&[(2, "\"aabb\"".to_string()), (1, "ccdd".to_string())]);
+        let expected_multi = format!(
+            "{}-2",
+            blake3::hash(&[0xccu8, 0xddu8, 0xaau8, 0xbbu8]).to_hex()
+        );
+        assert_eq!(multi, expected_multi);
+
+        // Different part sets (e.g. a stale prior write) produce different identities.
+        assert_ne!(
+            composite_multipart_etag(&[(1, "part-etag-1".to_string())]),
+            composite_multipart_etag(&[(1, "stale-etag-1".to_string())])
+        );
     }
 
     #[test]

@@ -77,6 +77,16 @@ impl<'a> MultipartAbortGuard<'a> {
         self.active = false;
         self.active_registration.unregister();
     }
+
+    /// `32.3`: suppresses the destructive `AbortMultipartUpload` on drop WITHOUT unregistering
+    /// the active-upload registration, used when `CompleteMultipartUpload` failed with an
+    /// INDETERMINATE `502`/`504`/post-dispatch timeout: the gateway may already have
+    /// materialized or still be committing the object, so a blind `DELETE ?uploadId=` could
+    /// destroy up to ~80 GiB of committed parts. The `24h` `abort_stale_multipart_uploads`
+    /// sweep reaps genuinely orphaned uploads.
+    pub(crate) fn suppress_abort_on_drop(&mut self) {
+        self.active = false;
+    }
 }
 
 impl Drop for MultipartAbortGuard<'_> {

@@ -255,10 +255,16 @@ impl StreamingUploadCore {
             is_sync,
             total_wire,
         );
-        if complete_res.is_err() {
-            let _ = guard
-                .http_client
-                .abort_multipart_upload(&target_bucket, &clean_key, &uid);
+        if let Err(err) = complete_res.as_ref() {
+            // `32.3`: NEVER abort an INDETERMINATE post-dispatch `502`/`504`/timeout commit —
+            // the gateway may already have materialized or still be committing the assembled
+            // object. The `24h` `abort_stale_multipart_uploads` sweep reaps genuinely orphaned
+            // uploads; deterministic `4xx` rejections still abort immediately below.
+            if !crate::s3_client::S3HttpClient::is_indeterminate_commit_error(err) {
+                let _ = guard
+                    .http_client
+                    .abort_multipart_upload(&target_bucket, &clean_key, &uid);
+            }
         }
         guard.finished_or_aborted = true;
         if let Some(mut reg) = guard.active_registration.take() {
