@@ -16,8 +16,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/shells/shell_navigation_mixin.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
+import 'package:s3nomi_app/src/utils/multipart_housekeeping.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
@@ -1671,6 +1673,310 @@ void main() {
       fail('Expected background post-connect cleanup to abort stale orphan');
     });
   });
+
+  group('MultipartHousekeepingCoordinator & shell bucket-switch sweeps (32.8)', () {
+    late _HousekeepingProbeSession probe;
+    late DateTime fakeNow;
+
+    setUp(() {
+      MultipartHousekeepingCoordinator.instance.resetForTesting();
+      fakeNow = DateTime.utc(2026, 3, 15, 12);
+      probe = _HousekeepingProbeSession(
+        config: ConnectionConfig(
+          endpoint: mockServer.endpoint,
+          tenant: 'housekeeping-tenant',
+          bucket: 'alpha-bucket',
+          accessKey: 'AKIA_HOUSEKEEPING',
+          secretKey: 'SECRET_HOUSEKEEPING',
+          passphrase: 'HousekeepingPassphrase!2026',
+        ),
+      );
+    });
+
+    tearDown(() {
+      MultipartHousekeepingCoordinator.instance.resetForTesting();
+    });
+
+    test('cooldown window dispatches at most once and re-arms only after >= 24h elapsed', () async {
+      final coordinator = MultipartHousekeepingCoordinator.instance;
+      DateTime clock() => fakeNow;
+
+      expect(
+        await coordinator.maybeSweep(probe, clock: clock),
+        isTrue,
+        reason: 'First sweep for a fresh (endpoint, bucket) key must dispatch',
+      );
+      expect(probe.cleanupCalls, equals(['alpha-bucket']));
+
+      fakeNow = fakeNow.add(const Duration(hours: 23, minutes: 59));
+      expect(
+        await coordinator.maybeSweep(probe, clock: clock),
+        isFalse,
+        reason: 'Within the 24h cooldown window the sweep must be suppressed',
+      );
+      expect(probe.cleanupCalls.length, equals(1));
+
+      fakeNow = fakeNow.add(const Duration(minutes: 2));
+      expect(
+        await coordinator.maybeSweep(probe, clock: clock),
+        isTrue,
+        reason: 'Once >= 24h elapsed since the last sweep it must re-dispatch',
+      );
+      expect(probe.cleanupCalls.length, equals(2));
+
+      // force: true bypasses the cooldown but not the dedupe key bookkeeping.
+      expect(
+        await coordinator.maybeSweep(probe, force: true, clock: clock),
+        isTrue,
+      );
+      expect(probe.cleanupCalls.length, equals(3));
+    });
+
+    test(
+      'cooldown is clamped into [6h, 24h] regardless of caller-supplied window',
+      () async {
+        final coordinator = MultipartHousekeepingCoordinator.instance;
+        DateTime clock() => fakeNow;
+
+        expect(
+          await coordinator.maybeSweep(
+            probe,
+            cooldown: const Duration(minutes: 1),
+            clock: clock,
+          ),
+          isTrue,
+        );
+
+        fakeNow = fakeNow.add(const Duration(hours: 5, minutes: 59));
+        expect(
+          await coordinator.maybeSweep(
+            probe,
+            cooldown: const Duration(minutes: 1),
+            clock: clock,
+          ),
+          isFalse,
+          reason: 'Sub-6h cooldown requests must clamp up to the 6h floor',
+        );
+
+        fakeNow = fakeNow.add(const Duration(hours: 18, minutes: 2));
+        expect(
+          await coordinator.maybeSweep(
+            probe,
+            cooldown: const Duration(days: 30),
+            clock: clock,
+          ),
+          isTrue,
+          reason:
+              'Over-24h cooldown requests must clamp down to the 24h ceiling',
+        );
+        expect(probe.cleanupCalls.length, equals(2));
+      },
+    );
+
+    test('in-flight guard dedupes concurrent sweeps for the same (endpoint, bucket) key', () async {
+      final coordinator = MultipartHousekeepingCoordinator.instance;
+      final gate = Completer<void>();
+      probe.cleanupGate = gate;
+
+      final first = coordinator.maybeSweep(probe);
+      expect(
+        coordinator.debugIsInFlight(
+          MultipartHousekeepingCoordinator.sweepKey(probe, 'alpha-bucket'),
+        ),
+        isTrue,
+      );
+
+      final second = await coordinator.maybeSweep(probe);
+      expect(second, isFalse, reason: 'Overlapping trigger must short-circuit');
+      expect(probe.cleanupCalls.length, equals(1));
+
+      gate.complete();
+      expect(await first, isTrue);
+      expect(
+        coordinator.debugIsInFlight(
+          MultipartHousekeepingCoordinator.sweepKey(probe, 'alpha-bucket'),
+        ),
+        isFalse,
+      );
+    });
+
+    test('404/501/offline sweep failures never throw and still consume the cooldown window', () async {
+      final coordinator = MultipartHousekeepingCoordinator.instance;
+      DateTime clock() => fakeNow;
+      probe.cleanupError = Exception('501 NotImplemented');
+
+      expect(
+        await coordinator.maybeSweep(probe, clock: clock),
+        isFalse,
+        reason: 'A throwing sweep must be swallowed and report false',
+      );
+
+      fakeNow = fakeNow.add(const Duration(minutes: 1));
+      expect(
+        await coordinator.maybeSweep(probe, clock: clock),
+        isFalse,
+        reason:
+            'Failed sweep must still consume the cooldown so a broken '
+            'gateway is not hammered every poll tick',
+      );
+      expect(probe.cleanupCalls.length, equals(1));
+    });
+
+    test('inactive gateway does not consume the cooldown window', () async {
+      final coordinator = MultipartHousekeepingCoordinator.instance;
+      probe.gatewayActive = false;
+      expect(await coordinator.maybeSweep(probe), isFalse);
+      expect(probe.cleanupCalls, isEmpty);
+
+      probe.gatewayActive = true;
+      expect(
+        await coordinator.maybeSweep(probe),
+        isTrue,
+        reason: 'Sweep must still fire once the gateway session activates',
+      );
+      expect(probe.cleanupCalls, equals(['alpha-bucket']));
+    });
+
+    testWidgets(
+      'selectBucketFromShell sweeps the newly selected bucket once per cooldown window',
+      (tester) async {
+        final harnessKey = GlobalKey<_ShellHarnessState>();
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: _ShellHarness(key: harnessKey, session: probe),
+          ),
+        );
+        final state = harnessKey.currentState!;
+        final homeContext = harnessKey.currentContext!;
+
+        state.selectBucketFromShell(homeContext, 'beta-bucket');
+        await tester.pump();
+        expect(
+          probe.cleanupCalls,
+          equals(['beta-bucket']),
+          reason: 'Bucket switch must trigger a sweep for the NEW bucket',
+        );
+
+        state.selectBucketFromShell(homeContext, 'beta-bucket');
+        await tester.pump();
+        expect(
+          probe.cleanupCalls.length,
+          equals(1),
+          reason:
+              'Re-selecting the same bucket within the cooldown window '
+              'must not re-dispatch the sweep',
+        );
+
+        state.selectBucketFromShell(homeContext, 'gamma-bucket');
+        await tester.pump();
+        expect(
+          probe.cleanupCalls,
+          equals(['beta-bucket', 'gamma-bucket']),
+          reason:
+              'A different (endpoint, bucket) key has its own cooldown window',
+        );
+
+        expect(state.selectedBucket, equals('gamma-bucket'));
+      },
+    );
+
+    testWidgets(
+      'selectBucketFromShell stays responsive when the sweep fails with 404/501/offline',
+      (tester) async {
+        final harnessKey = GlobalKey<_ShellHarnessState>();
+        probe.cleanupError = Exception('404 NoSuchBucket');
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: _ShellHarness(key: harnessKey, session: probe),
+          ),
+        );
+        final state = harnessKey.currentState!;
+        final homeContext = harnessKey.currentContext!;
+
+        state.selectBucketFromShell(homeContext, 'delta-bucket');
+        await tester.pumpAndSettle();
+
+        expect(state.selectedBucket, equals('delta-bucket'));
+        expect(probe.cleanupCalls, equals(['delta-bucket']));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+}
+
+class _HousekeepingProbeSession implements S3NomiSession {
+  final ConnectionConfig config;
+  String bucket;
+  bool gatewayActive = true;
+  final List<String> cleanupCalls = <String>[];
+  Object? cleanupError;
+  Completer<void>? cleanupGate;
+
+  _HousekeepingProbeSession({required this.config, String? bucket})
+    : bucket = bucket ?? 'alpha-bucket';
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => config;
+
+  @override
+  String currentBucket() => bucket;
+
+  @override
+  bool isGatewaySessionActive() => gatewayActive;
+
+  @override
+  bool selectBucket({required String name}) {
+    bucket = name;
+    return true;
+  }
+
+  @override
+  Future<MultipartCleanupResult> cleanupStaleMultipartUploads({
+    String? bucket,
+    BigInt? minAgeSecs,
+  }) async {
+    cleanupCalls.add(bucket ?? this.bucket);
+    await cleanupGate?.future;
+    final error = cleanupError;
+    if (error != null) {
+      throw error;
+    }
+    return MultipartCleanupResult(
+      listedCount: BigInt.zero,
+      abortedCount: BigInt.zero,
+      skippedActiveCount: BigInt.zero,
+      skippedRecentCount: BigInt.zero,
+      failedCount: BigInt.zero,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ShellHarness extends StatefulWidget {
+  final S3NomiSession session;
+
+  const _ShellHarness({super.key, required this.session});
+
+  @override
+  State<_ShellHarness> createState() => _ShellHarnessState();
+}
+
+class _ShellHarnessState extends State<_ShellHarness>
+    with ShellNavigationMixin<_ShellHarness> {
+  @override
+  S3NomiSession get shellSession => widget.session;
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 final class _UnitStubPlatformFile extends PlatformFile {

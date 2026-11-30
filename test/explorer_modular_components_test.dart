@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/utils/multipart_housekeeping.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_breadcrumbs.dart';
@@ -2303,5 +2304,87 @@ void main() {
         expect(find.byKey(AppKeys.btnNavigateUp), findsNothing);
       },
     );
+  });
+
+  group('Long-lived session stale-multipart housekeeping during datamap polling (32.8)', () {
+    setUp(() {
+      MultipartHousekeepingCoordinator.instance.resetForTesting();
+    });
+
+    tearDown(() {
+      MultipartHousekeepingCoordinator.instance.resetForTesting();
+    });
+
+    test('polling ticks re-sweep the active bucket only once per >= 24h clock window', () async {
+      final cfg = mockServer.config(bucket: 'housekeeping-poll-bucket');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!session.isDisposed) session.dispose();
+      });
+      await session.addBucket(name: 'housekeeping-poll-bucket');
+      session.selectBucket(name: 'housekeeping-poll-bucket');
+
+      final sweepCalls = <String>[];
+      final coordinator = MultipartHousekeepingCoordinator.instance;
+      coordinator.sweepOverride = (target, bucket) async {
+        sweepCalls.add(bucket);
+      };
+
+      var fakeNow = DateTime.utc(2026, 4, 1, 9);
+      final controller = ExplorerCatalogController(
+        session: session,
+        explicitSelectedBucket: 'housekeeping-poll-bucket',
+        clock: () => fakeNow,
+      );
+      addTearDown(controller.dispose);
+
+      var pollingActive = true;
+      controller.startDatamapPolling(
+        interval: const Duration(milliseconds: 20),
+        isViewActive: () => pollingActive,
+      );
+      addTearDown(() => pollingActive = false);
+
+      // Several 20ms ticks fire, but the coordinator's cooldown admits only
+      // the very first sweep for this (endpoint, bucket) key.
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(
+        sweepCalls,
+        equals(['housekeeping-poll-bucket']),
+        reason: 'Many poll ticks within the cooldown window dispatch exactly one sweep',
+      );
+
+      // Long-lived session: clock advances past the 24h window -> the next
+      // opportunistic tick re-dispatches the sweep.
+      fakeNow = fakeNow.add(const Duration(hours: 24));
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(
+        sweepCalls.length,
+        equals(2),
+        reason: 'Once >= 24h elapsed, polling must re-sweep the active bucket',
+      );
+
+      // Further ticks stay suppressed until the next window.
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(sweepCalls.length, equals(2));
+
+      // A failing sweep (404/501/offline) must never surface out of the
+      // polling tick and must still consume the cooldown window.
+      fakeNow = fakeNow.add(const Duration(hours: 24));
+      coordinator.sweepOverride = (target, bucket) async {
+        sweepCalls.add(bucket);
+        throw Exception('501 NotImplemented');
+      };
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(sweepCalls.length, equals(3));
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(
+        sweepCalls.length,
+        equals(3),
+        reason: 'A failed sweep must not be retried until the cooldown elapses',
+      );
+      expect(controller.datamapPollInProgress, isFalse);
+      expect(controller.isDisposed, isFalse);
+    });
   });
 }

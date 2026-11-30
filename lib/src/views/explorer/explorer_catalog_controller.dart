@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../rust/api/client.dart';
+import '../../utils/multipart_housekeeping.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 
@@ -140,10 +141,22 @@ class ExplorerCatalogController extends ChangeNotifier {
     _datamapPollingTimer?.cancel();
     if (_isDisposed) return;
     _datamapPollingTimer = Timer.periodic(interval, (_) {
+      if (_isDisposed) return;
       if (!_isDisposed &&
           !_datamapPollInProgress &&
           !_syncInProgress &&
           isViewActive()) {
+        // Opportunistic stale-multipart housekeeping for long-lived sessions
+        // (`32.8`): the shared coordinator's `(endpoint, bucket)`-keyed
+        // cooldown/in-flight guard short-circuits until `>= 24h` has elapsed
+        // since the last sweep, so this adds no gateway traffic to the normal
+        // polling cadence and never disrupts UX on 404/501/offline errors.
+        unawaited(
+          MultipartHousekeepingCoordinator.instance.maybeSweep(
+            _session,
+            clock: _clock,
+          ),
+        );
         unawaited(
           pollDatamapsFromGateway(onDatamapsConfirmed: onDatamapsConfirmed),
         );

@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
+import '../utils/multipart_housekeeping.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
@@ -110,6 +111,16 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     shellSession.selectBucket(name: bucketName);
     final active = shellSession.currentBucket();
     unawaited(AppPersistenceService.instance.persistActiveBucket(active));
+    // Opportunistically sweep stale (>24h) multipart uploads left behind in
+    // the newly selected bucket (`32.8`). The shared coordinator dedupes by
+    // `(endpoint, bucket)` with an in-flight guard and cooldown, and swallows
+    // 404/501/offline errors so bucket switching UX is never disrupted.
+    unawaited(
+      MultipartHousekeepingCoordinator.instance.maybeSweep(
+        shellSession,
+        bucket: active,
+      ),
+    );
     setState(() {
       inspectingItem = null;
       selectedBucket = active;

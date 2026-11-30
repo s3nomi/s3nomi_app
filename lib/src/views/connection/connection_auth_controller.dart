@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/app_persistence.dart';
+import '../../utils/multipart_housekeeping.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import 'vault_session_actions.dart';
 
@@ -1217,16 +1218,14 @@ class ConnectionAuthController extends ChangeNotifier {
   static Future<void> _runPostConnectMultipartCleanup(
     S3NomiSession targetSession,
   ) async {
-    try {
-      if (targetSession.isDisposed || !targetSession.isGatewaySessionActive()) {
-        return;
-      }
-      final bucket = targetSession.currentBucket().trim();
-      if (bucket.isEmpty) return;
-      await targetSession.cleanupStaleMultipartUploads(bucket: bucket);
-    } catch (_) {
-      // Best-effort post-connect housekeeping: never disrupt UX on 404/501/offline/dispose.
-    }
+    // Best-effort post-connect housekeeping via the shared coordinator
+    // (`32.8`): `force: true` so the first sweep after a (re)connect always
+    // runs, while the coordinator's in-flight guard and `(endpoint, bucket)`
+    // cooldown dedupe overlapping triggers from shell/explorer call sites.
+    await MultipartHousekeepingCoordinator.instance.maybeSweep(
+      targetSession,
+      force: true,
+    );
   }
 
   /// Maps canonical Rust local-daemon startup messages to localized
