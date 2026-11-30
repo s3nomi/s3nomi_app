@@ -53,9 +53,16 @@ s3.s3nomi.example.com {
 
 	reverse_proxy 127.0.0.1:8080 {
 		flush_interval -1
+		# Upstream response ceiling must cover the client's scaled `CompleteMultipartUpload` /
+		# `x-s3nomi-sync: true` commit windows (`S3HttpClient::upload_timeout_for` scales to hours
+		# for multi-ten-GiB assemblies at the 512 KiB/s floor), so a verbatim deploy never answers
+		# `504 Gateway Time-out` while the gateway assembles parts or waits on a decentralized
+		# Autonomi commit. Dialing stays fast-fail at 10s (`32.4`).
 		transport http {
-			read_timeout 600s
-			write_timeout 600s
+			dial_timeout 10s
+			read_timeout 3600s
+			write_timeout 3600s
+			response_header_timeout 3600s
 		}
 	}
 }

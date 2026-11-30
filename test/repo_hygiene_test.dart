@@ -2033,6 +2033,151 @@ void main() {
         ),
       );
     });
+
+    test('Production Nginx and Caddy upstream timeouts cover multi-GiB multipart finalization and sync commits', () {
+      final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
+      final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
+      final setupMd = File('SETUP.md').readAsStringSync();
+
+      // Parses `<directive> <N>s;?` occurrences (ignoring `#` comment lines) into
+      // directive -> seconds so a stale hardcoded ceiling cannot hide in a comment.
+      Map<String, int> parseTimeouts(String conf, List<String> directives) {
+        final found = <String, int>{};
+        for (final line in conf.split('\n')) {
+          final trimmed = line.trim();
+          if (trimmed.startsWith('#')) continue;
+          for (final directive in directives) {
+            final match = RegExp(
+              '^${RegExp.escape(directive)}\\s+(\\d+)s;?\\s*\$',
+            ).firstMatch(trimmed);
+            if (match != null) found[directive] = int.parse(match.group(1)!);
+          }
+        }
+        return found;
+      }
+
+      const kDataPlaneCeilingSeconds = 3600;
+      const kFastConnectCeilingSeconds = 30;
+
+      // 1. Nginx gateway server block: data-plane read/send ceilings must cover the
+      //    client's scaled `CompleteMultipartUpload` / `x-s3nomi-sync: true` windows
+      //    (`upload_timeout_for` scales to hours for multi-ten-GiB assemblies), while
+      //    `proxy_connect_timeout` stays a fast-fail dial window.
+      final nginxTimeouts = parseTimeouts(nginxConf, const [
+        'proxy_read_timeout',
+        'proxy_send_timeout',
+        'proxy_connect_timeout',
+      ]);
+      expect(
+        nginxTimeouts['proxy_read_timeout'],
+        greaterThanOrEqualTo(kDataPlaneCeilingSeconds),
+        reason:
+            'Nginx proxy_read_timeout must be >= 3600s so multi-GiB '
+            'CompleteMultipartUpload assembly never hits 504 Gateway Time-out',
+      );
+      expect(
+        nginxTimeouts['proxy_send_timeout'],
+        greaterThanOrEqualTo(kDataPlaneCeilingSeconds),
+        reason: 'Nginx proxy_send_timeout must be >= 3600s to match proxy_read_timeout',
+      );
+      expect(
+        nginxTimeouts['proxy_connect_timeout'],
+        isNotNull,
+        reason: 'Nginx must pin an explicit fast-fail proxy_connect_timeout',
+      );
+      expect(
+        nginxTimeouts['proxy_connect_timeout']!,
+        lessThanOrEqualTo(kFastConnectCeilingSeconds),
+        reason: 'Nginx proxy_connect_timeout must stay a fast-fail dial window (<= 30s)',
+      );
+
+      // 2. Caddy reverse_proxy transport http: same data-plane ceiling parity.
+      final caddyTimeouts = parseTimeouts(caddyConf, const [
+        'read_timeout',
+        'write_timeout',
+        'response_header_timeout',
+        'dial_timeout',
+      ]);
+      expect(
+        caddyTimeouts['read_timeout'],
+        greaterThanOrEqualTo(kDataPlaneCeilingSeconds),
+        reason: 'Caddy read_timeout must match the Nginx proxy_read_timeout ceiling',
+      );
+      expect(
+        caddyTimeouts['write_timeout'],
+        greaterThanOrEqualTo(kDataPlaneCeilingSeconds),
+        reason: 'Caddy write_timeout must match the Nginx proxy_send_timeout ceiling',
+      );
+      expect(
+        caddyTimeouts['response_header_timeout'],
+        greaterThanOrEqualTo(kDataPlaneCeilingSeconds),
+        reason: 'Caddy response_header_timeout must cover decentralized Autonomi sync commits',
+      );
+      expect(
+        caddyTimeouts['dial_timeout'],
+        isNotNull,
+        reason: 'Caddy must pin an explicit fast-fail dial_timeout',
+      );
+      expect(
+        caddyTimeouts['dial_timeout']!,
+        lessThanOrEqualTo(kFastConnectCeilingSeconds),
+        reason: 'Caddy dial_timeout must stay a fast-fail dial window (<= 30s)',
+      );
+
+      // 3. Cross-config parity: both reference gateways advertise the same data-plane
+      //    ceiling and neither retains the pre-32.4 `600s` response ceiling.
+      expect(
+        caddyTimeouts['read_timeout'],
+        equals(nginxTimeouts['proxy_read_timeout']),
+        reason: 'Nginx proxy_read_timeout and Caddy read_timeout must stay in parity',
+      );
+      expect(
+        caddyTimeouts['write_timeout'],
+        equals(nginxTimeouts['proxy_send_timeout']),
+        reason: 'Nginx proxy_send_timeout and Caddy write_timeout must stay in parity',
+      );
+      for (final (label, conf) in <_NamedConf>[
+        ('deploy/nginx/s3nomi.conf', nginxConf),
+        ('deploy/caddy/Caddyfile', caddyConf),
+      ]) {
+        expect(
+          RegExp(r'(^|\s)(read|send|write|response_header)_timeout\s+600s\b')
+              .hasMatch(conf),
+          isFalse,
+          reason:
+              '$label must not retain the pre-32.4 600s upstream response ceiling',
+        );
+      }
+
+      // 4. SETUP.md documents the sizing rationale and the fixed-timeout CDN caveat.
+      final setupLower = setupMd.toLowerCase();
+      expect(
+        setupLower,
+        contains('3600s'),
+        reason:
+            'SETUP.md must document the 3600s reverse-proxy upstream ceiling',
+      );
+      expect(
+        setupLower,
+        contains('proxy_read_timeout'),
+        reason: 'SETUP.md must name the Nginx timeout directives operators must not shrink',
+      );
+      expect(
+        setupLower,
+        contains('response_header_timeout'),
+        reason: 'SETUP.md must name the Caddy timeout directives operators must not shrink',
+      );
+      expect(
+        setupLower,
+        contains('cdn'),
+        reason: 'SETUP.md must document fixed-timeout CDN proxy caveats (e.g. 100s edge windows)',
+      );
+      expect(
+        setupLower,
+        contains('fast-mode'),
+        reason: 'SETUP.md must recommend fast-mode spooling behind fixed-timeout CDNs',
+      );
+    });
   });
 
   group('Native Platform Packaging, Manifests & Cargokit Hygiene', () {
