@@ -2393,3 +2393,99 @@ fn test_session_monthly_used_bytes_cumulative_across_deletes_shrink_prune_and_mo
     });
     assert_eq!(session.get_quota_info().monthly_used_bytes, 0);
 }
+
+// ---------------------------------------------------------------------------
+// 32.9: End-to-end UTC calendar-month rollover reconciliation through
+// `fetch_gateway_metadata` -> `apply_gateway_snapshot` -> `get_quota_info`.
+// ---------------------------------------------------------------------------
+
+// Thread-local deterministic epoch-millis clock so parallel tests never share it.
+thread_local! {
+    static MONTH_ROLLOVER_CLOCK_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+fn month_rollover_clock_now() -> i64 {
+    MONTH_ROLLOVER_CLOCK_MS.with(|c| c.get())
+}
+
+fn set_month_rollover_clock(year: i32, month: u8, day: u8, hour: u8) {
+    let dt = crate::utc_time::UtcDateTime::from_ymd_hms(year, month, day, hour, 0, 0)
+        .expect("valid test month-boundary timestamp");
+    MONTH_ROLLOVER_CLOCK_MS.with(|c| c.set(dt.timestamp_millis()));
+}
+
+#[test]
+fn test_session_monthly_quota_reconciles_across_utc_month_rollover_end_to_end() {
+    let srv = TestS3Server::start_permissive();
+    srv.with_store(|store| {
+        store.quota_headers = TenantQuotaHeadersConfig {
+            tenant_id: Some("rollover-tenant".into()),
+            used_bytes: Some(1_000),
+            quota_bytes: Some(100_000),
+            monthly_used_bytes: Some(2_000),
+            monthly_quota_bytes: Some(50_000),
+        };
+    });
+
+    let mut session = sample_keyed_session(ConnectionConfig {
+        endpoint: srv.endpoint(),
+        tenant: "rollover-tenant".into(),
+        bucket: "rollover-bucket".into(),
+        access_key: "AK_ROLL".into(),
+        secret_key: "SK_ROLL".into(),
+        passphrase: String::new(),
+    });
+    session
+        .write_inner()
+        .quota
+        .set_clock(month_rollover_clock_now);
+
+    // Month 1: `/metrics` baseline applied at 2026-01-31T23:59:00Z.
+    set_month_rollover_clock(2026, 1, 31, 23);
+    let meta = session
+        .fetch_gateway_metadata()
+        .expect("fetch_gateway_metadata");
+    session.apply_gateway_snapshot(meta);
+    assert_eq!(session.get_quota_info().monthly_used_bytes, 2_000);
+
+    // Same-month upload accumulates onto the baseline.
+    let jan = session
+        .upload_object("jan.bin".into(), vec![0xAA; 300])
+        .expect("jan upload");
+    assert_eq!(
+        session.get_quota_info().monthly_used_bytes,
+        2_000 + jan.size_bytes
+    );
+
+    // UTC rollover: gateway resets `s3nomi_tenant_monthly_used_bytes` to `0`.
+    set_month_rollover_clock(2026, 2, 1, 0);
+    srv.with_store(|store| {
+        store.quota_headers.monthly_used_bytes = Some(0);
+    });
+
+    // Read path before re-fetch: stale Month 1 baseline never displayed
+    // (no inflated / >100% monthly usage in SettingsView).
+    let rolled = session.get_quota_info();
+    assert_eq!(rolled.monthly_used_bytes, 0);
+    assert!(rolled.monthly_ratio <= 1.0);
+
+    // Month 2 upload accumulates ONLY the current-month delta.
+    let feb = session
+        .upload_object("feb.bin".into(), vec![0xBB; 450])
+        .expect("feb upload");
+    assert_eq!(session.get_quota_info().monthly_used_bytes, feb.size_bytes);
+
+    // Background poll re-fetch replaces the optimistic value with the
+    // authoritative reset gateway counter.
+    let meta2 = session
+        .fetch_gateway_metadata()
+        .expect("fetch_gateway_metadata after rollover");
+    session.apply_gateway_snapshot(meta2);
+    assert_eq!(session.get_quota_info().monthly_used_bytes, 0);
+
+    // Subsequent Month 2 uploads keep accumulating from the fresh baseline.
+    let feb2 = session
+        .upload_object("feb2.bin".into(), vec![0xCC; 100])
+        .expect("feb2 upload");
+    assert_eq!(session.get_quota_info().monthly_used_bytes, feb2.size_bytes);
+}

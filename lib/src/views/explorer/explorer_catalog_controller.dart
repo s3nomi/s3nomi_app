@@ -55,6 +55,12 @@ class ExplorerCatalogController extends ChangeNotifier {
   String? _gatewaySyncError;
   bool _isDisposed = false;
 
+  /// Encoded UTC `(year, month)` (`year * 12 + month`) observed the last time
+  /// gateway quota metadata was applied, used to detect calendar-month
+  /// rollovers in continuously open sessions (`32.9`).
+  int? _lastObservedUtcMonth;
+  bool _quotaMetadataRefreshInFlight = false;
+
   ExplorerCatalogController({
     required this._session,
     String? explicitSelectedBucket,
@@ -64,6 +70,8 @@ class ExplorerCatalogController extends ChangeNotifier {
     @visibleForTesting DateTime Function()? clock,
   }) : _explicitSelectedBucket = explicitSelectedBucket,
        _clock = clock ?? DateTime.now {
+    final initialUtc = _clock().toUtc();
+    _lastObservedUtcMonth = initialUtc.year * 12 + initialUtc.month;
     if (!_session.isDisposed) {
       if (explicitSelectedBucket != null &&
           explicitSelectedBucket.isNotEmpty &&
@@ -132,6 +140,50 @@ class ExplorerCatalogController extends ChangeNotifier {
       !_session.isDisposed &&
       _session.currentBucket() == bucket;
 
+  /// Whether the UTC `(year, month)` clock month differs from the month of the
+  /// last applied gateway quota metadata (`32.9`). Updates the tracked stamp
+  /// and returns `true` exactly once per calendar-month transition.
+  @visibleForTesting
+  bool hasUtcMonthRolledOver() {
+    final nowUtc = _clock().toUtc();
+    final monthKey = nowUtc.year * 12 + nowUtc.month;
+    if (_lastObservedUtcMonth == monthKey) return false;
+    _lastObservedUtcMonth = monthKey;
+    return true;
+  }
+
+  /// Non-blocking `/metrics` quota re-sync (`fetchGatewayMetadata` ->
+  /// `applyGatewaySnapshot`) triggered when a background poll observes a UTC
+  /// calendar-month rollover (`32.9`). Best-effort: failures keep the cached
+  /// quota, and the Rust `QuotaTracker` already reports the rolled-over
+  /// monthly counter as `0` in the meantime.
+  Future<void> refreshGatewayQuotaMetadataForMonthRollover() async {
+    if (_isDisposed ||
+        _quotaMetadataRefreshInFlight ||
+        _syncInProgress ||
+        _session.isDisposed) {
+      return;
+    }
+    final capturedSession = _session;
+    _quotaMetadataRefreshInFlight = true;
+    try {
+      final meta = await capturedSession.fetchGatewayMetadata();
+      if (_isDisposed ||
+          !identical(capturedSession, _session) ||
+          capturedSession.isDisposed) {
+        return;
+      }
+      capturedSession.applyGatewaySnapshot(snapshot: meta);
+      refreshLocalStateFromRust();
+    } catch (e) {
+      debugPrint('Month-rollover quota metadata refresh error: $e');
+    } finally {
+      if (identical(capturedSession, _session)) {
+        _quotaMetadataRefreshInFlight = false;
+      }
+    }
+  }
+
   /// Starts periodic background polling for pending Autonomi datamaps.
   void startDatamapPolling({
     Duration interval = const Duration(minutes: 1),
@@ -146,6 +198,12 @@ class ExplorerCatalogController extends ChangeNotifier {
           !_datamapPollInProgress &&
           !_syncInProgress &&
           isViewActive()) {
+        // UTC calendar-month rollover (`32.9`): re-fetch `/metrics` so the
+        // gateway's reset `s3nomi_tenant_monthly_used_bytes` replaces the
+        // stale previous-month baseline instead of accumulating onto it.
+        if (hasUtcMonthRolledOver()) {
+          unawaited(refreshGatewayQuotaMetadataForMonthRollover());
+        }
         // Opportunistic stale-multipart housekeeping for long-lived sessions
         // (`32.8`): the shared coordinator's `(endpoint, bucket)`-keyed
         // cooldown/in-flight guard short-circuits until `>= 24h` has elapsed
@@ -350,6 +408,11 @@ class ExplorerCatalogController extends ChangeNotifier {
           return;
         }
         capturedSession.applyGatewaySnapshot(snapshot: meta);
+        // Full sync re-applied authoritative `/metrics` quota — re-stamp the
+        // UTC month so the next background poll does not redundantly re-fetch
+        // metadata right after a complete sync (`32.9`).
+        final syncUtc = _clock().toUtc();
+        _lastObservedUtcMonth = syncUtc.year * 12 + syncUtc.month;
         final syncBucket = capturedSession.currentBucket();
         if (syncBucket.trim().isNotEmpty &&
             capturedSession.isVaultCanaryEnforcementActive()) {
@@ -591,6 +654,9 @@ class ExplorerCatalogController extends ChangeNotifier {
     _syncInProgress = false;
     _hasCompletedInitialSync = false;
     _gatewaySyncError = null;
+    _quotaMetadataRefreshInFlight = false;
+    final resetUtc = _clock().toUtc();
+    _lastObservedUtcMonth = resetUtc.year * 12 + resetUtc.month;
 
     // Capture previous bucket list BEFORE clearing catalog state so
     // `_onBucketsChanged` fires iff the bucket list genuinely changed (including

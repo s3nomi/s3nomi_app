@@ -2387,4 +2387,88 @@ void main() {
       expect(controller.isDisposed, isFalse);
     });
   });
+
+  group('UTC month-rollover gateway metadata refresh (32.9)', () {
+    setUp(() {
+      MultipartHousekeepingCoordinator.instance.resetForTesting();
+    });
+
+    tearDown(() {
+      MultipartHousekeepingCoordinator.instance.resetForTesting();
+    });
+
+    test('background poll re-fetches /metrics exactly once on UTC month transition', () async {
+      final cfg = mockServer.config(bucket: 'rollover-dart-bucket');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!session.isDisposed) session.dispose();
+      });
+      await session.addBucket(name: 'rollover-dart-bucket');
+      session.selectBucket(name: 'rollover-dart-bucket');
+
+      final coordinator = MultipartHousekeepingCoordinator.instance;
+      coordinator.sweepOverride = (target, bucket) async {};
+
+      String metricsBody(int monthlyUsed) =>
+          's3nomi_spool_used_bytes 4096\n'
+          's3nomi_spool_max_bytes 21474836480\n'
+          's3nomi_pending_uploads 0\n'
+          's3nomi_tenant_used_bytes{tenant_id="test-tenant"} 5000\n'
+          's3nomi_tenant_quota_bytes{tenant_id="test-tenant"} 107374182400\n'
+          's3nomi_tenant_monthly_used_bytes{tenant_id="test-tenant"} $monthlyUsed\n'
+          's3nomi_tenant_monthly_quota_bytes{tenant_id="test-tenant"} 107374182400\n';
+
+      mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(5000));
+
+      var fakeNow = DateTime.utc(2026, 1, 31, 23, 59);
+      final controller = ExplorerCatalogController(
+        session: session,
+        explicitSelectedBucket: 'rollover-dart-bucket',
+        clock: () => fakeNow,
+      );
+      addTearDown(controller.dispose);
+
+      // Seed the tracker with the Month 1 `/metrics` baseline.
+      final meta1 = await session.fetchGatewayMetadata();
+      session.applyGatewaySnapshot(snapshot: meta1);
+      expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(5000));
+
+      // Same UTC month: helper reports no transition.
+      expect(controller.hasUtcMonthRolledOver(), isFalse);
+
+      var pollingActive = true;
+      controller.startDatamapPolling(
+        interval: const Duration(milliseconds: 20),
+        isViewActive: () => pollingActive,
+      );
+      addTearDown(() => pollingActive = false);
+
+      // Ticks still inside Month 1 must not re-fetch metadata.
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(5000));
+
+      // UTC rollover: gateway resets its monthly counter. The next poll
+      // tick must fire a non-blocking `fetchGatewayMetadata` ->
+      // `applyGatewaySnapshot`, replacing the stale baseline with the
+      // fresh gateway value (12345 is only reachable via the re-fetch).
+      mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(12345));
+      fakeNow = DateTime.utc(2026, 2, 1, 0, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(
+        session.getQuotaInfo().monthlyUsedBytes,
+        BigInt.from(12345),
+        reason:
+            'Poll tick across the UTC month boundary must apply the fresh '
+            '/metrics snapshot instead of accumulating onto Month 1',
+      );
+
+      // Exactly-once: further ticks inside the new month do not re-fetch.
+      mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(999));
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(12345));
+
+      expect(controller.datamapPollInProgress, isFalse);
+      expect(controller.isDisposed, isFalse);
+    });
+  });
 }

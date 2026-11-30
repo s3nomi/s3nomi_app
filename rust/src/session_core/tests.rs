@@ -2252,6 +2252,134 @@ fn test_quota_tracker_cumulative_monthly_ignores_deletes_and_resets_on_authorita
 // cap, and `O(S log N + F)` jump-seek `list_folders_and_files`.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 32.9: UTC calendar-month rollover reconciliation in continuously open
+// sessions (`monthly_used_bytes` must not accumulate Month 2 uploads onto a
+// stale Month 1 `/metrics` baseline).
+// ---------------------------------------------------------------------------
+
+// Deterministic epoch-millis clock for `32.9` month-boundary tests
+// (thread-local so parallel tests never observe each other's clock).
+thread_local! {
+    static TEST_MONTH_CLOCK_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+fn test_month_clock_now() -> i64 {
+    TEST_MONTH_CLOCK_MS.with(|c| c.get())
+}
+
+fn set_test_month_clock(year: i32, month: u8, day: u8, hour: u8) {
+    let dt = crate::utc_time::UtcDateTime::from_ymd_hms(year, month, day, hour, 0, 0)
+        .expect("valid test month-boundary timestamp");
+    TEST_MONTH_CLOCK_MS.with(|c| c.set(dt.timestamp_millis()));
+}
+
+#[test]
+fn test_quota_tracker_rolls_monthly_baseline_to_zero_on_utc_month_boundary() {
+    // Baseline applied on 2026-01-31T23:59:00Z: 1_000 used, 2_000 monthly used.
+    set_test_month_clock(2026, 1, 31, 23);
+    let mut quota = QuotaTracker::new().with_clock(test_month_clock_now);
+    quota.apply_snapshot_telemetry(
+        Some(100_000),
+        Some(1_000),
+        Some(2_000),
+        Some(50_000),
+        Some(0),
+        None,
+        None,
+    );
+    assert_eq!(quota.monthly_used_bytes(), Some(2_000));
+
+    // Same UTC month: optimistic deltas keep accumulating onto the baseline.
+    quota.adjust_local_quota_delta(1_000, 1_500);
+    assert_eq!(quota.tenant_used_bytes(), Some(1_500));
+    assert_eq!(quota.monthly_used_bytes(), Some(2_500));
+
+    // Clock crosses `2026-02-01T00:00:00Z` (gateway resets its monthly
+    // counter): the next upload must roll the stale baseline to `0` and
+    // accumulate ONLY the current-month delta.
+    set_test_month_clock(2026, 2, 1, 0);
+    quota.adjust_local_quota_delta(1_500, 2_000);
+    assert_eq!(quota.tenant_used_bytes(), Some(2_000));
+    assert_eq!(quota.monthly_used_bytes(), Some(500));
+
+    // Quota reads before `/metrics` re-sync also report the rolled-over
+    // counter (never the inflated previous-month value).
+    let info = quota.compute_quota_info(2_000, 0, 0);
+    assert_eq!(info.monthly_used_bytes, 500);
+
+    // Authoritative `/metrics` re-fetch replaces the optimistic value.
+    quota.apply_metrics_status(
+        &ConnectionStatus {
+            is_connected: true,
+            message: "ok".into(),
+            spool_used_bytes: Some(0),
+            spool_max_bytes: Some(1024),
+            pending_uploads: Some(0),
+            tenant_used_bytes: Some(2_000),
+            tenant_quota_bytes: Some(100_000),
+            tenant_monthly_used_bytes: Some(7_700),
+            tenant_monthly_quota_bytes: Some(50_000),
+        },
+        false,
+    );
+    assert_eq!(quota.monthly_used_bytes(), Some(7_700));
+    assert_eq!(
+        quota.compute_quota_info(2_000, 0, 0).monthly_used_bytes,
+        7_700
+    );
+}
+
+#[test]
+fn test_quota_tracker_month_rollover_read_path_and_edge_cases() {
+    set_test_month_clock(2026, 12, 31, 23);
+    let mut quota = QuotaTracker::new().with_clock(test_month_clock_now);
+    quota.apply_metrics_status(
+        &ConnectionStatus {
+            is_connected: true,
+            message: "ok".into(),
+            spool_used_bytes: Some(0),
+            spool_max_bytes: Some(1024),
+            pending_uploads: Some(0),
+            tenant_used_bytes: Some(9_000),
+            tenant_quota_bytes: Some(100_000),
+            tenant_monthly_used_bytes: Some(9_000),
+            tenant_monthly_quota_bytes: Some(50_000),
+        },
+        false,
+    );
+    assert_eq!(
+        quota.compute_quota_info(9_000, 0, 0).monthly_used_bytes,
+        9_000
+    );
+
+    // Year rollover `(2026, 12) -> (2027, 1)`: reads report `0` even with no
+    // local uploads yet, and deletes never resurrect the stale baseline.
+    set_test_month_clock(2027, 1, 1, 0);
+    assert_eq!(quota.compute_quota_info(9_000, 0, 0).monthly_used_bytes, 0);
+    quota.adjust_local_quota_delta(9_000, 8_000);
+    assert_eq!(quota.tenant_used_bytes(), Some(8_000));
+    assert_eq!(quota.monthly_used_bytes(), Some(9_000));
+    assert_eq!(quota.compute_quota_info(8_000, 0, 0).monthly_used_bytes, 0);
+
+    // First current-month upload persists the roll to `0` + delta.
+    quota.adjust_local_quota_delta(8_000, 8_250);
+    assert_eq!(quota.monthly_used_bytes(), Some(250));
+
+    // Backwards clock skew within the same month must NOT reset the baseline.
+    set_test_month_clock(2026, 12, 31, 23);
+    quota.adjust_local_quota_delta(8_250, 8_500);
+    assert_eq!(quota.monthly_used_bytes(), Some(500));
+
+    // `reset()` clears the month stamp so a fresh session re-stamps cleanly.
+    quota.reset(false);
+    assert_eq!(quota.monthly_used_bytes(), None);
+    set_test_month_clock(2027, 2, 1, 0);
+    quota.apply_snapshot_telemetry(None, Some(10), Some(10), None, None, None, None);
+    assert_eq!(quota.monthly_used_bytes(), Some(10));
+    assert_eq!(quota.compute_quota_info(10, 0, 0).monthly_used_bytes, 10);
+}
+
 #[test]
 fn test_list_folders_and_files_jump_seek_matches_linear_semantics_at_100k_scale() {
     let mut catalog = BucketCatalogStore::new("vault-scale".into());

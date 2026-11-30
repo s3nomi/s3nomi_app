@@ -1,5 +1,10 @@
 use crate::api::client::metrics::{ConnectionStatus, StorageQuotaInfo};
+use crate::utc_time::{self, UtcDateTime};
 use std::cmp::Ordering;
+
+/// UTC `(year, month)` calendar-month key used to detect `s3nomi` gateway
+/// `s3nomi_tenant_monthly_used_bytes` resets across month boundaries (`32.9`).
+type UtcMonthKey = (i32, u8);
 
 /// Default unsynced tenant quota (`100 GiB`, matching `s3nomi-onboard` default).
 pub const DEFAULT_REMOTE_QUOTA_BYTES: u64 = 100 * 1024 * 1024 * 1024;
@@ -9,7 +14,7 @@ pub const DEFAULT_LOCAL_SERVER_QUOTA_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
 /// Tracks authoritative gateway `/metrics` & `ListBuckets` quota telemetry alongside optimistic
 /// local byte/pending-upload adjustments (`30.11`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct QuotaTracker {
     total_quota_bytes: u64,
     server_quota_synced: bool,
@@ -19,6 +24,11 @@ pub struct QuotaTracker {
     pending_uploads: Option<u64>,
     spool_used_bytes: Option<u64>,
     spool_max_bytes: Option<u64>,
+    /// UTC `(year, month)` of the last authoritative `tenant_monthly_used_bytes`
+    /// baseline applied from `/metrics` or a gateway snapshot (`32.9`).
+    monthly_baseline_month: Option<UtcMonthKey>,
+    /// Clock-injectable seam (epoch millis) for deterministic month-boundary tests.
+    clock: fn() -> i64,
 }
 
 impl Default for QuotaTracker {
@@ -38,6 +48,36 @@ impl QuotaTracker {
             pending_uploads: None,
             spool_used_bytes: None,
             spool_max_bytes: None,
+            monthly_baseline_month: None,
+            clock: utc_time::now_unix_millis,
+        }
+    }
+
+    /// Overrides the UTC clock source (epoch millis) for deterministic
+    /// month-boundary rollover tests (`32.9`).
+    pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// In-place variant of [`Self::with_clock`] for rebinding an existing
+    /// tracker's clock without resetting its state (`32.9` tests).
+    pub fn set_clock(&mut self, clock: fn() -> i64) {
+        self.clock = clock;
+    }
+
+    fn current_utc_month_key(&self) -> UtcMonthKey {
+        let now = UtcDateTime::from_unix_millis((self.clock)());
+        (now.year, now.month)
+    }
+
+    /// Whether the authoritative `monthly_used_bytes` baseline belongs to a UTC
+    /// month strictly older than the current clock month (gateway resets
+    /// `s3nomi_tenant_monthly_used_bytes` to `0` at each rollover).
+    fn monthly_baseline_is_stale(&self) -> bool {
+        match self.monthly_baseline_month {
+            Some(baseline) => baseline < self.current_utc_month_key(),
+            None => false,
         }
     }
 
@@ -96,6 +136,7 @@ impl QuotaTracker {
         self.pending_uploads = None;
         self.spool_used_bytes = None;
         self.spool_max_bytes = None;
+        self.monthly_baseline_month = None;
     }
 
     pub fn apply_metrics_status(
@@ -113,6 +154,9 @@ impl QuotaTracker {
         }
         self.tenant_used_bytes = status.tenant_used_bytes;
         self.monthly_used_bytes = status.tenant_monthly_used_bytes;
+        self.monthly_baseline_month = status
+            .tenant_monthly_used_bytes
+            .map(|_| self.current_utc_month_key());
         self.monthly_quota_bytes = status.tenant_monthly_quota_bytes;
         self.pending_uploads = status.pending_uploads;
         self.spool_used_bytes = status.spool_used_bytes;
@@ -139,6 +183,7 @@ impl QuotaTracker {
         }
         if let Some(monthly_used) = tenant_monthly_used_bytes {
             self.monthly_used_bytes = Some(monthly_used);
+            self.monthly_baseline_month = Some(self.current_utc_month_key());
         }
         if let Some(monthly_quota) = tenant_monthly_quota_bytes {
             self.monthly_quota_bytes = Some(monthly_quota);
@@ -159,6 +204,14 @@ impl QuotaTracker {
             let added = after_local - before_local;
             if let Some(used) = self.tenant_used_bytes {
                 self.tenant_used_bytes = Some(used.saturating_add(added));
+            }
+            // UTC month rollover (`32.9`): the gateway resets
+            // `s3nomi_tenant_monthly_used_bytes` to `0` at each calendar-month
+            // boundary, so a stale previous-month baseline must roll to `0`
+            // before accumulating this month's optimistic local deltas.
+            if self.monthly_baseline_is_stale() {
+                self.monthly_used_bytes = Some(0);
+                self.monthly_baseline_month = Some(self.current_utc_month_key());
             }
             if let Some(monthly) = self.monthly_used_bytes {
                 self.monthly_used_bytes = Some(monthly.saturating_add(added));
@@ -235,10 +288,18 @@ impl QuotaTracker {
             .pending_uploads
             .map(|p| p.max(local_counted_pending))
             .unwrap_or(local_all_pending);
+        // Quota reads observing a newer UTC month than the last `/metrics`
+        // baseline report the rolled-over gateway counter as `0` until the next
+        // authoritative sync (`32.9`; non-mutating read path).
+        let effective_monthly_used = if self.monthly_baseline_is_stale() {
+            0
+        } else {
+            self.monthly_used_bytes.unwrap_or(0)
+        };
         calculate_tenant_quota_info(
             total_used,
             self.total_quota_bytes,
-            self.monthly_used_bytes.unwrap_or(0),
+            effective_monthly_used,
             self.monthly_quota_bytes.unwrap_or(0),
             total_pending,
         )
