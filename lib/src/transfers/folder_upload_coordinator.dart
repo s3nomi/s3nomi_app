@@ -148,6 +148,7 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
   final opSession = scoped.session;
 
   int uploadedCount = 0, spooledCount = 0, errorCount = 0, lastUiUpdateMs = 0;
+  int lastCatalogRefreshMs = 0;
   Object? lastError;
   bool isCancelled = false;
 
@@ -248,7 +249,15 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
               lastUiUpdateMs = now;
               if (ctx.isMounted && ctx.isSameBucket) {
                 ctx.controller.mutate(() {});
-                ctx.host.refreshLocalState();
+                // Separate high-frequency transfer progress ticks (80ms `mutate`)
+                // from full `refreshLocalState()` catalog rebuilds (`32.5`): the
+                // Rust-side catalog rebuild runs at most every 220ms, plus a
+                // guaranteed final flush on the last entry.
+                if (i == entries.length - 1 ||
+                    now - lastCatalogRefreshMs >= 220) {
+                  lastCatalogRefreshMs = now;
+                  ctx.host.refreshLocalState();
+                }
               }
             }
           }
@@ -401,7 +410,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
 
     int uploadedCount = 0, spooledCount = 0, errorCount = 0;
     bool anyCancelled = false;
-    int lastUiMs = 0, lastRustMs = 0;
+    int lastUiMs = 0, lastRustMs = 0, lastCatalogRefreshMs = 0;
     Object? lastError;
     final uploadedFileKeys = <String>{};
     Timer? uiTimer, rustTimer;
@@ -515,7 +524,17 @@ class PosixIsolateUploadSource implements UploadFolderSource {
               lastUiMs = now;
               if (ctx.isMounted) {
                 ctx.controller.mutate(() {});
-                ctx.host.refreshLocalState();
+                // Throttle full catalog rebuilds to >=220ms + final flush (`32.5`);
+                // direct-child keys (visible in the current listing) refresh immediately.
+                if (SingleFileTransferService.isDirectChildKey(
+                      meta.key,
+                      ctx.host.currentPrefix,
+                    ) ||
+                    idx == _fileKeys.length - 1 ||
+                    now - lastCatalogRefreshMs >= 220) {
+                  lastCatalogRefreshMs = now;
+                  ctx.host.refreshLocalState();
+                }
               }
             }
           }

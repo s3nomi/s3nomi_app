@@ -2246,3 +2246,234 @@ fn test_quota_tracker_cumulative_monthly_ignores_deletes_and_resets_on_authorita
     );
     assert_eq!(quota.monthly_used_bytes(), Some(0));
 }
+
+// ---------------------------------------------------------------------------
+// 32.5: Sorted key prefix index (`active_sorted_keys`), active-bucket ingest
+// cap, and `O(S log N + F)` jump-seek `list_folders_and_files`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_list_folders_and_files_jump_seek_matches_linear_semantics_at_100k_scale() {
+    let mut catalog = BucketCatalogStore::new("vault-scale".into());
+    let mut quota = QuotaTracker::new();
+
+    // 500 subfolders x 198 deep nested keys = 99,000 subtree objects, plus 1,000
+    // direct child files at the root prefix and 500 sibling keys that share the
+    // subfolder name stem WITHOUT a trailing slash (must NOT be skipped by the
+    // `'0'` (0x30) jump target immediately after `'/'` (0x2F)).
+    let mut batch: Vec<ObjectMetadata> = Vec::new();
+    for f in 0..500 {
+        for d in 0..198 {
+            batch.push(make_obj(
+                &format!("folder{f:03}/deep/deeper/file{d:03}.bin"),
+                10,
+                "autonomi://dm",
+                5,
+            ));
+        }
+        batch.push(make_obj(
+            &format!("folder{f:03}x.bin"),
+            11,
+            "autonomi://dm",
+            5,
+        ));
+        if batch.len() >= 5_000 {
+            catalog.upsert_objects("vault-scale", std::mem::take(&mut batch), &mut quota);
+        }
+    }
+    for r in 0..1_000 {
+        batch.push(make_obj(
+            &format!("root_file{r:04}.bin"),
+            12,
+            "autonomi://dm",
+            5,
+        ));
+    }
+    catalog.upsert_objects("vault-scale", batch, &mut quota);
+
+    assert_eq!(catalog.active_objects_len(), 100_500);
+    assert!(catalog.active_sorted_keys_matches_objects());
+
+    let listing = catalog.list_folders_and_files("");
+    assert_eq!(listing.subfolders.len(), 500);
+    assert_eq!(listing.subfolders[0], "folder000/");
+    assert_eq!(listing.subfolders[499], "folder499/");
+    // Direct child files: 1,000 root files + 500 `folderNNNx.bin` siblings.
+    assert_eq!(listing.files.len(), 1_500);
+    assert!(
+        listing.files.windows(2).all(|w| w[0].key < w[1].key),
+        "files must be yielded in sorted key order without a final sort_by"
+    );
+    assert!(listing.files.iter().any(|o| o.key == "folder000x.bin"));
+    assert!(listing.files.iter().any(|o| o.key == "folder499x.bin"));
+    assert!(listing.files.iter().any(|o| o.key == "root_file0999.bin"));
+    assert!(
+        listing.files.iter().all(|o| !o.key.contains("/deep/")),
+        "nested subtree keys must never leak into the root listing"
+    );
+
+    // Nested prefix listing still resolves correctly through the range walk.
+    let nested = catalog.list_folders_and_files("folder042/");
+    assert_eq!(nested.subfolders, vec!["folder042/deep/".to_string()]);
+    assert!(nested.files.is_empty());
+    let deep = catalog.list_folders_and_files("folder042/deep/deeper/");
+    assert_eq!(deep.files.len(), 198);
+    assert!(deep.subfolders.is_empty());
+}
+
+#[test]
+fn test_list_folders_and_files_sorted_output_with_out_of_order_insertions() {
+    let mut catalog = BucketCatalogStore::new("vault-order".into());
+    let mut quota = QuotaTracker::new();
+    catalog.upsert_objects(
+        "vault-order",
+        vec![
+            make_obj("zeta.txt", 1, "autonomi://dm", 1),
+            make_obj("beta/inner/deep.bin", 2, "autonomi://dm", 1),
+            make_obj("alpha.txt", 3, "autonomi://dm", 1),
+            make_obj("beta.txt", 4, "autonomi://dm", 1),
+            make_obj("beta/gamma.txt", 5, "autonomi://dm", 1),
+            make_obj("alpha/one.txt", 6, "autonomi://dm", 1),
+        ],
+        &mut quota,
+    );
+    let listing = catalog.list_folders_and_files("");
+    assert_eq!(
+        listing.subfolders,
+        vec!["alpha/".to_string(), "beta/".to_string()]
+    );
+    assert_eq!(
+        listing
+            .files
+            .iter()
+            .map(|o| o.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["alpha.txt", "beta.txt", "zeta.txt"]
+    );
+}
+
+#[test]
+fn test_active_sorted_keys_index_stays_in_lockstep_across_mutations() {
+    let mut catalog = BucketCatalogStore::new("vault-lock".into());
+    let mut quota = QuotaTracker::new();
+    assert!(catalog.active_sorted_keys_matches_objects());
+
+    catalog.upsert_objects(
+        "vault-lock",
+        vec![
+            make_obj("a/1.bin", 10, "autonomi://dm-a", 1),
+            make_obj("a/2.bin", 20, "spooled", 1),
+            make_obj("b/1.bin", 30, "autonomi://dm-b", 1),
+            make_obj("top.bin", 40, "autonomi://dm-t", 1),
+        ],
+        &mut quota,
+    );
+    assert!(catalog.active_sorted_keys_matches_objects());
+
+    // Overwrite existing key (no new index entry) + insert new key.
+    catalog.upsert_objects(
+        "vault-lock",
+        vec![
+            make_obj("a/1.bin", 15, "autonomi://dm-a2", 2),
+            make_obj("c/1.bin", 50, "autonomi://dm-c", 2),
+        ],
+        &mut quota,
+    );
+    assert!(catalog.active_sorted_keys_matches_objects());
+
+    // remove_keys + remove_prefix rebuild both indexes together.
+    let mut doomed = HashSet::new();
+    doomed.insert("top.bin".to_string());
+    assert_eq!(catalog.remove_keys("vault-lock", &doomed, &mut quota), 1);
+    assert!(catalog.active_sorted_keys_matches_objects());
+    assert_eq!(catalog.remove_prefix("vault-lock", "b/", &mut quota), 1);
+    assert!(catalog.active_sorted_keys_matches_objects());
+
+    // Streamed page sync merge + complete prune.
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        vec![
+            make_obj("a/1.bin", 15, "autonomi://dm-a2", 3),
+            make_obj("d/new.bin", 60, "", 3),
+        ],
+        &mut quota,
+    );
+    assert!(catalog.active_sorted_keys_matches_objects());
+    catalog.finish_page_sync(true, &mut quota);
+    assert!(catalog.active_sorted_keys_matches_objects());
+    assert_eq!(catalog.active_objects_len(), 2);
+
+    // Bucket switch preserves lockstep for both the parked and activated buckets.
+    catalog.register_and_activate_bucket("vault-other");
+    assert!(catalog.active_sorted_keys_matches_objects());
+    catalog.upsert_objects(
+        "vault-other",
+        vec![make_obj("x/y.bin", 7, "autonomi://dm-x", 1)],
+        &mut quota,
+    );
+    assert!(catalog.active_sorted_keys_matches_objects());
+    catalog.select_bucket_local("vault-lock");
+    assert!(catalog.active_sorted_keys_matches_objects());
+    assert_eq!(catalog.active_objects_len(), 2);
+
+    catalog.clear_cached_objects();
+    assert!(catalog.active_sorted_keys_matches_objects());
+    assert!(catalog.list_folders_and_files("").files.is_empty());
+}
+
+#[test]
+fn test_active_bucket_ingest_cap_halts_cleanly_without_oom() {
+    let mut catalog = BucketCatalogStore::new("vault-cap".into());
+    let mut quota = QuotaTracker::new();
+    catalog.set_test_active_bucket_ingest_cap(10);
+
+    let page: Vec<ObjectMetadata> = (0..15)
+        .map(|i| make_obj(&format!("obj{i:03}.bin"), 100, "autonomi://dm", 1))
+        .collect();
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(page, &mut quota);
+
+    // Ingestion halts exactly at the cap; the outcome is a clean diagnostic, not a trap.
+    assert_eq!(catalog.active_objects_len(), 10);
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(catalog.active_sorted_keys_matches_objects());
+
+    // Existing keys still merge/update in place even while capped.
+    catalog.merge_gateway_page(
+        vec![make_obj("obj000.bin", 250, "autonomi://dm-updated", 2)],
+        &mut quota,
+    );
+    assert_eq!(catalog.active_objects_len(), 10);
+    let updated = catalog
+        .list_visible_objects_in_bucket("vault-cap")
+        .into_iter()
+        .find(|o| o.key == "obj000.bin")
+        .expect("existing key must remain while capped");
+    assert_eq!(updated.size_bytes, 250);
+
+    // Removing objects below the cap clears the diagnostic and re-opens ingestion.
+    let mut doomed = HashSet::new();
+    doomed.insert("obj009.bin".to_string());
+    assert_eq!(catalog.remove_keys("vault-cap", &doomed, &mut quota), 1);
+    assert!(!catalog.is_active_bucket_ingest_capped());
+    catalog.merge_gateway_page(
+        vec![make_obj("obj100.bin", 100, "autonomi://dm", 3)],
+        &mut quota,
+    );
+    assert_eq!(catalog.active_objects_len(), 10);
+    assert!(catalog.active_sorted_keys_matches_objects());
+}
+
+#[test]
+fn test_active_bucket_ingest_cap_never_exceeded_by_snapshot_merge() {
+    let mut catalog = BucketCatalogStore::new("vault-cap-snap".into());
+    let mut quota = QuotaTracker::new();
+    catalog.set_test_active_bucket_ingest_cap(5);
+    let objects: Vec<ObjectMetadata> = (0..50)
+        .map(|i| make_obj(&format!("k{i:02}.bin"), 10, "autonomi://dm", 1))
+        .collect();
+    let len = catalog.merge_snapshot_listing(objects, true, false, &mut quota);
+    assert_eq!(len, 5);
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(catalog.active_sorted_keys_matches_objects());
+}

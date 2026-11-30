@@ -18,6 +18,19 @@ pub const MAX_CACHED_INACTIVE_BUCKETS: usize = 4;
 /// Maximum total `ObjectMetadata` entries cached across all inactive buckets in `bucket_objects`.
 pub const MAX_CACHED_INACTIVE_OBJECTS: usize = 50_000;
 
+/// Hard ceiling on gateway-page ingestion into the **active** bucket (`objects` /
+/// `active_object_index` / `sync_seen_keys`), bounding Web's `256 MiB` WASM heap and native RSS
+/// against a single high-volume bucket (`32.5`). Remote page records beyond this cap are skipped
+/// cleanly (existing keys still update in place) and `is_active_bucket_ingest_capped()` reports
+/// the condition instead of triggering a fatal `panic = "abort"` OOM trap on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub const MAX_ACTIVE_BUCKET_OBJECTS: usize = 100_000;
+
+/// Native counterpart of `MAX_ACTIVE_BUCKET_OBJECTS` (`32.5`): bounded, but generous enough for
+/// desktop catalogs without risking unbounded growth from a runaway `ListObjectsV2` stream.
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_ACTIVE_BUCKET_OBJECTS: usize = 1_000_000;
+
 /// Retained quota and pending-upload summary counters for an inactive bucket whose full
 /// object vector was evicted from `bucket_objects` to bound native/WASM RSS (`31.2`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,6 +57,18 @@ pub struct BucketCatalogStore {
     /// Persistent `key -> index` lookup for `objects` (the active bucket), eliminating per-page
     /// `HashMap` reconstruction during streamed gateway syncs (`31.2`).
     active_object_index: HashMap<String, usize>,
+    /// Persistent sorted key set mirroring `active_object_index` keys (`32.5`). Kept in lockstep
+    /// with `objects`/`active_object_index` across every `BucketCatalogStore` mutation so
+    /// `list_folders_and_files(prefix)` can iterate via `BTreeSet::range` and jump past entire
+    /// nested subfolder subtrees in `O(log N)` instead of scanning all `N` active objects.
+    active_sorted_keys: BTreeSet<String>,
+    /// Set once gateway-page ingestion into the active bucket halts at `MAX_ACTIVE_BUCKET_OBJECTS`
+    /// (`32.5`); cleared when the active bucket changes or objects are removed below the cap.
+    active_bucket_ingest_capped: bool,
+    /// Test-only override of `MAX_ACTIVE_BUCKET_OBJECTS` so cap behaviour is exercisable on
+    /// native without ingesting the full production ceiling (`32.5`).
+    #[cfg(test)]
+    test_active_bucket_ingest_cap: Option<usize>,
     bucket_objects: HashMap<String, Vec<ObjectMetadata>>,
     /// LRU order of inactive bucket names currently stored in `bucket_objects` (front = oldest).
     inactive_bucket_lru: VecDeque<String>,
@@ -89,6 +114,10 @@ impl BucketCatalogStore {
             current_bucket: initial_bucket,
             objects: Vec::new(),
             active_object_index: HashMap::new(),
+            active_sorted_keys: BTreeSet::new(),
+            active_bucket_ingest_capped: false,
+            #[cfg(test)]
+            test_active_bucket_ingest_cap: None,
             bucket_objects: HashMap::new(),
             inactive_bucket_lru: VecDeque::new(),
             evicted_bucket_summaries: HashMap::new(),
@@ -165,23 +194,49 @@ impl BucketCatalogStore {
 
     pub fn list_folders_and_files(&self, prefix: &str) -> S3FolderListing {
         let clean_prefix = normalize_listing_prefix(prefix);
-        let mut folder_names = BTreeSet::new();
+        let mut folder_names: BTreeSet<&str> = BTreeSet::new();
         let mut files = Vec::new();
 
-        for obj in &self.objects {
-            if is_vault_canary_key(&obj.key) {
-                continue;
-            }
-            if obj.key.starts_with(&clean_prefix) {
-                let remainder = &obj.key[clean_prefix.len()..];
+        // Walk the persistent sorted key index (`32.5`) instead of scanning all `N` active
+        // objects: iterate `active_sorted_keys.range(clean_prefix..)`, and whenever a new
+        // immediate subfolder `sub/` is discovered, restart the range at
+        // `<clean_prefix><sub_without_slash>0`. ASCII `'0'` (0x30) immediately follows `'/'`
+        // (0x2F), so every key under `<clean_prefix><sub>/` sorts strictly below the jump
+        // target while any sibling key `...<sub>x` sorts at or above it — entire nested
+        // subtrees are skipped in `O(log N)` seeks. Direct child files are yielded in sorted
+        // key order, so no final `files.sort_by` is needed: total cost is `O(S log N + F)`.
+        let mut lower_bound: String = clean_prefix.clone();
+        loop {
+            let mut jump_target: Option<String> = None;
+            for key in self.active_sorted_keys.range(lower_bound.clone()..) {
+                if !key.starts_with(&clean_prefix) {
+                    // Sorted order: every remaining key is outside the requested prefix.
+                    break;
+                }
+                if is_vault_canary_key(key) {
+                    continue;
+                }
+                let remainder = &key[clean_prefix.len()..];
                 if remainder.is_empty() {
                     continue;
                 }
                 if let Some(slash_idx) = remainder.find('/') {
-                    folder_names.insert(&remainder[..=slash_idx]);
-                } else {
-                    files.push(obj.clone());
+                    let folder_name = &remainder[..=slash_idx];
+                    if folder_names.insert(folder_name) {
+                        let mut skip = String::with_capacity(clean_prefix.len() + slash_idx + 1);
+                        skip.push_str(&clean_prefix);
+                        skip.push_str(&remainder[..slash_idx]);
+                        skip.push('0');
+                        jump_target = Some(skip);
+                        break;
+                    }
+                } else if let Some(&idx) = self.active_object_index.get(key) {
+                    files.push(self.objects[idx].clone());
                 }
+            }
+            match jump_target {
+                Some(next_bound) => lower_bound = next_bound,
+                None => break,
             }
         }
 
@@ -194,7 +249,6 @@ impl BucketCatalogStore {
                 full
             })
             .collect();
-        files.sort_by(|a, b| a.key.cmp(&b.key));
 
         S3FolderListing {
             current_prefix: clean_prefix,
@@ -433,8 +487,13 @@ impl BucketCatalogStore {
     fn rebuild_active_object_index(&mut self) {
         self.active_object_index.clear();
         self.active_object_index.reserve(self.objects.len());
+        self.active_sorted_keys.clear();
         for (idx, obj) in self.objects.iter().enumerate() {
             self.active_object_index.insert(obj.key.clone(), idx);
+            self.active_sorted_keys.insert(obj.key.clone());
+        }
+        if self.objects.len() < self.effective_active_bucket_ingest_cap() {
+            self.active_bucket_ingest_capped = false;
         }
     }
 
@@ -535,6 +594,8 @@ impl BucketCatalogStore {
     pub fn clear_cached_objects(&mut self) {
         self.objects.clear();
         self.active_object_index.clear();
+        self.active_sorted_keys.clear();
+        self.active_bucket_ingest_capped = false;
         self.bucket_objects.clear();
         self.inactive_bucket_lru.clear();
         self.evicted_bucket_summaries.clear();
@@ -579,6 +640,8 @@ impl BucketCatalogStore {
             let prev_bucket = std::mem::replace(&mut self.current_bucket, new_bucket);
             let prev_objects = std::mem::take(&mut self.objects);
             self.active_object_index.clear();
+            self.active_sorted_keys.clear();
+            self.active_bucket_ingest_capped = false;
             let next_objects = self
                 .remove_inactive_bucket(&self.current_bucket.clone())
                 .unwrap_or_default();
@@ -726,6 +789,8 @@ impl BucketCatalogStore {
         if self.current_bucket == trimmed_bucket {
             self.objects.clear();
             self.active_object_index.clear();
+            self.active_sorted_keys.clear();
+            self.active_bucket_ingest_capped = false;
             let next_bucket = self.buckets.first().cloned().unwrap_or_default();
             self.current_bucket.clear();
             self.switch_active_bucket(next_bucket);
@@ -933,6 +998,7 @@ impl BucketCatalogStore {
                 } else {
                     let idx = self.objects.len();
                     self.active_object_index.insert(item_key.clone(), idx);
+                    self.active_sorted_keys.insert(item_key.clone());
                     self.objects.push(item);
                 }
                 if is_evicted_target {
@@ -1666,6 +1732,16 @@ impl BucketCatalogStore {
 
         for mut rec in normalized_objects {
             let rec_key = rec.key.clone();
+            // Active-bucket ingestion ceiling (`32.5`): once `objects` reaches
+            // `MAX_ACTIVE_BUCKET_OBJECTS`, skip *new* remote keys cleanly instead of growing
+            // the WASM linear memory / native RSS unboundedly toward a fatal OOM trap.
+            // Existing keys still merge/update in place below.
+            let ingest_cap = self.effective_active_bucket_ingest_cap();
+            if !self.active_object_index.contains_key(&rec_key) && self.objects.len() >= ingest_cap
+            {
+                self.active_bucket_ingest_capped = true;
+                continue;
+            }
             if self.sync_bucket == active_bucket {
                 if let Some(seen) = self.sync_seen_keys.as_mut() {
                     seen.insert(rec_key.clone());
@@ -1776,7 +1852,9 @@ impl BucketCatalogStore {
                 if evicted_used_opt.is_some() {
                     newly_inserted_remote.insert(rec_key.clone());
                 }
-                self.active_object_index.insert(rec_key, self.objects.len());
+                self.active_object_index
+                    .insert(rec_key.clone(), self.objects.len());
+                self.active_sorted_keys.insert(rec_key);
                 self.objects.push(rec);
             }
         }
@@ -2037,6 +2115,38 @@ impl BucketCatalogStore {
                 .iter()
                 .enumerate()
                 .all(|(i, o)| self.active_object_index.get(&o.key).copied() == Some(i))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_sorted_keys_matches_objects(&self) -> bool {
+        self.active_sorted_keys.len() == self.objects.len()
+            && self
+                .objects
+                .iter()
+                .all(|o| self.active_sorted_keys.contains(&o.key))
+            && self
+                .active_sorted_keys
+                .iter()
+                .all(|k| self.active_object_index.contains_key(k))
+    }
+
+    /// `true` once gateway-page ingestion into the active bucket halted at
+    /// `MAX_ACTIVE_BUCKET_OBJECTS` (`32.5`) instead of growing toward a WASM OOM trap.
+    pub fn is_active_bucket_ingest_capped(&self) -> bool {
+        self.active_bucket_ingest_capped
+    }
+
+    fn effective_active_bucket_ingest_cap(&self) -> usize {
+        #[cfg(test)]
+        if let Some(cap) = self.test_active_bucket_ingest_cap {
+            return cap;
+        }
+        MAX_ACTIVE_BUCKET_OBJECTS
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_active_bucket_ingest_cap(&mut self, cap: usize) {
+        self.test_active_bucket_ingest_cap = Some(cap);
     }
 
     #[cfg(test)]

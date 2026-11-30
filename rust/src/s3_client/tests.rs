@@ -278,6 +278,60 @@ fn test_s3_client_list_objects_paged_yields_each_page_and_can_abort() {
 }
 
 #[test]
+fn test_s3_client_list_objects_paged_capped_halts_at_record_ceiling() {
+    let page = |key: &str, token: Option<&str>| {
+        let trunc = match token {
+            Some(t) => format!(
+                "<IsTruncated>true</IsTruncated><NextContinuationToken>{}</NextContinuationToken>",
+                t
+            ),
+            None => "<IsTruncated>false</IsTruncated>".to_string(),
+        };
+        format!(
+            "<ListBucketResult><Contents><Key>{}</Key><Size>1</Size></Contents>{}</ListBucketResult>",
+            key, trunc
+        )
+        .into_bytes()
+    };
+
+    // Cap of 1 record: only the first page is fetched, `Ok(true)` reports the cap hit,
+    // and the second page is never requested (`32.5`).
+    let (ep, _tx) = spawn_mock_s3_server(vec![
+        (200, vec![], page("p1.txt", Some("t1"))),
+        (200, vec![], page("p2.txt", None)),
+    ]);
+    let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+    let mut seen: Vec<String> = Vec::new();
+    let capped = client
+        .list_objects_paged_capped("b1", "", Some(1), |p| {
+            seen.extend(p.into_iter().map(|r| r.key));
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        capped,
+        "cap hit must be reported as a structured diagnostic"
+    );
+    assert_eq!(seen, vec!["p1.txt".to_string()]);
+
+    // No cap (`None`) behaves exactly like `list_objects_paged` and reports `Ok(false)`.
+    let (ep2, _tx2) = spawn_mock_s3_server(vec![
+        (200, vec![], page("p1.txt", Some("t1"))),
+        (200, vec![], page("p2.txt", None)),
+    ]);
+    let client2 = S3HttpClient::new(ep2, "ak".to_string(), "sk".to_string());
+    let mut seen2: Vec<String> = Vec::new();
+    let capped2 = client2
+        .list_objects_paged_capped("b1", "", None, |p| {
+            seen2.extend(p.into_iter().map(|r| r.key));
+            Ok(())
+        })
+        .unwrap();
+    assert!(!capped2);
+    assert_eq!(seen2, vec!["p1.txt".to_string(), "p2.txt".to_string()]);
+}
+
+#[test]
 fn test_s3_client_success_responses_with_bodies_are_consumed() {
     // delete_object must tolerate non-empty 200/204 success bodies.
     let (ep, _tx) = spawn_mock_s3_server(vec![

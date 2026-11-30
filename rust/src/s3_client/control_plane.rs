@@ -185,10 +185,30 @@ impl S3HttpClient {
     where
         F: FnMut(Vec<S3ObjectRecord>) -> Result<(), S3nomiError>,
     {
+        self.list_objects_paged_capped(bucket, prefix, None, &mut on_page)?;
+        Ok(())
+    }
+
+    /// Same as `list_objects_paged`, but halts page ingestion cleanly once `max_records`
+    /// total records have been handed to `on_page` (`32.5`), returning `Ok(true)` when the
+    /// cap was reached (structured diagnostic for the caller) instead of streaming an
+    /// unbounded listing into a `256 MiB` WASM heap. The final page is truncated so the
+    /// caller never observes more than `max_records` records.
+    pub fn list_objects_paged_capped<F>(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        max_records: Option<usize>,
+        mut on_page: F,
+    ) -> Result<bool, S3nomiError>
+    where
+        F: FnMut(Vec<S3ObjectRecord>) -> Result<(), S3nomiError>,
+    {
         let mut continuation: Option<String> = None;
         let mut seen_tokens: HashSet<String> = HashSet::new();
         // Hard cap on pages to guard against a misbehaving server looping forever.
         const MAX_PAGES: usize = 100_000;
+        let mut total_records: usize = 0;
 
         for _ in 0..MAX_PAGES {
             if self.is_cancelled() {
@@ -197,9 +217,22 @@ impl S3HttpClient {
             let Some(page) =
                 self.fetch_list_objects_page(bucket, prefix, continuation.as_deref(), 0)?
             else {
-                return Ok(());
+                return Ok(false);
             };
-            on_page(page.objects)?;
+            let mut records = page.objects;
+            let capped = match max_records {
+                Some(limit) if total_records + records.len() > limit => {
+                    let keep = limit.saturating_sub(total_records);
+                    records.truncate(keep);
+                    true
+                }
+                _ => false,
+            };
+            total_records = total_records.saturating_add(records.len());
+            on_page(records)?;
+            if capped {
+                return Ok(true);
+            }
 
             match page.next_continuation_token {
                 Some(next) => {
@@ -211,7 +244,7 @@ impl S3HttpClient {
                     }
                     continuation = Some(next);
                 }
-                None => return Ok(()),
+                None => return Ok(false),
             }
         }
         Err(S3nomiError::internal(
