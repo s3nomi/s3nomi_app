@@ -1336,6 +1336,23 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     use std::io::Read;
     use std::os::unix::fs::symlink;
 
+    /// Recursively normalizes every directory under `root` to `0o755` (`32.7`): under
+    /// `umask 0000` runners, `create_dir_all` produces `0777` non-sticky directories that
+    /// `is_world_writable_non_sticky` rightly rejects, so synthetic `fs_root` trees must
+    /// explicitly pin safe modes to pass deterministically.
+    fn set_dir_tree_mode_0755(root: &std::path::Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755))?;
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let meta = entry.metadata()?; // lstat-based: does not follow symlinks
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                set_dir_tree_mode_0755(&entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     let sandbox = crate::test_support::TempTestDir::new("darwin_ssv_read");
     std::fs::create_dir_all(sandbox.join(
         "private/var/mobile/Containers/Data/Application/UUID-1/tmp/flutter_file_picker/pick-1",
@@ -1344,6 +1361,7 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     std::fs::create_dir_all(sandbox.join("private/tmp/Drops/2026"))
         .expect("create simulated macOS private/tmp Drops dir");
     std::fs::create_dir_all(sandbox.join("outside_secret")).expect("create outside dir");
+    set_dir_tree_mode_0755(sandbox.path()).expect("pin 0755 modes on synthetic Darwin SSV root");
 
     symlink("private/var", sandbox.join("var")).expect("create /var -> private/var SSV symlink");
     symlink("private/tmp", sandbox.join("tmp")).expect("create /tmp -> private/tmp SSV symlink");

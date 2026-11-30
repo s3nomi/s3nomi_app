@@ -71,6 +71,10 @@ class _TransferProgressNotifier extends ChangeNotifier {
 /// Owns active transfer state, prefix overlap guards, cancellation tokens,
 /// ancestor progress updates, and localized completion snackbars/announcements.
 class ExplorerTransferController extends ChangeNotifier {
+  /// Hard LRU bound on [downloadedTargetDirOwners] (`32.7`): the oldest entries are
+  /// evicted first when the map exceeds this size during `reserveDownloadTargetDirectory`.
+  static const int maxDownloadedTargetDirOwners = 512;
+
   final List<UploadingFolderItem> uploadingFolders = <UploadingFolderItem>[];
   final List<DownloadingFolderItem> downloadingFolders =
       <DownloadingFolderItem>[];
@@ -309,6 +313,20 @@ class ExplorerTransferController extends ChangeNotifier {
     required String ownerKey,
     bool Function(String path) directoryExistsSync = localDirectoryExistsSync,
   }) {
+    // Evict ownership entries for directories deleted out from under the explorer and
+    // enforce a bounded LRU cap so the map never grows monotonically (`32.7`). Dart `Map`
+    // iteration follows insertion order, so dropping the leading keys evicts the oldest.
+    downloadedTargetDirOwners.removeWhere(
+      (path, _) => path != selectedDirectory && !directoryExistsSync(path),
+    );
+    if (downloadedTargetDirOwners.length > maxDownloadedTargetDirOwners) {
+      final excess =
+          downloadedTargetDirOwners.length - maxDownloadedTargetDirOwners;
+      final oldest = downloadedTargetDirOwners.keys.take(excess).toList();
+      for (final key in oldest) {
+        downloadedTargetDirOwners.remove(key);
+      }
+    }
     var target = folderDirName.isNotEmpty
         ? '$selectedDirectory/$folderDirName'
         : selectedDirectory;

@@ -427,10 +427,14 @@ pub fn spawn_gateway_process(
     s3nomi_bin: &Path,
 ) -> Result<SpawnedGatewayProcess, S3nomiError> {
     use super::process_tree::{
-        open_secure_server_file_for_write, stop_local_s3nomi_gateway, write_secure_server_file,
+        open_secure_server_file_for_write, rotate_server_log_if_oversized,
+        stop_local_s3nomi_gateway, write_secure_server_file,
     };
 
     let log_display = req.log_path.to_string_lossy();
+    // Bound multi-week `--devnet` sandbox log growth (`32.7`): rotate `server.log` ->
+    // `server.log.1` (1 backup) when it exceeds `SERVER_LOG_MAX_BYTES` before spawning.
+    rotate_server_log_if_oversized(&req.log_path);
     let log_file = open_secure_server_file_for_write(&req.log_path)
         .map_err(|e| e.with_prefix(format!("Failed to create log file {log_display}")))?;
     let log_file_err = log_file

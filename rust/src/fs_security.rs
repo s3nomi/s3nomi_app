@@ -1893,6 +1893,14 @@ impl Drop for AtomicPartFile {
 pub const STALE_PART_FILE_MAX_AGE: std::time::Duration =
     std::time::Duration::from_secs(24 * 60 * 60);
 
+/// Maximum nested-subdirectory depth the stale-part sweep descends into (`32.7`).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_SWEEP_SUBDIR_DEPTH: usize = 6;
+
+/// Maximum number of directory entries the stale-part sweep inspects in total (`32.7`).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_SWEEP_DIR_ENTRIES: usize = 4_096;
+
 #[cfg(not(target_arch = "wasm32"))]
 fn is_s3nomi_part_filename(name: &str) -> bool {
     if !name.starts_with('.') {
@@ -1903,9 +1911,11 @@ fn is_s3nomi_part_filename(name: &str) -> bool {
         || name.contains(".s3nomi.part.")
 }
 
-/// Sweeps crash-orphaned `.s3nomi.part*` files in `dir` whose modification time is at least
-/// `max_age` older than `SystemTime::now()`, validating `dir` and each entry without following
-/// symlinks (`O_NOFOLLOW` / `(dev, ino)` verification). Returns `Ok(0)` if `dir` does not exist.
+/// Sweeps crash-orphaned `.s3nomi.part*` files in `dir` (and up to `MAX_SWEEP_SUBDIR_DEPTH`
+/// levels of non-symlink subdirectories, bounded by `MAX_SWEEP_DIR_ENTRIES` total entries) whose
+/// modification time is at least `max_age` older than `SystemTime::now()`, validating `dir` and
+/// each entry without following symlinks (`O_NOFOLLOW` / `(dev, ino)` verification).
+/// Returns `Ok(0)` if `dir` does not exist.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sweep_stale_part_files(
     dir: &std::path::Path,
@@ -2009,7 +2019,7 @@ pub fn sweep_stale_part_files_at_with_system_root(
         }
     }
 
-    let entries = match std::fs::read_dir(&normalized) {
+    let top_entries = match std::fs::read_dir(&normalized) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => {
@@ -2021,7 +2031,61 @@ pub fn sweep_stale_part_files_at_with_system_root(
     };
 
     let mut removed = 0usize;
+    let mut visited_entries = 0usize;
+    // Bounded DFS (`32.7`): crash-orphaned `.s3nomi.part.<pid>.*` files also live inside
+    // nested folder-download subdirectories (`PosixDirectoryDownloadSink`). Traversal is
+    // depth- and entry-bounded, never follows symlinks (`symlink_metadata` only), and each
+    // deletion keeps the `O_NOFOLLOW` + `(dev, ino)` leaf verification.
+    let mut stack: Vec<(PathBuf, usize)> = Vec::new();
+
+    removed += sweep_visit_entries(
+        top_entries,
+        &normalized,
+        0,
+        now,
+        max_age,
+        &mut stack,
+        &mut visited_entries,
+    );
+    while let Some((sub_dir, depth)) = stack.pop() {
+        let entries = match std::fs::read_dir(&sub_dir) {
+            Ok(rd) => rd,
+            Err(_) => continue,
+        };
+        removed += sweep_visit_entries(
+            entries,
+            &sub_dir,
+            depth,
+            now,
+            max_age,
+            &mut stack,
+            &mut visited_entries,
+        );
+    }
+
+    Ok(removed)
+}
+
+/// Visits one directory listing during the bounded stale-part sweep (`32.7`), removing stale
+/// `.s3nomi.part*` regular files and pushing non-symlink subdirectories (up to
+/// `MAX_SWEEP_SUBDIR_DEPTH`) onto `stack`. Stops after `MAX_SWEEP_DIR_ENTRIES` total entries.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn sweep_visit_entries(
+    entries: std::fs::ReadDir,
+    dir: &std::path::Path,
+    depth: usize,
+    now: std::time::SystemTime,
+    max_age: std::time::Duration,
+    stack: &mut Vec<(std::path::PathBuf, usize)>,
+    visited_entries: &mut usize,
+) -> usize {
+    let mut removed = 0usize;
     for entry_res in entries {
+        if *visited_entries >= MAX_SWEEP_DIR_ENTRIES {
+            return removed;
+        }
+        *visited_entries += 1;
         let Ok(entry) = entry_res else {
             continue;
         };
@@ -2029,16 +2093,22 @@ pub fn sweep_stale_part_files_at_with_system_root(
         let Some(name_str) = file_name.to_str() else {
             continue;
         };
-        if !is_s3nomi_part_filename(name_str) {
-            continue;
-        }
-        let entry_path = normalized.join(&file_name);
+        let entry_path = dir.join(&file_name);
         let meta = match std::fs::symlink_metadata(&entry_path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => continue,
         };
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if !is_s3nomi_part_filename(name_str) {
+            if depth < MAX_SWEEP_SUBDIR_DEPTH && meta.is_dir() {
+                stack.push((entry_path, depth + 1));
+            }
+            continue;
+        }
+        if !meta.is_file() {
             continue;
         }
         let Ok(modified) = meta.modified() else {
@@ -2063,8 +2133,7 @@ pub fn sweep_stale_part_files_at_with_system_root(
             Err(_) => continue,
         }
     }
-
-    Ok(removed)
+    removed
 }
 
 #[cfg(test)]
@@ -2085,6 +2154,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Recursively normalizes every directory under `root` to `0o755` (`32.7`): under
+    /// `umask 0000` runners, `create_dir_all` produces `0777` non-sticky directories that
+    /// `is_world_writable_non_sticky` rightly rejects, so synthetic `fs_root` trees must
+    /// explicitly pin safe modes to pass deterministically.
+    #[cfg(all(test, unix))]
+    fn set_dir_tree_mode_0755(root: &std::path::Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755))?;
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let meta = entry.metadata()?; // lstat-based: does not follow symlinks
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                set_dir_tree_mode_0755(&entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -2460,6 +2547,80 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn test_sweep_stale_part_files_bounded_nested_subdirectory_traversal() {
+        use std::os::unix::fs::symlink;
+        use std::time::{Duration, SystemTime};
+
+        let sandbox = unique_test_sandbox("sweep_nested");
+        let dl_dir = sandbox.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+
+        let now = SystemTime::now();
+        let old_mtime = now - Duration::from_secs(26 * 60 * 60);
+        let make_stale = |p: &std::path::Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(p).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        };
+
+        // 1. Nested folder-download subdirectory orphans (`PosixDirectoryDownloadSink`) at
+        //    depths 1..=MAX_SWEEP_SUBDIR_DEPTH must be swept.
+        let mut nested = dl_dir.clone();
+        for d in 1..=MAX_SWEEP_SUBDIR_DEPTH {
+            nested = nested.join(format!("lvl{d}"));
+            make_stale(&nested.join(format!(".deep{d}.bin.4242.deadbeefcafebabe.s3nomi.part")));
+        }
+        // 2. Beyond max depth -> must be preserved.
+        let beyond = nested.join(format!("lvl{}", MAX_SWEEP_SUBDIR_DEPTH + 1));
+        let beyond_part = beyond.join(".toodeep.bin.4242.deadbeefcafebabe.s3nomi.part");
+        make_stale(&beyond_part);
+
+        // 3. Symlinked subdirectory containing a stale part file -> never traversed.
+        let outside_dir = sandbox.join("outside_secret");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let outside_part = outside_dir.join(".outside.bin.4242.deadbeefcafebabe.s3nomi.part");
+        make_stale(&outside_part);
+        symlink(&outside_dir, dl_dir.join("linked_sub")).unwrap();
+
+        // 4. Young nested part file -> preserved.
+        let young_nested = dl_dir.join("lvl1/.fresh.bin.4242.0123456789abcdef.s3nomi.part");
+        std::fs::create_dir_all(young_nested.parent().unwrap()).unwrap();
+        {
+            let f = std::fs::File::create(&young_nested).unwrap();
+            f.set_modified(now - Duration::from_secs(60)).unwrap();
+        }
+
+        let swept = sweep_stale_part_files_at(&dl_dir, STALE_PART_FILE_MAX_AGE, now).unwrap();
+        assert_eq!(swept, MAX_SWEEP_SUBDIR_DEPTH);
+        for d in 1..=MAX_SWEEP_SUBDIR_DEPTH {
+            let mut p = dl_dir.clone();
+            for i in 1..=d {
+                p = p.join(format!("lvl{i}"));
+            }
+            assert!(
+                !p.join(format!(".deep{d}.bin.4242.deadbeefcafebabe.s3nomi.part"))
+                    .exists(),
+                "depth-{d} nested stale part must be swept"
+            );
+        }
+        assert!(
+            beyond_part.exists(),
+            "stale part beyond MAX_SWEEP_SUBDIR_DEPTH must be preserved"
+        );
+        assert!(
+            outside_part.exists(),
+            "stale part behind a symlinked subdirectory must never be touched"
+        );
+        assert!(
+            young_nested.exists(),
+            "young nested part file must be preserved"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_unix_system_ostree_mount_point_normalization_and_safety_guards() {
         use std::io::{Read, Write};
         use std::os::unix::fs::{symlink, PermissionsExt};
@@ -2483,6 +2644,7 @@ mod tests {
         let rel_root = sandbox.join("ostree_rel");
         let rel_var_home_alice_dl = rel_root.join("var/home/alice/Downloads");
         std::fs::create_dir_all(&rel_var_home_alice_dl).unwrap();
+        set_dir_tree_mode_0755(&rel_root).unwrap();
         symlink(Path::new("var/home"), rel_root.join("home")).unwrap();
 
         let alice_dl_via_home = rel_root.join("home/alice/Downloads");
@@ -2562,6 +2724,7 @@ mod tests {
         let abs_root = sandbox.join("ostree_abs");
         let abs_var_home_bob = abs_root.join("var/home/bob/Downloads");
         std::fs::create_dir_all(&abs_var_home_bob).unwrap();
+        set_dir_tree_mode_0755(&abs_root).unwrap();
         symlink(Path::new("/var/home"), abs_root.join("home")).unwrap();
 
         let bob_dl = abs_root.join("home/bob/Downloads");
@@ -2633,6 +2796,7 @@ mod tests {
         std::fs::create_dir_all(mount_root.join("var/etc_real/s3nomi")).unwrap();
         std::fs::create_dir_all(mount_root.join("storage/emulated/0/Download")).unwrap();
         std::fs::create_dir_all(mount_root.join("storage/self")).unwrap();
+        set_dir_tree_mode_0755(&mount_root).unwrap();
 
         symlink(Path::new("var/mnt"), mount_root.join("mnt")).unwrap();
         symlink(Path::new("run/media"), mount_root.join("media")).unwrap();
@@ -2687,6 +2851,7 @@ mod tests {
         // Also verify direct 1-hop Android `/sdcard -> /storage/emulated/0`
         let android_direct_root = sandbox.join("android_direct");
         std::fs::create_dir_all(android_direct_root.join("storage/emulated/0/Download")).unwrap();
+        set_dir_tree_mode_0755(&android_direct_root).unwrap();
         symlink(
             Path::new("/storage/emulated/0"),
             android_direct_root.join("sdcard"),
@@ -2725,6 +2890,7 @@ mod tests {
         let perm_root = sandbox.join("perm_check");
         let perm_target = perm_root.join("var/tmp_target");
         std::fs::create_dir_all(perm_target.join("sub")).unwrap();
+        set_dir_tree_mode_0755(&perm_root).unwrap();
         std::fs::write(perm_target.join("sub/file.bin"), b"sticky-ok").unwrap();
         symlink(Path::new("var/tmp_target"), perm_root.join("tmp")).unwrap();
 

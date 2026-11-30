@@ -417,6 +417,36 @@ pub fn open_secure_server_file_for_write(
     crate::fs_security::open_secure_daemon_file_write(path)
 }
 
+/// Maximum size (`16 MiB`) of `server.log` before startup rotation (`32.7`).
+#[cfg(not(target_arch = "wasm32"))]
+pub const SERVER_LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Rotates `log_path` to `<log_path>.1` (retaining exactly one bounded backup) when it exceeds
+/// `SERVER_LOG_MAX_BYTES`, prior to spawning `s3nomi` (`32.7`). Missing, symlinked, or
+/// non-regular files are left untouched — `open_secure_daemon_file_write` performs the strict
+/// symlink/UID verification when the log is (re)opened.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn rotate_server_log_if_oversized(log_path: &std::path::Path) {
+    let Ok(meta) = std::fs::symlink_metadata(log_path) else {
+        return;
+    };
+    if !meta.file_type().is_file() || meta.len() <= SERVER_LOG_MAX_BYTES {
+        return;
+    }
+    let mut backup_os = log_path.as_os_str().to_os_string();
+    backup_os.push(".1");
+    let backup = std::path::PathBuf::from(backup_os);
+    // Only replace the previous backup when it is a regular file; a symlinked or directory
+    // `server.log.1` is left in place (rename then fails and the oversized log is preserved).
+    if std::fs::symlink_metadata(&backup)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+    {
+        let _ = std::fs::remove_file(&backup);
+    }
+    let _ = std::fs::rename(log_path, &backup);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_secure_server_file(path: &std::path::Path, content: &[u8]) -> Result<(), S3nomiError> {
     use std::io::Write;
@@ -527,5 +557,79 @@ pub fn shutdown_and_cleanup_local_server_with_env(
             }
         }
         Ok(did_stop || port > 0)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    fn unique_sandbox(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_proc_tree_{tag}_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_rotate_server_log_if_oversized_bounds_growth_with_single_backup() {
+        let sandbox = unique_sandbox("log_rotate");
+        let log_path = sandbox.join("server.log");
+
+        // Missing log -> no-op, no backup created.
+        rotate_server_log_if_oversized(&log_path);
+        assert!(!sandbox.join("server.log.1").exists());
+
+        // Under-cap log -> untouched.
+        std::fs::write(&log_path, b"small log").unwrap();
+        rotate_server_log_if_oversized(&log_path);
+        assert!(log_path.exists());
+        assert!(!sandbox.join("server.log.1").exists());
+
+        // Oversized log -> rotated to `server.log.1`, previous backup replaced.
+        let oversized = vec![b'x'; (SERVER_LOG_MAX_BYTES + 1) as usize];
+        std::fs::write(&log_path, &oversized).unwrap();
+        std::fs::write(sandbox.join("server.log.1"), b"old backup").unwrap();
+        rotate_server_log_if_oversized(&log_path);
+        assert!(!log_path.exists());
+        let backup = sandbox.join("server.log.1");
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().len(),
+            oversized.len() as u64
+        );
+
+        // Second rotation replaces the single retained backup (never `.log.2`).
+        std::fs::write(&log_path, &oversized).unwrap();
+        rotate_server_log_if_oversized(&log_path);
+        assert!(!log_path.exists());
+        assert!(!sandbox.join("server.log.2").exists());
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().len(),
+            oversized.len() as u64
+        );
+
+        // Symlinked `server.log` -> left untouched (open_secure_daemon_file_write rejects it).
+        #[cfg(unix)]
+        {
+            let outside = sandbox.join("outside.log");
+            std::fs::write(&outside, "y".repeat(SERVER_LOG_MAX_BYTES as usize + 1)).unwrap();
+            std::os::unix::fs::symlink(&outside, &log_path).unwrap();
+            rotate_server_log_if_oversized(&log_path);
+            assert!(log_path
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert!(outside.exists());
+        }
+
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 }

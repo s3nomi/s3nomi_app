@@ -902,6 +902,23 @@ fn test_android_downloads_dir_resolution_and_override_validation() {
 fn test_apple_darwin_ssv_root_normalization_and_sandbox_downloads_resolution() {
     use std::os::unix::fs::symlink;
 
+    /// Recursively normalizes every directory under `root` to `0o755` (`32.7`): under
+    /// `umask 0000` runners, `create_dir_all` produces `0777` non-sticky directories that
+    /// `is_world_writable_non_sticky` rightly rejects, so synthetic `fs_root` trees must
+    /// explicitly pin safe modes to pass deterministically.
+    fn set_dir_tree_mode_0755(root: &std::path::Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755))?;
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let meta = entry.metadata()?; // lstat-based: does not follow symlinks
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                set_dir_tree_mode_0755(&entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     let sandbox = TempTestDir::new("apple_darwin_test");
     let fake_root = sandbox.join("darwin_root");
     let private_var = fake_root.join("private").join("var");
@@ -915,6 +932,7 @@ fn test_apple_darwin_ssv_root_normalization_and_sandbox_downloads_resolution() {
     let ios_documents = ios_container_home.join("Documents");
     std::fs::create_dir_all(&ios_documents).unwrap();
     std::fs::create_dir_all(&private_tmp).unwrap();
+    set_dir_tree_mode_0755(&fake_root).unwrap();
 
     // Simulate Apple Signed System Volume root symlinks: `/var -> private/var` and `/tmp -> private/tmp`.
     symlink("private/var", fake_root.join("var")).unwrap();

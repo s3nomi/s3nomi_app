@@ -525,6 +525,61 @@ void main() {
         expect(secondDir, equals('${tempDir.path}/reports (1)'));
       });
 
+      test('reserveDownloadTargetDirectory prunes deleted dirs and bounds '
+          'downloadedTargetDirOwners with an LRU cap (32.7)', () {
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+
+        const cap = ExplorerTransferController.maxDownloadedTargetDirOwners;
+
+        // 1. Ownership entries for directories deleted out from under the
+        //    explorer are evicted on the next reservation.
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_lru_');
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+        final deletedDir = '${tempDir.path}/gone_folder';
+        ctrl.downloadedTargetDirOwners[deletedDir] = 'bucket-a::stale/gone/';
+        ctrl.reserveDownloadTargetDirectory(
+          selectedDirectory: tempDir.path,
+          folderDirName: 'fresh',
+          ownerKey: 'bucket-a::fresh/',
+        );
+        expect(
+          ctrl.downloadedTargetDirOwners.containsKey(deletedDir),
+          isFalse,
+          reason: 'deleted target dir ownership must be pruned',
+        );
+
+        // 2. Bounded LRU cap: oldest entries are evicted first, newest kept.
+        for (var i = 0; i < cap + 10; i++) {
+          ctrl.downloadedTargetDirOwners['/virtual/dir_$i'] =
+              'bucket-a::owner/$i/';
+        }
+        final reserved = ctrl.reserveDownloadTargetDirectory(
+          selectedDirectory: '/virtual/selected',
+          folderDirName: 'newest',
+          ownerKey: 'bucket-a::newest/',
+          directoryExistsSync: (path) => path.startsWith('/virtual/'),
+        );
+        expect(reserved, equals('/virtual/selected/newest'));
+        expect(
+          ctrl.downloadedTargetDirOwners.length,
+          lessThanOrEqualTo(cap),
+          reason: 'downloadedTargetDirOwners must stay bounded by the LRU cap',
+        );
+        expect(
+          ctrl.downloadedTargetDirOwners.containsKey('/virtual/dir_0'),
+          isFalse,
+          reason: 'oldest ownership entry must be evicted first',
+        );
+        expect(
+          ctrl.downloadedTargetDirOwners.containsKey('/virtual/dir_${cap + 9}'),
+          isTrue,
+          reason: 'newest ownership entry must survive LRU eviction',
+        );
+      });
+
       testWidgets(
         'completeFolderDownloadWithFeedback renders all 4 outcome states in EN & ES at 2.0x text scale and cleans up after 2500ms',
         (tester) async {

@@ -138,6 +138,31 @@ fn trigger_mobile_downloads_stale_part_sweep(dir: &str) {
         });
 }
 
+/// Spawns a non-blocking, once-per-process background `.s3nomi.part*` orphan sweep on desktop
+/// platforms (`linux`, `macos`, `windows`) when the validated Downloads directory is resolved
+/// (`32.7`). The `AtomicBool` latch guarantees at most one sweep thread per process; the sweep
+/// itself is bounded (depth/entry caps) and never follows symlinks.
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+fn trigger_desktop_downloads_stale_part_sweep_once(dir: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SWEEP_TRIGGERED: AtomicBool = AtomicBool::new(false);
+    if SWEEP_TRIGGERED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let dir_owned = dir.to_string();
+    let _ = std::thread::Builder::new()
+        .name("s3nomi-part-sweep".to_string())
+        .spawn(move || {
+            let _ = super::sweep_stale_part_files(
+                std::path::Path::new(&dir_owned),
+                super::STALE_PART_FILE_MAX_AGE,
+            );
+        });
+}
+
 /// Registers (or clears when `path` is `None`) a host-provided writable Downloads directory,
 /// used on mobile platforms such as Android where `dirs::download_dir()` and `$HOME` are unset.
 pub fn set_platform_downloads_dir_override(path: Option<String>) -> Result<(), S3nomiError> {
@@ -348,7 +373,10 @@ pub fn get_platform_downloads_dir() -> String {
                 dl_dir.as_deref(),
                 std::path::Path::new("/"),
             ) {
-                return apple_dir.to_string_lossy().to_string();
+                let resolved = apple_dir.to_string_lossy().to_string();
+                #[cfg(target_os = "macos")]
+                trigger_desktop_downloads_stale_part_sweep_once(&resolved);
+                return resolved;
             }
         }
         let xdg_dl = std::env::var("XDG_DOWNLOAD_DIR").ok();
@@ -370,9 +398,12 @@ pub fn get_platform_downloads_dir() -> String {
             os_home.as_deref(),
             cur_dir.as_deref(),
         );
-        super::normalize_platform_system_root_path(&resolved)
+        let resolved = super::normalize_platform_system_root_path(&resolved)
             .to_string_lossy()
-            .to_string()
+            .to_string();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        trigger_desktop_downloads_stale_part_sweep_once(&resolved);
+        resolved
     }
 }
 
@@ -380,6 +411,24 @@ pub fn get_platform_downloads_dir() -> String {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// Recursively normalizes every directory under `root` to `0o755` (`32.7`): under
+    /// `umask 0000` runners, `create_dir_all` produces `0777` non-sticky directories that
+    /// `is_world_writable_non_sticky` rightly rejects, so synthetic `fs_root` trees must
+    /// explicitly pin safe modes to pass deterministically.
+    #[cfg(unix)]
+    fn set_dir_tree_mode_0755(root: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755))?;
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let meta = entry.metadata()?; // lstat-based: does not follow symlinks
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                set_dir_tree_mode_0755(&entry.path())?;
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_downloads_dir_pure_resolvers_cover_desktop_android_and_apple_guards() {
@@ -479,6 +528,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fake_root);
         let private_var = fake_root.join("private/var");
         std::fs::create_dir_all(&private_var).unwrap();
+        set_dir_tree_mode_0755(&fake_root).unwrap();
         symlink(Path::new("private/var"), fake_root.join("var")).unwrap();
 
         // 1. iOS resolves Documents/ and normalizes /var -> /private/var under fake_root.
@@ -552,6 +602,7 @@ mod tests {
         let fake_root = norm_sandbox.join("ostree_root");
         let real_dl = fake_root.join("var/home/alice/Downloads");
         std::fs::create_dir_all(&real_dl).unwrap();
+        set_dir_tree_mode_0755(&fake_root).unwrap();
         symlink(Path::new("var/home"), fake_root.join("home")).unwrap();
 
         let fallback_via_home = resolve_desktop_downloads_dir_fallback(
