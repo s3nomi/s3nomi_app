@@ -1789,6 +1789,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'S3 gateway authentication or authorization failed';
 
   @override
+  String get errorClockSkewed =>
+      'System clock differs from the S3 gateway by more than 15 minutes. Re-sync your device clock (NTP) and try again — your S3 credentials are valid.';
+
+  @override
   String get errorCorsHeaderMissing =>
       'Required S3nomi CORS response headers are not exposed by the reverse proxy';
 

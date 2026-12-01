@@ -480,6 +480,9 @@ impl S3HttpClient {
         let code = match parse_s3_error_xml(err_text) {
             Some(xml_err) => classify_s3_xml_error_code(status_u16, &xml_err.code),
             None => match status_u16 {
+                401 | 403 if err_text.contains("RequestTimeTooSkewed") => {
+                    S3nomiErrorCode::ClockSkewed
+                }
                 401 | 403 => S3nomiErrorCode::AuthFailed,
                 404 => S3nomiErrorCode::NotFound,
                 408 => S3nomiErrorCode::StreamInterrupted,

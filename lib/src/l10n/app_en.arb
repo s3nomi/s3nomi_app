@@ -2708,6 +2708,10 @@
   "@errorAuthFailed": {
     "description": "Localized summary for S3nomiErrorCode.authFailed when S3 SigV4 authentication or authorization is rejected."
   },
+  "errorClockSkewed": "System clock differs from the S3 gateway by more than 15 minutes. Re-sync your device clock (NTP) and try again — your S3 credentials are valid.",
+  "@errorClockSkewed": {
+    "description": "Localized summary for S3nomiErrorCode.clockSkewed when the gateway rejects SigV4 requests with RequestTimeTooSkewed due to device clock drift."
+  },
   "errorCorsHeaderMissing": "Required S3nomi CORS response headers are not exposed by the reverse proxy",
   "@errorCorsHeaderMissing": {
     "description": "Localized summary for S3nomiErrorCode.corsHeaderMissing when browser CORS headers are not exposed by a proxy."

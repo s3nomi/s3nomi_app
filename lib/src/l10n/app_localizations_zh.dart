@@ -1687,6 +1687,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get errorAuthFailed => 'S3 网关身份认证或授权失败';
 
   @override
+  String get errorClockSkewed =>
+      '系统时间与 S3 网关相差超过 15 分钟。请重新同步设备时钟（NTP）后重试——您的 S3 凭据有效。';
+
+  @override
   String get errorCorsHeaderMissing => '反向代理未暴露必需的 S3nomi CORS 响应头';
 
   @override

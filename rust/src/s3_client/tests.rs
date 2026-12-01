@@ -2297,6 +2297,50 @@ fn test_parse_s3_error_xml_structured_codes_and_root_depth_guards() {
         S3nomiErrorCode::StreamInterrupted
     );
 
+    // `32.10`: `RequestTimeTooSkewed` is clock drift, NOT invalid credentials — must NOT
+    // fall through the `401 | 403 => AuthFailed` status fallback.
+    assert_eq!(
+        classify_s3_xml_error_code(403, "RequestTimeTooSkewed"),
+        S3nomiErrorCode::ClockSkewed
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(400, " RequestTimeTooSkewed "),
+        S3nomiErrorCode::ClockSkewed
+    );
+    assert_ne!(
+        classify_s3_xml_error_code(403, "RequestTimeTooSkewed"),
+        S3nomiErrorCode::AuthFailed
+    );
+    let skewed_xml = parse_s3_error_xml(
+        "<Error><Code>RequestTimeTooSkewed</Code>\
+         <Message>The difference between the request time and the current time is too large.</Message>\
+         </Error>",
+    )
+    .expect("RequestTimeTooSkewed Error XML");
+    assert_eq!(
+        classify_s3_xml_error_code(403, &skewed_xml.code),
+        S3nomiErrorCode::ClockSkewed
+    );
+    let skewed_err =
+        S3HttpClient::classify_s3_http_error("ListObjectsV2", reqwest::StatusCode::FORBIDDEN,
+            "<Error><Code>RequestTimeTooSkewed</Code><Message>The difference between the request time and the current time is too large.</Message></Error>");
+    assert_eq!(skewed_err.code, S3nomiErrorCode::ClockSkewed);
+    // Non-XML 403 body mentioning the token still classifies as clock skew (`32.10`).
+    let skewed_plain = S3HttpClient::classify_s3_http_error(
+        "PutObject",
+        reqwest::StatusCode::FORBIDDEN,
+        "RequestTimeTooSkewed: clock skew exceeds 15 minutes",
+    );
+    assert_eq!(skewed_plain.code, S3nomiErrorCode::ClockSkewed);
+    // Plain 403 without the token stays AuthFailed.
+    let auth_plain = S3HttpClient::classify_s3_http_error(
+        "PutObject",
+        reqwest::StatusCode::FORBIDDEN,
+        "SignatureDoesNotMatch",
+    );
+    assert_eq!(auth_plain.code, S3nomiErrorCode::AuthFailed);
+    assert_eq!(S3nomiErrorCode::ClockSkewed.as_wire_tag(), "clockSkewed");
+
     // 4. UTF-8 BOM (`\u{feff}`) + XML namespace-prefixed `<s3:Error>` & `<CompleteMultipartUploadResult>`
     let bom_ns_err = parse_s3_error_xml(
         "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\

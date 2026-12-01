@@ -2781,6 +2781,12 @@ abstract class AppLocalizations {
   /// **'S3 gateway authentication or authorization failed'**
   String get errorAuthFailed;
 
+  /// Localized summary for S3nomiErrorCode.clockSkewed when the gateway rejects SigV4 requests with RequestTimeTooSkewed due to device clock drift.
+  ///
+  /// In en, this message translates to:
+  /// **'System clock differs from the S3 gateway by more than 15 minutes. Re-sync your device clock (NTP) and try again — your S3 credentials are valid.'**
+  String get errorClockSkewed;
+
   /// Localized summary for S3nomiErrorCode.corsHeaderMissing when browser CORS headers are not exposed by a proxy.
   ///
   /// In en, this message translates to:

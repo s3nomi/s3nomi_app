@@ -52,6 +52,10 @@ enum S3nomiErrorCode {
   invalidTenantName,
   missingVaultKey,
   authFailed,
+
+  /// System clock skew beyond the S3 SigV4 `15`-minute acceptance window
+  /// (`<Code>RequestTimeTooSkewed</Code>`) — distinct from invalid credentials (`32.10`).
+  clockSkewed,
   corsHeaderMissing,
   filesystemSecurity,
   localDaemon,

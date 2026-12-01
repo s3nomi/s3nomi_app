@@ -130,7 +130,7 @@ void main() {
       );
     });
 
-    test('All 22 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+    test('All 23 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -257,6 +257,59 @@ void main() {
           const S3nomiError(code: S3nomiErrorCode.authFailed, message: '403'),
         ),
         isFalse,
+      );
+    });
+
+    test('clockSkewed (RequestTimeTooSkewed) formats with actionable NTP guidance and never collapses into authFailed (`32.10`)', () {
+      const skewed = S3nomiError(
+        code: S3nomiErrorCode.clockSkewed,
+        message: 'ListObjectsV2 returned status 403 Forbidden: <Error><Code>RequestTimeTooSkewed</Code></Error>',
+      );
+      expect(
+        S3nomiErrorFormatter.codeOf(skewed),
+        equals(S3nomiErrorCode.clockSkewed),
+      );
+      expect(
+        S3nomiErrorFormatter.codeOf(skewed),
+        isNot(equals(S3nomiErrorCode.authFailed)),
+      );
+
+      // StreamSink wire-tag round-trip preserves clockSkewed (not authFailed).
+      expect(
+        S3nomiErrorFormatter.codeOf(
+          Exception('[s3nomi:clockSkewed] RequestTimeTooSkewed'),
+        ),
+        equals(S3nomiErrorCode.clockSkewed),
+      );
+      expect(
+        S3nomiErrorFormatter.tryParseCodeName('clockSkewed'),
+        equals(S3nomiErrorCode.clockSkewed),
+      );
+
+      final en = AppLocalizationsEn();
+      final es = AppLocalizationsEs();
+      expect(
+        S3nomiErrorFormatter.localizedSummary(S3nomiErrorCode.clockSkewed, en),
+        contains('15 minutes'),
+      );
+      expect(
+        S3nomiErrorFormatter.localizedSummary(S3nomiErrorCode.clockSkewed, en),
+        contains('NTP'),
+      );
+      expect(
+        S3nomiErrorFormatter.localizedSummary(S3nomiErrorCode.clockSkewed, en),
+        isNot(equals(en.errorAuthFailed)),
+      );
+      expect(
+        S3nomiErrorFormatter.localizedSummary(S3nomiErrorCode.clockSkewed, es),
+        isNot(equals(es.errorAuthFailed)),
+      );
+      expect(
+        S3nomiErrorFormatter.format(
+          const S3nomiError(code: S3nomiErrorCode.clockSkewed, message: ''),
+          es,
+        ),
+        equals(es.errorClockSkewed),
       );
     });
 

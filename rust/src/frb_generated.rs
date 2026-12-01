@@ -8423,10 +8423,11 @@ impl SseDecode for crate::errors::S3nomiErrorCode {
             15 => crate::errors::S3nomiErrorCode::InvalidTenantName,
             16 => crate::errors::S3nomiErrorCode::MissingVaultKey,
             17 => crate::errors::S3nomiErrorCode::AuthFailed,
-            18 => crate::errors::S3nomiErrorCode::CorsHeaderMissing,
-            19 => crate::errors::S3nomiErrorCode::FilesystemSecurity,
-            20 => crate::errors::S3nomiErrorCode::LocalDaemon,
-            21 => crate::errors::S3nomiErrorCode::Internal,
+            18 => crate::errors::S3nomiErrorCode::ClockSkewed,
+            19 => crate::errors::S3nomiErrorCode::CorsHeaderMissing,
+            20 => crate::errors::S3nomiErrorCode::FilesystemSecurity,
+            21 => crate::errors::S3nomiErrorCode::LocalDaemon,
+            22 => crate::errors::S3nomiErrorCode::Internal,
             _ => unreachable!("Invalid variant for S3nomiErrorCode: {}", inner),
         };
     }
@@ -9272,10 +9273,11 @@ impl flutter_rust_bridge::IntoDart for crate::errors::S3nomiErrorCode {
             Self::InvalidTenantName => 15.into_dart(),
             Self::MissingVaultKey => 16.into_dart(),
             Self::AuthFailed => 17.into_dart(),
-            Self::CorsHeaderMissing => 18.into_dart(),
-            Self::FilesystemSecurity => 19.into_dart(),
-            Self::LocalDaemon => 20.into_dart(),
-            Self::Internal => 21.into_dart(),
+            Self::ClockSkewed => 18.into_dart(),
+            Self::CorsHeaderMissing => 19.into_dart(),
+            Self::FilesystemSecurity => 20.into_dart(),
+            Self::LocalDaemon => 21.into_dart(),
+            Self::Internal => 22.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -9912,10 +9914,11 @@ impl SseEncode for crate::errors::S3nomiErrorCode {
                 crate::errors::S3nomiErrorCode::InvalidTenantName => 15,
                 crate::errors::S3nomiErrorCode::MissingVaultKey => 16,
                 crate::errors::S3nomiErrorCode::AuthFailed => 17,
-                crate::errors::S3nomiErrorCode::CorsHeaderMissing => 18,
-                crate::errors::S3nomiErrorCode::FilesystemSecurity => 19,
-                crate::errors::S3nomiErrorCode::LocalDaemon => 20,
-                crate::errors::S3nomiErrorCode::Internal => 21,
+                crate::errors::S3nomiErrorCode::ClockSkewed => 18,
+                crate::errors::S3nomiErrorCode::CorsHeaderMissing => 19,
+                crate::errors::S3nomiErrorCode::FilesystemSecurity => 20,
+                crate::errors::S3nomiErrorCode::LocalDaemon => 21,
+                crate::errors::S3nomiErrorCode::Internal => 22,
                 _ => {
                     unimplemented!("");
                 }

@@ -25,6 +25,9 @@ pub enum S3nomiErrorCode {
     InvalidTenantName,
     MissingVaultKey,
     AuthFailed,
+    /// System clock skew beyond the S3 SigV4 `15`-minute acceptance window
+    /// (`<Code>RequestTimeTooSkewed</Code>`) — distinct from invalid credentials (`32.10`).
+    ClockSkewed,
     CorsHeaderMissing,
     FilesystemSecurity,
     LocalDaemon,
@@ -66,6 +69,7 @@ impl S3nomiErrorCode {
             Self::InvalidTenantName => "invalidTenantName",
             Self::MissingVaultKey => "missingVaultKey",
             Self::AuthFailed => "authFailed",
+            Self::ClockSkewed => "clockSkewed",
             Self::CorsHeaderMissing => "corsHeaderMissing",
             Self::FilesystemSecurity => "filesystemSecurity",
             Self::LocalDaemon => "localDaemon",
@@ -179,6 +183,12 @@ impl S3nomiError {
     #[inline]
     pub fn auth_failed(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::AuthFailed, message)
+    }
+
+    /// System clock skew beyond the S3 SigV4 `15`-minute acceptance window (`32.10`).
+    #[inline]
+    pub fn clock_skewed(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ClockSkewed, message)
     }
 
     #[inline]

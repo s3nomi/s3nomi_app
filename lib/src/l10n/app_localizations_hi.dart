@@ -1792,6 +1792,10 @@ class AppLocalizationsHi extends AppLocalizations {
   String get errorAuthFailed => 'S3 गेटवे प्रमाणीकरण या प्राधिकरण विफल';
 
   @override
+  String get errorClockSkewed =>
+      'सिस्टम घड़ी S3 गेटवे से 15 मिनट से अधिक भिन्न है। अपने डिवाइस की घड़ी को पुनः सिंक करें (NTP) और पुनः प्रयास करें — आपकी S3 क्रेडेंशियल मान्य हैं।';
+
+  @override
   String get errorCorsHeaderMissing =>
       'रिवर्स प्रॉक्सी द्वारा आवश्यक S3nomi CORS प्रतिक्रिया हेडर उजागर नहीं किए गए हैं';
 

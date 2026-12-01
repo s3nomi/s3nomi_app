@@ -261,6 +261,77 @@ mod linux_secret_service {
         out
     }
 
+    const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+    /// Watchdog bound for `secret_password_storev_sync` / `secret_password_clearv_sync`
+    /// D-Bus calls (`32.10`): slightly longer than the read timeout because store/clear
+    /// may perform a keyring unlock + write round-trip.
+    const WRITE_CLEAR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+    struct SendCancellablePtr(*mut c_void);
+    // SAFETY: GLib `GCancellable` (`g_cancellable_cancel`) is explicitly documented as
+    // thread-safe, and we join the watchdog thread before calling `g_object_unref`.
+    unsafe impl Send for SendCancellablePtr {}
+
+    /// Runs `f` with a `GCancellable` that is force-cancelled after `timeout` if `f` has
+    /// not returned (`32.10`). Protects ALL `libsecret` synchronous D-Bus calls
+    /// (`lookupv` / `storev` / `clearv`) from hanging an FRB worker thread forever when
+    /// GNOME Keyring / KWallet auto-locks after idle or suspend and an unlock prompt is
+    /// hidden or never answered. Falls back to a raw `NULL` cancellable (unbounded, the
+    /// pre-`32.10` behaviour) only when `libgio`/`libgobject` symbols are unavailable.
+    ///
+    /// The watchdog thread is always signalled and joined, and the cancellable is always
+    /// `g_object_unref`-ed, before this helper returns.
+    unsafe fn with_libsecret_cancellable_timeout<T>(
+        api: &LibSecretApi,
+        timeout: std::time::Duration,
+        f: impl FnOnce(*mut c_void) -> T,
+    ) -> T {
+        let cancellable = api
+            .gio_cancellable
+            .map(|gio| (gio.g_cancellable_new)())
+            .filter(|p| !p.is_null())
+            .unwrap_or(std::ptr::null_mut());
+
+        let watchdog = if !cancellable.is_null() {
+            api.gio_cancellable.map(|gio| {
+                let cancel_fn = gio.g_cancellable_cancel;
+                let ptr = SendCancellablePtr(cancellable);
+                let state =
+                    std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+                let state_bg = std::sync::Arc::clone(&state);
+                let handle = std::thread::spawn(move || {
+                    let raw_ptr = ptr;
+                    let (lock, cvar) = &*state_bg;
+                    let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    let (guard, _timeout_res) = cvar
+                        .wait_timeout_while(guard, timeout, |done| !*done)
+                        .unwrap_or_else(|p| p.into_inner());
+                    if !*guard {
+                        (cancel_fn)(raw_ptr.0);
+                    }
+                });
+                (state, handle)
+            })
+        } else {
+            None
+        };
+
+        let out = f(cancellable);
+
+        if let Some((state, handle)) = watchdog {
+            let (lock, cvar) = &*state;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            cvar.notify_all();
+            let _ = handle.join();
+        }
+        if !cancellable.is_null() {
+            if let Some(gio) = api.gio_cancellable {
+                (gio.g_object_unref)(cancellable);
+            }
+        }
+        out
+    }
+
     pub(crate) fn write_secret_to_collection(
         account: &str,
         secret: &str,
@@ -284,15 +355,17 @@ mod linux_secret_service {
         unsafe {
             let mut gerr: *mut GError = std::ptr::null_mut();
             let ok = with_account_attrs(api, &account_cstr, |attrs| {
-                (api.secret_password_storev_sync)(
-                    &S3NOMI_SECRET_SCHEMA,
-                    attrs,
-                    collection.as_ptr(),
-                    label_cstr.as_ptr(),
-                    secret_buf.as_ptr() as *const c_char,
-                    std::ptr::null_mut(),
-                    &mut gerr,
-                )
+                with_libsecret_cancellable_timeout(api, WRITE_CLEAR_TIMEOUT, |cancellable| {
+                    (api.secret_password_storev_sync)(
+                        &S3NOMI_SECRET_SCHEMA,
+                        attrs,
+                        collection.as_ptr(),
+                        label_cstr.as_ptr(),
+                        secret_buf.as_ptr() as *const c_char,
+                        cancellable,
+                        &mut gerr,
+                    )
+                })
             });
             if !gerr.is_null() {
                 return Err(S3nomiError::internal(format!(
@@ -313,13 +386,6 @@ mod linux_secret_service {
         write_secret_to_collection(account, secret, c"default")
     }
 
-    const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
-
-    struct SendCancellablePtr(*mut c_void);
-    // SAFETY: GLib `GCancellable` (`g_cancellable_cancel`) is explicitly documented as
-    // thread-safe, and we join the watchdog thread before calling `g_object_unref`.
-    unsafe impl Send for SendCancellablePtr {}
-
     pub(crate) fn read_secret(account: &str) -> Result<Option<String>, S3nomiError> {
         let api = load_libsecret_api().as_ref().map_err(Clone::clone)?;
         let clean_account = validate_keychain_account(account)?;
@@ -328,58 +394,16 @@ mod linux_secret_service {
 
         unsafe {
             let mut gerr: *mut GError = std::ptr::null_mut();
-            let cancellable = api
-                .gio_cancellable
-                .map(|gio| (gio.g_cancellable_new)())
-                .filter(|p| !p.is_null())
-                .unwrap_or(std::ptr::null_mut());
-
-            let watchdog = if !cancellable.is_null() {
-                api.gio_cancellable.map(|gio| {
-                    let cancel_fn = gio.g_cancellable_cancel;
-                    let ptr = SendCancellablePtr(cancellable);
-                    let state = std::sync::Arc::new((
-                        std::sync::Mutex::new(false),
-                        std::sync::Condvar::new(),
-                    ));
-                    let state_bg = std::sync::Arc::clone(&state);
-                    let handle = std::thread::spawn(move || {
-                        let raw_ptr = ptr;
-                        let (lock, cvar) = &*state_bg;
-                        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-                        let (guard, _timeout_res) = cvar
-                            .wait_timeout_while(guard, READ_TIMEOUT, |done| !*done)
-                            .unwrap_or_else(|p| p.into_inner());
-                        if !*guard {
-                            (cancel_fn)(raw_ptr.0);
-                        }
-                    });
-                    (state, handle)
-                })
-            } else {
-                None
-            };
-
             let pw_ptr = with_account_attrs(api, &account_cstr, |attrs| {
-                (api.secret_password_lookupv_sync)(
-                    &S3NOMI_SECRET_SCHEMA,
-                    attrs,
-                    cancellable,
-                    &mut gerr,
-                )
+                with_libsecret_cancellable_timeout(api, READ_TIMEOUT, |cancellable| {
+                    (api.secret_password_lookupv_sync)(
+                        &S3NOMI_SECRET_SCHEMA,
+                        attrs,
+                        cancellable,
+                        &mut gerr,
+                    )
+                })
             });
-
-            if let Some((state, handle)) = watchdog {
-                let (lock, cvar) = &*state;
-                *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
-                cvar.notify_all();
-                let _ = handle.join();
-            }
-            if !cancellable.is_null() {
-                if let Some(gio) = api.gio_cancellable {
-                    (gio.g_object_unref)(cancellable);
-                }
-            }
 
             if !gerr.is_null() {
                 return Err(S3nomiError::internal(format!(
@@ -405,12 +429,14 @@ mod linux_secret_service {
         unsafe {
             let mut gerr: *mut GError = std::ptr::null_mut();
             let removed = with_account_attrs(api, &account_cstr, |attrs| {
-                (api.secret_password_clearv_sync)(
-                    &S3NOMI_SECRET_SCHEMA,
-                    attrs,
-                    std::ptr::null_mut(),
-                    &mut gerr,
-                )
+                with_libsecret_cancellable_timeout(api, WRITE_CLEAR_TIMEOUT, |cancellable| {
+                    (api.secret_password_clearv_sync)(
+                        &S3NOMI_SECRET_SCHEMA,
+                        attrs,
+                        cancellable,
+                        &mut gerr,
+                    )
+                })
             });
             if !gerr.is_null() {
                 return Err(S3nomiError::internal(format!(
@@ -419,6 +445,157 @@ mod linux_secret_service {
                 )));
             }
             Ok(removed != 0)
+        }
+    }
+
+    #[cfg(test)]
+    mod watchdog_tests {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        // SAFETY: test-only fakes — `new` leaks a boxed AtomicBool, `cancel` flips it,
+        // `unref` reclaims it. Mirrors the thread-safe `GCancellable` contract.
+        unsafe extern "C" fn fake_cancellable_new() -> *mut c_void {
+            Box::into_raw(Box::new(AtomicBool::new(false))) as *mut c_void
+        }
+        unsafe extern "C" fn fake_cancellable_cancel(c: *mut c_void) {
+            unsafe { (*(c as *const AtomicBool)).store(true, Ordering::Release) };
+        }
+        unsafe extern "C" fn fake_object_unref(c: *mut c_void) {
+            unsafe { drop(Box::from_raw(c as *mut AtomicBool)) };
+        }
+
+        unsafe extern "C" fn fake_g_str_hash(p: *const c_void) -> c_uint {
+            let _ = p;
+            0
+        }
+        unsafe extern "C" fn fake_g_str_equal(a: *const c_void, b: *const c_void) -> c_int {
+            (a == b) as c_int
+        }
+        unsafe extern "C" fn fake_hash_table_new(_h: GHashFunc, _e: GEqualFunc) -> *mut c_void {
+            std::ptr::null_mut()
+        }
+        unsafe extern "C" fn fake_hash_table_insert(
+            _t: *mut c_void,
+            _k: *mut c_void,
+            _v: *mut c_void,
+        ) -> c_int {
+            0
+        }
+        unsafe extern "C" fn fake_hash_table_unref(_t: *mut c_void) {}
+        unsafe extern "C" fn fake_error_free(_e: *mut GError) {}
+        unsafe extern "C" fn fake_storev(
+            _s: *const SecretSchema,
+            _a: *mut c_void,
+            _c: *const c_char,
+            _l: *const c_char,
+            _p: *const c_char,
+            _cancellable: *mut c_void,
+            _err: *mut *mut GError,
+        ) -> c_int {
+            0
+        }
+        unsafe extern "C" fn fake_lookupv(
+            _s: *const SecretSchema,
+            _a: *mut c_void,
+            _cancellable: *mut c_void,
+            _err: *mut *mut GError,
+        ) -> *mut c_char {
+            std::ptr::null_mut()
+        }
+        unsafe extern "C" fn fake_clearv(
+            _s: *const SecretSchema,
+            _a: *mut c_void,
+            _cancellable: *mut c_void,
+            _err: *mut *mut GError,
+        ) -> c_int {
+            0
+        }
+        unsafe extern "C" fn fake_password_free(_p: *mut c_char) {}
+
+        fn fake_api(with_gio: bool) -> LibSecretApi {
+            LibSecretApi {
+                g_str_hash: fake_g_str_hash,
+                g_str_equal: fake_g_str_equal,
+                g_hash_table_new: fake_hash_table_new,
+                g_hash_table_insert: fake_hash_table_insert,
+                g_hash_table_unref: fake_hash_table_unref,
+                g_error_free: fake_error_free,
+                secret_password_storev_sync: fake_storev,
+                secret_password_lookupv_sync: fake_lookupv,
+                secret_password_clearv_sync: fake_clearv,
+                secret_password_free: fake_password_free,
+                gio_cancellable: if with_gio {
+                    Some(GioCancellableApi {
+                        g_cancellable_new: fake_cancellable_new,
+                        g_cancellable_cancel: fake_cancellable_cancel,
+                        g_object_unref: fake_object_unref,
+                    })
+                } else {
+                    None
+                },
+            }
+        }
+
+        /// Simulates a stalled `secret_password_storev_sync` / `secret_password_clearv_sync`
+        /// D-Bus round-trip (keyring auto-locked, unlock prompt hidden): the fake call blocks
+        /// until the `GCancellable` fires, exactly like libsecret's `_sync` wrappers polling
+        /// `g_cancellable_check_error`. The watchdog MUST cancel it within the bound instead
+        /// of hanging the FRB worker thread forever (`32.10`).
+        #[test]
+        fn stalled_libsecret_call_is_cancelled_by_watchdog() {
+            let api = fake_api(true);
+            let started = Instant::now();
+            let result = unsafe {
+                with_libsecret_cancellable_timeout(&api, Duration::from_millis(150), |c| {
+                    assert!(!c.is_null(), "watchdog cancellable must be non-null");
+                    let flag = c as *const AtomicBool;
+                    let poll_start = Instant::now();
+                    while !(*flag).load(Ordering::Acquire) {
+                        if poll_start.elapsed() > Duration::from_secs(5) {
+                            panic!("watchdog never cancelled the stalled D-Bus call");
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    -1 // libsecret surfaces G_IO_ERROR_CANCELLED as failure
+                })
+            };
+            assert_eq!(result, -1);
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "watchdog must bound the stalled call near its timeout, took {:?}",
+                started.elapsed()
+            );
+        }
+
+        /// A fast (non-stalled) call returns its value, is NOT cancelled, and the helper
+        /// joins the watchdog thread + unrefs the cancellable before returning (`32.10`).
+        #[test]
+        fn fast_libsecret_call_returns_uncancelled_and_watchdog_is_joined() {
+            let api = fake_api(true);
+            let result = unsafe {
+                with_libsecret_cancellable_timeout(&api, Duration::from_secs(4), |c| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    let cancelled = (*(c as *const AtomicBool)).load(Ordering::Acquire);
+                    (cancelled, 42i32)
+                })
+            };
+            assert_eq!(result, (false, 42));
+        }
+
+        /// When `libgio`/`libgobject` symbols are unavailable the helper degrades to the
+        /// pre-`32.10` raw `NULL` cancellable path without spawning a watchdog (`32.10`).
+        #[test]
+        fn missing_gio_symbols_fall_back_to_null_cancellable() {
+            let api = fake_api(false);
+            let result = unsafe {
+                with_libsecret_cancellable_timeout(&api, Duration::from_millis(50), |c| c.is_null())
+            };
+            assert!(
+                result,
+                "NULL cancellable fallback expected without gio symbols"
+            );
         }
     }
 }

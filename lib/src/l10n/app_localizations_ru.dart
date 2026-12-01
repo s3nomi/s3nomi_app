@@ -1799,6 +1799,10 @@ class AppLocalizationsRu extends AppLocalizations {
       'Ошибка аутентификации или авторизации на шлюзе S3';
 
   @override
+  String get errorClockSkewed =>
+      'Системные часы отличаются от шлюза S3 более чем на 15 минут. Повторно синхронизируйте часы устройства (NTP) и повторите попытку — ваши учётные данные S3 действительны.';
+
+  @override
   String get errorCorsHeaderMissing =>
       'Обратный прокси не передаёт обязательные заголовки CORS S3nomi';
 

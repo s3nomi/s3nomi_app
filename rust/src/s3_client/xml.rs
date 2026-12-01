@@ -32,6 +32,10 @@ pub(crate) fn classify_s3_xml_error_code(status: u16, s3_code: &str) -> S3nomiEr
         | "InvalidToken"
         | "AuthorizationHeaderMalformed"
         | "MissingSecurityHeader" => S3nomiErrorCode::AuthFailed,
+        // `RequestTimeTooSkewed` is clock drift beyond the SigV4 `15`-minute window, NOT
+        // invalid credentials — classify distinctly so users re-sync NTP instead of
+        // rotating valid AWS keys (`32.10`).
+        "RequestTimeTooSkewed" => S3nomiErrorCode::ClockSkewed,
         "InvalidBucketName" => S3nomiErrorCode::InvalidBucketName,
         "KeyTooLongError" | "InvalidKey" => S3nomiErrorCode::InvalidObjectKey,
         "EntityTooLarge" | "MaxMessageLengthExceeded" => S3nomiErrorCode::ObjectTooLargeForBuffer,

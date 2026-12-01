@@ -1779,6 +1779,10 @@ class AppLocalizationsAr extends AppLocalizations {
   String get errorAuthFailed => 'فشلت المصادقة أو التفويض في بوابة S3';
 
   @override
+  String get errorClockSkewed =>
+      'يفترق وقت النظام عن بوابة S3 بأكثر من 15 دقيقة. أعد مزامنة ساعة جهازك (NTP) وحاول مرة أخرى — بيانات اعتماد S3 الخاصة بك صالحة.';
+
+  @override
   String get errorCorsHeaderMissing =>
       'ترويسات استجابة CORS المطلوبة لـ S3nomi غير مكشوفة من الخادم الوكيل العكسي';
 

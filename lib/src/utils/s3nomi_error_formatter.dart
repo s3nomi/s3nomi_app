@@ -138,6 +138,7 @@ abstract final class S3nomiErrorFormatter {
       S3nomiErrorCode.invalidTenantName => l10n.errorInvalidTenantName,
       S3nomiErrorCode.missingVaultKey => l10n.errorMissingVaultKey,
       S3nomiErrorCode.authFailed => l10n.errorAuthFailed,
+      S3nomiErrorCode.clockSkewed => l10n.errorClockSkewed,
       S3nomiErrorCode.corsHeaderMissing => l10n.errorCorsHeaderMissing,
       S3nomiErrorCode.filesystemSecurity => l10n.errorFilesystemSecurity,
       S3nomiErrorCode.localDaemon => l10n.errorLocalDaemon,

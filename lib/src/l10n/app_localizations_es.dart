@@ -1814,6 +1814,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'Falló la autenticación o autorización en la pasarela S3';
 
   @override
+  String get errorClockSkewed =>
+      'El reloj del sistema difiere de la pasarela S3 en más de 15 minutos. Vuelva a sincronizar el reloj del dispositivo (NTP) e inténtelo de nuevo; sus credenciales de S3 son válidas.';
+
+  @override
   String get errorCorsHeaderMissing =>
       'El proxy inverso no expone las cabeceras CORS requeridas por S3nomi';
 
