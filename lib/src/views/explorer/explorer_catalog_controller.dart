@@ -56,8 +56,11 @@ class ExplorerCatalogController extends ChangeNotifier {
   bool _isDisposed = false;
 
   /// Encoded UTC `(year, month)` (`year * 12 + month`) observed the last time
-  /// gateway quota metadata was applied, used to detect calendar-month
-  /// rollovers in continuously open sessions (`32.9`).
+  /// gateway quota metadata was successfully applied, used to detect calendar
+  /// month rollovers in continuously open sessions (`32.9`, `32.11`).
+  /// `null` until the first successful `/metrics` apply (constructor and
+  /// session/bucket resets deliberately leave it unset so a `syncGateway:
+  /// false` init never stamps a baseline that would suppress the first refresh).
   int? _lastObservedUtcMonth;
   bool _quotaMetadataRefreshInFlight = false;
 
@@ -70,8 +73,6 @@ class ExplorerCatalogController extends ChangeNotifier {
     @visibleForTesting DateTime Function()? clock,
   }) : _explicitSelectedBucket = explicitSelectedBucket,
        _clock = clock ?? DateTime.now {
-    final initialUtc = _clock().toUtc();
-    _lastObservedUtcMonth = initialUtc.year * 12 + initialUtc.month;
     if (!_session.isDisposed) {
       if (explicitSelectedBucket != null &&
           explicitSelectedBucket.isNotEmpty &&
@@ -140,16 +141,21 @@ class ExplorerCatalogController extends ChangeNotifier {
       !_session.isDisposed &&
       _session.currentBucket() == bucket;
 
-  /// Whether the UTC `(year, month)` clock month differs from the month of the
-  /// last applied gateway quota metadata (`32.9`). Updates the tracked stamp
-  /// and returns `true` exactly once per calendar-month transition.
+  /// Pure, non-mutating check (`32.11`) whether the UTC `(year, month)` clock
+  /// month is strictly NEWER than the month of the last successfully applied
+  /// gateway quota metadata. Directional `>` (never `!=`) so a backward clock
+  /// correction cannot re-trigger refreshes, and this helper never burns the
+  /// monthly refresh window itself — callers commit `_lastObservedUtcMonth`
+  /// ONLY after `fetchGatewayMetadata()` + `applyGatewaySnapshot()` succeed.
+  /// A `null` stamp means metadata was never applied through this controller,
+  /// so a refresh is required.
   @visibleForTesting
   bool hasUtcMonthRolledOver() {
+    final last = _lastObservedUtcMonth;
     final nowUtc = _clock().toUtc();
     final monthKey = nowUtc.year * 12 + nowUtc.month;
-    if (_lastObservedUtcMonth == monthKey) return false;
-    _lastObservedUtcMonth = monthKey;
-    return true;
+    if (last == null) return true;
+    return monthKey > last;
   }
 
   /// Non-blocking `/metrics` quota re-sync (`fetchGatewayMetadata` ->
@@ -174,6 +180,11 @@ class ExplorerCatalogController extends ChangeNotifier {
         return;
       }
       capturedSession.applyGatewaySnapshot(snapshot: meta);
+      // Commit-after-effect (`32.11`): the UTC month stamp advances ONLY once
+      // `/metrics` fetch + snapshot apply succeeded, so a transient midnight
+      // fetch error never burns the monthly refresh window.
+      final appliedUtc = _clock().toUtc();
+      _lastObservedUtcMonth = appliedUtc.year * 12 + appliedUtc.month;
       refreshLocalStateFromRust();
     } catch (e) {
       debugPrint('Month-rollover quota metadata refresh error: $e');
@@ -210,10 +221,7 @@ class ExplorerCatalogController extends ChangeNotifier {
         // since the last sweep, so this adds no gateway traffic to the normal
         // polling cadence and never disrupts UX on 404/501/offline errors.
         unawaited(
-          MultipartHousekeepingCoordinator.instance.maybeSweep(
-            _session,
-            clock: _clock,
-          ),
+          MultipartHousekeepingCoordinator.instance.maybeSweep(_session),
         );
         unawaited(
           pollDatamapsFromGateway(onDatamapsConfirmed: onDatamapsConfirmed),
@@ -504,6 +512,17 @@ class ExplorerCatalogController extends ChangeNotifier {
               updates: pending,
               bucket: syncBucket,
             );
+            // Opportunistic stale-multipart housekeeping after a completed
+            // gateway sync (`32.11`): the shared coordinator's
+            // `(endpoint, tenant, bucket)` cooldown/in-flight guard
+            // short-circuits until >= 24h elapsed since the last SUCCESSFUL
+            // sweep, so this adds no gateway traffic to normal sync cadence.
+            unawaited(
+              MultipartHousekeepingCoordinator.instance.maybeSweep(
+                capturedSession,
+                bucket: syncBucket,
+              ),
+            );
           }
         }
       } catch (e) {
@@ -655,8 +674,10 @@ class ExplorerCatalogController extends ChangeNotifier {
     _hasCompletedInitialSync = false;
     _gatewaySyncError = null;
     _quotaMetadataRefreshInFlight = false;
-    final resetUtc = _clock().toUtc();
-    _lastObservedUtcMonth = resetUtc.year * 12 + resetUtc.month;
+    // Reset the quota-metadata month stamp (`32.11`): the new session/bucket
+    // has never had `/metrics` applied through this controller, so leave it
+    // `null` until the next successful sync/refresh commits it.
+    _lastObservedUtcMonth = null;
 
     // Capture previous bucket list BEFORE clearing catalog state so
     // `_onBucketsChanged` fires iff the bucket list genuinely changed (including

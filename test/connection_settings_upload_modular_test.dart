@@ -1674,13 +1674,11 @@ void main() {
     });
   });
 
-  group('MultipartHousekeepingCoordinator & shell bucket-switch sweeps (32.8)', () {
+  group('MultipartHousekeepingCoordinator & shell bucket-switch sweeps (32.8, 32.11)', () {
     late _HousekeepingProbeSession probe;
-    late DateTime fakeNow;
 
     setUp(() {
       MultipartHousekeepingCoordinator.instance.resetForTesting();
-      fakeNow = DateTime.utc(2026, 3, 15, 12);
       probe = _HousekeepingProbeSession(
         config: ConnectionConfig(
           endpoint: mockServer.endpoint,
@@ -1699,26 +1697,27 @@ void main() {
 
     test('cooldown window dispatches at most once and re-arms only after >= 24h elapsed', () async {
       final coordinator = MultipartHousekeepingCoordinator.instance;
-      DateTime clock() => fakeNow;
+      var fakeMs = 0;
+      int clockMs() => fakeMs;
 
       expect(
-        await coordinator.maybeSweep(probe, clock: clock),
+        await coordinator.maybeSweep(probe, clockMs: clockMs),
         isTrue,
-        reason: 'First sweep for a fresh (endpoint, bucket) key must dispatch',
+        reason: 'First sweep for a fresh (endpoint, tenant, bucket) key must dispatch',
       );
       expect(probe.cleanupCalls, equals(['alpha-bucket']));
 
-      fakeNow = fakeNow.add(const Duration(hours: 23, minutes: 59));
+      fakeMs += const Duration(hours: 23, minutes: 59).inMilliseconds;
       expect(
-        await coordinator.maybeSweep(probe, clock: clock),
+        await coordinator.maybeSweep(probe, clockMs: clockMs),
         isFalse,
         reason: 'Within the 24h cooldown window the sweep must be suppressed',
       );
       expect(probe.cleanupCalls.length, equals(1));
 
-      fakeNow = fakeNow.add(const Duration(minutes: 2));
+      fakeMs += const Duration(minutes: 2).inMilliseconds;
       expect(
-        await coordinator.maybeSweep(probe, clock: clock),
+        await coordinator.maybeSweep(probe, clockMs: clockMs),
         isTrue,
         reason: 'Once >= 24h elapsed since the last sweep it must re-dispatch',
       );
@@ -1726,7 +1725,7 @@ void main() {
 
       // force: true bypasses the cooldown but not the dedupe key bookkeeping.
       expect(
-        await coordinator.maybeSweep(probe, force: true, clock: clock),
+        await coordinator.maybeSweep(probe, force: true, clockMs: clockMs),
         isTrue,
       );
       expect(probe.cleanupCalls.length, equals(3));
@@ -1736,34 +1735,35 @@ void main() {
       'cooldown is clamped into [6h, 24h] regardless of caller-supplied window',
       () async {
         final coordinator = MultipartHousekeepingCoordinator.instance;
-        DateTime clock() => fakeNow;
+        var fakeMs = 0;
+        int clockMs() => fakeMs;
 
         expect(
           await coordinator.maybeSweep(
             probe,
             cooldown: const Duration(minutes: 1),
-            clock: clock,
+            clockMs: clockMs,
           ),
           isTrue,
         );
 
-        fakeNow = fakeNow.add(const Duration(hours: 5, minutes: 59));
+        fakeMs += const Duration(hours: 5, minutes: 59).inMilliseconds;
         expect(
           await coordinator.maybeSweep(
             probe,
             cooldown: const Duration(minutes: 1),
-            clock: clock,
+            clockMs: clockMs,
           ),
           isFalse,
           reason: 'Sub-6h cooldown requests must clamp up to the 6h floor',
         );
 
-        fakeNow = fakeNow.add(const Duration(hours: 18, minutes: 2));
+        fakeMs += const Duration(hours: 18, minutes: 2).inMilliseconds;
         expect(
           await coordinator.maybeSweep(
             probe,
             cooldown: const Duration(days: 30),
-            clock: clock,
+            clockMs: clockMs,
           ),
           isTrue,
           reason:
@@ -1800,26 +1800,120 @@ void main() {
       );
     });
 
-    test('404/501/offline sweep failures never throw and still consume the cooldown window', () async {
+    test('offline sweep failure never throws and does NOT burn the cooldown window (32.11)', () async {
       final coordinator = MultipartHousekeepingCoordinator.instance;
-      DateTime clock() => fakeNow;
-      probe.cleanupError = Exception('501 NotImplemented');
+      var fakeMs = 0;
+      int clockMs() => fakeMs;
+      probe.cleanupError = Exception('offline wake-from-sleep');
 
       expect(
-        await coordinator.maybeSweep(probe, clock: clock),
+        await coordinator.maybeSweep(probe, clockMs: clockMs),
         isFalse,
         reason: 'A throwing sweep must be swallowed and report false',
       );
 
-      fakeNow = fakeNow.add(const Duration(minutes: 1));
+      // 1s later (wake from sleep): the failed sweep must NOT have stamped
+      // the 24h window — once the gateway recovers, the retry dispatches.
+      fakeMs += 1000;
+      probe.cleanupError = null;
       expect(
-        await coordinator.maybeSweep(probe, clock: clock),
-        isFalse,
+        await coordinator.maybeSweep(probe, clockMs: clockMs),
+        isTrue,
         reason:
-            'Failed sweep must still consume the cooldown so a broken '
-            'gateway is not hammered every poll tick',
+            'Commit-after-await: only a SUCCESSFUL sweep arms the cooldown, '
+            'so an offline-then-retry must recover immediately',
       );
-      expect(probe.cleanupCalls.length, equals(1));
+      expect(probe.cleanupCalls.length, equals(2));
+
+      // Now that the sweep succeeded, the cooldown window IS armed.
+      fakeMs += 60 * 1000;
+      expect(
+        await coordinator.maybeSweep(probe, clockMs: clockMs),
+        isFalse,
+        reason: 'After a successful sweep the cooldown suppresses re-dispatch',
+      );
+    });
+
+    test(
+      'monotonic clock is immune to backward wall-clock jumps (32.11)',
+      () async {
+        final coordinator = MultipartHousekeepingCoordinator.instance;
+        var fakeMs = const Duration(hours: 30).inMilliseconds;
+        int clockMs() => fakeMs;
+
+        expect(await coordinator.maybeSweep(probe, clockMs: clockMs), isTrue);
+
+        // NTP correction rewinds the monotonic source by 10h: the elapsed
+        // delta stays < 24h, so no spurious re-dispatch happens.
+        fakeMs -= const Duration(hours: 10).inMilliseconds;
+        expect(
+          await coordinator.maybeSweep(probe, clockMs: clockMs),
+          isFalse,
+          reason: 'Backward clock jumps must never spuriously re-arm a sweep',
+        );
+
+        // Forward past the window relative to the committed stamp re-arms.
+        fakeMs =
+            const Duration(hours: 30).inMilliseconds +
+            const Duration(hours: 24).inMilliseconds;
+        expect(await coordinator.maybeSweep(probe, clockMs: clockMs), isTrue);
+      },
+    );
+
+    test('sweepKey normalizes trailing slashes and scopes by tenant; registry is LRU-bounded (32.11)', () {
+      final coordinator = MultipartHousekeepingCoordinator.instance;
+      String keyWith({required String endpoint, required String tenant}) =>
+          MultipartHousekeepingCoordinator.sweepKey(
+            _HousekeepingProbeSession(
+              config: ConnectionConfig(
+                endpoint: endpoint,
+                tenant: tenant,
+                bucket: 'alpha-bucket',
+                accessKey: 'AK',
+                secretKey: 'SK',
+                passphrase: 'P',
+              ),
+            ),
+            'alpha-bucket',
+          );
+
+      expect(
+        keyWith(endpoint: 'https://gw.example.com/', tenant: 't1'),
+        equals(keyWith(endpoint: 'https://gw.example.com', tenant: 't1')),
+        reason: 'Trailing endpoint slashes must normalize to one key',
+      );
+      expect(
+        keyWith(endpoint: 'https://gw.example.com', tenant: 't1'),
+        isNot(
+          equals(keyWith(endpoint: 'https://gw.example.com', tenant: 't2')),
+        ),
+        reason: 'Two tenants on one endpoint must not share a cooldown window',
+      );
+
+      // LRU bound: inserting more than maxTrackedKeys entries evicts the
+      // least-recently-committed key instead of growing unboundedly.
+      for (
+        int i = 0;
+        i < MultipartHousekeepingCoordinator.maxTrackedKeys + 25;
+        i++
+      ) {
+        coordinator.debugSeedCompletedForTesting('key-$i', i);
+      }
+      expect(
+        coordinator.debugTrackedKeyCount,
+        lessThanOrEqualTo(MultipartHousekeepingCoordinator.maxTrackedKeys),
+      );
+      expect(
+        coordinator.debugLastSweepAt('key-0'),
+        isNull,
+        reason: 'Oldest committed key must be evicted at capacity',
+      );
+      expect(
+        coordinator.debugLastSweepAt(
+          'key-${MultipartHousekeepingCoordinator.maxTrackedKeys + 24}',
+        ),
+        isNotNull,
+      );
     });
 
     test('inactive gateway does not consume the cooldown window', () async {

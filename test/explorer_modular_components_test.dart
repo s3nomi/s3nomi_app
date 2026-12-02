@@ -2331,6 +2331,9 @@ void main() {
       };
 
       var fakeNow = DateTime.utc(2026, 4, 1, 9);
+      // Drive the coordinator's monotonic-ms clock from the test's fake
+      // timeline so 24h-window assertions stay deterministic (`32.11`).
+      coordinator.clockMsOverride = () => fakeNow.millisecondsSinceEpoch;
       final controller = ExplorerCatalogController(
         session: session,
         explicitSelectedBucket: 'housekeeping-poll-bucket',
@@ -2369,19 +2372,41 @@ void main() {
       expect(sweepCalls.length, equals(2));
 
       // A failing sweep (404/501/offline) must never surface out of the
-      // polling tick and must still consume the cooldown window.
+      // polling tick and must NOT consume the cooldown window (`32.11`):
+      // EVERY subsequent tick retries until a sweep succeeds. With the
+      // 20ms polling cadence this is strictly more than one retry per
+      // 90ms window, so assert a bounded retry rate instead of an exact
+      // tick count (which would flake on scheduling jitter).
       fakeNow = fakeNow.add(const Duration(hours: 24));
+      final beforeFailure = sweepCalls.length;
       coordinator.sweepOverride = (target, bucket) async {
         sweepCalls.add(bucket);
         throw Exception('501 NotImplemented');
       };
       await Future<void>.delayed(const Duration(milliseconds: 90));
-      expect(sweepCalls.length, equals(3));
+      expect(
+        sweepCalls.length - beforeFailure,
+        greaterThan(1),
+        reason:
+            'Commit-after-await: a failed sweep must retry on EVERY next '
+            'tick instead of burning the 24h window',
+      );
+      // Once a sweep succeeds again, the window re-arms and suppresses.
+      coordinator.sweepOverride = (target, bucket) async {
+        sweepCalls.add(bucket);
+      };
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      final afterSuccessWindow = sweepCalls.length;
+      expect(
+        afterSuccessWindow,
+        greaterThan(beforeFailure),
+        reason: 'A successful sweep must dispatch and commit the cooldown',
+      );
       await Future<void>.delayed(const Duration(milliseconds: 90));
       expect(
         sweepCalls.length,
-        equals(3),
-        reason: 'A failed sweep must not be retried until the cooldown elapses',
+        equals(afterSuccessWindow),
+        reason: 'After a successful sweep the cooldown suppresses re-dispatch',
       );
       expect(controller.datamapPollInProgress, isFalse);
       expect(controller.isDisposed, isFalse);
@@ -2433,8 +2458,11 @@ void main() {
       session.applyGatewaySnapshot(snapshot: meta1);
       expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(5000));
 
-      // Same UTC month: helper reports no transition.
-      expect(controller.hasUtcMonthRolledOver(), isFalse);
+      // (`32.11`) The controller's own stamp stays `null` until IT applies a
+      // snapshot commit-after-await, so the helper reports a refresh is
+      // required (non-mutating: calling it never burns the window).
+      expect(controller.hasUtcMonthRolledOver(), isTrue);
+      expect(controller.hasUtcMonthRolledOver(), isTrue);
 
       var pollingActive = true;
       controller.startDatamapPolling(

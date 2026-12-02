@@ -1216,12 +1216,31 @@ void main() {
         mainActivitySource,
         contains('TransferForegroundService.clearDataSyncQuotaCooldown()'),
       );
+      // Owner-checked clear (`32.11`): the ONLY `expirationNotifier = null`
+      // assignment lives inside a helper guarded by `=== mine`, and BOTH
+      // teardown paths (cleanUpFlutterEngine + onDestroy) route through it,
+      // so oldActivity.onDestroy can never erase newActivity's notifier.
       expect(
         mainActivitySource
                 .split('TransferForegroundService.expirationNotifier = null')
                 .length -
             1,
-        greaterThanOrEqualTo(2),
+        equals(1),
+        reason:
+            'Nulling must occur exactly once, inside the owner-check helper',
+      );
+      expect(
+        mainActivitySource,
+        contains('if (TransferForegroundService.expirationNotifier === mine)'),
+      );
+      final clearHelperIdx = mainActivitySource.indexOf(
+        'private fun clearExpirationNotifierIfOwned()',
+      );
+      expect(clearHelperIdx, greaterThan(0));
+      expect(
+        mainActivitySource.split('clearExpirationNotifierIfOwned()').length - 1,
+        greaterThanOrEqualTo(3),
+        reason: 'Helper definition + both teardown call sites',
       );
 
       final cleanUpIdx = mainActivitySource.indexOf(
@@ -1306,6 +1325,73 @@ void main() {
 
         await AndroidSafBridge.endBackgroundTransfer(tokenId);
         expect(saf.activeForegroundTokens, isEmpty);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'AndroidSafBridge re-binds the incoming handler after engine detach/reattach instead of a one-way latch (32.11)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final saf = FakeAndroidSafProvider(
+          appDownloadsDir: Directory.systemTemp.path,
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              AndroidSafBridge.channel,
+              saf.handleMethodCall,
+            );
+
+        Future<void> dispatchExpiring() {
+          final encoded = const StandardMethodCodec().encodeMethodCall(
+            const MethodCall('onBackgroundTransferExpiring'),
+          );
+          return tester.runAsync(
+            () => TestDefaultBinaryMessengerBinding
+                .instance
+                .defaultBinaryMessenger
+                .handlePlatformMessage(
+                  AndroidSafBridge.channel.name,
+                  encoded,
+                  (_) {},
+                ),
+          );
+        }
+
+        int firstCount = 0;
+        final unsubscribeFirst =
+            AndroidSafBridge.registerBackgroundExpirationListener(
+              () => firstCount++,
+            );
+        await dispatchExpiring();
+        expect(firstCount, equals(1));
+
+        // Last listener unregisters: the bridge must release the channel
+        // handler slot (owner-checked teardown on the Dart side).
+        unsubscribeFirst();
+
+        // Simulate an engine detach/reattach cycle dropping the platform-side
+        // binding, then a new widget registering a fresh listener. With the
+        // retired one-way `_incomingMethodHandlerRegistered` latch the
+        // handler would never re-bind and this dispatch would be lost.
+        AndroidSafBridge.channel.setMethodCallHandler(null);
+        int secondCount = 0;
+        final unsubscribeSecond =
+            AndroidSafBridge.registerBackgroundExpirationListener(
+              () => secondCount++,
+            );
+        addTearDown(unsubscribeSecond);
+
+        await dispatchExpiring();
+        expect(
+          secondCount,
+          equals(1),
+          reason:
+              'setMethodCallHandler must idempotently re-bind whenever '
+              'listeners are active after detach/reattach',
+        );
+        expect(firstCount, equals(1), reason: 'Stale listener stays detached');
+
         debugDefaultTargetPlatformOverride = null;
       },
     );

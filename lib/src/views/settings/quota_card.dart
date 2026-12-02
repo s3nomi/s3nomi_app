@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
@@ -10,7 +12,12 @@ import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Adaptive Tenant Storage Quota card unifying Material, Cupertino, and Fluent
 /// shell chrome around a single shared quota-metrics body (`30.18`).
-class SettingsQuotaCard extends StatelessWidget {
+///
+/// Also fires a non-blocking, once-per-UTC-month-key `/metrics` refresh
+/// (`fetchGatewayMetadata` -> `applyGatewaySnapshot`) on mount/update across a
+/// UTC month rollover so opening Settings while Explorer polling is inactive
+/// never keeps displaying the previous month's quota baseline (`32.11`).
+class SettingsQuotaCard extends StatefulWidget {
   final S3NomiSession session;
   final AppDesignSystem activeDesignSystem;
 
@@ -18,7 +25,13 @@ class SettingsQuotaCard extends StatelessWidget {
     super.key,
     required this.session,
     required this.activeDesignSystem,
-  });
+    @visibleForTesting DateTime Function()? clock,
+  }) : _clockOverride = clock;
+
+  final DateTime Function()? _clockOverride;
+
+  @override
+  State<SettingsQuotaCard> createState() => _SettingsQuotaCardState();
 
   Widget _buildQuotaMetricsBody({
     required BuildContext context,
@@ -104,8 +117,7 @@ class SettingsQuotaCard extends StatelessWidget {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildCard(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final quota = session.getQuotaInfo();
@@ -249,4 +261,66 @@ class SettingsQuotaCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SettingsQuotaCardState extends State<SettingsQuotaCard> {
+  /// UTC `(year, month)` key (`year * 12 + month`) this card instance last
+  /// processed for a quota-metadata refresh (`32.11`).
+  int? _lastProcessedUtcMonthKey;
+  bool _refreshInFlight = false;
+
+  int _currentUtcMonthKey() {
+    final nowUtc = (widget._clockOverride ?? DateTime.now)().toUtc();
+    return nowUtc.year * 12 + nowUtc.month;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _maybeTriggerMonthRolloverRefresh();
+  }
+
+  @override
+  void didUpdateWidget(SettingsQuotaCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final monthKey = _currentUtcMonthKey();
+    if (!identical(oldWidget.session, widget.session)) {
+      _lastProcessedUtcMonthKey = null;
+      _maybeTriggerMonthRolloverRefresh();
+    } else if (_lastProcessedUtcMonthKey == null ||
+        monthKey > _lastProcessedUtcMonthKey!) {
+      _maybeTriggerMonthRolloverRefresh();
+    }
+  }
+
+  void _maybeTriggerMonthRolloverRefresh() {
+    if (_refreshInFlight) return;
+    final session = widget.session;
+    if (session.isDisposed || !session.isGatewaySessionActive()) return;
+    _refreshInFlight = true;
+    unawaited(_refreshQuotaMetadata(session));
+  }
+
+  Future<void> _refreshQuotaMetadata(S3NomiSession session) async {
+    try {
+      final meta = await session.fetchGatewayMetadata();
+      if (!mounted ||
+          !identical(session, widget.session) ||
+          session.isDisposed) {
+        return;
+      }
+      session.applyGatewaySnapshot(snapshot: meta);
+      _lastProcessedUtcMonthKey = _currentUtcMonthKey();
+      setState(() {});
+    } catch (e) {
+      debugPrint('SettingsQuotaCard month-rollover metadata refresh error: $e');
+    } finally {
+      if (identical(session, widget.session)) {
+        _refreshInFlight = false;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget._buildCard(context);
 }

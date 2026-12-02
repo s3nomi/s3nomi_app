@@ -298,6 +298,15 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         unawaited(
           AppPersistenceService.instance.persistActiveBucket(nextBucket),
         );
+        // Opportunistically sweep stale multipart uploads in the fallback
+        // bucket the shell switched to after deletion (`32.11`); the shared
+        // coordinator's cooldown/in-flight guard dedupes with other triggers.
+        unawaited(
+          MultipartHousekeepingCoordinator.instance.maybeSweep(
+            shellSession,
+            bucket: nextBucket,
+          ),
+        );
         setState(() {
           inspectingItem = null;
           selectedBucket = nextBucket;

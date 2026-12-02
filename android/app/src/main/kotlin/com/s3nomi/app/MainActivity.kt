@@ -11,14 +11,14 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
-    companion object {
-        private const val CHANNEL = "com.s3nomi.app/storage"
-    }
-
+    companion object { private const val CHANNEL = "com.s3nomi.app/storage" }
     private val safHandler = SafStorageHandler(this)
     private val keystoreHandler = AndroidKeystoreHandler(this)
     private val transferKeepalive = TransferKeepaliveBridge(this)
     private var storageChannel: MethodChannel? = null
+    /// This Activity's exact installed notifier; teardown clears the slot only
+    /// while it still holds this reference (32.11).
+    private var installedExpirationNotifier: (() -> Unit)? = null
 
     private val createDocumentLauncher: ActivityResultLauncher<Intent> =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { activityResult ->
@@ -37,7 +37,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         TransferForegroundService.expirationNotifier = {
             dispatchBackgroundTransferExpiring()
-        }
+        }.also { installedExpirationNotifier = it }
     }
 
     override fun onResume() {
@@ -56,10 +56,19 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    /// Owner-checked clear so Activity recreation never drops the new Activity's dispatch (32.11).
+    private fun clearExpirationNotifierIfOwned() {
+        val mine = installedExpirationNotifier ?: return
+        if (TransferForegroundService.expirationNotifier === mine) {
+            TransferForegroundService.expirationNotifier = null
+        }
+        installedExpirationNotifier = null
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         storageChannel?.setMethodCallHandler(null)
         storageChannel = null
-        TransferForegroundService.expirationNotifier = null
+        clearExpirationNotifierIfOwned()
         transferKeepalive.releaseAll()
         safHandler.cleanupOnEngineDetach()
         super.cleanUpFlutterEngine(flutterEngine)
@@ -68,7 +77,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         storageChannel?.setMethodCallHandler(null)
         storageChannel = null
-        TransferForegroundService.expirationNotifier = null
+        clearExpirationNotifierIfOwned()
         transferKeepalive.releaseAll()
         safHandler.close()
         super.onDestroy()
@@ -92,32 +101,23 @@ class MainActivity : FlutterFragmentActivity() {
             "openDocumentReadStream" -> safHandler.openDocumentReadStream(call, result)
             "readDocumentStreamChunk" -> safHandler.readDocumentStreamChunk(call, result)
             "closeDocumentReadStream" -> safHandler.closeDocumentReadStream(call, result)
-            "keystoreWrite" -> {
-                val account = call.argument<String>("account")?.trim()
-                val value = call.argument<String>("value")
-                if (account.isNullOrEmpty() || value == null) {
-                    result.error("invalid_args", "Missing account or value", null)
-                } else {
-                    safHandler.runIo(result) { keystoreHandler.writeSecret(account, value); true }
-                }
-            }
-            "keystoreRead" -> {
-                val account = call.argument<String>("account")?.trim()
-                if (account.isNullOrEmpty()) {
-                    result.error("invalid_args", "Missing account", null)
-                } else {
-                    safHandler.runIo(result) { keystoreHandler.readSecret(account) }
-                }
-            }
-            "keystoreDelete" -> {
-                val account = call.argument<String>("account")?.trim()
-                if (account.isNullOrEmpty()) {
-                    result.error("invalid_args", "Missing account", null)
-                } else {
-                    safHandler.runIo(result) { keystoreHandler.deleteSecret(account) }
-                }
-            }
+            "keystoreWrite" -> handleKeystore(call, result, op = "write")
+            "keystoreRead" -> handleKeystore(call, result, op = "read")
+            "keystoreDelete" -> handleKeystore(call, result, op = "delete")
             else -> result.notImplemented()
+        }
+    }
+
+    private fun handleKeystore(call: MethodCall, result: MethodChannel.Result, op: String) {
+        val account = call.argument<String>("account")?.trim()
+        val value = call.argument<String>("value")
+        if (account.isNullOrEmpty() || (op == "write" && value == null)) return result.error("invalid_args", "Missing account or value", null)
+        safHandler.runIo(result) {
+            when (op) {
+                "write" -> run { keystoreHandler.writeSecret(account, value!!); true }
+                "delete" -> keystoreHandler.deleteSecret(account)
+                else -> keystoreHandler.readSecret(account)
+            }
         }
     }
 

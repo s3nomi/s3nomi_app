@@ -75,15 +75,21 @@ abstract final class AndroidSafBridge {
 
   static final Set<VoidCallback> _backgroundExpirationListeners =
       <VoidCallback>{};
-  static bool _incomingMethodHandlerRegistered = false;
 
   static bool get isAndroidPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static void _ensureIncomingMethodCallHandler() {
-    if (_incomingMethodHandlerRegistered) return;
-    _incomingMethodHandlerRegistered = true;
-    channel.setMethodCallHandler(_handleIncomingMethodCall);
+  /// Idempotently (re-)binds the incoming method-call handler whenever at
+  /// least one expiration listener is active. There is deliberately NO
+  /// one-way "registered" latch: after an engine detach/reattach cycle the
+  /// platform-side handler binding is gone, so a latch would permanently
+  /// prevent `onBackgroundTransferExpiring` delivery (`32.11`).
+  static void _syncIncomingMethodCallHandler() {
+    if (_backgroundExpirationListeners.isEmpty) {
+      channel.setMethodCallHandler(null);
+    } else {
+      channel.setMethodCallHandler(_handleIncomingMethodCall);
+    }
   }
 
   static Future<Object?> _handleIncomingMethodCall(MethodCall call) async {
@@ -114,13 +120,16 @@ abstract final class AndroidSafBridge {
   ) {
     _backgroundExpirationListeners.add(listener);
     if (isAndroidPlatform) {
-      _ensureIncomingMethodCallHandler();
+      _syncIncomingMethodCallHandler();
     }
     return () => unregisterBackgroundExpirationListener(listener);
   }
 
   static void unregisterBackgroundExpirationListener(VoidCallback listener) {
     _backgroundExpirationListeners.remove(listener);
+    if (isAndroidPlatform && _backgroundExpirationListeners.isEmpty) {
+      channel.setMethodCallHandler(null);
+    }
   }
 
   /// Queries Android's app-scoped writable Downloads directory at startup and registers
