@@ -157,7 +157,14 @@ void main() {
           message: 'detail for ${code.name}',
         );
         final formattedEn = S3nomiErrorFormatter.format(withDetailErr, en);
-        expect(formattedEn, equals('detail for ${code.name}'));
+        if (code == S3nomiErrorCode.clockSkewed) {
+          // `32.12`: clockSkewed leads with the localized NTP guidance in `en`
+          // too whenever the detail is distinct raw wire text.
+          expect(formattedEn, startsWith(enMsg));
+          expect(formattedEn, contains('detail for ${code.name}'));
+        } else {
+          expect(formattedEn, equals('detail for ${code.name}'));
+        }
 
         for (final entry in locales.entries) {
           if (entry.key == 'en') continue;
@@ -310,6 +317,28 @@ void main() {
           es,
         ),
         equals(es.errorClockSkewed),
+      );
+
+      // `32.12`: raw wire status text must NEVER be the whole user-facing
+      // message in `en` — the localized NTP/valid-credentials guidance leads,
+      // with the raw diagnostic retained in parentheses.
+      final enFormatted = S3nomiErrorFormatter.format(skewed, en);
+      expect(enFormatted, startsWith(en.errorClockSkewed));
+      expect(enFormatted, contains('RequestTimeTooSkewed'));
+      expect(enFormatted, isNot(equals(skewed.message)));
+      final esFormatted = S3nomiErrorFormatter.format(skewed, es);
+      expect(esFormatted, startsWith(es.errorClockSkewed));
+      expect(esFormatted, contains('RequestTimeTooSkewed'));
+      // Non-raw, already-actionable details still pass through verbatim in `en`.
+      expect(
+        S3nomiErrorFormatter.format(
+          const S3nomiError(
+            code: S3nomiErrorCode.internal,
+            message: 'local cache write failed',
+          ),
+          en,
+        ),
+        equals('local cache write failed'),
       );
     });
 

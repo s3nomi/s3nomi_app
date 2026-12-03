@@ -8,6 +8,9 @@ import 'package:s3nomi_app/src/constants/widget_keys.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/transfers/explorer_transfer_controller.dart';
+import 'package:s3nomi_app/src/transfers/folder_upload_coordinator.dart';
+import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
@@ -1141,5 +1144,245 @@ void main() {
       S3NomiSession.releaseTransferGroup(transferGroupId: 'grp_lock_check');
       S3NomiSession.releaseTransferGroup(transferGroupId: 'grp_forget_check');
     });
+  });
+
+  group('Completion-Counted Catalog Refreshes & Monotonic Throttles (32.12)', () {
+    ExplorerTransferHost buildHost(
+      S3NomiSession session, {
+      required void Function() refreshLocalState,
+    }) {
+      return ExplorerTransferHost(
+        getSession: () => session,
+        getBucketSwitchGeneration: () => 0,
+        getCurrentPrefix: () => '',
+        setCurrentPrefixRaw: (_) {},
+        getSubfolders: () => const <String>[],
+        getFastMode: () => true,
+        getSyncInProgress: () => false,
+        getMaxWorkers: () => 4,
+        isMounted: () => true,
+        isSameBucketSession: (_, _) => true,
+        refreshLocalState: refreshLocalState,
+        loadStateFromRust: ({bool syncGateway = true}) async {},
+        syncRemotePrefixIntoSession: (_, _) async {},
+      );
+    }
+
+    test('PosixIsolateUploadSource.uploadFiles refreshes the catalog '
+        'unconditionally even when the pool settles with zero successes '
+        '(empty plan / all-error paths)', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'upload_final_flush_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final cfg = mockServer.config(passphrase: 'FinalFlushPass!2026');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      await session.warmVaultKey();
+
+      final ctrl = ExplorerTransferController();
+      addTearDown(ctrl.dispose);
+      var refreshCount = 0;
+      final host = buildHost(session, refreshLocalState: () => refreshCount++);
+      final singleService = SingleFileTransferService(
+        host: host,
+        controller: ctrl,
+      );
+      final source = PosixIsolateUploadSource(
+        dirPath: tempDir.path,
+        baseDirName: 'upload_final_flush_',
+        singleFileService: singleService,
+        customPoolRunner:
+            ({
+              required config,
+              required bucket,
+              required derivedVaultKey,
+              required filePaths,
+              required fileKeys,
+              required emptyFolderKeys,
+              required isFastMode,
+              required maxUploadWorkers,
+              required registerCancel,
+              required unregisterCancel,
+              required shouldAbort,
+              required onMessage,
+            }) async {
+              // Emits nothing (simulates a pool that settled with zero
+              // `'success'` messages — e.g. every file errored upstream).
+              return true;
+            },
+      );
+
+      final plan = await source.scan(
+        cleanPrefix: '',
+        rootFolderKey: 'upload_final_flush_/',
+        isActiveBucketSession: () => true,
+      );
+      expect(plan, isNotNull);
+
+      final ctx = FolderUploadExecutionContext(
+        host: host,
+        controller: ctrl,
+        bucket: session.currentBucket(),
+        bucketGen: 0,
+        cleanPrefix: '',
+        rootFolderKey: 'upload_final_flush_/',
+        fastMode: true,
+        maxUploadWorkers: 4,
+        folderItemMap: <String, UploadingFolderItem>{},
+      );
+      final outcome = await source.uploadFiles(ctx);
+      expect(outcome.uploadedCount, equals(0));
+      expect(
+        refreshCount,
+        greaterThanOrEqualTo(1),
+        reason:
+            'final catalog refresh must run unconditionally after the pool, '
+            'even with zero settled successes (32.12)',
+      );
+    });
+
+    test(
+      'PosixIsolateUploadSource.uploadFiles counts settled worker '
+      'messages (out-of-order completions) and records every success',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('upload_settled_');
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        final cfg = mockServer.config(passphrase: 'SettledPass!2026');
+        final session = S3NomiSession(config: cfg);
+        addTearDown(session.dispose);
+        await session.warmVaultKey();
+
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+        var refreshCount = 0;
+        final host = buildHost(
+          session,
+          refreshLocalState: () => refreshCount++,
+        );
+        final singleService = SingleFileTransferService(
+          host: host,
+          controller: ctrl,
+        );
+
+        const fileNames = ['a.txt', 'b.txt', 'c.txt'];
+        const keys = [
+          'upload_settled_/a.txt',
+          'upload_settled_/b.txt',
+          'upload_settled_/c.txt',
+        ];
+        for (final name in fileNames) {
+          File('${tempDir.path}/$name').writeAsStringSync('content!');
+        }
+        final source = PosixIsolateUploadSource(
+          dirPath: tempDir.path,
+          baseDirName: 'upload_settled_',
+          singleFileService: singleService,
+          customPoolRunner:
+              ({
+                required config,
+                required bucket,
+                required derivedVaultKey,
+                required filePaths,
+                required fileKeys,
+                required emptyFolderKeys,
+                required isFastMode,
+                required maxUploadWorkers,
+                required registerCancel,
+                required unregisterCancel,
+                required shouldAbort,
+                required onMessage,
+              }) async {
+                // Completions arrive in REVERSE dispatch order: the last
+                // dispatched file finishes FIRST, so any `idx == length - 1`
+                // dispatch-index gate would fire the "final" refresh too early.
+                for (final key in keys.reversed) {
+                  onMessage(
+                    {
+                      'type': 'success',
+                      'key': key,
+                      'sizeBytes': 8,
+                      'lastModifiedEpochMs': 1700000000000,
+                      'dataMap': 'spooled',
+                      'batchOffset': 0,
+                      'fileLength': 8,
+                    },
+                    () {},
+                    () => true,
+                  );
+                }
+                onMessage(
+                  {'type': 'done', 'cancelled': false},
+                  () {},
+                  () => true,
+                );
+                return true;
+              },
+        );
+
+        // Seed the private scan state via a real scan of an empty dir, then
+        // drive uploadFiles through the custom pool runner above.
+        final plan = await source.scan(
+          cleanPrefix: '',
+          rootFolderKey: 'upload_settled_/',
+          isActiveBucketSession: () => true,
+        );
+        expect(plan, isNotNull);
+
+        final rootItem = UploadingFolderItem(
+          key: 'upload_settled_/',
+          totalFiles: keys.length,
+          completedFiles: 0,
+          progress: 0.0,
+          phase: FolderTransferPhase.inProgress,
+          targetFolderName: 'upload_settled_',
+        );
+        final folderItemMap = <String, UploadingFolderItem>{
+          'upload_settled_/': rootItem,
+        };
+        ctrl.mutate(() => ctrl.uploadingFolders.add(rootItem));
+        final ctx = FolderUploadExecutionContext(
+          host: host,
+          controller: ctrl,
+          bucket: session.currentBucket(),
+          bucketGen: 0,
+          cleanPrefix: '',
+          rootFolderKey: 'upload_settled_/',
+          fastMode: true,
+          maxUploadWorkers: 4,
+          folderItemMap: folderItemMap,
+        );
+        final outcome = await source.uploadFiles(ctx);
+        expect(outcome.uploadedCount, equals(keys.length));
+        expect(
+          refreshCount,
+          greaterThanOrEqualTo(1),
+          reason: 'done + unconditional finally flush must sync the catalog',
+        );
+        for (final key in keys) {
+          expect(
+            session.getObjectMetadata(key: key),
+            isNotNull,
+            reason: 'reverse-order success for $key must be recorded',
+          );
+        }
+        expect(
+          ctrl.uploadingFolders.any(
+            (item) =>
+                item.key == 'upload_settled_/' &&
+                item.completedFiles == keys.length,
+          ),
+          isTrue,
+          reason:
+              'reverse-order completions must all count toward the root item',
+        );
+      },
+    );
   });
 }

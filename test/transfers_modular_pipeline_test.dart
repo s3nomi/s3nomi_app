@@ -130,6 +130,81 @@ void main() {
         expect(isSafeDownloadRelativePath('./local.bin'), isFalse);
       });
 
+      test('collectCatalogObjectsUnderPrefix / collectCatalogKeysUnderPrefixForDelete walk the sorted index recursively without listObjects clones (32.12)', () {
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'prefix-walk-bucket'),
+        );
+        addTearDown(session.dispose);
+
+        ObjectMetadata meta(String key) => ObjectMetadata(
+          key: key,
+          sizeBytes: BigInt.from(4),
+          lastModifiedEpochMs: 7,
+          dataMap: 'autonomi://$key',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(4),
+        );
+        session.addObjectsBatch(
+          items: [
+            meta('docs/'),
+            meta('docs/a.txt'),
+            meta('docs/sub/'),
+            meta('docs/sub/deep.txt'),
+            meta('docs/sub/empty/'),
+            meta('docs/other/'),
+            meta('docs/other/nested/'),
+            meta('docs/other/nested/b.bin'),
+            meta('docs/../evil.txt'),
+            meta('outside/x.txt'),
+          ],
+        );
+
+        final discovered = collectCatalogObjectsUnderPrefix(
+          session,
+          normalizedPrefix: 'docs/',
+        );
+        expect(
+          discovered.files.map((o) => o.key).toSet(),
+          equals({
+            'docs/a.txt',
+            'docs/sub/deep.txt',
+            'docs/other/nested/b.bin',
+          }),
+        );
+        expect(
+          discovered.emptySubdirs.toSet(),
+          equals({'sub/', 'other/', 'other/nested/', 'sub/empty/'}),
+        );
+
+        final deleteKeys = collectCatalogKeysUnderPrefixForDelete(
+          session,
+          normalizedPrefix: 'docs/',
+        );
+        expect(
+          deleteKeys.toSet(),
+          equals({
+            'docs/a.txt',
+            'docs/sub/',
+            'docs/other/',
+            'docs/sub/deep.txt',
+            'docs/sub/empty/',
+            'docs/other/nested/',
+            'docs/other/nested/b.bin',
+          }),
+        );
+        expect(deleteKeys.any((k) => k.contains('..')), isFalse);
+        expect(deleteKeys.any((k) => k.startsWith('outside/')), isFalse);
+
+        // Empty prefix walk yields nothing for a missing subtree.
+        expect(
+          collectCatalogObjectsUnderPrefix(
+            session,
+            normalizedPrefix: 'missing/',
+          ).files,
+          isEmpty,
+        );
+      });
+
       test('runUploadWorkerBatchSlice scrubs short/valid derivedKey, batches successes, flushes before >=256KiB files, and halts on cancellation or 50 errors', () async {
         final shortKey = Uint8List.fromList(List<int>.filled(16, 0xAA));
         final shortEvents = <Map<String, dynamic>>[];
@@ -466,221 +541,253 @@ void main() {
     },
   );
 
-  group(
-    'ExplorerTransferController Progress Isolation, Overlap Guards & Feedback',
-    () {
-      test('isolates in-place progress ticks from structural rebuilds, enforces overlap guards, and disambiguates reserved target dirs', () {
-        final ctrl = ExplorerTransferController();
-        addTearDown(ctrl.dispose);
+  group('ExplorerTransferController Progress Isolation, Overlap Guards & Feedback', () {
+    test('isolates in-place progress ticks from structural rebuilds, enforces overlap guards, and disambiguates reserved target dirs', () {
+      final ctrl = ExplorerTransferController();
+      addTearDown(ctrl.dispose);
 
-        int structuralCount = 0, progressCount = 0;
-        ctrl.addListener(() => structuralCount++);
-        ctrl.progressListenable.addListener(() => progressCount++);
+      int structuralCount = 0, progressCount = 0;
+      ctrl.addListener(() => structuralCount++);
+      ctrl.progressListenable.addListener(() => progressCount++);
 
-        ctrl.recordRenderedStructure();
-        final item = UploadingFolderItem(
-          key: 'project/',
-          totalFiles: 2,
-          phase: FolderTransferPhase.inProgress,
-        );
+      ctrl.recordRenderedStructure();
+      final item = UploadingFolderItem(
+        key: 'project/',
+        totalFiles: 2,
+        phase: FolderTransferPhase.inProgress,
+      );
 
-        ctrl.mutate(() => ctrl.uploadingFolders.add(item));
-        expect(structuralCount, equals(1));
-        expect(progressCount, equals(1));
-        ctrl.recordRenderedStructure();
+      ctrl.mutate(() => ctrl.uploadingFolders.add(item));
+      expect(structuralCount, equals(1));
+      expect(progressCount, equals(1));
+      ctrl.recordRenderedStructure();
 
-        ctrl.mutate(() {
-          item.completedFiles = 1;
-          item.progress = 0.5;
-        });
-        expect(structuralCount, equals(1));
-        expect(progressCount, equals(2));
-
-        expect(ctrl.hasAnyOverlappingFolderTransfer('project/sub/'), isTrue);
-        expect(ctrl.hasAnyOverlappingFolderTransfer('project_v2/'), isFalse);
-        expect(ctrl.hasAnyActiveObjectTransfer('project/sub/doc.txt'), isTrue);
-        expect(ctrl.hasAnyActiveObjectTransfer('project_v2/doc.txt'), isFalse);
-
-        final tempDir = Directory.systemTemp.createTempSync('s3nomi_res_dir_');
-        addTearDown(() {
-          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-        });
-        final existingForeign = Directory('${tempDir.path}/reports')
-          ..createSync();
-        ctrl.downloadedTargetDirOwners[existingForeign.path] =
-            'bucket-a::team1/reports/';
-
-        final sameOwnerDir = ctrl.reserveDownloadTargetDirectory(
-          selectedDirectory: tempDir.path,
-          folderDirName: 'reports',
-          ownerKey: 'bucket-a::team1/reports/',
-        );
-        expect(sameOwnerDir, equals('${tempDir.path}/reports'));
-
-        final secondDir = ctrl.reserveDownloadTargetDirectory(
-          selectedDirectory: tempDir.path,
-          folderDirName: 'reports',
-          ownerKey: 'bucket-a::team2/reports/',
-        );
-        expect(secondDir, equals('${tempDir.path}/reports (1)'));
+      ctrl.mutate(() {
+        item.completedFiles = 1;
+        item.progress = 0.5;
       });
+      expect(structuralCount, equals(1));
+      expect(progressCount, equals(2));
 
-      test('reserveDownloadTargetDirectory prunes deleted dirs and bounds '
-          'downloadedTargetDirOwners with an LRU cap (32.7)', () {
+      expect(ctrl.hasAnyOverlappingFolderTransfer('project/sub/'), isTrue);
+      expect(ctrl.hasAnyOverlappingFolderTransfer('project_v2/'), isFalse);
+      expect(ctrl.hasAnyActiveObjectTransfer('project/sub/doc.txt'), isTrue);
+      expect(ctrl.hasAnyActiveObjectTransfer('project_v2/doc.txt'), isFalse);
+
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_res_dir_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final existingForeign = Directory('${tempDir.path}/reports')
+        ..createSync();
+      ctrl.downloadedTargetDirOwners[existingForeign.path] =
+          'bucket-a::team1/reports/';
+
+      final sameOwnerDir = ctrl.reserveDownloadTargetDirectory(
+        selectedDirectory: tempDir.path,
+        folderDirName: 'reports',
+        ownerKey: 'bucket-a::team1/reports/',
+      );
+      expect(sameOwnerDir, equals('${tempDir.path}/reports'));
+
+      final secondDir = ctrl.reserveDownloadTargetDirectory(
+        selectedDirectory: tempDir.path,
+        folderDirName: 'reports',
+        ownerKey: 'bucket-a::team2/reports/',
+      );
+      expect(secondDir, equals('${tempDir.path}/reports (1)'));
+    });
+
+    test(
+      'reserveDownloadTargetDirectory enforces pure in-memory true-LRU '
+      'promotion & bounded cap with zero UI-thread stat() syscalls (32.12)',
+      () {
         final ctrl = ExplorerTransferController();
         addTearDown(ctrl.dispose);
 
         const cap = ExplorerTransferController.maxDownloadedTargetDirOwners;
 
-        // 1. Ownership entries for directories deleted out from under the
-        //    explorer are evicted on the next reservation.
-        final tempDir = Directory.systemTemp.createTempSync('s3nomi_lru_');
-        addTearDown(() {
-          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-        });
-        final deletedDir = '${tempDir.path}/gone_folder';
-        ctrl.downloadedTargetDirOwners[deletedDir] = 'bucket-a::stale/gone/';
+        // 1. True-LRU promotion: touching an existing key via
+        //    `reserveDownloadTargetDirectory` / `touchDownloadedTargetDirOwner`
+        //    moves it to the most-recently-used tail so it survives eviction
+        //    while an untouched older key is evicted first.
+        ctrl.recordDownloadedTargetDirOwner(
+          '/virtual/dir_promoted',
+          'bucket-a::promoted/',
+        );
+        ctrl.recordDownloadedTargetDirOwner(
+          '/virtual/dir_older',
+          'bucket-a::older/',
+        );
         ctrl.reserveDownloadTargetDirectory(
-          selectedDirectory: tempDir.path,
-          folderDirName: 'fresh',
-          ownerKey: 'bucket-a::fresh/',
+          selectedDirectory: '/virtual',
+          folderDirName: 'dir_promoted',
+          ownerKey: 'bucket-a::promoted/',
         );
         expect(
-          ctrl.downloadedTargetDirOwners.containsKey(deletedDir),
-          isFalse,
-          reason: 'deleted target dir ownership must be pruned',
+          ctrl.downloadedTargetDirOwners.keys.last,
+          equals('/virtual/dir_promoted'),
+          reason: 'reserve must promote the existing key (remove + re-insert)',
+        );
+        ctrl.touchDownloadedTargetDirOwner('/virtual/dir_promoted');
+        expect(
+          ctrl.downloadedTargetDirOwners.keys.last,
+          equals('/virtual/dir_promoted'),
         );
 
-        // 2. Bounded LRU cap: oldest entries are evicted first, newest kept.
-        for (var i = 0; i < cap + 10; i++) {
-          ctrl.downloadedTargetDirOwners['/virtual/dir_$i'] =
-              'bucket-a::owner/$i/';
+        // 2. Bounded true-LRU cap: eviction happens BEFORE insertion so the
+        //    map never exceeds `cap`, least-recently-used entries evict first,
+        //    and promoted entries survive.
+        for (var i = 0; i < cap; i++) {
+          ctrl.recordDownloadedTargetDirOwner(
+            '/virtual/lru_$i',
+            'bucket-a::owner/$i/',
+          );
         }
-        final reserved = ctrl.reserveDownloadTargetDirectory(
-          selectedDirectory: '/virtual/selected',
-          folderDirName: 'newest',
-          ownerKey: 'bucket-a::newest/',
-          directoryExistsSync: (path) => path.startsWith('/virtual/'),
+        expect(ctrl.downloadedTargetDirOwners.length, equals(cap));
+        // Promote the oldest key so it must survive the next insertion.
+        ctrl.touchDownloadedTargetDirOwner('/virtual/lru_0');
+        ctrl.recordDownloadedTargetDirOwner(
+          '/virtual/lru_new',
+          'bucket-a::owner/new/',
         );
-        expect(reserved, equals('/virtual/selected/newest'));
         expect(
           ctrl.downloadedTargetDirOwners.length,
           lessThanOrEqualTo(cap),
           reason: 'downloadedTargetDirOwners must stay bounded by the LRU cap',
         );
         expect(
-          ctrl.downloadedTargetDirOwners.containsKey('/virtual/dir_0'),
+          ctrl.downloadedTargetDirOwners.containsKey('/virtual/lru_1'),
           isFalse,
-          reason: 'oldest ownership entry must be evicted first',
+          reason: 'least-recently-used entry must be evicted first',
         );
         expect(
-          ctrl.downloadedTargetDirOwners.containsKey('/virtual/dir_${cap + 9}'),
+          ctrl.downloadedTargetDirOwners.containsKey('/virtual/lru_0'),
           isTrue,
-          reason: 'newest ownership entry must survive LRU eviction',
+          reason:
+              'promoted entry must survive LRU eviction (true LRU, not FIFO)',
         );
-      });
+        expect(
+          ctrl.downloadedTargetDirOwners.containsKey('/virtual/lru_new'),
+          isTrue,
+          reason: 'newest entry must be retained',
+        );
 
-      testWidgets(
-        'completeFolderDownloadWithFeedback renders all 4 outcome states in EN & ES at 2.0x text scale and cleans up after 2500ms',
-        (tester) async {
-          final ctrl = ExplorerTransferController();
-          addTearDown(ctrl.dispose);
+        // 3. Foreign-owner collision disambiguation stays purely in-memory
+        //    (no `directoryExistsSync` parameter / stat syscalls).
+        ctrl.recordDownloadedTargetDirOwner(
+          '/virtual/selected/reports',
+          'bucket-a::team1/reports/',
+        );
+        final secondDir = ctrl.reserveDownloadTargetDirectory(
+          selectedDirectory: '/virtual/selected',
+          folderDirName: 'reports',
+          ownerKey: 'bucket-a::team2/reports/',
+        );
+        expect(secondDir, equals('/virtual/selected/reports (1)'));
+      },
+    );
 
-          for (final locale in const [Locale('en'), Locale('es')]) {
-            late BuildContext hostCtx;
-            await tester.pumpWidget(
-              _TestHost(
-                locale: locale,
-                textScale: 2.0,
-                builder: (ctx) {
-                  hostCtx = ctx;
-                  return const SizedBox.expand();
-                },
-              ),
-            );
+    testWidgets(
+      'completeFolderDownloadWithFeedback renders all 4 outcome states in EN & ES at 2.0x text scale and cleans up after 2500ms',
+      (tester) async {
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+
+        for (final locale in const [Locale('en'), Locale('es')]) {
+          late BuildContext hostCtx;
+          await tester.pumpWidget(
+            _TestHost(
+              locale: locale,
+              textScale: 2.0,
+              builder: (ctx) {
+                hostCtx = ctx;
+                return const SizedBox.expand();
+              },
+            ),
+          );
+          ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+          await tester.pumpAndSettle();
+
+          // 1. Partial warning (downloaded > 0 && failed > 0)
+          final partialItem = DownloadingFolderItem(key: 'docs/');
+          ctrl.downloadingFolders.add(partialItem);
+          ctrl.completeFolderDownloadWithFeedback(
+            hostCtx,
+            downloadItem: partialItem,
+            folderDirName: 'docs',
+            targetLabel: '/tmp/docs',
+            downloadedFiles: 2,
+            failedFiles: 1,
+            lastError: const S3nomiError(
+              code: S3nomiErrorCode.rateLimited,
+              message: 'SlowDown',
+            ),
+            isExplorerMounted: () => true,
+          );
+          await tester.pump();
+          expect(
+            find.byKey(AppKeys.snackbarDownloadFolderWarning),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+          await tester.pump(const Duration(milliseconds: 2600));
+          expect(ctrl.downloadingFolders, isEmpty);
+
+          // 2. Total failure (downloaded == 0 && failed > 0)
+          ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+          await tester.pumpAndSettle();
+          final failedItem = DownloadingFolderItem(key: 'broken/');
+          ctrl.downloadingFolders.add(failedItem);
+          ctrl.completeFolderDownloadWithFeedback(
+            hostCtx,
+            downloadItem: failedItem,
+            folderDirName: 'broken',
+            targetLabel: '/tmp/broken',
+            downloadedFiles: 0,
+            failedFiles: 2,
+            lastError: 'AccessDenied',
+            lastErrorCode: S3nomiErrorCode.authFailed,
+            isExplorerMounted: () => true,
+          );
+          await tester.pump();
+          expect(
+            find.byKey(AppKeys.snackbarDownloadFolderFailed),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+          await tester.pump(const Duration(milliseconds: 2600));
+          expect(ctrl.downloadingFolders, isEmpty);
+
+          // 3. Full success (downloaded > 0 && failed == 0) & 4. Empty folder (0 && 0)
+          for (final dlCount in [1, 0]) {
             ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
             await tester.pumpAndSettle();
-
-            // 1. Partial warning (downloaded > 0 && failed > 0)
-            final partialItem = DownloadingFolderItem(key: 'docs/');
-            ctrl.downloadingFolders.add(partialItem);
+            final okItem = DownloadingFolderItem(key: 'ok_$dlCount/');
+            ctrl.downloadingFolders.add(okItem);
             ctrl.completeFolderDownloadWithFeedback(
               hostCtx,
-              downloadItem: partialItem,
-              folderDirName: 'docs',
-              targetLabel: '/tmp/docs',
-              downloadedFiles: 2,
-              failedFiles: 1,
-              lastError: const S3nomiError(
-                code: S3nomiErrorCode.rateLimited,
-                message: 'SlowDown',
-              ),
+              downloadItem: okItem,
+              folderDirName: 'ok_$dlCount',
+              targetLabel: '/tmp/ok_$dlCount',
+              downloadedFiles: dlCount,
+              failedFiles: 0,
+              lastError: null,
               isExplorerMounted: () => true,
             );
             await tester.pump();
             expect(
-              find.byKey(AppKeys.snackbarDownloadFolderWarning),
+              find.byKey(AppKeys.snackbarDownloadFolderSuccess),
               findsOneWidget,
             );
             expect(tester.takeException(), isNull);
             await tester.pump(const Duration(milliseconds: 2600));
             expect(ctrl.downloadingFolders, isEmpty);
-
-            // 2. Total failure (downloaded == 0 && failed > 0)
-            ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
-            await tester.pumpAndSettle();
-            final failedItem = DownloadingFolderItem(key: 'broken/');
-            ctrl.downloadingFolders.add(failedItem);
-            ctrl.completeFolderDownloadWithFeedback(
-              hostCtx,
-              downloadItem: failedItem,
-              folderDirName: 'broken',
-              targetLabel: '/tmp/broken',
-              downloadedFiles: 0,
-              failedFiles: 2,
-              lastError: 'AccessDenied',
-              lastErrorCode: S3nomiErrorCode.authFailed,
-              isExplorerMounted: () => true,
-            );
-            await tester.pump();
-            expect(
-              find.byKey(AppKeys.snackbarDownloadFolderFailed),
-              findsOneWidget,
-            );
-            expect(tester.takeException(), isNull);
-            await tester.pump(const Duration(milliseconds: 2600));
-            expect(ctrl.downloadingFolders, isEmpty);
-
-            // 3. Full success (downloaded > 0 && failed == 0) & 4. Empty folder (0 && 0)
-            for (final dlCount in [1, 0]) {
-              ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
-              await tester.pumpAndSettle();
-              final okItem = DownloadingFolderItem(key: 'ok_$dlCount/');
-              ctrl.downloadingFolders.add(okItem);
-              ctrl.completeFolderDownloadWithFeedback(
-                hostCtx,
-                downloadItem: okItem,
-                folderDirName: 'ok_$dlCount',
-                targetLabel: '/tmp/ok_$dlCount',
-                downloadedFiles: dlCount,
-                failedFiles: 0,
-                lastError: null,
-                isExplorerMounted: () => true,
-              );
-              await tester.pump();
-              expect(
-                find.byKey(AppKeys.snackbarDownloadFolderSuccess),
-                findsOneWidget,
-              );
-              expect(tester.takeException(), isNull);
-              await tester.pump(const Duration(milliseconds: 2600));
-              expect(ctrl.downloadingFolders, isEmpty);
-            }
           }
-        },
-      );
-    },
-  );
+        }
+      },
+    );
+  });
 
   group('Folder Upload/Download Coordinators & SingleFileTransferService', () {
     testWidgets(

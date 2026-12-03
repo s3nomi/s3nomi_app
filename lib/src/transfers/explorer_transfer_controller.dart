@@ -9,7 +9,6 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/background_transfer_keepalive.dart';
-import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 
 /// Shared view-state adapter passed once to [SingleFileTransferService],
@@ -307,26 +306,41 @@ class ExplorerTransferController extends ChangeNotifier {
         deletingFolders.any((d) => doesKeyFallUnderPrefix(clean, d.key));
   }
 
+  /// Pure in-memory `O(1)` true-LRU promotion (`32.12`): re-inserting the key
+  /// at the tail of the insertion-ordered [LinkedHashMap] marks it most
+  /// recently used. Never touches the filesystem.
+  void touchDownloadedTargetDirOwner(String dir) {
+    final owner = downloadedTargetDirOwners.remove(dir);
+    if (owner != null) {
+      downloadedTargetDirOwners[dir] = owner;
+    }
+  }
+
+  /// Records ownership of a reserved download target directory with true-LRU
+  /// promotion and a hard bounded cap (`32.12`): evicts the least-recently-used
+  /// `keys.first` while `length >= [maxDownloadedTargetDirOwners]` BEFORE
+  /// insertion so the map never exceeds the cap, and zero synchronous
+  /// filesystem syscalls run on the UI isolate.
+  void recordDownloadedTargetDirOwner(String dir, String ownerKey) {
+    downloadedTargetDirOwners.remove(dir);
+    while (downloadedTargetDirOwners.length >= maxDownloadedTargetDirOwners) {
+      final oldest = downloadedTargetDirOwners.keys.firstOrNull;
+      if (oldest == null) break;
+      downloadedTargetDirOwners.remove(oldest);
+    }
+    downloadedTargetDirOwners[dir] = ownerKey;
+  }
+
   String reserveDownloadTargetDirectory({
     required String selectedDirectory,
     required String folderDirName,
     required String ownerKey,
-    bool Function(String path) directoryExistsSync = localDirectoryExistsSync,
   }) {
-    // Evict ownership entries for directories deleted out from under the explorer and
-    // enforce a bounded LRU cap so the map never grows monotonically (`32.7`). Dart `Map`
-    // iteration follows insertion order, so dropping the leading keys evicts the oldest.
-    downloadedTargetDirOwners.removeWhere(
-      (path, _) => path != selectedDirectory && !directoryExistsSync(path),
-    );
-    if (downloadedTargetDirOwners.length > maxDownloadedTargetDirOwners) {
-      final excess =
-          downloadedTargetDirOwners.length - maxDownloadedTargetDirOwners;
-      final oldest = downloadedTargetDirOwners.keys.take(excess).toList();
-      for (final key in oldest) {
-        downloadedTargetDirOwners.remove(key);
-      }
-    }
+    // `32.12`: purely in-memory collision disambiguation — the previous
+    // implementation ran up to `512` synchronous `stat()` syscalls
+    // (`directoryExistsSync`) on Flutter's UI thread. Ownership staleness is
+    // now handled exclusively by the bounded true-LRU eviction in
+    // [recordDownloadedTargetDirOwner].
     var target = folderDirName.isNotEmpty
         ? '$selectedDirectory/$folderDirName'
         : selectedDirectory;
@@ -334,12 +348,12 @@ class ExplorerTransferController extends ChangeNotifier {
       var counter = 1;
       while (reservedDownloadTargetDirs.contains(target) ||
           (downloadedTargetDirOwners.containsKey(target) &&
-              downloadedTargetDirOwners[target] != ownerKey &&
-              directoryExistsSync(target))) {
+              downloadedTargetDirOwners[target] != ownerKey)) {
         target = '$selectedDirectory/$folderDirName ($counter)';
         counter++;
       }
     }
+    touchDownloadedTargetDirOwner(target);
     reservedDownloadTargetDirs.add(target);
     return target;
   }

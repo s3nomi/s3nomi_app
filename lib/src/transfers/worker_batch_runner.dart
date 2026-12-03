@@ -50,6 +50,86 @@ Map<String, int> buildFolderFileCountMap(
 bool isSafeDownloadRelativePath(String relPath) =>
     !relPath.replaceAll('\\', '/').split('/').any((s) => s == '.' || s == '..');
 
+/// `32.12`: recursive prefix walk over the session's sorted catalog index via
+/// `O(S log N + F)` `listFoldersAndFiles(prefix:)` seeks, replacing the `O(N)`
+/// UI-thread full-bucket `listObjects()` clones in folder download discovery
+/// and folder deletion. Only the active bucket's index is consulted, which is
+/// exactly the bucket both callers pin with `isSameBucketSession(bucket, gen)`
+/// (`session.currentBucket() == bucket`).
+///
+/// Returns every file [ObjectMetadata] under [normalizedPrefix] (with `key`
+/// rewritten to the full catalog key) plus the relative paths of empty
+/// subdirectory markers (subfolders whose subtree contains no files).
+({List<ObjectMetadata> files, List<String> emptySubdirs})
+collectCatalogObjectsUnderPrefix(
+  S3NomiSession session, {
+  required String normalizedPrefix,
+}) {
+  final files = <ObjectMetadata>[];
+  final emptySubdirs = <String>[];
+  final stack = <({String absPrefix, String relPrefix})>[
+    (absPrefix: normalizedPrefix, relPrefix: ''),
+  ];
+  while (stack.isNotEmpty) {
+    final frame = stack.removeLast();
+    final listing = session.listFoldersAndFiles(prefix: frame.absPrefix);
+    for (final file in listing.files) {
+      if (file.key.length <= frame.absPrefix.length) continue;
+      final rel =
+          '${frame.relPrefix}${file.key.substring(frame.absPrefix.length)}';
+      if (!isSafeDownloadRelativePath(rel)) continue;
+      files.add(file);
+    }
+    for (final sub in listing.subfolders) {
+      if (sub.length <= frame.absPrefix.length) continue;
+      final rel = '${frame.relPrefix}${sub.substring(frame.absPrefix.length)}';
+      if (!isSafeDownloadRelativePath(rel)) continue;
+      // Preserve the pre-`32.12` semantics: every directory marker under the
+      // prefix (empty or not) is reported so sinks recreate the full tree;
+      // creating a non-empty directory is a no-op for all sinks.
+      emptySubdirs.add(rel);
+      final child = session.listFoldersAndFiles(prefix: sub);
+      if (child.files.isNotEmpty || child.subfolders.isNotEmpty) {
+        stack.add((absPrefix: sub, relPrefix: rel));
+      }
+    }
+  }
+  return (files: files, emptySubdirs: emptySubdirs);
+}
+
+/// `32.12`: full key list for a recursive folder delete — every file under
+/// [normalizedPrefix] plus every subfolder marker path inside it (deleting a
+/// marker key that does not exist is a harmless idempotent S3 `DELETE`).
+List<String> collectCatalogKeysUnderPrefixForDelete(
+  S3NomiSession session, {
+  required String normalizedPrefix,
+}) {
+  final keys = <String>[];
+  final stack = <String>[normalizedPrefix];
+  final seenSubfolders = <String>{};
+  while (stack.isNotEmpty) {
+    final absPrefix = stack.removeLast();
+    final listing = session.listFoldersAndFiles(prefix: absPrefix);
+    for (final file in listing.files) {
+      if (file.key.length <= absPrefix.length) continue;
+      if (!isSafeDownloadRelativePath(file.key.substring(absPrefix.length))) {
+        continue;
+      }
+      keys.add(file.key);
+    }
+    for (final sub in listing.subfolders) {
+      if (sub.length <= absPrefix.length) continue;
+      if (!isSafeDownloadRelativePath(sub.substring(absPrefix.length))) {
+        continue;
+      }
+      if (!seenSubfolders.add(sub)) continue;
+      keys.add(sub);
+      stack.add(sub);
+    }
+  }
+  return keys;
+}
+
 DirectoryScanResult buildDirectoryScanResult({
   required DirectoryScanArgs args,
   required bool Function(String cleanDirPath) dirExists,

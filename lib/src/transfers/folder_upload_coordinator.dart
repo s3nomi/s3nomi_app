@@ -147,8 +147,17 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
   );
   final opSession = scoped.session;
 
-  int uploadedCount = 0, spooledCount = 0, errorCount = 0, lastUiUpdateMs = 0;
+  int uploadedCount = 0, spooledCount = 0, errorCount = 0;
+  // `32.12`: monotonic throttles (`Stopwatch`) replace wall-clock
+  // `DateTime.now()` so NTP corrections / clock skew can never stall or
+  // accelerate the 80ms UI / 220ms catalog refresh windows, and a shared
+  // completion counter (`settledEntries`) replaces the dispatch-index
+  // `i == entries.length - 1` gate — with 4 concurrent workers the last
+  // dispatched entry is NOT necessarily the last to finish.
+  final throttleWatch = Stopwatch()..start();
+  int lastUiUpdateMs = 0;
   int lastCatalogRefreshMs = 0;
+  int settledEntries = 0;
   Object? lastError;
   bool isCancelled = false;
 
@@ -242,19 +251,20 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
               );
             }
 
-            final now = DateTime.now().millisecondsSinceEpoch;
-            if (forceNotify ||
-                now - lastUiUpdateMs >= 80 ||
-                i == entries.length - 1) {
+            settledEntries++;
+            final now = throttleWatch.elapsedMilliseconds;
+            final allSettled = settledEntries >= entries.length;
+            if (forceNotify || now - lastUiUpdateMs >= 80 || allSettled) {
               lastUiUpdateMs = now;
               if (ctx.isMounted && ctx.isSameBucket) {
                 ctx.controller.mutate(() {});
                 // Separate high-frequency transfer progress ticks (80ms `mutate`)
-                // from full `refreshLocalState()` catalog rebuilds (`32.5`): the
-                // Rust-side catalog rebuild runs at most every 220ms, plus a
-                // guaranteed final flush on the last entry.
-                if (i == entries.length - 1 ||
-                    now - lastCatalogRefreshMs >= 220) {
+                // from full `refreshLocalState()` catalog rebuilds (`32.5`, `32.12`):
+                // the Rust-side catalog rebuild runs at most every 220ms (monotonic
+                // `Stopwatch`), plus a guaranteed final flush once EVERY entry has
+                // settled across all concurrent workers (completion-counted, not
+                // dispatch-index counted).
+                if (allSettled || now - lastCatalogRefreshMs >= 220) {
                   lastCatalogRefreshMs = now;
                   ctx.host.refreshLocalState();
                 }
@@ -298,6 +308,13 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
           errorCount++;
         }
       }
+    }
+    // `32.12`: unconditional final catalog refresh after the worker pool AND
+    // the `emptyFolderKeys` loop complete — errors (`'file_error'`), early
+    // worker exits, or cancellation must never skip the final sync of the
+    // Rust-side catalog with what actually landed on the gateway.
+    if (ctx.isMounted && ctx.isSameBucket) {
+      ctx.host.refreshLocalState();
     }
     return FolderUploadBatchOutcome(
       uploadedCount: uploadedCount,
@@ -411,7 +428,14 @@ class PosixIsolateUploadSource implements UploadFolderSource {
 
     int uploadedCount = 0, spooledCount = 0, errorCount = 0;
     bool anyCancelled = false;
+    // `32.12`: monotonic `Stopwatch` throttles (immune to wall-clock jumps)
+    // and a shared completion counter (`settledWorkerMsgs` counting each
+    // settled `'success'` / `'file_error'` message) replacing the
+    // dispatch-index `idx == _fileKeys.length - 1` gate across concurrent
+    // worker messages.
+    final throttleWatch = Stopwatch()..start();
     int lastUiMs = 0, lastRustMs = 0, lastCatalogRefreshMs = 0;
+    int settledWorkerMsgs = 0;
     Object? lastError;
     final uploadedFileKeys = <String>{};
     Timer? uiTimer, rustTimer;
@@ -419,7 +443,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     void flushUi({bool syncRust = false}) {
       uiTimer?.cancel();
       uiTimer = null;
-      lastUiMs = DateTime.now().millisecondsSinceEpoch;
+      lastUiMs = throttleWatch.elapsedMilliseconds;
       if (!ctx.isMounted || !ctx.isSameBucket) return;
       if (syncRust) {
         rustTimer?.cancel();
@@ -432,7 +456,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     }
 
     void scheduleThrottledUi({bool includeRustSync = false}) {
-      final now = DateTime.now().millisecondsSinceEpoch;
+      final now = throttleWatch.elapsedMilliseconds;
       if (includeRustSync) {
         final rustElapsed = now - lastRustMs;
         if (rustElapsed >= 1000) {
@@ -514,24 +538,27 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             ctx.session.addObjectsBatch(items: [meta], bucket: ctx.bucket);
             scheduleThrottledUi(includeRustSync: true);
           } else {
-            final idx = (msg['index'] as int?) ?? 0;
-            final now = DateTime.now().millisecondsSinceEpoch;
+            settledWorkerMsgs++;
+            final allSettled = settledWorkerMsgs >= _fileKeys.length;
+            final now = throttleWatch.elapsedMilliseconds;
             if (SingleFileTransferService.isDirectChildKey(
                   meta.key,
                   ctx.host.currentPrefix,
                 ) ||
                 now - lastUiMs >= 80 ||
-                idx == _fileKeys.length - 1) {
+                allSettled) {
               lastUiMs = now;
               if (ctx.isMounted) {
                 ctx.controller.mutate(() {});
-                // Throttle full catalog rebuilds to >=220ms + final flush (`32.5`);
-                // direct-child keys (visible in the current listing) refresh immediately.
+                // Throttle full catalog rebuilds to >=220ms (monotonic
+                // `Stopwatch`) + a completion-counted final flush (`32.12`);
+                // direct-child keys (visible in the current listing) refresh
+                // immediately.
                 if (SingleFileTransferService.isDirectChildKey(
                       meta.key,
                       ctx.host.currentPrefix,
                     ) ||
-                    idx == _fileKeys.length - 1 ||
+                    allSettled ||
                     now - lastCatalogRefreshMs >= 220) {
                   lastCatalogRefreshMs = now;
                   ctx.host.refreshLocalState();
@@ -546,6 +573,9 @@ class PosixIsolateUploadSource implements UploadFolderSource {
               for (final item in items)
                 if (item is Map) recordSuccess(item),
             ];
+            if (!externalWorker) {
+              settledWorkerMsgs += batch.length;
+            }
             if (externalWorker && batch.isNotEmpty) {
               ctx.session.addObjectsBatch(items: batch, bucket: ctx.bucket);
             }
@@ -580,6 +610,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
           if (externalWorker) {
             scheduleThrottledUi();
           } else if (ctx.isMounted) {
+            settledWorkerMsgs++;
             ctx.controller.mutate(() {});
           }
         case 'done':
@@ -597,24 +628,35 @@ class PosixIsolateUploadSource implements UploadFolderSource {
           if (externalWorker &&
               createdEmpty is List &&
               createdEmpty.isNotEmpty) {
-            final existing = ctx.session
-                .listObjects(bucket: ctx.bucket)
-                .map((o) => o.key)
-                .toSet();
-            final emptyBatch = <ObjectMetadata>[
-              for (final e in createdEmpty)
-                if (e is Map && existing.add(e['key'] as String))
-                  ObjectMetadata(
-                    key: e['key'] as String,
-                    sizeBytes: BigInt.from((e['sizeBytes'] as int?) ?? 0),
-                    lastModifiedEpochMs: toPlatformInt64(
-                      ((e['lastModifiedEpochMs'] as num?) ?? 0).toInt(),
-                    ),
-                    dataMap: (e['dataMap'] as String?) ?? 'spooled',
-                    batchOffset: BigInt.from((e['batchOffset'] as int?) ?? 0),
-                    fileLength: BigInt.from((e['fileLength'] as int?) ?? 0),
+            // `32.12`: `O(1)` per-key `getObjectMetadata` point lookups
+            // replace the `O(N)` full-bucket `listObjects()` clone used to
+            // dedupe empty-folder markers against the current catalog.
+            final emptyBatch = <ObjectMetadata>[];
+            final queuedEmptyKeys = <String>{};
+            for (final e in createdEmpty) {
+              if (e is! Map) continue;
+              final emptyKey = e['key'] as String;
+              if (!queuedEmptyKeys.add(emptyKey)) continue;
+              if (ctx.session.getObjectMetadata(
+                    key: emptyKey,
+                    bucket: ctx.bucket,
+                  ) !=
+                  null) {
+                continue;
+              }
+              emptyBatch.add(
+                ObjectMetadata(
+                  key: emptyKey,
+                  sizeBytes: BigInt.from((e['sizeBytes'] as int?) ?? 0),
+                  lastModifiedEpochMs: toPlatformInt64(
+                    ((e['lastModifiedEpochMs'] as num?) ?? 0).toInt(),
                   ),
-            ];
+                  dataMap: (e['dataMap'] as String?) ?? 'spooled',
+                  batchOffset: BigInt.from((e['batchOffset'] as int?) ?? 0),
+                  fileLength: BigInt.from((e['fileLength'] as int?) ?? 0),
+                ),
+              );
+            }
             if (emptyBatch.isNotEmpty) {
               ctx.session.addObjectsBatch(
                 items: emptyBatch,
@@ -714,6 +756,12 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     } finally {
       uiTimer?.cancel();
       rustTimer?.cancel();
+      // `32.12`: unconditional final catalog refresh after the pool /
+      // borrowed slice finishes — `'file_error'`, fatal errors, or a spent
+      // throttle window must never skip the final Rust-catalog sync.
+      if (ctx.isMounted && ctx.isSameBucket) {
+        flushUi(syncRust: true);
+      }
     }
     return FolderUploadBatchOutcome(
       uploadedCount: uploadedCount,
@@ -896,11 +944,24 @@ class FolderUploadCoordinator {
     final session = host.session;
     final initialBucket = session.currentBucket();
     final initialBucketGen = host.bucketSwitchGeneration;
-    final exists = session
-        .listObjects(bucket: initialBucket)
-        .any(
-          (o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized),
-        );
+    // `32.12`: `O(1)` `getObjectMetadata` point lookup for the exact folder
+    // marker plus an `O(S log N)` `listFoldersAndFiles(prefix:)` for direct
+    // descendants replace the `O(N)` UI-thread full-bucket `listObjects()`
+    // clone. The prefix listing only applies while the session is still on
+    // the same bucket it was queried with.
+    final exists =
+        session.getObjectMetadata(
+              key: cleanNormalized,
+              bucket: initialBucket,
+            ) !=
+            null ||
+        (initialBucket == session.currentBucket() &&
+            (() {
+              final listing = session.listFoldersAndFiles(
+                prefix: cleanNormalized,
+              );
+              return listing.subfolders.isNotEmpty || listing.files.isNotEmpty;
+            })());
 
     if (host.subfolders.contains(cleanNormalized) ||
         exists ||
@@ -943,20 +1004,22 @@ class FolderUploadCoordinator {
           return;
         }
 
-        final meta = session
-            .listObjects(bucket: initialBucket)
-            .firstWhere(
-              (o) => o.key == cleanNormalized,
-              orElse: () => ObjectMetadata(
-                key: cleanNormalized,
-                sizeBytes: BigInt.zero,
-                lastModifiedEpochMs: toPlatformInt64(
-                  DateTime.now().millisecondsSinceEpoch,
-                ),
-                dataMap: 'spooled',
-                batchOffset: BigInt.zero,
-                fileLength: BigInt.zero,
+        // `32.12`: `O(1)` `getObjectMetadata` point lookup replaces the
+        // `O(N)` full-bucket `listObjects()` clone after folder creation.
+        final meta =
+            session.getObjectMetadata(
+              key: cleanNormalized,
+              bucket: initialBucket,
+            ) ??
+            ObjectMetadata(
+              key: cleanNormalized,
+              sizeBytes: BigInt.zero,
+              lastModifiedEpochMs: toPlatformInt64(
+                DateTime.now().millisecondsSinceEpoch,
               ),
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.zero,
             );
 
         if (context.mounted &&

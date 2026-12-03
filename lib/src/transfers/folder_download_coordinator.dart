@@ -334,7 +334,7 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
         overwrite = true;
       }
 
-      ctx.controller.downloadedTargetDirOwners[targetDir] = ownerKey;
+      ctx.controller.recordDownloadedTargetDirOwner(targetDir, ownerKey);
       createLocalDirectorySync(targetDir);
       for (final rel in discovered.emptySubdirs) {
         final sub = isWin
@@ -632,21 +632,12 @@ class FolderDownloadCoordinator {
         .toList();
     final rawDirName = segs.isNotEmpty ? segs.last.trim() : 'downloaded_folder';
 
-    List<ObjectMetadata> filterFiles(List<ObjectMetadata> objs) => [
-      for (final o in objs)
-        if (o.key.substring(normalizedPrefix.length) case final rel
-            when rel.isNotEmpty &&
-                !rel.endsWith('/') &&
-                isSafeDownloadRelativePath(rel))
-          o,
-    ];
-
     final session = host.session;
-    var objs = session
-        .listObjects(bucket: initialBucket)
-        .where((o) => o.key.startsWith(normalizedPrefix))
-        .toList();
-    var files = filterFiles(objs);
+    var discovered = collectCatalogObjectsUnderPrefix(
+      session,
+      normalizedPrefix: normalizedPrefix,
+    );
+    var files = discovered.files;
 
     if (host.syncInProgress || files.isEmpty) {
       try {
@@ -656,22 +647,14 @@ class FolderDownloadCoordinator {
           !host.isSameBucketSession(initialBucket, initialBucketGen)) {
         return null;
       }
-      objs = session
-          .listObjects(bucket: initialBucket)
-          .where((o) => o.key.startsWith(normalizedPrefix))
-          .toList();
-      files = filterFiles(objs);
+      discovered = collectCatalogObjectsUnderPrefix(
+        session,
+        normalizedPrefix: normalizedPrefix,
+      );
+      files = discovered.files;
     }
 
-    final emptySubdirs = [
-      for (final o in objs)
-        if (o.key.substring(normalizedPrefix.length).replaceAll('\\', '/')
-            case final rel
-            when rel.isNotEmpty &&
-                rel.endsWith('/') &&
-                isSafeDownloadRelativePath(rel))
-          rel,
-    ];
+    final emptySubdirs = discovered.emptySubdirs;
 
     return DiscoveredFolderDownloadObjects(
       normalizedPrefix: normalizedPrefix,

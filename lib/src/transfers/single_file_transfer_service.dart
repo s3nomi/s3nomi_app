@@ -535,14 +535,20 @@ class SingleFileTransferService {
     final session = host.session;
     final initialBucket = session.currentBucket();
     final initialBucketGen = host.bucketSwitchGeneration;
-    final keysToDelete = session
-        .listObjects(bucket: initialBucket)
-        .where(
-          (o) =>
-              o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix,
-        )
-        .map((o) => o.key)
-        .toList();
+    // `32.12`: `O(S log N + F)` sorted-index walk replaces the `O(N)`
+    // UI-thread full-bucket `listObjects()` clone. The folder marker key
+    // itself is included only when present (same as the previous filter).
+    final keysToDelete = collectCatalogKeysUnderPrefixForDelete(
+      session,
+      normalizedPrefix: normalizedPrefix,
+    );
+    if (session.getObjectMetadata(
+          key: normalizedPrefix,
+          bucket: initialBucket,
+        ) !=
+        null) {
+      keysToDelete.insert(0, normalizedPrefix);
+    }
 
     var totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
 
@@ -594,12 +600,19 @@ class SingleFileTransferService {
           } catch (_) {}
           if (!canContinue()) return;
           final known = keysToDelete.toSet();
-          for (final o in session.listObjects(bucket: initialBucket)) {
-            if ((o.key.startsWith(normalizedPrefix) ||
-                    o.key == normalizedPrefix) &&
-                known.add(o.key)) {
-              keysToDelete.add(o.key);
-            }
+          for (final key in collectCatalogKeysUnderPrefixForDelete(
+            session,
+            normalizedPrefix: normalizedPrefix,
+          )) {
+            if (known.add(key)) keysToDelete.add(key);
+          }
+          if (session.getObjectMetadata(
+                    key: normalizedPrefix,
+                    bucket: initialBucket,
+                  ) !=
+                  null &&
+              known.add(normalizedPrefix)) {
+            keysToDelete.add(normalizedPrefix);
           }
           totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
           deleteItem

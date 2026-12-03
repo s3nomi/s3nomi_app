@@ -183,12 +183,26 @@ abstract final class S3nomiErrorFormatter {
     if (detail.isEmpty) {
       return summary;
     }
-    if (l10n.localeName.toLowerCase().startsWith('en')) {
-      return detail;
+    final detailLower = detail.toLowerCase();
+    final summaryLower = summary.toLowerCase();
+    final isEnglish = l10n.localeName.toLowerCase().startsWith('en');
+    if (code == S3nomiErrorCode.cancelled) {
+      return isEnglish ? detail : summary;
     }
-    if (code == S3nomiErrorCode.cancelled ||
-        detail.toLowerCase() == summary.toLowerCase()) {
+    if (detailLower == summaryLower) {
       return summary;
+    }
+    // `32.12`: `clockSkewed` guidance (NTP / valid-credentials) must lead in
+    // BOTH `en` and non-`en` locales whenever the detail is distinct text.
+    // `S3HttpClient::classify_s3_http_error` populates `detail` with raw
+    // `"ListObjectsV2 returned status 403 Forbidden: <Error><Code>...` XML,
+    // which is never actionable for English users on its own.
+    final summaryFirst =
+        !isEnglish ||
+        (code == S3nomiErrorCode.clockSkewed &&
+            !detailLower.contains(summaryLower));
+    if (!summaryFirst) {
+      return detail;
     }
     return '$summary ($detail)';
   }
