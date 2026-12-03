@@ -2019,12 +2019,269 @@ pub fn sweep_stale_part_files_at_with_system_root(
         }
     }
 
-    let top_entries = match std::fs::read_dir(&normalized) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+    #[cfg(unix)]
+    {
+        sweep_stale_part_files_unix(&normalized, now, max_age)
+    }
+
+    #[cfg(not(unix))]
+    {
+        let top_entries = match std::fs::read_dir(&normalized) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => {
+                return Err(S3nomiError::internal(format!(
+                    "Failed to list sweep directory '{}': {e}",
+                    normalized.display()
+                )));
+            }
+        };
+
+        let mut removed = 0usize;
+        let mut visited_entries = 0usize;
+        // Bounded DFS (`32.7`): crash-orphaned `.s3nomi.part.<pid>.*` files also live inside
+        // nested folder-download subdirectories (`PosixDirectoryDownloadSink`). Traversal is
+        // depth- and entry-bounded, never follows symlinks (`symlink_metadata` only), and each
+        // deletion keeps the `O_NOFOLLOW` + `(dev, ino)` leaf verification.
+        let mut stack: Vec<(PathBuf, usize)> = Vec::new();
+
+        removed += sweep_visit_entries(
+            top_entries,
+            &normalized,
+            0,
+            now,
+            max_age,
+            &mut stack,
+            &mut visited_entries,
+        );
+        while let Some((sub_dir, depth)) = stack.pop() {
+            let entries = match std::fs::read_dir(&sub_dir) {
+                Ok(rd) => rd,
+                Err(_) => continue,
+            };
+            removed += sweep_visit_entries(
+                entries,
+                &sub_dir,
+                depth,
+                now,
+                max_age,
+                &mut stack,
+                &mut visited_entries,
+            );
+        }
+
+        Ok(removed)
+    }
+}
+
+/// Opens `path` (or `name` relative to `parent_fd`) as an anchored directory descriptor with
+/// `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` (`32.15`). `Ok(None)` on `NotFound`.
+#[cfg(unix)]
+fn sweep_open_anchored_dir_fd(
+    parent_fd: libc::c_int,
+    path: &std::path::Path,
+) -> Result<Option<std::fs::File>, std::io::Error> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = match CString::new(path.as_os_str().as_bytes()) {
+        Ok(c) => c,
+        Err(_) => return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)),
+    };
+    let raw = loop {
+        let rc = unsafe {
+            libc::openat(
+                parent_fd,
+                c_path.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if rc >= 0 {
+            break rc;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+        return Err(err);
+    };
+    // SAFETY: `raw` is a freshly opened valid descriptor from `openat` above.
+    Ok(Some(unsafe { std::fs::File::from_raw_fd(raw) }))
+}
+
+/// Extracts an mtime `SystemTime` from a `libc::stat` (`libc` normalizes `st_mtime` /
+/// `st_mtime_nsec` across Linux and Darwin); `None` for negative timestamps (preserve file).
+#[cfg(unix)]
+fn sweep_stat_mtime(st: &libc::stat) -> Option<std::time::SystemTime> {
+    if st.st_mtime < 0 || st.st_mtime_nsec < 0 {
+        return None;
+    }
+    Some(
+        std::time::UNIX_EPOCH
+            + std::time::Duration::new(st.st_mtime as u64, st.st_mtime_nsec as u32),
+    )
+}
+
+/// Visits one anchored directory descriptor during the Unix stale-part sweep (`32.15`):
+/// entries are inspected with `fstatat(AT_SYMLINK_NOFOLLOW)` relative to `dir_fd`, subdirectory
+/// descent re-opens children with `openat(..., O_DIRECTORY | O_NOFOLLOW)` (an intermediate
+/// directory swapped to a symlink mid-DFS fails `O_NOFOLLOW` instead of redirecting the sweep
+/// outside `dir`), and stale `.s3nomi.part*` leaves are verified with `openat(O_NOFOLLOW)` +
+/// `fstat` `(st_dev, st_ino)` equality against the pre-open `fstatat` before `unlinkat`.
+///
+/// SAFETY NOTE: `fdopendir` takes ownership of the descriptor, so `dir` is `mem::forget`-ed
+/// after a successful `fdopendir` and the descriptor is closed exactly once via `closedir`.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn sweep_visit_dir_fd_unix(
+    dir: std::fs::File,
+    depth: usize,
+    now: std::time::SystemTime,
+    max_age: std::time::Duration,
+    stack: &mut Vec<(std::fs::File, usize)>,
+    visited_entries: &mut usize,
+) -> usize {
+    use std::ffi::{CString, OsString};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let dp = unsafe { libc::fdopendir(dir.as_raw_fd()) };
+    if dp.is_null() {
+        return 0; // `dir` Drop closes the descriptor.
+    }
+    std::mem::forget(dir);
+    let dir_fd = unsafe { libc::dirfd(dp) };
+
+    let mut removed = 0usize;
+    loop {
+        if *visited_entries >= MAX_SWEEP_DIR_ENTRIES {
+            break;
+        }
+        let ent = unsafe { libc::readdir(dp) };
+        if ent.is_null() {
+            break;
+        }
+        *visited_entries += 1;
+        // Copy `d_name` immediately: the `readdir` result is invalidated by the next call.
+        let name_bytes = unsafe {
+            let d_name = &(*ent).d_name as *const _ as *const libc::c_char;
+            let len = libc::strlen(d_name);
+            std::slice::from_raw_parts(d_name as *const u8, len).to_vec()
+        };
+        if name_bytes == b"." || name_bytes == b".." {
+            continue;
+        }
+        let Ok(c_name) = CString::new(name_bytes.clone()) else {
+            continue;
+        };
+        let name_str = match OsString::from_vec(name_bytes).into_string() {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(dir_fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+            != 0
+        {
+            continue;
+        }
+        if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+            continue;
+        }
+        if !is_s3nomi_part_filename(&name_str) {
+            if depth < MAX_SWEEP_SUBDIR_DEPTH && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+                let child_path =
+                    std::path::Path::new(std::ffi::OsStr::from_bytes(c_name.as_bytes()));
+                match sweep_open_anchored_dir_fd(dir_fd, child_path) {
+                    Ok(Some(child)) => stack.push((child, depth + 1)),
+                    _ => continue,
+                }
+            }
+            continue;
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            continue;
+        }
+        let Some(modified) = sweep_stat_mtime(&st) else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            // Future timestamp (`modified > now`): never wrap, preserve file.
+            continue;
+        };
+        if age < max_age {
+            continue;
+        }
+
+        // Anchored leaf verification: `openat(O_NOFOLLOW)` refuses a leaf swapped to a symlink,
+        // and `fstat` `(st_dev, st_ino)` must match the pre-open `fstatat` before `unlinkat`.
+        let leaf_raw = loop {
+            let rc = unsafe {
+                libc::openat(
+                    dir_fd,
+                    c_name.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if rc >= 0 {
+                break rc;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break -1;
+        };
+        if leaf_raw < 0 {
+            continue;
+        }
+        let leaf = unsafe { std::fs::File::from_raw_fd(leaf_raw) };
+        let mut post: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(leaf.as_raw_fd(), &mut post) } != 0 {
+            continue;
+        }
+        if post.st_dev != st.st_dev
+            || post.st_ino != st.st_ino
+            || (post.st_mode & libc::S_IFMT) != libc::S_IFREG
+        {
+            continue;
+        }
+        drop(leaf);
+        if unsafe { libc::unlinkat(dir_fd, c_name.as_ptr(), 0) } == 0 {
+            removed += 1;
+        }
+    }
+
+    unsafe { libc::closedir(dp) };
+    removed
+}
+
+/// Unix anchored-directory implementation of the stale-part sweep (`32.15`): the sweep root is
+/// opened once with `O_DIRECTORY | O_NOFOLLOW` and every descent/unlink is anchored to a live
+/// directory descriptor, eliminating the intermediate-directory symlink-swap TOCTOU window of
+/// the previous path-based DFS.
+#[cfg(unix)]
+fn sweep_stale_part_files_unix(
+    normalized: &std::path::Path,
+    now: std::time::SystemTime,
+    max_age: std::time::Duration,
+) -> Result<usize, S3nomiError> {
+    let top_fd = match sweep_open_anchored_dir_fd(libc::AT_FDCWD, normalized) {
+        Ok(Some(f)) => f,
+        Ok(None) => return Ok(0),
+        Err(e) if is_os_symlink_open_error(&e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: refusing symlink in sweep directory '{}': {e}",
+                normalized.display()
+            )));
+        }
         Err(e) => {
             return Err(S3nomiError::internal(format!(
-                "Failed to list sweep directory '{}': {e}",
+                "Failed to open sweep directory '{}': {e}",
                 normalized.display()
             )));
         }
@@ -2032,29 +2289,11 @@ pub fn sweep_stale_part_files_at_with_system_root(
 
     let mut removed = 0usize;
     let mut visited_entries = 0usize;
-    // Bounded DFS (`32.7`): crash-orphaned `.s3nomi.part.<pid>.*` files also live inside
-    // nested folder-download subdirectories (`PosixDirectoryDownloadSink`). Traversal is
-    // depth- and entry-bounded, never follows symlinks (`symlink_metadata` only), and each
-    // deletion keeps the `O_NOFOLLOW` + `(dev, ino)` leaf verification.
-    let mut stack: Vec<(PathBuf, usize)> = Vec::new();
-
-    removed += sweep_visit_entries(
-        top_entries,
-        &normalized,
-        0,
-        now,
-        max_age,
-        &mut stack,
-        &mut visited_entries,
-    );
-    while let Some((sub_dir, depth)) = stack.pop() {
-        let entries = match std::fs::read_dir(&sub_dir) {
-            Ok(rd) => rd,
-            Err(_) => continue,
-        };
-        removed += sweep_visit_entries(
-            entries,
-            &sub_dir,
+    let mut stack: Vec<(std::fs::File, usize)> = Vec::new();
+    removed += sweep_visit_dir_fd_unix(top_fd, 0, now, max_age, &mut stack, &mut visited_entries);
+    while let Some((sub_fd, depth)) = stack.pop() {
+        removed += sweep_visit_dir_fd_unix(
+            sub_fd,
             depth,
             now,
             max_age,
@@ -2062,14 +2301,13 @@ pub fn sweep_stale_part_files_at_with_system_root(
             &mut visited_entries,
         );
     }
-
     Ok(removed)
 }
 
-/// Visits one directory listing during the bounded stale-part sweep (`32.7`), removing stale
-/// `.s3nomi.part*` regular files and pushing non-symlink subdirectories (up to
-/// `MAX_SWEEP_SUBDIR_DEPTH`) onto `stack`. Stops after `MAX_SWEEP_DIR_ENTRIES` total entries.
-#[cfg(not(target_arch = "wasm32"))]
+/// Visits one directory listing during the bounded stale-part sweep (`32.7`, non-Unix path-based
+/// fallback), removing stale `.s3nomi.part*` regular files and pushing non-symlink subdirectories
+/// (up to `MAX_SWEEP_SUBDIR_DEPTH`) onto `stack`. Stops after `MAX_SWEEP_DIR_ENTRIES` total entries.
+#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
 #[allow(clippy::too_many_arguments)]
 fn sweep_visit_entries(
     entries: std::fs::ReadDir,
@@ -2615,6 +2853,100 @@ mod tests {
             young_nested.exists(),
             "young nested part file must be preserved"
         );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    /// `32.15`: an intermediate subdirectory swapped to a symlink AFTER the parent directory
+    /// descriptor is open must NOT redirect the anchored sweep outside `dir` — the old
+    /// path-based DFS re-resolved `PathBuf`s and would have followed the swap. The anchored
+    /// `openat(O_DIRECTORY | O_NOFOLLOW)` descent refuses it, and a leaf swapped to a symlink
+    /// fails the anchored `openat(O_NOFOLLOW)` + `(st_dev, st_ino)` verification.
+    #[cfg(unix)]
+    #[test]
+    fn test_sweep_anchored_dirfd_rejects_mid_traversal_symlink_swap() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{symlink, OpenOptionsExt};
+        use std::time::{Duration, SystemTime};
+
+        let sandbox = unique_test_sandbox("sweep_anchored_swap");
+        let dl_dir = sandbox.join("downloads");
+        std::fs::create_dir_all(dl_dir.join("sub")).unwrap();
+
+        let outside_dir = sandbox.join("outside_secret");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let now = SystemTime::now();
+        let old_mtime = now - Duration::from_secs(26 * 60 * 60);
+        let make_stale = |p: &std::path::Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(p).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        };
+
+        // Legit stale part inside the real subdir (must be swept via the anchored fd).
+        let inside_part = dl_dir.join("sub/.inside.bin.4242.cafebabecafebabe.s3nomi.part");
+        make_stale(&inside_part);
+        // Stale parts behind the swap (subdir -> outside, leaf -> victim) must survive.
+        let outside_part = outside_dir.join(".outside.bin.4242.deadbeefdeadbeef.s3nomi.part");
+        make_stale(&outside_part);
+        let victim = outside_dir.join("victim.txt");
+        make_stale(&victim);
+
+        // Open the parent dir fd exactly like the anchored sweep root does.
+        let parent_fd_file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&dl_dir)
+            .unwrap();
+        assert!(sweep_open_anchored_dir_fd(
+            parent_fd_file.as_raw_fd(),
+            std::path::Path::new("sub")
+        )
+        .unwrap()
+        .is_some());
+
+        // Attacker swaps the subdir to a symlink and adds a symlinked part leaf.
+        std::fs::remove_dir_all(dl_dir.join("sub")).unwrap();
+        symlink(&outside_dir, dl_dir.join("sub")).unwrap();
+        symlink(
+            &victim,
+            dl_dir.join(".evil.4242.1212121212121212.s3nomi.part"),
+        )
+        .unwrap();
+
+        let mut stack: Vec<(std::fs::File, usize)> = Vec::new();
+        let mut visited = 0usize;
+        let removed = sweep_visit_dir_fd_unix(
+            parent_fd_file,
+            0,
+            now,
+            STALE_PART_FILE_MAX_AGE,
+            &mut stack,
+            &mut visited,
+        );
+        assert_eq!(
+            removed, 0,
+            "swapped subdir must not be traversed and symlinked leaf must not be unlinked"
+        );
+        assert!(
+            stack.is_empty(),
+            "symlinked subdir must never be pushed onto the fd stack"
+        );
+        assert!(
+            outside_part.exists(),
+            "anchored openat(O_NOFOLLOW) must prevent sweeps escaping via swapped subdir symlink"
+        );
+        assert!(
+            victim.exists(),
+            "symlinked .s3nomi.part leaf must never delete its target"
+        );
+        assert!(dl_dir
+            .join(".evil.4242.1212121212121212.s3nomi.part")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
 
         let _ = std::fs::remove_dir_all(&sandbox);
     }

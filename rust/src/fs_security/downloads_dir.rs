@@ -138,29 +138,73 @@ fn trigger_mobile_downloads_stale_part_sweep(dir: &str) {
         });
 }
 
-/// Spawns a non-blocking, once-per-process background `.s3nomi.part*` orphan sweep on desktop
-/// platforms (`linux`, `macos`, `windows`) when the validated Downloads directory is resolved
-/// (`32.7`). The `AtomicBool` latch guarantees at most one sweep thread per process; the sweep
-/// itself is bounded (depth/entry caps) and never follows symlinks.
+/// Synchronously sweeps crash-orphaned `.s3nomi.part*` files in `dir` (`32.15`), returning the
+/// number of removed files (`0` on any error). This is the single production sweep entry point
+/// invoked by the background sweep thread spawned by
+/// [`trigger_desktop_downloads_stale_part_sweep_once`], and is also exposed so sandboxed
+/// `tempdir` unit tests can exercise the exact sweep deterministically without spawning threads.
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub fn run_desktop_downloads_stale_part_sweep(dir: &str) -> usize {
+    super::sweep_stale_part_files(std::path::Path::new(dir), super::STALE_PART_FILE_MAX_AGE)
+        .unwrap_or_default()
+}
+
+/// Records the directories handed to the desktop sweep trigger while `cargo test` runs
+/// (`32.15`): under `#[cfg(test)]` the trigger never spawns a sweep thread, so the host
+/// runner's real `~/Downloads` is never touched; unit tests assert return-path reachability
+/// from this bounded log and sweep sandboxed `tempdir`s via
+/// [`run_desktop_downloads_stale_part_sweep`] instead.
+#[cfg(test)]
+pub(crate) fn desktop_sweep_trigger_log_for_test() -> &'static std::sync::Mutex<Vec<String>> {
+    static LOG: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Serializes tests that mutate the process-global `platform_downloads_dir_override_store`
+/// (`32.15`) so parallel `cargo test` threads never observe each other's override.
+#[cfg(test)]
+pub(crate) fn downloads_override_test_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// Triggers the once-per-process desktop `.s3nomi.part*` orphan sweep when a validated
+/// Downloads directory is resolved (`32.7`, reachability fixed in `32.15`: invoked from the
+/// override-store, `S3NOMI_DOWNLOADS_DIR`, macOS, and Linux/Windows fallback return paths).
+/// In production the `AtomicBool` latch guarantees at most one detached sweep thread per
+/// process; under `#[cfg(test)]` no thread is spawned and the directory is only recorded in
+/// `desktop_sweep_trigger_log_for_test` so `cargo test` never sweeps the host `~/Downloads`.
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 fn trigger_desktop_downloads_stale_part_sweep_once(dir: &str) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static SWEEP_TRIGGERED: AtomicBool = AtomicBool::new(false);
-    if SWEEP_TRIGGERED.swap(true, Ordering::Relaxed) {
-        return;
+    #[cfg(test)]
+    {
+        let mut log = desktop_sweep_trigger_log_for_test()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if log.len() < 64 && !log.iter().any(|recorded| recorded == dir) {
+            log.push(dir.to_string());
+        }
     }
-    let dir_owned = dir.to_string();
-    let _ = std::thread::Builder::new()
-        .name("s3nomi-part-sweep".to_string())
-        .spawn(move || {
-            let _ = super::sweep_stale_part_files(
-                std::path::Path::new(&dir_owned),
-                super::STALE_PART_FILE_MAX_AGE,
-            );
-        });
+    #[cfg(not(test))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SWEEP_TRIGGERED: AtomicBool = AtomicBool::new(false);
+        if SWEEP_TRIGGERED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let dir_owned = dir.to_string();
+        let _ = std::thread::Builder::new()
+            .name("s3nomi-part-sweep".to_string())
+            .spawn(move || {
+                run_desktop_downloads_stale_part_sweep(&dir_owned);
+            });
+    }
 }
 
 /// Registers (or clears when `path` is `None`) a host-provided writable Downloads directory,
@@ -328,6 +372,14 @@ pub fn get_platform_downloads_dir() -> String {
         .unwrap_or_else(|p| p.into_inner())
         .clone()
     {
+        // `32.15`: the override path (set by `main.dart` on macOS/desktop at startup) is the
+        // dominant production return path, so the once-per-process stale-part sweep must fire
+        // here too — previously it was unreachable behind this early `return`.
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
+        trigger_desktop_downloads_stale_part_sweep_once(&override_dir);
         return override_dir;
     }
     #[cfg(target_arch = "wasm32")]
@@ -338,6 +390,11 @@ pub fn get_platform_downloads_dir() -> String {
     {
         if let Ok(env_dir) = std::env::var("S3NOMI_DOWNLOADS_DIR") {
             if let Ok(valid) = validate_downloads_dir_path(&env_dir) {
+                #[cfg(all(
+                    not(target_arch = "wasm32"),
+                    any(target_os = "linux", target_os = "macos", target_os = "windows")
+                ))]
+                trigger_desktop_downloads_stale_part_sweep_once(&valid);
                 return valid;
             }
         }
@@ -630,5 +687,100 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    /// `32.15`: the once-per-process desktop sweep trigger must fire on EVERY validated
+    /// desktop Downloads return path — including the macOS `platform_downloads_dir_override_store`
+    /// early-return and the validated `S3NOMI_DOWNLOADS_DIR` path — while `#[cfg(test)]`
+    /// suppresses background OS threads so `cargo test` never sweeps the host `~/Downloads`.
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    #[test]
+    fn test_desktop_stale_part_sweep_reachable_from_all_validated_return_paths() {
+        // Serialize against other tests mutating the process-global override store.
+        let _override_guard = downloads_override_test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = std::env::temp_dir().join(format!(
+            "s3nomi_dl_sweep_reach_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        #[cfg(unix)]
+        set_dir_tree_mode_0755(&tmp).unwrap();
+
+        let override_dir = tmp.join("override_downloads");
+        std::fs::create_dir_all(&override_dir).unwrap();
+        #[cfg(unix)]
+        set_dir_tree_mode_0755(&override_dir).unwrap();
+        let override_str = override_dir.to_string_lossy().to_string();
+
+        // 1. Override-store return path reaches the trigger (previously 100% unreachable).
+        set_platform_downloads_dir_override(Some(override_str.clone())).unwrap();
+        let resolved_override = get_platform_downloads_dir();
+        set_platform_downloads_dir_override(None).unwrap();
+        assert_eq!(resolved_override, override_str);
+        let log = desktop_sweep_trigger_log_for_test()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        assert!(
+            log.iter().any(|recorded| recorded == &override_str),
+            "override-store return path must trigger the desktop stale-part sweep, log: {log:?}"
+        );
+
+        // 2. Deterministic synchronous sweep helper removes ONLY stale `.s3nomi.part*` files
+        //    inside the sandboxed tempdir (never a host `~/Downloads` thread).
+        let now = std::time::SystemTime::now();
+        let old_mtime = now - std::time::Duration::from_secs(26 * 60 * 60);
+        let stale_part = override_dir.join(".stale.bin.4242.0123456789abcdef.s3nomi.part");
+        {
+            let f = std::fs::File::create(&stale_part).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+        let young_part = override_dir.join(".fresh.bin.4242.fedcba9876543210.s3nomi.part");
+        {
+            let _f = std::fs::File::create(&young_part).unwrap();
+        }
+        let kept = override_dir.join("notes.txt");
+        {
+            let f = std::fs::File::create(&kept).unwrap();
+            f.set_modified(old_mtime).unwrap();
+        }
+        assert_eq!(run_desktop_downloads_stale_part_sweep(&override_str), 1);
+        assert!(
+            !stale_part.exists(),
+            "stale part must be swept synchronously"
+        );
+        assert!(young_part.exists());
+        assert!(kept.exists());
+        drop(log);
+
+        // 3. `S3NOMI_DOWNLOADS_DIR` return path reaches the trigger too.
+        let env_dir = tmp.join("env_downloads");
+        std::fs::create_dir_all(&env_dir).unwrap();
+        #[cfg(unix)]
+        set_dir_tree_mode_0755(&env_dir).unwrap();
+        let env_str = env_dir.to_string_lossy().to_string();
+        std::env::set_var("S3NOMI_DOWNLOADS_DIR", &env_str);
+        let resolved_env = get_platform_downloads_dir();
+        std::env::remove_var("S3NOMI_DOWNLOADS_DIR");
+        assert_eq!(resolved_env, env_str);
+        let log = desktop_sweep_trigger_log_for_test()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        assert!(
+            log.iter().any(|recorded| recorded == &env_str),
+            "validated S3NOMI_DOWNLOADS_DIR return path must trigger the desktop sweep, log: {log:?}"
+        );
+        drop(log);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

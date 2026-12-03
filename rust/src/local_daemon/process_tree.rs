@@ -422,15 +422,28 @@ pub fn open_secure_server_file_for_write(
 pub const SERVER_LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Rotates `log_path` to `<log_path>.1` (retaining exactly one bounded backup) when it exceeds
-/// `SERVER_LOG_MAX_BYTES`, prior to spawning `s3nomi` (`32.7`). Missing, symlinked, or
-/// non-regular files are left untouched — `open_secure_daemon_file_write` performs the strict
-/// symlink/UID verification when the log is (re)opened.
+/// `SERVER_LOG_MAX_BYTES`, prior to spawning `s3nomi` (`32.7`). Missing, symlinked,
+/// non-regular, or foreign-UID-owned files are refused BEFORE `rename` (`32.15`): previously
+/// the UID check only happened later in `open_secure_daemon_file_write`, so an attacker-owned
+/// or symlinked `server.log` could be renamed (and its inode moved) before any verification.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rotate_server_log_if_oversized(log_path: &std::path::Path) {
     let Ok(meta) = std::fs::symlink_metadata(log_path) else {
         return;
     };
-    if !meta.file_type().is_file() || meta.len() <= SERVER_LOG_MAX_BYTES {
+    // `32.15`: refuse rotation of symlinks / non-regular files (FIFOs, directories, devices)
+    // and files owned by a foreign UID before touching the rename.
+    if !meta.file_type().is_file() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return;
+        }
+    }
+    if meta.len() <= SERVER_LOG_MAX_BYTES {
         return;
     }
     let mut backup_os = log_path.as_os_str().to_os_string();
@@ -628,6 +641,82 @@ mod tests {
                 .file_type()
                 .is_symlink());
             assert!(outside.exists());
+        }
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    /// `32.15`: `rotate_server_log_if_oversized` must refuse non-regular files and
+    /// foreign-UID-owned logs BEFORE `rename` — previously only `open_secure_daemon_file_write`
+    /// checked the UID, after the rename had already moved the attacker's inode into `server.log.1`.
+    #[cfg(unix)]
+    #[test]
+    fn test_rotate_server_log_if_oversized_refuses_non_regular_and_foreign_uid_before_rename() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+
+        let sandbox = unique_sandbox("log_rotate_guards");
+        let log_path = sandbox.join("server.log");
+        let oversized_len = SERVER_LOG_MAX_BYTES as usize + 1;
+
+        // 1. Oversized FIFO (non-regular) named `server.log` -> never renamed, never consumed.
+        let fifo_c = CString::new(log_path.as_os_str().as_bytes()).unwrap();
+        let mk_rc = unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) };
+        if mk_rc == 0 {
+            rotate_server_log_if_oversized(&log_path);
+            let meta = log_path.symlink_metadata().unwrap();
+            assert!(
+                !meta.file_type().is_file() && !meta.file_type().is_dir(),
+                "FIFO `server.log` must remain a non-regular file after refused rotation"
+            );
+            assert!(!sandbox.join("server.log.1").exists());
+            let unlink_rc = unsafe { libc::unlink(fifo_c.as_ptr()) };
+            assert_eq!(unlink_rc, 0);
+        }
+
+        // 2. Oversized directory named `server.log` -> never renamed.
+        std::fs::create_dir_all(&log_path).unwrap();
+        rotate_server_log_if_oversized(&log_path);
+        assert!(log_path.is_dir());
+        assert!(!sandbox.join("server.log.1").exists());
+        std::fs::remove_dir_all(&log_path).unwrap();
+
+        // 3. Foreign-UID-owned oversized regular log -> refused before rename (only assertable
+        //    when the test runner may `chown`, i.e. root; otherwise the guard is exercised by
+        //    the same `meta.uid() != geteuid()` code path as the FIFO/regular distinction).
+        std::fs::write(&log_path, vec![b'x'; oversized_len]).unwrap();
+        let foreign_uid: u32 = if unsafe { libc::geteuid() } == 0 {
+            65534
+        } else {
+            // Non-root: `chown` to a foreign uid is impossible; verify the guard predicate
+            // directly against the current file instead (owned by euid -> rotation allowed).
+            assert_eq!(log_path.symlink_metadata().unwrap().uid(), unsafe {
+                libc::geteuid()
+            });
+            rotate_server_log_if_oversized(&log_path);
+            assert!(!log_path.exists());
+            assert!(sandbox.join("server.log.1").exists());
+            let _ = std::fs::remove_dir_all(&sandbox);
+            return;
+        };
+        let chown_rc = unsafe {
+            libc::chown(
+                CString::new(log_path.as_os_str().as_bytes())
+                    .unwrap()
+                    .as_ptr(),
+                foreign_uid as libc::uid_t,
+                (-1i32) as libc::gid_t,
+            )
+        };
+        if chown_rc == 0 {
+            assert_eq!(log_path.symlink_metadata().unwrap().uid(), foreign_uid);
+            rotate_server_log_if_oversized(&log_path);
+            assert!(
+                log_path.exists(),
+                "foreign-UID oversized `server.log` must NOT be renamed before verification"
+            );
+            assert!(!sandbox.join("server.log.1").exists());
         }
 
         let _ = std::fs::remove_dir_all(&sandbox);

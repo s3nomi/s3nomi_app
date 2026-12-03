@@ -145,6 +145,75 @@ fn test_platform_downloads_dir() {
     assert!(!dir.trim().is_empty());
 }
 
+/// `32.15`: through the production FRB facade, setting a validated desktop Downloads override
+/// must (a) be returned by `get_platform_downloads_dir()` and (b) reach the once-per-process
+/// stale-part sweep trigger (previously 100% unreachable behind the override early-return),
+/// while `cargo test` suppresses background sweep threads so the host `~/Downloads` is never
+/// touched — the deterministic synchronous helper performs the sandboxed sweep instead.
+#[cfg(all(
+    unix,
+    not(target_arch = "wasm32"),
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[test]
+fn test_override_downloads_dir_triggers_desktop_stale_part_sweep_reachably() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _override_guard = crate::fs_security::downloads_dir::downloads_override_test_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let sandbox = std::env::temp_dir().join(format!(
+        "s3nomi_cfg_dl_sweep_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let _ = std::fs::remove_dir_all(&sandbox);
+    std::fs::create_dir_all(&sandbox).unwrap();
+    // `0o755` explicit modes: under `umask 0000` runners, `create_dir_all` produces `0777`
+    // non-sticky directories that `validate_downloads_dir_path` rightly rejects.
+    std::fs::set_permissions(&sandbox, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let override_dir = sandbox.join("downloads");
+    std::fs::create_dir_all(&override_dir).unwrap();
+    std::fs::set_permissions(&override_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let override_str = override_dir.to_string_lossy().to_string();
+
+    let stale_part = override_dir.join(".orphan.bin.9999.abcdef0123456789.s3nomi.part");
+    {
+        let f = std::fs::File::create(&stale_part).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 60 * 60))
+            .unwrap();
+    }
+
+    set_platform_downloads_dir_override(Some(override_str.clone())).unwrap();
+    let resolved = get_platform_downloads_dir();
+    set_platform_downloads_dir_override(None).unwrap();
+    assert_eq!(resolved, override_str);
+
+    assert!(
+        crate::fs_security::downloads_dir::desktop_sweep_trigger_log_for_test()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|recorded| recorded == &override_str),
+        "override return path must reach the desktop stale-part sweep trigger"
+    );
+
+    // Deterministic sandboxed sweep (no host `~/Downloads` thread under cfg(test)).
+    assert_eq!(
+        crate::fs_security::downloads_dir::run_desktop_downloads_stale_part_sweep(&override_str),
+        1
+    );
+    assert!(!stale_part.exists());
+
+    let _ = std::fs::remove_dir_all(&sandbox);
+}
+
 #[test]
 fn test_theme_presets_and_wcag_compliance() {
     let presets = get_all_preset_details();
