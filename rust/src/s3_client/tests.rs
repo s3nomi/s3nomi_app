@@ -4183,3 +4183,84 @@ fn test_complete_multipart_upload_524_reconciles_committed_object_without_abort(
     assert_eq!(res.data_map, "autonomi://cf524");
     assert!(delete_upload_requests(&srv).is_empty());
 }
+
+/// `32.14` (`E-5`): `.s3nomi-vault-canary.v3` is an internal sentinel filtered out of
+/// visible listings and MUST NOT consume one of the caller's `max_records` slots; a bucket
+/// with `1` canary + `3` user objects under `max_records = Some(3)` must return all `3`
+/// user objects with `capped == false`.
+#[test]
+fn test_list_objects_paged_capped_excludes_vault_canary_from_record_cap() {
+    use crate::s3_utils::is_vault_canary_key;
+    use crate::test_support::mock_s3::TestS3Server;
+
+    const CANARY_KEY: &str = ".s3nomi-vault-canary.v3";
+    assert!(is_vault_canary_key(CANARY_KEY));
+
+    let srv = TestS3Server::start();
+    srv.with_store(|store| {
+        store.buckets.insert("b1".to_string());
+        store.put_object("b1", CANARY_KEY, vec![0u8; 48], "spooled");
+        for k in ["u1.bin", "u2.bin", "u3.bin"] {
+            store.put_object("b1", k, vec![1, 2, 3], "autonomi://dm");
+        }
+    });
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    let mut visible_keys = Vec::new();
+    let capped = client
+        .list_objects_paged_capped("b1", "", Some(3), |page| {
+            visible_keys.extend(
+                page.into_iter()
+                    .filter(|o| !is_vault_canary_key(&o.key))
+                    .map(|o| o.key),
+            );
+            Ok(())
+        })
+        .expect("paged list should succeed");
+    assert!(
+        !capped,
+        "internal vault canary must not trigger a false ingest-cap latch at exact limit"
+    );
+    assert_eq!(visible_keys, vec!["u1.bin", "u2.bin", "u3.bin"]);
+}
+
+/// `32.13` (`Bug #8`): if Attempt 1 fails with a post-dispatch socket drop (`post_dispatched = true`)
+/// and Attempt 2 receives a DEFINITIVE non-`404`, non-indeterminate rejection (`400 InvalidPart`),
+/// `complete_multipart_upload` must NOT wrap the failure as `[indeterminate-commit]`, allowing
+/// `MultipartAbortGuard` to issue `DELETE ?uploadId=` and free `.part` spool space.
+#[test]
+fn test_complete_multipart_upload_post_dispatch_drop_then_400_invalid_part_is_not_indeterminate() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let first_attempt = AtomicBool::new(true);
+    let srv = TestS3Server::with_hook(move |req, _store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if first_attempt.swap(false, Ordering::SeqCst) {
+                return HookAction::Respond(MockHttpResponse::close_immediately());
+            }
+            return HookAction::Respond(MockHttpResponse::s3_error(
+                400,
+                "InvalidPart",
+                "Part ETag mismatch",
+            ));
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let err = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "bad-etag".to_string())],
+            true,
+            8,
+        )
+        .expect_err("definitive 400 InvalidPart on retry must fail");
+    assert!(
+        !S3HttpClient::is_indeterminate_commit_error(&err),
+        "definitive 400 InvalidPart on retry after socket drop must NOT be indeterminate: {err}"
+    );
+}

@@ -449,10 +449,23 @@ pub fn rotate_server_log_if_oversized(log_path: &std::path::Path) {
     let mut backup_os = log_path.as_os_str().to_os_string();
     backup_os.push(".1");
     let backup = std::path::PathBuf::from(backup_os);
-    // Only replace the previous backup when it is a regular file; a symlinked or directory
-    // `server.log.1` is left in place (rename then fails and the oversized log is preserved).
+    // Only replace the previous backup when it is a regular file owned by the current UID;
+    // a symlinked, foreign-UID, or directory `server.log.1` is left in place (rename then fails
+    // and the oversized log is preserved).
     if std::fs::symlink_metadata(&backup)
-        .map(|m| m.file_type().is_file())
+        .map(|m| {
+            if !m.file_type().is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if m.uid() != unsafe { libc::geteuid() } {
+                    return false;
+                }
+            }
+            true
+        })
         .unwrap_or(false)
     {
         let _ = std::fs::remove_file(&backup);

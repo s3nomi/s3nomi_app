@@ -14,9 +14,9 @@ use super::xml::{
 use super::S3HttpClient;
 use crate::errors::S3nomiError;
 use crate::s3_utils::{
-    bucket_list_path, bucket_manifest_path, is_empty_or_slash_only_key, normalize_bucket_name,
-    normalize_etag, normalize_object_key, object_path, uri_encode, validate_bucket_name,
-    validate_object_key, validate_tenant_name,
+    bucket_list_path, bucket_manifest_path, is_empty_or_slash_only_key, is_vault_canary_key,
+    normalize_bucket_name, normalize_etag, normalize_object_key, object_path, uri_encode,
+    validate_bucket_name, validate_object_key, validate_tenant_name,
 };
 use reqwest::header::HeaderValue;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -220,15 +220,34 @@ impl S3HttpClient {
                 return Ok(false);
             };
             let mut records = page.objects;
+            let visible_in_page = records
+                .iter()
+                .filter(|rec| !is_vault_canary_key(&rec.key))
+                .count();
             let capped = match max_records {
-                Some(limit) if total_records + records.len() > limit => {
-                    let keep = limit.saturating_sub(total_records);
-                    records.truncate(keep);
+                Some(limit) if total_records + visible_in_page > limit => {
+                    let keep_visible = limit.saturating_sub(total_records);
+                    let mut seen_visible = 0usize;
+                    let mut cut_idx = records.len();
+                    for (idx, rec) in records.iter().enumerate() {
+                        if !is_vault_canary_key(&rec.key) {
+                            if seen_visible == keep_visible {
+                                cut_idx = idx;
+                                break;
+                            }
+                            seen_visible += 1;
+                        }
+                    }
+                    records.truncate(cut_idx);
                     true
                 }
                 _ => false,
             };
-            total_records = total_records.saturating_add(records.len());
+            let kept_visible = records
+                .iter()
+                .filter(|rec| !is_vault_canary_key(&rec.key))
+                .count();
+            total_records = total_records.saturating_add(kept_visible);
             on_page(records)?;
             if capped {
                 return Ok(true);

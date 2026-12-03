@@ -75,7 +75,10 @@ impl GatewayListSource {
     }
 
     /// Clones connection credentials inside Rust memory while targeting `bucket`,
-    /// avoiding any round-trip of `secret_key` through Dart.
+    /// avoiding any round-trip of `secret_key` through Dart. Starts with a fresh
+    /// `listing_capped` flag (`32.14`) so a capped listing on another bucket never
+    /// bleeds into the derived bucket's source (`Clone` still shares the `Arc` across
+    /// FRB worker boundaries for the same stream).
     #[flutter_rust_bridge::frb(sync)]
     pub fn with_bucket(&self, bucket: String) -> Self {
         Self {
@@ -83,21 +86,21 @@ impl GatewayListSource {
             access_key: self.access_key.clone(),
             secret_key: self.secret_key.clone(),
             bucket,
-            listing_capped: std::sync::Arc::clone(&self.listing_capped),
+            listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
     /// `32.14`: `true` once the latest gateway listing stream through this source
-    /// (or any `with_bucket` clone) halted at `MAX_ACTIVE_BUCKET_OBJECTS`.
+    /// halted at `MAX_ACTIVE_BUCKET_OBJECTS`.
     #[flutter_rust_bridge::frb(sync)]
     pub fn is_listing_capped(&self) -> bool {
         self.listing_capped
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub(crate) fn mark_listing_capped(&self) {
+    pub(crate) fn set_listing_capped(&self, capped: bool) {
         self.listing_capped
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+            .store(capped, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Returns `true` when `endpoint`, `access_key`, and `secret_key` are all non-empty.
@@ -174,6 +177,7 @@ pub(super) fn for_each_gateway_object_page_with_prefix<F>(
 where
     F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
+    source.set_listing_capped(false);
     let capped = for_each_gateway_object_page_from_credentials(
         &source.endpoint,
         &source.access_key,
@@ -183,7 +187,7 @@ where
         on_page,
     )?;
     if capped {
-        source.mark_listing_capped();
+        source.set_listing_capped(true);
     }
     Ok(())
 }

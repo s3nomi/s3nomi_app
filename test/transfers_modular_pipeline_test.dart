@@ -100,446 +100,487 @@ void main() {
     await mockServer.stop();
   });
 
-  group(
-    'Worker Batch Runner Scan Helpers, Key Scrubbing & Pool Slot Safety',
-    () {
-      test('scan path helpers normalize slashes, discover ancestor prefixes, build O(N) counts, and reject traversal segments', () {
-        expect(
-          normalizeCleanScanDirPath(r'C:\Users\dev\\vault\project///'),
-          equals('C:/Users/dev/vault/project'),
-        );
-        expect(normalizeCleanScanDirPath('/'), equals('/'));
+  group('Worker Batch Runner Scan Helpers, Key Scrubbing & Pool Slot Safety', () {
+    test('scan path helpers normalize slashes, discover ancestor prefixes, build O(N) counts, and reject traversal segments', () {
+      expect(
+        normalizeCleanScanDirPath(r'C:\Users\dev\\vault\project///'),
+        equals('C:/Users/dev/vault/project'),
+      );
+      expect(normalizeCleanScanDirPath('/'), equals('/'));
 
-        final discovered = <String>{'root/'};
-        addDiscoveredAncestorFolders(discovered, 'root/a/b/c.txt', 0);
-        expect(discovered, equals({'root/', 'root/a/', 'root/a/b/'}));
+      final discovered = <String>{'root/'};
+      addDiscoveredAncestorFolders(discovered, 'root/a/b/c.txt', 0);
+      expect(discovered, equals({'root/', 'root/a/', 'root/a/b/'}));
 
-        final counts = buildFolderFileCountMap([
-          'pfx/pkg/a.txt',
-          'pfx/pkg/sub/b.txt',
-          'pfx/pkg/sub/c.txt',
-        ], 'pfx/'.length);
-        expect(counts, equals({'pfx/pkg/': 3, 'pfx/pkg/sub/': 2}));
-        expect(counts.containsKey('pfx/'), isFalse);
+      final counts = buildFolderFileCountMap([
+        'pfx/pkg/a.txt',
+        'pfx/pkg/sub/b.txt',
+        'pfx/pkg/sub/c.txt',
+      ], 'pfx/'.length);
+      expect(counts, equals({'pfx/pkg/': 3, 'pfx/pkg/sub/': 2}));
+      expect(counts.containsKey('pfx/'), isFalse);
 
-        expect(isSafeDownloadRelativePath('docs/sub/report.pdf'), isTrue);
-        expect(isSafeDownloadRelativePath('docs/.../dots_name.txt'), isTrue);
-        expect(isSafeDownloadRelativePath('../escape.bin'), isFalse);
-        expect(isSafeDownloadRelativePath('docs/../escape.bin'), isFalse);
-        expect(isSafeDownloadRelativePath(r'docs\..\escape.bin'), isFalse);
-        expect(isSafeDownloadRelativePath('./local.bin'), isFalse);
-      });
+      expect(isSafeDownloadRelativePath('docs/sub/report.pdf'), isTrue);
+      expect(isSafeDownloadRelativePath('docs/.../dots_name.txt'), isTrue);
+      expect(isSafeDownloadRelativePath('../escape.bin'), isFalse);
+      expect(isSafeDownloadRelativePath('docs/../escape.bin'), isFalse);
+      expect(isSafeDownloadRelativePath(r'docs\..\escape.bin'), isFalse);
+      expect(isSafeDownloadRelativePath('./local.bin'), isFalse);
+    });
 
-      test('collectCatalogObjectsUnderPrefix / collectCatalogKeysUnderPrefixForDelete walk the sorted index recursively without listObjects clones (32.12)', () {
-        final session = S3NomiSession(
-          config: mockServer.config(bucket: 'prefix-walk-bucket'),
-        );
-        addTearDown(session.dispose);
+    test('collectCatalogObjectsUnderPrefix / collectCatalogKeysUnderPrefixForDelete walk the sorted index recursively without listObjects clones (32.12)', () {
+      final session = S3NomiSession(
+        config: mockServer.config(bucket: 'prefix-walk-bucket'),
+      );
+      addTearDown(session.dispose);
 
-        ObjectMetadata meta(String key) => ObjectMetadata(
+      ObjectMetadata meta(String key) => ObjectMetadata(
+        key: key,
+        sizeBytes: BigInt.from(4),
+        lastModifiedEpochMs: 7,
+        dataMap: 'autonomi://$key',
+        batchOffset: BigInt.zero,
+        fileLength: BigInt.from(4),
+      );
+      session.addObjectsBatch(
+        items: [
+          meta('docs/'),
+          meta('docs/a.txt'),
+          meta('docs/sub/'),
+          meta('docs/sub/deep.txt'),
+          meta('docs/sub/empty/'),
+          meta('docs/other/'),
+          meta('docs/other/nested/'),
+          meta('docs/other/nested/b.bin'),
+          meta('docs/../evil.txt'),
+          meta('outside/x.txt'),
+        ],
+      );
+
+      final discovered = collectCatalogObjectsUnderPrefix(
+        session,
+        normalizedPrefix: 'docs/',
+      );
+      expect(
+        discovered.files.map((o) => o.key).toSet(),
+        equals({'docs/a.txt', 'docs/sub/deep.txt', 'docs/other/nested/b.bin'}),
+      );
+      expect(
+        discovered.emptySubdirs.toSet(),
+        equals({'sub/', 'other/', 'other/nested/', 'sub/empty/'}),
+      );
+
+      final deleteKeys = collectCatalogKeysUnderPrefixForDelete(
+        session,
+        normalizedPrefix: 'docs/',
+      );
+      expect(
+        deleteKeys.toSet(),
+        equals({
+          'docs/a.txt',
+          'docs/sub/',
+          'docs/other/',
+          'docs/sub/deep.txt',
+          'docs/sub/empty/',
+          'docs/other/nested/',
+          'docs/other/nested/b.bin',
+        }),
+      );
+      expect(deleteKeys.any((k) => k.contains('..')), isFalse);
+      expect(deleteKeys.any((k) => k.startsWith('outside/')), isFalse);
+
+      // Virtual common prefixes without a 0-byte `/` marker object (`Bug #6`)
+      // must still be traversed to delete descendants, without emitting
+      // phantom `DELETE` requests for non-existent folder marker keys.
+      session.addObjectsBatch(
+        items: [meta('docs/virtual_no_marker/nested_virtual/leaf.bin')],
+      );
+      final withVirtualKeys = collectCatalogKeysUnderPrefixForDelete(
+        session,
+        normalizedPrefix: 'docs/',
+      );
+      expect(
+        withVirtualKeys,
+        contains('docs/virtual_no_marker/nested_virtual/leaf.bin'),
+      );
+      expect(withVirtualKeys, isNot(contains('docs/virtual_no_marker/')));
+      expect(
+        withVirtualKeys,
+        isNot(contains('docs/virtual_no_marker/nested_virtual/')),
+      );
+
+      // Streamed remote items past `MAX_ACTIVE_BUCKET_OBJECTS` (`E-3(2)`) merge
+      // cleanly without overwriting confirmed local `autonomi://` datamaps.
+      final merged = mergeDiscoveredRemotePrefixObjects(
+        normalizedPrefix: 'docs/',
+        base: discovered,
+        remoteItems: [
+          ObjectMetadata(
+            key: 'docs/a.txt',
+            sizeBytes: BigInt.from(4),
+            lastModifiedEpochMs: 99,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(4),
+          ),
+          meta('docs/past_cap_sub/z_report.pdf'),
+          meta('docs/past_cap_empty/'),
+        ],
+      );
+      expect(
+        merged.files.firstWhere((o) => o.key == 'docs/a.txt').dataMap,
+        equals('autonomi://docs/a.txt'),
+      );
+      expect(
+        merged.files.map((o) => o.key),
+        contains('docs/past_cap_sub/z_report.pdf'),
+      );
+      expect(
+        merged.emptySubdirs,
+        containsAll(['past_cap_sub/', 'past_cap_empty/']),
+      );
+
+      // Empty prefix walk yields nothing for a missing subtree.
+      expect(
+        collectCatalogObjectsUnderPrefix(
+          session,
+          normalizedPrefix: 'missing/',
+        ).files,
+        isEmpty,
+      );
+    });
+
+    test('runUploadWorkerBatchSlice scrubs short/valid derivedKey, batches successes, flushes before >=256KiB files, and halts on cancellation or 50 errors', () async {
+      final shortKey = Uint8List.fromList(List<int>.filled(16, 0xAA));
+      final shortEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: shortEvents.add,
+        derivedKey: shortKey,
+        filePaths: const ['a.bin'],
+        fileKeys: const ['pkg/a.bin'],
+        emptyFolderKeys: const [],
+        bucket: 'b1',
+        isFastMode: true,
+        workerId: 1,
+        shouldStop: () => false,
+        readFileSize: (_) => 4,
+        uploadSingleFile: (_, _, _) => throw UnimplementedError(),
+      );
+      expect(shortKey.every((b) => b == 0), isTrue);
+      expect(shortEvents.single['type'], equals('fatal_error'));
+      expect(
+        shortEvents.single['errorCode'],
+        equals(S3nomiErrorCode.missingVaultKey.name),
+      );
+
+      final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+
+      final batchEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: batchEvents.add,
+        borrowedSession: session,
+        filePaths: const ['p0', 'p1', 'p2', 'p3'],
+        fileKeys: const [
+          'skip/already.bin',
+          'pkg/small_1.bin',
+          'pkg/small_2.bin',
+          'pkg/large_300k.bin',
+        ],
+        emptyFolderKeys: const ['pkg/empty_leaf/'],
+        skipKeys: const {'skip/already.bin'},
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        shouldStop: () => false,
+        readFileSize: (p) => p == 'p3' ? 300 * 1024 : 32,
+        uploadSingleFile: (_, key, _) async => ObjectMetadata(
           key: key,
-          sizeBytes: BigInt.from(4),
-          lastModifiedEpochMs: 7,
-          dataMap: 'autonomi://$key',
+          sizeBytes: BigInt.from(32),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
           batchOffset: BigInt.zero,
-          fileLength: BigInt.from(4),
-        );
-        session.addObjectsBatch(
-          items: [
-            meta('docs/'),
-            meta('docs/a.txt'),
-            meta('docs/sub/'),
-            meta('docs/sub/deep.txt'),
-            meta('docs/sub/empty/'),
-            meta('docs/other/'),
-            meta('docs/other/nested/'),
-            meta('docs/other/nested/b.bin'),
-            meta('docs/../evil.txt'),
-            meta('outside/x.txt'),
-          ],
-        );
+          fileLength: BigInt.from(32),
+        ),
+      );
 
-        final discovered = collectCatalogObjectsUnderPrefix(
-          session,
-          normalizedPrefix: 'docs/',
-        );
-        expect(
-          discovered.files.map((o) => o.key).toSet(),
-          equals({
-            'docs/a.txt',
-            'docs/sub/deep.txt',
-            'docs/other/nested/b.bin',
-          }),
-        );
-        expect(
-          discovered.emptySubdirs.toSet(),
-          equals({'sub/', 'other/', 'other/nested/', 'sub/empty/'}),
-        );
+      expect(session.isDisposed, isFalse);
+      expect(
+        batchEvents.any(
+          (m) =>
+              m['type'] == 'batch_success' && (m['items'] as List).length == 2,
+        ),
+        isTrue,
+      );
+      final doneEvent = batchEvents.lastWhere((m) => m['type'] == 'done');
+      expect(doneEvent['uploadedCount'], equals(3));
+      expect(
+        (doneEvent['createdEmptyFolders'] as List).single['key'],
+        equals('pkg/empty_leaf/'),
+      );
 
-        final deleteKeys = collectCatalogKeysUnderPrefixForDelete(
-          session,
-          normalizedPrefix: 'docs/',
-        );
-        expect(
-          deleteKeys.toSet(),
-          equals({
-            'docs/a.txt',
-            'docs/sub/',
-            'docs/other/',
-            'docs/sub/deep.txt',
-            'docs/sub/empty/',
-            'docs/other/nested/',
-            'docs/other/nested/b.bin',
-          }),
-        );
-        expect(deleteKeys.any((k) => k.contains('..')), isFalse);
-        expect(deleteKeys.any((k) => k.startsWith('outside/')), isFalse);
+      final cancelEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: cancelEvents.add,
+        borrowedSession: session,
+        filePaths: const ['c0', 'c1'],
+        fileKeys: const ['cancel_pkg/c0.bin', 'cancel_pkg/c1.bin'],
+        emptyFolderKeys: const ['cancel_pkg/never_created/'],
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        shouldStop: () => false,
+        readFileSize: (_) => 10,
+        uploadSingleFile: (_, _, _) async =>
+            throw const TransferCancelledException(),
+      );
+      final cancelDone = cancelEvents.lastWhere((m) => m['type'] == 'done');
+      expect(cancelDone['uploadedCount'], equals(0));
+      expect(cancelDone['createdEmptyFolders'], isEmpty);
 
-        // Empty prefix walk yields nothing for a missing subtree.
-        expect(
-          collectCatalogObjectsUnderPrefix(
-            session,
-            normalizedPrefix: 'missing/',
-          ).files,
-          isEmpty,
-        );
-      });
+      int attempted = 0;
+      final circuitEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: circuitEvents.add,
+        borrowedSession: session,
+        filePaths: List<String>.generate(65, (i) => 'f_$i'),
+        fileKeys: List<String>.generate(65, (i) => 'err/f_$i.bin'),
+        emptyFolderKeys: const ['err/never_created/'],
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        immediateFlush: true,
+        shouldStop: () => false,
+        readFileSize: (_) => 10,
+        uploadSingleFile: (_, _, _) async {
+          attempted++;
+          throw const S3nomiError(
+            code: S3nomiErrorCode.streamInterrupted,
+            message: 'Gateway offline',
+          );
+        },
+      );
+      expect(attempted, equals(50));
+      final circuitErrors = circuitEvents
+          .where((m) => m['type'] == 'file_error')
+          .toList();
+      expect(circuitErrors.length, equals(65));
+      final circuitDone = circuitEvents.lastWhere((m) => m['type'] == 'done');
+      expect(circuitDone['uploadedCount'], equals(0));
+      expect(circuitDone['errorCount'], equals(65));
+      expect(circuitDone['cancelled'], isFalse);
+      expect(circuitDone['createdEmptyFolders'], isEmpty);
 
-      test('runUploadWorkerBatchSlice scrubs short/valid derivedKey, batches successes, flushes before >=256KiB files, and halts on cancellation or 50 errors', () async {
-        final shortKey = Uint8List.fromList(List<int>.filled(16, 0xAA));
-        final shortEvents = <Map<String, dynamic>>[];
-        await runUploadWorkerBatchSlice(
-          sendMessage: shortEvents.add,
-          derivedKey: shortKey,
-          filePaths: const ['a.bin'],
-          fileKeys: const ['pkg/a.bin'],
-          emptyFolderKeys: const [],
-          bucket: 'b1',
-          isFastMode: true,
-          workerId: 1,
-          shouldStop: () => false,
-          readFileSize: (_) => 4,
-          uploadSingleFile: (_, _, _) => throw UnimplementedError(),
-        );
-        expect(shortKey.every((b) => b == 0), isTrue);
-        expect(shortEvents.single['type'], equals('fatal_error'));
-        expect(
-          shortEvents.single['errorCode'],
-          equals(S3nomiErrorCode.missingVaultKey.name),
-        );
-
-        final session = S3NomiSession(config: mockServer.config());
-        addTearDown(session.dispose);
-
-        final batchEvents = <Map<String, dynamic>>[];
-        await runUploadWorkerBatchSlice(
-          sendMessage: batchEvents.add,
-          borrowedSession: session,
-          filePaths: const ['p0', 'p1', 'p2', 'p3'],
-          fileKeys: const [
-            'skip/already.bin',
-            'pkg/small_1.bin',
-            'pkg/small_2.bin',
-            'pkg/large_300k.bin',
-          ],
-          emptyFolderKeys: const ['pkg/empty_leaf/'],
-          skipKeys: const {'skip/already.bin'},
-          bucket: session.currentBucket(),
-          isFastMode: true,
-          workerId: 0,
-          shouldStop: () => false,
-          readFileSize: (p) => p == 'p3' ? 300 * 1024 : 32,
-          uploadSingleFile: (_, key, _) async => ObjectMetadata(
+      // Mid-flight cancellation via shouldStop() after a successful upload must count the
+      // already-committed upload AND emit file_error(cancelled) for remaining non-skipped files.
+      var stopAfterSecond = false;
+      final midStopEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: midStopEvents.add,
+        borrowedSession: session,
+        filePaths: const ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'],
+        fileKeys: const [
+          'mid/skip.bin',
+          'mid/ok_1.bin',
+          'mid/ok_2_flip.bin',
+          'mid/rem_3.bin',
+          'mid/rem_4.bin',
+          'mid/rem_5.bin',
+        ],
+        emptyFolderKeys: const ['mid/never_empty/'],
+        skipKeys: const {'mid/skip.bin'},
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        immediateFlush: true,
+        shouldStop: () => stopAfterSecond,
+        readFileSize: (_) => 16,
+        uploadSingleFile: (_, key, _) async {
+          if (key == 'mid/ok_2_flip.bin') {
+            stopAfterSecond = true;
+          }
+          return ObjectMetadata(
             key: key,
-            sizeBytes: BigInt.from(32),
+            sizeBytes: BigInt.from(16),
             lastModifiedEpochMs: 1700000000000,
             dataMap: 'spooled',
             batchOffset: BigInt.zero,
-            fileLength: BigInt.from(32),
-          ),
-        );
+            fileLength: BigInt.from(16),
+          );
+        },
+      );
+      final midSuccesses = midStopEvents
+          .where((m) => m['type'] == 'success')
+          .toList();
+      final midErrors = midStopEvents
+          .where((m) => m['type'] == 'file_error')
+          .toList();
+      final midDone = midStopEvents.lastWhere((m) => m['type'] == 'done');
+      expect(midSuccesses.length, equals(2));
+      expect(midErrors.length, equals(3));
+      expect(
+        midErrors.every(
+          (m) => m['errorCode'] == S3nomiErrorCode.cancelled.name,
+        ),
+        isTrue,
+      );
+      expect(midDone['uploadedCount'], equals(2));
+      expect(midDone['errorCount'], equals(3));
+      expect(midDone['cancelled'], isTrue);
+      expect(midDone['createdEmptyFolders'], isEmpty);
 
-        expect(session.isDisposed, isFalse);
-        expect(
-          batchEvents.any(
-            (m) =>
-                m['type'] == 'batch_success' &&
-                (m['items'] as List).length == 2,
-          ),
-          isTrue,
-        );
-        final doneEvent = batchEvents.lastWhere((m) => m['type'] == 'done');
-        expect(doneEvent['uploadedCount'], equals(3));
-        expect(
-          (doneEvent['createdEmptyFolders'] as List).single['key'],
-          equals('pkg/empty_leaf/'),
-        );
+      // Mid-flight cancellation via TransferCancelledException on file 2 of 6 (with 1 skipKey)
+      final cancelMidEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: cancelMidEvents.add,
+        borrowedSession: session,
+        filePaths: const ['q0', 'q1', 'q2', 'q3', 'q4', 'q5'],
+        fileKeys: const [
+          'cmid/skip.bin',
+          'cmid/ok_1.bin',
+          'cmid/cancel_2.bin',
+          'cmid/rem_3.bin',
+          'cmid/rem_4.bin',
+          'cmid/rem_5.bin',
+        ],
+        emptyFolderKeys: const ['cmid/never_empty/'],
+        skipKeys: const {'cmid/skip.bin'},
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        immediateFlush: true,
+        shouldStop: () => false,
+        readFileSize: (_) => 16,
+        uploadSingleFile: (_, key, _) async {
+          if (key == 'cmid/cancel_2.bin') {
+            throw const TransferCancelledException();
+          }
+          return ObjectMetadata(
+            key: key,
+            sizeBytes: BigInt.from(16),
+            lastModifiedEpochMs: 1700000000000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(16),
+          );
+        },
+      );
+      final cmidErrors = cancelMidEvents
+          .where((m) => m['type'] == 'file_error')
+          .toList();
+      final cmidDone = cancelMidEvents.lastWhere((m) => m['type'] == 'done');
+      expect(cmidDone['uploadedCount'], equals(1));
+      expect(cmidDone['errorCount'], equals(4));
+      expect(cmidErrors.length, equals(4));
+      expect(cmidDone['cancelled'], isTrue);
+      expect(cmidDone['createdEmptyFolders'], isEmpty);
+    });
 
-        final cancelEvents = <Map<String, dynamic>>[];
-        await runUploadWorkerBatchSlice(
-          sendMessage: cancelEvents.add,
-          borrowedSession: session,
-          filePaths: const ['c0', 'c1'],
-          fileKeys: const ['cancel_pkg/c0.bin', 'cancel_pkg/c1.bin'],
-          emptyFolderKeys: const ['cancel_pkg/never_created/'],
-          bucket: session.currentBucket(),
-          isFastMode: true,
-          workerId: 0,
-          shouldStop: () => false,
-          readFileSize: (_) => 10,
-          uploadSingleFile: (_, _, _) async =>
-              throw const TransferCancelledException(),
-        );
-        final cancelDone = cancelEvents.lastWhere((m) => m['type'] == 'done');
-        expect(cancelDone['uploadedCount'], equals(0));
-        expect(cancelDone['createdEmptyFolders'], isEmpty);
+    test('runSharedUploadWorkerPool & runDirectoryUploadIsolatePool never deadlock or leak slots when shouldAbort flips mid-flight before shutdownAll', () async {
+      TransferWorkerPoolLimiter.resetForTesting();
+      addTearDown(TransferWorkerPoolLimiter.resetForTesting);
 
-        int attempted = 0;
-        final circuitEvents = <Map<String, dynamic>>[];
-        await runUploadWorkerBatchSlice(
-          sendMessage: circuitEvents.add,
-          borrowedSession: session,
-          filePaths: List<String>.generate(65, (i) => 'f_$i'),
-          fileKeys: List<String>.generate(65, (i) => 'err/f_$i.bin'),
-          emptyFolderKeys: const ['err/never_created/'],
-          bucket: session.currentBucket(),
-          isFastMode: true,
-          workerId: 0,
-          immediateFlush: true,
-          shouldStop: () => false,
-          readFileSize: (_) => 10,
-          uploadSingleFile: (_, _, _) async {
-            attempted++;
-            throw const S3nomiError(
-              code: S3nomiErrorCode.streamInterrupted,
-              message: 'Gateway offline',
-            );
-          },
-        );
-        expect(attempted, equals(50));
-        final circuitErrors = circuitEvents
-            .where((m) => m['type'] == 'file_error')
-            .toList();
-        expect(circuitErrors.length, equals(65));
-        final circuitDone = circuitEvents.lastWhere((m) => m['type'] == 'done');
-        expect(circuitDone['uploadedCount'], equals(0));
-        expect(circuitDone['errorCount'], equals(65));
-        expect(circuitDone['cancelled'], isFalse);
-        expect(circuitDone['createdEmptyFolders'], isEmpty);
+      // 1. Simulated Web StreamController path where shouldAbort flips true BEFORE shutdownAll runs:
+      //    worker emits 'done' while isPoolShutDown() is still false -> message must NOT be dropped!
+      final cfg = mockServer.config();
+      final streamCtrl = StreamController<Map<dynamic, dynamic>>();
+      final keyBytes = Uint8List.fromList(List<int>.filled(32, 0x5C));
+      var abortFlag = false;
 
-        // Mid-flight cancellation via shouldStop() after a successful upload must count the
-        // already-committed upload AND emit file_error(cancelled) for remaining non-skipped files.
-        var stopAfterSecond = false;
-        final midStopEvents = <Map<String, dynamic>>[];
-        await runUploadWorkerBatchSlice(
-          sendMessage: midStopEvents.add,
-          borrowedSession: session,
-          filePaths: const ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'],
-          fileKeys: const [
-            'mid/skip.bin',
-            'mid/ok_1.bin',
-            'mid/ok_2_flip.bin',
-            'mid/rem_3.bin',
-            'mid/rem_4.bin',
-            'mid/rem_5.bin',
-          ],
-          emptyFolderKeys: const ['mid/never_empty/'],
-          skipKeys: const {'mid/skip.bin'},
-          bucket: session.currentBucket(),
-          isFastMode: true,
-          workerId: 0,
-          immediateFlush: true,
-          shouldStop: () => stopAfterSecond,
-          readFileSize: (_) => 16,
-          uploadSingleFile: (_, key, _) async {
-            if (key == 'mid/ok_2_flip.bin') {
-              stopAfterSecond = true;
-            }
-            return ObjectMetadata(
-              key: key,
-              sizeBytes: BigInt.from(16),
-              lastModifiedEpochMs: 1700000000000,
-              dataMap: 'spooled',
-              batchOffset: BigInt.zero,
-              fileLength: BigInt.from(16),
-            );
-          },
-        );
-        final midSuccesses = midStopEvents
-            .where((m) => m['type'] == 'success')
-            .toList();
-        final midErrors = midStopEvents
-            .where((m) => m['type'] == 'file_error')
-            .toList();
-        final midDone = midStopEvents.lastWhere((m) => m['type'] == 'done');
-        expect(midSuccesses.length, equals(2));
-        expect(midErrors.length, equals(3));
-        expect(
-          midErrors.every(
-            (m) => m['errorCode'] == S3nomiErrorCode.cancelled.name,
-          ),
-          isTrue,
-        );
-        expect(midDone['uploadedCount'], equals(2));
-        expect(midDone['errorCount'], equals(3));
-        expect(midDone['cancelled'], isTrue);
-        expect(midDone['createdEmptyFolders'], isEmpty);
+      final ran = await runSharedUploadWorkerPool(
+        config: cfg,
+        derivedVaultKey: keyBytes,
+        filePaths: const ['p0', 'p1'],
+        fileKeys: const ['k0', 'k1'],
+        emptyFolderKeys: const [],
+        maxUploadWorkers: 2,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => abortFlag,
+        messageStream: streamCtrl.stream,
+        closeMessageChannel: () {
+          if (!streamCtrl.isClosed) unawaited(streamCtrl.close());
+        },
+        launchWorkerSlice:
+            ({
+              required workerId,
+              required slicePaths,
+              required sliceKeys,
+              required emptyFolderKeys,
+              required workerKeyCopy,
+              required isPoolShutDown,
+              required isWorkerCompletedOrShutDown,
+              required shouldStopWorker,
+            }) async {
+              workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
+              if (workerId == 1) {
+                unawaited(
+                  Future<void>.delayed(const Duration(milliseconds: 20), () {
+                    // Flip shouldAbort true mid-flight before shutdownAll has run!
+                    abortFlag = true;
+                    expect(shouldStopWorker(), isTrue);
+                    expect(isPoolShutDown(), isFalse);
+                    expect(isWorkerCompletedOrShutDown(), isFalse);
+                    if (!streamCtrl.isClosed && !isPoolShutDown()) {
+                      streamCtrl.add({'type': 'done', 'workerId': 0});
+                    }
+                  }),
+                );
+              }
+              return true;
+            },
+        onMessage: (_, shutdownAll, decrementAndCheckDone) {
+          if (decrementAndCheckDone()) shutdownAll();
+        },
+      ).timeout(const Duration(seconds: 3));
 
-        // Mid-flight cancellation via TransferCancelledException on file 2 of 6 (with 1 skipKey)
-        final cancelMidEvents = <Map<String, dynamic>>[];
-        await runUploadWorkerBatchSlice(
-          sendMessage: cancelMidEvents.add,
-          borrowedSession: session,
-          filePaths: const ['q0', 'q1', 'q2', 'q3', 'q4', 'q5'],
-          fileKeys: const [
-            'cmid/skip.bin',
-            'cmid/ok_1.bin',
-            'cmid/cancel_2.bin',
-            'cmid/rem_3.bin',
-            'cmid/rem_4.bin',
-            'cmid/rem_5.bin',
-          ],
-          emptyFolderKeys: const ['cmid/never_empty/'],
-          skipKeys: const {'cmid/skip.bin'},
-          bucket: session.currentBucket(),
-          isFastMode: true,
-          workerId: 0,
-          immediateFlush: true,
-          shouldStop: () => false,
-          readFileSize: (_) => 16,
-          uploadSingleFile: (_, key, _) async {
-            if (key == 'cmid/cancel_2.bin') {
-              throw const TransferCancelledException();
-            }
-            return ObjectMetadata(
-              key: key,
-              sizeBytes: BigInt.from(16),
-              lastModifiedEpochMs: 1700000000000,
-              dataMap: 'spooled',
-              batchOffset: BigInt.zero,
-              fileLength: BigInt.from(16),
-            );
-          },
-        );
-        final cmidErrors = cancelMidEvents
-            .where((m) => m['type'] == 'file_error')
-            .toList();
-        final cmidDone = cancelMidEvents.lastWhere((m) => m['type'] == 'done');
-        expect(cmidDone['uploadedCount'], equals(1));
-        expect(cmidDone['errorCount'], equals(4));
-        expect(cmidErrors.length, equals(4));
-        expect(cmidDone['cancelled'], isTrue);
-        expect(cmidDone['createdEmptyFolders'], isEmpty);
+      expect(ran, isTrue);
+      expect(keyBytes.every((b) => b == 0), isTrue);
+      expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+
+      // 2. Real IO Isolate pool abort mid-flight releases all worker slots without hanging
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_iso_abort_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });
+      final files = <String>[];
+      final keys = <String>[];
+      for (var i = 0; i < 4; i++) {
+        final p = '${tempDir.path}/f_$i.txt';
+        File(p).writeAsStringSync('payload_$i');
+        files.add(p);
+        keys.add('abort_pkg/f_$i.txt');
+      }
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      final rawKey = await session.warmVaultKey();
+      var ioAbort = false;
 
-      test('runSharedUploadWorkerPool & runDirectoryUploadIsolatePool never deadlock or leak slots when shouldAbort flips mid-flight before shutdownAll', () async {
-        TransferWorkerPoolLimiter.resetForTesting();
-        addTearDown(TransferWorkerPoolLimiter.resetForTesting);
-
-        // 1. Simulated Web StreamController path where shouldAbort flips true BEFORE shutdownAll runs:
-        //    worker emits 'done' while isPoolShutDown() is still false -> message must NOT be dropped!
-        final cfg = mockServer.config();
-        final streamCtrl = StreamController<Map<dynamic, dynamic>>();
-        final keyBytes = Uint8List.fromList(List<int>.filled(32, 0x5C));
-        var abortFlag = false;
-
-        final ran = await runSharedUploadWorkerPool(
-          config: cfg,
-          derivedVaultKey: keyBytes,
-          filePaths: const ['p0', 'p1'],
-          fileKeys: const ['k0', 'k1'],
-          emptyFolderKeys: const [],
-          maxUploadWorkers: 2,
-          registerCancel: (_) {},
-          unregisterCancel: (_) {},
-          shouldAbort: () => abortFlag,
-          messageStream: streamCtrl.stream,
-          closeMessageChannel: () {
-            if (!streamCtrl.isClosed) unawaited(streamCtrl.close());
-          },
-          launchWorkerSlice:
-              ({
-                required workerId,
-                required slicePaths,
-                required sliceKeys,
-                required emptyFolderKeys,
-                required workerKeyCopy,
-                required isPoolShutDown,
-                required isWorkerCompletedOrShutDown,
-                required shouldStopWorker,
-              }) async {
-                workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
-                if (workerId == 1) {
-                  unawaited(
-                    Future<void>.delayed(const Duration(milliseconds: 20), () {
-                      // Flip shouldAbort true mid-flight before shutdownAll has run!
-                      abortFlag = true;
-                      expect(shouldStopWorker(), isTrue);
-                      expect(isPoolShutDown(), isFalse);
-                      expect(isWorkerCompletedOrShutDown(), isFalse);
-                      if (!streamCtrl.isClosed && !isPoolShutDown()) {
-                        streamCtrl.add({'type': 'done', 'workerId': 0});
-                      }
-                    }),
-                  );
-                }
-                return true;
-              },
-          onMessage: (_, shutdownAll, decrementAndCheckDone) {
-            if (decrementAndCheckDone()) shutdownAll();
-          },
-        ).timeout(const Duration(seconds: 3));
-
-        expect(ran, isTrue);
-        expect(keyBytes.every((b) => b == 0), isTrue);
-        expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
-
-        // 2. Real IO Isolate pool abort mid-flight releases all worker slots without hanging
-        final tempDir = Directory.systemTemp.createTempSync(
-          's3nomi_iso_abort_',
-        );
-        addTearDown(() {
-          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-        });
-        final files = <String>[];
-        final keys = <String>[];
-        for (var i = 0; i < 4; i++) {
-          final p = '${tempDir.path}/f_$i.txt';
-          File(p).writeAsStringSync('payload_$i');
-          files.add(p);
-          keys.add('abort_pkg/f_$i.txt');
-        }
-        final session = S3NomiSession(config: cfg);
-        addTearDown(session.dispose);
-        final rawKey = await session.warmVaultKey();
-        var ioAbort = false;
-
-        await runDirectoryUploadIsolatePool(
-          config: cfg,
-          bucket: cfg.bucket,
-          derivedVaultKey: Uint8List.fromList(rawKey),
-          filePaths: files,
-          fileKeys: keys,
-          emptyFolderKeys: const [],
-          isFastMode: true,
-          maxUploadWorkers: 2,
-          registerCancel: (_) {},
-          unregisterCancel: (_) {},
-          shouldAbort: () => ioAbort,
-          onMessage: (msg, shutdownAll, dec) {
-            if (msg['type'] == 'starting') {
-              ioAbort = true;
-            }
-            if ((msg['type'] == 'done' || msg['type'] == 'fatal_error') &&
-                dec()) {
-              shutdownAll();
-            }
-          },
-        ).timeout(const Duration(seconds: 5));
-        expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
-      });
-    },
-  );
+      await runDirectoryUploadIsolatePool(
+        config: cfg,
+        bucket: cfg.bucket,
+        derivedVaultKey: Uint8List.fromList(rawKey),
+        filePaths: files,
+        fileKeys: keys,
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        maxUploadWorkers: 2,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => ioAbort,
+        onMessage: (msg, shutdownAll, dec) {
+          if (msg['type'] == 'starting') {
+            ioAbort = true;
+          }
+          if ((msg['type'] == 'done' || msg['type'] == 'fatal_error') &&
+              dec()) {
+            shutdownAll();
+          }
+        },
+      ).timeout(const Duration(seconds: 5));
+      expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+    });
+  });
 
   group('ExplorerTransferController Progress Isolation, Overlap Guards & Feedback', () {
     test('isolates in-place progress ticks from structural rebuilds, enforces overlap guards, and disambiguates reserved target dirs', () {

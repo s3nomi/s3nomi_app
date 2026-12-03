@@ -603,11 +603,7 @@ pub fn open_v3_envelope_in_place(
 
         let frame_len = tag_offset - ct_start;
         scratch.clear();
-        if scratch.try_reserve(frame_len).is_err() {
-            return Err(S3nomiError::object_too_large_for_buffer(format!(
-                "Unable to reserve {frame_len} bytes for multi-chunk v3 decrypt window"
-            )));
-        }
+        try_grow_zeroizing_exact(&mut scratch, frame_len, "multi-chunk v3 decrypt window")?;
         scratch.extend_from_slice(&buf[ct_start..tag_offset]);
         let err_ctx = format!("Decryption failure on chunk {chunk_idx}");
         let res = decrypt_chunk_detached_raw(

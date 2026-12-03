@@ -240,6 +240,13 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_downloads_dir(&self) -> String {
         if let Some(override_dir) = self.read_inner().downloads_dir_override.clone() {
+            #[cfg(all(
+                not(target_arch = "wasm32"),
+                any(target_os = "linux", target_os = "macos", target_os = "windows")
+            ))]
+            crate::fs_security::downloads_dir::trigger_desktop_downloads_stale_part_sweep_once(
+                &override_dir,
+            );
             return override_dir;
         }
         get_platform_downloads_dir()
@@ -1099,8 +1106,8 @@ impl S3nomiSession {
                 .require_http_client_for_bucket(&target_bucket)?;
             let exists = inner
                 .catalog
-                .objects_in_bucket(&target_bucket)
-                .is_some_and(|objs| objs.iter().any(|o| o.key == clean_key));
+                .get_visible_object_in_bucket(&target_bucket, &clean_key)
+                .is_some();
             if is_empty_or_slash_only_key(&clean_key) || !exists {
                 return Ok(false);
             }

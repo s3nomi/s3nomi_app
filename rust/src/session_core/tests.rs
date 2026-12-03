@@ -2807,9 +2807,9 @@ fn test_capped_bucket_state_persists_across_bucket_switches() {
     assert!(catalog.is_active_bucket_ingest_capped());
     assert!(!catalog.all_buckets_tracked());
 
-    // Removing the active bucket's objects below the cap clears ITS flag and
-    // per-bucket entry, while the other capped bucket (b0) keeps the catalog
-    // partially-known (`all_buckets_tracked() == false`).
+    // Removing the active un-evicted bucket's objects below the cap clears ITS
+    // flag and per-bucket entry, while the other capped bucket (b0) keeps the
+    // catalog partially-known (`all_buckets_tracked() == false`).
     catalog.upsert_objects(
         "b1",
         vec![make_obj("k0.bin", 10, "autonomi://dm", 2)],
@@ -2987,4 +2987,90 @@ fn test_quota_tracker_monthly_used_bytes_getter_reports_zero_while_baseline_stal
         false,
     );
     assert_eq!(quota.monthly_used_bytes(), Some(100));
+}
+
+#[test]
+fn test_capped_bucket_uncaps_on_shrunken_resync_and_survives_lru_eviction_and_mid_sync_switch() {
+    let mut catalog = BucketCatalogStore::new("b0".into());
+    let mut quota = QuotaTracker::new();
+    catalog.set_test_active_bucket_ingest_cap(3);
+
+    // 1. `b0` hits the ingest cap (3 kept out of 5 remote items).
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        (0..5)
+            .map(|i| make_obj(&format!("old_{i}.bin"), 10, "autonomi://dm", 1))
+            .collect(),
+        &mut quota,
+    );
+    assert_eq!(catalog.finish_page_sync(true, true, &mut quota), 3);
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+
+    // 2. Evict `b0` out of the 4-bucket inactive LRU cache by activating b1..b5:
+    //    switching back to `b0` starts at `self.objects.len() == 0`, yet MUST
+    //    preserve `capped_buckets["b0"]` (`E-2`).
+    for idx in 1..=5usize {
+        let name = format!("b{idx}");
+        assert!(catalog.add_bucket_local(&name).unwrap());
+        catalog.upsert_objects(
+            &name,
+            vec![make_obj(&format!("keep_{idx}.bin"), 10, "autonomi://dm", 1)],
+            &mut quota,
+        );
+    }
+    assert!(!catalog.has_inactive_bucket_entry("b0"));
+    assert!(catalog.select_bucket_local("b0"));
+    assert_eq!(catalog.active_objects_len(), 0);
+    assert!(
+        catalog.is_active_bucket_ingest_capped(),
+        "capped_buckets must survive inactive LRU eviction until an uncapped sync completes"
+    );
+    // Drop evicted `b1` so only `b0` + cached `b2..b5` (`4` inactive buckets) remain.
+    assert!(catalog.delete_bucket_local("b1", &mut quota).is_some());
+    assert!(catalog.select_bucket_local("b0"));
+
+    // 3. Re-populate `b0` at cap (`3` items), then simulate remote deletions so the
+    //    next complete uncapped sync returns only `old_0.bin` + a brand-new `fresh.bin`:
+    //    even though `b0` started at `self.objects.len() == 3 == cap`, the uncapped
+    //    sync MUST un-cap `b0`, prune `old_1.bin` & `old_2.bin`, and merge `fresh.bin` (`E-1`).
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        (0..4)
+            .map(|i| make_obj(&format!("old_{i}.bin"), 10, "autonomi://dm", 2))
+            .collect(),
+        &mut quota,
+    );
+    assert_eq!(catalog.finish_page_sync(true, true, &mut quota), 3);
+    assert!(catalog.is_active_bucket_ingest_capped());
+
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        vec![
+            make_obj("old_0.bin", 10, "autonomi://dm", 3),
+            make_obj("fresh.bin", 25, "spooled", 3),
+        ],
+        &mut quota,
+    );
+    assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 2);
+    assert!(
+        !catalog.is_active_bucket_ingest_capped(),
+        "complete uncapped re-sync must clear sticky cap latch"
+    );
+    assert!(catalog.all_buckets_tracked());
+    let mut keys: Vec<String> = catalog
+        .list_visible_objects_in_bucket("b0")
+        .into_iter()
+        .map(|o| o.key)
+        .collect();
+    keys.sort();
+    assert_eq!(keys, vec!["fresh.bin", "old_0.bin"]);
+
+    // 4. Mid-sync bucket switch (`b0` -> `b2`) before `finish_page_sync(false, true, ...)`
+    //    must NEVER poison `b2` in `capped_buckets` (`E-4`).
+    catalog.begin_page_sync();
+    assert!(catalog.select_bucket_local("b2"));
+    let _ = catalog.finish_page_sync(false, true, &mut quota);
+    assert!(!catalog.is_active_bucket_ingest_capped());
+    assert!(catalog.all_buckets_tracked());
 }

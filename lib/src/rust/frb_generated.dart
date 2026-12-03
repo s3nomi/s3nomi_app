@@ -9499,12 +9499,15 @@ class GatewayListSourceImpl extends RustOpaque implements GatewayListSource {
       .crateApiClientTransfersGatewayListSourceIsConfigured(that: this);
 
   /// `32.14`: `true` once the latest gateway listing stream through this source
-  /// (or any `with_bucket` clone) halted at `MAX_ACTIVE_BUCKET_OBJECTS`.
+  /// halted at `MAX_ACTIVE_BUCKET_OBJECTS`.
   bool isListingCapped() => RustLib.instance.api
       .crateApiClientTransfersGatewayListSourceIsListingCapped(that: this);
 
   /// Clones connection credentials inside Rust memory while targeting `bucket`,
-  /// avoiding any round-trip of `secret_key` through Dart.
+  /// avoiding any round-trip of `secret_key` through Dart. Starts with a fresh
+  /// `listing_capped` flag (`32.14`) so a capped listing on another bucket never
+  /// bleeds into the derived bucket's source (`Clone` still shares the `Arc` across
+  /// FRB worker boundaries for the same stream).
   GatewayListSource withBucket({required String bucket}) =>
       RustLib.instance.api.crateApiClientTransfersGatewayListSourceWithBucket(
         that: this,

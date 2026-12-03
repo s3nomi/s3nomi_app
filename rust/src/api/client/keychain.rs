@@ -391,15 +391,22 @@ mod linux_secret_service {
         let (tx, rx) = std::sync::mpsc::sync_channel::<T>(1);
         let worker_cancellable = shared_cancellable.clone();
 
-        let worker = std::thread::spawn(move || {
-            let _slot = slot;
-            let raw_ptr = worker_cancellable
-                .as_ref()
-                .map_or(std::ptr::null_mut(), |c| c.ptr);
-            let out = work(raw_ptr);
-            let _ = tx.send(out);
-            drop(worker_cancellable);
-        });
+        let worker = std::thread::Builder::new()
+            .name("s3nomi-libsecret".to_string())
+            .spawn(move || {
+                let _slot = slot;
+                let raw_ptr = worker_cancellable
+                    .as_ref()
+                    .map_or(std::ptr::null_mut(), |c| c.ptr);
+                let out = work(raw_ptr);
+                let _ = tx.send(out);
+                drop(worker_cancellable);
+            })
+            .map_err(|e| {
+                S3nomiError::internal(format!(
+                    "Failed to spawn Linux Secret Service worker thread: {e}"
+                ))
+            })?;
         // `worker` handle is intentionally not joined: the caller must return on time even if
         // the C call never unwinds. The worker self-cleans (slot + cancellable Arc) on exit.
         let _ = worker;
@@ -550,12 +557,17 @@ mod linux_secret_service {
                 if pw_ptr.is_null() {
                     return Ok(None);
                 }
-                let val = CStr::from_ptr(pw_ptr).to_string_lossy().into_owned();
+                // Wrap in `Zeroizing<String>` across the bounded channel (`32.16`) so if the
+                // caller timed out and disconnected `rx`, a late secret returned by a waking
+                // daemon is scrubbed when `tx.send(...)` drops the value on the worker thread.
+                let val =
+                    zeroize::Zeroizing::new(CStr::from_ptr(pw_ptr).to_string_lossy().into_owned());
                 password_free(pw_ptr);
                 Ok(Some(val))
             })
         }
         .flatten()
+        .map(|opt| opt.map(|mut z| std::mem::take(&mut *z)))
     }
 
     pub(crate) fn read_secret(account: &str) -> Result<Option<String>, S3nomiError> {
@@ -960,6 +972,7 @@ mod linux_secret_service {
                 "watchdog must bound the stalled call near its timeout, took {:?}",
                 started.elapsed()
             );
+            drain_workers(Duration::from_secs(5));
         }
 
         /// A fast (non-stalled) call returns its value, is NOT cancelled, and the helper
@@ -977,6 +990,7 @@ mod linux_secret_service {
                 })
             };
             assert_eq!(result.unwrap(), (false, 42));
+            drain_workers(Duration::from_secs(5));
         }
 
         /// When `libgio`/`libgobject` symbols are unavailable the helper degrades to the
@@ -995,6 +1009,7 @@ mod linux_secret_service {
                 result.unwrap(),
                 "NULL cancellable fallback expected without gio symbols"
             );
+            drain_workers(Duration::from_secs(5));
         }
 
         /// A wedged `storev_sync` / `clearv_sync` / `lookupv_sync` fake that IGNORES

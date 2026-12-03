@@ -125,8 +125,58 @@ pub fn resolve_apple_platform_downloads_dir(
     Some(normalize_darwin_system_root_path(&dl, fs_root))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn is_flutter_test_process() -> bool {
+    std::env::var_os("FLUTTER_TEST")
+        .map(|v| !v.is_empty() && v != "0" && v != "false")
+        .unwrap_or(false)
+        || std::env::var_os("S3NOMI_TEST_FFI_LIB_PATH")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+}
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+const MAX_SWEPT_DESKTOP_DIRS: usize = 16;
+
+/// Pure per-directory sweep-deduplication gate (`32.15`):
+/// - skips empty paths, `flutter test` (`cdylib` FFI test runs), and not-yet-created directories
+///   (so a non-existent `~/Downloads` at launch does not burn a slot before the first download
+///   creates it),
+/// - sweeps each distinct existing directory at most once up to `MAX_SWEPT_DESKTOP_DIRS` (`16`),
+///   ensuring session-level or platform-level Downloads overrides are swept too.
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+fn should_schedule_desktop_sweep_for_dir(
+    swept_dirs: &mut std::collections::HashSet<String>,
+    dir: &str,
+    in_flutter_test: bool,
+) -> bool {
+    if dir.is_empty() || in_flutter_test {
+        return false;
+    }
+    if swept_dirs.contains(dir) || swept_dirs.len() >= MAX_SWEPT_DESKTOP_DIRS {
+        return false;
+    }
+    if !std::fs::symlink_metadata(dir)
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    swept_dirs.insert(dir.to_string());
+    true
+}
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn trigger_mobile_downloads_stale_part_sweep(dir: &str) {
+    if dir.is_empty() || is_flutter_test_process() {
+        return;
+    }
     let dir_owned = dir.to_string();
     let _ = std::thread::Builder::new()
         .name("s3nomi-part-sweep".to_string())
@@ -171,19 +221,22 @@ pub(crate) fn downloads_override_test_lock() -> &'static std::sync::Mutex<()> {
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
-/// Triggers the once-per-process desktop `.s3nomi.part*` orphan sweep when a validated
-/// Downloads directory is resolved (`32.7`, reachability fixed in `32.15`: invoked from the
-/// override-store, `S3NOMI_DOWNLOADS_DIR`, macOS, and Linux/Windows fallback return paths).
-/// In production the `AtomicBool` latch guarantees at most one detached sweep thread per
-/// process; under `#[cfg(test)]` no thread is spawned and the directory is only recorded in
-/// `desktop_sweep_trigger_log_for_test` so `cargo test` never sweeps the host `~/Downloads`.
+/// Triggers the bounded per-directory desktop `.s3nomi.part*` orphan sweep when a validated
+/// Downloads directory is resolved (`32.7`, reachability + `flutter test` FFI guard in `32.15`:
+/// invoked from `S3nomiSession::get_downloads_dir`, the override-store, `S3NOMI_DOWNLOADS_DIR`,
+/// macOS, and Linux/Windows fallback return paths).
+/// Under `#[cfg(test)]` or `flutter test` (`FLUTTER_TEST` / `S3NOMI_TEST_FFI_LIB_PATH`) no
+/// background OS thread is spawned so tests never touch the host `~/Downloads` or race `tempDir`
+/// teardown.
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
-fn trigger_desktop_downloads_stale_part_sweep_once(dir: &str) {
+pub(crate) fn trigger_desktop_downloads_stale_part_sweep_once(dir: &str) {
     #[cfg(test)]
     {
+        let _ = should_schedule_desktop_sweep_for_dir;
+        let _ = is_flutter_test_process;
         let mut log = desktop_sweep_trigger_log_for_test()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -193,9 +246,16 @@ fn trigger_desktop_downloads_stale_part_sweep_once(dir: &str) {
     }
     #[cfg(not(test))]
     {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static SWEEP_TRIGGERED: AtomicBool = AtomicBool::new(false);
-        if SWEEP_TRIGGERED.swap(true, Ordering::Relaxed) {
+        static SWEPT_DESKTOP_DIRS: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashSet<String>>,
+        > = std::sync::OnceLock::new();
+        let store = SWEPT_DESKTOP_DIRS
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+        let should_spawn = {
+            let mut swept = store.lock().unwrap_or_else(|p| p.into_inner());
+            should_schedule_desktop_sweep_for_dir(&mut swept, dir, is_flutter_test_process())
+        };
+        if !should_spawn {
             return;
         }
         let dir_owned = dir.to_string();
@@ -780,6 +840,62 @@ mod tests {
             "validated S3NOMI_DOWNLOADS_DIR return path must trigger the desktop sweep, log: {log:?}"
         );
         drop(log);
+
+        // 4. `S3nomiSession::get_downloads_dir()` session-scoped override reaches the trigger,
+        //    and `should_schedule_desktop_sweep_for_dir` enforces `FLUTTER_TEST` suppression +
+        //    per-directory deduplication without burning slots on not-yet-created directories.
+        let sess_dir = tmp.join("session_override_downloads");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        #[cfg(unix)]
+        set_dir_tree_mode_0755(&sess_dir).unwrap();
+        let sess_str = sess_dir.to_string_lossy().to_string();
+        let session =
+            crate::api::client::S3nomiSession::new(crate::api::client::ConnectionConfig {
+                endpoint: String::new(),
+                tenant: String::new(),
+                bucket: "b".to_string(),
+                access_key: String::new(),
+                secret_key: String::new(),
+                passphrase: String::new(),
+            });
+        session
+            .set_downloads_dir_override(Some(sess_str.clone()))
+            .unwrap();
+        assert_eq!(session.get_downloads_dir(), sess_str);
+        let log = desktop_sweep_trigger_log_for_test()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        assert!(
+            log.iter().any(|recorded| recorded == &sess_str),
+            "session downloads_dir_override return path must trigger desktop sweep, log: {log:?}"
+        );
+        drop(log);
+
+        let mut swept = std::collections::HashSet::new();
+        let missing_dir = tmp.join("not_created_yet");
+        let missing_str = missing_dir.to_string_lossy().to_string();
+        assert!(
+            !should_schedule_desktop_sweep_for_dir(&mut swept, &sess_str, true),
+            "flutter test environment must suppress background sweep threads"
+        );
+        assert!(
+            !should_schedule_desktop_sweep_for_dir(&mut swept, &missing_str, false),
+            "non-existent Downloads dir must not consume a sweep slot before creation"
+        );
+        std::fs::create_dir_all(&missing_dir).unwrap();
+        assert!(should_schedule_desktop_sweep_for_dir(
+            &mut swept,
+            &missing_str,
+            false
+        ));
+        assert!(
+            !should_schedule_desktop_sweep_for_dir(&mut swept, &missing_str, false),
+            "already-swept directory must not spawn a duplicate sweep"
+        );
+        assert!(
+            should_schedule_desktop_sweep_for_dir(&mut swept, &sess_str, false),
+            "distinct override directory must still be swept"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

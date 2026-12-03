@@ -72,17 +72,29 @@ class MultipartHousekeepingCoordinator {
   @visibleForTesting
   int Function()? clockMsOverride;
 
-  /// Stable `(endpoint, tenant, bucket)` registry key. The endpoint is
-  /// normalized (trimmed, trailing `'/'` stripped) and the tenant scopes the
-  /// key so two tenants sharing one gateway endpoint never share a cooldown
-  /// window (`32.11`). Falls back to the bucket name alone if the session is
+  /// Stable `(endpoint, tenant, accessKey, bucket)` registry key. The endpoint
+  /// scheme/authority are lowercased and trailing `'/'` stripped, and both
+  /// `tenant` and `accessKey` scope the key so distinct credentials or single-
+  /// tenant S3 accounts sharing one endpoint never suppress each other's
+  /// sweeps (`32.11`). Falls back to the bucket name alone if the session is
   /// already disposed and `getConfig()` throws.
   static String sweepKey(S3NomiSession session, String bucket) {
     try {
       final config = session.getConfig();
-      final endpoint = config.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
+      final rawEp = config.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
+      final parsed = Uri.tryParse(rawEp);
+      final String endpoint;
+      if (parsed != null && parsed.hasScheme && parsed.host.isNotEmpty) {
+        final portSuffix = parsed.hasPort ? ':${parsed.port}' : '';
+        final cleanPath = parsed.path.replaceAll(RegExp(r'/+$'), '');
+        endpoint =
+            '${parsed.scheme.toLowerCase()}://${parsed.host.toLowerCase()}$portSuffix$cleanPath';
+      } else {
+        endpoint = rawEp.toLowerCase();
+      }
       final tenant = config.tenant.trim();
-      return '$endpoint|$tenant|${bucket.trim()}';
+      final accessKey = config.accessKey.trim();
+      return '$endpoint|$tenant|$accessKey|${bucket.trim()}';
     } catch (_) {
       return bucket;
     }

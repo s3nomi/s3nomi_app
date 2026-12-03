@@ -149,6 +149,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       loadStateFromRust: ({bool syncGateway = true}) =>
           _loadStateFromRust(syncGateway: syncGateway),
       syncRemotePrefixIntoSession: _syncRemotePrefixIntoSession,
+      syncAndCollectRemotePrefixObjects: (normalizedPrefix, expectedBucket) =>
+          _catalog.syncRemotePrefixIntoSession(
+            normalizedPrefix,
+            expectedBucket,
+            shouldContinue: () => mounted,
+          ),
     );
 
     _singleFileTransfers = SingleFileTransferService(

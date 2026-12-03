@@ -28,6 +28,11 @@ class ExplorerTransferHost {
   final Future<void> Function({bool syncGateway}) loadStateFromRust;
   final Future<void> Function(String normalizedPrefix, String expectedBucket)
   syncRemotePrefixIntoSession;
+  final Future<List<ObjectMetadata>> Function(
+    String normalizedPrefix,
+    String expectedBucket,
+  )?
+  syncAndCollectRemotePrefixObjects;
 
   const ExplorerTransferHost({
     required this.getSession,
@@ -43,6 +48,7 @@ class ExplorerTransferHost {
     required this.refreshLocalState,
     required this.loadStateFromRust,
     required this.syncRemotePrefixIntoSession,
+    this.syncAndCollectRemotePrefixObjects,
   });
 
   S3NomiSession get session => getSession();

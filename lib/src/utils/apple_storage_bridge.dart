@@ -48,7 +48,6 @@ abstract final class AppleStorageBridge {
 
   static final Set<VoidCallback> _backgroundExpirationListeners =
       <VoidCallback>{};
-  static bool _incomingMethodHandlerRegistered = false;
 
   static bool get isIOSPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -58,10 +57,13 @@ abstract final class AppleStorageBridge {
 
   static bool get isApplePlatform => isIOSPlatform || isMacOSPlatform;
 
-  static void _ensureIncomingMethodCallHandler() {
-    if (_incomingMethodHandlerRegistered) return;
-    _incomingMethodHandlerRegistered = true;
-    channel.setMethodCallHandler(_handleIncomingMethodCall);
+  static void _syncIncomingMethodCallHandler() {
+    if (!isIOSPlatform) return;
+    if (_backgroundExpirationListeners.isNotEmpty) {
+      channel.setMethodCallHandler(_handleIncomingMethodCall);
+    } else {
+      channel.setMethodCallHandler(null);
+    }
   }
 
   static Future<Object?> _handleIncomingMethodCall(MethodCall call) async {
@@ -87,14 +89,13 @@ abstract final class AppleStorageBridge {
     VoidCallback listener,
   ) {
     _backgroundExpirationListeners.add(listener);
-    if (isIOSPlatform) {
-      _ensureIncomingMethodCallHandler();
-    }
+    _syncIncomingMethodCallHandler();
     return () => unregisterBackgroundExpirationListener(listener);
   }
 
   static void unregisterBackgroundExpirationListener(VoidCallback listener) {
     _backgroundExpirationListeners.remove(listener);
+    _syncIncomingMethodCallHandler();
   }
 
   /// Acquires an iOS `UIApplication.beginBackgroundTask` lease so multi-minute
@@ -102,7 +103,7 @@ abstract final class AppleStorageBridge {
   /// non-iOS platforms, headless widget tests, or if the OS denies a task.
   static Future<int?> beginBackgroundTransferTask({String? name}) async {
     if (!isIOSPlatform) return null;
-    _ensureIncomingMethodCallHandler();
+    _syncIncomingMethodCallHandler();
     try {
       final args = <String, Object?>{};
       if (name != null && name.trim().isNotEmpty) {

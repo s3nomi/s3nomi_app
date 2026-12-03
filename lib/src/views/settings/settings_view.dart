@@ -45,6 +45,7 @@ class _SettingsViewState extends State<SettingsView> {
   late AppLanguagePreference _currentLanguagePref;
   late bool _currentFastMode;
   int _sessionEpoch = 0;
+  int? _syncedUtcMonthKey;
   bool _isSecurityActionInFlight = false;
   FocusNode? _previousFocusNode;
 
@@ -71,6 +72,7 @@ class _SettingsViewState extends State<SettingsView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.session, oldWidget.session)) {
       _sessionEpoch++;
+      _syncedUtcMonthKey = null;
       _isSecurityActionInFlight = false;
       _syncFromSession();
       unawaited(_refreshGatewayTelemetry());
@@ -94,9 +96,13 @@ class _SettingsViewState extends State<SettingsView> {
         return;
       }
       final cfg = targetSession.getConfig();
-      if (cfg.endpoint.trim().isEmpty ||
-          cfg.accessKey.trim().isEmpty ||
-          cfg.secretKey.trim().isEmpty) {
+      final preEndpoint = cfg.endpoint.trim();
+      final preTenant = cfg.tenant.trim();
+      final preAccessKey = cfg.accessKey.trim();
+      final preSecretKey = cfg.secretKey;
+      if (preEndpoint.isEmpty ||
+          preAccessKey.isEmpty ||
+          preSecretKey.trim().isEmpty) {
         return;
       }
       final snapshot = await targetSession.fetchGatewayMetadata();
@@ -108,13 +114,17 @@ class _SettingsViewState extends State<SettingsView> {
         return;
       }
       final postCfg = targetSession.getConfig();
-      if (postCfg.endpoint.trim().isEmpty ||
-          postCfg.accessKey.trim().isEmpty ||
-          postCfg.secretKey.trim().isEmpty) {
+      if (postCfg.endpoint.trim() != preEndpoint ||
+          postCfg.tenant.trim() != preTenant ||
+          postCfg.accessKey.trim() != preAccessKey ||
+          postCfg.secretKey != preSecretKey) {
         return;
       }
       targetSession.applyGatewaySnapshot(snapshot: snapshot);
-      setState(() {});
+      final nowUtc = DateTime.now().toUtc();
+      setState(() {
+        _syncedUtcMonthKey = nowUtc.year * 12 + nowUtc.month;
+      });
     } catch (_) {
       // Telemetry refresh in settings is best-effort; retain cached quota on failure.
     }
@@ -414,6 +424,8 @@ class _SettingsViewState extends State<SettingsView> {
               SettingsQuotaCard(
                 session: widget.session,
                 activeDesignSystem: active,
+                skipInitialMountRefresh: true,
+                parentSyncedUtcMonthKey: _syncedUtcMonthKey,
               ),
               const SizedBox(height: 24),
               SettingsAppearanceSection(

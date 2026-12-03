@@ -541,6 +541,7 @@ class SingleFileTransferService {
     final keysToDelete = collectCatalogKeysUnderPrefixForDelete(
       session,
       normalizedPrefix: normalizedPrefix,
+      bucket: initialBucket,
     );
     if (session.getObjectMetadata(
           key: normalizedPrefix,
@@ -591,20 +592,46 @@ class SingleFileTransferService {
     try {
       await controller.runWithBackgroundKeepalive(() async {
         int totalRemoved = 0;
-        if (host.syncInProgress) {
+        if (host.syncInProgress ||
+            (!session.isDisposed && session.isActiveBucketIngestCapped())) {
+          List<ObjectMetadata> remoteItems = const <ObjectMetadata>[];
           try {
-            await host.syncRemotePrefixIntoSession(
-              normalizedPrefix,
-              initialBucket,
-            );
+            if (host.syncAndCollectRemotePrefixObjects != null) {
+              remoteItems = await host.syncAndCollectRemotePrefixObjects!(
+                normalizedPrefix,
+                initialBucket,
+              );
+            } else {
+              await host.syncRemotePrefixIntoSession(
+                normalizedPrefix,
+                initialBucket,
+              );
+            }
           } catch (_) {}
           if (!canContinue()) return;
           final known = keysToDelete.toSet();
           for (final key in collectCatalogKeysUnderPrefixForDelete(
             session,
             normalizedPrefix: normalizedPrefix,
+            bucket: initialBucket,
           )) {
             if (known.add(key)) keysToDelete.add(key);
+          }
+          for (final remote in remoteItems) {
+            if (remote.key == normalizedPrefix) {
+              if (known.add(remote.key)) keysToDelete.add(remote.key);
+              continue;
+            }
+            if (!remote.key.startsWith(normalizedPrefix) ||
+                remote.key.length <= normalizedPrefix.length) {
+              continue;
+            }
+            if (!isSafeDownloadRelativePath(
+              remote.key.substring(normalizedPrefix.length),
+            )) {
+              continue;
+            }
+            if (known.add(remote.key)) keysToDelete.add(remote.key);
           }
           if (session.getObjectMetadata(
                     key: normalizedPrefix,
@@ -639,7 +666,8 @@ class SingleFileTransferService {
             ..phase = FolderTransferPhase.completed;
           if (host.isMounted()) controller.mutate(() {});
         } else {
-          int lastUiMs = 0;
+          final throttleWatch = Stopwatch()..start();
+          int? lastUiMs;
           for (int i = 0; i < keysToDelete.length; i += 16) {
             if (!canContinue()) return;
             final end = (i + 16 < keysToDelete.length)
@@ -666,8 +694,10 @@ class SingleFileTransferService {
               ..deletedFiles = end
               ..progress = (end / totalCount).clamp(0.0, 1.0)
               ..phase = FolderTransferPhase.inProgress;
-            final now = DateTime.now().millisecondsSinceEpoch;
-            if (now - lastUiMs >= 80 || end == keysToDelete.length) {
+            final now = throttleWatch.elapsedMilliseconds;
+            if (lastUiMs == null ||
+                now - lastUiMs >= 80 ||
+                end == keysToDelete.length) {
               lastUiMs = now;
               if (host.isMounted()) controller.mutate(() {});
             }

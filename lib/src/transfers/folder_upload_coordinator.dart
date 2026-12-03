@@ -155,8 +155,8 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
   // `i == entries.length - 1` gate — with 4 concurrent workers the last
   // dispatched entry is NOT necessarily the last to finish.
   final throttleWatch = Stopwatch()..start();
-  int lastUiUpdateMs = 0;
-  int lastCatalogRefreshMs = 0;
+  int? lastUiUpdateMs;
+  int? lastCatalogRefreshMs;
   int settledEntries = 0;
   Object? lastError;
   bool isCancelled = false;
@@ -254,7 +254,10 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
             settledEntries++;
             final now = throttleWatch.elapsedMilliseconds;
             final allSettled = settledEntries >= entries.length;
-            if (forceNotify || now - lastUiUpdateMs >= 80 || allSettled) {
+            if (forceNotify ||
+                lastUiUpdateMs == null ||
+                now - lastUiUpdateMs! >= 80 ||
+                allSettled) {
               lastUiUpdateMs = now;
               if (ctx.isMounted && ctx.isSameBucket) {
                 ctx.controller.mutate(() {});
@@ -264,7 +267,9 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                 // `Stopwatch`), plus a guaranteed final flush once EVERY entry has
                 // settled across all concurrent workers (completion-counted, not
                 // dispatch-index counted).
-                if (allSettled || now - lastCatalogRefreshMs >= 220) {
+                if (allSettled ||
+                    lastCatalogRefreshMs == null ||
+                    now - lastCatalogRefreshMs! >= 220) {
                   lastCatalogRefreshMs = now;
                   ctx.host.refreshLocalState();
                 }
@@ -434,7 +439,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     // dispatch-index `idx == _fileKeys.length - 1` gate across concurrent
     // worker messages.
     final throttleWatch = Stopwatch()..start();
-    int lastUiMs = 0, lastRustMs = 0, lastCatalogRefreshMs = 0;
+    int? lastUiMs, lastRustMs, lastCatalogRefreshMs;
     int settledWorkerMsgs = 0;
     Object? lastError;
     final uploadedFileKeys = <String>{};
@@ -443,12 +448,13 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     void flushUi({bool syncRust = false}) {
       uiTimer?.cancel();
       uiTimer = null;
-      lastUiMs = throttleWatch.elapsedMilliseconds;
+      final now = throttleWatch.elapsedMilliseconds;
+      lastUiMs = now;
       if (!ctx.isMounted || !ctx.isSameBucket) return;
       if (syncRust) {
         rustTimer?.cancel();
         rustTimer = null;
-        lastRustMs = lastUiMs;
+        lastRustMs = now;
         ctx.host.refreshLocalState();
       } else {
         ctx.controller.mutate(() {});
@@ -458,7 +464,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     void scheduleThrottledUi({bool includeRustSync = false}) {
       final now = throttleWatch.elapsedMilliseconds;
       if (includeRustSync) {
-        final rustElapsed = now - lastRustMs;
+        final rustElapsed = lastRustMs == null ? 1000 : now - lastRustMs!;
         if (rustElapsed >= 1000) {
           flushUi(syncRust: true);
           return;
@@ -471,7 +477,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
           },
         );
       }
-      final uiElapsed = now - lastUiMs;
+      final uiElapsed = lastUiMs == null ? 100 : now - lastUiMs!;
       if (uiElapsed >= 100) {
         flushUi(syncRust: false);
       } else {
@@ -545,7 +551,8 @@ class PosixIsolateUploadSource implements UploadFolderSource {
                   meta.key,
                   ctx.host.currentPrefix,
                 ) ||
-                now - lastUiMs >= 80 ||
+                lastUiMs == null ||
+                now - lastUiMs! >= 80 ||
                 allSettled) {
               lastUiMs = now;
               if (ctx.isMounted) {
@@ -559,7 +566,8 @@ class PosixIsolateUploadSource implements UploadFolderSource {
                       ctx.host.currentPrefix,
                     ) ||
                     allSettled ||
-                    now - lastCatalogRefreshMs >= 220) {
+                    lastCatalogRefreshMs == null ||
+                    now - lastCatalogRefreshMs! >= 220) {
                   lastCatalogRefreshMs = now;
                   ctx.host.refreshLocalState();
                 }

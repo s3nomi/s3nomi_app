@@ -69,6 +69,25 @@ class ExplorerCatalogController extends ChangeNotifier {
   /// false` init never stamps a baseline that would suppress the first refresh).
   int? _lastObservedUtcMonth;
   bool _quotaMetadataRefreshInFlight = false;
+  int _quotaRefreshGeneration = 0;
+
+  /// Maximum remote objects accumulated in memory by a single on-demand
+  /// [syncRemotePrefixIntoSession] walk when a bucket's local catalog is
+  /// capped at `MAX_ACTIVE_BUCKET_OBJECTS`.
+  static const int maxPrefixStreamObjects = 100000;
+
+  static String _gatewayIdentity(S3NomiSession session) {
+    if (session.isDisposed || !session.isGatewaySessionActive()) return '';
+    try {
+      final cfg = session.getConfig();
+      final ep = cfg.endpoint.trim();
+      final ak = cfg.accessKey.trim();
+      if (ep.isEmpty || ak.isEmpty || cfg.secretKey.trim().isEmpty) return '';
+      return '$ep|${cfg.tenant.trim()}|$ak';
+    } catch (_) {
+      return '';
+    }
+  }
 
   ExplorerCatalogController({
     required this._session,
@@ -181,12 +200,18 @@ class ExplorerCatalogController extends ChangeNotifier {
       return;
     }
     final capturedSession = _session;
+    final preIdentity = _gatewayIdentity(capturedSession);
+    if (preIdentity.isEmpty) return;
+    final preSecret = capturedSession.getConfig().secretKey;
+    final refreshGen = ++_quotaRefreshGeneration;
     _quotaMetadataRefreshInFlight = true;
     try {
       final meta = await capturedSession.fetchGatewayMetadata();
       if (_isDisposed ||
+          refreshGen != _quotaRefreshGeneration ||
           !identical(capturedSession, _session) ||
-          capturedSession.isDisposed) {
+          _gatewayIdentity(capturedSession) != preIdentity ||
+          capturedSession.getConfig().secretKey != preSecret) {
         return;
       }
       capturedSession.applyGatewaySnapshot(snapshot: meta);
@@ -199,7 +224,7 @@ class ExplorerCatalogController extends ChangeNotifier {
     } catch (e) {
       debugPrint('Month-rollover quota metadata refresh error: $e');
     } finally {
-      if (identical(capturedSession, _session)) {
+      if (refreshGen == _quotaRefreshGeneration) {
         _quotaMetadataRefreshInFlight = false;
       }
     }
@@ -416,6 +441,11 @@ class ExplorerCatalogController extends ChangeNotifier {
         return;
       }
 
+      final preIdentity = _gatewayIdentity(capturedSession);
+      if (preIdentity.isEmpty) {
+        return;
+      }
+      final preSecret = capturedSession.getConfig().secretKey;
       final generation = ++_syncGeneration;
       if (!capturedSession.isDisposed) {
         capturedSession.finishObjectSync(complete: false, streamCapped: false);
@@ -426,7 +456,9 @@ class ExplorerCatalogController extends ChangeNotifier {
         if (_isDisposed ||
             !identical(capturedSession, _session) ||
             capturedSession.isDisposed ||
-            generation != _syncGeneration) {
+            generation != _syncGeneration ||
+            _gatewayIdentity(capturedSession) != preIdentity ||
+            capturedSession.getConfig().secretKey != preSecret) {
           return;
         }
         capturedSession.applyGatewaySnapshot(snapshot: meta);
@@ -581,15 +613,17 @@ class ExplorerCatalogController extends ChangeNotifier {
     }
   }
 
-  /// Streams any unpaged remote objects under [normalizedPrefix] in
-  /// [expectedBucket] into the local session catalog (used before folder
-  /// download/delete when a background sync is still in progress or partial).
-  Future<void> syncRemotePrefixIntoSession(
+  /// Streams remote objects under [normalizedPrefix] in [expectedBucket],
+  /// merging unseen records into the local session catalog via `O(1)`
+  /// `getObjectMetadata` point lookups (never an `O(N)` `listObjects` clone)
+  /// AND returning up to [maxPrefixStreamObjects] matched items so folder
+  /// downloads/deletes still discover objects past `MAX_ACTIVE_BUCKET_OBJECTS`.
+  Future<List<ObjectMetadata>> syncRemotePrefixIntoSession(
     String normalizedPrefix,
     String expectedBucket, {
     bool Function()? shouldContinue,
   }) async {
-    if (_isDisposed || _session.isDisposed) return;
+    if (_isDisposed || _session.isDisposed) return const <ObjectMetadata>[];
     final capturedSession = _session;
     final baseSource = capturedSession.objectStreamSource();
     final GatewayListSource source;
@@ -598,16 +632,15 @@ class ExplorerCatalogController extends ChangeNotifier {
     } finally {
       baseSource.dispose();
     }
+    final collected = <ObjectMetadata>[];
     try {
       final isGatewayConfigured =
           source.bucket().trim().isNotEmpty && source.isConfigured();
-      if (!isGatewayConfigured || capturedSession.isDisposed) return;
+      if (!isGatewayConfigured || capturedSession.isDisposed) {
+        return const <ObjectMetadata>[];
+      }
 
-      final existingKeys = capturedSession
-          .listObjects(bucket: expectedBucket)
-          .map((o) => o.key)
-          .toSet();
-
+      final seenStreamedKeys = <String>{};
       await for (final page in streamGatewayObjects(
         source: source,
         prefix: normalizedPrefix,
@@ -617,25 +650,39 @@ class ExplorerCatalogController extends ChangeNotifier {
             capturedSession.isDisposed ||
             (shouldContinue != null && !shouldContinue()) ||
             capturedSession.currentBucket() != expectedBucket) {
-          return;
+          return const <ObjectMetadata>[];
         }
-        final missing = page
-            .where(
-              (item) =>
-                  (item.key.startsWith(normalizedPrefix) ||
-                      item.key == normalizedPrefix) &&
-                  !existingKeys.contains(item.key),
-            )
-            .toList();
-        if (missing.isNotEmpty) {
+        final missing = <ObjectMetadata>[];
+        for (final item in page) {
+          if (!(item.key.startsWith(normalizedPrefix) ||
+              item.key == normalizedPrefix)) {
+            continue;
+          }
+          if (!seenStreamedKeys.add(item.key)) continue;
+          final existing = capturedSession.getObjectMetadata(
+            key: item.key,
+            bucket: expectedBucket,
+          );
+          if (collected.length < maxPrefixStreamObjects) {
+            collected.add(existing ?? item);
+          }
+          if (existing == null) {
+            missing.add(item);
+          }
+        }
+        if (missing.isNotEmpty &&
+            !capturedSession.isActiveBucketIngestCapped()) {
           // Use `applyObjectPage` rather than `addObjectsBatch` so remote
           // `ListObjectsV2` records preserve any concurrently committed local
           // `autonomi://` datamap and track `"spooled"` items as unverified
           // remote listings.
           capturedSession.applyObjectPage(page: missing);
-          existingKeys.addAll(missing.map((item) => item.key));
+        }
+        if (collected.length >= maxPrefixStreamObjects) {
+          break;
         }
       }
+      return collected;
     } finally {
       source.dispose();
     }
@@ -692,12 +739,15 @@ class ExplorerCatalogController extends ChangeNotifier {
     _currentPrefix = '';
     _datamapPollGeneration++;
     _datamapPollInProgress = false;
+    _quotaRefreshGeneration++;
+    _quotaMetadataRefreshInFlight = false;
     _syncGeneration++;
     _syncInProgress = false;
     _hasCompletedInitialSync = false;
     _gatewaySyncError = null;
     // `32.14`: the new session/bucket has no observed cap state yet.
     _activeBucketIngestCapped = false;
+    _quotaRefreshGeneration++;
     _quotaMetadataRefreshInFlight = false;
     // Reset the quota-metadata month stamp (`32.11`): the new session/bucket
     // has never had `/metrics` applied through this controller, so leave it
@@ -744,6 +794,8 @@ class ExplorerCatalogController extends ChangeNotifier {
     _isDisposed = true;
     _datamapPollGeneration++;
     _datamapPollInProgress = false;
+    _quotaRefreshGeneration++;
+    _quotaMetadataRefreshInFlight = false;
     _syncGeneration++;
     _syncInProgress = false;
     _datamapPollingTimer?.cancel();

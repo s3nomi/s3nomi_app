@@ -20,6 +20,7 @@ import 'package:s3nomi_app/src/views/explorer/explorer_catalog_controller.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_drop_handler.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_focus_registry.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_item_tiles_and_menus.dart';
+import 'package:s3nomi_app/src/views/settings/quota_card.dart';
 import 'package:s3nomi_app/src/widgets/adaptive/adaptive_context.dart';
 
 import 'test_helpers/async_pump.dart';
@@ -2498,115 +2499,204 @@ void main() {
       expect(controller.datamapPollInProgress, isFalse);
       expect(controller.isDisposed, isFalse);
     });
-  });
 
-  group(
-    'ExplorerCatalogController active-bucket ingest cap diagnostic (32.14)',
-    () {
-      ObjectMetadata meta(String key) => ObjectMetadata(
-        key: key,
-        sizeBytes: BigInt.from(10),
-        lastModifiedEpochMs: 1,
-        dataMap: 'autonomi://{"c":1}',
-        batchOffset: BigInt.zero,
-        fileLength: BigInt.from(10),
-      );
-
-      test('isActiveBucketIngestCapped surfaces through refreshFromSession and suppresses pruning', () {
-        final cfg = mockServer.config(bucket: 'cap-dart-bucket');
+    testWidgets(
+      'SettingsQuotaCard refreshes across UTC month rollover via clock seam and drops stale snapshot if credentials are wiped mid-flight',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'quota-card-rollover-bucket');
         final session = S3NomiSession(config: cfg);
         addTearDown(() {
           if (!session.isDisposed) session.dispose();
         });
 
-        session.addObject(item: meta('past-cap-a.bin'));
-        session.addObject(item: meta('past-cap-b.bin'));
-        expect(session.isActiveBucketIngestCapped(), isFalse);
+        String metricsBody(int monthlyUsed) =>
+            's3nomi_spool_used_bytes 0\n'
+            's3nomi_spool_max_bytes 21474836480\n'
+            's3nomi_pending_uploads 0\n'
+            's3nomi_tenant_used_bytes{tenant_id="test-tenant"} 5000\n'
+            's3nomi_tenant_quota_bytes{tenant_id="test-tenant"} 107374182400\n'
+            's3nomi_tenant_monthly_used_bytes{tenant_id="test-tenant"} $monthlyUsed\n'
+            's3nomi_tenant_monthly_quota_bytes{tenant_id="test-tenant"} 107374182400\n';
 
-        // Streamed sync halted at MAX_ACTIVE_BUCKET_OBJECTS after one page:
-        // finishObjectSync(complete: true, streamCapped: true) must keep the
-        // unseen local objects AND latch the diagnostic.
-        session.beginObjectSync();
-        session.applyObjectPage(page: [meta('seen-1.bin')]);
-        expect(
-          session.finishObjectSync(complete: true, streamCapped: true),
-          BigInt.from(3),
+        mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(2222));
+        var fakeNow = DateTime.utc(2026, 5, 31, 23, 58);
+
+        await tester.pumpWidget(
+          _wrapWithL10nAndThemes(
+            system: AppDesignSystem.material,
+            locale: const Locale('en'),
+            textScale: 1.0,
+            SettingsQuotaCard(
+              session: session,
+              activeDesignSystem: AppDesignSystem.material,
+              clock: () => fakeNow,
+            ),
+          ),
         );
-        expect(session.isActiveBucketIngestCapped(), isTrue);
+        await tester.pumpAndSettleAsync();
+        expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(2222));
+
+        // Rebuild in June: `clock` crosses UTC month boundary -> refreshes once.
+        mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(7777));
+        fakeNow = DateTime.utc(2026, 6, 1, 0, 2);
+        await tester.pumpWidget(
+          _wrapWithL10nAndThemes(
+            system: AppDesignSystem.material,
+            locale: const Locale('en'),
+            textScale: 1.0,
+            SettingsQuotaCard(
+              session: session,
+              activeDesignSystem: AppDesignSystem.material,
+              clock: () => fakeNow,
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(7777));
+
+        // Crossing into July while `forgetCredentials()` wipes the singleton
+        // session in place MUST NOT resurrect wiped quota/buckets.
+        mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(99999));
+        fakeNow = DateTime.utc(2026, 7, 1, 0, 1);
+        await tester.pumpWidget(
+          _wrapWithL10nAndThemes(
+            system: AppDesignSystem.material,
+            locale: const Locale('en'),
+            textScale: 1.0,
+            SettingsQuotaCard(
+              session: session,
+              activeDesignSystem: AppDesignSystem.material,
+              clock: () => fakeNow,
+            ),
+          ),
+        );
+        session.forgetCredentials();
+        await tester.pumpAndSettleAsync();
+        expect(session.isGatewaySessionActive(), isFalse);
+        expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.zero);
+      },
+    );
+  });
+
+  group('ExplorerCatalogController active-bucket ingest cap diagnostic (32.14)', () {
+    ObjectMetadata meta(String key) => ObjectMetadata(
+      key: key,
+      sizeBytes: BigInt.from(10),
+      lastModifiedEpochMs: 1,
+      dataMap: 'autonomi://{"c":1}',
+      batchOffset: BigInt.zero,
+      fileLength: BigInt.from(10),
+    );
+
+    test('isActiveBucketIngestCapped surfaces through refreshFromSession and suppresses pruning', () {
+      final cfg = mockServer.config(bucket: 'cap-dart-bucket');
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!session.isDisposed) session.dispose();
+      });
+
+      session.addObject(item: meta('past-cap-a.bin'));
+      session.addObject(item: meta('past-cap-b.bin'));
+      expect(session.isActiveBucketIngestCapped(), isFalse);
+
+      // Streamed sync halted at MAX_ACTIVE_BUCKET_OBJECTS after one page:
+      // finishObjectSync(complete: true, streamCapped: true) must keep the
+      // unseen local objects AND latch the diagnostic.
+      session.beginObjectSync();
+      session.applyObjectPage(page: [meta('seen-1.bin')]);
+      expect(
+        session.finishObjectSync(complete: true, streamCapped: true),
+        BigInt.from(3),
+      );
+      expect(session.isActiveBucketIngestCapped(), isTrue);
+
+      final controller = ExplorerCatalogController(
+        session: session,
+        explicitSelectedBucket: 'cap-dart-bucket',
+      );
+      addTearDown(controller.dispose);
+
+      // The controller constructor refreshes from the session, so the
+      // partial-catalog diagnostic must be visible to the UI layer.
+      expect(controller.activeBucketIngestCapped, isTrue);
+      expect(
+        controller.files.map((f) => f.key),
+        containsAll(['past-cap-a.bin', 'past-cap-b.bin']),
+      );
+
+      // Same-session recovery (`E-1`): when remote deletions shrink the bucket
+      // below `MAX_ACTIVE_BUCKET_OBJECTS`, a subsequent complete uncapped sync
+      // on the SAME `session` MUST clear the sticky cap latch, prune deleted
+      // ghosts (`past-cap-*`), and merge newly discovered keys (`fresh.bin`).
+      session.beginObjectSync();
+      session.applyObjectPage(page: [meta('seen-1.bin'), meta('fresh.bin')]);
+      expect(
+        session.finishObjectSync(complete: true, streamCapped: false),
+        BigInt.from(2),
+      );
+      expect(session.isActiveBucketIngestCapped(), isFalse);
+      controller.refreshLocalStateFromRust();
+      expect(controller.activeBucketIngestCapped, isFalse);
+      expect(
+        controller.files.map((f) => f.key).toList(),
+        equals(['fresh.bin', 'seen-1.bin']),
+      );
+
+      // Control: on a FRESH session (never capped) the identical complete +
+      // uncapped stream prunes unseen keys and the diagnostic stays false —
+      // proving the capped session above skipped pruning purely because of
+      // the partial-catalog latch, not a stuck getter.
+      final controlSession = S3NomiSession(config: cfg);
+      addTearDown(() {
+        if (!controlSession.isDisposed) controlSession.dispose();
+      });
+      controlSession.addObject(item: meta('past-cap-a.bin'));
+      controlSession.addObject(item: meta('past-cap-b.bin'));
+      controlSession.beginObjectSync();
+      controlSession.applyObjectPage(page: [meta('seen-1.bin')]);
+      expect(
+        controlSession.finishObjectSync(complete: true, streamCapped: false),
+        BigInt.from(1),
+      );
+      expect(controlSession.isActiveBucketIngestCapped(), isFalse);
+
+      final controlController = ExplorerCatalogController(
+        session: controlSession,
+        explicitSelectedBucket: 'cap-dart-bucket',
+      );
+      addTearDown(controlController.dispose);
+      expect(controlController.activeBucketIngestCapped, isFalse);
+      expect(controlController.files.map((f) => f.key), equals(['seen-1.bin']));
+    });
+
+    test(
+      'diagnostic stays false after a normal uncapped loadStateFromRust sync',
+      () async {
+        final cfg = mockServer.config(bucket: 'cap-dart-clean-bucket');
+        final session = S3NomiSession(config: cfg);
+        addTearDown(() {
+          if (!session.isDisposed) session.dispose();
+        });
+        await session.addBucket(name: 'cap-dart-clean-bucket');
+        session.selectBucket(name: 'cap-dart-clean-bucket');
+        await session.createFolder(folderPath: 'clean/');
 
         final controller = ExplorerCatalogController(
           session: session,
-          explicitSelectedBucket: 'cap-dart-bucket',
+          explicitSelectedBucket: 'cap-dart-clean-bucket',
         );
         addTearDown(controller.dispose);
 
-        // The controller constructor refreshes from the session, so the
-        // partial-catalog diagnostic must be visible to the UI layer.
-        expect(controller.activeBucketIngestCapped, isTrue);
+        await controller.loadStateFromRust(syncGateway: true);
+        expect(controller.hasCompletedInitialSync, isTrue);
         expect(
-          controller.files.map((f) => f.key),
-          containsAll(['past-cap-a.bin', 'past-cap-b.bin']),
+          controller.activeBucketIngestCapped,
+          isFalse,
+          reason:
+              'A gateway sync below MAX_ACTIVE_BUCKET_OBJECTS must never '
+              'raise the partial-catalog ingest-cap diagnostic',
         );
-
-        // Control: on a FRESH session (never capped) the identical complete +
-        // uncapped stream prunes unseen keys and the diagnostic stays false —
-        // proving the capped session above skipped pruning purely because of
-        // the partial-catalog latch, not a stuck getter.
-        final controlSession = S3NomiSession(config: cfg);
-        addTearDown(() {
-          if (!controlSession.isDisposed) controlSession.dispose();
-        });
-        controlSession.addObject(item: meta('past-cap-a.bin'));
-        controlSession.addObject(item: meta('past-cap-b.bin'));
-        controlSession.beginObjectSync();
-        controlSession.applyObjectPage(page: [meta('seen-1.bin')]);
-        expect(
-          controlSession.finishObjectSync(complete: true, streamCapped: false),
-          BigInt.from(1),
-        );
-        expect(controlSession.isActiveBucketIngestCapped(), isFalse);
-
-        final controlController = ExplorerCatalogController(
-          session: controlSession,
-          explicitSelectedBucket: 'cap-dart-bucket',
-        );
-        addTearDown(controlController.dispose);
-        expect(controlController.activeBucketIngestCapped, isFalse);
-        expect(
-          controlController.files.map((f) => f.key),
-          equals(['seen-1.bin']),
-        );
-      });
-
-      test(
-        'diagnostic stays false after a normal uncapped loadStateFromRust sync',
-        () async {
-          final cfg = mockServer.config(bucket: 'cap-dart-clean-bucket');
-          final session = S3NomiSession(config: cfg);
-          addTearDown(() {
-            if (!session.isDisposed) session.dispose();
-          });
-          await session.addBucket(name: 'cap-dart-clean-bucket');
-          session.selectBucket(name: 'cap-dart-clean-bucket');
-          await session.createFolder(folderPath: 'clean/');
-
-          final controller = ExplorerCatalogController(
-            session: session,
-            explicitSelectedBucket: 'cap-dart-clean-bucket',
-          );
-          addTearDown(controller.dispose);
-
-          await controller.loadStateFromRust(syncGateway: true);
-          expect(controller.hasCompletedInitialSync, isTrue);
-          expect(
-            controller.activeBucketIngestCapped,
-            isFalse,
-            reason:
-                'A gateway sync below MAX_ACTIVE_BUCKET_OBJECTS must never '
-                'raise the partial-catalog ingest-cap diagnostic',
-          );
-        },
-      );
-    },
-  );
+      },
+    );
+  });
 }

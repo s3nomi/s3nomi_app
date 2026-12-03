@@ -64,9 +64,15 @@ bool isSafeDownloadRelativePath(String relPath) =>
 collectCatalogObjectsUnderPrefix(
   S3NomiSession session, {
   required String normalizedPrefix,
+  String? bucket,
 }) {
+  if (session.isDisposed ||
+      (bucket != null && session.currentBucket() != bucket)) {
+    return (files: <ObjectMetadata>[], emptySubdirs: <String>[]);
+  }
   final files = <ObjectMetadata>[];
   final emptySubdirs = <String>[];
+  final seenSubfolders = <String>{};
   final stack = <({String absPrefix, String relPrefix})>[
     (absPrefix: normalizedPrefix, relPrefix: ''),
   ];
@@ -84,26 +90,78 @@ collectCatalogObjectsUnderPrefix(
       if (sub.length <= frame.absPrefix.length) continue;
       final rel = '${frame.relPrefix}${sub.substring(frame.absPrefix.length)}';
       if (!isSafeDownloadRelativePath(rel)) continue;
+      if (!seenSubfolders.add(sub)) continue;
       // Preserve the pre-`32.12` semantics: every directory marker under the
       // prefix (empty or not) is reported so sinks recreate the full tree;
-      // creating a non-empty directory is a no-op for all sinks.
+      // creating a non-empty directory is a no-op for all sinks. Pushing `sub`
+      // directly onto `stack` avoids a duplicate lookahead FFI call per folder.
       emptySubdirs.add(rel);
-      final child = session.listFoldersAndFiles(prefix: sub);
-      if (child.files.isNotEmpty || child.subfolders.isNotEmpty) {
-        stack.add((absPrefix: sub, relPrefix: rel));
+      stack.add((absPrefix: sub, relPrefix: rel));
+    }
+  }
+  return (files: files, emptySubdirs: emptySubdirs);
+}
+
+/// Merges remote objects streamed directly from `ListObjectsV2(prefix:)` into
+/// a local [collectCatalogObjectsUnderPrefix] result (`32.14`): when a bucket
+/// is capped at `MAX_ACTIVE_BUCKET_OBJECTS`, new remote items past the cap are
+/// not retained by `applyObjectPage`, so folder downloads merge the streamed
+/// prefix records directly while preferring local catalog entries (which carry
+/// confirmed `autonomi://` datamaps).
+({List<ObjectMetadata> files, List<String> emptySubdirs})
+mergeDiscoveredRemotePrefixObjects({
+  required String normalizedPrefix,
+  required ({List<ObjectMetadata> files, List<String> emptySubdirs}) base,
+  required Iterable<ObjectMetadata> remoteItems,
+}) {
+  final files = List<ObjectMetadata>.from(base.files);
+  final seenFileKeys = files.map((o) => o.key).toSet();
+  final emptySubdirs = List<String>.from(base.emptySubdirs);
+  final seenSubdirs = emptySubdirs.toSet();
+
+  for (final item in remoteItems) {
+    if (!item.key.startsWith(normalizedPrefix) ||
+        item.key.length <= normalizedPrefix.length) {
+      continue;
+    }
+    final rel = item.key.substring(normalizedPrefix.length);
+    if (!isSafeDownloadRelativePath(rel)) continue;
+    if (item.key.endsWith('/')) {
+      if (seenSubdirs.add(rel)) {
+        emptySubdirs.add(rel);
       }
+      continue;
+    }
+    // Synthesize intermediate directory segments so sinks pre-create nested
+    // folders even when no explicit `0`-byte `/` marker exists on S3.
+    var slashIdx = rel.indexOf('/');
+    while (slashIdx != -1) {
+      final dirRel = rel.substring(0, slashIdx + 1);
+      if (seenSubdirs.add(dirRel)) {
+        emptySubdirs.add(dirRel);
+      }
+      slashIdx = rel.indexOf('/', slashIdx + 1);
+    }
+    if (seenFileKeys.add(item.key)) {
+      files.add(item);
     }
   }
   return (files: files, emptySubdirs: emptySubdirs);
 }
 
 /// `32.12`: full key list for a recursive folder delete — every file under
-/// [normalizedPrefix] plus every subfolder marker path inside it (deleting a
-/// marker key that does not exist is a harmless idempotent S3 `DELETE`).
+/// [normalizedPrefix] plus every REAL `0`-byte subfolder marker object inside
+/// it (`getObjectMetadata != null`), skipping synthesized virtual common
+/// prefixes so `DELETE` batches and `totalFiles` counts are never inflated.
 List<String> collectCatalogKeysUnderPrefixForDelete(
   S3NomiSession session, {
   required String normalizedPrefix,
+  String? bucket,
 }) {
+  if (session.isDisposed ||
+      (bucket != null && session.currentBucket() != bucket)) {
+    return <String>[];
+  }
   final keys = <String>[];
   final stack = <String>[normalizedPrefix];
   final seenSubfolders = <String>{};
@@ -123,7 +181,9 @@ List<String> collectCatalogKeysUnderPrefixForDelete(
         continue;
       }
       if (!seenSubfolders.add(sub)) continue;
-      keys.add(sub);
+      if (session.getObjectMetadata(key: sub, bucket: bucket) != null) {
+        keys.add(sub);
+      }
       stack.add(sub);
     }
   }
@@ -309,8 +369,9 @@ Future<void> runUploadWorkerBatchSlice({
         emittedErrorCount = 0,
         adaptiveDelayMs = 0;
     int resumeErrorFrom = filePaths.length;
-    int lastStartingSentMs = 0;
-    int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    final throttleWatch = Stopwatch()..start();
+    int? lastStartingSentMs;
+    int lastFlushMs = throttleWatch.elapsedMilliseconds;
     bool cancelled = false;
     Object? lastError;
     final pendingSuccesses = <Map<String, dynamic>>[];
@@ -328,7 +389,7 @@ Future<void> runUploadWorkerBatchSlice({
               },
       );
       pendingSuccesses.clear();
-      lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+      lastFlushMs = throttleWatch.elapsedMilliseconds;
     }
 
     for (int i = 0; i < filePaths.length; i++) {
@@ -350,14 +411,17 @@ Future<void> runUploadWorkerBatchSlice({
 
       final fileName = key.substring(key.lastIndexOf('/') + 1);
       final fileSize = readFileSize(path);
-      final startNowMs = DateTime.now().millisecondsSinceEpoch;
+      final startNowMs = throttleWatch.elapsedMilliseconds;
       if (pendingSuccesses.isNotEmpty &&
           (immediateFlush ||
               startNowMs - lastFlushMs >= 60 ||
               fileSize >= 256 * 1024)) {
         flushSuccesses();
       }
-      if (immediateFlush || i == 0 || startNowMs - lastStartingSentMs >= 80) {
+      if (immediateFlush ||
+          i == 0 ||
+          lastStartingSentMs == null ||
+          startNowMs - lastStartingSentMs >= 80) {
         lastStartingSentMs = startNowMs;
         sendMessage({
           'type': 'starting',
@@ -394,7 +458,7 @@ Future<void> runUploadWorkerBatchSlice({
           'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
           'index': i,
         });
-        final doneNowMs = DateTime.now().millisecondsSinceEpoch;
+        final doneNowMs = throttleWatch.elapsedMilliseconds;
         if (immediateFlush ||
             pendingSuccesses.length >= 32 ||
             doneNowMs - lastFlushMs >= 60) {

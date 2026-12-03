@@ -106,7 +106,9 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   );
   final opSession = scoped.session;
 
-  int downloaded = 0, failed = 0, lastUiMs = 0;
+  int downloaded = 0, failed = 0;
+  final throttleWatch = Stopwatch()..start();
+  int? lastUiMs;
   Object? lastError;
   bool cancelled = false;
 
@@ -148,8 +150,8 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
               item
                 ..currentFileName = fileNameOf(obj)
                 ..phase = FolderTransferPhase.inProgress;
-              final now = DateTime.now().millisecondsSinceEpoch;
-              if (now - lastUiMs >= 80) {
+              final now = throttleWatch.elapsedMilliseconds;
+              if (lastUiMs == null || now - lastUiMs! >= 80) {
                 lastUiMs = now;
                 if (ctx.isMounted) ctx.controller.mutate(() {});
               }
@@ -172,8 +174,9 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
                   1.0,
                 )
                 ..phase = FolderTransferPhase.inProgress;
-              final afterMs = DateTime.now().millisecondsSinceEpoch;
-              if (afterMs - lastUiMs >= 80 ||
+              final afterMs = throttleWatch.elapsedMilliseconds;
+              if (lastUiMs == null ||
+                  afterMs - lastUiMs! >= 80 ||
                   item.processedFiles == filesToDownload.length) {
                 lastUiMs = afterMs;
                 if (ctx.isMounted) ctx.controller.mutate(() {});
@@ -515,7 +518,8 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
           ),
       ];
 
-      int lastUiMs = 0;
+      final throttleWatch = Stopwatch()..start();
+      int? lastUiMs;
       void ensureTile(String destPath) {
         if (item != null) return;
         item = DownloadingFolderItem(
@@ -559,8 +563,9 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
             ..phase = webFiles.isEmpty
                 ? FolderTransferPhase.completedEmpty
                 : FolderTransferPhase.inProgress;
-          final now = DateTime.now().millisecondsSinceEpoch;
-          if (now - lastUiMs >= 80 ||
+          final now = throttleWatch.elapsedMilliseconds;
+          if (lastUiMs == null ||
+              now - lastUiMs! >= 80 ||
               active.processedFiles == webFiles.length) {
             lastUiMs = now;
             if (ctx.isMounted) ctx.controller.mutate(() {});
@@ -636,12 +641,26 @@ class FolderDownloadCoordinator {
     var discovered = collectCatalogObjectsUnderPrefix(
       session,
       normalizedPrefix: normalizedPrefix,
+      bucket: initialBucket,
     );
     var files = discovered.files;
 
-    if (host.syncInProgress || files.isEmpty) {
+    if (host.syncInProgress ||
+        files.isEmpty ||
+        (!session.isDisposed && session.isActiveBucketIngestCapped())) {
+      List<ObjectMetadata> remoteItems = const <ObjectMetadata>[];
       try {
-        await host.syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
+        if (host.syncAndCollectRemotePrefixObjects != null) {
+          remoteItems = await host.syncAndCollectRemotePrefixObjects!(
+            normalizedPrefix,
+            initialBucket,
+          );
+        } else {
+          await host.syncRemotePrefixIntoSession(
+            normalizedPrefix,
+            initialBucket,
+          );
+        }
       } catch (_) {}
       if (!host.isMounted() ||
           !host.isSameBucketSession(initialBucket, initialBucketGen)) {
@@ -650,7 +669,15 @@ class FolderDownloadCoordinator {
       discovered = collectCatalogObjectsUnderPrefix(
         session,
         normalizedPrefix: normalizedPrefix,
+        bucket: initialBucket,
       );
+      if (remoteItems.isNotEmpty) {
+        discovered = mergeDiscoveredRemotePrefixObjects(
+          normalizedPrefix: normalizedPrefix,
+          base: discovered,
+          remoteItems: remoteItems,
+        );
+      }
       files = discovered.files;
     }
 

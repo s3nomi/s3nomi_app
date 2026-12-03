@@ -21,10 +21,19 @@ class SettingsQuotaCard extends StatefulWidget {
   final S3NomiSession session;
   final AppDesignSystem activeDesignSystem;
 
+  /// When `true` inside `SettingsView` (whose `initState` already dispatches
+  /// `_refreshGatewayTelemetry`), skips the redundant mount-time `/metrics`
+  /// fetch without pre-stamping `_lastProcessedUtcMonthKey`; once the parent's
+  /// telemetry fetch commits, [parentSyncedUtcMonthKey] supplies the baseline.
+  final bool skipInitialMountRefresh;
+  final int? parentSyncedUtcMonthKey;
+
   const SettingsQuotaCard({
     super.key,
     required this.session,
     required this.activeDesignSystem,
+    this.skipInitialMountRefresh = false,
+    this.parentSyncedUtcMonthKey,
     @visibleForTesting DateTime Function()? clock,
   }) : _clockOverride = clock;
 
@@ -268,15 +277,38 @@ class _SettingsQuotaCardState extends State<SettingsQuotaCard> {
   /// processed for a quota-metadata refresh (`32.11`).
   int? _lastProcessedUtcMonthKey;
   bool _refreshInFlight = false;
+  int _refreshEpoch = 0;
+  String _boundAccountIdentity = '';
 
   int _currentUtcMonthKey() {
     final nowUtc = (widget._clockOverride ?? DateTime.now)().toUtc();
     return nowUtc.year * 12 + nowUtc.month;
   }
 
+  /// Non-secret account fingerprint (`endpoint|tenant|accessKey`) when the
+  /// singleton [session] currently holds active gateway credentials. Because
+  /// `S3NomiSession` is mutated IN PLACE across `forgetCredentials`,
+  /// `lockVault`, and `updateConfig`, `identical(oldSession, newSession)`
+  /// alone cannot detect mid-await credential wipes or tenant switches.
+  static String _accountIdentity(S3NomiSession session) {
+    if (session.isDisposed || !session.isGatewaySessionActive()) return '';
+    try {
+      final cfg = session.getConfig();
+      final ep = cfg.endpoint.trim();
+      final ak = cfg.accessKey.trim();
+      final sk = cfg.secretKey.trim();
+      if (ep.isEmpty || ak.isEmpty || sk.isEmpty) return '';
+      return '$ep|${cfg.tenant.trim()}|$ak';
+    } catch (_) {
+      return '';
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _boundAccountIdentity = _accountIdentity(widget.session);
+    if (_boundAccountIdentity.isEmpty || widget.skipInitialMountRefresh) return;
     _maybeTriggerMonthRolloverRefresh();
   }
 
@@ -284,11 +316,22 @@ class _SettingsQuotaCardState extends State<SettingsQuotaCard> {
   void didUpdateWidget(SettingsQuotaCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     final monthKey = _currentUtcMonthKey();
-    if (!identical(oldWidget.session, widget.session)) {
+    final currentIdentity = _accountIdentity(widget.session);
+    if (!identical(oldWidget.session, widget.session) ||
+        currentIdentity != _boundAccountIdentity) {
+      _refreshEpoch++;
+      _refreshInFlight = false;
+      _boundAccountIdentity = currentIdentity;
       _lastProcessedUtcMonthKey = null;
-      _maybeTriggerMonthRolloverRefresh();
-    } else if (_lastProcessedUtcMonthKey == null ||
-        monthKey > _lastProcessedUtcMonthKey!) {
+      if (currentIdentity.isNotEmpty && !widget.skipInitialMountRefresh) {
+        _maybeTriggerMonthRolloverRefresh();
+      }
+      return;
+    }
+    if (currentIdentity.isEmpty) return;
+    final baseline =
+        _lastProcessedUtcMonthKey ?? widget.parentSyncedUtcMonthKey;
+    if (baseline == null || monthKey > baseline) {
       _maybeTriggerMonthRolloverRefresh();
     }
   }
@@ -296,17 +339,28 @@ class _SettingsQuotaCardState extends State<SettingsQuotaCard> {
   void _maybeTriggerMonthRolloverRefresh() {
     if (_refreshInFlight) return;
     final session = widget.session;
-    if (session.isDisposed || !session.isGatewaySessionActive()) return;
+    final identity = _accountIdentity(session);
+    if (identity.isEmpty) return;
     _refreshInFlight = true;
-    unawaited(_refreshQuotaMetadata(session));
+    final opEpoch = ++_refreshEpoch;
+    unawaited(_refreshQuotaMetadata(session, opEpoch, identity));
   }
 
-  Future<void> _refreshQuotaMetadata(S3NomiSession session) async {
+  Future<void> _refreshQuotaMetadata(
+    S3NomiSession session,
+    int opEpoch,
+    String expectedIdentity,
+  ) async {
     try {
+      if (session.isDisposed || !session.isGatewaySessionActive()) return;
+      final preSecret = session.getConfig().secretKey;
+      if (preSecret.trim().isEmpty) return;
       final meta = await session.fetchGatewayMetadata();
       if (!mounted ||
+          opEpoch != _refreshEpoch ||
           !identical(session, widget.session) ||
-          session.isDisposed) {
+          _accountIdentity(session) != expectedIdentity ||
+          session.getConfig().secretKey != preSecret) {
         return;
       }
       session.applyGatewaySnapshot(snapshot: meta);
@@ -315,7 +369,7 @@ class _SettingsQuotaCardState extends State<SettingsQuotaCard> {
     } catch (e) {
       debugPrint('SettingsQuotaCard month-rollover metadata refresh error: $e');
     } finally {
-      if (identical(session, widget.session)) {
+      if (opEpoch == _refreshEpoch) {
         _refreshInFlight = false;
       }
     }

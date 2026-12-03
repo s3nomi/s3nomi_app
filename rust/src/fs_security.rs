@@ -2217,14 +2217,15 @@ fn sweep_visit_dir_fd_unix(
             continue;
         }
 
-        // Anchored leaf verification: `openat(O_NOFOLLOW)` refuses a leaf swapped to a symlink,
-        // and `fstat` `(st_dev, st_ino)` must match the pre-open `fstatat` before `unlinkat`.
+        // Anchored leaf verification: `openat(O_NOFOLLOW | O_NONBLOCK)` refuses a leaf swapped
+        // to a symlink and never blocks if swapped to a FIFO (`mkfifo`), while `fstat`
+        // `(st_dev, st_ino)` must match the pre-open `fstatat` before `unlinkat`.
         let leaf_raw = loop {
             let rc = unsafe {
                 libc::openat(
                     dir_fd,
                     c_name.as_ptr(),
-                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
                 )
             };
             if rc >= 0 {
@@ -2947,6 +2948,20 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+
+        // Named pipe (`mkfifo`) matching `.s3nomi.part` must also be skipped non-blockingly
+        // (`O_NONBLOCK` on `openat` guarantees even a post-`fstatat` FIFO swap never hangs).
+        let fifo_part = dl_dir.join(".fifo.4242.3434343434343434.s3nomi.part");
+        let fifo_c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(
+            fifo_part.as_os_str(),
+        ))
+        .unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            sweep_stale_part_files_at(&dl_dir, STALE_PART_FILE_MAX_AGE, now).unwrap(),
+            0
+        );
+        assert!(fifo_part.symlink_metadata().is_ok());
 
         let _ = std::fs::remove_dir_all(&sandbox);
     }

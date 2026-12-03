@@ -290,10 +290,12 @@ impl S3HttpClient {
         // the `wasm32` transport reports a post-`xhr.send()` drop (`post_dispatched()`), so the
         // commit verdict is INDETERMINATE.
         let post_dispatched = std::sync::atomic::AtomicBool::new(false);
+        let last_attempt_definitive_reject = std::sync::atomic::AtomicBool::new(false);
         let result = self.execute_with_retry(
             "S3 CompleteMultipartUpload",
             4,
             |_| {
+                last_attempt_definitive_reject.store(false, std::sync::atomic::Ordering::Relaxed);
                 let headers = self.sign_request_with_payload_hash(
                     "POST",
                     &path,
@@ -390,6 +392,16 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
+                // A `404 NoSuchUpload` after an earlier post-dispatch drop means Attempt 1 may
+                // have already consumed & committed `uploadId`, so keep `post_dispatched` active
+                // to reconcile via `HeadObject`. Any OTHER non-indeterminate, non-`SlowDown`
+                // HTTP failure (`400 InvalidPart`, `403 AccessDenied`, `400 MalformedXML`, etc.)
+                // is a DEFINITIVE server rejection of the upload and MUST allow `MultipartAbortGuard`
+                // to clean up `.part` spool files instead of stranding ~80 GiB (`32.13`).
+                if status.as_u16() != 404 {
+                    last_attempt_definitive_reject
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 RetryDecision::Fail(Self::classify_s3_http_error(
                     "S3 CompleteMultipartUpload",
                     status,
@@ -397,11 +409,13 @@ impl S3HttpClient {
                 ))
             },
         );
-        // `32.3`: a transport error AFTER the `POST ?uploadId=` was dispatched (read timeout,
-        // dropped socket) is equally INDETERMINATE. Reconcile via `HeadObject`; if the object
+        // `32.3`: a transport error (or `404 NoSuchUpload` race) AFTER an earlier `POST ?uploadId=`
+        // was dispatched is INDETERMINATE unless the final attempt received a definitive server
+        // rejection (`!last_attempt_definitive_reject`). Reconcile via `HeadObject`; if the object
         // is not provably materialized, mark the error so callers suppress `AbortMultipartUpload`.
         if let Err(err) = result.as_ref() {
             if post_dispatched.load(std::sync::atomic::Ordering::Relaxed)
+                && !last_attempt_definitive_reject.load(std::sync::atomic::Ordering::Relaxed)
                 && !matches!(err.code, crate::errors::S3nomiErrorCode::Cancelled)
                 && !Self::is_indeterminate_commit_error(err)
             {
