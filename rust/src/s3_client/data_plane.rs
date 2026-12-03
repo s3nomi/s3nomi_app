@@ -284,9 +284,11 @@ impl S3HttpClient {
         let req_timeout = self.upload_timeout_for(total_wire_bytes, is_sync);
         let client = self.http_client()?;
 
-        // `32.3`: set when a `send()` fails with a NON-connect transport error, proving the
-        // `POST ?uploadId=` bytes were handed to the gateway (post-dispatch read/write timeout
-        // or dropped socket) so the commit verdict is INDETERMINATE.
+        // `32.3`, `32.13`: set when the `POST ?uploadId=` bytes were provably handed to the
+        // gateway — either response headers arrived (`Ok(resp)`), a `send()` failed with a
+        // NON-connect transport error (post-dispatch read/write timeout or dropped socket), or
+        // the `wasm32` transport reports a post-`xhr.send()` drop (`post_dispatched()`), so the
+        // commit verdict is INDETERMINATE.
         let post_dispatched = std::sync::atomic::AtomicBool::new(false);
         let result = self.execute_with_retry(
             "S3 CompleteMultipartUpload",
@@ -306,8 +308,21 @@ impl S3HttpClient {
                     .body(xml_body.clone())
                     .timeout(req_timeout)
                     .send();
-                if sent.as_ref().err().is_some_and(|e| !e.is_connect()) {
-                    post_dispatched.store(true, std::sync::atomic::Ordering::Relaxed);
+                match sent.as_ref() {
+                    // `200 OK` headers arrived: the commit may already have been applied even
+                    // if the XML body read then drops mid-stream (`32.13`). A DEFINITIVE
+                    // non-success status (`400 InvalidPart`, etc.) is a server verdict, not an
+                    // indeterminate dispatch, so it must NOT mark post-dispatch here.
+                    Ok(resp) if resp.status().is_success() => {
+                        post_dispatched.store(true, std::sync::atomic::Ordering::Relaxed)
+                    }
+                    Err(e)
+                        if !e.is_connect()
+                            || crate::s3_client::transport_error_post_dispatched(e) =>
+                    {
+                        post_dispatched.store(true, std::sync::atomic::Ordering::Relaxed)
+                    }
+                    _ => {}
                 }
                 sent
             },

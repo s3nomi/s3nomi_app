@@ -299,10 +299,27 @@ pub fn try_seal_small_file_single_chunk(
         match reader.read(&mut window) {
             Ok(0) => break,
             Ok(n) => {
-                if raw.try_reserve(n).is_err() {
-                    return Err(S3nomiError::object_too_large_for_buffer(format!(
-                        "Unable to reserve memory while reading file {file_path}"
-                    )));
+                // Zeroizing relocation growth (`32.13`): `raw` is a live plaintext
+                // `Zeroizing<Vec<u8>>` — a direct `try_reserve` that MOVES the block frees the
+                // old plaintext buffer unzeroized. Relocate into a fresh exact-capacity vector
+                // and zeroize the old allocation instead. Amortize by doubling the current
+                // length (bounded by the `8 MiB + 1` sentinel window) so a file that raced past
+                // its `file_len` reservation doesn't relocate every 64 KiB window — but ONLY
+                // when the existing capacity is insufficient.
+                let needed = raw.len() + n;
+                if raw.capacity() < needed {
+                    let new_cap = needed.max((raw.len() * 2).min(STREAM_CHUNK_PLAIN_LEN + 1));
+                    if crate::crypto_v3::try_grow_zeroizing_exact(
+                        &mut raw,
+                        new_cap,
+                        "single-chunk seal read buffer",
+                    )
+                    .is_err()
+                    {
+                        return Err(S3nomiError::object_too_large_for_buffer(format!(
+                            "Unable to reserve memory while reading file {file_path}"
+                        )));
+                    }
                 }
                 raw.extend_from_slice(&window[..n]);
             }

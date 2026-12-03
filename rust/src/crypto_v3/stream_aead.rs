@@ -65,6 +65,43 @@ pub(crate) fn ensure_seal_capacity(buf: &mut Vec<u8>, total_len: usize) -> Resul
     Ok(())
 }
 
+/// Fallibly guarantees a **non-empty** `Zeroizing<Vec<u8>>` plaintext buffer has capacity for
+/// `total_len` bytes via zeroizing relocation (`32.13`).
+///
+/// Never call `Vec::try_reserve*` directly on a live plaintext `Zeroizing<Vec<u8>>`: if the
+/// reallocation moves the block, the allocator frees the OLD plaintext buffer **without
+/// zeroizing** it, leaving recoverable plaintext in freed heap. Instead, when
+/// `capacity < total_len`, allocate a fresh `try_reserve_exact(total_len)` vector, copy the
+/// plaintext, zeroize the ENTIRE old buffer (len + spare capacity remnants), and `mem::swap`.
+/// Transient peak equals a moving realloc; zero-cost when capacity already suffices.
+pub(crate) fn try_grow_zeroizing_exact(
+    buf: &mut Zeroizing<Vec<u8>>,
+    total_len: usize,
+    what: &str,
+) -> Result<(), S3nomiError> {
+    if buf.capacity() >= total_len {
+        return Ok(());
+    }
+    let mut fresh: Vec<u8> = Vec::new();
+    if fresh.try_reserve_exact(total_len).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Unable to reserve {total_len} bytes for {what}"
+        )));
+    }
+    fresh.extend_from_slice(buf);
+    // Zeroize the whole old allocation (len + spare capacity) before handing it back to the
+    // allocator so no plaintext remnant survives the swap.
+    let old_cap = buf.capacity();
+    let mut old = std::mem::take(&mut *buf);
+    if old.len() < old_cap {
+        old.resize(old_cap, 0);
+    }
+    old.zeroize();
+    drop(old);
+    *buf = Zeroizing::new(fresh);
+    Ok(())
+}
+
 /// Pre-initialized single-chunk v3 header, wire bytes, and per-object AEAD subkey.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub(crate) struct SingleChunkV3Context {
@@ -588,6 +625,11 @@ pub fn open_v3_envelope_in_place(
         tag.zeroize();
         res?;
     }
+    // Release the bounded authentication scratch window (`<= 16 MiB`) IMMEDIATELY after Pass 1
+    // (`32.13`): Pass 2 materializes plaintext directly in `buf` and never touches `scratch`,
+    // so retaining it through the entire re-decrypt/`copy_within` loop needlessly inflates the
+    // simultaneous live footprint on the shared `256 MiB` `wasm32` heap.
+    drop(scratch);
 
     let mut plain_written: usize = 0;
     for chunk_idx in 0..layout.total_chunks {

@@ -202,12 +202,17 @@ impl S3nomiPayload {
         key.zeroize();
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
-        // Fallible tag reservation (`32.1`): avoid an allocator-abort trap on `wasm32`.
-        self.data.try_reserve_exact(ENVELOPE_TAG_LEN).map_err(|_| {
+        // Fallible tag reservation (`32.1`, `32.13`): never `try_reserve` directly on the
+        // non-empty `Zeroizing<Vec<u8>>` plaintext — a moving reallocation would free the old
+        // plaintext block unzeroized. `ensure_seal_capacity` relocates into a fresh
+        // exact-capacity vector and zeroizes the old allocation before the swap, and acquires
+        // ALL capacity before any byte is encrypted (atomic seal contract).
+        let tag_reserve_len = self.data.len() + ENVELOPE_TAG_LEN;
+        crate::crypto_v3::ensure_seal_capacity(&mut self.data, tag_reserve_len).map_err(|_| {
             S3nomiError::object_too_large_for_buffer(format!(
                 "Unable to reserve {} bytes for the AEAD tag on a {} byte payload",
                 ENVELOPE_TAG_LEN,
-                self.data.len()
+                tag_reserve_len - ENVELOPE_TAG_LEN
             ))
         })?;
         let tag = cipher
@@ -522,10 +527,28 @@ impl S3nomiPayload {
                                 MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
                             )));
                         }
-                        if data.try_reserve(n).is_err() {
-                            return Err(S3nomiError::object_too_large_for_buffer(format!(
-                                "Unable to reserve memory while reading file {file_path}"
-                            )));
+                        // Zeroizing relocation growth (`32.13`): `data` is a live plaintext
+                        // `Zeroizing<Vec<u8>>` — a direct `try_reserve` that MOVES the block
+                        // frees the old plaintext buffer unzeroized. Relocate into a fresh
+                        // exact-capacity vector and zeroize the old allocation instead.
+                        // Amortize: double the current length (bounded by `max_bytes`) so a
+                        // file that outgrew its `file_len` reservation doesn't relocate every
+                        // 64 KiB window — but ONLY when the existing capacity is insufficient,
+                        // preserving the exact `file_len + overhead` pre-reservation.
+                        let needed = data.len() + n;
+                        if data.capacity() < needed {
+                            let new_cap = needed.max((data.len() * 2).min(max_bytes as usize));
+                            if crate::crypto_v3::try_grow_zeroizing_exact(
+                                &mut data,
+                                new_cap,
+                                "bounded file read buffer",
+                            )
+                            .is_err()
+                            {
+                                return Err(S3nomiError::object_too_large_for_buffer(format!(
+                                    "Unable to reserve memory while reading file {file_path}"
+                                )));
+                            }
                         }
                         data.extend_from_slice(&chunk[..n]);
                     }

@@ -1557,3 +1557,33 @@ fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
         }
     }
 }
+
+/// `32.13`: `encrypt_chacha20` must grow the tag space via zeroizing relocation instead of a
+/// direct `try_reserve` on the non-empty plaintext `Zeroizing<Vec<u8>>`. A payload built with
+/// EXACT capacity (no spare) forces the relocation path; the roundtrip must stay byte-correct
+/// and the `encrypted` flag must only flip after the seal fully succeeds.
+#[test]
+fn test_encrypt_chacha20_zeroizing_relocation_roundtrip() {
+    let plaintext: Vec<u8> = (0..9000usize)
+        .map(|i| ((i.wrapping_mul(197).wrapping_add(31)) & 0xFF) as u8)
+        .collect();
+    let mut payload = S3nomiPayload::new({
+        let mut v = Vec::with_capacity(plaintext.len());
+        v.extend_from_slice(&plaintext);
+        v
+    });
+    // Exact-capacity buffer: the 16-byte tag reservation MUST relocate (zeroizing the old block).
+    assert_eq!(payload.data.capacity(), plaintext.len());
+
+    let key = [0x31u8; 32];
+    let nonce = [0x07u8; 12];
+    payload
+        .encrypt_chacha20(key, nonce)
+        .expect("relocating seal");
+    assert!(payload.data.capacity() >= plaintext.len() + ENVELOPE_TAG_LEN);
+    assert_eq!(payload.len(), plaintext.len() + ENVELOPE_TAG_LEN);
+    assert_ne!(&payload.data[..plaintext.len()], plaintext.as_slice());
+
+    payload.decrypt_chacha20(key, nonce).expect("decrypt");
+    assert_eq!(payload.into_bytes(), plaintext);
+}

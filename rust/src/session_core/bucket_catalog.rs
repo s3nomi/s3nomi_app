@@ -184,13 +184,18 @@ impl BucketCatalogStore {
     /// empty-folder creation loops over `E` markers against an `N`-object bucket cost
     /// `O(E)` instead of `O(E × N)` FFI/WASM allocations. Inactive buckets fall back to a
     /// bounded scan of their already-cached vector (no full-catalog clone either).
+    ///
+    /// The key input is normalized (`32.13`) so callers may pass raw user keys (e.g. a leading
+    /// `/`) without silently missing the indexed entry; `normalize_object_key` is idempotent,
+    /// so already-clean keys are unaffected.
     pub fn get_visible_object_in_bucket(
         &self,
         target_bucket: &str,
         key: &str,
     ) -> Option<ObjectMetadata> {
+        let clean_key = normalize_object_key(key);
         if self.current_bucket == target_bucket {
-            let idx = *self.active_object_index.get(key)?;
+            let idx = *self.active_object_index.get(clean_key)?;
             let obj = self.objects.get(idx)?;
             if is_vault_canary_key(&obj.key) {
                 return None;
@@ -200,7 +205,7 @@ impl BucketCatalogStore {
             self.bucket_objects
                 .get(target_bucket)?
                 .iter()
-                .find(|o| o.key == key && !is_vault_canary_key(&o.key))
+                .find(|o| o.key == clean_key && !is_vault_canary_key(&o.key))
                 .cloned()
         }
     }

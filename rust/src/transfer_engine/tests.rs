@@ -1182,3 +1182,76 @@ fn test_upload_encrypted_envelope_504_reconciles_and_head_404_suppresses_raii_ab
         "deterministic 4xx must still trigger RAII AbortMultipartUpload"
     );
 }
+
+/// `32.13`: `session_create_folder` must short-circuit via the `O(1)`
+/// `get_visible_object_in_bucket` point lookup (no `O(N)` vector scan) when the folder marker
+/// is already in the catalog — including when the caller passes a raw key with a leading `/`
+/// (normalized inside the lookup) — and issue ZERO gateway requests in that case.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_session_create_folder_uses_o1_visible_lookup_and_normalizes_key() {
+    use crate::api::client::session::S3nomiSession;
+    use crate::session_core::QuotaTracker;
+
+    let srv = MiniTransferServer::start(vec![]);
+    let session = S3nomiSession::new(ConnectionConfig {
+        endpoint: srv.endpoint(),
+        tenant: "test-tenant".to_string(),
+        bucket: "b1".to_string(),
+        access_key: "AKIA_TEST".to_string(),
+        secret_key: "SK_TEST".to_string(),
+        passphrase: "TestPassphrase!2026".to_string(),
+    });
+    session.set_derived_key(TEST_KEY);
+
+    {
+        let mut inner = session.write_inner();
+        let mut quota = QuotaTracker::new();
+        inner.catalog.upsert_objects(
+            "b1",
+            vec![ObjectMetadata {
+                key: "docs/projects/".to_string(),
+                size_bytes: 0,
+                last_modified_epoch_ms: 1,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 0,
+            }],
+            &mut quota,
+        );
+    }
+
+    let reqs_before = srv.inner.recorded_requests().len();
+    // Exact clean key already present -> false, no gateway traffic.
+    assert!(
+        !session_create_folder(&session, "docs/projects/", None).expect("duplicate folder check"),
+        "existing folder marker must short-circuit to false"
+    );
+    // Raw user key with leading slash + missing trailing slash normalizes to the SAME indexed
+    // key inside `get_visible_object_in_bucket` (`32.13`).
+    assert!(
+        !session_create_folder(&session, "/docs/projects", None).expect("normalized duplicate"),
+        "leading-slash key must normalize into the O(1) index hit"
+    );
+    assert_eq!(
+        srv.inner.recorded_requests().len(),
+        reqs_before,
+        "duplicate folder short-circuit must issue ZERO gateway requests"
+    );
+
+    // A genuinely new folder still creates the marker via the gateway and lands in the catalog.
+    assert!(
+        session_create_folder(&session, "newdir/", None).expect("create new folder"),
+        "new folder marker must be created"
+    );
+    assert!(session
+        .read_inner()
+        .catalog
+        .get_visible_object_in_bucket("b1", "newdir/")
+        .is_some());
+    // Second create of the now-cached marker short-circuits to false.
+    assert!(
+        !session_create_folder(&session, "newdir/", None).expect("second create"),
+        "second create of a cached marker must return false"
+    );
+}

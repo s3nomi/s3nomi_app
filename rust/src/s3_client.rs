@@ -238,6 +238,21 @@ pub(crate) fn resolve_proxy_for_url(url: &reqwest::Url) -> Option<String> {
     resolve_proxy_for_url_with(url, |name| std::env::var(name).ok())
 }
 
+/// `true` when a transport error proves the request bytes were already handed to the network
+/// stack after `send()` (`32.13`). On `wasm32` this is the explicit post-`xhr.send()` marker;
+/// native `reqwest` non-connect errors already imply dispatch and are handled via
+/// `!err.is_connect()` at the call sites, so it reports `false` here.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn transport_error_post_dispatched(err: &HttpTransportError) -> bool {
+    err.post_dispatched()
+}
+
+/// Native counterpart of [`transport_error_post_dispatched`] (`32.13`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn transport_error_post_dispatched(_err: &HttpTransportError) -> bool {
+    false
+}
+
 fn build_shared_client() -> Result<ReqwestClient, String> {
     let builder = ReqwestClient::builder()
         .connect_timeout(Duration::from_secs(5))

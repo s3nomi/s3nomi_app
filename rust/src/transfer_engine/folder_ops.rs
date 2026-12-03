@@ -96,10 +96,12 @@ pub fn session_create_folder(
         let inner = session.read_inner();
         let (http_client, target_bucket) =
             resolve_upload_client_and_bucket(&inner.vault_auth, &inner.catalog, bucket)?;
+        // `O(1)` point lookup (`32.13`): replaces the `O(N)` `objs.iter().any(...)` full-vector
+        // scan with the `active_object_index` HashMap lookup (bounded scan on inactive buckets).
         if inner
             .catalog
-            .objects_in_bucket(&target_bucket)
-            .is_some_and(|objs| objs.iter().any(|o| o.key == clean))
+            .get_visible_object_in_bucket(&target_bucket, &clean)
+            .is_some()
         {
             return Ok(false);
         }

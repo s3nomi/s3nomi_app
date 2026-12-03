@@ -80,10 +80,25 @@ impl StreamingDownloadCore {
                     Some(first_range.etag.as_str())
                 },
             )?;
-            // Fallible growth (`32.1`): an infallible `extend_from_slice` realloc of a chunk
-            // up to 16 MiB on the shared `wasm32` heap is a `panic = "abort"` trap; reserve
-            // first and surface `ObjectTooLargeForBuffer` instead.
-            raw_chunk0.try_reserve(extra.bytes.len()).map_err(|_| {
+            // Zeroizing relocation growth (`32.13`): `raw_chunk0` is a live `Zeroizing<Vec<u8>>`
+            // — a direct `try_reserve` that MOVES the block frees the old buffer unzeroized, and
+            // an infallible `extend_from_slice` realloc of a chunk up to 16 MiB on the shared
+            // `wasm32` heap is a `panic = "abort"` trap. Relocate into a fresh exact-capacity
+            // vector (zeroizing the old allocation) and surface `ObjectTooLargeForBuffer` instead.
+            let new_len = raw_chunk0
+                .len()
+                .checked_add(extra.bytes.len())
+                .ok_or_else(|| {
+                    S3nomiError::object_too_large_for_buffer(format!(
+                        "Chunk 0 of '{trimmed_key}' length overflows addressable memory"
+                    ))
+                })?;
+            crate::crypto_v3::try_grow_zeroizing_exact(
+                &mut raw_chunk0,
+                new_len,
+                &format!("chunk 0 of '{trimmed_key}'"),
+            )
+            .map_err(|_| {
                 S3nomiError::object_too_large_for_buffer(format!(
                     "Unable to reserve {} bytes to complete chunk 0 of '{trimmed_key}'",
                     extra.bytes.len()

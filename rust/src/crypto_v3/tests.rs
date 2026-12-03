@@ -436,3 +436,37 @@ fn test_in_place_seals_reserve_capacity_before_mutating_and_stay_byte_correct() 
     open_v3_envelope_in_place(&mut opened_big, master_key).expect("open big");
     assert_eq!(opened_big.as_slice(), big_plain.as_slice());
 }
+
+/// `32.13`: `try_grow_zeroizing_exact` must preserve plaintext bytes across the zeroizing
+/// relocation, be a zero-cost no-op when capacity already suffices, and leave the buffer
+/// completely untouched when the fresh reservation fails.
+#[test]
+fn test_try_grow_zeroizing_exact_preserves_bytes_and_fails_atomically() {
+    // Non-empty buffer with EXACT capacity (no spare): growth must relocate.
+    let plain: Vec<u8> = (0..4096usize).map(|i| (i & 0xFF) as u8).collect();
+    let mut buf = Zeroizing::new({
+        let mut v = Vec::with_capacity(plain.len());
+        v.extend_from_slice(&plain);
+        v
+    });
+    assert_eq!(buf.capacity(), plain.len());
+
+    try_grow_zeroizing_exact(&mut buf, plain.len() + 16, "test growth").expect("grow");
+    assert!(buf.capacity() >= plain.len() + 16);
+    assert_eq!(buf.as_slice(), plain.as_slice());
+
+    // Already-sufficient capacity: no-op (pointer stable, no relocation).
+    let ptr_before = buf.as_ptr();
+    try_grow_zeroizing_exact(&mut buf, 16, "test no-op").expect("no-op");
+    assert_eq!(buf.as_ptr(), ptr_before);
+    assert_eq!(buf.as_slice(), plain.as_slice());
+
+    // Failing reservation (`usize::MAX`): buffer bytes, length, and capacity untouched.
+    let cap_before = buf.capacity();
+    let err = try_grow_zeroizing_exact(&mut buf, usize::MAX, "test failure")
+        .expect_err("usize::MAX reservation must fail");
+    assert!(err.contains("Unable to reserve"));
+    assert_eq!(buf.len(), plain.len());
+    assert_eq!(buf.capacity(), cap_before);
+    assert_eq!(buf.as_slice(), plain.as_slice());
+}

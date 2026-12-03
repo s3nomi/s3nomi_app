@@ -4036,3 +4036,150 @@ fn test_complete_multipart_upload_post_dispatch_socket_drop_reconciles_without_a
         "reconciled commit must NEVER issue DELETE ?uploadId="
     );
 }
+
+/// `32.13`: `is_indeterminate_commit_status` must cover `408` and the Cloudflare family
+/// (`520` unknown error, `522` connection timed out, `524` origin `100s` timeout) alongside
+/// the classic `502`/`504`, while deterministic `4xx`/`5xx` stay definitive.
+#[test]
+fn test_is_indeterminate_commit_status_covers_408_and_cloudflare_family() {
+    for status in [408u16, 502, 504, 520, 522, 524] {
+        assert!(
+            S3HttpClient::is_indeterminate_commit_status(status),
+            "HTTP {status} must be an INDETERMINATE commit status"
+        );
+    }
+    for status in [400u16, 401, 403, 404, 409, 412, 429, 500, 503, 501] {
+        assert!(
+            !S3HttpClient::is_indeterminate_commit_status(status),
+            "HTTP {status} must NOT be an indeterminate commit status"
+        );
+    }
+}
+
+/// `32.10`, `32.13`: a NON-XML `RequestTimeTooSkewed` body over HTTP `400` (in addition to
+/// `401`/`403`) must classify as `ClockSkewed` so the actionable localized guidance surfaces;
+/// a plain non-XML `400` stays `Internal`.
+#[test]
+fn test_classify_non_xml_request_time_too_skewed_includes_http_400() {
+    use crate::errors::S3nomiErrorCode;
+
+    for status in [400u16, 401, 403] {
+        let err = S3HttpClient::classify_s3_http_error(
+            "S3 Test",
+            reqwest::StatusCode::from_u16(status).unwrap(),
+            "RequestTimeTooSkewed: clock offset exceeds tolerance",
+        );
+        assert_eq!(
+            err.code,
+            S3nomiErrorCode::ClockSkewed,
+            "non-XML RequestTimeTooSkewed over HTTP {status} must classify as ClockSkewed"
+        );
+    }
+
+    let plain_400 = S3HttpClient::classify_s3_http_error(
+        "S3 Test",
+        reqwest::StatusCode::BAD_REQUEST,
+        "Bad Request: malformed body",
+    );
+    assert_eq!(plain_400.code, S3nomiErrorCode::Internal);
+}
+
+/// `32.13` root cause (b): `200 OK` headers arrive for the `POST ?uploadId=`, then the XML
+/// body read drops mid-stream (declared `Content-Length` larger than the delivered body). The
+/// retry lands on `404 NoSuchUpload` (the gateway already consumed the upload and committed).
+/// Because response-header receipt marks `post_dispatched`, the client MUST reconcile via
+/// `HeadObject` (composite-ETag proof) and report `Ok` with ZERO `DELETE ?uploadId=` aborts.
+#[test]
+fn test_complete_multipart_upload_200_truncated_body_then_404_reconciles_without_abort() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+    use std::sync::atomic::Ordering;
+
+    let first_attempt = std::sync::atomic::AtomicBool::new(true);
+    let srv = TestS3Server::with_hook(move |req, store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if first_attempt.swap(false, Ordering::SeqCst) {
+                // Gateway consumed + committed the upload, then the proxy truncated the 200 XML body.
+                if let Some(sess) = req
+                    .query_param("uploadId")
+                    .and_then(|uid| store.multipart_uploads.remove(uid))
+                {
+                    store.materialize_multipart_session(sess, "autonomi://trunc-recon");
+                }
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_xml("<CompleteMultipartUploadResult><ETag>\"deadbeef\"</ETag></CompleteMultipartUploadResult>")
+                        .with_declared_content_length(4096),
+                );
+            }
+            // Second attempt: upload already consumed -> deterministic 404 NoSuchUpload.
+            return HookAction::Respond(MockHttpResponse::s3_error(
+                404,
+                "NoSuchUpload",
+                "Upload ID not found",
+            ));
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let res = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "part-etag-1".to_string())],
+            true,
+            8,
+        )
+        .expect("post-dispatch 404 NoSuchUpload after truncated 200 body must reconcile to Ok");
+    assert_eq!(res.key, "big.bin");
+    assert_eq!(res.data_map, "autonomi://trunc-recon");
+    assert_eq!(res.file_length, 8);
+    assert!(
+        delete_upload_requests(&srv).is_empty(),
+        "reconciled post-dispatch commit must NEVER issue DELETE ?uploadId=: {:?}",
+        delete_upload_requests(&srv)
+    );
+}
+
+/// `32.13`: Cloudflare `524` (origin `100s` timeout) during `CompleteMultipartUpload` with the
+/// object already materialized must reconcile to `Ok` exactly like `502`/`504` (`32.3`).
+#[test]
+fn test_complete_multipart_upload_524_reconciles_committed_object_without_abort() {
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let materialized = AtomicBool::new(false);
+    let srv = TestS3Server::with_hook(move |req, store| {
+        if req.method == "POST" && req.query_param("uploadId").is_some() {
+            if !materialized.swap(true, Ordering::SeqCst) {
+                if let Some(sess) = req
+                    .query_param("uploadId")
+                    .and_then(|uid| store.multipart_uploads.remove(uid))
+                {
+                    store.materialize_multipart_session(sess, "autonomi://cf524");
+                }
+            }
+            return HookAction::Respond(
+                MockHttpResponse::status(524).with_text("<html>100014 A Timeout Occurred</html>"),
+            );
+        }
+        HookAction::Delegate
+    });
+    let uid = seed_one_part_multipart(&srv);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    let res = client
+        .complete_multipart_upload(
+            "b1",
+            "big.bin",
+            &uid,
+            &[(1, "part-etag-1".to_string())],
+            true,
+            8,
+        )
+        .expect("524 with materialized object must reconcile to Ok via HeadObject");
+    assert_eq!(res.data_map, "autonomi://cf524");
+    assert!(delete_upload_requests(&srv).is_empty());
+}

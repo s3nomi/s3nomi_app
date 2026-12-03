@@ -480,7 +480,10 @@ impl S3HttpClient {
         let code = match parse_s3_error_xml(err_text) {
             Some(xml_err) => classify_s3_xml_error_code(status_u16, &xml_err.code),
             None => match status_u16 {
-                401 | 403 if err_text.contains("RequestTimeTooSkewed") => {
+                // `32.10`, `32.13`: gateways/proxies also return HTTP `400` (not only `401`/`403`)
+                // with a non-XML `RequestTimeTooSkewed` body — classify it as `ClockSkewed`, not
+                // `Internal`, so the localized actionable guidance surfaces.
+                400 | 401 | 403 if err_text.contains("RequestTimeTooSkewed") => {
                     S3nomiErrorCode::ClockSkewed
                 }
                 401 | 403 => S3nomiErrorCode::AuthFailed,
@@ -535,12 +538,14 @@ impl S3HttpClient {
         }
     }
 
-    /// `502 Bad Gateway` / `504 Gateway Time-out` returned by an intermediate reverse proxy or
+    /// `408 Request Timeout` / `502 Bad Gateway` / `504 Gateway Time-out` / Cloudflare
+    /// `520 Web Server Returns an Unknown Error`, `522 Connection Timed Out` and `524 A Timeout
+    /// Occurred` (`100s` origin response timeout) returned by an intermediate reverse proxy or
     /// load balancer while the S3nomi gateway is still assembling parts and committing to
     /// Autonomi P2P + EVM settlement: the `POST ?uploadId=` was delivered, so the commit outcome
-    /// is INDETERMINATE and MUST be reconciled via `HeadObject` before any abort (`32.3`).
+    /// is INDETERMINATE and MUST be reconciled via `HeadObject` before any abort (`32.3`, `32.13`).
     pub(crate) fn is_indeterminate_commit_status(status: u16) -> bool {
-        status == 502 || status == 504
+        matches!(status, 408 | 502 | 504 | 520 | 522 | 524)
     }
 
     /// `true` when `err` was produced by `mark_indeterminate_commit_error`: the

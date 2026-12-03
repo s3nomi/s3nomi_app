@@ -15,6 +15,10 @@ pub enum HttpErrorKind {
 pub struct HttpError {
     msg: String,
     kind: HttpErrorKind,
+    /// `true` when the failure occurred AFTER `xhr.send()` was invoked (`32.13`): the request
+    /// bytes were handed to the browser/network stack, so a write's outcome is INDETERMINATE
+    /// even though the transport reports a connect-style failure (`status == 0`).
+    post_dispatch: bool,
 }
 
 impl HttpError {
@@ -31,24 +35,42 @@ impl HttpError {
         } else {
             HttpErrorKind::Request
         };
-        Self { msg, kind }
+        Self {
+            msg,
+            kind,
+            post_dispatch: false,
+        }
     }
     pub fn connect(msg: impl Into<String>) -> Self {
         Self {
             msg: msg.into(),
             kind: HttpErrorKind::Connect,
+            post_dispatch: false,
+        }
+    }
+    /// Connect-classified failure raised AFTER `xhr.send()` dispatched the request body
+    /// (`32.13`): `is_connect()` stays `true` for pre-dispatch retry policy, but
+    /// `post_dispatched()` lets commit paths (e.g. `CompleteMultipartUpload`) treat the
+    /// outcome as INDETERMINATE instead of blindly retrying.
+    pub fn post_send_connect(msg: impl Into<String>) -> Self {
+        Self {
+            msg: msg.into(),
+            kind: HttpErrorKind::Connect,
+            post_dispatch: true,
         }
     }
     pub fn timeout(msg: impl Into<String>) -> Self {
         Self {
             msg: msg.into(),
             kind: HttpErrorKind::Timeout,
+            post_dispatch: false,
         }
     }
     pub fn request(msg: impl Into<String>) -> Self {
         Self {
             msg: msg.into(),
             kind: HttpErrorKind::Request,
+            post_dispatch: false,
         }
     }
     pub fn is_connect(&self) -> bool {
@@ -59,6 +81,11 @@ impl HttpError {
     }
     pub fn is_request(&self) -> bool {
         self.kind == HttpErrorKind::Request
+    }
+    /// `true` when this error proves the request bytes were already handed to the network
+    /// stack after `send()` (`32.13`).
+    pub fn post_dispatched(&self) -> bool {
+        self.post_dispatch
     }
 }
 
@@ -304,7 +331,10 @@ impl RequestBuilder {
                     err_str
                 )));
             }
-            return Err(HttpError::connect(format!(
+            // Post-`send()` drop (`32.13`): `xhr.send()` was already invoked, so the request
+            // bytes were handed to the browser/network stack — mark post-dispatch so commit
+            // paths treat the outcome as INDETERMINATE rather than blindly retrying.
+            return Err(HttpError::post_send_connect(format!(
                 "XHR network error: {}{}",
                 err_str, cors_hint
             )));
@@ -324,7 +354,10 @@ impl RequestBuilder {
                     )));
                 }
             }
-            return Err(HttpError::connect(format!(
+            // Post-`send()` `status == 0` drop (`32.13`): the browser already dispatched the
+            // request body before the connection dropped — mark post-dispatch so commit paths
+            // treat the outcome as INDETERMINATE rather than blindly retrying.
+            return Err(HttpError::post_send_connect(format!(
                 "Network request failed (status 0){}",
                 cors_hint
             )));
@@ -514,7 +547,12 @@ impl Response {
 
     pub fn text(mut self) -> Result<String, S3nomiError> {
         let raw = self.read_all_bounded(CONTROL_PLANE_BODY_LIMIT, "control-plane response")?;
-        Ok(String::from_utf8_lossy(&raw).into_owned())
+        // Zero-copy valid-UTF-8 path (`32.13`): `String::from_utf8_lossy(&raw).into_owned()`
+        // allocates a SECOND full-size copy even when the body is valid UTF-8; `from_utf8`
+        // consumes the owned `Vec` in place, and only the invalid-UTF-8 fallback pays for a
+        // lossy re-encode (from the borrowed error's valid prefix slices).
+        Ok(String::from_utf8(raw)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     }
 }
 
