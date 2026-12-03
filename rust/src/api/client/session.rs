@@ -1132,7 +1132,8 @@ impl S3nomiSession {
                 self.apply_object_page(page);
                 Ok(())
             });
-            self.finish_object_sync(res.is_ok());
+            // `32.14`: never prune past the `MAX_ACTIVE_BUCKET_OBJECTS` HTTP cap.
+            self.finish_object_sync(res.is_ok(), source.is_listing_capped());
             res?;
         }
         Ok(self.read_inner().catalog.active_objects_len())
@@ -1263,12 +1264,23 @@ impl S3nomiSession {
     }
 
     /// Ends a streamed object sync. Prunes local objects absent from the remote
-    /// listing only when `complete` is true (i.e. the stream finished without error).
+    /// listing only when `complete` is true (i.e. the stream finished without error)
+    /// AND `streamCapped` is false (`32.14`): when HTTP pagination halted at
+    /// `MAX_ACTIVE_BUCKET_OBJECTS` the catalog is only partially known, so unseen
+    /// local objects past the cap must never be pruned.
     #[flutter_rust_bridge::frb(sync)]
-    pub fn finish_object_sync(&self, complete: bool) -> usize {
+    pub fn finish_object_sync(&self, complete: bool, stream_capped: bool) -> usize {
         let mut inner = self.write_inner();
         let S3nomiSessionInner { catalog, quota, .. } = &mut *inner;
-        catalog.finish_page_sync(complete, quota)
+        catalog.finish_page_sync(complete, stream_capped, quota)
+    }
+
+    /// `true` once gateway-page ingestion into the active bucket halted at
+    /// `MAX_ACTIVE_BUCKET_OBJECTS` (`32.14`): the explorer surfaces this as a
+    /// partial-catalog diagnostic instead of treating the listing as complete.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_active_bucket_ingest_capped(&self) -> bool {
+        self.read_inner().catalog.is_active_bucket_ingest_capped()
     }
 
     #[flutter_rust_bridge::frb(sync)]

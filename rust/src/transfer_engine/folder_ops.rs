@@ -60,6 +60,12 @@ pub fn delete_remote_objects_batch(
 
 /// Combines locally cached prefix keys with remote `ListObjectsV2(prefix)` results into a
 /// deterministic `Vec<String>` for recursive folder deletion (`30.12`).
+///
+/// `32.14` sweep note: this intentionally keeps the **uncapped** `list_objects_paged`
+/// (unlike the catalog-ingest path in `context.rs`): a recursive delete MUST observe the
+/// complete remote key set — halting at `MAX_ACTIVE_BUCKET_OBJECTS` here would silently
+/// orphan every object past the cap instead of deleting it. The result is a bounded
+/// `BTreeSet<String>` of keys (no metadata buffering), and the caller deletes the union.
 pub fn collect_folder_keys_for_remote_delete(
     http_client: &S3HttpClient,
     target_bucket: &str,

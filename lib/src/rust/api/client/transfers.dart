@@ -9,11 +9,14 @@ import 'metrics.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `for_each_gateway_object_page_with_prefix`, `for_each_gateway_object_page`, `write_downloaded_payload_to_path`
+// These functions are ignored because they are not marked as `pub`: `for_each_gateway_object_page_with_prefix`, `for_each_gateway_object_page`, `mark_listing_capped`, `write_downloaded_payload_to_path`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `apply_datamap_updates`, `create_folder`, `delete_folder_remote`, `delete_folder`, `delete_objects_batch`, `delete_remote_objects`, `download_object_first_chunk_preview_in_bucket`, `download_object_to_downloads_folder`, `download_object_to_path`, `download_object_to_payload`, `fetch_pending_datamaps`, `remove_local_folder`, `remove_local_objects`, `stream_gateway_objects`, `update_pending_datamaps_in_bucket`, `update_pending_datamaps`, `upload_file_from_path_mode`, `upload_file_from_path`, `upload_object_mode`, `upload_object_sync`, `upload_object`, `upload_payload_mode`, `upload_payload`
 
 /// Streams the bucket listing (optionally filtered by `prefix`) to Dart one page at a time.
+/// When HTTP pagination halts at `MAX_ACTIVE_BUCKET_OBJECTS` (`32.14`), the source's
+/// `is_listing_capped()` flag is set before the stream closes so the Dart caller can mark
+/// the session catalog partial (skip pruning) before `finishObjectSync`.
 Stream<List<ObjectMetadata>> streamGatewayObjects({
   required GatewayListSource source,
   String? prefix,
@@ -29,6 +32,10 @@ abstract class GatewayListSource implements RustOpaqueInterface {
 
   /// Returns `true` when `endpoint`, `access_key`, and `secret_key` are all non-empty.
   bool isConfigured();
+
+  /// `32.14`: `true` once the latest gateway listing stream through this source
+  /// (or any `with_bucket` clone) halted at `MAX_ACTIVE_BUCKET_OBJECTS`.
+  bool isListingCapped();
 
   factory GatewayListSource({
     required String endpoint,

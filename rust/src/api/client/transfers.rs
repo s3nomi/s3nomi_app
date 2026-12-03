@@ -17,7 +17,7 @@ use crate::transfer_engine::{
     session_upload_streaming_chunk, write_downloaded_payload_to_path as engine_write_payload,
     StreamingDownloadCore, StreamingUploadCore,
 };
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::Zeroize;
 
 #[cfg(test)]
 #[allow(unused_imports)]
@@ -30,13 +30,37 @@ pub(crate) use crate::fs_security::verify_path_no_symlinks as verify_no_symlink_
 /// Marked `#[frb(opaque)]` so `secret_key` remains strictly in Rust memory and is never
 /// serialized onto the Dart GC heap.
 #[flutter_rust_bridge::frb(opaque)]
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone)]
 pub struct GatewayListSource {
     pub(crate) endpoint: String,
     pub(crate) access_key: String,
     pub(crate) secret_key: String,
     pub(crate) bucket: String,
+    /// `32.14`: set by `stream_gateway_objects` when HTTP pagination halted at
+    /// `MAX_ACTIVE_BUCKET_OBJECTS`; shared with every `with_bucket` clone so the
+    /// Dart caller can mark the session catalog partial before `finishObjectSync`.
+    pub(crate) listing_capped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
+
+impl zeroize::Zeroize for GatewayListSource {
+    fn zeroize(&mut self) {
+        self.endpoint.zeroize();
+        self.access_key.zeroize();
+        self.secret_key.zeroize();
+        self.bucket.zeroize();
+    }
+}
+
+impl Drop for GatewayListSource {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+// Manual `Drop` (to zeroize before the shared `Arc<AtomicBool>` is released) suppresses
+// the `ZeroizeOnDrop` derive, so declare the marker explicitly: `drop` zeroizes every
+// secret field above.
+impl zeroize::ZeroizeOnDrop for GatewayListSource {}
 
 impl GatewayListSource {
     #[flutter_rust_bridge::frb(sync)]
@@ -46,6 +70,7 @@ impl GatewayListSource {
             access_key,
             secret_key,
             bucket,
+            listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -58,7 +83,21 @@ impl GatewayListSource {
             access_key: self.access_key.clone(),
             secret_key: self.secret_key.clone(),
             bucket,
+            listing_capped: std::sync::Arc::clone(&self.listing_capped),
         }
+    }
+
+    /// `32.14`: `true` once the latest gateway listing stream through this source
+    /// (or any `with_bucket` clone) halted at `MAX_ACTIVE_BUCKET_OBJECTS`.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_listing_capped(&self) -> bool {
+        self.listing_capped
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn mark_listing_capped(&self) {
+        self.listing_capped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Returns `true` when `endpoint`, `access_key`, and `secret_key` are all non-empty.
@@ -97,6 +136,9 @@ pub fn stream_gateway_objects(
 }
 
 /// Streams the bucket listing (optionally filtered by `prefix`) to Dart one page at a time.
+/// When HTTP pagination halts at `MAX_ACTIVE_BUCKET_OBJECTS` (`32.14`), the source's
+/// `is_listing_capped()` flag is set before the stream closes so the Dart caller can mark
+/// the session catalog partial (skip pruning) before `finishObjectSync`.
 #[flutter_rust_bridge::frb(name = "streamGatewayObjects")]
 pub fn stream_gateway_objects_with_prefix(
     source: &GatewayListSource,
@@ -132,14 +174,18 @@ pub(super) fn for_each_gateway_object_page_with_prefix<F>(
 where
     F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
-    for_each_gateway_object_page_from_credentials(
+    let capped = for_each_gateway_object_page_from_credentials(
         &source.endpoint,
         &source.access_key,
         &source.secret_key,
         &source.bucket,
         prefix,
         on_page,
-    )
+    )?;
+    if capped {
+        source.mark_listing_capped();
+    }
+    Ok(())
 }
 
 /// Opaque handle for chunked streaming AEAD + S3 Multipart uploads (e.g. Web `Blob.slice` uploads).

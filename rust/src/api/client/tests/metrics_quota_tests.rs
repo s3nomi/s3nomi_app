@@ -172,13 +172,13 @@ fn test_streamed_object_sync_merges_pages_and_prunes_only_when_complete() {
     // Incomplete stream (e.g. network error mid-listing) must not prune.
     session.begin_object_sync();
     session.apply_object_page(vec![obj("keep", 2)]);
-    assert_eq!(session.finish_object_sync(false), 2);
+    assert_eq!(session.finish_object_sync(false, false), 2);
 
     // Complete stream across two pages: new objects added, timestamps updated, ghost pruned.
     session.begin_object_sync();
     session.apply_object_page(vec![obj("keep", 3)]);
     session.apply_object_page(vec![obj("new", 4)]);
-    assert_eq!(session.finish_object_sync(true), 2);
+    assert_eq!(session.finish_object_sync(true, false), 2);
 
     let mut objs = session.list_objects();
     objs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -189,7 +189,7 @@ fn test_streamed_object_sync_merges_pages_and_prunes_only_when_complete() {
     assert_eq!(objs[0].last_modified_epoch_ms, 3);
 
     // Finishing with no sync in flight is a harmless no-op.
-    assert_eq!(session.finish_object_sync(true), 2);
+    assert_eq!(session.finish_object_sync(true, false), 2);
 
     // Switching buckets mid-sync must isolate per-bucket state, ignore incoming pages from the old bucket, and skip pruning.
     session.add_bucket("first-bucket".into()).unwrap();
@@ -207,7 +207,7 @@ fn test_streamed_object_sync_merges_pages_and_prunes_only_when_complete() {
         session.apply_object_page(vec![obj("stale-from-old-bucket", 99)]),
         2
     );
-    assert_eq!(session.finish_object_sync(true), 2);
+    assert_eq!(session.finish_object_sync(true, false), 2);
     assert!(session
         .list_objects()
         .iter()
@@ -362,7 +362,7 @@ fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
             file_length: 512,
         },
     ]);
-    session.finish_object_sync(true);
+    session.finish_object_sync(true, false);
 
     // 4. Subsequent HEAD polling resolves both pending objects (and skips already_committed.dat)
     let updated_count = session.update_pending_datamaps().unwrap();
@@ -739,7 +739,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         Ok(())
     })
     .unwrap();
-    assert_eq!(session.finish_object_sync(true), 3);
+    assert_eq!(session.finish_object_sync(true, false), 3);
     assert_eq!(streamed_pages, 2);
 
     let stream_reqs: Vec<String> = srv
@@ -793,35 +793,25 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
     // 4. Verify for_each_gateway_object_page validation & empty-bucket branches
     assert_eq!(
         for_each_gateway_object_page(
-            &GatewayListSource {
-                endpoint: String::new(),
-                access_key: String::new(),
-                secret_key: String::new(),
-                bucket: "b".into(),
-            },
+            &GatewayListSource::new(String::new(), String::new(), String::new(), "b".into()),
             |_| Ok(())
         )
         .unwrap_err(),
         "Not connected to an S3nomi gateway"
     );
     assert!(for_each_gateway_object_page(
-        &GatewayListSource {
-            endpoint: "http://remote.insecure.example.com:8080".into(),
-            access_key: "ak".into(),
-            secret_key: "sk".into(),
-            bucket: "b".into(),
-        },
+        &GatewayListSource::new(
+            "http://remote.insecure.example.com:8080".into(),
+            "ak".into(),
+            "sk".into(),
+            "b".into()
+        ),
         |_| Ok(())
     )
     .unwrap_err()
     .contains("not secure"));
     assert!(for_each_gateway_object_page(
-        &GatewayListSource {
-            endpoint,
-            access_key: "ak".into(),
-            secret_key: "sk".into(),
-            bucket: "   ".into(),
-        },
+        &GatewayListSource::new(endpoint, "ak".into(), "sk".into(), "   ".into()),
         |_| panic!("empty bucket must not emit pages")
     )
     .is_ok());
@@ -940,7 +930,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         file_length: 100,
     }]);
 
-    let final_len = session.finish_object_sync(true);
+    let final_len = session.finish_object_sync(true, false);
     assert_eq!(final_len, 5);
 
     let mut keys: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
@@ -1282,7 +1272,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
     assert_eq!(session.remove_local_folder("docs/".into()), 2);
     assert_eq!(session.get_quota_info().pending_uploads, 0);
 
-    // `finish_object_sync(true)` pruning stale spooled objects must decrement pending_uploads.
+    // `finish_object_sync(true, false)` pruning stale spooled objects must decrement pending_uploads.
     session.add_object(ObjectMetadata {
         key: "stale_spooled.bin".into(),
         size_bytes: 512,
@@ -1294,7 +1284,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
     assert_eq!(session.get_quota_info().pending_uploads, 1);
     session.begin_object_sync();
     // Remote listing returns 0 objects, so `stale_spooled.bin` is pruned on finish.
-    assert_eq!(session.finish_object_sync(true), 0);
+    assert_eq!(session.finish_object_sync(true, false), 0);
     assert_eq!(session.get_quota_info().pending_uploads, 0);
 
     // `delete_bucket` on a bucket containing uncommitted objects must decrement pending_uploads
@@ -1317,6 +1307,56 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
     assert!(session.select_bucket("bucket-main".into()));
     assert!(session.delete_bucket("bucket-temp".into()).unwrap());
     assert_eq!(session.get_quota_info().pending_uploads, 0);
+}
+
+#[test]
+fn test_is_active_bucket_ingest_capped_ffi_surfaces_stream_capped_sync() {
+    // `32.14`: the FRB `isActiveBucketIngestCapped` getter must report the
+    // HTTP-pagination-halt diagnostic end-to-end through `S3nomiSession`,
+    // and `finishObjectSync(complete: true, streamCapped: true)` must never
+    // prune local objects past the cap.
+    let obj = |k: &str| ObjectMetadata {
+        key: k.into(),
+        size_bytes: 10,
+        last_modified_epoch_ms: 1,
+        data_map: "autonomi://{\"c\":1}".into(),
+        batch_offset: 0,
+        file_length: 10,
+    };
+    let mut cfg = sample_valid_config();
+    cfg.bucket = "cap-ffi-bucket".to_string();
+    let session = S3nomiSession::new(cfg);
+
+    session.add_object(obj("past-cap-a.bin"));
+    session.add_object(obj("past-cap-b.bin"));
+    assert!(!session.is_active_bucket_ingest_capped());
+
+    session.begin_object_sync();
+    session.apply_object_page(vec![obj("seen-1.bin")]);
+    // Stream halted at MAX_ACTIVE_BUCKET_OBJECTS after page 1.
+    assert_eq!(session.finish_object_sync(true, true), 3);
+    assert!(
+        session.is_active_bucket_ingest_capped(),
+        "streamCapped=true must surface through the isActiveBucketIngestCapped FFI getter"
+    );
+    let keys: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
+    assert!(keys.contains(&"past-cap-a.bin".to_string()));
+    assert!(keys.contains(&"past-cap-b.bin".to_string()));
+
+    // Control: on a FRESH session (never capped) the identical complete +
+    // uncapped stream prunes unseen keys and the getter stays false —
+    // proving the capped session above skipped pruning purely because of
+    // the partial-catalog latch, not a stuck getter.
+    let mut control_cfg = sample_valid_config();
+    control_cfg.bucket = "cap-ffi-bucket".to_string();
+    let control = S3nomiSession::new(control_cfg);
+    control.add_object(obj("past-cap-a.bin"));
+    control.add_object(obj("past-cap-b.bin"));
+    control.begin_object_sync();
+    control.apply_object_page(vec![obj("seen-1.bin")]);
+    assert_eq!(control.finish_object_sync(true, false), 1);
+    assert!(!control.is_active_bucket_ingest_capped());
+    assert_eq!(control.list_objects().len(), 1);
 }
 
 #[test]
@@ -1353,7 +1393,7 @@ fn test_metrics_token_health_check_and_roundtrip_bucket_switch_sync_isolation() 
     assert_eq!(session.apply_object_page(vec![obj("keep-a1", 1)]), 0);
     session.select_bucket("bucket-a".to_string());
     assert_eq!(session.apply_object_page(vec![obj("keep-a1", 1)]), 2);
-    assert_eq!(session.finish_object_sync(true), 2);
+    assert_eq!(session.finish_object_sync(true, false), 2);
     assert_eq!(session.list_objects().len(), 2);
 
     // 3. apply_gateway_snapshot mid-sync records snapshot keys into sync_seen_keys
@@ -1370,7 +1410,7 @@ fn test_metrics_token_health_check_and_roundtrip_bucket_switch_sync_isolation() 
         datamap_updates: Vec::new(),
         ..GatewaySnapshot::default()
     });
-    assert_eq!(session.finish_object_sync(true), 3);
+    assert_eq!(session.finish_object_sync(true, false), 3);
     assert!(session
         .list_objects()
         .iter()
@@ -1623,7 +1663,7 @@ fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_
             file_length: 500,
         },
     ]);
-    assert_eq!(session.finish_object_sync(true), 4);
+    assert_eq!(session.finish_object_sync(true, false), 4);
 
     let quota_after_list = session.get_quota_info();
     assert_eq!(quota_after_list.used_bytes, 3500);
@@ -1795,7 +1835,7 @@ fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjust
 
     session.select_bucket("bucket-b".into());
     session.begin_object_sync();
-    session.finish_object_sync(true);
+    session.finish_object_sync(true, false);
     assert!(session.list_objects().is_empty());
     let qi_after_prune = session.get_quota_info();
     assert_eq!(qi_after_prune.used_bytes, 300);
@@ -1811,7 +1851,7 @@ fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjust
         batch_offset: 0,
         file_length: 450,
     }]);
-    session.finish_object_sync(true);
+    session.finish_object_sync(true, false);
     let qi_after_resize = session.get_quota_info();
     assert_eq!(qi_after_resize.used_bytes, 450);
     assert_eq!(qi_after_resize.monthly_used_bytes, 650);
@@ -2080,18 +2120,18 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
     session.begin_object_sync();
     assert_eq!(session.read_inner().catalog.pending_pre_metrics_len(), 0);
     assert_eq!(session.read_inner().catalog.unverified_pre_metrics_len(), 1);
-    session.finish_object_sync(false);
+    session.finish_object_sync(false, false);
     assert_eq!(
         session.read_inner().catalog.unverified_pre_metrics_len(),
         1,
-        "finish_object_sync(false) must preserve unverified_pre_metrics_bytes for unvisited objects"
+        "finish_object_sync(false, false) must preserve unverified_pre_metrics_bytes for unvisited objects"
     );
     session.begin_object_sync();
-    session.finish_object_sync(true);
+    session.finish_object_sync(true, false);
     assert_eq!(
         session.read_inner().catalog.unverified_pre_metrics_len(),
         0,
-        "finish_object_sync(true) must clear unverified_pre_metrics_bytes"
+        "finish_object_sync(true, false) must clear unverified_pre_metrics_bytes"
     );
 
     // 4. start_local_s3nomi_gateway_with_env continues past mismatched s3nomi_srv_{port}/credentials.env
@@ -2376,7 +2416,7 @@ fn test_session_monthly_used_bytes_cumulative_across_deletes_shrink_prune_and_mo
         batch_offset: 0,
         file_length: 100,
     }]);
-    session.finish_object_sync(true);
+    session.finish_object_sync(true, false);
     assert_eq!(
         session.get_quota_info().used_bytes,
         after_bucket_del_used - 300

@@ -132,7 +132,7 @@ void main() {
       } finally {
         pagedSource.dispose();
       }
-      session.finishObjectSync(complete: true);
+      session.finishObjectSync(complete: true, streamCapped: false);
 
       expect(
         pagesReceived,

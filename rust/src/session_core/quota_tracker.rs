@@ -101,7 +101,15 @@ impl QuotaTracker {
         self.tenant_used_bytes
     }
 
-    pub const fn monthly_used_bytes(&self) -> Option<u64> {
+    /// Authoristic-ish read of the monthly counter (`32.14`): when the stamped
+    /// baseline belongs to a strictly older UTC month than the current clock,
+    /// the gateway has already reset `s3nomi_tenant_monthly_used_bytes` to `0`,
+    /// so this read reports `0` (never the inflated previous-month value)
+    /// until the next authoritative `/metrics` sync.
+    pub fn monthly_used_bytes(&self) -> Option<u64> {
+        if self.monthly_baseline_is_stale() {
+            return Some(0);
+        }
         self.monthly_used_bytes
     }
 

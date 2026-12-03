@@ -332,7 +332,9 @@ pub fn build_uploaded_object_metadata(
 }
 
 /// Streams a bucket's visible `ListObjectsV2` pages (filtering `.s3nomi-vault-canary.v3`) using
-/// owned gateway credentials without holding a lock on `S3nomiSession`.
+/// owned gateway credentials without holding a lock on `S3nomiSession`. Returns `Ok(true)` when
+/// HTTP pagination halted at `MAX_ACTIVE_BUCKET_OBJECTS` (`32.14`) so callers can mark the
+/// catalog partial instead of pruning valid local objects past the cap.
 pub fn for_each_gateway_object_page_from_credentials<F>(
     endpoint: &str,
     access_key: &str,
@@ -340,7 +342,7 @@ pub fn for_each_gateway_object_page_from_credentials<F>(
     bucket: &str,
     prefix: Option<&str>,
     mut on_page: F,
-) -> Result<(), S3nomiError>
+) -> Result<bool, S3nomiError>
 where
     F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
@@ -365,26 +367,32 @@ where
         return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
     }
     if clean_bucket.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let clean_prefix = prefix.map(normalize_listing_prefix).unwrap_or_default();
-    http_client.list_objects_paged(clean_bucket, &clean_prefix, |page| {
-        let metas: Vec<ObjectMetadata> = page
-            .into_iter()
-            .filter(|rec| !is_vault_canary_key(&rec.key))
-            .map(|rec| ObjectMetadata {
-                key: rec.key,
-                size_bytes: rec.size_bytes,
-                last_modified_epoch_ms: rec.last_modified,
-                data_map: rec.data_map,
-                batch_offset: rec.batch_offset,
-                file_length: rec.file_length,
-            })
-            .collect();
-        if metas.is_empty() {
-            Ok(())
-        } else {
-            on_page(metas)
-        }
-    })
+    let capped = http_client.list_objects_paged_capped(
+        clean_bucket,
+        &clean_prefix,
+        Some(crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS),
+        |page| {
+            let metas: Vec<ObjectMetadata> = page
+                .into_iter()
+                .filter(|rec| !is_vault_canary_key(&rec.key))
+                .map(|rec| ObjectMetadata {
+                    key: rec.key,
+                    size_bytes: rec.size_bytes,
+                    last_modified_epoch_ms: rec.last_modified,
+                    data_map: rec.data_map,
+                    batch_offset: rec.batch_offset,
+                    file_length: rec.file_length,
+                })
+                .collect();
+            if metas.is_empty() {
+                Ok(())
+            } else {
+                on_page(metas)
+            }
+        },
+    )?;
+    Ok(capped)
 }

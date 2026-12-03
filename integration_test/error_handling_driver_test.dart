@@ -673,7 +673,7 @@ void main() {
         } finally {
           driverSource.dispose();
         }
-        session.finishObjectSync(complete: true);
+        session.finishObjectSync(complete: true, streamCapped: false);
         session.removeLocalObjects(
           keys: [
             'driver_empty_sync.bin',

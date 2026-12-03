@@ -1012,7 +1012,10 @@ void main() {
         isTrue,
       );
 
-      final finalCount = session.finishObjectSync(complete: true);
+      final finalCount = session.finishObjectSync(
+        complete: true,
+        streamCapped: false,
+      );
       expect(finalCount, equals(BigInt.from(4)));
 
       final keys = session.listObjects().map((o) => o.key).toList()..sort();

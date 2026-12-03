@@ -131,7 +131,7 @@ fn test_bucket_catalog_snapshot_and_page_sync_produce_identical_state() {
     assert_eq!(page_catalog.unverified_pre_metrics_len(), 3);
     page_catalog.merge_gateway_page(remote_listing[..2].to_vec(), &mut page_quota);
     page_catalog.merge_gateway_page(remote_listing[2..].to_vec(), &mut page_quota);
-    page_catalog.finish_page_sync(true, &mut page_quota);
+    page_catalog.finish_page_sync(true, false, &mut page_quota);
 
     assert_eq!(
         snap_catalog.list_visible_objects_in_bucket("vault-a"),
@@ -193,7 +193,7 @@ fn test_bucket_catalog_mid_sync_switch_poisons_stale_pages_and_cleans_deleted_bu
         vec![make_obj("stale_page.bin", 64, "spooled", 101)],
         &mut quota,
     );
-    catalog.finish_page_sync(true, &mut quota);
+    catalog.finish_page_sync(true, false, &mut quota);
     let objs = catalog.list_visible_objects_in_bucket("bucket-1");
     assert_eq!(objs.len(), 1);
     assert_eq!(objs[0].key, "important.bin");
@@ -382,7 +382,7 @@ fn test_bucket_catalog_persistent_index_stays_consistent_across_mutations_and_la
         ],
         &mut quota,
     );
-    assert_eq!(catalog.finish_page_sync(true, &mut quota), 10_001);
+    assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 10_001);
     assert!(catalog.active_object_index_matches_objects());
 
     // Apply datamap updates via O(1) active_object_index lookup
@@ -444,7 +444,7 @@ fn test_bucket_catalog_persistent_index_stays_consistent_across_mutations_and_la
         vec![make_obj("new_upsert.bin", 256, "spooled", 2_006)],
         &mut quota,
     );
-    assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+    assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
     assert!(catalog.active_object_index_matches_objects());
 
     catalog.clear_cached_objects();
@@ -527,7 +527,7 @@ fn test_bucket_catalog_inactive_lru_eviction_preserves_quota_and_re_streams() {
         vec![make_obj("file_0.bin", 1_000, "autonomi://dm-0", 200)],
         &mut quota,
     );
-    assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+    assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
     assert!(catalog.active_object_index_matches_objects());
     // b0 committed on gateway -> pending drops from 7 to 6 while bytes remain 7,000 in BOTH catalog & QuotaTracker
     assert_eq!(catalog.local_multi_bucket_used_bytes(), 7_000);
@@ -686,7 +686,7 @@ fn test_bucket_catalog_evicted_aborted_restream_snapshot_merge_and_direct_mutati
             &mut quota,
         );
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_000);
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
         assert!(!catalog.all_buckets_tracked());
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_000);
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 6);
@@ -721,7 +721,7 @@ fn test_bucket_catalog_evicted_aborted_restream_snapshot_merge_and_direct_mutati
             vec![make_obj("file_0.bin", 1_000, "spooled", 200)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
         // file_0.bin is still spooled -> promoted so pending_uploads stays 10 and commits cleanly once later
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 10_000);
         assert_eq!(catalog.local_counted_pending_uploads(), 10);
@@ -838,7 +838,7 @@ fn test_bucket_catalog_evicted_aborted_partial_sync_with_metrics_snapshot_does_n
             vec![make_obj("partial_a.bin", 400, "autonomi://dm-a", 150)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_000);
         assert_eq!(quota.tenant_used_bytes(), Some(6_000));
         (catalog, quota)
@@ -904,7 +904,7 @@ fn test_bucket_catalog_evicted_aborted_partial_sync_with_metrics_snapshot_does_n
         catalog.prepare_pre_metrics_for_snapshot(true, false);
         quota.apply_snapshot_telemetry(None, Some(5_000), Some(5_000), None, Some(5), None, None);
         catalog.begin_page_sync();
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 0);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 0);
         assert!(!catalog.has_evicted_summary("b0"));
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 5_000);
         assert_eq!(quota.tenant_used_bytes(), Some(5_000));
@@ -995,7 +995,7 @@ fn test_bucket_catalog_upsert_on_evicted_bucket_tracks_quota_and_pending_without
             ],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 2);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 2);
         assert!(!catalog.has_evicted_summary("b0"));
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_500);
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 7);
@@ -1037,7 +1037,7 @@ fn test_bucket_catalog_upsert_on_evicted_bucket_tracks_quota_and_pending_without
             vec![make_obj("file_0.bin", 1_000, "autonomi://dm-0", 100)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
         assert!(!catalog.has_evicted_summary("b0"));
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_000);
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 5);
@@ -1102,7 +1102,7 @@ fn test_bucket_catalog_upsert_on_evicted_bucket_tracks_quota_and_pending_without
             vec![make_obj("partial_a.bin", 400, "autonomi://dm-a", 150)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
         assert_eq!(quota.tenant_used_bytes(), Some(6_000));
 
         // Overwrite `partial_a.bin` locally (400B committed -> 700B spooled): +300B, +1 pending
@@ -1217,7 +1217,7 @@ fn test_bucket_catalog_upsert_on_evicted_bucket_tracks_quota_and_pending_without
             vec![make_obj("keep.bin", 800, "autonomi://dm-keep", 150)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
 
         catalog.upsert_objects(
             "b0",
@@ -1239,7 +1239,7 @@ fn test_bucket_catalog_upsert_on_evicted_bucket_tracks_quota_and_pending_without
             vec![make_obj("keep.bin", 200, "autonomi://dm-keep", 250)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
         assert_eq!(catalog.local_multi_bucket_used_bytes(), 5_200);
         assert_eq!(quota.tenant_used_bytes(), Some(5_200));
         assert_eq!(quota.monthly_used_bytes(), Some(6_300));
@@ -1285,7 +1285,7 @@ fn test_bucket_catalog_evicted_aborted_spooled_restream_overwrite_and_delete_pre
             vec![make_obj("file_0.bin", 1_000, "spooled", 150)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
         assert!(catalog.has_evicted_summary("b0"));
         assert!(catalog.is_unverified_listed_pending("b0", "file_0.bin"));
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 6);
@@ -1457,7 +1457,7 @@ fn test_bucket_catalog_evicted_aborted_spooled_restream_apply_datamap_updates_pr
             vec![make_obj("file_0.bin", 1_000, "spooled", 150)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
         assert!(catalog.has_evicted_summary("b0"));
         assert!(catalog.is_unverified_listed_pending("b0", "file_0.bin"));
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 6);
@@ -1714,7 +1714,7 @@ fn test_bucket_catalog_evicted_unverified_pending_preserved_across_other_bucket_
             vec![make_obj("file_0.bin", 1_000, "spooled", 200)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
         assert!(!catalog.has_evicted_summary("b0"));
         assert!(catalog.is_unverified_listed_pending("b0", "file_0.bin"));
         assert_eq!(quota.pending_uploads(), Some(1));
@@ -1746,7 +1746,7 @@ fn test_bucket_catalog_evicted_unverified_pending_preserved_across_other_bucket_
             Some(1),
             "refreshing b1's unverified object via merge_gateway_page must preserve evicted b0's pending upload"
         );
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
         assert_eq!(quota.pending_uploads(), Some(1));
 
         assert!(catalog.select_bucket_local("b0"));
@@ -1755,7 +1755,7 @@ fn test_bucket_catalog_evicted_unverified_pending_preserved_across_other_bucket_
             vec![make_obj("file_0.bin", 1_000, "autonomi://dm-0", 250)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(true, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 1);
         assert!(!catalog.has_evicted_summary("b0"));
         assert_eq!(quota.pending_uploads(), Some(0));
     }
@@ -1893,7 +1893,7 @@ fn test_bucket_catalog_evicted_unverified_pending_preserved_across_other_bucket_
             vec![make_obj("file_0a.bin", 1_000, "spooled", 150)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
 
         // b0 has `total_pending = 2, counted_pending = 0`; b1 has `file_1.bin` unverified (total = 3).
         // With `quota.pending_uploads() == Some(2)`, committing `file_0a.bin` must keep `Some(2)`
@@ -1988,7 +1988,7 @@ fn test_bucket_catalog_evicted_mixed_pending_partial_restream_remove_and_upsert_
             vec![make_obj("sub/file_0a.bin", 1_000, "spooled", 150)],
             &mut quota,
         );
-        assert_eq!(catalog.finish_page_sync(false, &mut quota), 1);
+        assert_eq!(catalog.finish_page_sync(false, false, &mut quota), 1);
         assert!(catalog.has_evicted_summary("b0"));
         assert!(catalog.is_unverified_listed_pending("b0", "sub/file_0a.bin"));
         assert_eq!(catalog.local_multi_bucket_pending_uploads(), 2);
@@ -2220,7 +2220,7 @@ fn test_quota_tracker_cumulative_monthly_ignores_deletes_and_resets_on_authorita
 
     // 7. Remote-delete prune (`finish_page_sync(true)`): tenant_used_bytes drops 150B to 0, monthly stays 2_500.
     catalog.begin_page_sync();
-    assert_eq!(catalog.finish_page_sync(true, &mut quota), 0);
+    assert_eq!(catalog.finish_page_sync(true, false, &mut quota), 0);
     assert_eq!(quota.tenant_used_bytes(), Some(0));
     assert_eq!(quota.monthly_used_bytes(), Some(2_500));
 
@@ -2359,7 +2359,10 @@ fn test_quota_tracker_month_rollover_read_path_and_edge_cases() {
     assert_eq!(quota.compute_quota_info(9_000, 0, 0).monthly_used_bytes, 0);
     quota.adjust_local_quota_delta(9_000, 8_000);
     assert_eq!(quota.tenant_used_bytes(), Some(8_000));
-    assert_eq!(quota.monthly_used_bytes(), Some(9_000));
+    // `32.14`: the getter itself reports `0` while the baseline is stale (the
+    // raw previous-month field is still preserved internally — the next
+    // upload below rolls it to `0 + 250`, not `9_250`).
+    assert_eq!(quota.monthly_used_bytes(), Some(0));
     assert_eq!(quota.compute_quota_info(8_000, 0, 0).monthly_used_bytes, 0);
 
     // First current-month upload persists the roll to `0` + delta.
@@ -2527,7 +2530,7 @@ fn test_active_sorted_keys_index_stays_in_lockstep_across_mutations() {
         &mut quota,
     );
     assert!(catalog.active_sorted_keys_matches_objects());
-    catalog.finish_page_sync(true, &mut quota);
+    catalog.finish_page_sync(true, false, &mut quota);
     assert!(catalog.active_sorted_keys_matches_objects());
     assert_eq!(catalog.active_objects_len(), 2);
 
@@ -2670,7 +2673,7 @@ fn test_get_visible_object_in_bucket_hides_vault_canary_key() {
         ],
         &mut quota,
     );
-    catalog.finish_page_sync(true, &mut quota);
+    catalog.finish_page_sync(true, false, &mut quota);
 
     assert!(catalog
         .get_visible_object_in_bucket("b0", VAULT_CANARY_OBJECT_KEY)
@@ -2695,4 +2698,293 @@ fn test_active_bucket_ingest_cap_never_exceeded_by_snapshot_merge() {
     assert_eq!(len, 5);
     assert!(catalog.is_active_bucket_ingest_capped());
     assert!(catalog.active_sorted_keys_matches_objects());
+}
+
+// ---------------------------------------------------------------------------
+// 32.14: End-to-end active-bucket ingest cap wiring — capped page-halt
+// non-pruning, `capped_buckets` persistence across bucket switches,
+// `upsert_objects` cap enforcement, evicted-summary preservation under a
+// capped re-sync, and the stale `monthly_used_bytes` getter.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_stream_capped_page_halt_never_prunes_local_objects_past_cap() {
+    let mut catalog = BucketCatalogStore::new("capped-sync".into());
+    let mut quota = QuotaTracker::new();
+    catalog.upsert_objects(
+        "capped-sync",
+        vec![
+            make_obj("a.bin", 100, "autonomi://dm-a", 10),
+            make_obj("b.bin", 200, "autonomi://dm-b", 10),
+            make_obj("c.bin", 300, "autonomi://dm-c", 10),
+        ],
+        &mut quota,
+    );
+
+    // HTTP pagination halted at `MAX_ACTIVE_BUCKET_OBJECTS` after only `a.bin`:
+    // `complete = true` but `stream_capped = true` -> unseen `b.bin`/`c.bin`
+    // past the cap must survive, and the halt must surface through the FRB
+    // `is_active_bucket_ingest_capped()` diagnostic.
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        vec![make_obj("a.bin", 100, "autonomi://dm-a", 20)],
+        &mut quota,
+    );
+    assert_eq!(catalog.finish_page_sync(true, true, &mut quota), 3);
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+    let keys: Vec<String> = catalog
+        .list_visible_objects_in_bucket("capped-sync")
+        .into_iter()
+        .map(|o| o.key)
+        .collect();
+    assert_eq!(keys, vec!["a.bin", "b.bin", "c.bin"]);
+
+    // Control: the identical complete+uncapped stream on a fresh catalog DOES
+    // prune unseen keys (proves `stream_capped` is what suppressed pruning).
+    let mut control = BucketCatalogStore::new("capped-sync".into());
+    let mut control_quota = QuotaTracker::new();
+    control.upsert_objects(
+        "capped-sync",
+        vec![
+            make_obj("a.bin", 100, "autonomi://dm-a", 10),
+            make_obj("b.bin", 200, "autonomi://dm-b", 10),
+            make_obj("c.bin", 300, "autonomi://dm-c", 10),
+        ],
+        &mut control_quota,
+    );
+    control.begin_page_sync();
+    control.merge_gateway_page(
+        vec![make_obj("a.bin", 100, "autonomi://dm-a", 20)],
+        &mut control_quota,
+    );
+    assert_eq!(control.finish_page_sync(true, false, &mut control_quota), 1);
+    assert!(!control.is_active_bucket_ingest_capped());
+    let control_keys: Vec<String> = control
+        .list_visible_objects_in_bucket("capped-sync")
+        .into_iter()
+        .map(|o| o.key)
+        .collect();
+    assert_eq!(control_keys, vec!["a.bin"]);
+}
+
+#[test]
+fn test_capped_bucket_state_persists_across_bucket_switches() {
+    let mut catalog = BucketCatalogStore::new("b0".into());
+    let mut quota = QuotaTracker::new();
+    catalog.set_test_active_bucket_ingest_cap(2);
+    catalog.add_bucket_local("b1").unwrap(); // activates b1
+    assert!(catalog.select_bucket_local("b0")); // back to b0 (active)
+
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        (0..4)
+            .map(|i| make_obj(&format!("k{i}.bin"), 10, "autonomi://dm", 1))
+            .collect(),
+        &mut quota,
+    );
+    assert_eq!(catalog.active_objects_len(), 2);
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+
+    // Switch away: the capped state is recorded in `capped_buckets`, NOT
+    // silently dropped, so the catalog keeps reporting `false` completeness.
+    assert!(catalog.select_bucket_local("b1"));
+    assert!(!catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+
+    // Switch back while still at the cap: the diagnostic re-surfaces for the
+    // `S3nomiSession::is_active_bucket_ingest_capped` FRB getter.
+    assert!(catalog.select_bucket_local("b0"));
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+
+    // A capped HTTP stream (`stream_capped = true` from `finish_object_sync`)
+    // marks the (re-)active bucket partial via the production path.
+    assert!(catalog.select_bucket_local("b1"));
+    catalog.begin_page_sync();
+    assert_eq!(catalog.finish_page_sync(true, true, &mut quota), 0);
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+
+    // Removing the active bucket's objects below the cap clears ITS flag and
+    // per-bucket entry, while the other capped bucket (b0) keeps the catalog
+    // partially-known (`all_buckets_tracked() == false`).
+    catalog.upsert_objects(
+        "b1",
+        vec![make_obj("k0.bin", 10, "autonomi://dm", 2)],
+        &mut quota,
+    );
+    let mut doomed = HashSet::new();
+    doomed.insert("k0.bin".to_string());
+    assert_eq!(catalog.remove_keys("b1", &doomed, &mut quota), 1);
+    assert!(!catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+}
+
+#[test]
+fn test_upsert_objects_enforces_active_bucket_ingest_cap() {
+    let mut catalog = BucketCatalogStore::new("up-cap".into());
+    let mut quota = QuotaTracker::new();
+    catalog.set_test_active_bucket_ingest_cap(3);
+    catalog.upsert_objects(
+        "up-cap",
+        (0..5)
+            .map(|i| make_obj(&format!("u{i}.bin"), 10, "autonomi://dm", 1))
+            .collect(),
+        &mut quota,
+    );
+    assert_eq!(catalog.active_objects_len(), 3);
+    assert!(catalog.is_active_bucket_ingest_capped());
+    assert!(!catalog.all_buckets_tracked());
+    assert!(catalog.active_sorted_keys_matches_objects());
+
+    // Existing keys still update in place while capped.
+    catalog.upsert_objects(
+        "up-cap",
+        vec![make_obj("u0.bin", 99, "autonomi://dm2", 2)],
+        &mut quota,
+    );
+    assert_eq!(catalog.active_objects_len(), 3);
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("up-cap", "u0.bin")
+            .map(|o| o.size_bytes),
+        Some(99)
+    );
+    assert!(catalog.active_sorted_keys_matches_objects());
+}
+
+#[test]
+fn test_capped_re_sync_preserves_evicted_bucket_summary_floor() {
+    // Seed the 31.2 six-bucket harness: b0 evicted with a 1,000B / 1-pending
+    // summary while b1..b5 stay cached (5,000B / 5 pending).
+    let mut catalog = BucketCatalogStore::new("b0".into());
+    let mut quota = QuotaTracker::new();
+    quota.apply_snapshot_telemetry(
+        Some(1_000_000),
+        Some(0),
+        Some(0),
+        Some(500_000),
+        Some(0),
+        None,
+        None,
+    );
+    for idx in 0..6usize {
+        let b = format!("b{idx}");
+        if idx > 0 {
+            assert!(catalog.add_bucket_local(&b).unwrap());
+        }
+        catalog.upsert_objects(
+            &b,
+            vec![make_obj(&format!("file_{idx}.bin"), 1_000, "spooled", 100)],
+            &mut quota,
+        );
+    }
+    assert!(!catalog.has_inactive_bucket_entry("b0"));
+    assert!(catalog.has_evicted_summary("b0"));
+    assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_000);
+    assert_eq!(quota.tenant_used_bytes(), Some(6_000));
+    assert_eq!(quota.pending_uploads(), Some(6));
+
+    // b0 re-activates and re-syncs under a CAPPED stream to fewer bytes: the
+    // evicted byte/pending floor must survive (an uncapped shrunken snapshot
+    // would drop the summary and under-report `tenant_used_bytes`).
+    assert!(catalog.select_bucket_local("b0"));
+    catalog.begin_page_sync();
+    // b0's vector was evicted, so the active catalog is empty at finish time;
+    // `stream_capped = true` marks it partial without pruning.
+    assert_eq!(catalog.finish_page_sync(true, true, &mut quota), 0);
+    catalog.merge_snapshot_listing(
+        vec![make_obj("file_0.bin", 400, "autonomi://dm-0", 200)],
+        true,
+        false,
+        &mut quota,
+    );
+    assert!(catalog.has_evicted_summary("b0"));
+    // `max(remote 400, evicted floor 1_000) + b1..b5 5_000 = 6_000` (floor kept).
+    assert_eq!(catalog.local_multi_bucket_used_bytes(), 6_000);
+    assert_eq!(catalog.local_counted_pending_uploads(), 6);
+    assert_eq!(quota.tenant_used_bytes(), Some(6_000));
+    assert_eq!(quota.pending_uploads(), Some(6));
+    assert!(!catalog.all_buckets_tracked());
+
+    // Control: the same shrunken snapshot WITHOUT the capped note reconciles
+    // the summary away and under-reports 5_400B (pre-fix behaviour).
+    let mut control = BucketCatalogStore::new("b0".into());
+    let mut control_quota = QuotaTracker::new();
+    control_quota.apply_snapshot_telemetry(
+        Some(1_000_000),
+        Some(0),
+        Some(0),
+        Some(500_000),
+        Some(0),
+        None,
+        None,
+    );
+    for idx in 0..6usize {
+        let b = format!("b{idx}");
+        if idx > 0 {
+            assert!(control.add_bucket_local(&b).unwrap());
+        }
+        control.upsert_objects(
+            &b,
+            vec![make_obj(&format!("file_{idx}.bin"), 1_000, "spooled", 100)],
+            &mut control_quota,
+        );
+    }
+    assert!(control.select_bucket_local("b0"));
+    control.merge_snapshot_listing(
+        vec![make_obj("file_0.bin", 400, "autonomi://dm-0", 200)],
+        true,
+        false,
+        &mut control_quota,
+    );
+    assert!(!control.has_evicted_summary("b0"));
+    assert_eq!(control.local_multi_bucket_used_bytes(), 5_400);
+    assert_eq!(control_quota.tenant_used_bytes(), Some(5_400));
+}
+
+#[test]
+fn test_quota_tracker_monthly_used_bytes_getter_reports_zero_while_baseline_stale() {
+    set_test_month_clock(2026, 3, 15, 12);
+    let mut quota = QuotaTracker::new().with_clock(test_month_clock_now);
+    quota.apply_metrics_status(
+        &ConnectionStatus {
+            is_connected: true,
+            message: "ok".into(),
+            spool_used_bytes: Some(0),
+            spool_max_bytes: Some(1024),
+            pending_uploads: Some(0),
+            tenant_used_bytes: Some(4_321),
+            tenant_quota_bytes: Some(100_000),
+            tenant_monthly_used_bytes: Some(4_321),
+            tenant_monthly_quota_bytes: Some(50_000),
+        },
+        false,
+    );
+    assert_eq!(quota.monthly_used_bytes(), Some(4_321));
+
+    // Clock crosses into April: the getter itself (not just `compute_quota_info`)
+    // must report `0`, never the inflated previous-month value.
+    set_test_month_clock(2026, 4, 1, 0);
+    assert_eq!(quota.monthly_used_bytes(), Some(0));
+    assert_eq!(quota.compute_quota_info(0, 0, 0).monthly_used_bytes, 0);
+
+    // Authoritative re-sync in the new month restores the real value.
+    quota.apply_metrics_status(
+        &ConnectionStatus {
+            is_connected: true,
+            message: "ok".into(),
+            spool_used_bytes: Some(0),
+            spool_max_bytes: Some(1024),
+            pending_uploads: Some(0),
+            tenant_used_bytes: Some(100),
+            tenant_quota_bytes: Some(100_000),
+            tenant_monthly_used_bytes: Some(100),
+            tenant_monthly_quota_bytes: Some(50_000),
+        },
+        false,
+    );
+    assert_eq!(quota.monthly_used_bytes(), Some(100));
 }

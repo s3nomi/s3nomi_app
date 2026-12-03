@@ -776,7 +776,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
             file_length: 0,
         },
     ]);
-    empty_bucket_session.finish_object_sync(true);
+    empty_bucket_session.finish_object_sync(true, false);
     assert_eq!(empty_bucket_session.list_objects().len(), 1);
     assert_eq!(empty_bucket_session.list_objects()[0].size_bytes, 84);
 
@@ -1397,7 +1397,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
 
     // Finishing the active sync must not resurrect beta_target.bin because remove_object
     // also pruned it from sync_seen_keys.
-    session.finish_object_sync(true);
+    session.finish_object_sync(true, false);
     let after_sync: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
     assert_eq!(after_sync, vec!["gamma.bin", "00_prepended.bin"]);
 
@@ -1814,7 +1814,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
     ]);
 
     // Finish sync: all 4 keys added via add_objects_batch must be retained in sync_seen_keys
-    assert_eq!(session.finish_object_sync(true), 4);
+    assert_eq!(session.finish_object_sync(true, false), 4);
     // Total local size = 250 + 80 + 70 + 100 = 500 -> server baseline 1_000 + 500 = 1_500
     // Pending spooled = existing.bin + intra_flip.bin + new_spooled.bin = 3
     let quota = session.get_quota_info();
@@ -2141,6 +2141,7 @@ fn test_for_each_gateway_object_page_with_prefix_and_cross_tenant_onboard_collis
         access_key: "ak".into(),
         secret_key: "sk".into(),
         bucket: "prefix-bucket".into(),
+        listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let mut collected = Vec::new();
     for_each_gateway_object_page_with_prefix(&src, Some("/reports/2026/"), |page| {

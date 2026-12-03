@@ -691,6 +691,10 @@ impl S3HttpClient {
     /// Lists and deletes all objects in `bucket` (plus any `extra_keys` known locally).
     /// Because `s3nomi` provisions buckets lazily and does not implement `DELETE /{bucket}`,
     /// deleting a bucket requires deleting every object inside it via `DELETE /{bucket}/{key}`.
+    ///
+    /// `32.14` sweep note: intentionally **uncapped** `list_objects_paged` — a bucket delete
+    /// that halted at `MAX_ACTIVE_BUCKET_OBJECTS` would leave every object past the cap
+    /// orphaned in an "already deleted" bucket. Only catalog *ingest* is capped.
     pub fn delete_all_objects_in_bucket(
         &self,
         bucket: &str,

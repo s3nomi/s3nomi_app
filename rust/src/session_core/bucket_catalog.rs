@@ -65,6 +65,12 @@ pub struct BucketCatalogStore {
     /// Set once gateway-page ingestion into the active bucket halts at `MAX_ACTIVE_BUCKET_OBJECTS`
     /// (`32.5`); cleared when the active bucket changes or objects are removed below the cap.
     active_bucket_ingest_capped: bool,
+    /// Buckets whose gateway ingest previously halted at `MAX_ACTIVE_BUCKET_OBJECTS` (`32.14`).
+    /// While any entry is present the catalog is only *partially* known: `all_buckets_known()` /
+    /// `all_buckets_tracked()` report `false` so `reconcile_resolved_unverified_pending` never
+    /// zeroes un-ingested `"spooled"` `z_*` uploads, `finish_page_sync` skips pruning, and
+    /// `evicted_bucket_summaries` byte floors survive a capped re-sync of a smaller prefix.
+    capped_buckets: HashSet<String>,
     /// Test-only override of `MAX_ACTIVE_BUCKET_OBJECTS` so cap behaviour is exercisable on
     /// native without ingesting the full production ceiling (`32.5`).
     #[cfg(test)]
@@ -116,6 +122,7 @@ impl BucketCatalogStore {
             active_object_index: HashMap::new(),
             active_sorted_keys: BTreeSet::new(),
             active_bucket_ingest_capped: false,
+            capped_buckets: HashSet::new(),
             #[cfg(test)]
             test_active_bucket_ingest_cap: None,
             bucket_objects: HashMap::new(),
@@ -458,6 +465,9 @@ impl BucketCatalogStore {
     }
 
     pub fn all_buckets_tracked(&self) -> bool {
+        if !self.capped_buckets.is_empty() {
+            return false;
+        }
         self.buckets.is_empty()
             || self.buckets.iter().all(|b| {
                 !self.evicted_bucket_summaries.contains_key(b)
@@ -466,6 +476,9 @@ impl BucketCatalogStore {
     }
 
     fn all_buckets_known(&self) -> bool {
+        if !self.capped_buckets.is_empty() {
+            return false;
+        }
         self.buckets.is_empty()
             || self.buckets.iter().all(|b| {
                 b == &self.current_bucket
@@ -527,6 +540,11 @@ impl BucketCatalogStore {
         }
         if self.objects.len() < self.effective_active_bucket_ingest_cap() {
             self.active_bucket_ingest_capped = false;
+            self.capped_buckets.remove(&self.current_bucket);
+        } else if self.capped_buckets.contains(&self.current_bucket) {
+            // `32.14`: a previously capped bucket re-activated at (or above) the cap keeps
+            // reporting the partial-catalog condition across bucket switches.
+            self.active_bucket_ingest_capped = true;
         }
     }
 
@@ -629,6 +647,7 @@ impl BucketCatalogStore {
         self.active_object_index.clear();
         self.active_sorted_keys.clear();
         self.active_bucket_ingest_capped = false;
+        self.capped_buckets.clear();
         self.bucket_objects.clear();
         self.inactive_bucket_lru.clear();
         self.evicted_bucket_summaries.clear();
@@ -674,6 +693,12 @@ impl BucketCatalogStore {
             let prev_objects = std::mem::take(&mut self.objects);
             self.active_object_index.clear();
             self.active_sorted_keys.clear();
+            // `32.14`: record the previous active bucket's partial-catalog (capped) state
+            // instead of silently dropping it, so `all_buckets_known()` keeps reporting
+            // `false` and quota reconciliation never zeroes un-ingested pending uploads.
+            if self.active_bucket_ingest_capped && !prev_bucket.is_empty() {
+                self.capped_buckets.insert(prev_bucket.clone());
+            }
             self.active_bucket_ingest_capped = false;
             let next_objects = self
                 .remove_inactive_bucket(&self.current_bucket.clone())
@@ -803,6 +828,7 @@ impl BucketCatalogStore {
         self.buckets.remove(pos);
         self.remove_inactive_bucket(trimmed_bucket);
         self.evicted_bucket_summaries.remove(trimmed_bucket);
+        self.capped_buckets.remove(trimmed_bucket);
         self.post_eviction_local_keys.remove(trimmed_bucket);
         self.overwritten_datamaps
             .retain(|(b, _), _| b != trimmed_bucket);
@@ -1003,6 +1029,7 @@ impl BucketCatalogStore {
 
         let is_active_target = self.current_bucket == target_bucket;
         if is_active_target {
+            let ingest_cap = self.effective_active_bucket_ingest_cap();
             for item in normalized_items {
                 let item_key = item.key.clone();
                 let item_committed = is_committed_datamap(&item.data_map);
@@ -1029,6 +1056,15 @@ impl BucketCatalogStore {
                     }
                     self.objects[idx] = item;
                 } else {
+                    // `32.14`: newly inserted active-bucket keys honour the same
+                    // `MAX_ACTIVE_BUCKET_OBJECTS` ingest ceiling as gateway-page merges
+                    // so local `upsert_objects` (e.g. post-upload commits, prefix
+                    // back-fill) can never grow the active catalog past the cap.
+                    if self.objects.len() >= ingest_cap {
+                        self.active_bucket_ingest_capped = true;
+                        self.capped_buckets.insert(target_bucket.to_string());
+                        continue;
+                    }
                     let idx = self.objects.len();
                     self.active_object_index.insert(item_key.clone(), idx);
                     self.active_sorted_keys.insert(item_key.clone());
@@ -1448,11 +1484,30 @@ impl BucketCatalogStore {
         self.objects.len()
     }
 
-    pub fn finish_page_sync(&mut self, complete: bool, quota: &mut QuotaTracker) -> usize {
+    pub fn finish_page_sync(
+        &mut self,
+        complete: bool,
+        stream_capped: bool,
+        quota: &mut QuotaTracker,
+    ) -> usize {
         let sync_bucket = std::mem::take(&mut self.sync_bucket);
         if let Some(seen) = self.sync_seen_keys.take() {
             // Never prune if the active bucket changed mid-sync or the stream failed.
-            if complete && sync_bucket == self.current_bucket {
+            // `32.14`: also never prune when HTTP pagination halted at
+            // `MAX_ACTIVE_BUCKET_OBJECTS` (`stream_capped`) or the active-bucket ingest
+            // ceiling tripped — the remote catalog is only partially known, so unseen
+            // local `z_*` objects past the cap are still valid.
+            let partial_catalog = stream_capped || self.active_bucket_ingest_capped;
+            if partial_catalog && !self.current_bucket.is_empty() {
+                self.capped_buckets.insert(self.current_bucket.clone());
+            }
+            // `32.14`: an HTTP pagination halt at the cap for the *active* bucket must also
+            // surface through `is_active_bucket_ingest_capped()` (the FRB diagnostic the
+            // explorer reads), not just suppress pruning below.
+            if stream_capped && sync_bucket == self.current_bucket && !sync_bucket.is_empty() {
+                self.active_bucket_ingest_capped = true;
+            }
+            if complete && !partial_catalog && sync_bucket == self.current_bucket {
                 self.prune_unseen_in_active_bucket(|k| seen.contains(k), true, true, quota);
                 self.unverified_pre_metrics_bytes.clear();
                 self.unverified_evicted_pre_metrics_bytes.clear();
@@ -1576,6 +1631,12 @@ impl BucketCatalogStore {
         quota: &mut QuotaTracker,
     ) {
         let active_bucket = self.current_bucket.clone();
+        // `32.14`: while the active bucket's listing is capped the remote view is only
+        // partial, so the evicted byte/pending floor must survive — removing it would
+        // under-report `tenant_used_bytes` for objects past the ingest ceiling.
+        if self.active_bucket_ingest_capped || self.capped_buckets.contains(&active_bucket) {
+            return;
+        }
         if !self.evicted_bucket_summaries.contains_key(&active_bucket) {
             self.unverified_evicted_pre_metrics_bytes
                 .remove(&active_bucket);
@@ -1773,6 +1834,7 @@ impl BucketCatalogStore {
             if !self.active_object_index.contains_key(&rec_key) && self.objects.len() >= ingest_cap
             {
                 self.active_bucket_ingest_capped = true;
+                self.capped_buckets.insert(active_bucket.clone());
                 continue;
             }
             if self.sync_bucket == active_bucket {

@@ -53,6 +53,12 @@ class ExplorerCatalogController extends ChangeNotifier {
   bool _syncInProgress = false;
   bool _hasCompletedInitialSync = false;
   String? _gatewaySyncError;
+
+  /// `32.14`: structured partial-catalog diagnostic — `true` when the last
+  /// gateway `ListObjectsV2` stream halted at `MAX_ACTIVE_BUCKET_OBJECTS`, so
+  /// the explorer shows the listing as truncated and Rust skips unseen-key
+  /// pruning instead of deleting valid local objects past the cap.
+  bool _activeBucketIngestCapped = false;
   bool _isDisposed = false;
 
   /// Encoded UTC `(year, month)` (`year * 12 + month`) observed the last time
@@ -98,6 +104,10 @@ class ExplorerCatalogController extends ChangeNotifier {
   bool get datamapPollInProgress => _datamapPollInProgress;
   bool get hasCompletedInitialSync => _hasCompletedInitialSync;
   String? get gatewaySyncError => _gatewaySyncError;
+
+  /// `32.14`: `true` while the active bucket's gateway catalog is known to be
+  /// only partially ingested (HTTP pagination halted at the ingest cap).
+  bool get activeBucketIngestCapped => _activeBucketIngestCapped;
   bool get isDisposed => _isDisposed;
 
   /// Pure helper checking whether [folderKey] (`"a/b/"`) is an immediate child
@@ -350,6 +360,9 @@ class ExplorerCatalogController extends ChangeNotifier {
     final buckets = List<String>.unmodifiable(_session.listBuckets());
     final selected = _explicitSelectedBucket ?? _session.currentBucket();
     final listing = _session.listFoldersAndFiles(prefix: _currentPrefix);
+    // `32.14`: keep the partial-catalog diagnostic in lockstep with the Rust
+    // session on EVERY refresh path (sync finally, navigation, datamap polls).
+    final bool ingestCapped = _session.isActiveBucketIngestCapped();
 
     _buckets = buckets;
     _selectedBucket = selected.isNotEmpty
@@ -357,6 +370,7 @@ class ExplorerCatalogController extends ChangeNotifier {
         : (_buckets.isNotEmpty ? _buckets.first : '');
     _subfolders = List<String>.unmodifiable(listing.subfolders);
     _files = List<ObjectMetadata>.unmodifiable(listing.files);
+    _activeBucketIngestCapped = ingestCapped;
     _onListingUpdated?.call(_subfolders, _files);
 
     if (notify && !_isDisposed) {
@@ -404,7 +418,7 @@ class ExplorerCatalogController extends ChangeNotifier {
 
       final generation = ++_syncGeneration;
       if (!capturedSession.isDisposed) {
-        capturedSession.finishObjectSync(complete: false);
+        capturedSession.finishObjectSync(complete: false, streamCapped: false);
       }
       _syncInProgress = true;
       try {
@@ -474,16 +488,25 @@ class ExplorerCatalogController extends ChangeNotifier {
               generation == _syncGeneration &&
               capturedSession.currentBucket() == syncBucket;
         } finally {
+          // `32.14`: read the cap flag BEFORE disposing the source so a
+          // pagination halt at `MAX_ACTIVE_BUCKET_OBJECTS` suppresses pruning.
+          final bool streamCapped =
+              !streamSource.isDisposed && streamSource.isListingCapped();
           streamSource.dispose();
           if (generation == _syncGeneration) {
             _syncInProgress = false;
             if (!capturedSession.isDisposed) {
-              capturedSession.finishObjectSync(complete: complete);
+              capturedSession.finishObjectSync(
+                complete: complete,
+                streamCapped: streamCapped,
+              );
             }
             if (!_isDisposed &&
                 identical(capturedSession, _session) &&
                 !capturedSession.isDisposed &&
                 capturedSession.currentBucket() == syncBucket) {
+              // `32.14`: `refreshFromSession()` re-reads
+              // `isActiveBucketIngestCapped()` into the controller diagnostic.
               refreshFromSession();
             }
           }
@@ -629,7 +652,7 @@ class ExplorerCatalogController extends ChangeNotifier {
       } else if (previousBucket != null && previousBucket.trim().isNotEmpty) {
         targetSession.cancelBucketTransfers(bucket: previousBucket);
       }
-      targetSession.finishObjectSync(complete: false);
+      targetSession.finishObjectSync(complete: false, streamCapped: false);
     }
   }
 
@@ -673,6 +696,8 @@ class ExplorerCatalogController extends ChangeNotifier {
     _syncInProgress = false;
     _hasCompletedInitialSync = false;
     _gatewaySyncError = null;
+    // `32.14`: the new session/bucket has no observed cap state yet.
+    _activeBucketIngestCapped = false;
     _quotaMetadataRefreshInFlight = false;
     // Reset the quota-metadata month stamp (`32.11`): the new session/bucket
     // has never had `/metrics` applied through this controller, so leave it

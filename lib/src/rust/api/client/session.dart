@@ -153,8 +153,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   Future<List<ObjectMetadata>> fetchPendingDatamaps({String? bucket});
 
   /// Ends a streamed object sync. Prunes local objects absent from the remote
-  /// listing only when `complete` is true (i.e. the stream finished without error).
-  BigInt finishObjectSync({required bool complete});
+  /// listing only when `complete` is true (i.e. the stream finished without error)
+  /// AND `streamCapped` is false (`32.14`): when HTTP pagination halted at
+  /// `MAX_ACTIVE_BUCKET_OBJECTS` the catalog is only partially known, so unseen
+  /// local objects past the cap must never be pruned.
+  BigInt finishObjectSync({required bool complete, required bool streamCapped});
 
   /// Zeroizes all S3 credentials (`access_key`, `secret_key`), `passphrase`, `derived_key`,
   /// `http_client`, `metrics_token`, and cached bucket/object state in-place (`29.4`, `29.32`),
@@ -201,6 +204,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Explicitly writes and binds the per-bucket `.s3nomi-vault-canary.v3` sentinel on initial vault
   /// creation after the user confirms their new Master Passphrase (`29.5`).
   Future<bool> initializeBucketVaultCanary({String? bucket});
+
+  /// `true` once gateway-page ingestion into the active bucket halted at
+  /// `MAX_ACTIVE_BUCKET_OBJECTS` (`32.14`): the explorer surfaces this as a
+  /// partial-catalog diagnostic instead of treating the listing as complete.
+  bool isActiveBucketIngestCapped();
 
   bool isFastMode();
 

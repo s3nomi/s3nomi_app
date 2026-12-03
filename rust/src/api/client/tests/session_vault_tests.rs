@@ -1185,6 +1185,7 @@ fn test_zeroize_on_drop_debug_redaction_and_prederived_key_session() {
         access_key: "AKIA_PUBLIC_ID".into(),
         secret_key: "SUPER_SECRET_AWS_KEY_VALUE".into(),
         bucket: "vault-1".into(),
+        listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let src_dbg = format!("{src:?}");
     assert!(!src_dbg.contains("SUPER_SECRET_AWS_KEY_VALUE"));
@@ -1766,7 +1767,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         batch_offset: 0,
         file_length: 256,
     });
-    assert_eq!(session.finish_object_sync(true), 1);
+    assert_eq!(session.finish_object_sync(true, false), 1);
     assert_eq!(session.list_objects().len(), 1);
 
     // 2. Switching endpoint or access_key with an empty bucket clears current_bucket and buckets.
@@ -1987,7 +1988,7 @@ fn test_delete_bucket_poisons_active_sync_and_apply_snapshot_switches_bucket() {
         session.list_objects().is_empty(),
         "Stale page from before bucket deletion must be ignored"
     );
-    session.finish_object_sync(false);
+    session.finish_object_sync(false, false);
 }
 
 #[test]

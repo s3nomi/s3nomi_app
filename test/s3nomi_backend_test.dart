@@ -151,7 +151,7 @@ void main() {
       } finally {
         secondSource.dispose();
       }
-      secondSession.finishObjectSync(complete: true);
+      secondSession.finishObjectSync(complete: true, streamCapped: false);
       expect(
         secondSession.listObjects().map((o) => o.key).toList(),
         contains('tenant2/secret_record.bin'),
@@ -316,7 +316,7 @@ void main() {
       } finally {
         syncSource.dispose();
       }
-      session.finishObjectSync(complete: true);
+      session.finishObjectSync(complete: true, streamCapped: false);
       expect(streamedPages, equals(0));
       expect(session.listObjects(), isEmpty);
 
@@ -367,7 +367,7 @@ void main() {
       } finally {
         readdedSource.dispose();
       }
-      session.finishObjectSync(complete: true);
+      session.finishObjectSync(complete: true, streamCapped: false);
       expect(
         session.listObjects(),
         isEmpty,
