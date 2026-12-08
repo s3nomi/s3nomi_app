@@ -405,6 +405,8 @@ pub struct MockS3Store {
     pub objects: BTreeMap<(String, String), StoredMockObject>,
     pub multipart_uploads: BTreeMap<String, MultipartUploadSession>,
     pub list_uploads_page_size: Option<usize>,
+    pub manifest_page_size: Option<usize>,
+    pub manifest_ndjson_error: Option<(u16, String)>,
     pub aborted_upload_ids: Vec<String>,
     pub next_upload_seq: usize,
     pub quota_headers: TenantQuotaHeadersConfig,
@@ -429,6 +431,8 @@ impl Default for MockS3Store {
             objects: BTreeMap::new(),
             multipart_uploads: BTreeMap::new(),
             list_uploads_page_size: None,
+            manifest_page_size: None,
+            manifest_ndjson_error: None,
             aborted_upload_ids: Vec::new(),
             next_upload_seq: 1,
             quota_headers: TenantQuotaHeadersConfig::default(),
@@ -637,10 +641,54 @@ impl MockS3Store {
                             "The specified bucket does not exist",
                         );
                     }
-                    let items: Vec<serde_json::Value> = self
+                    let prefix = req
+                        .query_param("prefix")
+                        .map(percent_decode)
+                        .unwrap_or_default();
+                    let want_ndjson = req
+                        .query_param("format")
+                        .is_some_and(|v| percent_decode(v).eq_ignore_ascii_case("ndjson"))
+                        || req.header("accept").is_some_and(|a| {
+                            a.to_ascii_lowercase().contains("application/x-ndjson")
+                        });
+
+                    let start_offset = match req.query_param("cursor") {
+                        Some(raw_cur) if !raw_cur.is_empty() => {
+                            let decoded = percent_decode(raw_cur);
+                            let Some(num_str) = decoded.strip_prefix("sn1:") else {
+                                return MockHttpResponse::status(400)
+                                    .with_json(r#"{"error":"Invalid manifest cursor"}"#);
+                            };
+                            let Ok(parsed) = num_str.parse::<usize>() else {
+                                return MockHttpResponse::status(400)
+                                    .with_json(r#"{"error":"Invalid manifest cursor offset"}"#);
+                            };
+                            parsed
+                        }
+                        _ => 0,
+                    };
+
+                    let effective_limit = match req.query_param("limit") {
+                        Some(raw_lim) if !raw_lim.is_empty() => {
+                            let Ok(parsed) = percent_decode(raw_lim).parse::<usize>() else {
+                                return MockHttpResponse::status(400)
+                                    .with_json(r#"{"error":"Invalid manifest limit"}"#);
+                            };
+                            if parsed == 0 {
+                                return MockHttpResponse::status(400)
+                                    .with_json(r#"{"error":"Manifest limit must be >= 1"}"#);
+                            }
+                            parsed.min(10_000)
+                        }
+                        _ => self.manifest_page_size.unwrap_or(1_000),
+                    };
+
+                    let all_items: Vec<serde_json::Value> = self
                         .objects
                         .iter()
-                        .filter(|((b, _), _)| b == &bucket)
+                        .filter(|((b, k), _)| {
+                            b == &bucket && (prefix.is_empty() || k.starts_with(&prefix))
+                        })
                         .map(|((_, _), obj)| {
                             let dm = if obj.datamap == "spooled" {
                                 ""
@@ -662,8 +710,44 @@ impl MockS3Store {
                             })
                         })
                         .collect();
-                    return MockHttpResponse::status(200)
-                        .with_json(serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()));
+
+                    let start = start_offset.min(all_items.len());
+                    let end = start.saturating_add(effective_limit).min(all_items.len());
+                    let page_slice = &all_items[start..end];
+                    let has_more = end < all_items.len();
+
+                    let mut resp = if want_ndjson {
+                        let mut ndjson = String::new();
+                        for val in page_slice {
+                            if let Ok(line) = serde_json::to_string(val) {
+                                ndjson.push_str(&line);
+                                ndjson.push('\n');
+                            }
+                        }
+                        if let Some((err_status, err_msg)) = &self.manifest_ndjson_error {
+                            let err_line = serde_json::json!({
+                                "type": "s3nomi:stream-error",
+                                "status": err_status,
+                                "message": err_msg,
+                            });
+                            ndjson.push_str(&err_line.to_string());
+                            ndjson.push('\n');
+                        }
+                        MockHttpResponse::status(200)
+                            .with_header("Content-Type", "application/x-ndjson")
+                            .with_header("x-s3nomi-stream", "ndjson")
+                            .with_body(ndjson)
+                    } else {
+                        MockHttpResponse::status(200).with_json(
+                            serde_json::to_string(page_slice).unwrap_or_else(|_| "[]".into()),
+                        )
+                    };
+                    resp = resp
+                        .with_header("x-s3nomi-has-more", if has_more { "true" } else { "false" });
+                    if has_more {
+                        resp = resp.with_header("x-s3nomi-next-cursor", format!("sn1:{end}"));
+                    }
+                    return resp;
                 }
             }
         }

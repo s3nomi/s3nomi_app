@@ -4264,3 +4264,294 @@ fn test_complete_multipart_upload_post_dispatch_drop_then_400_invalid_part_is_no
         "definitive 400 InvalidPart on retry after socket drop must NOT be indeterminate: {err}"
     );
 }
+
+#[test]
+fn test_manifest_cursor_pagination_prefix_filter_retry_isolation_and_cycle_guards() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::{
+        HookAction, MockHttpResponse, StoredMockObject, TestS3Server,
+    };
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // 1. Canonical RFC 3986 SigV4 query ordering across all options
+    let query = S3HttpClient::build_manifest_query(
+        &ManifestQueryOptions {
+            prefix: Some("photos/2026 summer/".to_string()),
+            versions: true,
+            page_limit: Some(10_000),
+            max_items: None,
+        },
+        Some("sn1:1000"),
+        true,
+    );
+    assert_eq!(
+        query,
+        "cursor=sn1%3A1000&format=ndjson&limit=10000&prefix=photos%2F2026%20summer%2F&versions=true"
+    );
+    assert_eq!(
+        S3HttpClient::build_manifest_query(&ManifestQueryOptions::default(), None, false),
+        "versions=true"
+    );
+
+    // 2. > 2,500-item multi-page manifest with transient 503 SlowDown on page 2 (cursor=sn1:1000):
+    //    must retry page 2 cleanly without duplicating page 1 items.
+    let injected_page2_slowdown = AtomicBool::new(false);
+    let srv = TestS3Server::with_hook(move |req, _store| {
+        if req.method == "GET"
+            && req.path == "/_s3nomi/manifest/big-bucket"
+            && req.query_param("cursor") == Some("sn1%3A1000")
+            && !injected_page2_slowdown.swap(true, Ordering::SeqCst)
+        {
+            return HookAction::Respond(MockHttpResponse::s3_error(
+                503,
+                "SlowDown",
+                "Please reduce your request rate",
+            ));
+        }
+        HookAction::Delegate
+    });
+
+    srv.with_store(|st| {
+        st.buckets.insert("big-bucket".to_string());
+        for i in 0..2_550usize {
+            let key = if i < 1_800 {
+                format!("docs/item_{i:04}.bin")
+            } else {
+                format!("photos/img_{i:04}.bin")
+            };
+            st.objects.insert(
+                ("big-bucket".to_string(), key.clone()),
+                StoredMockObject {
+                    key: key.clone(),
+                    bytes: vec![0xAB; 16],
+                    etag: format!("etag-{i:04}"),
+                    datamap: format!("autonomi://{{\"idx\":{i}}}"),
+                    batch_offset: (i as u64) * 64,
+                    file_length: 16,
+                    last_modified: "2026-12-01T00:00:00Z".to_string(),
+                    version_id: Some(format!("v-{i}")),
+                    is_latest: Some(true),
+                },
+            );
+        }
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    let all_entries = client
+        .get_bucket_manifest("big-bucket")
+        .expect("multi-page manifest (>2,500 items) should resolve across 3 pages");
+    assert_eq!(all_entries.len(), 2_550);
+    assert_eq!(all_entries[0].key, "docs/item_0000.bin");
+    assert_eq!(all_entries[2_549].key, "photos/img_2549.bin");
+
+    // `get_bucket_manifest_for_keys` resolves tail keys located on page 3 (`>= 2,000`).
+    let mut wanted = HashSet::new();
+    wanted.insert("docs/item_0005.bin".to_string());
+    wanted.insert("photos/img_2548.bin".to_string());
+    let matched = client
+        .get_bucket_manifest_for_keys("big-bucket", &wanted)
+        .expect("multi-page wanted keys lookup");
+    assert_eq!(matched.len(), 2);
+    assert_eq!(matched["photos/img_2548.bin"].batch_offset, 2_548 * 64);
+
+    // `get_bucket_manifest_for_prefix` filters to `photos/` (`750` items) and respects `max_items`.
+    let photos_all = client
+        .get_bucket_manifest_for_prefix("big-bucket", "photos/", None)
+        .expect("prefix manifest query");
+    assert_eq!(photos_all.len(), 750);
+    let photos_capped = client
+        .get_bucket_manifest_for_prefix("big-bucket", "photos/", Some(25))
+        .expect("capped prefix manifest query");
+    assert_eq!(photos_capped.len(), 25);
+
+    // 3. Cycle & missing-cursor guards fail closed
+    let missing_cursor_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_header("x-s3nomi-has-more", "true")
+        .with_json(r#"[{"key":"a.bin","size":4,"datamap":"dm"}]"#)]);
+    let missing_client = S3HttpClient::new(missing_cursor_srv.endpoint(), "ak".into(), "sk".into());
+    let missing_err = missing_client
+        .get_bucket_manifest("b1")
+        .expect_err("has-more=true without next-cursor must fail closed");
+    assert_eq!(missing_err.code, S3nomiErrorCode::Internal);
+    assert!(missing_err.message.contains("missing x-s3nomi-next-cursor"));
+
+    let dup_cursor_srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200)
+            .with_header("x-s3nomi-has-more", "true")
+            .with_header("x-s3nomi-next-cursor", "sn1:1")
+            .with_json(r#"[{"key":"a.bin","size":4,"datamap":"dm"}]"#),
+        MockHttpResponse::status(200)
+            .with_header("x-s3nomi-has-more", "true")
+            .with_header("x-s3nomi-next-cursor", "sn1:1")
+            .with_json(r#"[{"key":"b.bin","size":4,"datamap":"dm"}]"#),
+    ]);
+    let dup_client = S3HttpClient::new(dup_cursor_srv.endpoint(), "ak".into(), "sk".into());
+    let dup_err = dup_client
+        .get_bucket_manifest("b1")
+        .expect_err("repeated pagination cursor must fail closed");
+    assert_eq!(dup_err.code, S3nomiErrorCode::Internal);
+    assert!(dup_err.message.contains("duplicate pagination cursor"));
+}
+
+#[test]
+fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::{MockHttpResponse, StoredMockObject, TestS3Server};
+
+    // 1. Multi-page NDJSON streaming with nested `datamap_json` ignored cleanly
+    let srv = TestS3Server::start();
+    srv.with_store(|st| {
+        st.buckets.insert("ndjson-bucket".to_string());
+        st.manifest_page_size = Some(2);
+        for i in 0..5usize {
+            let key = format!("file_{i}.bin");
+            st.objects.insert(
+                ("ndjson-bucket".to_string(), key.clone()),
+                StoredMockObject {
+                    key,
+                    bytes: vec![0x11; 32],
+                    etag: format!("\"etag-{i}\""),
+                    datamap: format!("autonomi://dm-{i}"),
+                    batch_offset: i as u64,
+                    file_length: 32,
+                    last_modified: "2026-12-01 12:00:00".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                },
+            );
+        }
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    let collected = client
+        .fold_bucket_manifest_ndjson(
+            "ndjson-bucket",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect("multi-page NDJSON manifest should succeed");
+    assert_eq!(collected.len(), 5);
+    assert_eq!(collected[0].etag, "etag-0");
+    assert_eq!(collected[4].key, "file_4.bin");
+
+    // 2. Legacy JSON-array `[...]` fallback when endpoint ignores `?format=ndjson`
+    let array_fallback_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_json(
+            r#"  [{"key":"legacy.bin","size":99,"etag":"\"e1\"","datamap":"dm-leg","datamap_json":{"chunks":[1,2,3]},"batch_offset":128,"file_length":99}]"#,
+        )]);
+    let fb_client = S3HttpClient::new(array_fallback_srv.endpoint(), "ak".into(), "sk".into());
+    let fb_entries = fb_client
+        .fold_bucket_manifest_ndjson(
+            "b1",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect("JSON array fallback in fold_bucket_manifest_ndjson must succeed");
+    assert_eq!(fb_entries.len(), 1);
+    assert_eq!(fb_entries[0].key, "legacy.bin");
+    assert_eq!(fb_entries[0].batch_offset, 128);
+
+    // 3. Trailing `s3nomi:stream-error` fails closed (`status: 403` -> AuthFailed without retry;
+    //    `status: 500` -> StreamInterrupted after retry exhaustion)
+    let auth_err_body = concat!(
+        r#"{"key":"partial.bin","size":10,"datamap":"dm-1"}"#,
+        "\n",
+        r#"{"type":"s3nomi:stream-error","status":403,"message":"Token expired mid-stream"}"#,
+        "\n"
+    );
+    let auth_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_header("Content-Type", "application/x-ndjson")
+        .with_body(auth_err_body)]);
+    let auth_client = S3HttpClient::new(auth_srv.endpoint(), "ak".into(), "sk".into());
+    let auth_err = auth_client
+        .fold_bucket_manifest_ndjson(
+            "b1",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect_err("mid-stream 403 error marker must fail closed");
+    assert_eq!(auth_err.code, S3nomiErrorCode::AuthFailed);
+    assert_eq!(auth_srv.request_count(), 1);
+
+    srv.with_store(|st| {
+        st.manifest_ndjson_error = Some((500, "SQLite busy mid-scan".to_string()));
+    });
+    let stream_err = client
+        .fold_bucket_manifest_ndjson(
+            "ndjson-bucket",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect_err("mid-stream 500 error marker must fail closed");
+    assert_eq!(stream_err.code, S3nomiErrorCode::StreamInterrupted);
+
+    // 4. Explicit `s3nomi:item-error` mid-stream NDJSON error record (`status: 429` -> RateLimited;
+    //    `status: 500` -> StreamInterrupted)
+    let item_err_429_body = concat!(
+        r#"{"key":"first.bin","size":10,"datamap":"dm-1"}"#,
+        "\n",
+        r#"{"type":"s3nomi:item-error","status":429,"message":"Per-tenant rate limit exceeded"}"#,
+        "\n"
+    );
+    let item_429_srv = TestS3Server::from_responses((0..4).map(|_| {
+        MockHttpResponse::status(200)
+            .with_header("Content-Type", "application/x-ndjson")
+            .with_body(item_err_429_body)
+    }));
+    let item_429_client = S3HttpClient::new(item_429_srv.endpoint(), "ak".into(), "sk".into());
+    let item_429_err = item_429_client
+        .fold_bucket_manifest_ndjson(
+            "b1",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect_err("mid-stream s3nomi:item-error 429 must fail closed");
+    assert_eq!(item_429_err.code, S3nomiErrorCode::RateLimited);
+
+    // 5. `get_bucket_manifest_for_prefix`: excludes `.s3nomi-vault-canary.v3`, skips uncommitted
+    //    `""` / `"spooled"` items without consuming `max_items` slots, and does NOT double-count
+    //    cross-page duplicate keys (`is_latest: None` on Page 1 upgraded by `is_latest: Some(true)` on Page 2).
+    let prefix_cap_srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200)
+            .with_header("x-s3nomi-has-more", "true")
+            .with_header("x-s3nomi-next-cursor", "sn1:4")
+            .with_json(
+                r#"[
+                    {"key":".s3nomi-vault-canary.v3","size":64,"datamap":"dm-canary","is_latest":true},
+                    {"key":"a_spooled.bin","size":10,"datamap":"spooled","is_latest":true},
+                    {"key":"b_empty.bin","size":10,"datamap":"","is_latest":true},
+                    {"key":"dup.bin","size":100,"datamap":"dm-dup-v1"}
+                ]"#,
+            ),
+        MockHttpResponse::status(200)
+            .with_header("x-s3nomi-has-more", "false")
+            .with_json(
+                r#"[
+                    {"key":"dup.bin","size":100,"datamap":"dm-dup-v2","is_latest":true},
+                    {"key":"second_committed.bin","size":200,"datamap":"dm-second","is_latest":true},
+                    {"key":"third_committed.bin","size":300,"datamap":"dm-third","is_latest":true}
+                ]"#,
+            ),
+    ]);
+    let prefix_cap_client = S3HttpClient::new(prefix_cap_srv.endpoint(), "ak".into(), "sk".into());
+    let capped_root = prefix_cap_client
+        .get_bucket_manifest_for_prefix("b1", "", Some(2))
+        .expect("prefix query with canary, spooled, and cross-page duplicate");
+    assert_eq!(
+        capped_root.len(),
+        2,
+        "neither canary, spooled entries, nor cross-page duplicate upgrade may steal a max_items slot"
+    );
+    assert!(!capped_root.contains_key(".s3nomi-vault-canary.v3"));
+    assert_eq!(capped_root["dup.bin"].datamap, "autonomi://dm-dup-v2");
+    assert_eq!(
+        capped_root["second_committed.bin"].datamap,
+        "autonomi://dm-second"
+    );
+}

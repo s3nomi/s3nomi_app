@@ -319,23 +319,23 @@ impl Read for BoundedResponseReader<'_> {
     }
 }
 
-/// Streams and parses a control-plane JSON response body without buffering the full body in RAM,
-/// while preserving the target-aware `CONTROL_PLANE_BODY_LIMIT` enforcement (`256 MiB` native /
-/// `32 MiB` `wasm32`, `32.1`), cancellation checks, transport
-/// I/O retry semantics, and wire `Content-Length` truncation detection (`31.1`).
+/// Streams and parses a control-plane HTTP response body over a `64 KiB` `BufReader` without
+/// buffering the full body in RAM, while preserving target-aware `CONTROL_PLANE_BODY_LIMIT`
+/// enforcement (`256 MiB` native / `32 MiB` `wasm32`, `32.1`), cancellation checks, transport
+/// I/O retry semantics, wire `Content-Length` truncation detection (`31.1`), and structured
+/// `S3nomiError` codes from `parse_fn` (`34.1`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn stream_bounded_json_checked<T, P>(
+pub(crate) fn stream_bounded_reader_checked<T, P>(
     resp: HttpResponse,
     attempt: u32,
     max_attempts: u32,
     op_label: &str,
     read_err_prefix: &str,
-    json_err_prefix: &str,
     cancel_flag: &AtomicBool,
     parse_fn: P,
 ) -> RetryDecision<T>
 where
-    P: FnOnce(&mut dyn Read) -> Result<T, serde_json::Error>,
+    P: FnOnce(&mut std::io::BufReader<&mut dyn Read>) -> Result<T, S3nomiError>,
 {
     let max_cp_bytes = CONTROL_PLANE_BODY_LIMIT;
     let declared = resp.content_length();
@@ -363,7 +363,8 @@ where
     };
 
     let parse_res = {
-        let mut buf_reader = std::io::BufReader::with_capacity(64 * 1024, &mut reader);
+        let dyn_reader: &mut dyn Read = &mut reader;
+        let mut buf_reader = std::io::BufReader::with_capacity(64 * 1024, dyn_reader);
         parse_fn(&mut buf_reader)
     };
 
@@ -434,7 +435,7 @@ where
 
     match parse_res {
         Ok(val) => RetryDecision::Done(val),
-        Err(e) => RetryDecision::Fail(S3nomiError::internal(format!("{json_err_prefix}: {e}"))),
+        Err(err) => RetryDecision::Fail(err),
     }
 }
 

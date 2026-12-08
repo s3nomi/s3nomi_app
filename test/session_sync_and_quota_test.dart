@@ -1154,5 +1154,227 @@ void main() {
         expect(workerSession.deriveVaultKey(), equals(prederivedKey));
       },
     );
+
+    test('fetchPendingDatamaps follows x-s3nomi-next-cursor across multiple manifest pages and resets stale nonzero batchOffset on standalone overwrite (34.1)', () async {
+      final cfg = mockServer.config(
+        bucket: 'cursor-manifest-vault',
+        tenant: 'test-tenant',
+        accessKey: 'AKIA_CURSOR',
+        secretKey: 'SECRET_CURSOR',
+        passphrase: 'CursorManifestPass!2026',
+      );
+      mockServer.setPersistentBuckets(const ['cursor-manifest-vault']);
+      mockServer.setManifestPageSize(2);
+
+      for (int i = 0; i < 5; i++) {
+        mockServer.seedRawObject(
+          bucket: 'cursor-manifest-vault',
+          key: 'item_$i.bin',
+          size: 1024 + i,
+          dataMap: 'autonomi://{"chunks":["c$i"]}',
+          batchOffset: i == 0 ? 0 : i * 128,
+          fileLength: 1024 + i,
+          etagOverride: 'etag-$i',
+        );
+      }
+      mockServer.clearRecordedRequests();
+
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        mockServer.reset();
+        session.dispose();
+      });
+
+      for (int i = 0; i < 5; i++) {
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'item_$i.bin',
+            sizeBytes: BigInt.from(1024 + i),
+            lastModifiedEpochMs: 1000 + i,
+            dataMap: 'spooled',
+            // Seed item_0.bin with a stale nonzero batchOffset (4096) to prove
+            // committed manifest reconciliation with batch_offset == 0 resets it.
+            batchOffset: i == 0 ? BigInt.from(4096) : BigInt.zero,
+            fileLength: BigInt.from(512),
+          ),
+        );
+      }
+
+      final updates = await session.fetchPendingDatamaps();
+      expect(updates.length, equals(5));
+      expect(
+        session.applyDatamapUpdates(updates: updates),
+        equals(BigInt.from(5)),
+      );
+
+      final reqs = await mockServer.getRecordedRequests();
+      expect(
+        reqs.map((r) => '${r.method} ${r.pathWithQuery}').toList(),
+        equals([
+          'GET /_s3nomi/manifest/cursor-manifest-vault?versions=true',
+          'GET /_s3nomi/manifest/cursor-manifest-vault?cursor=sn1%3A2&versions=true',
+          'GET /_s3nomi/manifest/cursor-manifest-vault?cursor=sn1%3A4&versions=true',
+        ]),
+      );
+
+      final finalObjects = session.listObjects();
+      final item0 = finalObjects.firstWhere((o) => o.key == 'item_0.bin');
+      expect(item0.dataMap, equals('autonomi://{"chunks":["c0"]}'));
+      expect(item0.batchOffset, equals(BigInt.zero));
+      expect(item0.fileLength, equals(BigInt.from(1024)));
+
+      final item4 = finalObjects.firstWhere((o) => o.key == 'item_4.bin');
+      expect(item4.dataMap, equals('autonomi://{"chunks":["c4"]}'));
+      expect(item4.batchOffset, equals(BigInt.from(512)));
+      expect(item4.fileLength, equals(BigInt.from(1028)));
+    });
+
+    test('S3MockEngine /_s3nomi/manifest honors ?limit=, ?cursor=sn1:..., ?prefix=, ?format=ndjson, CORS pagination headers, and s3nomi:stream-error fault injection (34.1)', () async {
+      final rawMock = await MockS3Server.start(
+        verifySigV4: false,
+        initialPersistentBuckets: const <String>{'ndjson-mock-vault'},
+      );
+      addTearDown(() async {
+        await rawMock.stop();
+      });
+
+      for (final (key, dm) in <(String, String)>[
+        ('docs/a.bin', 'autonomi://dm-a'),
+        ('docs/b.bin', 'autonomi://dm-b'),
+        ('docs/c.bin', 'autonomi://dm-c'),
+        ('photos/p1.jpg', 'autonomi://dm-p1'),
+      ]) {
+        rawMock.seedRawObject(
+          bucket: 'ndjson-mock-vault',
+          key: key,
+          size: 256,
+          dataMap: dm,
+          batchOffset: 32,
+          fileLength: 256,
+          etagOverride: 'etag-$key',
+        );
+      }
+
+      Future<(int, Map<String, String>, String)> getRaw(
+        String query, {
+        String? accept,
+      }) async {
+        final socket = await Socket.connect(rawMock.host, rawMock.port);
+        final reqBuf = StringBuffer()
+          ..write('GET /_s3nomi/manifest/ndjson-mock-vault?$query HTTP/1.1\r\n')
+          ..write('Host: ${rawMock.host}:${rawMock.port}\r\n')
+          ..write('Connection: close\r\n');
+        if (accept != null) {
+          reqBuf.write('Accept: $accept\r\n');
+        }
+        reqBuf.write('\r\n');
+        socket.add(ascii.encode(reqBuf.toString()));
+        await socket.flush();
+        final rawBytes = await socket.fold<BytesBuilder>(
+          BytesBuilder(copy: false),
+          (b, chunk) => b..add(chunk),
+        );
+        await socket.close();
+        final rawText = utf8.decode(rawBytes.takeBytes());
+        final splitIdx = rawText.indexOf('\r\n\r\n');
+        expect(splitIdx, greaterThan(0));
+        final headLines = rawText.substring(0, splitIdx).split('\r\n');
+        final statusParts = headLines.first.split(' ');
+        final statusCode = int.parse(statusParts[1]);
+        final headers = <String, String>{};
+        for (final line in headLines.skip(1)) {
+          final colon = line.indexOf(':');
+          if (colon > 0) {
+            headers[line.substring(0, colon).trim().toLowerCase()] = line
+                .substring(colon + 1)
+                .trim();
+          }
+        }
+        var bodyText = rawText.substring(splitIdx + 4);
+        if ((headers['transfer-encoding'] ?? '').toLowerCase().contains(
+          'chunked',
+        )) {
+          final decoded = StringBuffer();
+          var idx = 0;
+          while (idx < bodyText.length) {
+            final lineEnd = bodyText.indexOf('\r\n', idx);
+            if (lineEnd < 0) break;
+            final chunkLen = int.parse(
+              bodyText.substring(idx, lineEnd).trim(),
+              radix: 16,
+            );
+            idx = lineEnd + 2;
+            if (chunkLen == 0) break;
+            decoded.write(bodyText.substring(idx, idx + chunkLen));
+            idx += chunkLen + 2;
+          }
+          bodyText = decoded.toString();
+        }
+        return (statusCode, headers, bodyText);
+      }
+
+      // 1. `?prefix=docs/&limit=2` returns page 1 (`docs/a.bin`, `docs/b.bin`) + `sn1:2` cursor
+      //    and exposes `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, `x-s3nomi-stream` via CORS.
+      final (status1, hdrs1, body1) = await getRaw(
+        'limit=2&prefix=docs%2F&versions=true',
+      );
+      expect(status1, equals(200));
+      expect(hdrs1['x-s3nomi-has-more'], equals('true'));
+      expect(hdrs1['x-s3nomi-next-cursor'], equals('sn1:2'));
+      final exposedCors = (hdrs1['access-control-expose-headers'] ?? '')
+          .toLowerCase();
+      expect(exposedCors, contains('x-s3nomi-has-more'));
+      expect(exposedCors, contains('x-s3nomi-next-cursor'));
+      expect(exposedCors, contains('x-s3nomi-stream'));
+      final page1 = (jsonDecode(body1) as List).cast<Map<String, Object?>>();
+      expect(
+        page1.map((e) => e['key']).toList(),
+        equals(['docs/a.bin', 'docs/b.bin']),
+      );
+
+      // Page 2 (`cursor=sn1:2`) returns `docs/c.bin` with `x-s3nomi-has-more: false`.
+      final (status2, hdrs2, body2) = await getRaw(
+        'cursor=sn1%3A2&limit=2&prefix=docs%2F&versions=true',
+      );
+      expect(status2, equals(200));
+      expect(hdrs2['x-s3nomi-has-more'], equals('false'));
+      expect(hdrs2.containsKey('x-s3nomi-next-cursor'), isFalse);
+      final page2 = (jsonDecode(body2) as List).cast<Map<String, Object?>>();
+      expect(page2.map((e) => e['key']).toList(), equals(['docs/c.bin']));
+
+      // 2. Malformed cursor & zero/invalid limit return HTTP 400.
+      final (badCurStatus, _, _) = await getRaw('cursor=invalid');
+      expect(badCurStatus, equals(400));
+      final (badLimStatus, _, _) = await getRaw('limit=0');
+      expect(badLimStatus, equals(400));
+
+      // 3. `?format=ndjson` + `setManifestNdjsonStreamError` fault injection end-to-end over
+      //    `MockS3Server`'s isolate control endpoint.
+      rawMock.setManifestNdjsonStreamError(<String, Object?>{
+        'type': 's3nomi:stream-error',
+        'status': 500,
+        'message': 'simulated ndjson fault',
+      });
+
+      final (ndStatus, ndHdrs, ndBody) = await getRaw(
+        'format=ndjson&prefix=photos%2F',
+        accept: 'application/x-ndjson',
+      );
+      expect(ndStatus, equals(200));
+      expect(
+        (ndHdrs['content-type'] ?? '').toLowerCase(),
+        startsWith('application/x-ndjson'),
+      );
+      expect(ndHdrs['x-s3nomi-stream'], equals('ndjson'));
+      final lines = ndBody
+          .split('\n')
+          .where((l) => l.trim().isNotEmpty)
+          .map((l) => jsonDecode(l) as Map<String, Object?>)
+          .toList();
+      expect(lines.length, equals(2));
+      expect(lines[0]['key'], equals('photos/p1.jpg'));
+      expect(lines[1]['type'], equals('s3nomi:stream-error'));
+      expect(lines[1]['status'], equals(500));
+    });
   });
 }

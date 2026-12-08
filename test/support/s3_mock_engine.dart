@@ -99,6 +99,8 @@ class S3MockEngine {
   int putDelayMs = 0;
   int defaultPutBatchOffset = 0;
   int? listPageSize;
+  int? manifestPageSize;
+  Map<String, Object?>? manifestNdjsonStreamError;
   int _mpuCounter = 0;
   int _reqCounter = 0;
   String? activeMetricsToken;
@@ -160,6 +162,8 @@ class S3MockEngine {
     putDelayMs = 0;
     defaultPutBatchOffset = 0;
     listPageSize = null;
+    manifestPageSize = null;
+    manifestNdjsonStreamError = null;
     activeMetricsToken = null;
     metricsBodyOverride = null;
     gatewayTenantHeader = null;
@@ -466,6 +470,22 @@ class S3MockEngine {
       case 'set_list_page_size':
         final rawSize = (payload['pageSize'] as num?)?.toInt();
         listPageSize = (rawSize != null && rawSize > 0) ? rawSize : null;
+        return const <String, Object?>{'ok': true};
+
+      case 'set_manifest_page_size':
+        final rawSize = (payload['pageSize'] as num?)?.toInt();
+        manifestPageSize = (rawSize != null && rawSize > 0) ? rawSize : null;
+        return const <String, Object?>{'ok': true};
+
+      case 'set_manifest_ndjson_error':
+        final rawErr = payload['error'];
+        if (rawErr is Map) {
+          manifestNdjsonStreamError = <String, Object?>{
+            for (final entry in rawErr.entries) '${entry.key}': entry.value,
+          };
+        } else {
+          manifestNdjsonStreamError = null;
+        }
         return const <String, Object?>{'ok': true};
 
       case 'set_gateway_tenant':
@@ -1177,7 +1197,63 @@ class S3MockEngine {
       }
     }
 
-    final list = effectiveMap.values.map((o) {
+    final prefix = req.uri.queryParameters['prefix'] ?? '';
+    final formatParam = (req.uri.queryParameters['format'] ?? '').toLowerCase();
+    final acceptHeader = (req.headers.value('accept') ?? '').toLowerCase();
+    final wantNdjson =
+        formatParam == 'ndjson' ||
+        acceptHeader.contains('application/x-ndjson');
+
+    int startOffset = 0;
+    final cursorRaw = req.uri.queryParameters['cursor'];
+    if (cursorRaw != null && cursorRaw.isNotEmpty) {
+      if (!cursorRaw.startsWith('sn1:')) {
+        req.response.statusCode = 400;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode(<String, Object?>{'error': 'Invalid manifest cursor'}),
+        );
+        await req.response.close();
+        return;
+      }
+      final parsed = int.tryParse(cursorRaw.substring(4));
+      if (parsed == null || parsed < 0) {
+        req.response.statusCode = 400;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode(<String, Object?>{
+            'error': 'Invalid manifest cursor offset',
+          }),
+        );
+        await req.response.close();
+        return;
+      }
+      startOffset = parsed;
+    }
+
+    final limitRaw = req.uri.queryParameters['limit'];
+    int effectiveLimit = manifestPageSize ?? 1000;
+    if (limitRaw != null && limitRaw.isNotEmpty) {
+      final parsedLimit = int.tryParse(limitRaw);
+      if (parsedLimit == null || parsedLimit <= 0) {
+        req.response.statusCode = 400;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode(<String, Object?>{'error': 'Invalid manifest limit'}),
+        );
+        await req.response.close();
+        return;
+      }
+      effectiveLimit = parsedLimit > 10000 ? 10000 : parsedLimit;
+    }
+
+    final sortedObjects =
+        effectiveMap.values
+            .where((o) => prefix.isEmpty || o.key.startsWith(prefix))
+            .toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+
+    final allItems = sortedObjects.map((o) {
       final rawDm = (o.dataMap.isEmpty || o.dataMap == 'spooled')
           ? ''
           : (o.dataMap.startsWith('autonomi://')
@@ -1190,12 +1266,39 @@ class S3MockEngine {
         'datamap': rawDm,
         'batch_offset': o.batchOffset,
         'file_length': o.fileLength,
+        'is_latest': true,
       };
     }).toList();
 
+    final safeStart = startOffset > allItems.length
+        ? allItems.length
+        : startOffset;
+    final endOffset = (safeStart + effectiveLimit) > allItems.length
+        ? allItems.length
+        : (safeStart + effectiveLimit);
+    final pageList = allItems.sublist(safeStart, endOffset);
+    final hasMore = endOffset < allItems.length;
+
     req.response.statusCode = 200;
-    req.response.headers.contentType = ContentType.json;
-    req.response.write(jsonEncode(list));
+    req.response.headers.set('x-s3nomi-has-more', hasMore ? 'true' : 'false');
+    if (hasMore) {
+      req.response.headers.set('x-s3nomi-next-cursor', 'sn1:$endOffset');
+    }
+    if (wantNdjson) {
+      req.response.headers.contentType = ContentType('application', 'x-ndjson');
+      req.response.headers.set('x-s3nomi-stream', 'ndjson');
+      final sb = StringBuffer();
+      for (final item in pageList) {
+        sb.writeln(jsonEncode(item));
+      }
+      if (manifestNdjsonStreamError != null) {
+        sb.writeln(jsonEncode(manifestNdjsonStreamError));
+      }
+      req.response.write(sb.toString());
+    } else {
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode(pageList));
+    }
     await req.response.close();
   }
 

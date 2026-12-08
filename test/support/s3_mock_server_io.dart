@@ -344,6 +344,18 @@ class MockS3Server {
     });
   }
 
+  void setManifestPageSize(int? pageSize) {
+    _sendControlSync('set_manifest_page_size', <String, Object?>{
+      'pageSize': pageSize,
+    });
+  }
+
+  void setManifestNdjsonStreamError(Map<String, Object?>? errorRecord) {
+    _sendControlSync('set_manifest_ndjson_error', <String, Object?>{
+      'error': errorRecord,
+    });
+  }
+
   void setGatewayTenantIdentity({
     String? tenantHeader,
     String? ownerId,

@@ -1863,6 +1863,9 @@ void main() {
         'x-s3nomi-tenant-quota-bytes',
         'x-s3nomi-tenant-monthly-used-bytes',
         'x-s3nomi-tenant-monthly-quota-bytes',
+        'x-s3nomi-has-more',
+        'x-s3nomi-next-cursor',
+        'x-s3nomi-stream',
       ];
 
       for (final (label, conf) in <_NamedConf>[

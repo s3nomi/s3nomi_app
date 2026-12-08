@@ -13,6 +13,9 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-s3nomi-tenant-quota-bytes',
   'x-s3nomi-tenant-monthly-used-bytes',
   'x-s3nomi-tenant-monthly-quota-bytes',
+  'x-s3nomi-has-more',
+  'x-s3nomi-next-cursor',
+  'x-s3nomi-stream',
 ];
 
 class S3MockRecordedRequest {

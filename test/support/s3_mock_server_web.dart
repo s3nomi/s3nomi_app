@@ -238,6 +238,22 @@ class MockS3Server {
     );
   }
 
+  void setManifestPageSize(int? pageSize) {
+    WebTestControlClient.sendPortCommand(
+      port,
+      'set_manifest_page_size',
+      <String, Object?>{'pageSize': pageSize},
+    );
+  }
+
+  void setManifestNdjsonStreamError(Map<String, Object?>? errorRecord) {
+    WebTestControlClient.sendPortCommand(
+      port,
+      'set_manifest_ndjson_error',
+      <String, Object?>{'error': errorRecord},
+    );
+  }
+
   void setGatewayTenantIdentity({
     String? tenantHeader,
     String? ownerId,

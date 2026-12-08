@@ -1255,3 +1255,784 @@ fn test_session_create_folder_uses_o1_visible_lookup_and_normalizes_key() {
         "second create of a cached marker must return false"
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_coordinates() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::ManifestEntry;
+    use crate::test_support::mock_s3::{StoredMockObject, TestS3Server};
+
+    // 1. `reconcile_manifest_datamap_entries` resets stale `batch_offset > 0` back to `0`
+    let pending = vec![ObjectMetadata {
+        key: "overwritten.bin".to_string(),
+        size_bytes: 2_048,
+        last_modified_epoch_ms: 100,
+        data_map: "spooled".to_string(),
+        batch_offset: 16_384,
+        file_length: 512,
+    }];
+    let outcome = reconcile_manifest_datamap_entries(
+        "b-coords",
+        &pending,
+        &HashMap::new(),
+        vec![ManifestEntry {
+            key: "overwritten.bin".to_string(),
+            size: 2_048,
+            etag: "\"etag-new\"".to_string(),
+            datamap: "raw-hex-datamap".to_string(),
+            batch_offset: 0,
+            file_length: 0,
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            version_id: None,
+            is_latest: Some(true),
+        }],
+    );
+    assert_eq!(outcome.updates.len(), 1);
+    assert_eq!(outcome.updates[0].data_map, "autonomi://raw-hex-datamap");
+    assert_eq!(outcome.updates[0].batch_offset, 0);
+    assert_eq!(outcome.updates[0].file_length, 2_048);
+
+    // 2. `collect_datamap_updates_via_head_bounded`, `resolve_coordinates_for_key_remote`,
+    //    and `resolve_coordinates_for_prefix_remote` against `TestS3Server`
+    let srv = TestS3Server::start();
+    srv.with_store(|st| {
+        st.buckets.insert("b-coords".to_string());
+        st.manifest_page_size = Some(2);
+        st.objects.insert(
+            ("b-coords".to_string(), "overwritten.bin".to_string()),
+            StoredMockObject {
+                key: "overwritten.bin".to_string(),
+                bytes: vec![0x33; 2_048],
+                etag: "\"etag-head\"".to_string(),
+                datamap: "autonomi://dm-head-standalone".to_string(),
+                batch_offset: 0,
+                file_length: 2_048,
+                last_modified: "2026-12-01T00:00:00Z".to_string(),
+                version_id: None,
+                is_latest: Some(true),
+            },
+        );
+        st.objects.insert(
+            ("b-coords".to_string(), "sub/spooled.bin".to_string()),
+            StoredMockObject {
+                key: "sub/spooled.bin".to_string(),
+                bytes: vec![0x44; 64],
+                etag: "\"etag-spooled\"".to_string(),
+                datamap: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 64,
+                last_modified: "2026-12-01T00:00:00Z".to_string(),
+                version_id: None,
+                is_latest: Some(true),
+            },
+        );
+        for idx in 0..4u64 {
+            let k = format!("sub/committed_{idx}.bin");
+            st.objects.insert(
+                ("b-coords".to_string(), k.clone()),
+                StoredMockObject {
+                    key: k,
+                    bytes: vec![0x55; 128],
+                    etag: format!("\"etag-{idx}\""),
+                    datamap: format!("dm-sub-{idx}"),
+                    batch_offset: idx * 128,
+                    file_length: 128,
+                    last_modified: "2026-12-01T00:00:00Z".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                },
+            );
+        }
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into());
+    let mut head_cursor = None;
+    let (head_updates, head_uncommitted) = collect_datamap_updates_via_head_bounded(
+        &client,
+        "b-coords",
+        &pending,
+        &HashMap::new(),
+        16,
+        &mut head_cursor,
+    );
+    assert!(head_uncommitted.is_empty());
+    assert_eq!(head_updates.len(), 1);
+    assert_eq!(head_updates[0].batch_offset, 0);
+    assert_eq!(head_updates[0].file_length, 2_048);
+
+    // Single-key `HEAD` coordinate resolution
+    let resolved_one = resolve_coordinates_for_key_remote(&client, "b-coords", "/overwritten.bin")
+        .expect("HEAD committed key")
+        .expect("must return Some(coords) for committed object");
+    assert_eq!(resolved_one.key, "overwritten.bin");
+    assert_eq!(resolved_one.data_map, "autonomi://dm-head-standalone");
+    assert_eq!(resolved_one.batch_offset, 0);
+    assert_eq!(resolved_one.file_length, 2_048);
+    assert_eq!(resolved_one.etag, "etag-head");
+
+    let spooled_one = resolve_coordinates_for_key_remote(&client, "b-coords", "sub/spooled.bin")
+        .expect("HEAD spooled key");
+    assert!(
+        spooled_one.is_none(),
+        "genuinely spooled object must return Ok(None)"
+    );
+
+    let missing_err = resolve_coordinates_for_key_remote(&client, "b-coords", "missing.bin")
+        .expect_err("missing key must return NotFound");
+    assert_eq!(missing_err.code, S3nomiErrorCode::NotFound);
+
+    // Multi-page prefix coordinate hydration excludes `"spooled"` and resolves all 4 committed keys
+    let sub_coords = resolve_coordinates_for_prefix_remote(&client, "b-coords", "sub/", None)
+        .expect("prefix coordinate hydration");
+    assert_eq!(sub_coords.len(), 4);
+    assert!(!sub_coords.contains_key("sub/spooled.bin"));
+    assert_eq!(
+        sub_coords["sub/committed_3.bin"].data_map,
+        "autonomi://dm-sub-3"
+    );
+    assert_eq!(sub_coords["sub/committed_3.bin"].batch_offset, 384);
+
+    // 3. `HEAD` responses reporting `Content-Length: 0` (matching `wasm32` 0-body XHR `HEAD` and
+    //    `S3MockEngine._handleHeadObject`) must NOT clobber `size_bytes` / `file_length` to `0`.
+    let zero_cl_srv = TestS3Server::from_responses([
+        crate::test_support::mock_s3::MockHttpResponse::status(200)
+            .with_header("Content-Length", "0")
+            .with_header("ETag", "\"etag-zero-cl\"")
+            .with_header("x-amz-meta-datamap", "autonomi://dm-zero-cl")
+            .with_header("x-amz-meta-batch-offset", "128")
+            .with_header("x-amz-meta-file-length", "2048"),
+        crate::test_support::mock_s3::MockHttpResponse::status(200)
+            .with_header("Content-Length", "0")
+            .with_header("ETag", "\"etag-no-fl\"")
+            .with_header("x-amz-meta-datamap", "autonomi://dm-no-fl")
+            .with_header("x-amz-meta-batch-offset", "0"),
+    ]);
+    let zero_cl_client = S3HttpClient::new(zero_cl_srv.endpoint(), "AK".into(), "SK".into());
+    let zero_cl_coords =
+        resolve_coordinates_for_key_remote(&zero_cl_client, "b-coords", "overwritten.bin")
+            .expect("HEAD with Content-Length: 0")
+            .expect("committed coordinates");
+    assert_eq!(
+        zero_cl_coords.size_bytes, 2_048,
+        "Content-Length: 0 on HEAD must fall back to x-amz-meta-file-length"
+    );
+    assert_eq!(zero_cl_coords.file_length, 2_048);
+    assert_eq!(zero_cl_coords.batch_offset, 128);
+
+    let mut cursor_z = None;
+    let (z_updates, _) = collect_datamap_updates_via_head_bounded(
+        &zero_cl_client,
+        "b-coords",
+        &pending,
+        &HashMap::new(),
+        16,
+        &mut cursor_z,
+    );
+    assert_eq!(z_updates.len(), 1);
+    assert_eq!(
+        z_updates[0].file_length, 2_048,
+        "Content-Length: 0 without x-amz-meta-file-length must fall back to obj.size_bytes"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security_guards() {
+    use crate::crypto_v3::ENVELOPE_MAGIC_V3;
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::ManifestEntry;
+    use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
+
+    let temp_dir = crate::test_support::TempTestDir::new("manifest_archive_34_1");
+    let sealed_path = temp_dir.join("vault-recovery.s3nomi-manifest.v3");
+    let ndjson_path = temp_dir.join("vault-recovery.ndjson");
+
+    // 1. Native atomic `.part` export & import roundtrip (`SealedV3` + `PlainNdjson`)
+    let sample_entries = vec![
+        ManifestEntry {
+            key: VAULT_CANARY_OBJECT_KEY.to_string(),
+            size: 64,
+            etag: "canary-etag".to_string(),
+            datamap: "autonomi://dm-canary".to_string(),
+            batch_offset: 0,
+            file_length: 64,
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            version_id: None,
+            is_latest: Some(true),
+        },
+        ManifestEntry {
+            key: "spooled-pending.bin".to_string(),
+            size: 100,
+            etag: "e-spool".to_string(),
+            datamap: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 100,
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            version_id: None,
+            is_latest: Some(true),
+        },
+        ManifestEntry {
+            key: "docs/secret_plan.pdf".to_string(),
+            size: 4_096,
+            etag: "\"abcdef0123456789\"".to_string(),
+            datamap: "raw-dm-secret-plan".to_string(),
+            batch_offset: 1_024,
+            file_length: 4_096,
+            created_at: "2026-12-01 15:30:00".to_string(),
+            version_id: Some("v2".to_string()),
+            is_latest: Some(true),
+        },
+        ManifestEntry {
+            key: "docs/secret_plan.pdf".to_string(),
+            size: 2_048,
+            etag: "\"old-etag\"".to_string(),
+            datamap: "raw-dm-old-version".to_string(),
+            batch_offset: 0,
+            file_length: 2_048,
+            created_at: "2026-11-01T00:00:00Z".to_string(),
+            version_id: Some("v1".to_string()),
+            is_latest: Some(false),
+        },
+    ];
+
+    let (_, sealed_summary) = export_manifest_entries_to_path(
+        sample_entries.clone(),
+        ManifestArchiveFormat::SealedV3,
+        &sealed_path.to_string_lossy(),
+        false,
+        None,
+        || Ok(TEST_KEY),
+    )
+    .expect("export sealed .s3nomi-manifest.v3");
+    assert_eq!(sealed_summary.exported_entries, 1);
+    assert_eq!(sealed_summary.skipped_uncommitted_entries, 1);
+    assert_eq!(sealed_summary.format, ManifestArchiveFormat::SealedV3);
+
+    // Verify encrypted on-disk file starts with `S3N\x03`, hides plaintext filenames, and has `0600` perms on Unix
+    let sealed_disk_bytes = std::fs::read(&sealed_path).expect("read sealed archive");
+    assert_eq!(&sealed_disk_bytes[..4], &ENVELOPE_MAGIC_V3);
+    assert!(
+        !String::from_utf8_lossy(&sealed_disk_bytes).contains("secret_plan.pdf"),
+        "SealedV3 manifest must never leak plaintext object filenames on disk"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&sealed_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "AtomicPartFile export must enforce 0600 permissions"
+        );
+    }
+
+    // Importing sealed archive without key fails closed with MissingVaultKey
+    let no_key_err =
+        import_offline_manifest_from_path(&sealed_path.to_string_lossy(), None, None, None)
+            .expect_err("sealed archive without master_key must fail");
+    assert_eq!(no_key_err.code, S3nomiErrorCode::MissingVaultKey);
+
+    // Wrong key & tampered tail byte fail closed with AeadDecryptionFailed
+    let wrong_key_err = import_offline_manifest_from_path(
+        &sealed_path.to_string_lossy(),
+        Some([0x99u8; 32]),
+        None,
+        None,
+    )
+    .expect_err("wrong master_key must fail Poly1305");
+    assert_eq!(wrong_key_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+    let mut tampered_bytes = sealed_disk_bytes.clone();
+    let last_idx = tampered_bytes.len() - 1;
+    tampered_bytes[last_idx] ^= 0x01;
+    let tamper_err =
+        import_offline_manifest_from_bytes(&tampered_bytes, Some(TEST_KEY), None, None)
+            .expect_err("tampered Poly1305 tag must fail closed");
+    assert_eq!(tamper_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+    // Valid import recovers exact canonicalized catalog + coordinates
+    let imported_sealed = import_offline_manifest_from_path(
+        &sealed_path.to_string_lossy(),
+        Some(TEST_KEY),
+        None,
+        None,
+    )
+    .expect("import valid sealed manifest");
+    assert_eq!(
+        imported_sealed.archive_format,
+        ManifestArchiveFormat::SealedV3
+    );
+    assert_eq!(imported_sealed.objects.len(), 1);
+    assert_eq!(imported_sealed.objects[0].key, "docs/secret_plan.pdf");
+    assert_eq!(
+        imported_sealed.objects[0].data_map,
+        "autonomi://raw-dm-secret-plan"
+    );
+    assert_eq!(imported_sealed.objects[0].batch_offset, 1_024);
+    assert_eq!(imported_sealed.objects[0].file_length, 4_096);
+    assert!(imported_sealed.objects[0].last_modified_epoch_ms > 0);
+    assert_eq!(
+        imported_sealed.coordinates_by_key["docs/secret_plan.pdf"].etag,
+        "abcdef0123456789"
+    );
+
+    // Plain `.ndjson` export & import roundtrip
+    let (_, ndjson_summary) = export_manifest_entries_to_path(
+        sample_entries,
+        ManifestArchiveFormat::PlainNdjson,
+        &ndjson_path.to_string_lossy(),
+        false,
+        None,
+        || panic!("PlainNdjson export must not invoke derive_key"),
+    )
+    .expect("export plain .ndjson");
+    assert_eq!(ndjson_summary.exported_entries, 1);
+    let imported_ndjson =
+        import_offline_manifest_from_path(&ndjson_path.to_string_lossy(), None, None, None)
+            .expect("import plain .ndjson");
+    assert_eq!(
+        imported_ndjson.archive_format,
+        ManifestArchiveFormat::PlainNdjson
+    );
+    assert_eq!(imported_ndjson.objects, imported_sealed.objects);
+
+    // 2. Multi-frame (> 8 MiB plaintext) `SealedV3` streaming roundtrip + truncation guard
+    let large_datamap = format!("autonomi://{}", "a".repeat(2_048));
+    let multiframe_count = 4_200usize; // ~9+ MiB serialized NDJSON (> 8 MiB single v3 STREAM chunk)
+    let (multiframe_bytes, mf_summary) = export_manifest_entries_to_bytes(
+        (0..multiframe_count).map(|i| ManifestEntry {
+            key: format!("bulk/obj_{i:05}.bin"),
+            size: 512,
+            etag: format!("etag-{i:05}"),
+            datamap: large_datamap.clone(),
+            batch_offset: (i as u64) * 512,
+            file_length: 512,
+            created_at: String::new(),
+            version_id: None,
+            is_latest: Some(true),
+        }),
+        ManifestArchiveFormat::SealedV3,
+        Some(TEST_KEY),
+        None,
+    )
+    .expect("export > 8 MiB multi-frame SealedV3 manifest");
+    assert_eq!(mf_summary.exported_entries, multiframe_count);
+    assert!(
+        multiframe_bytes.len() > crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN,
+        "archive must span multiple 8 MiB STREAM frames"
+    );
+
+    // Truncating right after chunk 0 (`32B header + 8 MiB + 16B tag`) must fail anti-truncation
+    // (`is_final == 0` at EOF), EVEN when `max_objects` is smaller than chunk 0's record count!
+    let chunk0_only = &multiframe_bytes[..32 + crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN + 16];
+    let trunc_err = import_offline_manifest_from_bytes(chunk0_only, Some(TEST_KEY), Some(10), None)
+        .expect_err(
+            "truncated multi-frame SealedV3 archive must fail even when max_objects capped early",
+        );
+    assert_eq!(trunc_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+    let imported_mf =
+        import_offline_manifest_from_bytes(&multiframe_bytes, Some(TEST_KEY), None, None)
+            .expect("import full multi-frame SealedV3 manifest");
+    assert_eq!(imported_mf.objects.len(), multiframe_count);
+    assert!(!imported_mf.ingest_capped);
+
+    // Capped import sets `ingest_capped = true` while still authenticating all frames
+    let capped_mf =
+        import_offline_manifest_from_bytes(&multiframe_bytes, Some(TEST_KEY), Some(50), None)
+            .expect("capped multi-frame import");
+    assert_eq!(capped_mf.objects.len(), 50);
+    assert!(capped_mf.ingest_capped);
+
+    // 3. JSON array import, adversarial input rejections, and Unix symlink rejection
+    let json_array_raw = br#"[
+        {"key":"alpha.bin","size":10,"datamap":"dm-old","is_latest":false},
+        {"key":"alpha.bin","size":20,"datamap":"dm-latest","batch_offset":64,"file_length":20,"is_latest":true},
+        {"key":"spooled.bin","size":15,"datamap":""}
+    ]"#;
+    let imported_arr =
+        import_offline_manifest_from_bytes(json_array_raw, None, None, None).expect("JSON array");
+    assert_eq!(
+        imported_arr.archive_format,
+        ManifestArchiveFormat::PlainJsonArray
+    );
+    assert_eq!(imported_arr.objects.len(), 1);
+    assert_eq!(imported_arr.objects[0].data_map, "autonomi://dm-latest");
+    assert_eq!(imported_arr.skipped_uncommitted_count, 1);
+
+    // Incomplete `curl ?format=ndjson` dump containing `s3nomi:stream-error` must fail closed
+    let aborted_dump = concat!(
+        r#"{"key":"ok.bin","size":10,"datamap":"dm-1"}"#,
+        "\n",
+        r#"{"type":"s3nomi:stream-error","status":500,"message":"db locked"}"#,
+        "\n"
+    );
+    let dump_err = import_offline_manifest_from_bytes(aborted_dump.as_bytes(), None, None, None)
+        .expect_err("incomplete NDJSON dump with stream-error must fail");
+    assert_eq!(dump_err.code, S3nomiErrorCode::StreamInterrupted);
+
+    // Negative coordinate integer & `u64::MAX` overflow & NUL key must fail closed
+    assert!(import_offline_manifest_from_bytes(
+        br#"{"key":"neg.bin","size":10,"datamap":"dm","batch_offset":-1}"#,
+        None,
+        None,
+        None,
+    )
+    .is_err());
+    let overflow_line = format!(
+        r#"{{"key":"ovf.bin","size":10,"datamap":"dm","batch_offset":{},"file_length":10}}"#,
+        u64::MAX - 2
+    );
+    assert!(
+        import_offline_manifest_from_bytes(overflow_line.as_bytes(), None, None, None).is_err()
+    );
+    assert_eq!(
+        import_offline_manifest_from_bytes(
+            b"{\"key\":\"bad\\u0000key.bin\",\"size\":10,\"datamap\":\"dm\"}\n",
+            None,
+            None,
+            None,
+        )
+        .expect_err("NUL key must fail")
+        .code,
+        S3nomiErrorCode::InvalidObjectKey
+    );
+
+    #[cfg(unix)]
+    {
+        let symlink_path = temp_dir.join("evil-link.ndjson");
+        std::os::unix::fs::symlink(&ndjson_path, &symlink_path).expect("create symlink");
+        let sym_import_err =
+            import_offline_manifest_from_path(&symlink_path.to_string_lossy(), None, None, None)
+                .expect_err("O_NOFOLLOW must reject symlink manifest on import");
+        assert_eq!(sym_import_err.code, S3nomiErrorCode::FilesystemSecurity);
+
+        let sym_export_err = export_manifest_entries_to_path(
+            std::iter::empty(),
+            ManifestArchiveFormat::SealedV3,
+            &symlink_path.to_string_lossy(),
+            true,
+            None,
+            || panic!("derive_key must NOT run when O_NOFOLLOW target validation fails"),
+        )
+        .expect_err("O_NOFOLLOW must reject symlink target on export");
+        assert_eq!(sym_export_err.code, S3nomiErrorCode::FilesystemSecurity);
+    }
+
+    // 4. Non-overwrite pre-existing target file fails before invoking `derive_key`
+    let non_overwrite_err = export_manifest_entries_to_path(
+        std::iter::empty(),
+        ManifestArchiveFormat::SealedV3,
+        &sealed_path.to_string_lossy(),
+        false,
+        None,
+        || panic!("derive_key must NOT run when target file already exists with overwrite=false"),
+    )
+    .expect_err("existing file with overwrite=false must fail pre-flight");
+    assert_eq!(non_overwrite_err.code, S3nomiErrorCode::AlreadyExists);
+
+    // 5. Concatenated unversioned NDJSON log: newer spooled overwrite evicts stale earlier committed coordinate
+    let concat_ndjson = concat!(
+        r#"{"key":"mutable.bin","size":50,"datamap":"dm-stale-v1","batch_offset":32,"file_length":50}"#,
+        "\n",
+        r#"{"key":"keep.bin","size":80,"datamap":"dm-keep","batch_offset":0,"file_length":80}"#,
+        "\n",
+        r#"{"key":"mutable.bin","size":90,"datamap":"spooled","batch_offset":0,"file_length":90}"#,
+        "\n"
+    );
+    let imported_concat =
+        import_offline_manifest_from_bytes(concat_ndjson.as_bytes(), None, None, None)
+            .expect("import concatenated NDJSON");
+    assert_eq!(imported_concat.objects.len(), 1);
+    assert_eq!(imported_concat.objects[0].key, "keep.bin");
+    assert!(!imported_concat
+        .coordinates_by_key
+        .contains_key("mutable.bin"));
+    assert_eq!(imported_concat.skipped_uncommitted_count, 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_guards() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::ManifestQueryOptions;
+    use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
+    use crate::test_support::mock_s3::{
+        HookAction, MockHttpResponse, StoredMockObject, TestS3Server,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp_dir = crate::test_support::TempTestDir::new("remote_manifest_export_34_1");
+
+    // 1. `resolve_coordinates_for_key_remote` & `resolve_coordinates_for_prefix_remote` reject/exclude canary
+    let srv = TestS3Server::start();
+    srv.with_store(|st| {
+        st.buckets.insert("b-remote".to_string());
+        st.manifest_page_size = Some(2);
+        st.objects.insert(
+            ("b-remote".to_string(), VAULT_CANARY_OBJECT_KEY.to_string()),
+            StoredMockObject {
+                key: VAULT_CANARY_OBJECT_KEY.to_string(),
+                bytes: vec![0xAA; 64],
+                etag: "\"canary\"".to_string(),
+                datamap: "autonomi://dm-canary".to_string(),
+                batch_offset: 0,
+                file_length: 64,
+                last_modified: "2026-12-01T00:00:00Z".to_string(),
+                version_id: None,
+                is_latest: Some(true),
+            },
+        );
+        st.objects.insert(
+            ("b-remote".to_string(), "00_spooled.bin".to_string()),
+            StoredMockObject {
+                key: "00_spooled.bin".to_string(),
+                bytes: vec![0xBB; 32],
+                etag: "\"spool\"".to_string(),
+                datamap: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 32,
+                last_modified: "2026-12-01T00:00:00Z".to_string(),
+                version_id: None,
+                is_latest: Some(true),
+            },
+        );
+        for i in 0..5usize {
+            let key = format!("file_{i:02}.bin");
+            st.objects.insert(
+                ("b-remote".to_string(), key.clone()),
+                StoredMockObject {
+                    key,
+                    bytes: vec![0xCC; 128 + i],
+                    etag: format!("\"etag-{i}\""),
+                    datamap: format!("autonomi://dm-remote-{i}"),
+                    batch_offset: (i as u64) * 256,
+                    file_length: (128 + i) as u64,
+                    last_modified: "2026-12-01T00:00:00Z".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                },
+            );
+        }
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into());
+    let canary_key_err =
+        resolve_coordinates_for_key_remote(&client, "b-remote", VAULT_CANARY_OBJECT_KEY)
+            .expect_err("canary key must be rejected by resolve_coordinates_for_key_remote");
+    assert_eq!(canary_key_err.code, S3nomiErrorCode::InvalidObjectKey);
+
+    let root_capped = resolve_coordinates_for_prefix_remote(&client, "b-remote", "", Some(2))
+        .expect("root prefix coordinate resolution");
+    assert_eq!(root_capped.len(), 2);
+    assert!(!root_capped.contains_key(VAULT_CANARY_OBJECT_KEY));
+    assert!(!root_capped.contains_key("00_spooled.bin"));
+
+    // 2. Multi-page NDJSON remote export (`export_remote_bucket_manifest_to_path` & `to_writer`)
+    let remote_sealed_path = temp_dir.join("remote.s3nomi-manifest.v3");
+    let (_, remote_summary) = export_remote_bucket_manifest_to_path(
+        &client,
+        "b-remote",
+        &ManifestQueryOptions::default(),
+        ManifestArchiveFormat::SealedV3,
+        &remote_sealed_path.to_string_lossy(),
+        false,
+        || Ok(TEST_KEY),
+    )
+    .expect("multi-page remote SealedV3 export");
+    assert_eq!(remote_summary.exported_entries, 5);
+    assert_eq!(remote_summary.skipped_uncommitted_entries, 1);
+    let reimported = import_offline_manifest_from_path(
+        &remote_sealed_path.to_string_lossy(),
+        Some(TEST_KEY),
+        None,
+        None,
+    )
+    .expect("re-import remote SealedV3 export");
+    assert_eq!(reimported.objects.len(), 5);
+    assert_eq!(reimported.objects[4].key, "file_04.bin");
+    assert_eq!(reimported.objects[4].batch_offset, 1_024);
+
+    // 3. Page-0 HTTP `400 InvalidArgument` (without `"format"` in body) & HTTP `501` fall back to
+    //    paginated JSON with zero corrupted bytes in `writer`.
+    for reject_status in [400u16, 501u16] {
+        let fb_srv = TestS3Server::with_hook(move |req, _store| {
+            if req.method == "GET"
+                && req.path == "/_s3nomi/manifest/b-fb"
+                && req.query_param("format") == Some("ndjson")
+            {
+                return HookAction::Respond(if reject_status == 400 {
+                    MockHttpResponse::s3_error(
+                        400,
+                        "InvalidArgument",
+                        "Unsupported query parameter",
+                    )
+                } else {
+                    MockHttpResponse::status(501)
+                });
+            }
+            HookAction::Delegate
+        });
+        fb_srv.with_store(|st| {
+            st.buckets.insert("b-fb".to_string());
+            st.manifest_page_size = Some(2);
+            for i in 0..3usize {
+                let k = format!("fb_{i}.bin");
+                st.objects.insert(
+                    ("b-fb".to_string(), k.clone()),
+                    StoredMockObject {
+                        key: k,
+                        bytes: vec![0x11; 64],
+                        etag: format!("\"e-{i}\""),
+                        datamap: format!("autonomi://dm-fb-{i}"),
+                        batch_offset: 0,
+                        file_length: 64,
+                        last_modified: "2026-12-01T00:00:00Z".to_string(),
+                        version_id: None,
+                        is_latest: Some(true),
+                    },
+                );
+            }
+        });
+        let fb_client = S3HttpClient::new(fb_srv.endpoint(), "AK".into(), "SK".into());
+        let mut out_bytes = Vec::new();
+        let summary = export_remote_bucket_manifest_to_writer(
+            &fb_client,
+            "b-fb",
+            &ManifestQueryOptions::default(),
+            ManifestArchiveFormat::PlainNdjson,
+            None,
+            &mut out_bytes,
+        )
+        .unwrap_or_else(|e| panic!("status {reject_status} on Page 0 must fall back to JSON: {e}"));
+        assert_eq!(summary.exported_entries, 3);
+        let imported_fb = import_offline_manifest_from_bytes(&out_bytes, None, None, None)
+            .expect("fallback output must be valid uncorrupted NDJSON");
+        assert_eq!(imported_fb.objects.len(), 3);
+    }
+
+    // 4. Negative controls:
+    //    (a) Page-0 malformed JSON body containing the word `"format"` must NOT trigger fallback.
+    let bad_parse_calls = Arc::new(AtomicUsize::new(0));
+    let bad_parse_calls_hook = Arc::clone(&bad_parse_calls);
+    let bad_parse_srv = TestS3Server::with_hook(move |_req, _store| {
+        bad_parse_calls_hook.fetch_add(1, Ordering::SeqCst);
+        HookAction::Respond(
+            MockHttpResponse::status(200)
+                .with_header("Content-Type", "application/x-ndjson")
+                .with_body("not-json-format-corrupt\n"),
+        )
+    });
+    let bad_parse_client = S3HttpClient::new(bad_parse_srv.endpoint(), "AK".into(), "SK".into());
+    let mut dummy_out = Vec::new();
+    assert!(export_remote_bucket_manifest_to_writer(
+        &bad_parse_client,
+        "b-bad",
+        &ManifestQueryOptions::default(),
+        ManifestArchiveFormat::PlainNdjson,
+        None,
+        &mut dummy_out,
+    )
+    .is_err());
+    assert_eq!(
+        bad_parse_calls.load(Ordering::SeqCst),
+        1,
+        "JSON parse failure must fail closed immediately without fallback re-fetch"
+    );
+
+    //    (b) Page-1 (`cursor=sn1:1`) HTTP 400 after Page 0 succeeded must fail closed without fallback.
+    let page1_400_srv = TestS3Server::with_hook(move |req, _store| {
+        if req.query_param("format") == Some("ndjson") {
+            if req.query_param("cursor").is_none() {
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_header("Content-Type", "application/x-ndjson")
+                        .with_header("x-s3nomi-has-more", "true")
+                        .with_header("x-s3nomi-next-cursor", "sn1:1")
+                        .with_body("{\"key\":\"p0.bin\",\"size\":10,\"datamap\":\"dm-0\"}\n"),
+                );
+            }
+            return HookAction::Respond(MockHttpResponse::s3_error(
+                400,
+                "InvalidArgument",
+                "Cursor expired",
+            ));
+        }
+        panic!("Page >= 1 failure must NEVER fall back to format_ndjson=false");
+    });
+    let page1_client = S3HttpClient::new(page1_400_srv.endpoint(), "AK".into(), "SK".into());
+    dummy_out.clear();
+    assert!(export_remote_bucket_manifest_to_writer(
+        &page1_client,
+        "b-p1",
+        &ManifestQueryOptions::default(),
+        ManifestArchiveFormat::PlainNdjson,
+        None,
+        &mut dummy_out,
+    )
+    .is_err());
+
+    // 5. `export_catalog_objects_to_writer` & `export_catalog_objects_to_bytes` coverage
+    let catalog_objs = vec![
+        ObjectMetadata {
+            key: VAULT_CANARY_OBJECT_KEY.to_string(),
+            size_bytes: 64,
+            last_modified_epoch_ms: 100,
+            data_map: "autonomi://dm-canary".to_string(),
+            batch_offset: 0,
+            file_length: 64,
+        },
+        ObjectMetadata {
+            key: "pending.bin".to_string(),
+            size_bytes: 50,
+            last_modified_epoch_ms: 100,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 50,
+        },
+        ObjectMetadata {
+            key: "ready/archive.tar".to_string(),
+            size_bytes: 8_192,
+            last_modified_epoch_ms: 1_700_000_000_000,
+            data_map: "autonomi://dm-ready-tar".to_string(),
+            batch_offset: 512,
+            file_length: 8_192,
+        },
+    ];
+    let (cat_sealed_bytes, cat_sealed_sum) = export_catalog_objects_to_bytes(
+        &catalog_objs,
+        ManifestArchiveFormat::SealedV3,
+        Some(TEST_KEY),
+        None,
+    )
+    .expect("export_catalog_objects_to_bytes SealedV3");
+    assert_eq!(cat_sealed_sum.exported_entries, 1);
+    assert_eq!(cat_sealed_sum.skipped_uncommitted_entries, 1);
+
+    let mut cat_ndjson_buf = Vec::new();
+    let cat_plain_sum = export_catalog_objects_to_writer(
+        &catalog_objs,
+        ManifestArchiveFormat::PlainNdjson,
+        None,
+        None,
+        &mut cat_ndjson_buf,
+    )
+    .expect("export_catalog_objects_to_writer PlainNdjson");
+    assert_eq!(cat_plain_sum.exported_entries, 1);
+    assert_eq!(cat_plain_sum.skipped_uncommitted_entries, 1);
+
+    let imported_cat =
+        import_offline_manifest_from_bytes(&cat_sealed_bytes, Some(TEST_KEY), None, None)
+            .expect("re-import catalog SealedV3 bytes");
+    assert_eq!(imported_cat.objects.len(), 1);
+    assert_eq!(imported_cat.objects[0].key, "ready/archive.tar");
+    assert_eq!(imported_cat.objects[0].batch_offset, 512);
+    assert_eq!(
+        imported_cat.objects[0].last_modified_epoch_ms,
+        1_700_000_000_000
+    );
+}

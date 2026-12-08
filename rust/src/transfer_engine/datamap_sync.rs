@@ -1,11 +1,15 @@
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::errors::{S3nomiError, S3nomiErrorCode};
-use crate::s3_client::{run_cancellable_work_queue, ManifestEntry, S3HttpClient};
-use crate::s3_utils::{
-    is_committed_datamap, is_endpoint_secure, normalize_bucket_name, normalize_manifest_datamap,
-    normalize_object_key,
+use crate::s3_client::{
+    run_cancellable_work_queue, ManifestEntry, ResolvedObjectCoordinates, S3HttpClient,
 };
+use crate::s3_utils::{
+    is_committed_datamap, is_endpoint_secure, is_vault_canary_key, normalize_bucket_name,
+    normalize_etag, normalize_manifest_datamap, normalize_object_key, reject_reserved_canary_key,
+    validate_bucket_name, validate_object_key,
+};
+use crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -204,12 +208,12 @@ fn reconcile_manifest_datamap_by_key(
                 }
                 let mut updated = obj.clone();
                 updated.data_map = normalized;
-                if entry.batch_offset > 0 {
-                    updated.batch_offset = entry.batch_offset;
-                }
-                if entry.file_length > 0 {
-                    updated.file_length = entry.file_length;
-                }
+                updated.batch_offset = entry.batch_offset;
+                updated.file_length = if entry.file_length > 0 {
+                    entry.file_length
+                } else {
+                    entry.size
+                };
                 resolved_keys.insert(obj.key.clone());
                 updates.push(updated);
             }
@@ -311,12 +315,15 @@ pub fn collect_datamap_updates_via_head_bounded(
                         {
                             let mut updated = (*obj).clone();
                             updated.data_map = head_res.data_map;
-                            if head_res.batch_offset > 0 {
-                                updated.batch_offset = head_res.batch_offset;
-                            }
-                            if head_res.file_length > 0 {
-                                updated.file_length = head_res.file_length;
-                            }
+                            updated.batch_offset = head_res.batch_offset;
+                            updated.file_length = if head_res.file_length > 0 {
+                                head_res.file_length
+                            } else {
+                                head_res
+                                    .content_length
+                                    .filter(|&len| len > 0)
+                                    .unwrap_or(obj.size_bytes)
+                            };
                             let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
                             guard.push(updated);
                         } else {
@@ -433,4 +440,106 @@ pub fn session_update_pending_datamaps(
         updates,
         Some(target_bucket),
     ))
+}
+
+/// Resolves authoritative committed Autonomi coordinates (`{ data_map, batch_offset, file_length, etag }`)
+/// for a single object key via `HEAD /{bucket}/{key}` without issuing `GetObject` (`34.1`).
+///
+/// Returns `Ok(None)` when the object exists on the gateway and is genuinely still `"spooled"` /
+/// uncommitted (no `autonomi://` `DataMap` yet). Propagates `S3nomiErrorCode::NotFound` (`404`)
+/// and transport/auth errors.
+pub fn resolve_coordinates_for_key_remote(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    key: &str,
+) -> Result<Option<ResolvedObjectCoordinates>, S3nomiError> {
+    let clean_bucket = normalize_bucket_name(target_bucket);
+    if clean_bucket.is_empty() {
+        return Err(S3nomiError::invalid_bucket_name(
+            "Bucket name cannot be empty",
+        ));
+    }
+    validate_bucket_name(clean_bucket)?;
+    validate_object_key(key)?;
+    let clean_key = normalize_object_key(key);
+    reject_reserved_canary_key(clean_key)?;
+
+    let head = http_client.head_object(clean_bucket, clean_key)?;
+    if !is_committed_datamap(&head.data_map) {
+        return Ok(None);
+    }
+    let normalized_dm = normalize_manifest_datamap(&head.data_map);
+    // `wasm_http::Response::content_length()` and proxies/servers without an explicit `HEAD`
+    // `Content-Length` header report `Some(0)` for 0-body `HEAD` responses (`34.1` R2 audit).
+    // Filter strictly positive `Content-Length` before falling back to `x-amz-meta-file-length`.
+    let size_bytes = head
+        .content_length
+        .filter(|&len| len > 0)
+        .unwrap_or(head.file_length);
+    let file_length = if head.file_length > 0 {
+        head.file_length
+    } else {
+        size_bytes
+    };
+    Ok(Some(ResolvedObjectCoordinates {
+        key: clean_key.to_string(),
+        size_bytes,
+        etag: normalize_etag(&head.etag),
+        data_map: normalized_dm,
+        batch_offset: head.batch_offset,
+        file_length,
+    }))
+}
+
+/// Resolves authoritative committed Autonomi coordinates for all objects under `prefix` via
+/// paginated `GET /_s3nomi/manifest/{bucket}?prefix=<prefix>&limit=10000&versions=true` (`34.1`).
+///
+/// Uncommitted (`""` / `"spooled"`) and historical (`is_latest == Some(false)`) records are
+/// excluded so callers only receive ready-to-fetch `autonomi://` coordinates.
+pub fn resolve_coordinates_for_prefix_remote(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    prefix: &str,
+    max_items: Option<usize>,
+) -> Result<HashMap<String, ResolvedObjectCoordinates>, S3nomiError> {
+    if max_items == Some(0) {
+        return Ok(HashMap::new());
+    }
+    let effective_max = max_items
+        .unwrap_or(MAX_ACTIVE_BUCKET_OBJECTS)
+        .min(MAX_ACTIVE_BUCKET_OBJECTS);
+    let entries =
+        http_client.get_bucket_manifest_for_prefix(target_bucket, prefix, Some(effective_max))?;
+    let mut resolved = HashMap::with_capacity(entries.len());
+    for (clean_key, entry) in entries {
+        if entry.is_latest == Some(false) || is_vault_canary_key(&clean_key) {
+            continue;
+        }
+        let normalized_dm = normalize_manifest_datamap(&entry.datamap);
+        if !is_committed_datamap(&normalized_dm) {
+            continue;
+        }
+        let size_bytes = if entry.size > 0 {
+            entry.size
+        } else {
+            entry.file_length
+        };
+        let file_length = if entry.file_length > 0 {
+            entry.file_length
+        } else {
+            entry.size
+        };
+        resolved.insert(
+            clean_key.clone(),
+            ResolvedObjectCoordinates {
+                key: clean_key,
+                size_bytes,
+                etag: normalize_etag(&entry.etag),
+                data_map: normalized_dm,
+                batch_offset: entry.batch_offset,
+                file_length,
+            },
+        );
+    }
+    Ok(resolved)
 }

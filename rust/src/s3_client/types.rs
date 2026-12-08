@@ -209,7 +209,7 @@ pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
 /// Authoritative list of non-CORS-safelisted response headers that MUST be listed explicitly in
 /// `Access-Control-Expose-Headers` on any cross-origin reverse proxy fronting `s3nomi` for Web
 /// browsers (note: the WHATWG Fetch Standard does NOT treat `x-s3nomi-*` as a prefix wildcard).
-pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes";
+pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream";
 
 /// Resolves the authoritative total object wire size from an HTTP `206 Partial Content` response.
 /// On `wasm32` (`require_exposed_content_range == true`), browsers strip `Content-Range` from
@@ -302,7 +302,7 @@ pub(crate) fn validate_xhr_response_url(
     ensure_endpoint_secure_transport(&origin_endpoint)
 }
 
-fn deserialize_non_negative_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+pub(crate) fn deserialize_non_negative_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -408,4 +408,127 @@ pub struct ManifestEntry {
     pub version_id: Option<String>,
     #[serde(default)]
     pub is_latest: Option<bool>,
+}
+
+/// Query and bounding options for `GET /_s3nomi/manifest/{bucket}` (`34.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestQueryOptions {
+    /// Optional key prefix filter (`?prefix=...`).
+    pub prefix: Option<String>,
+    /// When `true`, passes `versions=true` so `s3nomi` sets `is_latest: Some(...)`.
+    pub versions: bool,
+    /// Optional per-page item limit (`?limit=1..=10000`). When `None`, omits `limit` on the
+    /// initial request so single-page wire URLs stay `?versions=true` while still following any
+    /// `x-s3nomi-has-more: true` / `x-s3nomi-next-cursor` pages.
+    pub page_limit: Option<usize>,
+    /// Optional maximum number of accepted entries folded across all pages before stopping early.
+    pub max_items: Option<usize>,
+}
+
+impl Default for ManifestQueryOptions {
+    fn default() -> Self {
+        Self {
+            prefix: None,
+            versions: true,
+            page_limit: None,
+            max_items: None,
+        }
+    }
+}
+
+/// Authoritative committed Autonomi coordinates resolved for an object (`34.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedObjectCoordinates {
+    pub key: String,
+    pub size_bytes: u64,
+    pub etag: String,
+    pub data_map: String,
+    pub batch_offset: u64,
+    pub file_length: u64,
+}
+
+/// Scrubs all heap-backed `String` fields and scalar coordinates of a [`ManifestEntry`] in place (`34.1`).
+pub(crate) fn zeroize_manifest_entry(entry: &mut ManifestEntry) {
+    use zeroize::Zeroize;
+    entry.key.zeroize();
+    entry.size = 0;
+    entry.etag.zeroize();
+    entry.datamap.zeroize();
+    entry.batch_offset = 0;
+    entry.file_length = 0;
+    entry.created_at.zeroize();
+    if let Some(v) = entry.version_id.as_mut() {
+        v.zeroize();
+    }
+    entry.version_id = None;
+    entry.is_latest = None;
+}
+
+/// Fallibly-allocated single-page `ManifestEntry` staging buffer that zeroizes every object key,
+/// ETag, DataMap, timestamp, and version ID on consumption or drop (`34.1`).
+#[derive(Default)]
+pub(crate) struct ZeroizingManifestPage {
+    entries: Vec<ManifestEntry>,
+}
+
+impl ZeroizingManifestPage {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    pub(crate) fn try_push(&mut self, mut entry: ManifestEntry) -> Result<(), S3nomiError> {
+        if self.entries.len() == self.entries.capacity() {
+            let grow = self.entries.capacity().clamp(64, 4096);
+            if self.entries.try_reserve(grow).is_err() {
+                zeroize_manifest_entry(&mut entry);
+                return Err(S3nomiError::object_too_large_for_buffer(
+                    "Unable to reserve manifest page staging buffer",
+                ));
+            }
+        }
+        self.entries.push(entry);
+        Ok(())
+    }
+
+    pub(crate) fn for_each_ref_and_zeroize<F>(&mut self, mut f: F) -> Result<(), S3nomiError>
+    where
+        F: FnMut(&ManifestEntry) -> Result<(), S3nomiError>,
+    {
+        for idx in 0..self.entries.len() {
+            let res = f(&self.entries[idx]);
+            zeroize_manifest_entry(&mut self.entries[idx]);
+            res?;
+        }
+        self.entries.clear();
+        Ok(())
+    }
+
+    pub(crate) fn drain_into<F>(&mut self, mut f: F)
+    where
+        F: FnMut(ManifestEntry),
+    {
+        for entry in self.entries.drain(..) {
+            f(entry);
+        }
+    }
+}
+
+impl Drop for ZeroizingManifestPage {
+    fn drop(&mut self) {
+        for entry in &mut self.entries {
+            zeroize_manifest_entry(entry);
+        }
+        self.entries.clear();
+    }
+}
+
+/// Result of [`S3HttpClient::stream_bucket_manifest_pages_for_export`] (`34.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoteManifestStreamOutcome {
+    Completed,
+    /// Returned strictly on Page 0 (before any page callback is invoked) when the gateway rejects
+    /// `?format=ndjson` with HTTP `400` or `501`.
+    UnsupportedNdjsonOnFirstPage(u16),
 }

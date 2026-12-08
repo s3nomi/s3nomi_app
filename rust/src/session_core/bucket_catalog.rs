@@ -1931,6 +1931,12 @@ impl BucketCatalogStore {
                 let existing = &mut self.objects[idx];
                 if is_committed_datamap(&rec.data_map) {
                     existing.data_map = rec.data_map;
+                    existing.batch_offset = rec.batch_offset;
+                    existing.file_length = if rec.file_length > 0 {
+                        rec.file_length
+                    } else {
+                        rec.size_bytes
+                    };
                 } else if let Some((prev_size, _)) = &prev_committed {
                     if *prev_size != rec.size_bytes {
                         existing.data_map = if rec.data_map.is_empty() {
@@ -1944,15 +1950,26 @@ impl BucketCatalogStore {
                         } else {
                             rec.size_bytes
                         };
+                    } else {
+                        if rec.batch_offset > 0 {
+                            existing.batch_offset = rec.batch_offset;
+                        }
+                        if rec.file_length > 0 {
+                            existing.file_length = rec.file_length;
+                        }
                     }
-                } else if existing.data_map.is_empty() && !rec.data_map.is_empty() {
-                    existing.data_map = rec.data_map;
-                }
-                if rec.batch_offset > 0 {
-                    existing.batch_offset = rec.batch_offset;
-                }
-                if rec.file_length > 0 {
-                    existing.file_length = rec.file_length;
+                } else {
+                    if existing.data_map.is_empty() && !rec.data_map.is_empty() {
+                        existing.data_map = rec.data_map;
+                    }
+                    if rec.batch_offset > 0 {
+                        existing.batch_offset = rec.batch_offset;
+                    }
+                    if rec.file_length > 0 {
+                        existing.file_length = rec.file_length;
+                    } else if prev_size_bytes != rec.size_bytes {
+                        existing.file_length = rec.size_bytes;
+                    }
                 }
                 let size_changed = prev_size_bytes != rec.size_bytes;
                 let new_size_bytes = rec.size_bytes;
@@ -2134,13 +2151,23 @@ impl BucketCatalogStore {
                         }
                         let was_committed = is_committed_datamap(&obj.data_map);
                         obj.data_map = candidate_dm;
-                        if upd.batch_offset > 0 {
+                        let now_committed = is_committed_datamap(&obj.data_map);
+                        if now_committed {
                             obj.batch_offset = upd.batch_offset;
+                            obj.file_length = if upd.file_length > 0 {
+                                upd.file_length
+                            } else {
+                                obj.size_bytes
+                            };
+                        } else {
+                            if upd.batch_offset > 0 {
+                                obj.batch_offset = upd.batch_offset;
+                            }
+                            if upd.file_length > 0 {
+                                obj.file_length = upd.file_length;
+                            }
                         }
-                        if upd.file_length > 0 {
-                            obj.file_length = upd.file_length;
-                        }
-                        (was_committed, is_committed_datamap(&obj.data_map))
+                        (was_committed, now_committed)
                     };
                     if now_committed {
                         if !was_committed
@@ -2182,13 +2209,23 @@ impl BucketCatalogStore {
                     }
                     let was_committed = is_committed_datamap(&obj.data_map);
                     obj.data_map = candidate_dm;
-                    if upd.batch_offset > 0 {
+                    let now_committed = is_committed_datamap(&obj.data_map);
+                    if now_committed {
                         obj.batch_offset = upd.batch_offset;
+                        obj.file_length = if upd.file_length > 0 {
+                            upd.file_length
+                        } else {
+                            obj.size_bytes
+                        };
+                    } else {
+                        if upd.batch_offset > 0 {
+                            obj.batch_offset = upd.batch_offset;
+                        }
+                        if upd.file_length > 0 {
+                            obj.file_length = upd.file_length;
+                        }
                     }
-                    if upd.file_length > 0 {
-                        obj.file_length = upd.file_length;
-                    }
-                    if is_committed_datamap(&obj.data_map) {
+                    if now_committed {
                         if !was_committed
                             && is_evicted_target
                             && !local_keys.is_some_and(|keys| keys.contains(&clean_key))

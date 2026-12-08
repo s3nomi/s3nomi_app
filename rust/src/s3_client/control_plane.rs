@@ -1,11 +1,13 @@
 use super::cancel::run_cancellable_work_queue;
 use super::retry::{
-    read_bounded_utf8_lossy_checked, stream_bounded_json_checked, RetryDecision,
+    read_bounded_utf8_lossy_checked, stream_bounded_reader_checked, RetryDecision,
     DEFAULT_METRICS_TIMEOUT,
 };
 use super::types::{
-    parse_tenant_quota_headers, validate_non_empty_bucket, ManifestEntry, MultipartUploadPage,
-    MultipartUploadRecord, S3ObjectPage, S3ObjectRecord, TenantQuotaHeaders,
+    deserialize_non_negative_u64, parse_tenant_quota_headers, validate_non_empty_bucket,
+    zeroize_manifest_entry, ManifestEntry, ManifestQueryOptions, MultipartUploadPage,
+    MultipartUploadRecord, RemoteManifestStreamOutcome, S3ObjectPage, S3ObjectRecord,
+    TenantQuotaHeaders, ZeroizingManifestPage,
 };
 use super::xml::{
     parse_list_buckets_xml_with_owner, parse_list_multipart_uploads_page_xml,
@@ -14,10 +16,12 @@ use super::xml::{
 use super::S3HttpClient;
 use crate::errors::S3nomiError;
 use crate::s3_utils::{
-    bucket_list_path, bucket_manifest_path, is_empty_or_slash_only_key, is_vault_canary_key,
-    normalize_bucket_name, normalize_etag, normalize_object_key, object_path, uri_encode,
-    validate_bucket_name, validate_object_key, validate_tenant_name,
+    bucket_list_path, bucket_manifest_path, is_committed_datamap, is_empty_or_slash_only_key,
+    is_vault_canary_key, normalize_bucket_name, normalize_etag, normalize_manifest_datamap,
+    normalize_object_key, object_path, uri_encode, validate_bucket_name, validate_object_key,
+    validate_tenant_name,
 };
+use crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS;
 use reqwest::header::HeaderValue;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -537,30 +541,75 @@ impl S3HttpClient {
         Ok((buckets, resolved_quota))
     }
 
-    /// Stream-deserializes the SigV4-authenticated bucket manifest
-    /// (`GET /_s3nomi/manifest/{bucket}?versions=true`) element-by-element without buffering the
-    /// full response `String` or allocating a `Vec<ManifestEntry>` for non-matching entries (`31.1`).
+    /// Builds the canonical sorted query string for `GET /_s3nomi/manifest/{bucket}` (`34.1`).
     ///
-    /// Queries `versions=true` so `s3nomi` sets `is_latest: Some(is_first_committed && !shadowed_by_spool)`.
-    /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(init_attempt())`.
-    pub fn fold_bucket_manifest<S, Init, Fold>(
+    /// Sorts parameter keys lexicographically (`cursor`, `format`, `limit`, `prefix`, `versions`)
+    /// and RFC 3986 percent-encodes values via [`uri_encode`] so AWS SigV4 canonical query signing
+    /// matches `s3nomi`'s `authenticate_manifest_request_with_context` across all options.
+    pub(crate) fn build_manifest_query(
+        options: &ManifestQueryOptions,
+        cursor: Option<&str>,
+        format_ndjson: bool,
+    ) -> String {
+        let mut parts: Vec<(&str, String)> = Vec::with_capacity(5);
+        if let Some(cur) = cursor.filter(|c| !c.is_empty()) {
+            parts.push(("cursor", uri_encode(cur, false)));
+        }
+        if format_ndjson {
+            parts.push(("format", "ndjson".to_string()));
+        }
+        if let Some(limit) = options.page_limit.filter(|&l| l > 0) {
+            let clamped = limit.min(10_000);
+            parts.push(("limit", clamped.to_string()));
+        }
+        if let Some(prefix) = options.prefix.as_deref().filter(|p| !p.is_empty()) {
+            parts.push(("prefix", uri_encode(prefix, false)));
+        }
+        if options.versions {
+            parts.push(("versions", "true".to_string()));
+        }
+        parts.sort_by(|a, b| a.0.cmp(b.0));
+        parts
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+
+    /// Multi-page cursor-following streaming manifest folder (`31.1`, `34.1`).
+    ///
+    /// Each page runs inside its own retry-isolated `page_state` (`init_page()`), discarding
+    /// non-matching records and nested `datamap_json` trees immediately during JSON token scanning
+    /// without retaining rejected entries. Completed pages merge into `total_state` via
+    /// `merge_page`, following `x-s3nomi-has-more: true` + `x-s3nomi-next-cursor` up to
+    /// `MAX_MANIFEST_PAGES` with duplicate/empty cursor cycle guards.
+    pub fn fold_bucket_manifest_pages<Total, Page, InitTotal, InitPage, FoldPage, MergePage>(
         &self,
         bucket: &str,
-        mut init_attempt: Init,
-        mut fold_entry: Fold,
-    ) -> Result<S, S3nomiError>
+        options: &ManifestQueryOptions,
+        mut init_total: InitTotal,
+        mut init_page: InitPage,
+        mut fold_page: FoldPage,
+        mut merge_page: MergePage,
+    ) -> Result<Total, S3nomiError>
     where
-        Init: FnMut() -> S,
-        Fold: FnMut(&mut S, ManifestEntry),
+        InitTotal: FnMut() -> Total,
+        InitPage: FnMut() -> Page,
+        FoldPage: FnMut(&Total, &mut Page, ManifestEntry) -> Result<bool, S3nomiError>,
+        MergePage: FnMut(&mut Total, Page),
     {
-        struct FilteredManifestVisitor<'a, S, Fold> {
-            state: &'a mut S,
-            fold_entry: &'a mut Fold,
+        struct FilteredManifestVisitor<'a, T, P, F> {
+            total: &'a T,
+            state: &'a mut P,
+            fold_entry: &'a mut F,
+            remaining_cap: &'a mut Option<usize>,
+            reached_cap: &'a mut bool,
+            fold_err: &'a mut Option<S3nomiError>,
         }
 
-        impl<'de, S, Fold> serde::de::Visitor<'de> for FilteredManifestVisitor<'_, S, Fold>
+        impl<'de, T, P, F> serde::de::Visitor<'de> for FilteredManifestVisitor<'_, T, P, F>
         where
-            Fold: FnMut(&mut S, ManifestEntry),
+            F: FnMut(&T, &mut P, ManifestEntry) -> Result<bool, S3nomiError>,
         {
             type Value = ();
 
@@ -573,96 +622,1049 @@ impl S3HttpClient {
                 A: serde::de::SeqAccess<'de>,
             {
                 while let Some(mut entry) = seq.next_element::<ManifestEntry>()? {
+                    if *self.reached_cap {
+                        zeroize_manifest_entry(&mut entry);
+                        continue;
+                    }
+                    if let Some(0) = *self.remaining_cap {
+                        *self.reached_cap = true;
+                        zeroize_manifest_entry(&mut entry);
+                        continue;
+                    }
                     if validate_object_key(&entry.key).is_ok() {
                         let clean_key = normalize_object_key(&entry.key);
                         if clean_key.len() != entry.key.len() {
                             entry.key = clean_key.to_string();
                         }
                         entry.etag = normalize_etag(&entry.etag);
-                        (self.fold_entry)(self.state, entry);
+                        match (self.fold_entry)(self.total, self.state, entry) {
+                            Ok(true) => {
+                                if let Some(rem) = self.remaining_cap.as_mut() {
+                                    *rem = rem.saturating_sub(1);
+                                    if *rem == 0 {
+                                        *self.reached_cap = true;
+                                    }
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                let msg = err.message.clone();
+                                *self.fold_err = Some(err);
+                                return Err(serde::de::Error::custom(msg));
+                            }
+                        }
+                    } else {
+                        zeroize_manifest_entry(&mut entry);
                     }
                 }
                 Ok(())
             }
         }
 
+        const MAX_MANIFEST_PAGES: usize = 10_000;
+
         let clean_bucket = normalize_bucket_name(bucket);
         if clean_bucket.is_empty() {
+            return Ok(init_total());
+        }
+        validate_bucket_name(clean_bucket)?;
+        if options.max_items == Some(0) {
+            return Ok(init_total());
+        }
+
+        let path = bucket_manifest_path(clean_bucket);
+        let client = self.http_client()?;
+        let mut total_state = init_total();
+        let mut remaining_items = options.max_items;
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+
+        for page_idx in 0..MAX_MANIFEST_PAGES {
+            if self.is_cancelled() {
+                return Err(S3nomiError::cancelled());
+            }
+            if remaining_items == Some(0) {
+                return Ok(total_state);
+            }
+
+            let query = Self::build_manifest_query(options, cursor.as_deref(), false);
+            let url = if query.is_empty() {
+                format!("{}{}", self.endpoint, path)
+            } else {
+                format!("{}{}?{}", self.endpoint, path, query)
+            };
+            let is_first_page = page_idx == 0;
+
+            let page_outcome = self.execute_with_retry(
+                "S3 GET manifest",
+                4,
+                |_| {
+                    let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+                    client
+                        .get(&url)
+                        .headers(headers)
+                        .timeout(self.control_plane_timeout)
+                        .send()
+                },
+                |attempt, max_attempts, resp| {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let has_more = resp
+                            .headers()
+                            .get("x-s3nomi-has-more")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+                        let next_cursor = resp
+                            .headers()
+                            .get("x-s3nomi-next-cursor")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+
+                        let mut attempt_page = init_page();
+                        let fold_ref = &mut fold_page;
+                        let total_ref = &total_state;
+                        let mut visitor_rem = remaining_items;
+                        let mut visitor_capped = false;
+                        return match stream_bounded_reader_checked(
+                            resp,
+                            attempt,
+                            max_attempts,
+                            "S3 GET manifest",
+                            "Failed to read manifest response",
+                            &self.cancel_flag,
+                            |reader| {
+                                let mut fold_err: Option<S3nomiError> = None;
+                                let mut de = serde_json::Deserializer::from_reader(reader);
+                                let parse_res = serde::Deserializer::deserialize_seq(
+                                    &mut de,
+                                    FilteredManifestVisitor {
+                                        total: total_ref,
+                                        state: &mut attempt_page,
+                                        fold_entry: fold_ref,
+                                        remaining_cap: &mut visitor_rem,
+                                        reached_cap: &mut visitor_capped,
+                                        fold_err: &mut fold_err,
+                                    },
+                                );
+                                if let Some(err) = fold_err {
+                                    return Err(err);
+                                }
+                                parse_res.map_err(|e| {
+                                    S3nomiError::internal(format!(
+                                        "Failed to parse bucket manifest JSON: {e}"
+                                    ))
+                                })?;
+                                de.end().map_err(|e| {
+                                    S3nomiError::internal(format!(
+                                        "Failed to parse bucket manifest JSON: {e}"
+                                    ))
+                                })?;
+                                Ok(())
+                            },
+                        ) {
+                            RetryDecision::Done(()) => RetryDecision::Done(Some((
+                                attempt_page,
+                                visitor_rem,
+                                visitor_capped,
+                                has_more,
+                                next_cursor,
+                            ))),
+                            RetryDecision::Retry => RetryDecision::Retry,
+                            RetryDecision::Fail(err) => RetryDecision::Fail(err),
+                        };
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_lazy_missing_bucket = is_first_page
+                        && status.as_u16() == 404
+                        && (parse_s3_error_xml(&err_text)
+                            .is_some_and(|x| x.code == "NoSuchBucket")
+                            || err_text.contains("not found for tenant"));
+                    if is_lazy_missing_bucket {
+                        return RetryDecision::Done(None);
+                    }
+                    if Self::is_slow_down_response(status.as_u16(), &err_text)
+                        && attempt < max_attempts
+                    {
+                        return RetryDecision::Retry;
+                    }
+                    RetryDecision::Fail(Self::classify_s3_http_error(
+                        "S3 GET manifest",
+                        status,
+                        &err_text,
+                    ))
+                },
+            )?;
+
+            let Some((page_state, next_rem, reached_cap, has_more, next_cursor)) = page_outcome
+            else {
+                return Ok(init_total());
+            };
+
+            merge_page(&mut total_state, page_state);
+            remaining_items = next_rem;
+            if reached_cap || !has_more {
+                return Ok(total_state);
+            }
+
+            let Some(next_c) = next_cursor else {
+                return Err(S3nomiError::internal(
+                    "S3 GET manifest: x-s3nomi-has-more=true missing x-s3nomi-next-cursor header",
+                ));
+            };
+            if !seen_cursors.insert(next_c.clone()) {
+                return Err(S3nomiError::internal(format!(
+                    "S3 GET manifest returned duplicate pagination cursor '{next_c}'"
+                )));
+            }
+            cursor = Some(next_c);
+        }
+
+        Err(S3nomiError::internal(
+            "S3 GET manifest exceeded maximum page count",
+        ))
+    }
+
+    /// Stream-deserializes the SigV4-authenticated bucket manifest with explicit query/pagination
+    /// options (`34.1`). Single-page responses fold directly into `init_attempt()` with zero
+    /// intermediate vector allocation; multi-page cursor continuations stage each subsequent page
+    /// so transient per-page retries never corrupt or duplicate previously committed pages.
+    pub fn fold_bucket_manifest_with_options<S, Init, Fold>(
+        &self,
+        bucket: &str,
+        options: &ManifestQueryOptions,
+        mut init_attempt: Init,
+        mut fold_entry: Fold,
+    ) -> Result<S, S3nomiError>
+    where
+        Init: FnMut() -> S,
+        Fold: FnMut(&mut S, ManifestEntry),
+    {
+        enum PageAcc<S> {
+            Direct(S),
+            Staged(ZeroizingManifestPage),
+        }
+
+        let init_cell = std::cell::RefCell::new(&mut init_attempt);
+        let fold_cell = std::cell::RefCell::new(&mut fold_entry);
+        let on_first_page = std::cell::Cell::new(true);
+        self.fold_bucket_manifest_pages(
+            bucket,
+            options,
+            || (*init_cell.borrow_mut())(),
+            || {
+                if on_first_page.get() {
+                    PageAcc::Direct((*init_cell.borrow_mut())())
+                } else {
+                    PageAcc::Staged(ZeroizingManifestPage::new())
+                }
+            },
+            |_total, acc, entry| {
+                match acc {
+                    PageAcc::Direct(state) => (*fold_cell.borrow_mut())(state, entry),
+                    PageAcc::Staged(zpage) => zpage.try_push(entry)?,
+                }
+                Ok(true)
+            },
+            |total, page| match page {
+                PageAcc::Direct(first_state) => {
+                    *total = first_state;
+                    on_first_page.set(false);
+                }
+                PageAcc::Staged(mut entries) => {
+                    let mut f = fold_cell.borrow_mut();
+                    entries.drain_into(|entry| (*f)(total, entry));
+                }
+            },
+        )
+    }
+
+    /// Stream-deserializes the SigV4-authenticated bucket manifest
+    /// (`GET /_s3nomi/manifest/{bucket}?versions=true`, following any `x-s3nomi-has-more` /
+    /// `x-s3nomi-next-cursor` pages) element-by-element without buffering the full response
+    /// `String` or allocating a `Vec<ManifestEntry>` for non-matching entries (`31.1`, `34.1`).
+    ///
+    /// Queries `versions=true` so `s3nomi` sets `is_latest: Some(is_first_committed && !shadowed_by_spool)`.
+    /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(init_attempt())`.
+    pub fn fold_bucket_manifest<S, Init, Fold>(
+        &self,
+        bucket: &str,
+        init_attempt: Init,
+        fold_entry: Fold,
+    ) -> Result<S, S3nomiError>
+    where
+        Init: FnMut() -> S,
+        Fold: FnMut(&mut S, ManifestEntry),
+    {
+        self.fold_bucket_manifest_with_options(
+            bucket,
+            &ManifestQueryOptions::default(),
+            init_attempt,
+            fold_entry,
+        )
+    }
+
+    /// Streams the bucket manifest in NDJSON mode (`GET /_s3nomi/manifest/{bucket}?format=ndjson&...`)
+    /// over a bounded `64 KiB` `BufReader`, skipping `datamap_json` via `serde::de::IgnoredAny`
+    /// and failing closed on structured mid-stream gateway error records
+    /// (`{"type":"s3nomi:stream-error"|"s3nomi:item-error",...}`) (`34.1`).
+    ///
+    /// Also transparently accepts JSON-array `[...]` responses when talking to legacy or custom
+    /// test endpoints that ignore `?format=ndjson`.
+    pub fn fold_bucket_manifest_ndjson<S, Init, Fold>(
+        &self,
+        bucket: &str,
+        options: &ManifestQueryOptions,
+        mut init_attempt: Init,
+        mut fold_entry: Fold,
+    ) -> Result<S, S3nomiError>
+    where
+        Init: FnMut() -> S,
+        Fold: FnMut(&mut S, ManifestEntry),
+    {
+        #[derive(Debug, Default, serde::Deserialize)]
+        struct NdjsonManifestWireRecord {
+            #[serde(rename = "type", default)]
+            record_type: Option<String>,
+            #[serde(default)]
+            status: Option<u16>,
+            #[serde(default)]
+            message: Option<String>,
+            #[serde(default)]
+            key: String,
+            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+            size: u64,
+            #[serde(default)]
+            etag: String,
+            #[serde(default)]
+            datamap: String,
+            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+            batch_offset: u64,
+            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+            file_length: u64,
+            #[serde(default)]
+            created_at: String,
+            #[serde(default)]
+            version_id: Option<String>,
+            #[serde(default)]
+            is_latest: Option<bool>,
+        }
+
+        enum PageAcc<S> {
+            Direct(S),
+            Staged(ZeroizingManifestPage),
+        }
+
+        const MAX_MANIFEST_PAGES: usize = 10_000;
+
+        let clean_bucket = normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() || options.max_items == Some(0) {
             return Ok(init_attempt());
         }
         validate_bucket_name(clean_bucket)?;
         let path = bucket_manifest_path(clean_bucket);
-        let query = "versions=true";
-        let url = format!("{}{}?{}", self.endpoint, path, query);
         let client = self.http_client()?;
 
-        let state_opt = self.execute_with_retry(
-            "S3 GET manifest",
-            4,
-            |_| {
-                let headers = self.sign_request("GET", &path, query, &[], &[], None);
-                client
-                    .get(&url)
-                    .headers(headers)
-                    .timeout(self.control_plane_timeout)
-                    .send()
-            },
-            |attempt, max_attempts, resp| {
-                let status = resp.status();
-                if status.is_success() {
-                    let mut attempt_state = init_attempt();
-                    let fold_ref = &mut fold_entry;
-                    return match stream_bounded_json_checked(
-                        resp,
-                        attempt,
-                        max_attempts,
-                        "S3 GET manifest",
-                        "Failed to read manifest response",
-                        "Failed to parse bucket manifest JSON",
-                        &self.cancel_flag,
-                        |reader| {
-                            let mut de = serde_json::Deserializer::from_reader(reader);
-                            serde::Deserializer::deserialize_seq(
-                                &mut de,
-                                FilteredManifestVisitor {
-                                    state: &mut attempt_state,
-                                    fold_entry: fold_ref,
-                                },
-                            )?;
-                            de.end()?;
-                            Ok(())
-                        },
-                    ) {
-                        RetryDecision::Done(()) => RetryDecision::Done(Some(attempt_state)),
-                        RetryDecision::Retry => RetryDecision::Retry,
-                        RetryDecision::Fail(err) => RetryDecision::Fail(err),
-                    };
-                }
-                let err_text = resp.text().unwrap_or_default();
-                let is_lazy_missing_bucket = status.as_u16() == 404
-                    && (parse_s3_error_xml(&err_text).is_some_and(|x| x.code == "NoSuchBucket")
-                        || err_text.contains("not found for tenant"));
-                if is_lazy_missing_bucket {
-                    return RetryDecision::Done(None);
-                }
-                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
-                {
-                    return RetryDecision::Retry;
-                }
-                RetryDecision::Fail(Self::classify_s3_http_error(
-                    "S3 GET manifest",
-                    status,
-                    &err_text,
-                ))
-            },
-        )?;
+        let mut total_state = init_attempt();
+        let mut remaining_items = options.max_items;
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut on_first_page = true;
 
-        Ok(state_opt.unwrap_or_else(&mut init_attempt))
+        for page_idx in 0..MAX_MANIFEST_PAGES {
+            if self.is_cancelled() {
+                return Err(S3nomiError::cancelled());
+            }
+            if remaining_items == Some(0) {
+                return Ok(total_state);
+            }
+
+            let query = Self::build_manifest_query(options, cursor.as_deref(), true);
+            let url = format!("{}{}?{}", self.endpoint, path, query);
+            let is_first_page = page_idx == 0;
+
+            let page_outcome = self.execute_with_retry(
+                "S3 GET manifest (NDJSON)",
+                4,
+                |_| {
+                    let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+                    client
+                        .get(&url)
+                        .headers(headers)
+                        .header(
+                            reqwest::header::ACCEPT,
+                            reqwest::header::HeaderValue::from_static("application/x-ndjson"),
+                        )
+                        .timeout(self.control_plane_timeout)
+                        .send()
+                },
+                |attempt, max_attempts, resp| {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let has_more = resp
+                            .headers()
+                            .get("x-s3nomi-has-more")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+                        let next_cursor = resp
+                            .headers()
+                            .get("x-s3nomi-next-cursor")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+
+                        let mut attempt_page = if on_first_page {
+                            PageAcc::Direct(init_attempt())
+                        } else {
+                            PageAcc::Staged(ZeroizingManifestPage::new())
+                        };
+                        let fold_ref = &mut fold_entry;
+                        let page_cap = remaining_items;
+                        let mut accepted = 0usize;
+
+                        return match stream_bounded_reader_checked(
+                            resp,
+                            attempt,
+                            max_attempts,
+                            "S3 GET manifest (NDJSON)",
+                            "Failed to read manifest NDJSON stream",
+                            &self.cancel_flag,
+                            |buf_reader| {
+                                use std::io::BufRead;
+                                // Skip leading ASCII whitespace to detect JSON-array fallback vs NDJSON.
+                                let first_non_ws = loop {
+                                    let buf = buf_reader.fill_buf().map_err(|e| {
+                                        S3nomiError::stream_interrupted(format!(
+                                            "Failed to read manifest NDJSON stream: {e}"
+                                        ))
+                                    })?;
+                                    if buf.is_empty() {
+                                        break None;
+                                    }
+                                    let ws_len = buf
+                                        .iter()
+                                        .take_while(|b| b.is_ascii_whitespace())
+                                        .count();
+                                    if ws_len < buf.len() {
+                                        break Some(buf[ws_len]);
+                                    }
+                                    buf_reader.consume(ws_len);
+                                };
+
+                                let Some(first_byte) = first_non_ws else {
+                                    return Ok(());
+                                };
+
+                                let mut push_entry =
+                                    |acc: &mut PageAcc<S>,
+                                     entry: ManifestEntry|
+                                     -> Result<(), S3nomiError> {
+                                        match acc {
+                                            PageAcc::Direct(state) => {
+                                                fold_ref(state, entry);
+                                                Ok(())
+                                            }
+                                            PageAcc::Staged(zpage) => zpage.try_push(entry),
+                                        }
+                                    };
+
+                                if first_byte == b'[' {
+                                    struct ArrayFallbackVisitor<'a, F> {
+                                        on_entry: &'a mut F,
+                                        max_items: Option<usize>,
+                                        accepted: &'a mut usize,
+                                        push_err: &'a mut Option<S3nomiError>,
+                                    }
+                                    impl<'de, F> serde::de::Visitor<'de>
+                                        for ArrayFallbackVisitor<'_, F>
+                                    where
+                                        F: FnMut(ManifestEntry) -> Result<(), S3nomiError>,
+                                    {
+                                        type Value = ();
+                                        fn expecting(
+                                            &self,
+                                            f: &mut std::fmt::Formatter,
+                                        ) -> std::fmt::Result {
+                                            f.write_str("a JSON array of manifest entries")
+                                        }
+                                        fn visit_seq<A>(
+                                            self,
+                                            mut seq: A,
+                                        ) -> Result<Self::Value, A::Error>
+                                        where
+                                            A: serde::de::SeqAccess<'de>,
+                                        {
+                                            while let Some(mut entry) =
+                                                seq.next_element::<ManifestEntry>()?
+                                            {
+                                                if self
+                                                    .max_items
+                                                    .is_some_and(|cap| *self.accepted >= cap)
+                                                {
+                                                    zeroize_manifest_entry(&mut entry);
+                                                    continue;
+                                                }
+                                                if validate_object_key(&entry.key).is_ok() {
+                                                    let clean_key =
+                                                        normalize_object_key(&entry.key);
+                                                    if clean_key.len() != entry.key.len() {
+                                                        entry.key = clean_key.to_string();
+                                                    }
+                                                    entry.etag = normalize_etag(&entry.etag);
+                                                    if let Err(err) = (self.on_entry)(entry) {
+                                                        let msg = err.message.clone();
+                                                        *self.push_err = Some(err);
+                                                        return Err(serde::de::Error::custom(msg));
+                                                    }
+                                                    *self.accepted += 1;
+                                                } else {
+                                                    zeroize_manifest_entry(&mut entry);
+                                                }
+                                            }
+                                            Ok(())
+                                        }
+                                    }
+
+                                    let mut push_err: Option<S3nomiError> = None;
+                                    let mut on_entry =
+                                        |entry: ManifestEntry| push_entry(&mut attempt_page, entry);
+                                    let mut de = serde_json::Deserializer::from_reader(buf_reader);
+                                    let parse_res = serde::Deserializer::deserialize_seq(
+                                        &mut de,
+                                        ArrayFallbackVisitor {
+                                            on_entry: &mut on_entry,
+                                            max_items: page_cap,
+                                            accepted: &mut accepted,
+                                            push_err: &mut push_err,
+                                        },
+                                    );
+                                    if let Some(err) = push_err {
+                                        return Err(err);
+                                    }
+                                    parse_res.map_err(|e| {
+                                        S3nomiError::internal(format!(
+                                            "Failed to parse bucket manifest JSON: {e}"
+                                        ))
+                                    })?;
+                                    de.end().map_err(|e| {
+                                        S3nomiError::internal(format!(
+                                            "Failed to parse bucket manifest JSON: {e}"
+                                        ))
+                                    })?;
+                                    return Ok(());
+                                }
+
+                                let stream = serde_json::Deserializer::from_reader(buf_reader)
+                                    .into_iter::<NdjsonManifestWireRecord>();
+                                for item_res in stream {
+                                    let rec = item_res.map_err(|e| {
+                                        S3nomiError::internal(format!(
+                                            "Failed to parse bucket manifest NDJSON record: {e}"
+                                        ))
+                                    })?;
+                                    if let Some(kind) = rec.record_type.as_deref() {
+                                        let msg = rec
+                                            .message
+                                            .as_deref()
+                                            .filter(|m| !m.trim().is_empty())
+                                            .unwrap_or("Gateway aborted NDJSON manifest stream");
+                                        let detail = format!(
+                                            "S3 GET manifest NDJSON error ({kind}, status={}): {msg}",
+                                            rec.status.unwrap_or(500)
+                                        );
+                                        return Err(match rec.status {
+                                            Some(429) => S3nomiError::rate_limited(detail),
+                                            Some(401 | 403) => S3nomiError::auth_failed(detail),
+                                            _ => S3nomiError::stream_interrupted(detail),
+                                        });
+                                    }
+                                    if page_cap.is_some_and(|cap| accepted >= cap) {
+                                        continue;
+                                    }
+                                    if validate_object_key(&rec.key).is_ok() {
+                                        let clean_key = normalize_object_key(&rec.key);
+                                        let key = if clean_key.len() != rec.key.len() {
+                                            clean_key.to_string()
+                                        } else {
+                                            rec.key
+                                        };
+                                        let entry = ManifestEntry {
+                                            key,
+                                            size: rec.size,
+                                            etag: normalize_etag(&rec.etag),
+                                            datamap: rec.datamap,
+                                            batch_offset: rec.batch_offset,
+                                            file_length: rec.file_length,
+                                            created_at: rec.created_at,
+                                            version_id: rec.version_id,
+                                            is_latest: rec.is_latest,
+                                        };
+                                        push_entry(&mut attempt_page, entry)?;
+                                        accepted += 1;
+                                    }
+                                }
+                                Ok(())
+                            },
+                        ) {
+                            RetryDecision::Done(()) => {
+                                let next_rem = page_cap.map(|cap| cap.saturating_sub(accepted));
+                                let reached_cap = next_rem == Some(0);
+                                RetryDecision::Done(Some((
+                                    attempt_page,
+                                    next_rem,
+                                    reached_cap,
+                                    has_more,
+                                    next_cursor,
+                                )))
+                            }
+                            RetryDecision::Retry => RetryDecision::Retry,
+                            RetryDecision::Fail(err) => RetryDecision::Fail(err),
+                        };
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_lazy_missing_bucket = is_first_page
+                        && status.as_u16() == 404
+                        && (parse_s3_error_xml(&err_text)
+                            .is_some_and(|x| x.code == "NoSuchBucket")
+                            || err_text.contains("not found for tenant"));
+                    if is_lazy_missing_bucket {
+                        return RetryDecision::Done(None);
+                    }
+                    if Self::is_slow_down_response(status.as_u16(), &err_text)
+                        && attempt < max_attempts
+                    {
+                        return RetryDecision::Retry;
+                    }
+                    RetryDecision::Fail(Self::classify_s3_http_error(
+                        "S3 GET manifest (NDJSON)",
+                        status,
+                        &err_text,
+                    ))
+                },
+            )?;
+
+            let Some((page_acc, next_rem, reached_cap, has_more, next_cursor)) = page_outcome
+            else {
+                return Ok(init_attempt());
+            };
+
+            match page_acc {
+                PageAcc::Direct(first_state) => {
+                    total_state = first_state;
+                    on_first_page = false;
+                }
+                PageAcc::Staged(mut entries) => {
+                    entries.drain_into(|entry| fold_entry(&mut total_state, entry));
+                }
+            }
+
+            remaining_items = next_rem;
+            if reached_cap || !has_more {
+                return Ok(total_state);
+            }
+
+            let Some(next_c) = next_cursor else {
+                return Err(S3nomiError::internal(
+                    "S3 GET manifest (NDJSON): x-s3nomi-has-more=true missing x-s3nomi-next-cursor header",
+                ));
+            };
+            if !seen_cursors.insert(next_c.clone()) {
+                return Err(S3nomiError::internal(format!(
+                    "S3 GET manifest (NDJSON) returned duplicate pagination cursor '{next_c}'"
+                )));
+            }
+            cursor = Some(next_c);
+        }
+
+        Err(S3nomiError::internal(
+            "S3 GET manifest (NDJSON) exceeded maximum page count",
+        ))
     }
 
-    /// Stream-filters `GET /_s3nomi/manifest/{bucket}?versions=true` against `wanted_keys`
-    /// (`normalize_object_key`-normalized), discarding non-pending entries and historical
-    /// (`is_latest == Some(false)`) versions immediately during JSON deserialization (`31.1`).
+    /// Streams a remote bucket's manifest page-by-page (`O(1 page)` bounded zeroized staging) for
+    /// archive export (`34.1`).
+    ///
+    /// - Enforces `MAX_ACTIVE_BUCKET_OBJECTS` across pages (`options.max_items` clamped to
+    ///   `MAX_ACTIVE_BUCKET_OBJECTS`).
+    /// - Only committed (`is_committed_datamap`) non-canary entries decrement `remaining_items`,
+    ///   while uncommitted entries are still yielded to `on_committed_page` so export summaries
+    ///   accurately count `skipped_uncommitted_entries`.
+    /// - When `format_ndjson == true`, an HTTP `400` or `501` response on Page 0 (before
+    ///   `on_committed_page` has been called) returns
+    ///   [`RemoteManifestStreamOutcome::UnsupportedNdjsonOnFirstPage`] so callers can seamlessly
+    ///   retry in paginated JSON mode (`format_ndjson == false`) with zero partial bytes written.
+    pub(crate) fn stream_bucket_manifest_pages_for_export<F>(
+        &self,
+        bucket: &str,
+        options: &ManifestQueryOptions,
+        format_ndjson: bool,
+        mut on_committed_page: F,
+    ) -> Result<RemoteManifestStreamOutcome, S3nomiError>
+    where
+        F: FnMut(&mut ZeroizingManifestPage) -> Result<(), S3nomiError>,
+    {
+        #[derive(Debug, Default, serde::Deserialize)]
+        struct NdjsonExportWireRecord {
+            #[serde(rename = "type", default)]
+            record_type: Option<String>,
+            #[serde(default)]
+            status: Option<u16>,
+            #[serde(default)]
+            message: Option<String>,
+            #[serde(default)]
+            key: String,
+            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+            size: u64,
+            #[serde(default)]
+            etag: String,
+            #[serde(default)]
+            datamap: String,
+            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+            batch_offset: u64,
+            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+            file_length: u64,
+            #[serde(default)]
+            created_at: String,
+            #[serde(default)]
+            version_id: Option<String>,
+            #[serde(default)]
+            is_latest: Option<bool>,
+        }
+
+        enum PageStep {
+            MissingBucket,
+            UnsupportedNdjson(u16),
+            Page {
+                entries: ZeroizingManifestPage,
+                next_rem: usize,
+                reached_cap: bool,
+                has_more: bool,
+                next_cursor: Option<String>,
+            },
+        }
+
+        const MAX_MANIFEST_PAGES: usize = 10_000;
+
+        let clean_bucket = normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() || options.max_items == Some(0) {
+            return Ok(RemoteManifestStreamOutcome::Completed);
+        }
+        validate_bucket_name(clean_bucket)?;
+
+        let path = bucket_manifest_path(clean_bucket);
+        let client = self.http_client()?;
+        let mut remaining_committed = options
+            .max_items
+            .unwrap_or(MAX_ACTIVE_BUCKET_OBJECTS)
+            .min(MAX_ACTIVE_BUCKET_OBJECTS);
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+
+        for page_idx in 0..MAX_MANIFEST_PAGES {
+            if self.is_cancelled() {
+                return Err(S3nomiError::cancelled());
+            }
+            if remaining_committed == 0 {
+                return Ok(RemoteManifestStreamOutcome::Completed);
+            }
+
+            let query = Self::build_manifest_query(options, cursor.as_deref(), format_ndjson);
+            let url = if query.is_empty() {
+                format!("{}{}", self.endpoint, path)
+            } else {
+                format!("{}{}?{}", self.endpoint, path, query)
+            };
+            let is_first_page = page_idx == 0;
+            let op_label = if format_ndjson {
+                "S3 GET manifest (NDJSON)"
+            } else {
+                "S3 GET manifest"
+            };
+
+            let step = self.execute_with_retry(
+                op_label,
+                4,
+                |_| {
+                    let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+                    let mut req = client
+                        .get(&url)
+                        .headers(headers)
+                        .timeout(self.control_plane_timeout);
+                    if format_ndjson {
+                        req = req.header(
+                            reqwest::header::ACCEPT,
+                            HeaderValue::from_static("application/x-ndjson"),
+                        );
+                    }
+                    req.send()
+                },
+                |attempt, max_attempts, resp| {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let has_more = resp
+                            .headers()
+                            .get("x-s3nomi-has-more")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+                        let next_cursor = resp
+                            .headers()
+                            .get("x-s3nomi-next-cursor")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+
+                        let mut page_entries = ZeroizingManifestPage::new();
+                        let mut committed_accepted = 0usize;
+                        let page_cap = remaining_committed;
+
+                        return match stream_bounded_reader_checked(
+                            resp,
+                            attempt,
+                            max_attempts,
+                            op_label,
+                            "Failed to read manifest export stream",
+                            &self.cancel_flag,
+                            |buf_reader| {
+                                use std::io::BufRead;
+                                let first_non_ws = loop {
+                                    let buf = buf_reader.fill_buf().map_err(|e| {
+                                        S3nomiError::stream_interrupted(format!(
+                                            "Failed to read manifest export stream: {e}"
+                                        ))
+                                    })?;
+                                    if buf.is_empty() {
+                                        break None;
+                                    }
+                                    let ws_len = buf
+                                        .iter()
+                                        .take_while(|b| b.is_ascii_whitespace())
+                                        .count();
+                                    if ws_len < buf.len() {
+                                        break Some(buf[ws_len]);
+                                    }
+                                    buf_reader.consume(ws_len);
+                                };
+
+                                let Some(first_byte) = first_non_ws else {
+                                    return Ok(());
+                                };
+
+                                let mut stage_one =
+                                    |mut entry: ManifestEntry| -> Result<(), S3nomiError> {
+                                        if committed_accepted >= page_cap {
+                                            zeroize_manifest_entry(&mut entry);
+                                            return Ok(());
+                                        }
+                                        if entry.is_latest == Some(false)
+                                            || validate_object_key(&entry.key).is_err()
+                                        {
+                                            zeroize_manifest_entry(&mut entry);
+                                            return Ok(());
+                                        }
+                                        let clean_key = normalize_object_key(&entry.key);
+                                        if is_empty_or_slash_only_key(clean_key)
+                                            || is_vault_canary_key(clean_key)
+                                        {
+                                            zeroize_manifest_entry(&mut entry);
+                                            return Ok(());
+                                        }
+                                        if clean_key.len() != entry.key.len() {
+                                            entry.key = clean_key.to_string();
+                                        }
+                                        entry.etag = normalize_etag(&entry.etag);
+                                        if is_committed_datamap(&normalize_manifest_datamap(
+                                            &entry.datamap,
+                                        )) {
+                                            committed_accepted += 1;
+                                        }
+                                        page_entries.try_push(entry)
+                                    };
+
+                                if first_byte == b'[' {
+                                    struct ExportArrayVisitor<'a, F> {
+                                        stage_one: &'a mut F,
+                                        stage_err: &'a mut Option<S3nomiError>,
+                                    }
+                                    impl<'de, F> serde::de::Visitor<'de>
+                                        for ExportArrayVisitor<'_, F>
+                                    where
+                                        F: FnMut(ManifestEntry) -> Result<(), S3nomiError>,
+                                    {
+                                        type Value = ();
+                                        fn expecting(
+                                            &self,
+                                            f: &mut std::fmt::Formatter,
+                                        ) -> std::fmt::Result {
+                                            f.write_str("a JSON array of manifest entries")
+                                        }
+                                        fn visit_seq<A>(
+                                            self,
+                                            mut seq: A,
+                                        ) -> Result<Self::Value, A::Error>
+                                        where
+                                            A: serde::de::SeqAccess<'de>,
+                                        {
+                                            while let Some(entry) =
+                                                seq.next_element::<ManifestEntry>()?
+                                            {
+                                                if let Err(err) = (self.stage_one)(entry) {
+                                                    let msg = err.message.clone();
+                                                    *self.stage_err = Some(err);
+                                                    return Err(serde::de::Error::custom(msg));
+                                                }
+                                            }
+                                            Ok(())
+                                        }
+                                    }
+
+                                    let mut stage_err: Option<S3nomiError> = None;
+                                    let mut de = serde_json::Deserializer::from_reader(buf_reader);
+                                    let parse_res = serde::Deserializer::deserialize_seq(
+                                        &mut de,
+                                        ExportArrayVisitor {
+                                            stage_one: &mut stage_one,
+                                            stage_err: &mut stage_err,
+                                        },
+                                    );
+                                    if let Some(err) = stage_err {
+                                        return Err(err);
+                                    }
+                                    parse_res.map_err(|e| {
+                                        S3nomiError::internal(format!(
+                                            "Failed to parse bucket manifest JSON: {e}"
+                                        ))
+                                    })?;
+                                    de.end().map_err(|e| {
+                                        S3nomiError::internal(format!(
+                                            "Failed to parse bucket manifest JSON: {e}"
+                                        ))
+                                    })?;
+                                    return Ok(());
+                                }
+
+                                let stream = serde_json::Deserializer::from_reader(buf_reader)
+                                    .into_iter::<NdjsonExportWireRecord>();
+                                for item_res in stream {
+                                    let rec = item_res.map_err(|e| {
+                                        S3nomiError::internal(format!(
+                                            "Failed to parse bucket manifest NDJSON record: {e}"
+                                        ))
+                                    })?;
+                                    if let Some(kind) = rec.record_type.as_deref() {
+                                        let msg = rec
+                                            .message
+                                            .as_deref()
+                                            .filter(|m| !m.trim().is_empty())
+                                            .unwrap_or("Gateway aborted NDJSON manifest stream");
+                                        let detail = format!(
+                                            "S3 GET manifest NDJSON error ({kind}, status={}): {msg}",
+                                            rec.status.unwrap_or(500)
+                                        );
+                                        return Err(match rec.status {
+                                            Some(429) => S3nomiError::rate_limited(detail),
+                                            Some(401 | 403) => S3nomiError::auth_failed(detail),
+                                            _ => S3nomiError::stream_interrupted(detail),
+                                        });
+                                    }
+                                    stage_one(ManifestEntry {
+                                        key: rec.key,
+                                        size: rec.size,
+                                        etag: rec.etag,
+                                        datamap: rec.datamap,
+                                        batch_offset: rec.batch_offset,
+                                        file_length: rec.file_length,
+                                        created_at: rec.created_at,
+                                        version_id: rec.version_id,
+                                        is_latest: rec.is_latest,
+                                    })?;
+                                }
+                                Ok(())
+                            },
+                        ) {
+                            RetryDecision::Done(()) => {
+                                let next_rem = page_cap.saturating_sub(committed_accepted);
+                                let reached_cap = next_rem == 0;
+                                RetryDecision::Done(PageStep::Page {
+                                    entries: page_entries,
+                                    next_rem,
+                                    reached_cap,
+                                    has_more,
+                                    next_cursor,
+                                })
+                            }
+                            RetryDecision::Retry => RetryDecision::Retry,
+                            RetryDecision::Fail(err) => RetryDecision::Fail(err),
+                        };
+                    }
+
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_lazy_missing_bucket = is_first_page
+                        && status.as_u16() == 404
+                        && (parse_s3_error_xml(&err_text)
+                            .is_some_and(|x| x.code == "NoSuchBucket")
+                            || err_text.contains("not found for tenant"));
+                    if is_lazy_missing_bucket {
+                        return RetryDecision::Done(PageStep::MissingBucket);
+                    }
+                    if Self::is_slow_down_response(status.as_u16(), &err_text)
+                        && attempt < max_attempts
+                    {
+                        return RetryDecision::Retry;
+                    }
+                    if is_first_page && format_ndjson && matches!(status.as_u16(), 400 | 501) {
+                        return RetryDecision::Done(PageStep::UnsupportedNdjson(status.as_u16()));
+                    }
+                    RetryDecision::Fail(Self::classify_s3_http_error(op_label, status, &err_text))
+                },
+            )?;
+
+            match step {
+                PageStep::MissingBucket => return Ok(RemoteManifestStreamOutcome::Completed),
+                PageStep::UnsupportedNdjson(code) => {
+                    return Ok(RemoteManifestStreamOutcome::UnsupportedNdjsonOnFirstPage(
+                        code,
+                    ))
+                }
+                PageStep::Page {
+                    mut entries,
+                    next_rem,
+                    reached_cap,
+                    has_more,
+                    next_cursor,
+                } => {
+                    on_committed_page(&mut entries)?;
+                    drop(entries);
+                    remaining_committed = next_rem;
+                    if reached_cap || !has_more {
+                        return Ok(RemoteManifestStreamOutcome::Completed);
+                    }
+                    let Some(next_c) = next_cursor else {
+                        return Err(S3nomiError::internal(format!(
+                            "{op_label}: x-s3nomi-has-more=true missing x-s3nomi-next-cursor header"
+                        )));
+                    };
+                    if !seen_cursors.insert(next_c.clone()) {
+                        return Err(S3nomiError::internal(format!(
+                            "{op_label} returned duplicate pagination cursor '{next_c}'"
+                        )));
+                    }
+                    cursor = Some(next_c);
+                }
+            }
+        }
+
+        Err(S3nomiError::internal(
+            "S3 GET manifest export exceeded maximum page count",
+        ))
+    }
+
+    /// Stream-filters `GET /_s3nomi/manifest/{bucket}?versions=true` (following cursor pages)
+    /// against `wanted_keys` (`normalize_object_key`-normalized), discarding non-pending entries
+    /// and historical (`is_latest == Some(false)`) versions immediately during JSON
+    /// deserialization (`31.1`, `34.1`).
     pub fn get_bucket_manifest_for_keys(
         &self,
         bucket: &str,
@@ -676,20 +1678,117 @@ impl S3HttpClient {
         if wanted_keys.is_empty() {
             return Ok(HashMap::new());
         }
-        self.fold_bucket_manifest(
+        self.fold_bucket_manifest_pages(
             clean_bucket,
+            &ManifestQueryOptions::default(),
             || HashMap::with_capacity(wanted_keys.len()),
-            |by_key, entry| {
+            HashMap::new,
+            |_total_map, page_map, entry| {
                 if entry.is_latest == Some(false) || !wanted_keys.contains(&entry.key) {
-                    return;
+                    return Ok(false);
                 }
-                match by_key.entry(entry.key.clone()) {
+                match page_map.entry(entry.key.clone()) {
                     std::collections::hash_map::Entry::Vacant(v) => {
                         v.insert(entry);
+                        Ok(true)
                     }
                     std::collections::hash_map::Entry::Occupied(mut o) => {
                         if entry.is_latest == Some(true) && o.get().is_latest != Some(true) {
                             o.insert(entry);
+                        }
+                        Ok(false)
+                    }
+                }
+            },
+            |total_map, page_map| {
+                for (k, entry) in page_map {
+                    match total_map.entry(k) {
+                        std::collections::hash_map::Entry::Vacant(v) => {
+                            v.insert(entry);
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut o) => {
+                            if entry.is_latest == Some(true) && o.get().is_latest != Some(true) {
+                                o.insert(entry);
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    /// Fetches latest committed manifest entries scoped to `prefix` (`?prefix=...&limit=10000&versions=true`),
+    /// excluding `.s3nomi-vault-canary.v3` and uncommitted (`""` / `"spooled"`) entries, and
+    /// capping unique committed keys at `max_items.unwrap_or(MAX_ACTIVE_BUCKET_OBJECTS).min(MAX_ACTIVE_BUCKET_OBJECTS)` (`34.1`).
+    pub fn get_bucket_manifest_for_prefix(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        max_items: Option<usize>,
+    ) -> Result<HashMap<String, ManifestEntry>, S3nomiError> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() || max_items == Some(0) {
+            return Ok(HashMap::new());
+        }
+        validate_bucket_name(clean_bucket)?;
+        let effective_max = max_items
+            .unwrap_or(MAX_ACTIVE_BUCKET_OBJECTS)
+            .min(MAX_ACTIVE_BUCKET_OBJECTS);
+        let clean_prefix = normalize_object_key(prefix);
+        let options = ManifestQueryOptions {
+            prefix: if clean_prefix.is_empty() {
+                None
+            } else {
+                Some(clean_prefix.to_string())
+            },
+            versions: true,
+            page_limit: Some(10_000),
+            max_items: Some(effective_max),
+        };
+        self.fold_bucket_manifest_pages(
+            clean_bucket,
+            &options,
+            HashMap::new,
+            HashMap::new,
+            |total_map, page_map, mut entry| {
+                if entry.is_latest == Some(false)
+                    || is_empty_or_slash_only_key(&entry.key)
+                    || is_vault_canary_key(&entry.key)
+                {
+                    return Ok(false);
+                }
+                if !clean_prefix.is_empty() && !entry.key.starts_with(clean_prefix) {
+                    return Ok(false);
+                }
+                let normalized_dm = normalize_manifest_datamap(&entry.datamap);
+                if !is_committed_datamap(&normalized_dm) {
+                    return Ok(false);
+                }
+                entry.datamap = normalized_dm;
+                let already_in_total = total_map.contains_key(&entry.key);
+                match page_map.entry(entry.key.clone()) {
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        v.insert(entry);
+                        Ok(!already_in_total)
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut o) => {
+                        if entry.is_latest == Some(true) && o.get().is_latest != Some(true) {
+                            o.insert(entry);
+                        }
+                        Ok(false)
+                    }
+                }
+            },
+            |total_map, page_map| {
+                for (k, entry) in page_map {
+                    match total_map.entry(k) {
+                        std::collections::hash_map::Entry::Vacant(v) => {
+                            v.insert(entry);
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut o) => {
+                            if entry.is_latest == Some(true) && o.get().is_latest != Some(true) {
+                                o.insert(entry);
+                            }
                         }
                     }
                 }
@@ -698,13 +1797,28 @@ impl S3HttpClient {
     }
 
     /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}?versions=true`)
-    /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
+    /// returning metadata and committed `DataMap` coordinates for objects across pages, bounded at
+    /// `MAX_ACTIVE_BUCKET_OBJECTS` (`31.1`, `34.1`).
     /// Queries `versions=true` so `s3nomi` sets `is_latest: Some(is_first_committed && !shadowed_by_spool)`.
     /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
     pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, S3nomiError> {
-        self.fold_bucket_manifest(bucket, Vec::new, |entries, entry| {
-            entries.push(entry);
-        })
+        let options = ManifestQueryOptions {
+            max_items: Some(MAX_ACTIVE_BUCKET_OBJECTS),
+            ..ManifestQueryOptions::default()
+        };
+        self.fold_bucket_manifest_pages(
+            bucket,
+            &options,
+            Vec::new,
+            ZeroizingManifestPage::new,
+            |_total, page, entry| {
+                page.try_push(entry)?;
+                Ok(true)
+            },
+            |total, mut page| {
+                page.drain_into(|entry| total.push(entry));
+            },
+        )
     }
 
     /// Lists and deletes all objects in `bucket` (plus any `extra_keys` known locally).

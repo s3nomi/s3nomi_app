@@ -3074,3 +3074,128 @@ fn test_capped_bucket_uncaps_on_shrunken_resync_and_survives_lru_eviction_and_mi
     assert!(!catalog.is_active_bucket_ingest_capped());
     assert!(catalog.all_buckets_tracked());
 }
+
+#[test]
+fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_and_inactive_buckets()
+{
+    let mut catalog = BucketCatalogStore::new("b-active".into());
+    let mut quota = QuotaTracker::new();
+
+    // Seed both active (`b-active`) and inactive (`b-inactive`) buckets with a previously
+    // co-batched small object (`batch_offset = 4096`, `file_length = 320`).
+    let batched_initial = ObjectMetadata {
+        key: "report.bin".to_string(),
+        size_bytes: 320,
+        last_modified_epoch_ms: 1_000,
+        data_map: "autonomi://dm-batch-old".to_string(),
+        batch_offset: 4_096,
+        file_length: 320,
+    };
+    catalog.upsert_objects("b-active", vec![batched_initial.clone()], &mut quota);
+    catalog.upsert_objects("b-inactive", vec![batched_initial], &mut quota);
+
+    // 1. Same-size `ListObjectsV2` refresh (`data_map = "spooled"`, `batch_offset = 0`) on an
+    //    UNCHANGED committed object must preserve `batch_offset == 4096` and `autonomi://dm-batch-old`.
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        vec![ObjectMetadata {
+            key: "report.bin".to_string(),
+            size_bytes: 320,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 0,
+        }],
+        &mut quota,
+    );
+    catalog.finish_page_sync(true, false, &mut quota);
+    let preserved = catalog
+        .get_visible_object_in_bucket("b-active", "report.bin")
+        .expect("preserved active object");
+    assert_eq!(preserved.data_map, "autonomi://dm-batch-old");
+    assert_eq!(preserved.batch_offset, 4_096);
+    assert_eq!(preserved.file_length, 320);
+
+    // 2. Authoritative committed overwrite (`batch_offset = 0`) via `merge_gateway_page` resets
+    //    `batch_offset` back to `0` and updates `file_length` to the new standalone size (`900`).
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        vec![ObjectMetadata {
+            key: "report.bin".to_string(),
+            size_bytes: 900,
+            last_modified_epoch_ms: 2_000,
+            data_map: "autonomi://dm-standalone-new".to_string(),
+            batch_offset: 0,
+            file_length: 0,
+        }],
+        &mut quota,
+    );
+    catalog.finish_page_sync(true, false, &mut quota);
+    let overwritten_active = catalog
+        .get_visible_object_in_bucket("b-active", "report.bin")
+        .expect("overwritten active object");
+    assert_eq!(overwritten_active.data_map, "autonomi://dm-standalone-new");
+    assert_eq!(
+        overwritten_active.batch_offset, 0,
+        "standalone committed overwrite must reset stale nonzero batch_offset to 0"
+    );
+    assert_eq!(overwritten_active.file_length, 900);
+
+    // 3. Re-seed nonzero `batch_offset` on both active and inactive buckets and verify
+    //    `apply_datamap_updates` with `batch_offset = 0` resets both to `0`.
+    catalog.upsert_objects(
+        "b-active",
+        vec![ObjectMetadata {
+            key: "report.bin".to_string(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 3_000,
+            data_map: "spooled".to_string(),
+            batch_offset: 8_192,
+            file_length: 256,
+        }],
+        &mut quota,
+    );
+    catalog.upsert_objects(
+        "b-inactive",
+        vec![ObjectMetadata {
+            key: "report.bin".to_string(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 3_000,
+            data_map: "spooled".to_string(),
+            batch_offset: 8_192,
+            file_length: 256,
+        }],
+        &mut quota,
+    );
+
+    let standalone_update = ObjectMetadata {
+        key: "report.bin".to_string(),
+        size_bytes: 512,
+        last_modified_epoch_ms: 3_000,
+        data_map: "autonomi://dm-standalone-v3".to_string(),
+        batch_offset: 0,
+        file_length: 0,
+    };
+    assert_eq!(
+        catalog.apply_datamap_updates("b-active", vec![standalone_update.clone()], &mut quota),
+        1
+    );
+    assert_eq!(
+        catalog.apply_datamap_updates("b-inactive", vec![standalone_update], &mut quota),
+        1
+    );
+
+    let act_after = catalog
+        .get_visible_object_in_bucket("b-active", "report.bin")
+        .unwrap();
+    assert_eq!(act_after.data_map, "autonomi://dm-standalone-v3");
+    assert_eq!(act_after.batch_offset, 0);
+    assert_eq!(act_after.file_length, 512);
+
+    let inact_after = catalog
+        .get_visible_object_in_bucket("b-inactive", "report.bin")
+        .unwrap();
+    assert_eq!(inact_after.data_map, "autonomi://dm-standalone-v3");
+    assert_eq!(inact_after.batch_offset, 0);
+    assert_eq!(inact_after.file_length, 512);
+}
