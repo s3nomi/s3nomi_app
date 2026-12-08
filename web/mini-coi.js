@@ -122,6 +122,14 @@
             if (!headers.has('Cross-Origin-Resource-Policy')) {
               headers.set('Cross-Origin-Resource-Policy', 'same-origin');
             }
+            if (
+              !headers.has('Cache-Control') &&
+              /\/(pkg\/rust_lib_s3nomi_app|pkg-oob\/s3nomi_oob_wasm)(\.js|_bg\.wasm)$/.test(
+                reqUrl.pathname,
+              )
+            ) {
+              headers.set('Cache-Control', 'no-cache, must-revalidate');
+            }
             const nullBody =
               status === 101 || status === 204 || status === 205 || status === 304;
             return new Response(nullBody ? null : resp.body, {

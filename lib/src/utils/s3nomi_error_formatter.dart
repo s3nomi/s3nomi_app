@@ -50,9 +50,14 @@ abstract final class S3nomiErrorFormatter {
         }
       }
       for (final prefix in const [
+        'JavaScriptError:',
         'FormatException:',
+        'DOMException:',
+        'RangeError:',
+        'TypeError:',
         'Exception:',
         'Bad state:',
+        'Error:',
       ]) {
         if (raw.startsWith(prefix)) {
           raw = raw.substring(prefix.length).trim();

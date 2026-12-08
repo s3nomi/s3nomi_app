@@ -47,6 +47,29 @@ REQUIRED_CORE_WASM_EXPORTS = {
 }
 
 MAX_WASM_BINARY_BYTES = 3_670_016  # 3.5 MiB strict WASM binary size ceiling (29.10d)
+MAX_OOB_WASM_BINARY_BYTES = 1_258_291  # 1.2 MiB strict sidecar WASM binary size ceiling (34.3)
+
+REQUIRED_OOB_WASM_EXPORTS = {
+    "openOobRangeReader",
+    "readOobWireRange",
+    "oobReaderFileLength",
+    "closeOobRangeReader",
+    "scrubOobWebrtcCaches",
+    "s3nomi_oob_get_rust_content_hash",
+}
+
+OOB_HASH_SOURCE_PATHS = (
+    "rust/s3nomi_oob_wasm/Cargo.toml",
+    "rust/s3nomi_oob_wasm/Cargo.lock",
+    "rust/s3nomi_oob_wasm/src/lib.rs",
+    "rust/s3nomi_oob_wasm/src/error.rs",
+    "rust/s3nomi_oob_wasm/src/reader.rs",
+    "rust/s3nomi_oob_wasm/src/seeds.rs",
+    "rust/s3nomi_oob_wasm/src/wasm_api.rs",
+    "rust/patches/ant-core/Cargo.toml",
+    "rust/patches/ant-core/src/browser.rs",
+    "rust/patches/ant-core/src/browser/wasm_transport.rs",
+)
 
 FORBIDDEN_WASM_SERVER_AND_DRM_STRINGS = (
     b"src/admin_client.rs",
@@ -68,16 +91,20 @@ SNAPSHOT_TARGETS = {
     ],
     "wasm": [
         "web/pkg",
+        "web/pkg-oob",
     ],
 }
 
 PROTECTED_PREFIXES = (
     "rust/s3nomi_inspection/fallback/",
     "rust/patches/",
+    "rust/s3nomi_oob_wasm/target/",
     "lib/src/rust/",
     "rust_builder/cargokit/",
     "build/",
     "rust/target/",
+    "web/pkg/",
+    "web/pkg-oob/",
     ".dart_tool/",
 )
 
@@ -250,10 +277,33 @@ def read_sleb128_i32(buf: bytes, pos: int) -> tuple[int, int]:
             raise ValueError("Overflowing i32 SLEB128 in WASM binary")
 
 
+def compute_oob_rust_content_hash(repo_root: Path) -> int:
+    """Computes the exact signed 32-bit FNV-1a hash matching `S3NOMI_OOB_RUST_CONTENT_HASH`."""
+    h = 0x811C9DC5
+    for rel in OOB_HASH_SOURCE_PATHS:
+        src_path = repo_root / rel
+        if not src_path.is_file():
+            raise RuntimeError(f"Missing OOB WASM hash input file: {src_path}")
+        for b in src_path.read_bytes():
+            if b != 0x0D:
+                h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+        h = ((h ^ 0xFF) * 0x01000193) & 0xFFFFFFFF
+    if h >= 0x80000000:
+        h -= 0x100000000
+    return h
+
+
 def inspect_wasm_binary(
     wasm_path: Path,
-) -> tuple[int, set[str], list[tuple[str, str]], list[tuple[str, str, int, int, int | None]]]:
-    """Extracts `(frb_rust_content_hash, exported_func_names, func_imports, memory_imports)`."""
+    hash_export_name: str = "frb_get_rust_content_hash",
+) -> tuple[
+    int,
+    set[str],
+    list[tuple[str, str]],
+    list[tuple[str, str, int, int, int | None]],
+    list[tuple[int, int, int | None]],
+]:
+    """Extracts `(content_hash, exported_func_names, func_imports, memory_imports, internal_memories)`."""
     data = wasm_path.read_bytes()
     if len(data) < 8 or data[:8] != b"\x00asm\x01\x00\x00\x00":
         raise RuntimeError(f"{wasm_path} does not have a valid WebAssembly v1 header")
@@ -263,6 +313,7 @@ def inspect_wasm_binary(
     imported_funcs = 0
     func_imports: list[tuple[str, str]] = []
     memory_imports: list[tuple[str, str, int, int, int | None]] = []
+    internal_memories: list[tuple[int, int, int | None]] = []
     exported_funcs: dict[str, int] = {}
     code_section: tuple[int, int] | None = None
 
@@ -311,6 +362,15 @@ def inspect_wasm_binary(
                     _, p = read_uleb128(data, p)
                 else:
                     raise RuntimeError(f"Unsupported WASM import kind {kind} in {wasm_path}")
+        elif sec_id == 5:  # Memory section (internal memories)
+            count, p = read_uleb128(data, pos)
+            for _ in range(count):
+                flags, p = read_uleb128(data, p)
+                init_pages, p = read_uleb128(data, p)
+                max_pages = None
+                if flags & 0x01:
+                    max_pages, p = read_uleb128(data, p)
+                internal_memories.append((flags, init_pages, max_pages))
         elif sec_id == 7:  # Export section
             count, p = read_uleb128(data, pos)
             for _ in range(count):
@@ -327,22 +387,22 @@ def inspect_wasm_binary(
 
         pos = sec_end
 
-    if "frb_get_rust_content_hash" not in exported_funcs:
+    if hash_export_name not in exported_funcs:
         raise RuntimeError(
-            f"{wasm_path} does not export `frb_get_rust_content_hash`"
+            f"{wasm_path} does not export `{hash_export_name}`"
         )
     if code_section is None:
         raise RuntimeError(f"{wasm_path} is missing WASM Code section (id=10)")
 
-    target_body_idx = exported_funcs["frb_get_rust_content_hash"] - imported_funcs
+    target_body_idx = exported_funcs[hash_export_name] - imported_funcs
     if target_body_idx < 0:
-        raise RuntimeError("`frb_get_rust_content_hash` resolved to an imported function")
+        raise RuntimeError(f"`{hash_export_name}` resolved to an imported function")
 
     p, sec_end = code_section
     body_count, p = read_uleb128(data, p)
     if target_body_idx >= body_count:
         raise RuntimeError(
-            f"`frb_get_rust_content_hash` body index {target_body_idx} >= {body_count}"
+            f"`{hash_export_name}` body index {target_body_idx} >= {body_count}"
         )
 
     content_hash: int | None = None
@@ -356,21 +416,164 @@ def inspect_wasm_binary(
                 bp += 1
             if bp >= len(body) or body[bp] != 0x41:  # i32.const
                 raise RuntimeError(
-                    f"Unexpected bytecode in `frb_get_rust_content_hash`: {body.hex()}"
+                    f"Unexpected bytecode in `{hash_export_name}`: {body.hex()}"
                 )
             val, bp = read_sleb128_i32(body, bp + 1)
             if bp != len(body) - 1 or body[bp] != 0x0B:
                 raise RuntimeError(
-                    f"Unexpected trailing instructions in `frb_get_rust_content_hash`: {body.hex()}"
+                    f"Unexpected trailing instructions in `{hash_export_name}`: {body.hex()}"
                 )
             content_hash = val
             break
         p += body_len
 
     if content_hash is None:
-        raise RuntimeError(f"Failed to decode `frb_get_rust_content_hash` from {wasm_path}")
+        raise RuntimeError(f"Failed to decode `{hash_export_name}` from {wasm_path}")
 
-    return content_hash, set(exported_funcs.keys()), func_imports, memory_imports
+    return (
+        content_hash,
+        set(exported_funcs.keys()),
+        func_imports,
+        memory_imports,
+        internal_memories,
+    )
+
+
+def verify_oob_web_pkg(repo_root: Path) -> dict:
+    oob_dir = repo_root / "web/pkg-oob"
+    wasm_path = oob_dir / "s3nomi_oob_wasm_bg.wasm"
+    js_path = oob_dir / "s3nomi_oob_wasm.js"
+    pkg_json_path = oob_dir / "package.json"
+    gitignore_path = oob_dir / ".gitignore"
+
+    for required in (wasm_path, js_path, pkg_json_path):
+        if not required.is_file():
+            raise RuntimeError(
+                f"Missing required WebRTC Out-of-Band WASM sidecar artifact: {required} "
+                f"(run ./tool/build_oob_wasm.sh or ./tool/dev.sh wasm)"
+            )
+
+    if gitignore_path.exists():
+        raise RuntimeError(
+            f"Unexpected {gitignore_path} present (run ./tool/build_oob_wasm.sh to clean it)"
+        )
+
+    pkg_meta = json.loads(pkg_json_path.read_text(encoding="utf-8"))
+    expected_files = {"s3nomi_oob_wasm_bg.wasm", "s3nomi_oob_wasm.js"}
+    if not expected_files.issubset(set(pkg_meta.get("files", []))):
+        raise RuntimeError(f"{pkg_json_path} `files` field is missing expected WASM/JS entries")
+
+    js_src = js_path.read_text(encoding="utf-8")
+    if re.search(r"\bshared\s*:\s*true\b", js_src):
+        raise RuntimeError(
+            f"{js_path} must remain single-threaded and never allocate shared WebAssembly.Memory"
+        )
+    if "s3nomiIt" in js_src:
+        raise RuntimeError(
+            f"{js_path} exports test-only integration hooks (s3nomiIt*) into shipped web/pkg-oob/"
+        )
+
+    js_exports = set(
+        re.findall(r"\bexport\s+function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", js_src)
+    )
+    missing_oob_exports = sorted(REQUIRED_OOB_WASM_EXPORTS - js_exports)
+    if missing_oob_exports:
+        raise RuntimeError(
+            f"{js_path} is missing required WebRTC Out-of-Band JS export(s): "
+            f"{', '.join(missing_oob_exports)}"
+        )
+
+    wasm_raw_bytes = wasm_path.read_bytes()
+    if len(wasm_raw_bytes) > MAX_OOB_WASM_BINARY_BYTES:
+        raise RuntimeError(
+            f"{wasm_path} is {len(wasm_raw_bytes)} bytes, exceeding the 1.2 MiB "
+            f"({MAX_OOB_WASM_BINARY_BYTES} bytes) sidecar WASM size ceiling (34.3)"
+        )
+    if b"s3nomiIt" in wasm_raw_bytes:
+        raise RuntimeError(
+            f"{wasm_path} embeds test-only integration hooks (s3nomiIt*) in shipped web/pkg-oob/"
+        )
+
+    js_raw_bytes = js_src.encode("utf-8")
+    for forbidden in FORBIDDEN_WASM_SERVER_AND_DRM_STRINGS:
+        if forbidden in wasm_raw_bytes:
+            raise RuntimeError(
+                f"{wasm_path} contains forbidden server IP or retired DRM marker "
+                f"{forbidden.decode('utf-8', errors='replace')!r} (29.10d)"
+            )
+        if forbidden in js_raw_bytes:
+            raise RuntimeError(
+                f"{js_path} contains forbidden server IP or retired DRM marker "
+                f"{forbidden.decode('utf-8', errors='replace')!r} (29.10d)"
+            )
+
+    expected_oob_hash = compute_oob_rust_content_hash(repo_root)
+    (
+        oob_wasm_hash,
+        oob_wasm_exports,
+        oob_func_imports,
+        oob_memory_imports,
+        oob_internal_memories,
+    ) = inspect_wasm_binary(
+        wasm_path,
+        hash_export_name="s3nomi_oob_get_rust_content_hash",
+    )
+    if oob_wasm_hash != expected_oob_hash:
+        raise RuntimeError(
+            f"Stale OOB sidecar WASM binary in {wasm_path}: "
+            f"s3nomi_oob_get_rust_content_hash() == {oob_wasm_hash}, but current "
+            f"rust/s3nomi_oob_wasm sources hash to {expected_oob_hash} "
+            f"(re-run ./tool/build_oob_wasm.sh or ./tool/dev.sh wasm)"
+        )
+
+    if not oob_memory_imports and not oob_internal_memories:
+        raise RuntimeError(
+            f"{wasm_path} defines neither Section 2 imported memory nor Section 5 internal memory"
+        )
+    for mod_name, imp_name, flags, _, _ in oob_memory_imports:
+        if (flags & 0x02) != 0:
+            raise RuntimeError(
+                f"{wasm_path} Section 2 memory import {mod_name}.{imp_name} must remain "
+                f"single-threaded/unshared (got flags=0x{flags:02x})"
+            )
+    for flags, _, _ in oob_internal_memories:
+        if (flags & 0x02) != 0:
+            raise RuntimeError(
+                f"{wasm_path} Section 5 internal memory must remain "
+                f"single-threaded/unshared (got flags=0x{flags:02x})"
+            )
+
+    missing_oob_wasm_exports = sorted(REQUIRED_OOB_WASM_EXPORTS - oob_wasm_exports)
+    if missing_oob_wasm_exports:
+        raise RuntimeError(
+            f"{wasm_path} is missing exported WASM function(s): "
+            f"{', '.join(missing_oob_wasm_exports)}"
+        )
+
+    js_import_defs = set(
+        re.findall(r"(?:^|[,{\s])([A-Za-z_$][A-Za-z0-9_$]*)\s*:", js_src, flags=re.M)
+    )
+    missing_oob_imports = sorted(
+        f"{mod_name}.{imp_name}"
+        for mod_name, imp_name in oob_func_imports
+        if imp_name not in js_import_defs
+    )
+    if missing_oob_imports:
+        raise RuntimeError(
+            f"{js_path} is missing WASM Section 2 function import shim(s) required by "
+            f"{wasm_path}: {', '.join(missing_oob_imports)} (re-run ./tool/build_oob_wasm.sh)"
+        )
+
+    oob_wbg_stems = sorted(
+        {normalize_wbg_import_stem(imp_name) for _, imp_name in oob_func_imports}
+    )
+
+    return {
+        "rust_content_hash": oob_wasm_hash,
+        "js_exports": sorted(js_exports),
+        "wbg_import_stems": oob_wbg_stems,
+        "package_json": pkg_meta,
+    }
 
 
 def verify_web_pkg(
@@ -457,7 +660,7 @@ def verify_web_pkg(
                 f"{forbidden.decode('utf-8', errors='replace')!r} (29.10d)"
             )
 
-    wasm_hash, wasm_exports, func_imports, memory_imports = inspect_wasm_binary(wasm_path)
+    wasm_hash, wasm_exports, func_imports, memory_imports, _ = inspect_wasm_binary(wasm_path)
     if wasm_hash != expected_hash:
         raise RuntimeError(
             f"Stale WASM binary in {wasm_path}: frb_get_rust_content_hash() == {wasm_hash}, "
@@ -499,13 +702,15 @@ def verify_web_pkg(
 
     wbg_import_stems = sorted({normalize_wbg_import_stem(imp_name) for _, imp_name in func_imports})
 
-    manifest = {
+    manifest: dict = {
         "rust_content_hash": wasm_hash,
         "js_exports": sorted(js_exports),
         "declared_web_externals": sorted(declared_web_externals),
         "wbg_import_stems": wbg_import_stems,
         "package_json": pkg_meta,
     }
+    if (repo_root / "rust/s3nomi_oob_wasm").is_dir() or (repo_root / "web/pkg-oob").exists():
+        manifest["oob_pkg"] = verify_oob_web_pkg(repo_root)
 
     if save_manifest is not None:
         save_manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -839,8 +1044,10 @@ def build_synthetic_wasm(
     func_imports: list[str] | None = None,
     mem_flags: int = 0x03,
     mem_max: int = 4096,
+    hash_export_name: str = "frb_get_rust_content_hash",
+    use_internal_memory: bool = False,
 ) -> bytes:
-    """Constructs a minimal valid WASM binary with configurable Section 2 imports & Section 7 exports."""
+    """Constructs a minimal valid WASM binary with configurable Section 2/5 memory & Section 7 exports."""
     if func_imports is None:
         func_imports = ["__wbg_new_1dbf7428bba60a42", "__wbindgen_object_drop_ref"]
 
@@ -864,25 +1071,36 @@ def build_synthetic_wasm(
             + b"\x00"
             + encode_uleb128(1)
         )
-    mem_name = b"memory"
-    imp_mem = (
-        encode_uleb128(len(mod_bytes))
-        + mod_bytes
-        + encode_uleb128(len(mem_name))
-        + mem_name
-        + b"\x02"
-        + encode_uleb128(mem_flags)
-        + encode_uleb128(38)
-        + (encode_uleb128(mem_max) if (mem_flags & 0x01) else b"")
-    )
-    import_payload = encode_uleb128(len(func_imports) + 1) + bytes(imp_entries) + imp_mem
+    if use_internal_memory:
+        import_payload = encode_uleb128(len(func_imports)) + bytes(imp_entries)
+        mem_sec_payload = (
+            encode_uleb128(1)
+            + encode_uleb128(mem_flags)
+            + encode_uleb128(17)
+            + (encode_uleb128(mem_max) if (mem_flags & 0x01) else b"")
+        )
+        mem_section_bytes = section(5, mem_sec_payload)
+    else:
+        mem_name = b"memory"
+        imp_mem = (
+            encode_uleb128(len(mod_bytes))
+            + mod_bytes
+            + encode_uleb128(len(mem_name))
+            + mem_name
+            + b"\x02"
+            + encode_uleb128(mem_flags)
+            + encode_uleb128(38)
+            + (encode_uleb128(mem_max) if (mem_flags & 0x01) else b"")
+        )
+        import_payload = encode_uleb128(len(func_imports) + 1) + bytes(imp_entries) + imp_mem
+        mem_section_bytes = b""
 
     fn_count = 1 + len(extra_exports)
     func_payload = encode_uleb128(fn_count) + b"\x00" + (b"\x01" * len(extra_exports))
 
     base_fn_idx = len(func_imports)
     exports_buf = bytearray(encode_uleb128(fn_count))
-    first_name = b"frb_get_rust_content_hash"
+    first_name = hash_export_name.encode("utf-8")
     exports_buf += (
         encode_uleb128(len(first_name))
         + first_name
@@ -910,6 +1128,7 @@ def build_synthetic_wasm(
         + section(1, type_payload)
         + section(2, import_payload)
         + section(3, func_payload)
+        + mem_section_bytes
         + section(7, bytes(exports_buf))
         + section(10, bytes(code_buf))
     )
@@ -927,6 +1146,9 @@ def run_self_tests(repo_root: Path) -> None:
     assert is_protected_fmt_path("./rust/s3nomi_inspection/fallback/inspection.rs")
     assert is_protected_fmt_path("rust/patches/bincode/src/lib.rs")
     assert is_protected_fmt_path("./rust/patches/curve25519-dalek/src/lib.rs")
+    assert is_protected_fmt_path("rust/s3nomi_oob_wasm/target/debug/build/out.rs")
+    assert is_protected_fmt_path("web/pkg-oob/s3nomi_oob_wasm.js")
+    assert not is_protected_fmt_path("rust/s3nomi_oob_wasm/src/lib.rs")
     assert is_protected_fmt_path("lib/src/rust/api/client/session.dart")
     assert is_protected_fmt_path("lib/src/l10n/app_localizations.dart")
     assert is_protected_fmt_path("lib/src/l10n/app_localizations_es.dart")
@@ -1108,6 +1330,121 @@ def run_self_tests(repo_root: Path) -> None:
                 raise AssertionError("Expected RuntimeError on unparseable external getter")
             except RuntimeError as exc:
                 assert "Failed to parse `external` declaration" in str(exc)
+
+    # 2h. Verify `verify_oob_web_pkg` positive & negative checks (< 1.2 MiB, Section 5 unshared memory,
+    #     Section 2 `__wbg_*` JS import parity, `s3nomi_oob_get_rust_content_hash` source-freshness, no test hooks).
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        oob = root / "web/pkg-oob"
+        oob.mkdir(parents=True)
+        for idx, rel in enumerate(OOB_HASH_SOURCE_PATHS):
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"// synthetic source {idx}: {rel}\n", encoding="utf-8")
+        expected_oob_hash = compute_oob_rust_content_hash(root)
+        oob_extra_exports = sorted(
+            REQUIRED_OOB_WASM_EXPORTS - {"s3nomi_oob_get_rust_content_hash"}
+        )
+        oob_imports = ["__wbg_new_1dbf7428bba60a42", "__wbindgen_object_drop_ref"]
+        valid_oob_js = "\n".join(
+            [f"export function {fn}() {{}}" for fn in sorted(REQUIRED_OOB_WASM_EXPORTS)]
+            + [
+                "function __wbg_get_imports() {",
+                "    return {",
+                *(f"        {imp}: function() {{}}," for imp in oob_imports),
+                "    };",
+                "}",
+            ]
+        )
+        valid_oob_wasm = build_synthetic_wasm(
+            expected_oob_hash,
+            oob_extra_exports,
+            func_imports=oob_imports,
+            mem_flags=0x00,
+            hash_export_name="s3nomi_oob_get_rust_content_hash",
+            use_internal_memory=True,
+        )
+        (oob / "s3nomi_oob_wasm.js").write_text(valid_oob_js, encoding="utf-8")
+        (oob / "s3nomi_oob_wasm_bg.wasm").write_bytes(valid_oob_wasm)
+        (oob / "package.json").write_text(
+            json.dumps({
+                "name": "s3nomi_oob_wasm",
+                "files": ["s3nomi_oob_wasm_bg.wasm", "s3nomi_oob_wasm.js"],
+            }),
+            encoding="utf-8",
+        )
+        verify_oob_web_pkg(root)
+
+        # Negative: editing `rust/s3nomi_oob_wasm/src/reader.rs` without rebuilding fails closed.
+        reader_rs = root / "rust/s3nomi_oob_wasm/src/reader.rs"
+        orig_reader = reader_rs.read_text(encoding="utf-8")
+        reader_rs.write_text(orig_reader + "// unbuilt change\n", encoding="utf-8")
+        try:
+            verify_oob_web_pkg(root)
+            raise AssertionError("Expected RuntimeError on stale web/pkg-oob WASM source hash")
+        except RuntimeError as exc:
+            assert "Stale OOB sidecar WASM binary" in str(exc)
+        reader_rs.write_text(orig_reader, encoding="utf-8")
+
+        # Negative: shared Section 5 internal memory (`flags=0x03`) fails closed at WASM binary level.
+        (oob / "s3nomi_oob_wasm_bg.wasm").write_bytes(
+            build_synthetic_wasm(
+                expected_oob_hash,
+                oob_extra_exports,
+                func_imports=oob_imports,
+                mem_flags=0x03,
+                mem_max=256,
+                hash_export_name="s3nomi_oob_get_rust_content_hash",
+                use_internal_memory=True,
+            )
+        )
+        try:
+            verify_oob_web_pkg(root)
+            raise AssertionError("Expected RuntimeError on shared Section 5 WASM memory")
+        except RuntimeError as exc:
+            assert "single-threaded/unshared" in str(exc)
+        (oob / "s3nomi_oob_wasm_bg.wasm").write_bytes(valid_oob_wasm)
+
+        # Negative: missing WASM Section 2 function import shim in JS fails closed.
+        (oob / "s3nomi_oob_wasm_bg.wasm").write_bytes(
+            build_synthetic_wasm(
+                expected_oob_hash,
+                oob_extra_exports,
+                func_imports=oob_imports + ["__wbg_missing_oob_shim_1122334455667788"],
+                mem_flags=0x00,
+                hash_export_name="s3nomi_oob_get_rust_content_hash",
+                use_internal_memory=True,
+            )
+        )
+        try:
+            verify_oob_web_pkg(root)
+            raise AssertionError("Expected RuntimeError on missing OOB JS wbg import shim")
+        except RuntimeError as exc:
+            assert "__wbg_missing_oob_shim_1122334455667788" in str(exc)
+        (oob / "s3nomi_oob_wasm_bg.wasm").write_bytes(valid_oob_wasm)
+
+        # Negative: shared:true in sidecar JS fails closed.
+        (oob / "s3nomi_oob_wasm.js").write_text(
+            valid_oob_js + "\nnew WebAssembly.Memory({initial:17,shared:true});\n",
+            encoding="utf-8",
+        )
+        try:
+            verify_oob_web_pkg(root)
+            raise AssertionError("Expected RuntimeError on shared:true in web/pkg-oob")
+        except RuntimeError as exc:
+            assert "single-threaded" in str(exc)
+
+        # Negative: leaked s3nomiIt test hook fails closed.
+        (oob / "s3nomi_oob_wasm.js").write_text(
+            valid_oob_js + "\nexport function s3nomiItResetMockStore() {}\n",
+            encoding="utf-8",
+        )
+        try:
+            verify_oob_web_pkg(root)
+            raise AssertionError("Expected RuntimeError on s3nomiIt hook in web/pkg-oob")
+        except RuntimeError as exc:
+            assert "s3nomiIt" in str(exc)
+        (oob / "s3nomi_oob_wasm.js").write_text(valid_oob_js, encoding="utf-8")
 
     # 3. Snapshot take + diff + atomic `restore_snapshot` (including exact `mtime_ns` preservation).
     with tempfile.TemporaryDirectory() as tmp:
@@ -1459,9 +1796,17 @@ cmd_quick() {
 cmd_rust() {
   echo "==> [1/2] Running Rust workspace unit tests (cargo test --workspace --locked)..."
   (cd "${REPO_ROOT}/rust" && cargo test --workspace --locked "$@")
+  if [[ $# -eq 0 ]]; then
+    echo "==> [1b/2] Running standalone s3nomi_oob_wasm unit tests..."
+    (cd "${REPO_ROOT}/rust/s3nomi_oob_wasm" && cargo test --locked)
+  fi
 
   echo "==> [2/2] Running Rust workspace clippy (cargo clippy --workspace --all-targets --locked -- -D warnings)..."
   (cd "${REPO_ROOT}/rust" && cargo clippy --workspace --all-targets --locked -- -D warnings)
+  if [[ $# -eq 0 ]]; then
+    echo "==> [2b/2] Running standalone s3nomi_oob_wasm clippy..."
+    (cd "${REPO_ROOT}/rust/s3nomi_oob_wasm" && cargo clippy --all-targets --locked -- -D warnings)
+  fi
 }
 
 cmd_codegen() {
@@ -1571,15 +1916,20 @@ cmd_wasm() {
       exit 1
     fi
 
+    if ! ./tool/build_oob_wasm.sh; then
+      restore_active_snapshot
+      exit 1
+    fi
+
     if ! cmd_verify_web_pkg --compare-manifest "${manifest_path}"; then
       restore_active_snapshot
       exit 1
     fi
 
-    # Rebuild the test-only `--cfg s3nomi_it_hooks` artifact fresh from source and run
-    # the real-artifact Node integration test, so `cmd_wasm --check` (and therefore CI
-    # `wasm-verification`) always exercises the CURRENT compiled streaming/ceiling paths
-    # regardless of whether `flutter test` runs afterwards (`32.1`).
+    # Rebuild the test-only `--cfg s3nomi_it_hooks` artifacts fresh from source and run
+    # the real-artifact Node integration tests, so `cmd_wasm --check` (and therefore CI
+    # `wasm-verification`) always exercises the CURRENT compiled streaming/ceiling/OOB paths
+    # regardless of whether `flutter test` runs afterwards (`32.1`, `34.3`).
     if ! ./tool/build_web_wasm_it.sh; then
       restore_active_snapshot
       exit 1
@@ -1588,14 +1938,24 @@ cmd_wasm() {
       restore_active_snapshot
       exit 1
     fi
+    if ! ./tool/build_oob_wasm_it.sh; then
+      restore_active_snapshot
+      exit 1
+    fi
+    if ! node test/web/wasm_oob_range_it.mjs; then
+      restore_active_snapshot
+      exit 1
+    fi
 
-    # Restore original `web/pkg/` after non-destructive `--check` verification so
-    # standalone/nightly builds never dirty `git status` on clean checkouts.
+    # Restore original `web/pkg/` and `web/pkg-oob/` after non-destructive `--check` verification
+    # so standalone/nightly builds never dirty `git status` on clean checkouts.
     restore_active_snapshot
   else
     ./tool/build_web_wasm.sh
+    ./tool/build_oob_wasm.sh
     cmd_verify_web_pkg
     ./tool/build_web_wasm_it.sh
+    ./tool/build_oob_wasm_it.sh
   fi
 }
 
@@ -1606,6 +1966,7 @@ cmd_wasm_it() {
     exit 2
   fi
   ./tool/build_web_wasm_it.sh
+  ./tool/build_oob_wasm_it.sh
 }
 
 cmd_fmt() {
@@ -1683,6 +2044,13 @@ cmd_ci() {
       --locked \
       --target-dir "${hermetic_target_dir}"
   )
+  (
+    cd "${REPO_ROOT}/rust/s3nomi_oob_wasm"
+    S3NOMI_DIR=/nonexistent/s3nomi cargo check \
+      --all-targets \
+      --locked \
+      --target-dir "${hermetic_target_dir}_oob"
+  )
   local frb_sha_after
   frb_sha_after="$(run_py_helper "sha256" "${REPO_ROOT}/rust/src/frb_generated.rs")"
   if [[ "${frb_sha_before}" != "${frb_sha_after}" ]]; then
@@ -1696,19 +2064,21 @@ cmd_ci() {
   echo "==> [CI 4/7] Auditing Cargo.lock against RustSec Advisory Database..."
   if [[ "${S3NOMI_OFFLINE:-0}" == "1" || "${S3NOMI_OFFLINE:-}" == "true" ]]; then
     (cd "${REPO_ROOT}/rust" && cargo audit --no-fetch --stale)
+    (cd "${REPO_ROOT}/rust/s3nomi_oob_wasm" && cargo audit --no-fetch --stale)
   else
     (cd "${REPO_ROOT}/rust" && cargo audit)
+    (cd "${REPO_ROOT}/rust/s3nomi_oob_wasm" && cargo audit)
   fi
 
   if [[ "${skip_wasm}" -eq 1 ]]; then
     echo "==> [CI 5/7] Skipping full WASM compilation (--skip-wasm / S3NOMI_SKIP_WASM=1); ABI parity already verified."
   else
-    echo "==> [CI 5/7] Building & verifying 256 MiB threaded WebAssembly bundle..."
+    echo "==> [CI 5/7] Building & verifying 256 MiB threaded WASM + <1.2 MiB WebRTC OOB sidecar bundles..."
     cmd_wasm --check
-    # Rebuild the test-only `--cfg s3nomi_it_hooks` artifact fresh from source so the
-    # real-artifact Node integration test in step 7 exercises current code, not a
-    # potentially stale committed `test/web/pkg-it/` copy (`32.1`).
+    # Rebuild the test-only `--cfg s3nomi_it_hooks` artifacts fresh from source so the
+    # real-artifact Node integration tests in step 7 exercise current code (`32.1`, `34.3`).
     ./tool/build_web_wasm_it.sh
+    ./tool/build_oob_wasm_it.sh
   fi
 
   echo "==> [CI 6/7] Building locked dev-ffi native library & running flutter analyze..."

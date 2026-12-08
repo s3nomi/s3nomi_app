@@ -1,0 +1,65 @@
+[package]
+name = "s3nomi_oob_wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone single-threaded WebRTC Direct Autonomi out-of-band range reader sidecar for S3nomi Web Vault (34.3)"
+license = "LicenseRef-Proprietary"
+publish = false
+
+# Standalone workspace intentionally isolated from `rust/Cargo.toml` so `flutter_rust_bridge_codegen`
+# and FRB's `+atomics` / `--shared-memory` 256 MiB threaded WASM flags never touch this sidecar.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(s3nomi_it_hooks)'] }
+
+[dependencies]
+ant-core = { version = "0.14.0", default-features = false, features = ["browser-wasm"] }
+blake3 = "1"
+bytes = "1"
+futures-channel = "0.3"
+futures-util = "0.3"
+gloo-timers = { version = "0.3", features = ["futures"] }
+hex = "0.4"
+js-sys = "0.3"
+lru = "0.16"
+self_encryption = "0.36.2"
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["AbortSignal", "Event"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[dev-dependencies]
+futures = "0.3"
+
+[patch.crates-io]
+ant-core = { path = "../patches/ant-core" }
+atomic-polyfill = { path = "../patches/atomic-polyfill" }
+bincode = { path = "../patches/bincode" }
+derivative = { path = "../patches/derivative" }
+paste = { path = "../patches/paste" }
+pin-utils = { path = "../patches/pin-utils" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+overflow-checks = true
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+    "-Oz",
+    "--enable-bulk-memory",
+    "--enable-bulk-memory-opt",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+]

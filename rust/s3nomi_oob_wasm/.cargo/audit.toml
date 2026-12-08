@@ -1,0 +1,31 @@
+# cargo-audit configuration for standalone s3nomi_oob_wasm sidecar (`34.3`)
+#
+# Mirrors `rust/.cargo/audit.toml` (`34.2`) for upstream major-SemVer-locked transitive
+# dependencies in `ant-core 0.14.0` / `ant-protocol 5.0.1` (`browser-wasm` read-only WebRTC
+# Direct client; zero EVM wallets or transaction signing).
+
+[advisories]
+ignore = [
+    # crypto-bigint v0.5.5: Transitive via k256 v0.13.4 <- alloy-* <- evmlib v0.10.0 <- ant-protocol v5.0.1.
+    # Read-only WebRTC Direct client never holds EVM private keys or signs secp256k1 transactions.
+    "RUSTSEC-2026-0387",
+
+    # lru v0.16.4 (unsound warning): Transitive via ant-core v0.14.0; requires a panicking Clone/Drop
+    # implementation during LruCache::pop() (`panic = "abort"` in WASM release profile).
+    "RUSTSEC-2026-0253",
+
+    # chrono v0.4.45 (unmaintained warning): Transitive via evmlib / ant-protocol v5.0.1;
+    # 0.4.45 is the latest release on crates.io with no vulnerability.
+    "RUSTSEC-2026-0543",
+
+    # heapless v0.7.17 (unsound warnings): Transitive via postcard v1.1.3 <- ant-protocol v5.0.1 / saorsa-pqc v0.5.2.
+    "RUSTSEC-2026-0574",
+    "RUSTSEC-2026-0575",
+    "RUSTSEC-2026-0576",
+    "RUSTSEC-2026-0577",
+    "RUSTSEC-2026-0578",
+    "RUSTSEC-2026-0579",
+    "RUSTSEC-2026-0580",
+    "RUSTSEC-2026-0581",
+    "RUSTSEC-2026-0582",
+]

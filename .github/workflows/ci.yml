@@ -43,20 +43,25 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "rust -> target"
+          workspaces: |
+            rust -> target
+            rust/s3nomi_oob_wasm -> target
 
       - name: Verify hermetic standalone build & tracked source immutability
         run: |
           (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --workspace --all-targets --locked)
+          (cd rust/s3nomi_oob_wasm && S3NOMI_DIR=/nonexistent/s3nomi cargo check --all-targets --locked)
           git diff --exit-code rust/src/frb_generated.rs
 
       - name: Run Rust unit tests
-        working-directory: rust
-        run: cargo test --workspace --locked
+        run: |
+          (cd rust && cargo test --workspace --locked)
+          (cd rust/s3nomi_oob_wasm && cargo test --locked)
 
       - name: Run cargo clippy
-        working-directory: rust
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          (cd rust && cargo clippy --workspace --all-targets --locked -- -D warnings)
+          (cd rust/s3nomi_oob_wasm && cargo clippy --all-targets --locked -- -D warnings)
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@v2
@@ -64,8 +69,9 @@ jobs:
           tool: cargo-audit
 
       - name: Audit Cargo.lock dependencies against RustSec Advisory Database
-        working-directory: rust
-        run: cargo audit
+        run: |
+          (cd rust && cargo audit)
+          (cd rust/s3nomi_oob_wasm && cargo audit)
 
   wasm-verification:
     name: WebAssembly Bundle & Bridge Freshness
@@ -91,7 +97,9 @@ jobs:
       - name: Cache Cargo registry and WASM build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "rust -> target"
+          workspaces: |
+            rust -> target
+            rust/s3nomi_oob_wasm -> target
           key: wasm-nightly-${{ steps.rust-wasm-toolchains.outputs.nightly_hash }}
 
       - name: Set up Flutter SDK
@@ -131,12 +139,15 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- rust/src/frb_generated.rs lib/src/rust/)"
           ./tool/dev.sh verify-web-pkg --save-manifest "${RUNNER_TEMP}/committed_web_pkg.manifest"
 
-      - name: Build & verify 256 MiB-bounded threaded WebAssembly bundle
+      - name: Build & verify 256 MiB-bounded threaded WebAssembly bundle & <1.2 MiB WebRTC OOB sidecar
         run: |
           ./tool/build_web_wasm.sh
+          ./tool/build_oob_wasm.sh
           test -f web/pkg/rust_lib_s3nomi_app_bg.wasm
           test -f web/pkg/rust_lib_s3nomi_app.js
-          git diff --exit-code web/pkg/package.json
+          test -f web/pkg-oob/s3nomi_oob_wasm_bg.wasm
+          test -f web/pkg-oob/s3nomi_oob_wasm.js
+          git diff --exit-code web/pkg/package.json web/pkg-oob/package.json
           ./tool/dev.sh verify-web-pkg --compare-manifest "${RUNNER_TEMP}/committed_web_pkg.manifest"
 
       - name: Set up Node.js for real-artifact WASM integration test
@@ -144,10 +155,12 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Build test-only WASM artifact & run real-artifact XHR streaming integration test
+      - name: Build test-only WASM artifacts & run real-artifact XHR + WebRTC OOB integration tests
         run: |
           ./tool/build_web_wasm_it.sh
           node test/web/wasm_xhr_stream_it.mjs
+          ./tool/build_oob_wasm_it.sh
+          node test/web/wasm_oob_range_it.mjs
 
       - name: Upload verified WebAssembly package artifact
         uses: actions/upload-artifact@v4
@@ -157,6 +170,17 @@ jobs:
             web/pkg/rust_lib_s3nomi_app_bg.wasm
             web/pkg/rust_lib_s3nomi_app.js
             web/pkg/package.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload verified WebRTC Out-of-Band WebAssembly sidecar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-oob-wasm-pkg
+          path: |
+            web/pkg-oob/s3nomi_oob_wasm_bg.wasm
+            web/pkg-oob/s3nomi_oob_wasm.js
+            web/pkg-oob/package.json
           if-no-files-found: error
           retention-days: 1
 
@@ -284,6 +308,13 @@ jobs:
           name: web-wasm-pkg
           path: web/pkg
 
+      - name: Download verified WebRTC Out-of-Band WebAssembly sidecar artifact
+        if: matrix.target == 'web'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-oob-wasm-pkg
+          path: web/pkg-oob
+
       - name: Execute release smoke build (${{ matrix.target }})
         shell: bash
         run: ${{ matrix.build_cmd }}
@@ -294,5 +325,7 @@ jobs:
           test -f build/web/flutter_service_worker.js
           test -f build/web/mini-coi.js
           test -f build/web/pkg/rust_lib_s3nomi_app_bg.wasm
+          test -f build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
           grep -Eq "maximum:[[:space:]]*4096[^0-9]" build/web/pkg/rust_lib_s3nomi_app.js
           cmp -s web/pkg/rust_lib_s3nomi_app_bg.wasm build/web/pkg/rust_lib_s3nomi_app_bg.wasm
+          cmp -s web/pkg-oob/s3nomi_oob_wasm_bg.wasm build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm

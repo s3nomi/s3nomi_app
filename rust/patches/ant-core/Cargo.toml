@@ -1,0 +1,84 @@
+[package]
+edition = "2021"
+name = "ant-core"
+version = "0.14.0"
+description = "Read-only browser-wasm profile of ant-core 0.14.0 for s3nomi_oob_wasm (34.3)"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["browser-wasm"]
+browser-wasm = [
+    "dep:console_error_panic_hook",
+    "dep:futures-channel",
+    "dep:gloo-timers",
+    "dep:js-sys",
+    "dep:serde-wasm-bindgen",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]
+browser-wasm-exports = ["browser-wasm"]
+native = []
+devnet = []
+test-utils = []
+
+[lib]
+name = "ant_core"
+crate-type = ["rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+ant-protocol = { version = "5.0.1", default-features = false, features = ["rpc"] }
+async-trait = "0.1"
+base64 = "0.22"
+blake3 = "1"
+bytes = "1"
+futures = "0.3"
+futures-channel = { version = "0.3", optional = true }
+futures-core = "0.3"
+futures-util = "0.3"
+gloo-timers = { version = "0.3", features = ["futures"], optional = true }
+hex = "0.4"
+js-sys = { version = "0.3", optional = true }
+lru = "0.16"
+rand = "0.8"
+rmp-serde = "1"
+saorsa-transport = { version = "0.38.2", default-features = false, features = ["webrtc"] }
+self_encryption = "0.36.2"
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+serde_bytes = "0.11"
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "macros"] }
+tracing = "0.1"
+unicode-normalization = "0.1"
+url = "2"
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "AbortSignal",
+    "Event",
+    "MessageEvent",
+    "RtcConfiguration",
+    "RtcDataChannel",
+    "RtcDataChannelInit",
+    "RtcDataChannelState",
+    "RtcDataChannelType",
+    "RtcIceConnectionState",
+    "RtcIceGatheringState",
+    "RtcPeerConnection",
+    "RtcPeerConnectionState",
+    "RtcSdpType",
+    "RtcSessionDescription",
+    "RtcSessionDescriptionInit",
+    "WritableStream",
+    "WritableStreamDefaultWriter",
+] }
+web-time = "1.1"
+xor_name = "5"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = { version = "0.1", optional = true }
+getrandom = { version = "0.2", features = ["js"] }

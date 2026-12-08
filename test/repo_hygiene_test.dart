@@ -77,6 +77,190 @@ import 'support/s3_mock_models.dart';
   return null;
 }
 
+const List<String> _kOobHashSourcePaths = <String>[
+  'rust/s3nomi_oob_wasm/Cargo.toml',
+  'rust/s3nomi_oob_wasm/Cargo.lock',
+  'rust/s3nomi_oob_wasm/src/lib.rs',
+  'rust/s3nomi_oob_wasm/src/error.rs',
+  'rust/s3nomi_oob_wasm/src/reader.rs',
+  'rust/s3nomi_oob_wasm/src/seeds.rs',
+  'rust/s3nomi_oob_wasm/src/wasm_api.rs',
+  'rust/patches/ant-core/Cargo.toml',
+  'rust/patches/ant-core/src/browser.rs',
+  'rust/patches/ant-core/src/browser/wasm_transport.rs',
+];
+
+int _computeExpectedOobRustContentHash() {
+  int h = 0x811c9dc5;
+  for (final rel in _kOobHashSourcePaths) {
+    final bytes = File(rel).readAsBytesSync();
+    for (final b in bytes) {
+      if (b != 0x0d) {
+        h = ((h ^ b) * 0x01000193) & 0xffffffff;
+      }
+    }
+    h = ((h ^ 0xff) * 0x01000193) & 0xffffffff;
+  }
+  return h >= 0x80000000 ? h - 0x100000000 : h;
+}
+
+({
+  int contentHash,
+  Set<String> exportedFuncs,
+  List<String> importedFuncs,
+  List<int> memoryFlags,
+})
+_inspectOobWasmBinary(Uint8List wasmBytes) {
+  expect(wasmBytes.length, greaterThanOrEqualTo(8));
+  expect(
+    wasmBytes.sublist(0, 8),
+    equals(<int>[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+  );
+
+  int offset = 8;
+  int readUleb128() {
+    int result = 0;
+    int shift = 0;
+    while (offset < wasmBytes.length) {
+      final byte = wasmBytes[offset++];
+      result |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) == 0) break;
+      shift += 7;
+    }
+    return result;
+  }
+
+  int readSleb128I32() {
+    int result = 0;
+    int shift = 0;
+    while (offset < wasmBytes.length) {
+      final byte = wasmBytes[offset++];
+      result |= (byte & 0x7f) << shift;
+      shift += 7;
+      if ((byte & 0x80) == 0) {
+        if (shift < 32 && (byte & 0x40) != 0) {
+          result |= -(1 << shift);
+        }
+        result &= 0xffffffff;
+        if (result >= 0x80000000) {
+          result -= 0x100000000;
+        }
+        return result;
+      }
+    }
+    throw StateError('Truncated SLEB128 in OOB WASM binary');
+  }
+
+  String readName() {
+    final len = readUleb128();
+    final str = utf8.decode(
+      wasmBytes.sublist(offset, offset + len),
+      allowMalformed: true,
+    );
+    offset += len;
+    return str;
+  }
+
+  int importedFuncCount = 0;
+  final importedFuncs = <String>[];
+  final memoryFlags = <int>[];
+  final exportedFuncs = <String, int>{};
+  int? codeSectionStart;
+
+  while (offset < wasmBytes.length) {
+    final sectionId = wasmBytes[offset++];
+    final sectionSize = readUleb128();
+    final sectionEnd = offset + sectionSize;
+    if (sectionId == 2) {
+      final count = readUleb128();
+      for (int i = 0; i < count; i++) {
+        readName();
+        final impName = readName();
+        final kind = wasmBytes[offset++];
+        if (kind == 0) {
+          importedFuncCount++;
+          readUleb128();
+          importedFuncs.add(impName);
+        } else if (kind == 1) {
+          offset++;
+          final tFlags = readUleb128();
+          readUleb128();
+          if ((tFlags & 0x01) != 0) readUleb128();
+        } else if (kind == 2) {
+          final flags = readUleb128();
+          readUleb128();
+          if ((flags & 0x01) != 0) readUleb128();
+          memoryFlags.add(flags);
+        } else if (kind == 3) {
+          offset += 2;
+        } else if (kind == 4) {
+          offset++;
+          readUleb128();
+        }
+      }
+    } else if (sectionId == 5) {
+      final count = readUleb128();
+      for (int i = 0; i < count; i++) {
+        final flags = readUleb128();
+        readUleb128();
+        if ((flags & 0x01) != 0) readUleb128();
+        memoryFlags.add(flags);
+      }
+    } else if (sectionId == 7) {
+      final count = readUleb128();
+      for (int i = 0; i < count; i++) {
+        final name = readName();
+        final kind = wasmBytes[offset++];
+        final idx = readUleb128();
+        if (kind == 0) {
+          exportedFuncs[name] = idx;
+        }
+      }
+    } else if (sectionId == 10) {
+      codeSectionStart = offset;
+    }
+    offset = sectionEnd;
+  }
+
+  final hashFnIdx = exportedFuncs['s3nomi_oob_get_rust_content_hash'];
+  expect(
+    hashFnIdx,
+    isNotNull,
+    reason: 'web/pkg-oob/s3nomi_oob_wasm_bg.wasm must export s3nomi_oob_get_rust_content_hash',
+  );
+  expect(codeSectionStart, isNotNull);
+
+  final targetBodyIdx = hashFnIdx! - importedFuncCount;
+  offset = codeSectionStart!;
+  final bodyCount = readUleb128();
+  int? contentHash;
+  for (int i = 0; i < bodyCount; i++) {
+    final bodyLen = readUleb128();
+    final bodyEnd = offset + bodyLen;
+    if (i == targetBodyIdx) {
+      final localDeclCount = readUleb128();
+      for (int l = 0; l < localDeclCount; l++) {
+        readUleb128();
+        offset++;
+      }
+      expect(wasmBytes[offset++], equals(0x41));
+      contentHash = readSleb128I32();
+      expect(wasmBytes[offset++], equals(0x0b));
+      expect(offset, equals(bodyEnd));
+      break;
+    }
+    offset = bodyEnd;
+  }
+  expect(contentHash, isNotNull);
+
+  return (
+    contentHash: contentHash!,
+    exportedFuncs: exportedFuncs.keys.toSet(),
+    importedFuncs: importedFuncs,
+    memoryFlags: memoryFlags,
+  );
+}
+
 typedef _NamedConf = (String, String);
 
 const List<String> _kCheckedRepoPathRoots = <String>[
@@ -101,6 +285,7 @@ const List<String> _kCheckedRepoPathRoots = <String>[
 const List<String> _kEphemeralBuildPrefixes = <String>[
   'build/',
   'rust/target/',
+  'rust/s3nomi_oob_wasm/target/',
   '.dart_tool/',
 ];
 
@@ -1558,7 +1743,13 @@ void main() {
       expect(raw, isNot(contains('cargo install --locked cargo-audit')));
       expect(raw, isNot(contains('cargo install --locked wasm-pack')));
       expect(raw, contains('git diff --exit-code lib/src/l10n/'));
-      expect(raw, contains('git diff --exit-code web/pkg/package.json'));
+      expect(
+        raw,
+        contains(
+          'git diff --exit-code web/pkg/package.json web/pkg-oob/package.json',
+        ),
+      );
+      expect(raw, contains('./tool/build_oob_wasm.sh'));
       expect(raw, contains('./tool/dev.sh verify-web-pkg'));
 
       final wasmSteps =
@@ -1822,6 +2013,17 @@ void main() {
         'tool/drive_chrome.sh',
       ]);
       expect(driveSyntax.exitCode, equals(0), reason: '${driveSyntax.stderr}');
+      for (final oobScript in const <String>[
+        'tool/build_oob_wasm.sh',
+        'tool/build_oob_wasm_it.sh',
+      ]) {
+        final oobSyntax = Process.runSync('bash', <String>['-n', oobScript]);
+        expect(
+          oobSyntax.exitCode,
+          equals(0),
+          reason: '$oobScript syntax error: ${oobSyntax.stderr}',
+        );
+      }
 
       final wasmJs = File('web/pkg/rust_lib_s3nomi_app.js').readAsStringSync();
       expect(wasmJs.contains('maximum:16384'), isFalse);
@@ -1924,6 +2126,8 @@ void main() {
         '/main.dart.mjs',
         '/pkg/rust_lib_s3nomi_app.js',
         '/pkg/rust_lib_s3nomi_app_bg.wasm',
+        '/pkg-oob/s3nomi_oob_wasm.js',
+        '/pkg-oob/s3nomi_oob_wasm_bg.wasm',
       ];
 
       // 1. Nginx: verify entrypoint `location ~*` regex matches every un-hashed
@@ -3094,6 +3298,76 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       final wasmLatin1 = String.fromCharCodes(wasmBytes);
       final wasmJsSrc = File('web/pkg/rust_lib_s3nomi_app.js')
           .readAsStringSync();
+      final oobWasmBytes = File('web/pkg-oob/s3nomi_oob_wasm_bg.wasm')
+          .readAsBytesSync();
+      expect(
+        oobWasmBytes.length,
+        lessThanOrEqualTo(1258291),
+        reason: 'web/pkg-oob/s3nomi_oob_wasm_bg.wasm must stay within the strict < 1.2 MiB (1,258,291 B) sidecar size ceiling (34.3)',
+      );
+      final oobWasmLatin1 = String.fromCharCodes(oobWasmBytes);
+      final oobWasmJsSrc = File('web/pkg-oob/s3nomi_oob_wasm.js')
+          .readAsStringSync();
+      expect(
+        RegExp(r'\bshared\s*:\s*true\b').hasMatch(oobWasmJsSrc),
+        isFalse,
+        reason: 'web/pkg-oob/s3nomi_oob_wasm.js must stay single-threaded without shared WebAssembly.Memory (34.3)',
+      );
+      expect(oobWasmJsSrc, isNot(contains('s3nomiIt')));
+      expect(oobWasmLatin1, isNot(contains('s3nomiIt')));
+      final oobInspect = _inspectOobWasmBinary(oobWasmBytes);
+      expect(
+        oobInspect.contentHash,
+        equals(_computeExpectedOobRustContentHash()),
+        reason: 'Stale web/pkg-oob/s3nomi_oob_wasm_bg.wasm — re-run ./tool/build_oob_wasm.sh',
+      );
+      expect(
+        oobInspect.memoryFlags,
+        isNotEmpty,
+        reason: 'web/pkg-oob/s3nomi_oob_wasm_bg.wasm must declare WASM linear memory',
+      );
+      for (final memFlag in oobInspect.memoryFlags) {
+        expect(
+          memFlag & 0x02,
+          equals(0),
+          reason:
+              'web/pkg-oob/s3nomi_oob_wasm_bg.wasm linear memory must remain unshared/single-threaded (flags=0x${memFlag.toRadixString(16)})',
+        );
+      }
+      final oobJsImportDefs = RegExp(
+        r'(?:^|[,{\s])([A-Za-z_$][A-Za-z0-9_$]*)\s*:',
+        multiLine: true,
+      ).allMatches(oobWasmJsSrc).map((m) => m.group(1)!).toSet();
+      for (final impName in oobInspect.importedFuncs) {
+        expect(
+          oobJsImportDefs,
+          contains(impName),
+          reason:
+              'web/pkg-oob/s3nomi_oob_wasm.js missing WASM Section 2 import shim $impName',
+        );
+      }
+      for (final requiredExport in const <String>[
+        'openOobRangeReader',
+        'readOobWireRange',
+        'oobReaderFileLength',
+        'closeOobRangeReader',
+        'scrubOobWebrtcCaches',
+        's3nomi_oob_get_rust_content_hash',
+      ]) {
+        expect(
+          oobWasmJsSrc,
+          contains('export function $requiredExport('),
+          reason:
+              'web/pkg-oob/s3nomi_oob_wasm.js missing export $requiredExport',
+        );
+        expect(
+          oobInspect.exportedFuncs,
+          contains(requiredExport),
+          reason:
+              'web/pkg-oob/s3nomi_oob_wasm_bg.wasm missing Section 7 export $requiredExport',
+        );
+      }
+
       for (final forbiddenMarker in const <String>[
         'src/admin_client.rs',
         'src/bin/onboard.rs',
@@ -3116,6 +3390,18 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
           isNot(contains(forbiddenMarker)),
           reason:
               'WASM JS glue must not reference proprietary server path or DRM marker $forbiddenMarker',
+        );
+        expect(
+          oobWasmLatin1,
+          isNot(contains(forbiddenMarker)),
+          reason:
+              'OOB WASM sidecar binary must not embed proprietary server path or DRM marker $forbiddenMarker',
+        );
+        expect(
+          oobWasmJsSrc,
+          isNot(contains(forbiddenMarker)),
+          reason:
+              'OOB WASM sidecar JS glue must not reference proprietary server path or DRM marker $forbiddenMarker',
         );
       }
     });

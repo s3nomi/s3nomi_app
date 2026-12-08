@@ -3,6 +3,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/rust/errors.dart';
+import 'package:s3nomi_app/src/utils/oob_wasm_error_parser.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/utils/web_runtime_config.dart';
 import 'package:s3nomi_app/src/utils/zip_stream_writer.dart';
 
@@ -507,6 +510,18 @@ async function flushMicrotasks() {
     assert.equal(sameOriginResp.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
     assert.equal(sameOriginResp.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
     assert.equal(sameOriginResp.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+    assert.equal(sameOriginResp.headers.get('Cache-Control'), 'no-cache, must-revalidate');
+
+    let oobSidecarPromise;
+    swListeners.fetch({
+      request: { url: 'https://app.example/pkg-oob/s3nomi_oob_wasm_bg.wasm', mode: 'cors', cache: 'default' },
+      respondWith(p) { oobSidecarPromise = p; },
+    });
+    const oobSidecarResp = await oobSidecarPromise;
+    assert.equal(oobSidecarResp.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
+    assert.equal(oobSidecarResp.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
+    assert.equal(oobSidecarResp.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+    assert.equal(oobSidecarResp.headers.get('Cache-Control'), 'no-cache, must-revalidate');
 
     let crossOriginResponded = false;
     swListeners.fetch({
@@ -902,6 +917,176 @@ async function flushMicrotasks() {
             '${itRes.stdout}\n${itRes.stderr}',
       );
       expect((itRes.stdout as String).trim(), equals('OK_WASM_XHR_STREAM_IT'));
+    });
+
+    test('34.3 WebOobWebrtcClient uses typed dart:js_interop importModule without dart:js_interop_unsafe and OobWasmInteropCodec decodes wire tags & subpath URLs', () {
+      final oobClientSrc = File('lib/src/utils/web/web_oob_webrtc_client.dart')
+          .readAsStringSync();
+      expect(oobClientSrc, contains('importModule('));
+      expect(oobClientSrc, contains('openOobRangeReader'));
+      expect(oobClientSrc, contains('readOobWireRange'));
+      expect(oobClientSrc, contains('closeOobRangeReader'));
+      expect(oobClientSrc, contains('scrubOobWebrtcCaches'));
+      expect(oobClientSrc, isNot(contains('dart:js_interop_unsafe')));
+
+      final subpathUrls = OobWasmInteropCodec.resolvePkgOobAssetUrls(
+        documentBaseUri: 'https://vault.example.com/subpath/app/',
+      );
+      expect(
+        subpathUrls.jsModuleUrl,
+        equals(
+          'https://vault.example.com/subpath/app/pkg-oob/s3nomi_oob_wasm.js',
+        ),
+      );
+      expect(
+        subpathUrls.wasmBinaryUrl,
+        equals(
+          'https://vault.example.com/subpath/app/pkg-oob/s3nomi_oob_wasm_bg.wasm',
+        ),
+      );
+
+      final defaultUrls = OobWasmInteropCodec.resolvePkgOobAssetUrls();
+      expect(defaultUrls.jsModuleUrl, equals('./pkg-oob/s3nomi_oob_wasm.js'));
+      expect(
+        defaultUrls.wasmBinaryUrl,
+        equals('./pkg-oob/s3nomi_oob_wasm_bg.wasm'),
+      );
+
+      expect(
+        OobWasmInteropCodec.normalizeCustomWebrtcSeeds(<String>[
+          ' /ip4/1.2.3.4/udp/10001/webrtc-direct , /ip4/5.6.7.8/udp/10001/webrtc-direct\n/ip4/1.2.3.4/udp/10001/webrtc-direct ; ',
+        ]),
+        equals(<String>[
+          '/ip4/1.2.3.4/udp/10001/webrtc-direct',
+          '/ip4/5.6.7.8/udp/10001/webrtc-direct',
+        ]),
+      );
+
+      for (final (wire, expectedCode) in <(String, S3nomiErrorCode)>[
+        (
+          '[s3nomi:outOfBandNotCommitted] Object still spooled',
+          S3nomiErrorCode.outOfBandNotCommitted,
+        ),
+        (
+          '[s3nomi:outOfBandUdpBlocked] All WebRTC seeds failed',
+          S3nomiErrorCode.outOfBandUdpBlocked,
+        ),
+        (
+          '[s3nomi:outOfBandP2PFailed] Chunk missing',
+          S3nomiErrorCode.outOfBandP2PFailed,
+        ),
+        (
+          '[s3nomi:outOfBandCoordinateInvalid] Window out of range',
+          S3nomiErrorCode.outOfBandCoordinateInvalid,
+        ),
+        (
+          '[s3nomi:invalidEndpoint] SSRF seed rejected',
+          S3nomiErrorCode.invalidEndpoint,
+        ),
+        (
+          'Error: [s3nomi:outOfBandUdpBlocked] All seeds failed',
+          S3nomiErrorCode.outOfBandUdpBlocked,
+        ),
+        (
+          'JavaScriptError: Error: [s3nomi:outOfBandNotCommitted] Object still spooled',
+          S3nomiErrorCode.outOfBandNotCommitted,
+        ),
+      ]) {
+        final decoded = OobWasmInteropCodec.decodeOobWasmException(
+          rawMessage: wire,
+        );
+        expect(decoded, isA<S3nomiError>());
+        expect((decoded as S3nomiError).code, equals(expectedCode));
+        expect(decoded.message, isNot(contains('[s3nomi:')));
+        expect(decoded.message, isNot(startsWith('Error:')));
+      }
+
+      final wrappedUdp = OobWasmInteropCodec.decodeOobWasmException(
+        rawMessage: 'Error: [s3nomi:outOfBandUdpBlocked] All seeds failed',
+      ) as S3nomiError;
+      expect(wrappedUdp.code, equals(S3nomiErrorCode.outOfBandUdpBlocked));
+      expect(wrappedUdp.message, equals('All seeds failed'));
+
+      expect(
+        OobWasmInteropCodec.decodeOobWasmException(
+          rawMessage: '[s3nomi:cancelled] Transfer cancelled',
+        ),
+        isA<TransferCancelledException>(),
+      );
+      expect(
+        OobWasmInteropCodec.decodeOobWasmException(
+          rawMessage:
+              'JavaScriptError: Error: [s3nomi:cancelled] Transfer cancelled',
+        ),
+        isA<TransferCancelledException>(),
+      );
+      expect(
+        OobWasmInteropCodec.decodeOobWasmException(
+          rawMessage: 'AbortError: The operation was aborted',
+        ),
+        isA<TransferCancelledException>(),
+      );
+      expect(
+        OobWasmInteropCodec.decodeOobWasmException(
+          errorName: 'AbortError',
+          rawMessage: 'The operation was aborted',
+        ),
+        isA<TransferCancelledException>(),
+      );
+    });
+
+    test('34.3 compiled web/pkg-oob WebRTC Direct WASM sidecar enforces <1.2 MiB single-threaded isolation, OutOfBandUdpBlocked detection, child DataMap unwrapping, and 4-chunk selective range reads', () {
+      final oobWasm = File('web/pkg-oob/s3nomi_oob_wasm_bg.wasm');
+      final oobGlue = File('web/pkg-oob/s3nomi_oob_wasm.js');
+      expect(
+        oobWasm.existsSync(),
+        isTrue,
+        reason:
+            'web/pkg-oob artifact missing — run ./tool/build_oob_wasm.sh '
+            '(or ./tool/dev.sh wasm) before the test suite',
+      );
+      expect(oobGlue.existsSync(), isTrue);
+      expect(oobWasm.lengthSync(), lessThanOrEqualTo(1258291));
+
+      final skipWasm = Platform.environment['S3NOMI_SKIP_WASM'] == '1';
+      bool onPath(String exe) {
+        final pathVar = Platform.environment['PATH'] ?? '';
+        return pathVar.split(':').any((dir) => File('$dir/$exe').existsSync());
+      }
+
+      final itOobWasm = File('test/web/pkg-oob-it/s3nomi_oob_wasm_bg.wasm');
+      final itOobGlue = File('test/web/pkg-oob-it/s3nomi_oob_wasm.js');
+      if (!itOobWasm.existsSync() || !itOobGlue.existsSync()) {
+        if (skipWasm || !onPath('wasm-pack')) {
+          return;
+        }
+        final build = Process.runSync(
+          './tool/build_oob_wasm_it.sh',
+          <String>[],
+          runInShell: true,
+        );
+        expect(
+          build.exitCode,
+          equals(0),
+          reason:
+              './tool/build_oob_wasm_it.sh failed while auto-building test-only '
+              'pkg-oob-it artifact:\n${build.stdout}\n${build.stderr}',
+        );
+      }
+      expect(itOobWasm.existsSync(), isTrue);
+      expect(itOobGlue.existsSync(), isTrue);
+
+      final itRes = Process.runSync('node', <String>[
+        'test/web/wasm_oob_range_it.mjs',
+      ]);
+      expect(
+        itRes.exitCode,
+        equals(0),
+        reason:
+            'Real-artifact WebRTC OOB WASM integration test failed:\n'
+            '${itRes.stdout}\n${itRes.stderr}',
+      );
+      expect((itRes.stdout as String).trim(), equals('OK_WASM_OOB_RANGE_IT'));
     });
   });
 }

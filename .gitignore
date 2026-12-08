@@ -33,6 +33,7 @@ migrate_working_dir/
 /build/
 /coverage/
 /rust/target/
+/rust/s3nomi_oob_wasm/target/
 *.env
 
 # Symbolication related
@@ -56,3 +57,4 @@ nots
 # never be tracked in git nor shipped — `tool/build_web_wasm.sh` fails closed if any
 # `s3nomiIt*` export leaks into the production `web/pkg/` bundle.
 /test/web/pkg-it/
+/test/web/pkg-oob-it/
