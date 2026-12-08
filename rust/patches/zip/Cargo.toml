@@ -1,0 +1,27 @@
+[package]
+name = "zip"
+version = "2.6.1"
+edition = "2021"
+license = "MIT"
+description = "Compatibility shim delegating zip 2.6.1 to patched zip 9.1.1 (RUSTSEC-2026-0429)"
+
+[features]
+default = ["deflate", "zstd"]
+deflate = ["zip_fixed/deflate"]
+deflate-flate2 = ["zip_fixed/deflate-flate2"]
+deflate-zopfli = ["zip_fixed/deflate-zopfli"]
+deflate-miniz = ["deflate"]
+deflate-zlib = ["deflate"]
+deflate-zlib-ng = ["deflate"]
+zstd = ["zip_fixed/zstd"]
+deflate64 = ["zip_fixed/deflate64"]
+chrono = ["zip_fixed/chrono"]
+time = ["zip_fixed/time"]
+unreserved = ["zip_fixed/unreserved"]
+bzip2 = []
+lzma = []
+aes-crypto = []
+
+[dependencies]
+zip_fixed = { package = "zip", version = "9.1.1", default-features = false, features = ["deflate"] }
+_zstd_shim = { package = "zstd", version = "0.13.3" }

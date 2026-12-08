@@ -1700,6 +1700,25 @@ class AppLocalizationsZh extends AppLocalizations {
   String get errorLocalDaemon => '本地 S3nomi 守护进程操作失败';
 
   @override
+  String get errorOutOfBandNotCommitted =>
+      '对象仍在 S3nomi 网关暂存队列中，尚未生成已提交的 Autonomi DataMap';
+
+  @override
+  String get errorOutOfBandUdpBlocked =>
+      '当前网络无法建立 Autonomi P2P UDP/WebRTC 直连连接';
+
+  @override
+  String get errorOutOfBandP2pFailed => '带外 Autonomi P2P 数据块直接下载失败';
+
+  @override
+  String get errorOutOfBandCoordinateInvalid =>
+      '对象的 Autonomi DataMap 或批处理范围坐标无效或超出边界';
+
+  @override
+  String get errorNonV3BespokeCiphertext =>
+      '该对象采用外部自定义预加密而非 S3nomi v3 保险库信封格式；请使用“下载原始密文”保存加密文件并在外部解密';
+
+  @override
   String get errorInternal => 'S3nomi 操作发生意外错误';
 
   @override

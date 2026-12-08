@@ -2214,7 +2214,7 @@ This section tracks **10 bounded-blast-radius production survivability tasks (`3
     4. **CORS & Hermetic Mock Parity**:
        - Expose `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, and `x-s3nomi-stream` explicitly in `deploy/nginx/s3nomi.conf`, `deploy/caddy/Caddyfile`, `test/support/s3_mock_models.dart`, and `test/repo_hygiene_test.dart`, and extend `TestS3Server` + `S3MockEngine` with `?limit=`, `?cursor=`, `?prefix=`, and `?format=ndjson` (+ `s3nomi:stream-error` fault injection) tests.
 
-- [ ] **34.2 [P1 HIGH] Implement High-Throughput Native Out-of-Band Autonomi QUIC P2P Read Engine With Strict `S3N\x03` Stream Decryption & Verified Raw-Ciphertext Passthrough (`rust/Cargo.toml`, `rust/src/oob_read/`, `rust/src/errors.rs`, `lib/src/utils/s3nomi_error_formatter.dart`, `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb`)**
+- [x] **34.2 [P1 HIGH] Implement High-Throughput Native Out-of-Band Autonomi QUIC P2P Read Engine With Strict `S3N\x03` Stream Decryption & Verified Raw-Ciphertext Passthrough (`rust/Cargo.toml`, `rust/src/oob_read/`, `rust/src/errors.rs`, `lib/src/utils/s3nomi_error_formatter.dart`, `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb`)**
   - **Scope & Blast Radius:** `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` in `rust/Cargo.toml` (`ant-core = "0.14.0"`, `self_encryption = "0.36.2"`, `tokio`), new pure-Rust `rust/src/oob_read/` module (`mod.rs`, `client_pool.rs`, `datamap_range.rs`, `stream_reader.rs`, `tests.rs`), `rust/src/lib.rs`, `rust/src/errors.rs`, `lib/src/utils/s3nomi_error_formatter.dart`, and `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb` (rebuild FRB + WASM bindings for new `S3nomiErrorCode` variants).
   - **Design & Requirements:**
     1. **Native Target Isolation & `cargo audit` Gate**:

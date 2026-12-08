@@ -88,6 +88,12 @@ impl Zeroize for VaultAuthState {
         self.clear_verified_vault_cache();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
+        if !self.is_worker_session {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = crate::oob_read::scrub_oob_chunk_caches();
+            }
+        }
     }
 }
 
@@ -558,6 +564,10 @@ impl VaultAuthState {
         self.clear_verified_vault_cache();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = crate::oob_read::scrub_oob_chunk_caches();
+        }
     }
 
     pub fn forget_credentials(&mut self) {
@@ -581,6 +591,10 @@ impl VaultAuthState {
         self.clear_verified_vault_cache();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = crate::oob_read::scrub_oob_chunk_caches();
+        }
     }
 
     pub fn classify_config_change(&self, next: &ConnectionConfig) -> ConfigChangeDiff {

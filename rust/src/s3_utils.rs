@@ -91,7 +91,7 @@ fn validate_endpoint_ipv6(v6: std::net::Ipv6Addr) -> Result<(), S3nomiError> {
     Ok(())
 }
 
-fn validate_endpoint_ip(ip: std::net::IpAddr) -> Result<(), S3nomiError> {
+pub(crate) fn validate_endpoint_ip(ip: std::net::IpAddr) -> Result<(), S3nomiError> {
     match ip {
         std::net::IpAddr::V4(v4) => validate_endpoint_ipv4(v4),
         std::net::IpAddr::V6(v6) => validate_endpoint_ipv6(v6),

@@ -1807,6 +1807,26 @@ class AppLocalizationsHi extends AppLocalizations {
   String get errorLocalDaemon => 'स्थानीय S3nomi डेमन संचालन विफल रहा';
 
   @override
+  String get errorOutOfBandNotCommitted =>
+      'ऑब्जेक्ट अभी भी S3nomi गेटवे स्पूल में है और इसका समर्पित Autonomi DataMap अभी उपलब्ध नहीं है';
+
+  @override
+  String get errorOutOfBandUdpBlocked =>
+      'इस नेटवर्क पर सीधा Autonomi P2P UDP/WebRTC कनेक्शन उपलब्ध नहीं है';
+
+  @override
+  String get errorOutOfBandP2pFailed =>
+      'सीधा आउट-ऑफ़-बैंड Autonomi P2P चंक डाउनलोड विफल रहा';
+
+  @override
+  String get errorOutOfBandCoordinateInvalid =>
+      'ऑब्जेक्ट का Autonomi DataMap या बैच श्रेणी निर्देशांक अमान्य या सीमा से बाहर हैं';
+
+  @override
+  String get errorNonV3BespokeCiphertext =>
+      'ऑब्जेक्ट S3nomi v3 वॉल्ट एनवलप के बजाय बाहरी पूर्व-एन्क्रिप्शन का उपयोग करता है; मूल एन्क्रिप्टेड फ़ाइल सहेजने के लिए रॉ साइफ़रटेक्स्ट डाउनलोड करें का उपयोग करें';
+
+  @override
   String get errorInternal => 'अप्रत्याशित S3nomi संचालन त्रुटि';
 
   @override

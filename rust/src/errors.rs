@@ -31,6 +31,16 @@ pub enum S3nomiErrorCode {
     CorsHeaderMissing,
     FilesystemSecurity,
     LocalDaemon,
+    /// Object has no committed `autonomi://` `DataMap` yet (`"spooled"` / uncommitted) (`34.2`).
+    OutOfBandNotCommitted,
+    /// 100% of outbound UDP QUIC / WebRTC Direct peer handshakes failed (`34.2`).
+    OutOfBandUdpBlocked,
+    /// Direct out-of-band Autonomi P2P chunk retrieval failed or timed out (`34.2`).
+    OutOfBandP2pFailed,
+    /// `autonomi://` `DataMap`, `batch_offset`, or `file_length` coordinates are malformed or out of bounds (`34.2`).
+    OutOfBandCoordinateInvalid,
+    /// Object payload lacks the `S3N\x03` v3 envelope magic header (external bespoke pre-encryption) (`34.2`).
+    NonV3BespokeCiphertext,
     Internal,
 }
 
@@ -73,6 +83,11 @@ impl S3nomiErrorCode {
             Self::CorsHeaderMissing => "corsHeaderMissing",
             Self::FilesystemSecurity => "filesystemSecurity",
             Self::LocalDaemon => "localDaemon",
+            Self::OutOfBandNotCommitted => "outOfBandNotCommitted",
+            Self::OutOfBandUdpBlocked => "outOfBandUdpBlocked",
+            Self::OutOfBandP2pFailed => "outOfBandP2PFailed",
+            Self::OutOfBandCoordinateInvalid => "outOfBandCoordinateInvalid",
+            Self::NonV3BespokeCiphertext => "nonV3BespokeCiphertext",
             Self::Internal => "internal",
         }
     }
@@ -204,6 +219,31 @@ impl S3nomiError {
     #[inline]
     pub fn local_daemon(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::LocalDaemon, message)
+    }
+
+    #[inline]
+    pub fn out_of_band_not_committed(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::OutOfBandNotCommitted, message)
+    }
+
+    #[inline]
+    pub fn out_of_band_udp_blocked(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::OutOfBandUdpBlocked, message)
+    }
+
+    #[inline]
+    pub fn out_of_band_p2p_failed(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::OutOfBandP2pFailed, message)
+    }
+
+    #[inline]
+    pub fn out_of_band_coordinate_invalid(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::OutOfBandCoordinateInvalid, message)
+    }
+
+    #[inline]
+    pub fn non_v3_bespoke_ciphertext(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::NonV3BespokeCiphertext, message)
     }
 
     #[inline]

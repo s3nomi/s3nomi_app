@@ -73,6 +73,7 @@ SNAPSHOT_TARGETS = {
 
 PROTECTED_PREFIXES = (
     "rust/s3nomi_inspection/fallback/",
+    "rust/patches/",
     "lib/src/rust/",
     "rust_builder/cargokit/",
     "build/",
@@ -924,6 +925,8 @@ def run_self_tests(repo_root: Path) -> None:
     # 1. Protected path filter invariants (including `.dart_tool/` dot-prefix and custom `CARGO_TARGET_DIR`).
     assert is_protected_fmt_path("rust/src/frb_generated.rs")
     assert is_protected_fmt_path("./rust/s3nomi_inspection/fallback/inspection.rs")
+    assert is_protected_fmt_path("rust/patches/bincode/src/lib.rs")
+    assert is_protected_fmt_path("./rust/patches/curve25519-dalek/src/lib.rs")
     assert is_protected_fmt_path("lib/src/rust/api/client/session.dart")
     assert is_protected_fmt_path("lib/src/l10n/app_localizations.dart")
     assert is_protected_fmt_path("lib/src/l10n/app_localizations_es.dart")
@@ -1342,7 +1345,7 @@ Fast Inner-Loop & Cone-Scoped Subcommands:
       Formats (or checks with `--check`) hand-written Rust & Dart files in
       isolation (`rustfmt --emit stdout` via stdin so `mod ...;` children are
       never traversed), protecting `rust/src/frb_generated.rs`,
-      `rust/s3nomi_inspection/fallback/**`, `lib/src/rust/**`,
+      `rust/s3nomi_inspection/fallback/**`, `rust/patches/**`, `lib/src/rust/**`,
       `lib/src/l10n/app_localizations*.dart`, and `rust_builder/cargokit/**`.
       Defaults to files changed/untracked since `HEAD` when no paths are given.
 

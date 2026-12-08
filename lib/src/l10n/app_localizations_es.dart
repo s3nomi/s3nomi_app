@@ -1829,6 +1829,26 @@ class AppLocalizationsEs extends AppLocalizations {
   String get errorLocalDaemon => 'Falló la operación del demonio local S3nomi';
 
   @override
+  String get errorOutOfBandNotCommitted =>
+      'El objeto aún está en spool en la pasarela S3nomi y todavía no tiene un DataMap confirmado en Autonomi';
+
+  @override
+  String get errorOutOfBandUdpBlocked =>
+      'La conexión directa P2P UDP/WebRTC de Autonomi no está disponible en esta red';
+
+  @override
+  String get errorOutOfBandP2pFailed =>
+      'Falló la descarga directa fuera de banda de fragmentos P2P de Autonomi';
+
+  @override
+  String get errorOutOfBandCoordinateInvalid =>
+      'El DataMap de Autonomi o las coordenadas de rango del lote del objeto no son válidos o están fuera de límites';
+
+  @override
+  String get errorNonV3BespokeCiphertext =>
+      'El objeto usa precifrado externo personalizado en lugar de un sobre de bóveda S3nomi v3; use Descargar texto cifrado sin procesar para guardar el archivo cifrado original';
+
+  @override
   String get errorInternal => 'Error inesperado en la operación de S3nomi';
 
   @override

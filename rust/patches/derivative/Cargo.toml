@@ -1,0 +1,13 @@
+[package]
+name = "derivative"
+version = "2.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Stub replacing unused optional derivative dependency in ruint -> ark-ff"
+
+[lib]
+proc-macro = true
+
+[features]
+use_core = []
+

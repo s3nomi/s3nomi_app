@@ -1,0 +1,26 @@
+[package]
+name = "zstd"
+version = "0.13.3"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Compatibility shim delegating zstd 0.13 to patched zstd 0.14.3 / zstd-safe 8.2.0"
+
+[features]
+default = ["legacy", "arrays", "zdict_builder"]
+arrays = ["zstd_fixed/arrays"]
+legacy = ["zstd_fixed/legacy"]
+zdict_builder = ["zstd_fixed/zdict_builder"]
+bindgen = ["zstd_fixed/bindgen"]
+debug = ["zstd_fixed/debug"]
+doc-cfg = []
+experimental = ["zstd_fixed/experimental"]
+fat-lto = ["zstd_fixed/fat-lto"]
+no_asm = ["zstd_fixed/no_asm"]
+pkg-config = ["zstd_fixed/pkg-config"]
+thin = ["zstd_fixed/thin"]
+thin-lto = ["zstd_fixed/thin-lto"]
+wasm = ["zstd_fixed/wasm"]
+zstdmt = ["zstd_fixed/zstdmt"]
+
+[dependencies]
+zstd_fixed = { package = "zstd", version = "0.14.3", default-features = false }

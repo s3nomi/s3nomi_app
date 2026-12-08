@@ -2805,6 +2805,36 @@ abstract class AppLocalizations {
   /// **'Local S3nomi daemon operation failed'**
   String get errorLocalDaemon;
 
+  /// Localized summary for S3nomiErrorCode.outOfBandNotCommitted when an object has not yet been committed to Autonomi.
+  ///
+  /// In en, this message translates to:
+  /// **'Object is still spooled on the S3nomi gateway and has no committed Autonomi DataMap yet'**
+  String get errorOutOfBandNotCommitted;
+
+  /// Localized summary for S3nomiErrorCode.outOfBandUdpBlocked when outbound QUIC or WebRTC Direct UDP handshakes fail across all bootstrap peers.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct Autonomi P2P UDP/WebRTC connection is unreachable on this network'**
+  String get errorOutOfBandUdpBlocked;
+
+  /// Localized summary for S3nomiErrorCode.outOfBandP2pFailed when an out-of-band Autonomi P2P chunk fetch fails or times out.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct out-of-band Autonomi P2P chunk download failed'**
+  String get errorOutOfBandP2pFailed;
+
+  /// Localized summary for S3nomiErrorCode.outOfBandCoordinateInvalid when a DataMap URI, batch_offset, or file_length fails validation.
+  ///
+  /// In en, this message translates to:
+  /// **'Object Autonomi DataMap or batch range coordinates are invalid or out of bounds'**
+  String get errorOutOfBandCoordinateInvalid;
+
+  /// Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N\x03 magic header and must be downloaded as raw ciphertext.
+  ///
+  /// In en, this message translates to:
+  /// **'Object uses bespoke external pre-encryption instead of an S3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file'**
+  String get errorNonV3BespokeCiphertext;
+
   /// Localized fallback summary for S3nomiErrorCode.internal when an unexpected runtime or FFI error occurs.
   ///
   /// In en, this message translates to:

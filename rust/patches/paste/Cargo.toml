@@ -1,0 +1,9 @@
+[package]
+name = "paste"
+version = "1.0.15"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Compatibility shim delegating paste macros to maintained pastey"
+
+[dependencies]
+pastey = "0.2.3"

@@ -130,7 +130,8 @@ void main() {
       );
     });
 
-    test('All 23 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+    test('All 28 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(28));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -265,6 +266,83 @@ void main() {
         ),
         isFalse,
       );
+
+      // `34.2`: Out-of-Band & non-v3 bespoke ciphertext predicates
+      expect(
+        S3nomiErrorFormatter.isOutOfBandNotCommitted(
+          const S3nomiError(
+            code: S3nomiErrorCode.outOfBandNotCommitted,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isOutOfBandUdpBlocked(
+          const S3nomiError(
+            code: S3nomiErrorCode.outOfBandUdpBlocked,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isOutOfBandP2pFailed(
+          const S3nomiError(
+            code: S3nomiErrorCode.outOfBandP2PFailed,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isOutOfBandP2pFailed(
+          Exception('[s3nomi:outOfBandP2PFailed] chunk missing'),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isOutOfBandCoordinateInvalid(
+          const S3nomiError(
+            code: S3nomiErrorCode.outOfBandCoordinateInvalid,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isNonV3BespokeCiphertext(
+          const S3nomiError(
+            code: S3nomiErrorCode.nonV3BespokeCiphertext,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isNonV3BespokeCiphertext(
+          Exception('[s3nomi:nonV3BespokeCiphertext] missing S3N\\x03 magic'),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isOutOfBandUdpBlocked(
+          Exception('[s3nomi:outOfBandUdpBlocked] all QUIC seeds unreachable'),
+        ),
+        isTrue,
+      );
+      const decoyOob = S3nomiError(
+        code: S3nomiErrorCode.internal,
+        message: 'OutOfBandUdpBlocked NonV3BespokeCiphertext decoy text',
+      );
+      expect(S3nomiErrorFormatter.isOutOfBandNotCommitted(decoyOob), isFalse);
+      expect(S3nomiErrorFormatter.isOutOfBandUdpBlocked(decoyOob), isFalse);
+      expect(S3nomiErrorFormatter.isOutOfBandP2pFailed(decoyOob), isFalse);
+      expect(
+        S3nomiErrorFormatter.isOutOfBandCoordinateInvalid(decoyOob),
+        isFalse,
+      );
+      expect(S3nomiErrorFormatter.isNonV3BespokeCiphertext(decoyOob), isFalse);
     });
 
     test('clockSkewed (RequestTimeTooSkewed) formats with actionable NTP guidance and never collapses into authFailed (`32.10`)', () {

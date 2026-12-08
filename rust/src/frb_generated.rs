@@ -8529,7 +8529,12 @@ impl SseDecode for crate::errors::S3nomiErrorCode {
             19 => crate::errors::S3nomiErrorCode::CorsHeaderMissing,
             20 => crate::errors::S3nomiErrorCode::FilesystemSecurity,
             21 => crate::errors::S3nomiErrorCode::LocalDaemon,
-            22 => crate::errors::S3nomiErrorCode::Internal,
+            22 => crate::errors::S3nomiErrorCode::OutOfBandNotCommitted,
+            23 => crate::errors::S3nomiErrorCode::OutOfBandUdpBlocked,
+            24 => crate::errors::S3nomiErrorCode::OutOfBandP2pFailed,
+            25 => crate::errors::S3nomiErrorCode::OutOfBandCoordinateInvalid,
+            26 => crate::errors::S3nomiErrorCode::NonV3BespokeCiphertext,
+            27 => crate::errors::S3nomiErrorCode::Internal,
             _ => unreachable!("Invalid variant for S3nomiErrorCode: {}", inner),
         };
     }
@@ -9381,7 +9386,12 @@ impl flutter_rust_bridge::IntoDart for crate::errors::S3nomiErrorCode {
             Self::CorsHeaderMissing => 19.into_dart(),
             Self::FilesystemSecurity => 20.into_dart(),
             Self::LocalDaemon => 21.into_dart(),
-            Self::Internal => 22.into_dart(),
+            Self::OutOfBandNotCommitted => 22.into_dart(),
+            Self::OutOfBandUdpBlocked => 23.into_dart(),
+            Self::OutOfBandP2pFailed => 24.into_dart(),
+            Self::OutOfBandCoordinateInvalid => 25.into_dart(),
+            Self::NonV3BespokeCiphertext => 26.into_dart(),
+            Self::Internal => 27.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -10022,7 +10032,12 @@ impl SseEncode for crate::errors::S3nomiErrorCode {
                 crate::errors::S3nomiErrorCode::CorsHeaderMissing => 19,
                 crate::errors::S3nomiErrorCode::FilesystemSecurity => 20,
                 crate::errors::S3nomiErrorCode::LocalDaemon => 21,
-                crate::errors::S3nomiErrorCode::Internal => 22,
+                crate::errors::S3nomiErrorCode::OutOfBandNotCommitted => 22,
+                crate::errors::S3nomiErrorCode::OutOfBandUdpBlocked => 23,
+                crate::errors::S3nomiErrorCode::OutOfBandP2pFailed => 24,
+                crate::errors::S3nomiErrorCode::OutOfBandCoordinateInvalid => 25,
+                crate::errors::S3nomiErrorCode::NonV3BespokeCiphertext => 26,
+                crate::errors::S3nomiErrorCode::Internal => 27,
                 _ => {
                     unimplemented!("");
                 }

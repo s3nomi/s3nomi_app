@@ -103,6 +103,26 @@ abstract final class S3nomiErrorFormatter {
   static bool isRateLimited(Object? error) =>
       codeOf(error) == S3nomiErrorCode.rateLimited;
 
+  /// Returns `true` when [error] indicates an object has not yet committed to Autonomi (`34.2`).
+  static bool isOutOfBandNotCommitted(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.outOfBandNotCommitted;
+
+  /// Returns `true` when [error] indicates 100% of direct Autonomi UDP/WebRTC peers failed handshake (`34.2`).
+  static bool isOutOfBandUdpBlocked(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.outOfBandUdpBlocked;
+
+  /// Returns `true` when [error] indicates a direct out-of-band Autonomi P2P chunk fetch failed (`34.2`).
+  static bool isOutOfBandP2pFailed(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.outOfBandP2PFailed;
+
+  /// Returns `true` when [error] indicates malformed or out-of-bounds Autonomi coordinates (`34.2`).
+  static bool isOutOfBandCoordinateInvalid(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.outOfBandCoordinateInvalid;
+
+  /// Returns `true` when [error] indicates bespoke non-`S3N\x03` external pre-encryption (`34.2`).
+  static bool isNonV3BespokeCiphertext(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.nonV3BespokeCiphertext;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -142,6 +162,13 @@ abstract final class S3nomiErrorFormatter {
       S3nomiErrorCode.corsHeaderMissing => l10n.errorCorsHeaderMissing,
       S3nomiErrorCode.filesystemSecurity => l10n.errorFilesystemSecurity,
       S3nomiErrorCode.localDaemon => l10n.errorLocalDaemon,
+      S3nomiErrorCode.outOfBandNotCommitted => l10n.errorOutOfBandNotCommitted,
+      S3nomiErrorCode.outOfBandUdpBlocked => l10n.errorOutOfBandUdpBlocked,
+      S3nomiErrorCode.outOfBandP2PFailed => l10n.errorOutOfBandP2pFailed,
+      S3nomiErrorCode.outOfBandCoordinateInvalid =>
+        l10n.errorOutOfBandCoordinateInvalid,
+      S3nomiErrorCode.nonV3BespokeCiphertext =>
+        l10n.errorNonV3BespokeCiphertext,
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }

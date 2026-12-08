@@ -1794,6 +1794,26 @@ class AppLocalizationsAr extends AppLocalizations {
   String get errorLocalDaemon => 'فشلت عملية الخادم المحلي S3nomi';
 
   @override
+  String get errorOutOfBandNotCommitted =>
+      'لا يزال الكائن قيد التخزين المؤقت في بوابة S3nomi وليس له DataMap مؤكد على Autonomi بعد';
+
+  @override
+  String get errorOutOfBandUdpBlocked =>
+      'تعذّر الوصول إلى اتصال Autonomi P2P المباشر عبر UDP/WebRTC على هذه الشبكة';
+
+  @override
+  String get errorOutOfBandP2pFailed =>
+      'فشل تنزيل أجزاء Autonomi P2P المباشر خارج النطاق';
+
+  @override
+  String get errorOutOfBandCoordinateInvalid =>
+      'إحداثيات DataMap الخاصة بـ Autonomi أو نطاق الدفعة للكائن غير صالحة أو خارج الحدود';
+
+  @override
+  String get errorNonV3BespokeCiphertext =>
+      'يستخدم الكائن تعمية مسبقة خارجية مخصصة بدلاً من مغلف خزنة S3nomi v3؛ استخدم تنزيل النص المعمّى الخام لحفظ الملف المعمّى كما هو';
+
+  @override
   String get errorInternal => 'خطأ غير متوقع في عملية S3nomi';
 
   @override

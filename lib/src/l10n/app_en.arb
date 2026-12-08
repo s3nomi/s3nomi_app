@@ -2724,6 +2724,26 @@
   "@errorLocalDaemon": {
     "description": "Localized summary for S3nomiErrorCode.localDaemon when spawning or managing the local s3nomi server fails."
   },
+  "errorOutOfBandNotCommitted": "Object is still spooled on the S3nomi gateway and has no committed Autonomi DataMap yet",
+  "@errorOutOfBandNotCommitted": {
+    "description": "Localized summary for S3nomiErrorCode.outOfBandNotCommitted when an object has not yet been committed to Autonomi."
+  },
+  "errorOutOfBandUdpBlocked": "Direct Autonomi P2P UDP/WebRTC connection is unreachable on this network",
+  "@errorOutOfBandUdpBlocked": {
+    "description": "Localized summary for S3nomiErrorCode.outOfBandUdpBlocked when outbound QUIC or WebRTC Direct UDP handshakes fail across all bootstrap peers."
+  },
+  "errorOutOfBandP2pFailed": "Direct out-of-band Autonomi P2P chunk download failed",
+  "@errorOutOfBandP2pFailed": {
+    "description": "Localized summary for S3nomiErrorCode.outOfBandP2pFailed when an out-of-band Autonomi P2P chunk fetch fails or times out."
+  },
+  "errorOutOfBandCoordinateInvalid": "Object Autonomi DataMap or batch range coordinates are invalid or out of bounds",
+  "@errorOutOfBandCoordinateInvalid": {
+    "description": "Localized summary for S3nomiErrorCode.outOfBandCoordinateInvalid when a DataMap URI, batch_offset, or file_length fails validation."
+  },
+  "errorNonV3BespokeCiphertext": "Object uses bespoke external pre-encryption instead of an S3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file",
+  "@errorNonV3BespokeCiphertext": {
+    "description": "Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N\\x03 magic header and must be downloaded as raw ciphertext."
+  },
   "errorInternal": "Unexpected S3nomi operation error",
   "@errorInternal": {
     "description": "Localized fallback summary for S3nomiErrorCode.internal when an unexpected runtime or FFI error occurs."

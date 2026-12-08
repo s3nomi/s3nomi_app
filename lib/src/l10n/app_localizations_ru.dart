@@ -1814,6 +1814,26 @@ class AppLocalizationsRu extends AppLocalizations {
   String get errorLocalDaemon => 'Сбой операции локального демона S3nomi';
 
   @override
+  String get errorOutOfBandNotCommitted =>
+      'Объект ещё находится в буфере шлюза S3nomi и пока не имеет зафиксированного DataMap в Autonomi';
+
+  @override
+  String get errorOutOfBandUdpBlocked =>
+      'Прямое соединение Autonomi P2P по UDP/WebRTC недоступно в этой сети';
+
+  @override
+  String get errorOutOfBandP2pFailed =>
+      'Не удалось выполнить прямую внеполосную загрузку фрагментов Autonomi P2P';
+
+  @override
+  String get errorOutOfBandCoordinateInvalid =>
+      'Координаты DataMap Autonomi или диапазона пакета объекта некорректны либо выходят за допустимые границы';
+
+  @override
+  String get errorNonV3BespokeCiphertext =>
+      'Объект зашифрован внешним пользовательским алгоритмом вместо конверта сейфа S3nomi v3; используйте «Скачать исходный шифротекст» для сохранения зашифрованного файла';
+
+  @override
   String get errorInternal => 'Непредвиденная ошибка операции S3nomi';
 
   @override

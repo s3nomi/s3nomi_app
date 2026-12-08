@@ -33,6 +33,12 @@ s3nomi_inspection = { path = "s3nomi_inspection" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ant-core = "0.14.0"
+self_encryption = "0.36.2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+futures = "0.3"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
 wasm-bindgen = "0.2"
@@ -99,6 +105,18 @@ wasm-opt = [
     "--enable-nontrapping-float-to-int",
     "--enable-sign-ext",
 ]
+
+[patch.crates-io]
+zip = { path = "patches/zip" }
+zstd = { path = "patches/zstd" }
+atomic-polyfill = { path = "patches/atomic-polyfill" }
+bincode = { path = "patches/bincode" }
+curve25519-dalek = { path = "patches/curve25519-dalek" }
+derivative = { path = "patches/derivative" }
+paste = { path = "patches/paste" }
+pin-utils = { path = "patches/pin-utils" }
+rustls-pemfile = { path = "patches/rustls-pemfile" }
+
 
 
 

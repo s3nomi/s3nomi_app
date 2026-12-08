@@ -59,5 +59,20 @@ enum S3nomiErrorCode {
   corsHeaderMissing,
   filesystemSecurity,
   localDaemon,
+
+  /// Object has no committed `autonomi://` `DataMap` yet (`"spooled"` / uncommitted) (`34.2`).
+  outOfBandNotCommitted,
+
+  /// 100% of outbound UDP QUIC / WebRTC Direct peer handshakes failed (`34.2`).
+  outOfBandUdpBlocked,
+
+  /// Direct out-of-band Autonomi P2P chunk retrieval failed or timed out (`34.2`).
+  outOfBandP2PFailed,
+
+  /// `autonomi://` `DataMap`, `batch_offset`, or `file_length` coordinates are malformed or out of bounds (`34.2`).
+  outOfBandCoordinateInvalid,
+
+  /// Object payload lacks the `S3N\x03` v3 envelope magic header (external bespoke pre-encryption) (`34.2`).
+  nonV3BespokeCiphertext,
   internal,
 }
