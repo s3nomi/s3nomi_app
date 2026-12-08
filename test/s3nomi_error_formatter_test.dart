@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +15,7 @@ import 'package:s3nomi_app/src/utils/folder_transfer_workers_io.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 
+import 'support/s3_mock_engine.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
@@ -130,8 +135,8 @@ void main() {
       );
     });
 
-    test('All 28 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
-      expect(S3nomiErrorCode.values.length, equals(28));
+    test('All 31 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(31));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -646,6 +651,338 @@ void main() {
           '${es.errorAeadDecryptionFailed} (Decryption failure on chunk 0)',
         ),
       );
+
+      // Verify wire tags for 35.1 share-link error codes round-trip cleanly
+      expect(
+        S3nomiErrorFormatter.codeOf(
+          '[s3nomi:shareRequiresStandaloneCommit] Object shared an Autonomi batch',
+        ),
+        equals(S3nomiErrorCode.shareRequiresStandaloneCommit),
+      );
+      expect(
+        S3nomiErrorFormatter.codeOf(
+          '[s3nomi:shareLinkExpiredOrRevoked] HTTP 410 Gone',
+        ),
+        equals(S3nomiErrorCode.shareLinkExpiredOrRevoked),
+      );
+      expect(
+        S3nomiErrorFormatter.codeOf(
+          '[s3nomi:shareCapsuleInvalid] Poly1305 tag mismatch',
+        ),
+        equals(S3nomiErrorCode.shareCapsuleInvalid),
+      );
+    });
+
+    test('S3MockEngine enforces standalone metadata headers and SigV4/public /_s3nomi/shares lifecycle (35.1)', () async {
+      final prevHttpOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() {
+        HttpOverrides.global = prevHttpOverrides;
+      });
+
+      final defaultMeta = ObjectMetadata(
+        key: 'default.bin',
+        sizeBytes: BigInt.from(32),
+        lastModifiedEpochMs: 1000,
+        dataMap: 'spooled',
+        batchOffset: BigInt.zero,
+        fileLength: BigInt.from(32),
+      );
+      expect(defaultMeta.isStandalone, isFalse);
+
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'share-bkt'},
+        verifySigV4: true,
+      )..defaultPutBatchOffset = 128;
+      final server = await S3MockHttpServer.bind(engine: engine);
+      addTearDown(server.close);
+
+      final httpClient = HttpClient();
+      addTearDown(() => httpClient.close(force: true));
+
+      Future<({int status, Map<String, String> headers, Uint8List body})>
+      sendRaw({
+        required String method,
+        required String pathAndQuery,
+        List<int> body = const <int>[],
+        Map<String, String> extraHeaders = const <String, String>{},
+        bool signSigV4 = true,
+      }) async {
+        final uri = Uri.parse('${server.endpoint}$pathAndQuery');
+        final req = await httpClient.openUrl(method, uri);
+        final bodyBytes = Uint8List.fromList(body);
+        final lowerHeaders = <String, String>{
+          'host': '${server.address.address}:${server.port}',
+          for (final e in extraHeaders.entries) e.key.toLowerCase(): e.value,
+        };
+        if (signSigV4) {
+          const ak = 'AKIA_MOCK_TEST';
+          const sk = 'SECRET_MOCK_TEST_KEY';
+          const dateStamp = '20261208';
+          const amzDate = '20261208T120000Z';
+          const region = 'us-east-1';
+          const service = 's3';
+          final payloadHash = sha256.convert(bodyBytes).toString();
+          lowerHeaders['x-amz-date'] = amzDate;
+          lowerHeaders['x-amz-content-sha256'] = payloadHash;
+          final sortedNames = lowerHeaders.keys.toList()..sort();
+          final signedHeaders = sortedNames.join(';');
+          final canonicalHeaders = sortedNames
+              .map((k) => '$k:${lowerHeaders[k]!.trim()}\n')
+              .join();
+          final canonicalQuery = S3MockEngine.canonicalizeQuery(uri.query);
+          final canonicalReq =
+              '${method.toUpperCase()}\n${uri.path}\n$canonicalQuery\n'
+              '$canonicalHeaders\n$signedHeaders\n$payloadHash';
+          final stringToSign =
+              'AWS4-HMAC-SHA256\n$amzDate\n$dateStamp/$region/$service/aws4_request\n'
+              '${sha256.convert(utf8.encode(canonicalReq))}';
+          final kDate = Hmac(
+            sha256,
+            utf8.encode('AWS4$sk'),
+          ).convert(utf8.encode(dateStamp)).bytes;
+          final kRegion = Hmac(
+            sha256,
+            kDate,
+          ).convert(utf8.encode(region)).bytes;
+          final kService = Hmac(
+            sha256,
+            kRegion,
+          ).convert(utf8.encode(service)).bytes;
+          final kSigning = Hmac(
+            sha256,
+            kService,
+          ).convert(utf8.encode('aws4_request')).bytes;
+          final sig = Hmac(
+            sha256,
+            kSigning,
+          ).convert(utf8.encode(stringToSign)).toString();
+          lowerHeaders['authorization'] =
+              'AWS4-HMAC-SHA256 Credential=$ak/$dateStamp/$region/$service/aws4_request, '
+              'SignedHeaders=$signedHeaders, Signature=$sig';
+        }
+        for (final entry in lowerHeaders.entries) {
+          if (entry.key == 'host') continue;
+          req.headers.set(entry.key, entry.value);
+        }
+        if (bodyBytes.isNotEmpty) {
+          req.contentLength = bodyBytes.length;
+          req.add(bodyBytes);
+        }
+        final resp = await req.close();
+        final respBuilder = BytesBuilder(copy: false);
+        await for (final chunk in resp) {
+          respBuilder.add(chunk);
+        }
+        final respHeaders = <String, String>{};
+        resp.headers.forEach((name, values) {
+          respHeaders[name.toLowerCase()] = values.join(', ');
+        });
+        return (
+          status: resp.statusCode,
+          headers: respHeaders,
+          body: respBuilder.takeBytes(),
+        );
+      }
+
+      // 1. Standalone PUT forces batch_offset=0, sync commit, and x-amz-meta-standalone: true.
+      final putStandalone = await sendRaw(
+        method: 'PUT',
+        pathAndQuery: '/share-bkt/standalone.bin',
+        body: List<int>.filled(64, 0x42),
+        extraHeaders: const <String, String>{
+          'x-s3nomi-standalone': 'true',
+          'x-s3nomi-sync': 'true',
+        },
+      );
+      expect(putStandalone.status, equals(200));
+      expect(putStandalone.headers['x-amz-meta-standalone'], equals('true'));
+      expect(putStandalone.headers['x-amz-meta-batch-offset'], equals('0'));
+      expect(
+        putStandalone.headers['access-control-expose-headers']!.toLowerCase(),
+        contains('x-amz-meta-standalone'),
+      );
+
+      // Private sync PUT without x-s3nomi-standalone keeps defaultPutBatchOffset (128) and standalone=false.
+      final putBatched = await sendRaw(
+        method: 'PUT',
+        pathAndQuery: '/share-bkt/batched.bin',
+        body: List<int>.filled(64, 0x24),
+        extraHeaders: const <String, String>{'x-s3nomi-sync': 'true'},
+      );
+      expect(putBatched.status, equals(200));
+      expect(putBatched.headers['x-amz-meta-standalone'], equals('false'));
+      expect(putBatched.headers['x-amz-meta-batch-offset'], equals('128'));
+
+      // Spooled object seeded directly
+      engine.handleControlCommand('seed', <String, Object?>{
+        'bucket': 'share-bkt',
+        'key': 'spooled.bin',
+        'size': 32,
+        'dataMap': 'spooled',
+        'standalone': true,
+      });
+
+      final headStandalone = await sendRaw(
+        method: 'HEAD',
+        pathAndQuery: '/share-bkt/standalone.bin',
+      );
+      expect(headStandalone.status, equals(200));
+      expect(headStandalone.headers['x-amz-meta-standalone'], equals('true'));
+
+      final manifestResp = await sendRaw(
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/manifest/share-bkt',
+      );
+      expect(manifestResp.status, equals(200));
+      final manifestItems = (jsonDecode(utf8.decode(manifestResp.body)) as List)
+          .cast<Map<String, dynamic>>();
+      final standaloneEntry = manifestItems.firstWhere(
+        (e) => e['key'] == 'standalone.bin',
+      );
+      final batchedEntry = manifestItems.firstWhere(
+        (e) => e['key'] == 'batched.bin',
+      );
+      expect(standaloneEntry['standalone'], isTrue);
+      expect(batchedEntry['standalone'], isFalse);
+
+      // 2. Build canonical base64url_nopad S3S\x01 64-byte sealed capsule fixture.
+      final capsuleBytes = Uint8List(64)
+        ..[0] =
+            0x53 // S
+        ..[1] =
+            0x33 // 3
+        ..[2] =
+            0x53 // S
+        ..[3] = 0x01;
+      for (var i = 4; i < capsuleBytes.length; i++) {
+        capsuleBytes[i] = (i * 17) & 0xFF;
+      }
+      final capsuleB64 = base64UrlEncode(capsuleBytes).replaceAll('=', '');
+
+      // Unauthenticated POST /_s3nomi/shares must fail with 403 under verifySigV4.
+      final unauthPost = await sendRaw(
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares',
+        signSigV4: false,
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'bucket': 'share-bkt',
+            'key': 'standalone.bin',
+            'capsule_b64': capsuleB64,
+          }),
+        ),
+      );
+      expect(unauthPost.status, equals(403));
+
+      // Spooled -> 409 OutOfBandNotCommitted; Batched -> 409 ShareRequiresStandaloneCommit.
+      final spooledShare = await sendRaw(
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'bucket': 'share-bkt',
+            'key': 'spooled.bin',
+            'capsule_b64': capsuleB64,
+          }),
+        ),
+      );
+      expect(spooledShare.status, equals(409));
+      expect(
+        (jsonDecode(utf8.decode(spooledShare.body)) as Map)['code'],
+        equals('OutOfBandNotCommitted'),
+      );
+
+      final batchedShare = await sendRaw(
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'bucket': 'share-bkt',
+            'key': 'batched.bin',
+            'capsule_b64': capsuleB64,
+          }),
+        ),
+      );
+      expect(batchedShare.status, equals(409));
+      expect(
+        (jsonDecode(utf8.decode(batchedShare.body)) as Map)['code'],
+        equals('ShareRequiresStandaloneCommit'),
+      );
+
+      // Valid standalone share with max_opens: 1.
+      final createResp = await sendRaw(
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'bucket': 'share-bkt',
+            'key': 'standalone.bin',
+            'capsule_b64': capsuleB64,
+            'ttl_secs': 600,
+            'max_opens': 1,
+          }),
+        ),
+      );
+      expect(createResp.status, equals(201));
+      final shareId =
+          '${(jsonDecode(utf8.decode(createResp.body)) as Map)['share_id']}';
+      expect(shareId, startsWith('sh_mock_'));
+
+      // Unauthenticated GET /_s3nomi/shares/{share_id} succeeds WITHOUT SigV4!
+      final pubOpen1 = await sendRaw(
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/shares/$shareId',
+        signSigV4: false,
+      );
+      expect(pubOpen1.status, equals(200));
+      expect(pubOpen1.body, equals(capsuleBytes));
+
+      // Second open exceeds max_opens == 1 -> 410 Gone.
+      final pubOpen2 = await sendRaw(
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/shares/$shareId',
+        signSigV4: false,
+      );
+      expect(pubOpen2.status, equals(410));
+
+      // Mint a second share, verify list + auto-cascade on DELETE /share-bkt/standalone.bin.
+      final createResp2 = await sendRaw(
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'bucket': 'share-bkt',
+            'key': 'standalone.bin',
+            'capsule_b64': capsuleB64,
+          }),
+        ),
+      );
+      expect(createResp2.status, equals(201));
+      final shareId2 =
+          '${(jsonDecode(utf8.decode(createResp2.body)) as Map)['share_id']}';
+
+      final listResp = await sendRaw(
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/shares?bucket=share-bkt',
+      );
+      expect(listResp.status, equals(200));
+      final listed = (jsonDecode(utf8.decode(listResp.body)) as List)
+          .cast<Map<String, dynamic>>();
+      expect(listed.map((e) => e['share_id']), equals(<String>[shareId2]));
+
+      final delObj = await sendRaw(
+        method: 'DELETE',
+        pathAndQuery: '/share-bkt/standalone.bin',
+      );
+      expect(delObj.status, equals(204));
+
+      final pubAfterDel = await sendRaw(
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/shares/$shareId2',
+        signSigV4: false,
+      );
+      expect(pubAfterDel.status, equals(404));
     });
   });
 }

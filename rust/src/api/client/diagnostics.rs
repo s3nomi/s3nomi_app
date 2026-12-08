@@ -74,6 +74,12 @@ fn is_sensitive_field_name(raw_ident: &str) -> bool {
             | "derivedkey"
             | "derivedkeyhex"
             | "vaultkey"
+            | "capsulekey"
+            | "sharecapsulekey"
+            | "fragmenttoken"
+            | "sharefragment"
+            | "payloadkey"
+            | "capsuleb64"
             | "metricstoken"
             | "password"
             | "passwd"
@@ -114,6 +120,69 @@ fn redact_url_userinfo(input: &str) -> String {
         rest = &after_scheme[authority_end..];
     }
     out.push_str(rest);
+    out
+}
+
+/// Redacts URL `#<fragment>` secrets (such as `/s/<share_id>#<43-char-capsule_key>` or
+/// `https://host/s/<id>#<capsule_key>`) and standalone `#<base64url>` share fragment tokens
+/// without touching short `#0` stack frames, `# Heading` prose, or `#RRGGBB` hex colors (`35.1`).
+fn redact_url_and_share_fragments(input: &str) -> String {
+    if !input.contains('#') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+
+    let is_uri_delim = |b: u8| -> bool {
+        matches!(
+            b,
+            b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b'>' | b',' | b';'
+        )
+    };
+    let is_b64url_char = |b: u8| -> bool { b.is_ascii_alphanumeric() || b == b'_' || b == b'-' };
+
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            let frag_start = i + 1;
+            let mut frag_end = frag_start;
+            while frag_end < bytes.len() && !is_uri_delim(bytes[frag_end]) {
+                frag_end += 1;
+            }
+            let frag = &input[frag_start..frag_end];
+            if !frag.is_empty() && frag != "[REDACTED]" {
+                // Find start of enclosing non-delimiter token preceding `#`.
+                let mut tok_start = i;
+                while tok_start > 0 && !is_uri_delim(bytes[tok_start - 1]) {
+                    tok_start -= 1;
+                }
+                let prefix = &input[tok_start..i];
+                let is_url_or_share_path = prefix.contains("://")
+                    || prefix.contains("/s/")
+                    || prefix.starts_with("s/")
+                    || prefix.contains("/_s3nomi/shares/")
+                    || prefix.starts_with("_s3nomi/shares/")
+                    || prefix.ends_with("share.html");
+                // Also scrub `<share_id>#<b64url>`, `key=#<b64url>`, or standalone `#<b64url>`
+                // carrying >= 22 base64url characters (>= 132-bit secret, covering 43-char 256-bit
+                // `capsule_key`).
+                let is_high_entropy_b64url_fragment =
+                    frag.len() >= 22 && frag.bytes().all(is_b64url_char);
+
+                if is_url_or_share_path || is_high_entropy_b64url_fragment {
+                    out.push_str(&input[last_copied..frag_start]);
+                    out.push_str("[REDACTED]");
+                    last_copied = frag_end;
+                    i = frag_end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    out.push_str(&input[last_copied..]);
     out
 }
 
@@ -354,9 +423,10 @@ pub(crate) fn redact_diagnostic_str(input: &str) -> String {
         return String::new();
     }
     let step1 = redact_url_userinfo(input);
-    let step2 = redact_authorization_headers(&step1);
-    let step3 = redact_sensitive_key_values(&step2);
-    redact_standalone_tokens(&step3)
+    let step2 = redact_url_and_share_fragments(&step1);
+    let step3 = redact_authorization_headers(&step2);
+    let step4 = redact_sensitive_key_values(&step3);
+    redact_standalone_tokens(&step4)
 }
 
 /// Scrubs credentials, passphrases, bearer/SigV4 tokens, URL userinfo, AWS access keys,
@@ -608,6 +678,28 @@ mod tests {
         assert!(!extra.contains("AKIA1234567890ABCD"));
         assert!(!extra.contains("raw_tok_123"));
         assert!(!extra.contains("a\\\"b"));
+
+        // Share-link `#<capsule_key>` fragments & share-secret JSON/KV fields (`35.1`)
+        let share_secret = "K7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols";
+        let share_diag = redact_diagnostic_text(format!(
+            "Failed share https://app.s3nomi.net/s/sh_99#{share_secret} rel=/s/sh_99#{share_secret} \
+             bare=sh_99#{share_secret} standalone=#{share_secret} \
+             {{\"capsule_key\":\"{share_secret}\",\"fragment_token\":\"{share_secret}\",\"payload_key\":\"secret_pk_1\"}} \
+             frame=#0 color=#1E293B # Heading"
+        ));
+        assert!(
+            !share_diag.contains(share_secret),
+            "256-bit share #fragment key leaked: {share_diag}"
+        );
+        assert!(
+            !share_diag.contains("secret_pk_1"),
+            "payload_key field leaked: {share_diag}"
+        );
+        assert!(share_diag.contains("https://app.s3nomi.net/s/sh_99#[REDACTED]"));
+        assert!(share_diag.contains("rel=/s/sh_99#[REDACTED]"));
+        assert!(share_diag.contains("bare=sh_99#[REDACTED]"));
+        assert!(share_diag.contains("standalone=#[REDACTED]"));
+        assert!(share_diag.contains("frame=#0 color=#1E293B # Heading"));
     }
 
     #[test]

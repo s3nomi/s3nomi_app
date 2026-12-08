@@ -26,6 +26,7 @@ struct StreamingUploadInner {
     target_bucket: String,
     clean_key: String,
     is_sync: bool,
+    standalone: bool,
     upload_id: Option<String>,
     active_registration: Option<ActiveUploadRegistration>,
     encryptor: StreamEncryptorV3,
@@ -85,20 +86,32 @@ pub fn validate_streaming_upload_request(
 impl StreamingUploadCore {
     pub fn begin(
         target: PreparedUploadTarget,
+        derived_key: [u8; 32],
+        total_plaintext_bytes: u64,
+        is_sync: bool,
+    ) -> Result<Self, S3nomiError> {
+        Self::begin_with_options(target, derived_key, total_plaintext_bytes, is_sync, false)
+    }
+
+    pub fn begin_with_options(
+        target: PreparedUploadTarget,
         mut derived_key: [u8; 32],
         total_plaintext_bytes: u64,
         is_sync: bool,
+        standalone: bool,
     ) -> Result<Self, S3nomiError> {
         let key_guard = Zeroizing::new(derived_key);
         derived_key.zeroize();
 
+        let effective_standalone = standalone && !target.clean_key.ends_with('/');
+        let effective_sync = is_sync || effective_standalone;
         let encryptor = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
         let upload_id = if total_plaintext_bytes > STREAM_CHUNK_PLAIN_LEN as u64 {
-            Some(
-                target
-                    .http_client
-                    .create_multipart_upload(&target.target_bucket, &target.clean_key)?,
-            )
+            Some(target.http_client.create_multipart_upload_with_options(
+                &target.target_bucket,
+                &target.clean_key,
+                effective_standalone,
+            )?)
         } else {
             None
         };
@@ -116,7 +129,8 @@ impl StreamingUploadCore {
                 http_client: target.http_client,
                 target_bucket: target.target_bucket,
                 clean_key: target.clean_key,
-                is_sync,
+                is_sync: effective_sync,
+                standalone: effective_standalone,
                 upload_id,
                 active_registration,
                 encryptor,
@@ -182,9 +196,12 @@ impl StreamingUploadCore {
         if guard.upload_id.is_none() {
             if !is_final {
                 // Caller passed more than 1 chunk despite `total_plaintext_bytes <= 8 MiB`: promote to Multipart!
-                let uid = guard
-                    .http_client
-                    .create_multipart_upload(&guard.target_bucket, &guard.clean_key)?;
+                let standalone = guard.standalone;
+                let uid = guard.http_client.create_multipart_upload_with_options(
+                    &guard.target_bucket,
+                    &guard.clean_key,
+                    standalone,
+                )?;
                 guard.active_registration = Some(ActiveUploadRegistration::register(
                     &guard.http_client.endpoint,
                     &guard.target_bucket,
@@ -196,12 +213,14 @@ impl StreamingUploadCore {
                 let target_bucket = guard.target_bucket.clone();
                 let clean_key = guard.clean_key.clone();
                 let is_sync = guard.is_sync;
+                let standalone = guard.standalone;
                 let total_wire = guard.total_wire_bytes;
-                let res = guard.http_client.put_object_advanced(
+                let res = guard.http_client.put_object_with_options(
                     &target_bucket,
                     &clean_key,
                     bytes::Bytes::from(enc_frame),
                     is_sync,
+                    standalone,
                 );
                 guard.finished_or_aborted = true;
                 let put_result = res?;
@@ -245,14 +264,16 @@ impl StreamingUploadCore {
         let target_bucket = guard.target_bucket.clone();
         let clean_key = guard.clean_key.clone();
         let is_sync = guard.is_sync;
+        let standalone = guard.standalone;
         let total_wire = guard.total_wire_bytes;
         let parts = guard.completed_parts.clone();
-        let complete_res = guard.http_client.complete_multipart_upload(
+        let complete_res = guard.http_client.complete_multipart_upload_with_options(
             &target_bucket,
             &clean_key,
             &uid,
             &parts,
             is_sync,
+            standalone,
             total_wire,
         );
         if let Err(err) = complete_res.as_ref() {
@@ -306,6 +327,24 @@ pub fn session_begin_streaming_upload(
     is_sync: bool,
     bucket: Option<String>,
 ) -> Result<StreamingUploadCore, S3nomiError> {
+    session_begin_streaming_upload_with_options(
+        session,
+        key,
+        total_plaintext_bytes,
+        is_sync,
+        false,
+        bucket,
+    )
+}
+
+pub fn session_begin_streaming_upload_with_options(
+    session: &S3nomiSession,
+    key: &str,
+    total_plaintext_bytes: u64,
+    is_sync: bool,
+    standalone: bool,
+    bucket: Option<String>,
+) -> Result<StreamingUploadCore, S3nomiError> {
     session
         .read_inner()
         .oob_state
@@ -317,7 +356,13 @@ pub fn session_begin_streaming_upload(
     };
     let derived_key = Zeroizing::new(session.derive_vault_key()?);
     ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
-    StreamingUploadCore::begin(target, *derived_key, total_plaintext_bytes, is_sync)
+    StreamingUploadCore::begin_with_options(
+        target,
+        *derived_key,
+        total_plaintext_bytes,
+        is_sync,
+        standalone,
+    )
 }
 
 pub fn session_upload_streaming_chunk(

@@ -2069,4 +2069,16 @@ class AppLocalizationsEs extends AppLocalizations {
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
     return 'Catálogo de recuperación fuera de banda de solo lectura montado para $bucket ($count objetos)';
   }
+
+  @override
+  String get errorShareRequiresStandaloneCommit =>
+      'Compartir mediante enlace requiere un objeto subido con Permitir enlaces compartidos (confirmación independiente) activado';
+
+  @override
+  String get errorShareLinkExpiredOrRevoked =>
+      'Este enlace compartido ha caducado, alcanzó su límite de aperturas o fue revocado';
+
+  @override
+  String get errorShareCapsuleInvalid =>
+      'Cápsula compartida S3S\\x01 o clave del enlace no válida, dañada o sin autenticar';
 }

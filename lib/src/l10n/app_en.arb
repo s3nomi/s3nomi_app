@@ -3039,5 +3039,17 @@
         "type": "int"
       }
     }
+  },
+  "errorShareRequiresStandaloneCommit": "Link sharing requires an object uploaded with Allow Link Sharing (standalone commit) enabled",
+  "@errorShareRequiresStandaloneCommit": {
+    "description": "Localized error summary when attempting to mint a share link for a co-batched or non-standalone object."
+  },
+  "errorShareLinkExpiredOrRevoked": "This share link has expired, reached its open limit, or been revoked",
+  "@errorShareLinkExpiredOrRevoked": {
+    "description": "Localized error summary when a requested share capsule no longer exists, expired, or was revoked."
+  },
+  "errorShareCapsuleInvalid": "Invalid, corrupted, or unauthenticated S3S\\x01 share capsule or link key",
+  "@errorShareCapsuleInvalid": {
+    "description": "Localized error summary when an S3S\\x01 sealed share capsule or URL fragment token fails validation or AEAD verification."
   }
 }

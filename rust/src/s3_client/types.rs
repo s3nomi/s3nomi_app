@@ -56,6 +56,7 @@ pub struct PutObjectResult {
     pub data_map: String,
     pub batch_offset: u64,
     pub file_length: u64,
+    pub is_standalone: bool,
 }
 
 pub type S3PutResult = PutObjectResult;
@@ -98,6 +99,7 @@ pub struct HeadObjectResult {
     pub data_map: String,
     pub batch_offset: u64,
     pub file_length: u64,
+    pub is_standalone: bool,
     /// Parsed `Content-Length` header (the authoritative wire size of the stored object),
     /// used by the `32.3` indeterminate-commit `HeadObject` reconciliation probe.
     pub content_length: Option<u64>,
@@ -118,6 +120,18 @@ pub(crate) struct S3nomiCommitHeaders {
     pub raw_datamap: Option<String>,
     pub batch_offset: u64,
     pub file_length: Option<u64>,
+    pub standalone: Option<bool>,
+}
+
+pub(crate) fn parse_optional_bool_header(headers: &HeaderMap, name: &str) -> Option<bool> {
+    let raw = headers.get(name)?.to_str().ok()?.trim();
+    if raw.eq_ignore_ascii_case("true") || raw == "1" || raw.eq_ignore_ascii_case("yes") {
+        Some(true)
+    } else if raw.eq_ignore_ascii_case("false") || raw == "0" || raw.eq_ignore_ascii_case("no") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn parse_s3nomi_commit_headers(headers: &HeaderMap) -> S3nomiCommitHeaders {
@@ -140,11 +154,13 @@ pub(crate) fn parse_s3nomi_commit_headers(headers: &HeaderMap) -> S3nomiCommitHe
         .get("x-amz-meta-file-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok());
+    let standalone = parse_optional_bool_header(headers, "x-amz-meta-standalone");
     S3nomiCommitHeaders {
         etag,
         raw_datamap,
         batch_offset,
         file_length,
+        standalone,
     }
 }
 
@@ -153,6 +169,7 @@ impl S3nomiCommitHeaders {
         self,
         clean_key: &str,
         is_sync: bool,
+        requested_standalone: bool,
         fallback_file_length: u64,
         etag_override: Option<String>,
     ) -> PutObjectResult {
@@ -162,12 +179,16 @@ impl S3nomiCommitHeaders {
         };
         let data_map =
             resolve_put_response_datamap(self.raw_datamap.as_deref(), clean_key, is_sync);
+        let is_standalone = self.batch_offset == 0
+            && !clean_key.ends_with('/')
+            && self.standalone.unwrap_or(requested_standalone);
         PutObjectResult {
             key: clean_key.to_string(),
             etag,
             data_map,
             batch_offset: self.batch_offset,
             file_length: self.file_length.unwrap_or(fallback_file_length),
+            is_standalone,
         }
     }
 
@@ -176,12 +197,15 @@ impl S3nomiCommitHeaders {
         clean_key: &str,
         content_length: Option<u64>,
     ) -> HeadObjectResult {
+        let is_standalone =
+            self.batch_offset == 0 && !clean_key.ends_with('/') && self.standalone.unwrap_or(false);
         HeadObjectResult {
             key: clean_key.to_string(),
             etag: self.etag,
             data_map: self.raw_datamap.unwrap_or_default(),
             batch_offset: self.batch_offset,
             file_length: self.file_length.unwrap_or(0),
+            is_standalone,
             content_length,
         }
     }
@@ -209,7 +233,7 @@ pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
 /// Authoritative list of non-CORS-safelisted response headers that MUST be listed explicitly in
 /// `Access-Control-Expose-Headers` on any cross-origin reverse proxy fronting `s3nomi` for Web
 /// browsers (note: the WHATWG Fetch Standard does NOT treat `x-s3nomi-*` as a prefix wildcard).
-pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream";
+pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream";
 
 /// Resolves the authoritative total object wire size from an HTTP `206 Partial Content` response.
 /// On `wasm32` (`require_exposed_content_range == true`), browsers strip `Content-Range` from
@@ -408,6 +432,8 @@ pub struct ManifestEntry {
     pub version_id: Option<String>,
     #[serde(default)]
     pub is_latest: Option<bool>,
+    #[serde(default)]
+    pub standalone: bool,
 }
 
 /// Query and bounding options for `GET /_s3nomi/manifest/{bucket}` (`34.1`).
@@ -445,6 +471,7 @@ pub struct ResolvedObjectCoordinates {
     pub data_map: String,
     pub batch_offset: u64,
     pub file_length: u64,
+    pub is_standalone: bool,
 }
 
 /// Scrubs all heap-backed `String` fields and scalar coordinates of a [`ManifestEntry`] in place (`34.1`).
@@ -462,6 +489,7 @@ pub(crate) fn zeroize_manifest_entry(entry: &mut ManifestEntry) {
     }
     entry.version_id = None;
     entry.is_latest = None;
+    entry.standalone = false;
 }
 
 /// Fallibly-allocated single-page `ManifestEntry` staging buffer that zeroizes every object key,
@@ -531,4 +559,66 @@ pub(crate) enum RemoteManifestStreamOutcome {
     /// Returned strictly on Page 0 (before any page callback is invoked) when the gateway rejects
     /// `?format=ndjson` with HTTP `400` or `501`.
     UnsupportedNdjsonOnFirstPage(u16),
+}
+
+/// Maximum response body size (`8 KiB`) accepted from `GET /_s3nomi/shares/{share_id}` (`35.1`).
+pub const MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES: u64 = 8 * 1024;
+
+/// Maximum length (`128` ASCII characters) of a gateway `share_id` path token (`35.1`).
+pub const MAX_SHARE_ID_LEN: usize = 128;
+
+/// Validates a `/_s3nomi/shares/{share_id}` identifier against path-traversal, query/fragment
+/// smuggling, and control characters (`[A-Za-z0-9_-]{1,128}`) (`35.1`).
+pub fn validate_share_id(raw: &str) -> Result<&str, S3nomiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Share link ID cannot be empty",
+        ));
+    }
+    if trimmed.len() > MAX_SHARE_ID_LEN {
+        return Err(S3nomiError::share_capsule_invalid(format!(
+            "Share link ID exceeds maximum length ({MAX_SHARE_ID_LEN} characters)"
+        )));
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        // Never echo raw `trimmed` back into `S3nomiError.message`: if a caller accidentally
+        // passed `<share_id>#<43-char-capsule_key>` or a full `/s/<id>#<key>` URL, echoing
+        // the input would risk leaking the 256-bit `#fragment` secret into error logs (`35.1`).
+        return Err(S3nomiError::share_capsule_invalid(
+            "Share link ID contains invalid characters (expected 1..=128 ASCII [A-Za-z0-9_-] characters)",
+        ));
+    }
+    Ok(trimmed)
+}
+
+/// SigV4 request payload for `POST /_s3nomi/shares` (`35.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateShareCapsuleRequest {
+    pub bucket: String,
+    pub key: String,
+    pub sealed_capsule: Vec<u8>,
+    pub ttl_secs: Option<u64>,
+    pub max_opens: Option<u64>,
+}
+
+/// Gateway metadata record returned by `POST /_s3nomi/shares` and `GET /_s3nomi/shares` (`35.1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShareCapsuleRecord {
+    pub share_id: String,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+    pub created_at_ms: u64,
+    #[serde(default)]
+    pub expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub max_opens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+    pub open_count: u64,
 }

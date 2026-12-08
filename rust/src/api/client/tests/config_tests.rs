@@ -57,6 +57,7 @@ fn test_object_metadata_formatting_and_helpers() {
         data_map: "autonomi://{\"key\":\"folder/file1\"}".to_string(),
         batch_offset: 0,
         file_length: 128,
+        is_standalone: false,
     };
     assert_eq!(item_short.format_size(), "128 B");
     assert!(!item_short.is_folder());
@@ -70,6 +71,7 @@ fn test_object_metadata_formatting_and_helpers() {
         data_map: "spooled".to_string(),
         batch_offset: 0,
         file_length: 65536,
+        is_standalone: false,
     };
     assert_eq!(item_long.format_size(), "64.0 KB");
     assert!(item_long.is_folder());
@@ -455,6 +457,7 @@ fn test_validate_object_key_rejects_slash_only_and_add_object_deduplicates() {
         data_map: "autonomi://{\"v\":\"old\"}".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "dup.bin".into(),
@@ -463,6 +466,7 @@ fn test_validate_object_key_rejects_slash_only_and_add_object_deduplicates() {
         data_map: "autonomi://{\"v\":\"new\"}".into(),
         batch_offset: 0,
         file_length: 250,
+        is_standalone: false,
     });
     assert_eq!(session.list_objects().len(), 1);
     assert_eq!(session.list_objects()[0].size_bytes, 250);
@@ -478,6 +482,7 @@ fn test_validate_object_key_rejects_slash_only_and_add_object_deduplicates() {
             data_map: "autonomi://{\"v\":\"new2\"}".into(),
             batch_offset: 0,
             file_length: 512,
+            is_standalone: false,
         }],
         objects_listed: true,
         datamap_updates: vec![],
@@ -493,6 +498,7 @@ fn test_validate_object_key_rejects_slash_only_and_add_object_deduplicates() {
         data_map: "autonomi://{\"v\":\"new3\"}".into(),
         batch_offset: 0,
         file_length: 1024,
+        is_standalone: false,
     }]);
     assert_eq!(session.list_objects()[0].size_bytes, 1024);
     assert_eq!(session.list_objects()[0].last_modified_epoch_ms, 40);

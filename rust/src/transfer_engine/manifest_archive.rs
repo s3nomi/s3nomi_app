@@ -157,6 +157,7 @@ pub fn manifest_entry_from_object_metadata(obj: &ObjectMetadata) -> Option<Manif
         created_at,
         version_id: None,
         is_latest: Some(true),
+        standalone: obj.is_standalone && obj.batch_offset == 0 && !clean_key.ends_with('/'),
     })
 }
 
@@ -208,6 +209,7 @@ fn canonicalize_entry_ref_for_export(
         created_at: entry.created_at.clone(),
         version_id: entry.version_id.clone(),
         is_latest: Some(true),
+        standalone: entry.standalone && entry.batch_offset == 0 && !clean_key.ends_with('/'),
     }))
 }
 
@@ -1242,6 +1244,8 @@ struct StrictManifestImportWireRecord {
     created_at: String,
     #[serde(default)]
     is_latest: Option<bool>,
+    #[serde(default)]
+    standalone: bool,
 }
 
 struct StagedImportEntry {
@@ -1334,6 +1338,8 @@ impl ManifestImportAccumulator {
             return Ok(());
         }
 
+        let is_standalone =
+            rec.standalone && rec.batch_offset == 0 && !clean_key_owned.ends_with('/');
         let last_modified_epoch_ms = parse_created_at_epoch_ms(&rec.created_at);
         let meta = ObjectMetadata {
             key: clean_key_owned.clone(),
@@ -1342,6 +1348,7 @@ impl ManifestImportAccumulator {
             data_map: normalized_dm.clone(),
             batch_offset: rec.batch_offset,
             file_length,
+            is_standalone,
         };
         let coords = ResolvedObjectCoordinates {
             key: clean_key_owned.clone(),
@@ -1350,6 +1357,7 @@ impl ManifestImportAccumulator {
             data_map: normalized_dm,
             batch_offset: rec.batch_offset,
             file_length,
+            is_standalone,
         };
         self.by_key.insert(
             clean_key_owned,

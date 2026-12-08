@@ -2669,13 +2669,15 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
     hdrs.insert("x-amz-meta-batch-offset", HeaderValue::from_static(" 512 "));
     hdrs.insert("x-amz-meta-file-length", HeaderValue::from_static(" 4096 "));
     let parsed = parse_s3nomi_commit_headers(&hdrs);
-    let put_res = parsed
-        .clone()
-        .into_put_result("doc.bin", true, 100, Some("xml-etag-1".into()));
+    let put_res =
+        parsed
+            .clone()
+            .into_put_result("doc.bin", true, false, 100, Some("xml-etag-1".into()));
     assert_eq!(put_res.etag, "xml-etag-1");
     assert_eq!(put_res.data_map, "autonomi://{\"c\":1}");
     assert_eq!(put_res.batch_offset, 512);
     assert_eq!(put_res.file_length, 4096);
+    assert!(!put_res.is_standalone);
 
     let head_res = parsed.into_head_result("doc.bin", Some(4096));
     assert_eq!(head_res.etag, "hdr-etag-99");
@@ -2684,6 +2686,7 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
     assert_eq!(head_res.content_length, Some(4096));
 
     let downgraded = S3HttpClient::try_downgrade_sync_commit_timeout(
+        true,
         true,
         408,
         &hdrs,
@@ -2696,7 +2699,9 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
     assert_eq!(downgraded.etag, "hdr-etag-99");
     assert_eq!(downgraded.batch_offset, 0);
     assert_eq!(downgraded.file_length, 8192);
+    assert!(downgraded.is_standalone);
     assert!(S3HttpClient::try_downgrade_sync_commit_timeout(
+        false,
         false,
         408,
         &hdrs,
@@ -4329,6 +4334,7 @@ fn test_manifest_cursor_pagination_prefix_filter_retry_isolation_and_cycle_guard
                     datamap: format!("autonomi://{{\"idx\":{i}}}"),
                     batch_offset: (i as u64) * 64,
                     file_length: 16,
+                    standalone: false,
                     last_modified: "2026-12-01T00:00:00Z".to_string(),
                     version_id: Some(format!("v-{i}")),
                     is_latest: Some(true),
@@ -4415,6 +4421,7 @@ fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed
                     datamap: format!("autonomi://dm-{i}"),
                     batch_offset: i as u64,
                     file_length: 32,
+                    standalone: false,
                     last_modified: "2026-12-01 12:00:00".to_string(),
                     version_id: None,
                     is_latest: Some(true),

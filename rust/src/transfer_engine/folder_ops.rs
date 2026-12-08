@@ -32,6 +32,7 @@ pub fn put_folder_marker_remote(
         data_map,
         batch_offset: 0,
         file_length: 0,
+        is_standalone: false,
     })
 }
 

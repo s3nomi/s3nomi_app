@@ -272,6 +272,7 @@ class MockS3Server {
       'dataMap': item.dataMap,
       'batchOffset': item.batchOffset.toInt(),
       'fileLength': item.fileLength.toInt(),
+      'standalone': item.isStandalone,
       'bytesBase64': seededBytes != null ? base64Encode(seededBytes) : '',
     });
   }
@@ -283,6 +284,7 @@ class MockS3Server {
     String dataMap = 'spooled',
     int batchOffset = 0,
     int? fileLength,
+    bool standalone = false,
     String? etagOverride,
     Uint8List? bytes,
   }) {
@@ -293,6 +295,7 @@ class MockS3Server {
       'dataMap': dataMap,
       'batchOffset': batchOffset,
       'fileLength': fileLength,
+      'standalone': standalone,
       'etagOverride': etagOverride,
       'bytesBase64': bytes != null ? base64Encode(bytes) : '',
     });
@@ -304,6 +307,7 @@ class MockS3Server {
     String? dataMap,
     int? batchOffset,
     int? fileLength,
+    bool? standalone,
     String? etagOverride,
   }) {
     _sendControlSync('update_object_metadata', <String, Object?>{
@@ -312,6 +316,7 @@ class MockS3Server {
       'dataMap': dataMap,
       'batchOffset': batchOffset,
       'fileLength': fileLength,
+      'standalone': standalone,
       'etagOverride': etagOverride,
     });
   }

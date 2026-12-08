@@ -2031,4 +2031,16 @@ class AppLocalizationsAr extends AppLocalizations {
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
     return 'تم تثبيت فهرس الاسترداد للقراءة فقط للحاوية $bucket ($count عنصر)';
   }
+
+  @override
+  String get errorShareRequiresStandaloneCommit =>
+      'تتطلب المشاركة عبر رابط أن يكون الكائن مرفوعاً مع تفعيل خيار السماح بمشاركة الرابط (إيداع مستقل)';
+
+  @override
+  String get errorShareLinkExpiredOrRevoked =>
+      'انتهت صلاحية رابط المشاركة هذا أو بلغ حد الفتح المسموح أو تم إلغاؤه';
+
+  @override
+  String get errorShareCapsuleInvalid =>
+      'كبسولة المشاركة S3S\\x01 أو مفتاح الرابط غير صالح أو تالف أو تعذّر التحقق منه';
 }

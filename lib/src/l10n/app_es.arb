@@ -501,5 +501,8 @@
   "selectedRecoveryManifestLabel": "Archivo seleccionado: {fileName}",
   "offlineRecoveryRawOnlyToggleTitle": "Modo de texto cifrado sin frase maestra (.ndjson / .json)",
   "offlineRecoveryRawOnlyToggleSubtitle": "Para cubos S3 precifrados externamente (.age, .gpg, rclone, restic) sin frase maestra S3N\\x03.",
-  "offlineRecoveryMountedAnnouncement": "Catálogo de recuperación fuera de banda de solo lectura montado para {bucket} ({count} objetos)"
+  "offlineRecoveryMountedAnnouncement": "Catálogo de recuperación fuera de banda de solo lectura montado para {bucket} ({count} objetos)",
+  "errorShareRequiresStandaloneCommit": "Compartir mediante enlace requiere un objeto subido con Permitir enlaces compartidos (confirmación independiente) activado",
+  "errorShareLinkExpiredOrRevoked": "Este enlace compartido ha caducado, alcanzó su límite de aperturas o fue revocado",
+  "errorShareCapsuleInvalid": "Cápsula compartida S3S\\x01 o clave del enlace no válida, dañada o sin autenticar"
 }

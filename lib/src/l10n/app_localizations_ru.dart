@@ -2052,4 +2052,16 @@ class AppLocalizationsRu extends AppLocalizations {
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
     return 'Смонтирован каталог внеполосного восстановления только для чтения для $bucket (объектов: $count)';
   }
+
+  @override
+  String get errorShareRequiresStandaloneCommit =>
+      'Для создания ссылки общий доступ должен быть включён при загрузке объекта (изолированная фиксация)';
+
+  @override
+  String get errorShareLinkExpiredOrRevoked =>
+      'Срок действия ссылки истёк, исчерпан лимит открытий или ссылка была отозвана';
+
+  @override
+  String get errorShareCapsuleInvalid =>
+      'Капсула общего доступа S3S\\x01 или ключ ссылки недействительны, повреждены либо не прошли проверку подлинности';
 }

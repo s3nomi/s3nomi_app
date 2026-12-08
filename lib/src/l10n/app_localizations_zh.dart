@@ -1922,4 +1922,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
     return '已为 $bucket 挂载只读带外恢复目录（共 $count 个对象）';
   }
+
+  @override
+  String get errorShareRequiresStandaloneCommit =>
+      '链接分享要求对象在上传时已启用“允许链接分享（独立提交）”';
+
+  @override
+  String get errorShareLinkExpiredOrRevoked => '此分享链接已过期、达到打开次数上限或已被撤销';
+
+  @override
+  String get errorShareCapsuleInvalid => 'S3S\\x01 分享胶囊或链接密钥无效、已损坏或认证失败';
 }

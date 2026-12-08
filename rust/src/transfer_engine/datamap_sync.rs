@@ -214,6 +214,8 @@ fn reconcile_manifest_datamap_by_key(
                 } else {
                     entry.size
                 };
+                updated.is_standalone =
+                    entry.standalone && entry.batch_offset == 0 && !updated.key.ends_with('/');
                 resolved_keys.insert(obj.key.clone());
                 updates.push(updated);
             }
@@ -324,6 +326,9 @@ pub fn collect_datamap_updates_via_head_bounded(
                                     .filter(|&len| len > 0)
                                     .unwrap_or(obj.size_bytes)
                             };
+                            updated.is_standalone = head_res.is_standalone
+                                && head_res.batch_offset == 0
+                                && !updated.key.ends_with('/');
                             let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
                             guard.push(updated);
                         } else {
@@ -488,6 +493,7 @@ pub fn resolve_coordinates_for_key_remote(
         data_map: normalized_dm,
         batch_offset: head.batch_offset,
         file_length,
+        is_standalone: head.is_standalone && head.batch_offset == 0 && !clean_key.ends_with('/'),
     }))
 }
 
@@ -532,6 +538,9 @@ pub fn resolve_coordinates_for_prefix_remote(
         resolved.insert(
             clean_key.clone(),
             ResolvedObjectCoordinates {
+                is_standalone: entry.standalone
+                    && entry.batch_offset == 0
+                    && !clean_key.ends_with('/'),
                 key: clean_key,
                 size_bytes,
                 etag: normalize_etag(&entry.etag),

@@ -37,6 +37,7 @@ pub use cancel::{
     current_bucket_cancel_flag, current_endpoint_cancel_flag, register_transfer_group_flag,
     release_transfer_group, run_cancellable_work_queue,
 };
+pub use control_plane::fetch_public_share_capsule_from_endpoint;
 pub use retry::{
     BUFFERED_OBJECT_LIMIT, CONTROL_PLANE_BODY_LIMIT, DEFAULT_CONTROL_PLANE_TIMEOUT,
     DEFAULT_DATA_TRANSFER_TIMEOUT, DEFAULT_METRICS_TIMEOUT, DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT,

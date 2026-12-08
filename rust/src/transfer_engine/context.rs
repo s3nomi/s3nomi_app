@@ -348,6 +348,7 @@ pub fn build_uploaded_object_metadata(
     payload_len: u64,
     res: PutObjectResult,
 ) -> ObjectMetadata {
+    let is_standalone = res.is_standalone && res.batch_offset == 0 && !clean_key.ends_with('/');
     ObjectMetadata {
         key: clean_key,
         size_bytes: payload_len,
@@ -355,6 +356,7 @@ pub fn build_uploaded_object_metadata(
         data_map: committed_or_spooled_datamap(&res.data_map),
         batch_offset: res.batch_offset,
         file_length: res.file_length,
+        is_standalone,
     }
 }
 
@@ -412,6 +414,7 @@ where
                     data_map: rec.data_map,
                     batch_offset: rec.batch_offset,
                     file_length: rec.file_length,
+                    is_standalone: false,
                 })
                 .collect();
             if metas.is_empty() {

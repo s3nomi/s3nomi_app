@@ -1937,6 +1937,8 @@ impl BucketCatalogStore {
                     } else {
                         rec.size_bytes
                     };
+                    existing.is_standalone =
+                        rec.is_standalone && rec.batch_offset == 0 && !rec_key.ends_with('/');
                 } else if let Some((prev_size, _)) = &prev_committed {
                     if *prev_size != rec.size_bytes {
                         existing.data_map = if rec.data_map.is_empty() {
@@ -1950,9 +1952,14 @@ impl BucketCatalogStore {
                         } else {
                             rec.size_bytes
                         };
+                        existing.is_standalone =
+                            rec.is_standalone && rec.batch_offset == 0 && !rec_key.ends_with('/');
                     } else {
                         if rec.batch_offset > 0 {
                             existing.batch_offset = rec.batch_offset;
+                            existing.is_standalone = false;
+                        } else if rec.is_standalone && !rec_key.ends_with('/') {
+                            existing.is_standalone = true;
                         }
                         if rec.file_length > 0 {
                             existing.file_length = rec.file_length;
@@ -1964,6 +1971,11 @@ impl BucketCatalogStore {
                     }
                     if rec.batch_offset > 0 {
                         existing.batch_offset = rec.batch_offset;
+                        existing.is_standalone = false;
+                    } else if prev_size_bytes != rec.size_bytes {
+                        existing.is_standalone = rec.is_standalone && !rec_key.ends_with('/');
+                    } else if rec.is_standalone && !rec_key.ends_with('/') {
+                        existing.is_standalone = true;
                     }
                     if rec.file_length > 0 {
                         existing.file_length = rec.file_length;
@@ -2159,9 +2171,15 @@ impl BucketCatalogStore {
                             } else {
                                 obj.size_bytes
                             };
+                            obj.is_standalone = upd.is_standalone
+                                && upd.batch_offset == 0
+                                && !clean_key.ends_with('/');
                         } else {
                             if upd.batch_offset > 0 {
                                 obj.batch_offset = upd.batch_offset;
+                                obj.is_standalone = false;
+                            } else if upd.is_standalone && !clean_key.ends_with('/') {
+                                obj.is_standalone = true;
                             }
                             if upd.file_length > 0 {
                                 obj.file_length = upd.file_length;
@@ -2217,9 +2235,14 @@ impl BucketCatalogStore {
                         } else {
                             obj.size_bytes
                         };
+                        obj.is_standalone =
+                            upd.is_standalone && upd.batch_offset == 0 && !clean_key.ends_with('/');
                     } else {
                         if upd.batch_offset > 0 {
                             obj.batch_offset = upd.batch_offset;
+                            obj.is_standalone = false;
+                        } else if upd.is_standalone && !clean_key.ends_with('/') {
+                            obj.is_standalone = true;
                         }
                         if upd.file_length > 0 {
                             obj.file_length = upd.file_length;

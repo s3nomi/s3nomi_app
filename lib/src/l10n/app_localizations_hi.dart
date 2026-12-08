@@ -2042,4 +2042,16 @@ class AppLocalizationsHi extends AppLocalizations {
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
     return '$bucket के लिए केवल-पठन आउट-ऑफ़-बैंड रिकवरी कैटलॉग माउंट किया गया ($count ऑब्जेक्ट)';
   }
+
+  @override
+  String get errorShareRequiresStandaloneCommit =>
+      'लिंक साझाकरण के लिए आवश्यक है कि ऑब्जेक्ट \'लिंक साझाकरण की अनुमति दें (स्टैंडअलोन कमिट)\' सक्षम करके अपलोड किया गया हो';
+
+  @override
+  String get errorShareLinkExpiredOrRevoked =>
+      'यह साझा लिंक समाप्त हो गया है, अपनी ओपन सीमा तक पहुँच गया है, या रद्द कर दिया गया है';
+
+  @override
+  String get errorShareCapsuleInvalid =>
+      'अमान्य, क्षतिग्रस्त या अप्रमाणित S3S\\x01 साझा कैप्सूल अथवा लिंक कुंजी';
 }

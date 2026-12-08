@@ -233,6 +233,7 @@ fn test_prepare_download_target_unifies_key_vault_offline_catalog_and_size_hint_
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 4096,
+            is_standalone: false,
         }],
         &mut quota,
     );
@@ -269,6 +270,7 @@ fn test_reconcile_manifest_datamap_entries_rejects_stale_overwrites_and_marks_un
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "overwritten.bin".to_string(),
@@ -277,6 +279,7 @@ fn test_reconcile_manifest_datamap_entries_rejects_stale_overwrites_and_marks_un
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "still_spooled.bin".to_string(),
@@ -285,6 +288,7 @@ fn test_reconcile_manifest_datamap_entries_rejects_stale_overwrites_and_marks_un
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
     ];
 
@@ -612,6 +616,7 @@ fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_f
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "pending_spooled.bin".to_string(),
@@ -620,6 +625,7 @@ fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_f
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
     ];
     let manifest_ep = manifest_srv.endpoint();
@@ -668,6 +674,7 @@ fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_f
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 64,
+            is_standalone: false,
         });
     }
 
@@ -1216,6 +1223,7 @@ fn test_session_create_folder_uses_o1_visible_lookup_and_normalizes_key() {
                 data_map: "spooled".to_string(),
                 batch_offset: 0,
                 file_length: 0,
+                is_standalone: false,
             }],
             &mut quota,
         );
@@ -1271,6 +1279,7 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
         data_map: "spooled".to_string(),
         batch_offset: 16_384,
         file_length: 512,
+        is_standalone: false,
     }];
     let outcome = reconcile_manifest_datamap_entries(
         "b-coords",
@@ -1286,6 +1295,7 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
             created_at: "2026-12-01T00:00:00Z".to_string(),
             version_id: None,
             is_latest: Some(true),
+            standalone: false,
         }],
     );
     assert_eq!(outcome.updates.len(), 1);
@@ -1308,6 +1318,7 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
                 datamap: "autonomi://dm-head-standalone".to_string(),
                 batch_offset: 0,
                 file_length: 2_048,
+                standalone: true,
                 last_modified: "2026-12-01T00:00:00Z".to_string(),
                 version_id: None,
                 is_latest: Some(true),
@@ -1325,6 +1336,7 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
                 last_modified: "2026-12-01T00:00:00Z".to_string(),
                 version_id: None,
                 is_latest: Some(true),
+                standalone: false,
             },
         );
         for idx in 0..4u64 {
@@ -1341,6 +1353,7 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
                     last_modified: "2026-12-01T00:00:00Z".to_string(),
                     version_id: None,
                     is_latest: Some(true),
+                    standalone: false,
                 },
             );
         }
@@ -1460,6 +1473,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             created_at: "2026-12-01T00:00:00Z".to_string(),
             version_id: None,
             is_latest: Some(true),
+            standalone: false,
         },
         ManifestEntry {
             key: "spooled-pending.bin".to_string(),
@@ -1471,6 +1485,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             created_at: "2026-12-01T00:00:00Z".to_string(),
             version_id: None,
             is_latest: Some(true),
+            standalone: false,
         },
         ManifestEntry {
             key: "docs/secret_plan.pdf".to_string(),
@@ -1482,6 +1497,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             created_at: "2026-12-01 15:30:00".to_string(),
             version_id: Some("v2".to_string()),
             is_latest: Some(true),
+            standalone: false,
         },
         ManifestEntry {
             key: "docs/secret_plan.pdf".to_string(),
@@ -1493,6 +1509,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             created_at: "2026-11-01T00:00:00Z".to_string(),
             version_id: Some("v1".to_string()),
             is_latest: Some(false),
+            standalone: false,
         },
     ];
 
@@ -1614,6 +1631,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             created_at: String::new(),
             version_id: None,
             is_latest: Some(true),
+            standalone: false,
         }),
         ManifestArchiveFormat::SealedV3,
         Some(TEST_KEY),
@@ -1785,6 +1803,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                 last_modified: "2026-12-01T00:00:00Z".to_string(),
                 version_id: None,
                 is_latest: Some(true),
+                standalone: false,
             },
         );
         st.objects.insert(
@@ -1799,6 +1818,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                 last_modified: "2026-12-01T00:00:00Z".to_string(),
                 version_id: None,
                 is_latest: Some(true),
+                standalone: false,
             },
         );
         for i in 0..5usize {
@@ -1815,6 +1835,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                     last_modified: "2026-12-01T00:00:00Z".to_string(),
                     version_id: None,
                     is_latest: Some(true),
+                    standalone: false,
                 },
             );
         }
@@ -1894,6 +1915,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                         last_modified: "2026-12-01T00:00:00Z".to_string(),
                         version_id: None,
                         is_latest: Some(true),
+                        standalone: false,
                     },
                 );
             }
@@ -1985,6 +2007,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
             data_map: "autonomi://dm-canary".to_string(),
             batch_offset: 0,
             file_length: 64,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "pending.bin".to_string(),
@@ -1993,6 +2016,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 50,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "ready/archive.tar".to_string(),
@@ -2001,6 +2025,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
             data_map: "autonomi://dm-ready-tar".to_string(),
             batch_offset: 512,
             file_length: 8_192,
+            is_standalone: false,
         },
     ];
     let (cat_sealed_bytes, cat_sealed_sum) = export_catalog_objects_to_bytes(

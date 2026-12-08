@@ -25,7 +25,8 @@ pub fn parse_metrics_response_for_tenant(
     crate::session_core::parse_metrics_response_for_tenant(status_code, body, tenant_id)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[flutter_rust_bridge::frb]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectMetadata {
     pub key: String,
     pub size_bytes: u64,
@@ -33,6 +34,8 @@ pub struct ObjectMetadata {
     pub data_map: String,
     pub batch_offset: u64,
     pub file_length: u64,
+    #[frb(default = false)]
+    pub is_standalone: bool,
 }
 
 impl ObjectMetadata {

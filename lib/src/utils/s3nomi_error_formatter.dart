@@ -128,6 +128,18 @@ abstract final class S3nomiErrorFormatter {
   static bool isNonV3BespokeCiphertext(Object? error) =>
       codeOf(error) == S3nomiErrorCode.nonV3BespokeCiphertext;
 
+  /// Returns `true` when [error] indicates link sharing was attempted on a non-standalone or co-batched object (`35.1`).
+  static bool isShareRequiresStandaloneCommit(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.shareRequiresStandaloneCommit;
+
+  /// Returns `true` when [error] indicates a share link expired, reached `max_opens`, or was revoked (`35.1`).
+  static bool isShareLinkExpiredOrRevoked(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.shareLinkExpiredOrRevoked;
+
+  /// Returns `true` when [error] indicates a malformed or unauthenticated `S3S\x01` share capsule (`35.1`).
+  static bool isShareCapsuleInvalid(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.shareCapsuleInvalid;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -174,6 +186,11 @@ abstract final class S3nomiErrorFormatter {
         l10n.errorOutOfBandCoordinateInvalid,
       S3nomiErrorCode.nonV3BespokeCiphertext =>
         l10n.errorNonV3BespokeCiphertext,
+      S3nomiErrorCode.shareRequiresStandaloneCommit =>
+        l10n.errorShareRequiresStandaloneCommit,
+      S3nomiErrorCode.shareLinkExpiredOrRevoked =>
+        l10n.errorShareLinkExpiredOrRevoked,
+      S3nomiErrorCode.shareCapsuleInvalid => l10n.errorShareCapsuleInvalid,
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }

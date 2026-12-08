@@ -37,17 +37,36 @@ impl S3HttpClient {
         payload_bytes: bytes::Bytes,
         is_sync: bool,
     ) -> Result<PutObjectResult, S3nomiError> {
+        self.put_object_with_options(bucket, key, payload_bytes, is_sync, false)
+    }
+
+    /// Uploads a single-part S3 object (`PUT /{bucket}/{key}`), pairing `x-s3nomi-standalone: true`
+    /// with `x-s3nomi-sync: true` whenever `standalone` is requested (`35.1`).
+    pub fn put_object_with_options(
+        &self,
+        bucket: &str,
+        key: &str,
+        payload_bytes: bytes::Bytes,
+        is_sync: bool,
+        standalone: bool,
+    ) -> Result<PutObjectResult, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let payload_len = payload_bytes.len() as u64;
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
+        let is_folder_marker = clean_key.ends_with('/');
+        let effective_standalone = standalone && !is_folder_marker;
+        let effective_sync = is_sync || effective_standalone;
 
         let mut extra_headers = vec![("content-type", "application/octet-stream")];
-        if is_sync {
+        if effective_sync {
             extra_headers.push(("x-s3nomi-sync", "true"));
         }
-        if clean_key.ends_with('/') {
+        if effective_standalone {
+            extra_headers.push(("x-s3nomi-standalone", "true"));
+        }
+        if is_folder_marker {
             extra_headers.push(("x-amz-meta-x-amz-key", "folder-marker"));
             extra_headers.push(("x-amz-meta-x-amz-key-v2", "folder-marker"));
         } else {
@@ -56,7 +75,7 @@ impl S3HttpClient {
         }
 
         let payload_hash = sha256_hex(&payload_bytes);
-        let req_timeout = self.upload_timeout_for(payload_len, is_sync);
+        let req_timeout = self.upload_timeout_for(payload_len, effective_sync);
         let client = self.http_client()?;
 
         self.execute_with_retry(
@@ -85,7 +104,8 @@ impl S3HttpClient {
                     let _ = resp.bytes();
                     return RetryDecision::Done(commit_hdrs.into_put_result(
                         clean_key,
-                        is_sync,
+                        effective_sync,
+                        effective_standalone,
                         payload_len,
                         None,
                     ));
@@ -94,7 +114,8 @@ impl S3HttpClient {
                 let resp_headers = resp.headers().clone();
                 let err_text = resp.text().unwrap_or_default();
                 if let Some(spooled) = Self::try_downgrade_sync_commit_timeout(
-                    is_sync,
+                    effective_sync,
+                    effective_standalone,
                     status.as_u16(),
                     &resp_headers,
                     &err_text,
@@ -116,16 +137,32 @@ impl S3HttpClient {
 
     /// Initiates an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`) carrying S3nomi CSE metadata.
     pub fn create_multipart_upload(&self, bucket: &str, key: &str) -> Result<String, S3nomiError> {
+        self.create_multipart_upload_with_options(bucket, key, false)
+    }
+
+    /// Initiates an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`), pairing
+    /// `x-s3nomi-standalone: true` with `x-s3nomi-sync: true` when `standalone` is requested (`35.1`).
+    pub fn create_multipart_upload_with_options(
+        &self,
+        bucket: &str,
+        key: &str,
+        standalone: bool,
+    ) -> Result<String, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let query = "uploads=";
         let url = format!("{}{}?{}", self.endpoint, path, query);
-        let extra_headers = [
+        let effective_standalone = standalone && !clean_key.ends_with('/');
+        let mut extra_headers = vec![
             ("content-type", "application/octet-stream"),
             ("x-amz-meta-x-amz-key", "chacha20-poly1305"),
             ("x-amz-meta-x-amz-key-v2", "chacha20-poly1305"),
         ];
+        if effective_standalone {
+            extra_headers.push(("x-s3nomi-sync", "true"));
+            extra_headers.push(("x-s3nomi-standalone", "true"));
+        }
         let client = self.http_client()?;
 
         let xml = self.execute_with_retry(
@@ -261,6 +298,30 @@ impl S3HttpClient {
         is_sync: bool,
         total_wire_bytes: u64,
     ) -> Result<PutObjectResult, S3nomiError> {
+        self.complete_multipart_upload_with_options(
+            bucket,
+            key,
+            upload_id,
+            parts,
+            is_sync,
+            false,
+            total_wire_bytes,
+        )
+    }
+
+    /// Finalizes a multipart upload (`POST /{bucket}/{key}?uploadId=ID`), honoring `is_sync` and
+    /// `standalone` (`x-s3nomi-standalone: true` paired with `x-s3nomi-sync: true`) (`35.1`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_multipart_upload_with_options(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        parts: &[(i32, String)],
+        is_sync: bool,
+        standalone: bool,
+        total_wire_bytes: u64,
+    ) -> Result<PutObjectResult, S3nomiError> {
         if parts.is_empty() {
             return Err(S3nomiError::internal(
                 "CompleteMultipartUpload requires at least one uploaded part",
@@ -274,14 +335,19 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let query = format!("uploadId={}", uri_encode(upload_id.trim(), false));
         let url = format!("{}{}?{}", self.endpoint, path, query);
+        let effective_standalone = standalone && !clean_key.ends_with('/');
+        let effective_sync = is_sync || effective_standalone;
 
         let xml_body = bytes::Bytes::from(format_complete_multipart_upload_xml(parts));
         let payload_hash = sha256_hex(&xml_body);
         let mut extra_headers = vec![("content-type", "application/xml")];
-        if is_sync {
+        if effective_sync {
             extra_headers.push(("x-s3nomi-sync", "true"));
         }
-        let req_timeout = self.upload_timeout_for(total_wire_bytes, is_sync);
+        if effective_standalone {
+            extra_headers.push(("x-s3nomi-standalone", "true"));
+        }
+        let req_timeout = self.upload_timeout_for(total_wire_bytes, effective_sync);
         let client = self.http_client()?;
 
         // `32.3`, `32.13`: set when the `POST ?uploadId=` bytes were provably handed to the
@@ -349,7 +415,8 @@ impl S3HttpClient {
                     };
                     return RetryDecision::Done(commit_hdrs.into_put_result(
                         clean_key,
-                        is_sync,
+                        effective_sync,
+                        effective_standalone,
                         total_wire_bytes,
                         Some(xml_etag),
                     ));
@@ -358,7 +425,8 @@ impl S3HttpClient {
                 let resp_headers = resp.headers().clone();
                 let err_text = resp.text().unwrap_or_default();
                 if let Some(spooled) = Self::try_downgrade_sync_commit_timeout(
-                    is_sync,
+                    effective_sync,
+                    effective_standalone,
                     status.as_u16(),
                     &resp_headers,
                     &err_text,
@@ -377,6 +445,7 @@ impl S3HttpClient {
                         clean_key,
                         total_wire_bytes,
                         parts,
+                        effective_standalone,
                     ) {
                         return RetryDecision::Done(reconciled);
                     }
@@ -419,9 +488,13 @@ impl S3HttpClient {
                 && !matches!(err.code, crate::errors::S3nomiErrorCode::Cancelled)
                 && !Self::is_indeterminate_commit_error(err)
             {
-                if let Some(reconciled) =
-                    self.reconcile_indeterminate_commit(bucket, clean_key, total_wire_bytes, parts)
-                {
+                if let Some(reconciled) = self.reconcile_indeterminate_commit(
+                    bucket,
+                    clean_key,
+                    total_wire_bytes,
+                    parts,
+                    effective_standalone,
+                ) {
                     return Ok(reconciled);
                 }
                 return Err(Self::mark_indeterminate_commit_error(result.unwrap_err()));
@@ -939,6 +1012,7 @@ impl S3HttpClient {
         clean_key: &str,
         total_wire_bytes: u64,
         parts: &[(i32, String)],
+        requested_standalone: bool,
     ) -> Option<PutObjectResult> {
         let head = self.head_object(bucket, clean_key).ok()?;
         let declared_size = head.content_length.unwrap_or(head.file_length);
@@ -952,6 +1026,9 @@ impl S3HttpClient {
             return None;
         }
         let datamap = head.data_map.trim();
+        let is_standalone = head.batch_offset == 0
+            && !clean_key.ends_with('/')
+            && (head.is_standalone || requested_standalone);
         Some(PutObjectResult {
             key: clean_key.to_string(),
             etag: head.etag,
@@ -966,6 +1043,7 @@ impl S3HttpClient {
             } else {
                 total_wire_bytes
             },
+            is_standalone,
         })
     }
 

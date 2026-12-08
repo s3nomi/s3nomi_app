@@ -75,6 +75,7 @@ fn zeroize_resolved_coordinates(coords: &mut ResolvedObjectCoordinates) {
     coords.data_map.zeroize();
     coords.batch_offset = 0;
     coords.file_length = 0;
+    coords.is_standalone = false;
 }
 
 fn scrub_coord_map(map: &RwLock<HashMap<(String, String), ResolvedObjectCoordinates>>) {
@@ -315,6 +316,9 @@ impl SessionOobState {
                 data_map: normalized_dm,
                 batch_offset: coords.batch_offset,
                 file_length: coords.file_length,
+                is_standalone: coords.is_standalone
+                    && coords.batch_offset == 0
+                    && !clean_key.ends_with('/'),
             },
         );
     }
@@ -365,6 +369,9 @@ impl SessionOobState {
                         data_map: normalized_dm,
                         batch_offset: obj.batch_offset,
                         file_length: file_len,
+                        is_standalone: obj.is_standalone
+                            && obj.batch_offset == 0
+                            && !clean_key.ends_with('/'),
                     },
                 );
             } else if let Some(mut old) = guard.remove(&map_key) {
@@ -509,6 +516,9 @@ impl SessionOobState {
                                 data_map: normalized_dm,
                                 batch_offset: merged.batch_offset,
                                 file_length: file_len,
+                                is_standalone: merged.is_standalone
+                                    && merged.batch_offset == 0
+                                    && !clean_key.ends_with('/'),
                             },
                         );
                     } else if let Some(prev) = guard.get(&map_key) {

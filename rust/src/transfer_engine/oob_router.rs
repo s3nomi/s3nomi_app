@@ -470,6 +470,9 @@ fn resolve_read_route_for_session_inner(
                             data_map: coords.datamap.clone(),
                             batch_offset: coords.batch_offset,
                             file_length: coords.file_length,
+                            is_standalone: head.is_standalone
+                                && coords.batch_offset == 0
+                                && !target.clean_key.ends_with('/'),
                         },
                     );
                 }
@@ -526,6 +529,9 @@ fn resolve_read_route_for_session_inner(
                     data_map: head.data_map,
                     batch_offset: head.batch_offset,
                     file_length: head_file_length,
+                    is_standalone: head.is_standalone
+                        && head.batch_offset == 0
+                        && !target.clean_key.ends_with('/'),
                 },
             );
         }
@@ -549,6 +555,9 @@ fn resolve_read_route_for_session_inner(
         data_map: normalize_manifest_datamap(&head.data_map),
         batch_offset: head.batch_offset,
         file_length: head_file_length,
+        is_standalone: head.is_standalone
+            && head.batch_offset == 0
+            && !target.clean_key.ends_with('/'),
     };
 
     // Persist newly committed coordinates into both `oob_state` and `catalog`.
@@ -569,6 +578,7 @@ fn resolve_read_route_for_session_inner(
             data_map: normalize_manifest_datamap(&resolved.data_map),
             batch_offset: resolved.batch_offset,
             file_length: resolved.file_length,
+            is_standalone: resolved.is_standalone,
         };
         let mut inner = session.write_inner();
         inner
@@ -751,6 +761,7 @@ pub fn hydrate_prefix_coordinates_for_session(
             data_map: coords.data_map.clone(),
             batch_offset: coords.batch_offset,
             file_length: coords.file_length,
+            is_standalone: coords.is_standalone,
         });
         inner
             .oob_state
@@ -1484,6 +1495,7 @@ mod tests {
                     datamap: datamap.to_string(),
                     batch_offset,
                     file_length,
+                    standalone: false,
                     last_modified: "2026-12-07T00:00:00Z".to_string(),
                     version_id: None,
                     is_latest: Some(true),
@@ -2028,6 +2040,7 @@ mod tests {
                 batch_offset: 0,
                 file_length: wire_a.len() as u64,
                 last_modified_epoch_ms: 1_775_800_000_000,
+                ..ObjectMetadata::default()
             },
             ObjectMetadata {
                 key: "folder/b.bin".to_string(),
@@ -2036,6 +2049,7 @@ mod tests {
                 batch_offset: 0,
                 file_length: wire_b.len() as u64,
                 last_modified_epoch_ms: 1_775_800_000_000,
+                ..ObjectMetadata::default()
             },
         ]);
         session.finish_object_sync(true, false);
@@ -2082,6 +2096,7 @@ mod tests {
             batch_offset: 0,
             file_length: wire_a.len() as u64,
             last_modified_epoch_ms: 1_775_800_000_000,
+            ..ObjectMetadata::default()
         }]);
         session.finish_object_sync(true, false);
 
@@ -2111,6 +2126,7 @@ mod tests {
             batch_offset: 0,
             file_length: (wire_a.len() + 64) as u64,
             last_modified_epoch_ms: 1_775_800_005_000,
+            ..ObjectMetadata::default()
         }]);
         session.finish_object_sync(true, false);
         assert!(
@@ -2375,6 +2391,7 @@ mod tests {
             batch_offset: 0,
             file_length: total_len as u64,
             last_modified_epoch_ms: 1_775_800_000_000,
+            ..ObjectMetadata::default()
         });
 
         // 1. Verify Web OOB plan -> direct HTTP fallback increments `gateway_spooled_fallbacks` ONCE (+1)

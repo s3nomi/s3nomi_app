@@ -227,6 +227,49 @@ where
     RetryDecision::Done(buf)
 }
 
+/// Reads at most `max_bytes` from an HTTP error response body using fallible bounded growth
+/// (`Read::take` + `Vec::try_reserve`) and drops the remaining stream immediately, preventing a
+/// hostile/compromised endpoint returning `4xx`/`5xx` with a multi-hundred-MiB body from causing
+/// unbounded RAM allocation (`35.1`).
+pub(crate) fn read_bounded_error_text(resp: HttpResponse, max_bytes: usize) -> String {
+    if max_bytes == 0 {
+        return String::new();
+    }
+    let mut stream = resp.take(max_bytes as u64);
+    let mut buf: Vec<u8> = Vec::new();
+    let mut scratch = [0u8; 2048];
+    while buf.len() < max_bytes {
+        let want = (max_bytes - buf.len()).min(scratch.len());
+        match stream.read(&mut scratch[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.try_reserve(n).is_err() {
+                    break;
+                }
+                buf.extend_from_slice(&scratch[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Detects non-transient transport security errors (such as `wasm_http.rs` `validate_xhr_response_url`
+/// rejecting cross-origin or HTTPS-downgrade XHR redirects with `"Security error: ..."`) so callers
+/// fail closed immediately with `S3nomiErrorCode::InvalidEndpoint` instead of retrying (`35.1`).
+pub(crate) fn extract_transport_security_error(err: &dyn std::error::Error) -> Option<S3nomiError> {
+    let mut full = err.to_string();
+    let mut curr = err;
+    while let Some(src) = curr.source() {
+        full.push_str(&format!(" (caused by: {src})"));
+        curr = src;
+    }
+    let idx = full.find("Security error:")?;
+    let redacted = crate::api::client::diagnostics::redact_diagnostic_text(full[idx..].to_string());
+    Some(S3nomiError::invalid_endpoint(redacted))
+}
+
 /// Reads a bounded control-plane XML/JSON HTTP body, verifying wire `Content-Length`
 /// completeness on raw bytes *before* lossy UTF-8 decoding (`1843`).
 pub(crate) fn read_bounded_utf8_lossy_checked(
@@ -576,6 +619,7 @@ impl S3HttpClient {
 
     pub(crate) fn try_downgrade_sync_commit_timeout(
         is_sync: bool,
+        requested_standalone: bool,
         status: u16,
         resp_headers: &HeaderMap,
         err_text: &str,
@@ -586,12 +630,15 @@ impl S3HttpClient {
             return None;
         }
         let commit_hdrs = parse_s3nomi_commit_headers(resp_headers);
+        let is_standalone =
+            !clean_key.ends_with('/') && commit_hdrs.standalone.unwrap_or(requested_standalone);
         Some(PutObjectResult {
             key: clean_key.to_string(),
             etag: commit_hdrs.etag,
             data_map: SPOOLED_DATAMAP.to_string(),
             batch_offset: 0,
             file_length: fallback_file_length,
+            is_standalone,
         })
     }
 
@@ -651,8 +698,14 @@ impl S3HttpClient {
                     }
                 },
                 Err(e) => {
+                    if self.is_cancelled() {
+                        return Err(S3nomiError::cancelled());
+                    }
+                    if let Some(sec_err) = extract_transport_security_error(&e) {
+                        return Err(sec_err);
+                    }
                     let transient = e.is_connect() || e.is_timeout() || e.is_request();
-                    if !self.is_cancelled() && transient && attempt < max_attempts {
+                    if transient && attempt < max_attempts {
                         let base_ms = 100u64 * (1 << (attempt - 1));
                         if cancellable_sleep(Duration::from_millis(base_ms), &self.cancel_flag) {
                             return Err(S3nomiError::cancelled());

@@ -15,6 +15,7 @@ class S3MockStoredObject {
   final String dataMap;
   final int batchOffset;
   final int fileLength;
+  final bool standalone;
   final String? etagOverride;
 
   const S3MockStoredObject({
@@ -24,6 +25,7 @@ class S3MockStoredObject {
     required this.dataMap,
     this.batchOffset = 0,
     int? fileLength,
+    this.standalone = false,
     this.etagOverride,
   }) : fileLength = fileLength ?? size;
 
@@ -35,6 +37,7 @@ class S3MockStoredObject {
     String? dataMap,
     int? batchOffset,
     int? fileLength,
+    bool? standalone,
     String? etagOverride,
   }) {
     return S3MockStoredObject(
@@ -44,6 +47,7 @@ class S3MockStoredObject {
       dataMap: dataMap ?? this.dataMap,
       batchOffset: batchOffset ?? this.batchOffset,
       fileLength: fileLength ?? this.fileLength,
+      standalone: standalone ?? this.standalone,
       etagOverride: etagOverride ?? this.etagOverride,
     );
   }
@@ -55,12 +59,46 @@ class S3MockMultipartMeta {
   final String bucket;
   final String key;
   final String initiatedIso8601;
+  final bool standalone;
 
   const S3MockMultipartMeta({
     required this.bucket,
     required this.key,
     required this.initiatedIso8601,
+    this.standalone = false,
   });
+}
+
+class S3MockStoredShare {
+  final String shareId;
+  final String bucket;
+  final String key;
+  final Uint8List sealedBytes;
+  final int createdAtMs;
+  final int? expiresAtMs;
+  final int? maxOpens;
+  int openCount;
+
+  S3MockStoredShare({
+    required this.shareId,
+    required this.bucket,
+    required this.key,
+    required this.sealedBytes,
+    required this.createdAtMs,
+    this.expiresAtMs,
+    this.maxOpens,
+    this.openCount = 0,
+  });
+
+  Map<String, Object?> toJsonRecord() => <String, Object?>{
+    'share_id': shareId,
+    'bucket': bucket,
+    'key': key,
+    'created_at_ms': createdAtMs,
+    'expires_at_ms': expiresAtMs,
+    'max_opens': maxOpens,
+    'open_count': openCount,
+  };
 }
 
 class S3MockEngine {
@@ -85,6 +123,9 @@ class S3MockEngine {
   final Set<String> knownTenants = <String>{};
   final Map<String, Set<String>> spooledSyncKeysByBucket =
       <String, Set<String>>{};
+  final Map<String, Set<String>> spooledStandaloneKeysByBucket =
+      <String, Set<String>>{};
+  final Map<String, S3MockStoredShare> shares = <String, S3MockStoredShare>{};
   final Map<String, String> manifestOverrides = <String, String>{};
   final Map<String, String> tenantQuotaHeaders = <String, String>{};
   final Set<String> forbiddenMetricsTokens = <String>{};
@@ -102,7 +143,9 @@ class S3MockEngine {
   int? manifestPageSize;
   Map<String, Object?>? manifestNdjsonStreamError;
   int _mpuCounter = 0;
+  int _shareCounter = 0;
   int _reqCounter = 0;
+  int? mockNowMsOverride;
   String? activeMetricsToken;
   String? metricsBodyOverride;
   String? gatewayTenantHeader;
@@ -164,6 +207,8 @@ class S3MockEngine {
     listPageSize = null;
     manifestPageSize = null;
     manifestNdjsonStreamError = null;
+    mockNowMsOverride = null;
+    _shareCounter = 0;
     activeMetricsToken = null;
     metricsBodyOverride = null;
     gatewayTenantHeader = null;
@@ -173,6 +218,8 @@ class S3MockEngine {
     multipartUploadMeta.clear();
     abortedUploadIds.clear();
     spooledSyncKeysByBucket.clear();
+    spooledStandaloneKeysByBucket.clear();
+    shares.clear();
     manifestOverrides.clear();
     tenantQuotaHeaders.clear();
     forbiddenMetricsTokens.clear();
@@ -200,11 +247,11 @@ class S3MockEngine {
     final allowHeaders = (reqHeaders != null && reqHeaders.isNotEmpty)
         ? '$reqHeaders, authorization, cache-control, pragma, x-amz-date, '
               'x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, '
-              'x-s3nomi-sync, x-amz-meta-sync, range, if-match, if-none-match, '
+              'x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, range, if-match, if-none-match, '
               'if-range, content-type'
         : 'authorization, cache-control, pragma, x-amz-date, x-amz-content-sha256, '
               'x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-s3nomi-sync, '
-              'x-amz-meta-sync, range, if-match, if-none-match, if-range, content-type';
+              'x-amz-meta-sync, x-s3nomi-standalone, range, if-match, if-none-match, if-range, content-type';
     req.response.headers
       ..set('Access-Control-Allow-Origin', '*')
       ..set(
@@ -390,6 +437,7 @@ class S3MockEngine {
           final dataMap = payload['dataMap'] as String? ?? 'spooled';
           final batchOffset = (payload['batchOffset'] as num?)?.toInt() ?? 0;
           final fileLength = (payload['fileLength'] as num?)?.toInt();
+          final standalone = payload['standalone'] as bool? ?? false;
           final etagOverride = payload['etagOverride'] as String?;
           Uint8List bytes;
           final directBytes = payload['bytes'];
@@ -413,6 +461,7 @@ class S3MockEngine {
             dataMap: dataMap,
             batchOffset: batchOffset,
             fileLength: fileLength,
+            standalone: standalone,
             etagOverride: etagOverride,
           );
         }
@@ -430,6 +479,7 @@ class S3MockEngine {
             dataMap: payload['dataMap'] as String?,
             batchOffset: (payload['batchOffset'] as num?)?.toInt(),
             fileLength: (payload['fileLength'] as num?)?.toInt(),
+            standalone: payload['standalone'] as bool?,
             etagOverride: payload['etagOverride'] as String?,
           );
         }
@@ -450,11 +500,16 @@ class S3MockEngine {
           'dataMap': obj.dataMap,
           'batchOffset': obj.batchOffset,
           'fileLength': obj.fileLength,
+          'standalone': obj.standalone,
           if (encodeBase64)
             'bytesBase64': base64Encode(obj.bytes)
           else
             'bytes': obj.bytes,
         };
+
+      case 'set_mock_now_ms':
+        mockNowMsOverride = (payload['nowMs'] as num?)?.toInt();
+        return const <String, Object?>{'ok': true};
 
       case 'set_put_delay':
         putDelayMs = ((payload['delayMs'] as num?)?.toInt() ?? 0).clamp(
@@ -630,6 +685,7 @@ class S3MockEngine {
         syncCommitTimeoutMode = timeout;
         if (timeout) {
           spooledSyncKeysByBucket.clear();
+          spooledStandaloneKeysByBucket.clear();
         }
         return const <String, Object?>{'ok': true};
 
@@ -809,6 +865,16 @@ class S3MockEngine {
         return;
       }
 
+      // Public unauthenticated `GET /_s3nomi/shares/{share_id}` (`35.1`)
+      if (req.method == 'GET' &&
+          segments.length == 3 &&
+          segments[0] == '_s3nomi' &&
+          segments[1] == 'shares') {
+        final shareId = Uri.decodeComponent(segments[2]);
+        await _handlePublicGetShare(req, shareId);
+        return;
+      }
+
       if (verifySigV4 && !syncCommitTimeoutMode) {
         final authStatus = verifyRequestSigV4(
           req: req,
@@ -851,6 +917,13 @@ class S3MockEngine {
         return;
       }
 
+      if (segments.length >= 2 &&
+          segments[0] == '_s3nomi' &&
+          segments[1] == 'shares') {
+        await _handleAuthenticatedShares(req, segments, bodyBytes);
+        return;
+      }
+
       if (segments.isEmpty || decodedBucket == null) {
         req.response.statusCode = 404;
         await req.response.close();
@@ -885,11 +958,14 @@ class S3MockEngine {
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploads')) {
         final uploadId = 'mpu-${++_mpuCounter}';
+        final standalone =
+            !key.endsWith('/') && _isStandaloneCommitRequested(req);
         multipartUploads[uploadId] = <int, Uint8List>{};
         multipartUploadMeta[uploadId] = S3MockMultipartMeta(
           bucket: bucket,
           key: key,
           initiatedIso8601: DateTime.now().toUtc().toIso8601String(),
+          standalone: standalone,
         );
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
@@ -927,7 +1003,7 @@ class S3MockEngine {
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploadId')) {
         final uploadId = req.uri.queryParameters['uploadId']!;
-        multipartUploadMeta.remove(uploadId);
+        final removedMeta = multipartUploadMeta.remove(uploadId);
         final partsMap =
             multipartUploads.remove(uploadId) ?? const <int, Uint8List>{};
         final sortedNums = partsMap.keys.toList()..sort();
@@ -936,7 +1012,11 @@ class S3MockEngine {
           assembledBuilder.add(partsMap[pn]!);
         }
         final assembled = assembledBuilder.takeBytes();
-        final isSync = _isSyncCommitRequested(req);
+        final isStandalone =
+            !key.endsWith('/') &&
+            ((removedMeta?.standalone ?? false) ||
+                _isStandaloneCommitRequested(req));
+        final isSync = isStandalone || _isSyncCommitRequested(req);
         final dataMap = isSync
             ? _buildCommittedDatamap(bucket, key)
             : 'spooled';
@@ -945,8 +1025,9 @@ class S3MockEngine {
           bytes: assembled,
           size: assembled.length,
           dataMap: dataMap,
-          batchOffset: defaultPutBatchOffset,
+          batchOffset: isStandalone ? 0 : defaultPutBatchOffset,
           fileLength: assembled.length,
+          standalone: isStandalone,
         );
         buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
             stored;
@@ -964,6 +1045,10 @@ class S3MockEngine {
         req.response.headers.set(
           'x-amz-meta-file-length',
           '${assembled.length}',
+        );
+        req.response.headers.set(
+          'x-amz-meta-standalone',
+          isStandalone ? 'true' : 'false',
         );
         req.response.write(
           '<CompleteMultipartUploadResult><ETag>"$etag"</ETag></CompleteMultipartUploadResult>',
@@ -1010,6 +1095,8 @@ class S3MockEngine {
           }
         }
         spooledSyncKeysByBucket[bucket]?.remove(key);
+        spooledStandaloneKeysByBucket[bucket]?.remove(key);
+        shares.removeWhere((_, s) => s.bucket == bucket && s.key == key);
         req.response.statusCode = 204;
         await req.response.close();
         return;
@@ -1029,6 +1116,329 @@ class S3MockEngine {
     return req.headers.value('x-s3nomi-sync')?.toLowerCase() == 'true' ||
         req.headers.value('x-amz-meta-sync')?.toLowerCase() == 'true' ||
         req.uri.queryParameters['sync'] == 'true';
+  }
+
+  bool _isStandaloneCommitRequested(HttpRequest req) {
+    return req.headers.value('x-s3nomi-standalone')?.trim().toLowerCase() ==
+            'true' ||
+        req.headers.value('x-amz-meta-standalone')?.trim().toLowerCase() ==
+            'true' ||
+        req.uri.queryParameters['standalone'] == 'true';
+  }
+
+  static bool _isCommittedDatamap(String dataMap) {
+    final trimmed = dataMap.trim();
+    return trimmed.isNotEmpty && trimmed.toLowerCase() != 'spooled';
+  }
+
+  static int _decodeBase64UrlSextet(int byte) {
+    if (byte >= 0x41 && byte <= 0x5A) return byte - 0x41; // A-Z
+    if (byte >= 0x61 && byte <= 0x7A) return byte - 0x61 + 26; // a-z
+    if (byte >= 0x30 && byte <= 0x39) return byte - 0x30 + 52; // 0-9
+    if (byte == 0x2D) return 62; // -
+    if (byte == 0x5F) return 63; // _
+    return -1;
+  }
+
+  static Uint8List? _decodeCanonicalBase64UrlNoPad(
+    String encoded, {
+    required int maxBytes,
+  }) {
+    final units = encoded.codeUnits;
+    final rem = units.length % 4;
+    if (rem == 1) return null;
+    final decodedLen =
+        (units.length ~/ 4) * 3 + (rem == 0 ? 0 : (rem == 2 ? 1 : 2));
+    if (decodedLen > maxBytes) return null;
+    final out = Uint8List(decodedLen);
+    var outIdx = 0;
+    final fullQuads = units.length ~/ 4;
+    for (var q = 0; q < fullQuads; q++) {
+      final base = q * 4;
+      final s0 = _decodeBase64UrlSextet(units[base]);
+      final s1 = _decodeBase64UrlSextet(units[base + 1]);
+      final s2 = _decodeBase64UrlSextet(units[base + 2]);
+      final s3 = _decodeBase64UrlSextet(units[base + 3]);
+      if (s0 < 0 || s1 < 0 || s2 < 0 || s3 < 0) return null;
+      out[outIdx++] = (s0 << 2) | (s1 >> 4);
+      out[outIdx++] = ((s1 & 0x0F) << 4) | (s2 >> 2);
+      out[outIdx++] = ((s2 & 0x03) << 6) | s3;
+    }
+    final tail = fullQuads * 4;
+    if (rem == 2) {
+      final s0 = _decodeBase64UrlSextet(units[tail]);
+      final s1 = _decodeBase64UrlSextet(units[tail + 1]);
+      if (s0 < 0 || s1 < 0 || (s1 & 0x0F) != 0) return null;
+      out[outIdx++] = (s0 << 2) | (s1 >> 4);
+    } else if (rem == 3) {
+      final s0 = _decodeBase64UrlSextet(units[tail]);
+      final s1 = _decodeBase64UrlSextet(units[tail + 1]);
+      final s2 = _decodeBase64UrlSextet(units[tail + 2]);
+      if (s0 < 0 || s1 < 0 || s2 < 0 || (s2 & 0x03) != 0) return null;
+      out[outIdx++] = (s0 << 2) | (s1 >> 4);
+      out[outIdx++] = ((s1 & 0x0F) << 4) | (s2 >> 2);
+    }
+    return out;
+  }
+
+  static bool _isValidSealedShareCapsuleEnvelope(Uint8List bytes) {
+    return bytes.length >= 48 &&
+        bytes.length <= 4096 &&
+        bytes[0] == 0x53 && // 'S'
+        bytes[1] == 0x33 && // '3'
+        bytes[2] == 0x53 && // 'S'
+        bytes[3] == 0x01;
+  }
+
+  int _nowMs() =>
+      mockNowMsOverride ?? DateTime.now().toUtc().millisecondsSinceEpoch;
+
+  Future<void> _handlePublicGetShare(HttpRequest req, String shareId) async {
+    final share = shares[shareId];
+    if (share == null) {
+      req.response
+        ..statusCode = 404
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'code': 'ShareLinkExpiredOrRevoked',
+            'message': 'Share link not found or revoked',
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+    final nowMs = _nowMs();
+    final expired = share.expiresAtMs != null && nowMs >= share.expiresAtMs!;
+    final exhausted =
+        share.maxOpens != null && share.openCount >= share.maxOpens!;
+    if (expired || exhausted) {
+      req.response
+        ..statusCode = 410
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'code': 'ShareLinkExpiredOrRevoked',
+            'message': 'Share link expired or reached max_opens',
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+    share.openCount++;
+    req.response
+      ..statusCode = 200
+      ..headers.contentType = ContentType.binary
+      ..contentLength = share.sealedBytes.length
+      ..add(share.sealedBytes);
+    await req.response.close();
+  }
+
+  Future<void> _handleAuthenticatedShares(
+    HttpRequest req,
+    List<String> segments,
+    Uint8List bodyBytes,
+  ) async {
+    final authHeader = (req.headers.value('authorization') ?? '').trim();
+    if (authHeader.isEmpty) {
+      req.response
+        ..statusCode = 403
+        ..headers.contentType = ContentType('application', 'xml')
+        ..write(
+          '<Error><Code>AccessDenied</Code>'
+          '<Message>SigV4 Authorization header required for /_s3nomi/shares</Message></Error>',
+        );
+      await req.response.close();
+      return;
+    }
+
+    final subId = segments.length >= 3
+        ? Uri.decodeComponent(segments[2])
+        : null;
+    final nowMs = _nowMs();
+
+    if (req.method == 'POST' && segments.length == 2) {
+      Map<String, dynamic> parsed;
+      try {
+        final decoded = jsonDecode(utf8.decode(bodyBytes));
+        if (decoded is! Map) {
+          throw const FormatException('Expected JSON object');
+        }
+        parsed = decoded.map((k, v) => MapEntry('$k', v));
+      } catch (_) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(<String, Object?>{'error': 'Invalid JSON body'}));
+        await req.response.close();
+        return;
+      }
+
+      final bucket = '${parsed['bucket'] ?? ''}'.trim();
+      final key = '${parsed['key'] ?? ''}'.replaceAll(RegExp(r'^/+'), '');
+      final capsuleB64 = '${parsed['capsule_b64'] ?? ''}';
+      final rawTtl = parsed['ttl_secs'];
+      final rawMaxOpens = parsed['max_opens'];
+      int? ttlSecs;
+      if (rawTtl != null) {
+        if (rawTtl is! int || rawTtl <= 0) {
+          req.response
+            ..statusCode = 400
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'error': 'ttl_secs and max_opens must be > 0',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        ttlSecs = rawTtl;
+      }
+      int? maxOpens;
+      if (rawMaxOpens != null) {
+        if (rawMaxOpens is! int || rawMaxOpens <= 0) {
+          req.response
+            ..statusCode = 400
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'error': 'ttl_secs and max_opens must be > 0',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        maxOpens = rawMaxOpens;
+      }
+
+      final decodedCapsule = _decodeCanonicalBase64UrlNoPad(
+        capsuleB64,
+        maxBytes: 4096,
+      );
+      if (decodedCapsule == null ||
+          !_isValidSealedShareCapsuleEnvelope(decodedCapsule)) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'Invalid S3S\\x01 share capsule envelope',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+
+      final obj = buckets[bucket]?[key];
+      if (obj == null) {
+        req.response
+          ..statusCode = 404
+          ..headers.contentType = ContentType('application', 'xml')
+          ..write(
+            '<Error><Code>NoSuchKey</Code>'
+            '<Message>The specified key does not exist</Message></Error>',
+          );
+        await req.response.close();
+        return;
+      }
+      if (!_isCommittedDatamap(obj.dataMap)) {
+        req.response
+          ..statusCode = 409
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'code': 'OutOfBandNotCommitted',
+              'message':
+                  'Object is still spooled and not yet committed to Autonomi',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      if (!obj.standalone || obj.batchOffset != 0) {
+        req.response
+          ..statusCode = 409
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'code': 'ShareRequiresStandaloneCommit',
+              'message': 'Object was not committed with standalone link-sharing opt-in',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+
+      final shareId = 'sh_mock_${++_shareCounter}';
+      final expiresAtMs = ttlSecs != null ? nowMs + ttlSecs * 1000 : null;
+      final rec = S3MockStoredShare(
+        shareId: shareId,
+        bucket: bucket,
+        key: key,
+        sealedBytes: decodedCapsule,
+        createdAtMs: nowMs,
+        expiresAtMs: expiresAtMs,
+        maxOpens: maxOpens,
+      );
+      shares[shareId] = rec;
+      req.response
+        ..statusCode = 201
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode(rec.toJsonRecord()));
+      await req.response.close();
+      return;
+    }
+
+    if (req.method == 'GET' && segments.length == 2) {
+      final filterBucket = (req.uri.queryParameters['bucket'] ?? '').trim();
+      final filterKey = req.uri.queryParameters['key'];
+      final active = shares.values
+          .where((s) {
+            final expired = s.expiresAtMs != null && nowMs >= s.expiresAtMs!;
+            final exhausted = s.maxOpens != null && s.openCount >= s.maxOpens!;
+            if (expired || exhausted) return false;
+            if (filterBucket.isNotEmpty && s.bucket != filterBucket) {
+              return false;
+            }
+            if (filterKey != null &&
+                filterKey.isNotEmpty &&
+                s.key != filterKey) {
+              return false;
+            }
+            return true;
+          })
+          .map((s) => s.toJsonRecord())
+          .toList();
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode(active));
+      await req.response.close();
+      return;
+    }
+
+    if (req.method == 'DELETE' && segments.length == 3 && subId != null) {
+      final removed = shares.remove(subId);
+      if (removed != null) {
+        req.response.statusCode = 204;
+      } else {
+        req.response
+          ..statusCode = 404
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'code': 'ShareLinkExpiredOrRevoked',
+              'message': 'Share link not found',
+            }),
+          );
+      }
+      await req.response.close();
+      return;
+    }
+
+    req.response.statusCode = 405;
+    await req.response.close();
   }
 
   String _buildCommittedDatamap(String bucket, String key) {
@@ -1160,24 +1570,25 @@ class S3MockEngine {
     }
 
     if (spooledTimeoutKeys != null && spooledTimeoutKeys.isNotEmpty) {
-      final entries = spooledTimeoutKeys
-          .map(
-            (k) => <String, Object?>{
-              'key': k,
-              'size': 128,
-              'etag': 'spooled-etag',
-              'datamap': syncCommitTimeoutMode ? '' : 'mock-datamap/$bucket/$k',
-              'datamap_json': syncCommitTimeoutMode
-                  ? null
-                  : <String, Object?>{
-                      'chunks': <String>[k],
-                    },
-              'batch_offset': syncCommitTimeoutMode ? 0 : 64,
-              'file_length': 1024,
-              'created_at': '2026-10-11 00:00:00',
-            },
-          )
-          .toList();
+      final standaloneTimeoutKeys = spooledStandaloneKeysByBucket[bucket];
+      final entries = spooledTimeoutKeys.map((k) {
+        final wasStandalone = standaloneTimeoutKeys?.contains(k) ?? false;
+        return <String, Object?>{
+          'key': k,
+          'size': 128,
+          'etag': 'spooled-etag',
+          'datamap': syncCommitTimeoutMode ? '' : 'mock-datamap/$bucket/$k',
+          'datamap_json': syncCommitTimeoutMode
+              ? null
+              : <String, Object?>{
+                  'chunks': <String>[k],
+                },
+          'batch_offset': (syncCommitTimeoutMode || wasStandalone) ? 0 : 64,
+          'file_length': 1024,
+          'standalone': wasStandalone,
+          'created_at': '2026-10-11 00:00:00',
+        };
+      }).toList();
       req.response.statusCode = 200;
       req.response.headers.contentType = ContentType.json;
       req.response.write(jsonEncode(entries));
@@ -1266,6 +1677,7 @@ class S3MockEngine {
         'datamap': rawDm,
         'batch_offset': o.batchOffset,
         'file_length': o.fileLength,
+        'standalone': o.standalone && o.batchOffset == 0,
         'is_latest': true,
       };
     }).toList();
@@ -1466,9 +1878,20 @@ class S3MockEngine {
       await Future<void>.delayed(Duration(milliseconds: putDelayMs));
     }
     final isVaultCanary = key == '.s3nomi-vault-canary.v3';
+    final isStandalone =
+        !isVaultCanary &&
+        !key.endsWith('/') &&
+        _isStandaloneCommitRequested(req);
     if (syncCommitTimeoutMode && !isVaultCanary) {
-      if (_isSyncCommitRequested(req)) {
+      if (isStandalone || _isSyncCommitRequested(req)) {
         spooledSyncKeysByBucket.putIfAbsent(bucket, () => <String>{}).add(key);
+        if (isStandalone) {
+          spooledStandaloneKeysByBucket
+              .putIfAbsent(bucket, () => <String>{})
+              .add(key);
+        } else {
+          spooledStandaloneKeysByBucket[bucket]?.remove(key);
+        }
       }
       req.response
         ..statusCode = HttpStatus.badRequest
@@ -1497,6 +1920,7 @@ class S3MockEngine {
         dataMap: dataMap,
         batchOffset: 0,
         fileLength: 1024,
+        standalone: isStandalone,
         etagOverride: 'mock-etag-hash-$_reqCounter',
       );
       buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
@@ -1507,20 +1931,22 @@ class S3MockEngine {
         ..headers.set('x-amz-meta-datamap', dataMap)
         ..headers.set('x-amz-meta-batch-offset', '0')
         ..headers.set('x-amz-meta-file-length', '1024')
+        ..headers.set('x-amz-meta-standalone', isStandalone ? 'true' : 'false')
         ..headers.set(HttpHeaders.connectionHeader, 'close');
       await req.response.close();
       return;
     }
 
-    final isSync = _isSyncCommitRequested(req);
+    final isSync = isStandalone || _isSyncCommitRequested(req);
     final dataMap = isSync ? _buildCommittedDatamap(bucket, key) : 'spooled';
     final stored = S3MockStoredObject(
       key: key,
       bytes: bodyBytes,
       size: bodyBytes.length,
       dataMap: dataMap,
-      batchOffset: defaultPutBatchOffset,
+      batchOffset: isStandalone ? 0 : defaultPutBatchOffset,
       fileLength: bodyBytes.length,
+      standalone: isStandalone,
     );
     buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
         stored;
@@ -1534,6 +1960,10 @@ class S3MockEngine {
       '${stored.batchOffset}',
     );
     req.response.headers.set('x-amz-meta-file-length', '${bodyBytes.length}');
+    req.response.headers.set(
+      'x-amz-meta-standalone',
+      isStandalone ? 'true' : 'false',
+    );
     await req.response.close();
   }
 
@@ -1544,12 +1974,18 @@ class S3MockEngine {
   ) async {
     final spooledTimeout = spooledSyncKeysByBucket[bucket];
     if (spooledTimeout != null && spooledTimeout.contains(key)) {
+      final wasStandalone =
+          spooledStandaloneKeysByBucket[bucket]?.contains(key) ?? false;
       req.response.statusCode = 200;
       req.response.headers.set('etag', '"mock-etag-head-$_reqCounter"');
+      req.response.headers.set(
+        'x-amz-meta-standalone',
+        wasStandalone ? 'true' : 'false',
+      );
       if (!syncCommitTimeoutMode) {
         req.response.headers
           ..set('x-amz-meta-datamap', 'autonomi://mock-datamap${req.uri.path}')
-          ..set('x-amz-meta-batch-offset', '64')
+          ..set('x-amz-meta-batch-offset', wasStandalone ? '0' : '64')
           ..set('x-amz-meta-file-length', '1024');
       }
       await req.response.close();
@@ -1570,6 +2006,10 @@ class S3MockEngine {
     }
     req.response.headers.set('x-amz-meta-batch-offset', '${obj.batchOffset}');
     req.response.headers.set('x-amz-meta-file-length', '${obj.fileLength}');
+    req.response.headers.set(
+      'x-amz-meta-standalone',
+      (obj.standalone && obj.batchOffset == 0) ? 'true' : 'false',
+    );
     await req.response.close();
   }
 
@@ -1630,6 +2070,10 @@ class S3MockEngine {
     }
     req.response.headers.set('x-amz-meta-batch-offset', '${obj.batchOffset}');
     req.response.headers.set('x-amz-meta-file-length', '${obj.fileLength}');
+    req.response.headers.set(
+      'x-amz-meta-standalone',
+      (obj.standalone && obj.batchOffset == 0) ? 'true' : 'false',
+    );
 
     final ifNoneMatch = req.headers
         .value('if-none-match')

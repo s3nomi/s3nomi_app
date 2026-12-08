@@ -41,6 +41,12 @@ pub enum S3nomiErrorCode {
     OutOfBandCoordinateInvalid,
     /// Object payload lacks the `S3N\x03` v3 envelope magic header (external bespoke pre-encryption) (`34.2`).
     NonV3BespokeCiphertext,
+    /// Link sharing requires an object committed standalone (`x-s3nomi-standalone: true`, `batch_offset == 0`) (`35.1`).
+    ShareRequiresStandaloneCommit,
+    /// Share link does not exist, has expired, reached `max_opens`, or was revoked (`35.1`).
+    ShareLinkExpiredOrRevoked,
+    /// Sealed `S3S\x01` share capsule or `#fragment` token is malformed, oversized, or failed AEAD authentication (`35.1`).
+    ShareCapsuleInvalid,
     Internal,
 }
 
@@ -88,6 +94,9 @@ impl S3nomiErrorCode {
             Self::OutOfBandP2pFailed => "outOfBandP2PFailed",
             Self::OutOfBandCoordinateInvalid => "outOfBandCoordinateInvalid",
             Self::NonV3BespokeCiphertext => "nonV3BespokeCiphertext",
+            Self::ShareRequiresStandaloneCommit => "shareRequiresStandaloneCommit",
+            Self::ShareLinkExpiredOrRevoked => "shareLinkExpiredOrRevoked",
+            Self::ShareCapsuleInvalid => "shareCapsuleInvalid",
             Self::Internal => "internal",
         }
     }
@@ -244,6 +253,21 @@ impl S3nomiError {
     #[inline]
     pub fn non_v3_bespoke_ciphertext(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::NonV3BespokeCiphertext, message)
+    }
+
+    #[inline]
+    pub fn share_requires_standalone_commit(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ShareRequiresStandaloneCommit, message)
+    }
+
+    #[inline]
+    pub fn share_link_expired_or_revoked(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ShareLinkExpiredOrRevoked, message)
+    }
+
+    #[inline]
+    pub fn share_capsule_invalid(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ShareCapsuleInvalid, message)
     }
 
     #[inline]

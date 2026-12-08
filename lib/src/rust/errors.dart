@@ -74,5 +74,14 @@ enum S3nomiErrorCode {
 
   /// Object payload lacks the `S3N\x03` v3 envelope magic header (external bespoke pre-encryption) (`34.2`).
   nonV3BespokeCiphertext,
+
+  /// Link sharing requires an object committed standalone (`x-s3nomi-standalone: true`, `batch_offset == 0`) (`35.1`).
+  shareRequiresStandaloneCommit,
+
+  /// Share link does not exist, has expired, reached `max_opens`, or was revoked (`35.1`).
+  shareLinkExpiredOrRevoked,
+
+  /// Sealed `S3S\x01` share capsule or `#fragment` token is malformed, oversized, or failed AEAD authentication (`35.1`).
+  shareCapsuleInvalid,
   internal,
 }

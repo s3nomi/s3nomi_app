@@ -501,5 +501,8 @@
   "selectedRecoveryManifestLabel": "الملف المحدد: {fileName}",
   "offlineRecoveryRawOnlyToggleTitle": "وضع النص المشفّر الخام بدون عبارة مرور (.ndjson / .json)",
   "offlineRecoveryRawOnlyToggleSubtitle": "لحاويات S3 المشفّرة مسبقاً بأدوات خارجية (.age، .gpg، rclone، restic) دون عبارة مرور خزنة S3N\\x03.",
-  "offlineRecoveryMountedAnnouncement": "تم تثبيت فهرس الاسترداد للقراءة فقط للحاوية {bucket} ({count} عنصر)"
+  "offlineRecoveryMountedAnnouncement": "تم تثبيت فهرس الاسترداد للقراءة فقط للحاوية {bucket} ({count} عنصر)",
+  "errorShareRequiresStandaloneCommit": "تتطلب المشاركة عبر رابط أن يكون الكائن مرفوعاً مع تفعيل خيار السماح بمشاركة الرابط (إيداع مستقل)",
+  "errorShareLinkExpiredOrRevoked": "انتهت صلاحية رابط المشاركة هذا أو بلغ حد الفتح المسموح أو تم إلغاؤه",
+  "errorShareCapsuleInvalid": "كبسولة المشاركة S3S\\x01 أو مفتاح الرابط غير صالح أو تالف أو تعذّر التحقق منه"
 }

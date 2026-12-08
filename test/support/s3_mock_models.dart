@@ -8,6 +8,7 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-amz-meta-datamap',
   'x-amz-meta-batch-offset',
   'x-amz-meta-file-length',
+  'x-amz-meta-standalone',
   'x-s3nomi-tenant-id',
   'x-s3nomi-tenant-used-bytes',
   'x-s3nomi-tenant-quota-bytes',

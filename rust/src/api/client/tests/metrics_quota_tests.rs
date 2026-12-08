@@ -64,6 +64,7 @@ fn test_apply_gateway_snapshot_prunes_only_when_listed() {
         data_map: "autonomi://x".into(),
         batch_offset: 0,
         file_length: 1,
+        is_standalone: false,
     };
     let mut session = S3nomiSession::new(ConnectionConfig::default_config());
     session.add_object(obj("keep"));
@@ -136,6 +137,7 @@ fn test_client_update_pending_datamaps_and_sync() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 200,
+        is_standalone: false,
     });
 
     let updated = session.update_pending_datamaps().unwrap();
@@ -164,6 +166,7 @@ fn test_streamed_object_sync_merges_pages_and_prunes_only_when_complete() {
         data_map: "autonomi://x".into(),
         batch_offset: 0,
         file_length: 1,
+        is_standalone: false,
     };
     let mut session = S3nomiSession::new(ConnectionConfig::default_config());
     session.add_object(obj("keep", 1));
@@ -311,6 +314,7 @@ fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
         data_map: "autonomi://{\"chunks\":[\"already_committed_hex\"]}".into(),
         batch_offset: 32,
         file_length: 256,
+        is_standalone: false,
     });
 
     // 2. sync_from_gateway runs ListObjectsV2; must NOT overwrite "spooled" or committed "autonomi://..." with fake URIs
@@ -344,6 +348,7 @@ fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 128,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "already_committed.dat".into(),
@@ -352,6 +357,7 @@ fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
             data_map: String::new(),
             batch_offset: 0,
             file_length: 256,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "remote_discovered.dat".into(),
@@ -360,6 +366,7 @@ fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
             data_map: String::new(),
             batch_offset: 0,
             file_length: 512,
+            is_standalone: false,
         },
     ]);
     session.finish_object_sync(true, false);
@@ -690,6 +697,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 1024,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "stale_removed.bin".into(),
@@ -698,6 +706,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         data_map: "autonomi://{\"chunks\":[\"old\"]}".into(),
         batch_offset: 0,
         file_length: 512,
+        is_standalone: false,
     });
 
     // 1. fetch_gateway_metadata must ONLY request ListBuckets (GET /) and GET /metrics
@@ -846,6 +855,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         data_map: "autonomi://{\"chunks\":[\"k1\"]}".into(),
         batch_offset: 0,
         file_length: 400,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "pruned_snap.bin".into(),
@@ -854,6 +864,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         data_map: "autonomi://{\"chunks\":[\"p1\"]}".into(),
         batch_offset: 0,
         file_length: 250,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().used_bytes, 1_650);
     assert_eq!(session.get_quota_info().monthly_used_bytes, 1_650);
@@ -866,6 +877,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
             data_map: "autonomi://{\"chunks\":[\"k1\"]}".into(),
             batch_offset: 0,
             file_length: 400,
+            is_standalone: false,
         }],
         objects_listed: true,
         ..GatewaySnapshot::default()
@@ -882,6 +894,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 300,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().used_bytes, 1_700);
     assert_eq!(session.get_quota_info().monthly_used_bytes, 1_950);
@@ -894,6 +907,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         data_map: "autonomi://{\"chunks\":[\"k1\"]}".into(),
         batch_offset: 0,
         file_length: 400,
+        is_standalone: false,
     }]);
 
     // Concurrent single-file upload during active stream
@@ -913,6 +927,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 500,
+        is_standalone: false,
     });
 
     // Concurrent folder creation during active stream
@@ -928,6 +943,7 @@ fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_pru
         data_map: "autonomi://{\"chunks\":[\"p2\"]}".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     }]);
 
     let final_len = session.finish_object_sync(true, false);
@@ -1064,6 +1080,7 @@ fn test_overwriting_committed_object_with_spooled_upload_ignores_stale_manifest_
         data_map: "autonomi://{\"chunks\":[\"v1-old-chunk\"]}".into(),
         batch_offset: 16,
         file_length: 60,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "folder_item.bin".into(),
@@ -1072,6 +1089,7 @@ fn test_overwriting_committed_object_with_spooled_upload_ignores_stale_manifest_
         data_map: "autonomi://{\"chunks\":[\"folder-v1-old\"]}".into(),
         batch_offset: 32,
         file_length: 100,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 0);
 
@@ -1093,6 +1111,7 @@ fn test_overwriting_committed_object_with_spooled_upload_ignores_stale_manifest_
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 240,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 2);
 
@@ -1120,6 +1139,7 @@ fn test_overwriting_committed_object_with_spooled_upload_ignores_stale_manifest_
         data_map: "autonomi://{\"chunks\":[\"v1-old-chunk\"]}".into(),
         batch_offset: 16,
         file_length: 60,
+        is_standalone: false,
     }]);
     assert_eq!(stale_applied, 0);
 
@@ -1181,6 +1201,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 120,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 2);
 
@@ -1216,6 +1237,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 200,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 3);
 
@@ -1226,6 +1248,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 250,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 3);
 
@@ -1236,6 +1259,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "autonomi://{\"chunks\":[\"manual_commit\"]}".into(),
         batch_offset: 0,
         file_length: 250,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 2);
 
@@ -1247,6 +1271,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 64,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "batch_2.bin".into(),
@@ -1255,6 +1280,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 64,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 4);
 
@@ -1280,6 +1306,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 512,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 1);
     session.begin_object_sync();
@@ -1297,6 +1324,7 @@ fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_r
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     });
     assert!(session.create_folder("temp_dir/".into()).unwrap());
     assert_eq!(session.get_quota_info().pending_uploads, 2);
@@ -1322,6 +1350,7 @@ fn test_is_active_bucket_ingest_capped_ffi_surfaces_stream_capped_sync() {
         data_map: "autonomi://{\"c\":1}".into(),
         batch_offset: 0,
         file_length: 10,
+        is_standalone: false,
     };
     let mut cfg = sample_valid_config();
     cfg.bucket = "cap-ffi-bucket".to_string();
@@ -1378,6 +1407,7 @@ fn test_metrics_token_health_check_and_roundtrip_bucket_switch_sync_isolation() 
         data_map: "autonomi://{\"c\":1}".into(),
         batch_offset: 0,
         file_length: 10,
+        is_standalone: false,
     };
     let mut cfg = sample_valid_config();
     cfg.bucket = "bucket-a".to_string();
@@ -1439,6 +1469,7 @@ fn test_missing_last_modified_preserves_existing_timestamp_and_manifest_prefers_
         data_map: "spooled".to_string(),
         batch_offset: 0,
         file_length: 128,
+        is_standalone: false,
     });
 
     session.apply_object_page(vec![ObjectMetadata {
@@ -1448,6 +1479,7 @@ fn test_missing_last_modified_preserves_existing_timestamp_and_manifest_prefers_
         data_map: "spooled".to_string(),
         batch_offset: 0,
         file_length: 128,
+        is_standalone: false,
     }]);
     assert_eq!(
         session.list_objects()[0].last_modified_epoch_ms,
@@ -1463,6 +1495,7 @@ fn test_missing_last_modified_preserves_existing_timestamp_and_manifest_prefers_
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 128,
+            is_standalone: false,
         }],
         objects_listed: true,
         ..GatewaySnapshot::default()
@@ -1492,6 +1525,7 @@ fn test_missing_last_modified_preserves_existing_timestamp_and_manifest_prefers_
         data_map: "spooled".to_string(),
         batch_offset: 0,
         file_length: 128,
+        is_standalone: false,
     });
 
     let updates = session.fetch_pending_datamaps();
@@ -1534,6 +1568,7 @@ fn test_sync_from_gateway_preserves_objects_on_truncated_xml_or_cyclic_continuat
         data_map: "autonomi://{\"chunks\":[\"keep\"]}".to_string(),
         batch_offset: 0,
         file_length: 128,
+        is_standalone: false,
     });
 
     let err1 = session.sync_from_gateway().unwrap_err();
@@ -1612,6 +1647,7 @@ fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_
         data_map: "autonomi://{\"chunks\":[\"old\"]}".into(),
         batch_offset: 0,
         file_length: 2000,
+        is_standalone: false,
     });
 
     session.apply_gateway_snapshot(GatewaySnapshot {
@@ -1637,6 +1673,7 @@ fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_
             data_map: String::new(),
             batch_offset: 0,
             file_length: 1000,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "committed_2.bin".into(),
@@ -1645,6 +1682,7 @@ fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_
             data_map: String::new(),
             batch_offset: 0,
             file_length: 1000,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "committed_3.bin".into(),
@@ -1653,6 +1691,7 @@ fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_
             data_map: String::new(),
             batch_offset: 0,
             file_length: 1000,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "real_spooled.bin".into(),
@@ -1661,6 +1700,7 @@ fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_
             data_map: String::new(),
             batch_offset: 0,
             file_length: 500,
+            is_standalone: false,
         },
     ]);
     assert_eq!(session.finish_object_sync(true, false), 4);
@@ -1747,6 +1787,7 @@ fn test_same_size_overwrite_ignores_stale_previous_datamap_across_manifest_head_
         data_map: old_committed.clone(),
         batch_offset: 0,
         file_length: 256,
+        is_standalone: false,
     });
 
     // 2. Overwrite with v2 spooled upload of the EXACT SAME byte length (256 bytes)
@@ -1757,6 +1798,7 @@ fn test_same_size_overwrite_ignores_stale_previous_datamap_across_manifest_head_
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 256,
+        is_standalone: false,
     });
 
     // Step 0: Manifest returns stale v1 datamap with size 256 -> must be rejected!
@@ -1773,6 +1815,7 @@ fn test_same_size_overwrite_ignores_stale_previous_datamap_across_manifest_head_
             data_map: old_committed,
             batch_offset: 0,
             file_length: 256,
+            is_standalone: false,
         }]),
         0
     );
@@ -1811,6 +1854,7 @@ fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjust
         data_map: "autonomi://dm-b".into(),
         batch_offset: 0,
         file_length: 200,
+        is_standalone: false,
     });
     session.select_bucket("bucket-a".into());
     session.add_object(ObjectMetadata {
@@ -1820,6 +1864,7 @@ fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjust
         data_map: "autonomi://dm-a".into(),
         batch_offset: 0,
         file_length: 300,
+        is_standalone: false,
     });
 
     session.apply_gateway_snapshot(GatewaySnapshot {
@@ -1850,6 +1895,7 @@ fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjust
         data_map: "autonomi://dm-a-v2".into(),
         batch_offset: 0,
         file_length: 450,
+        is_standalone: false,
     }]);
     session.finish_object_sync(true, false);
     let qi_after_resize = session.get_quota_info();
@@ -1872,6 +1918,7 @@ fn test_unverified_listed_pending_reconciles_on_commit_delete_and_overwrite() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 100,
+            is_standalone: false,
         }],
         objects_listed: true,
         ..GatewaySnapshot::default()
@@ -1885,6 +1932,7 @@ fn test_unverified_listed_pending_reconciles_on_commit_delete_and_overwrite() {
         data_map: "autonomi://dm-committed".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     }]);
     assert_eq!(updated, 1);
     assert_eq!(
@@ -1904,6 +1952,7 @@ fn test_unverified_listed_pending_reconciles_on_commit_delete_and_overwrite() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 100,
+            is_standalone: false,
         }],
         objects_listed: true,
         ..GatewaySnapshot::default()
@@ -1930,6 +1979,7 @@ fn test_unverified_listed_pending_reconciles_on_commit_delete_and_overwrite() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 100,
+            is_standalone: false,
         }],
         objects_listed: true,
         ..GatewaySnapshot::default()
@@ -1941,6 +1991,7 @@ fn test_unverified_listed_pending_reconciles_on_commit_delete_and_overwrite() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 200,
+        is_standalone: false,
     });
     assert_eq!(
         session.get_quota_info().pending_uploads,
@@ -2035,6 +2086,7 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
                 data_map: "spooled".into(),
                 batch_offset: 0,
                 file_length: 100,
+                is_standalone: false,
             },
             ObjectMetadata {
                 key: "obj2.bin".into(),
@@ -2043,6 +2095,7 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
                 data_map: "spooled".into(),
                 batch_offset: 0,
                 file_length: 100,
+                is_standalone: false,
             },
             ObjectMetadata {
                 key: "obj3.bin".into(),
@@ -2051,6 +2104,7 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
                 data_map: "spooled".into(),
                 batch_offset: 0,
                 file_length: 100,
+                is_standalone: false,
             },
         ],
         objects_listed: true,
@@ -2085,6 +2139,7 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 250,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().pending_uploads, 1);
     session.apply_object_page(vec![ObjectMetadata {
@@ -2094,6 +2149,7 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
         data_map: "autonomi://dm-committed-page".into(),
         batch_offset: 0,
         file_length: 250,
+        is_standalone: false,
     }]);
     assert_eq!(
         session.get_quota_info().pending_uploads,
@@ -2343,6 +2399,7 @@ fn test_session_monthly_used_bytes_cumulative_across_deletes_shrink_prune_and_mo
         data_map: "autonomi://dm-prune".into(),
         batch_offset: 0,
         file_length: 300,
+        is_standalone: false,
     });
 
     session.select_bucket("secondary-bucket".into());
@@ -2371,6 +2428,7 @@ fn test_session_monthly_used_bytes_cumulative_across_deletes_shrink_prune_and_mo
         data_map: "autonomi://dm-shrink-v2".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     });
     let after_shrink_used = 1_000 + added_total - (shrink_obj.size_bytes - 100);
     assert_eq!(session.get_quota_info().used_bytes, after_shrink_used);
@@ -2415,6 +2473,7 @@ fn test_session_monthly_used_bytes_cumulative_across_deletes_shrink_prune_and_mo
         data_map: "autonomi://dm-shrink-v2".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     }]);
     session.finish_object_sync(true, false);
     assert_eq!(

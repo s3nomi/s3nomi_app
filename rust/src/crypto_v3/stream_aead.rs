@@ -872,6 +872,35 @@ impl StreamDecryptorV3 {
         })
     }
 
+    /// Initializes a stateful `S3N\x03` STREAM decryptor directly from a pre-derived 256-bit
+    /// per-object `payload_key` and 32-byte `EnvelopeHeaderV3` without requiring `master_key` (`35.1`).
+    ///
+    /// Immediately zeroizes the caller's `payload_key` parameter slot on entry and enforces
+    /// full `EnvelopeHeaderV3` wire validation + `37B` per-chunk AAD (`header_bytes || chunk_index_be || [is_final]`).
+    pub fn from_header_and_payload_key(
+        mut payload_key: [u8; 32],
+        header_bytes: &[u8; ENVELOPE_HEADER_LEN],
+    ) -> Result<Self, S3nomiError> {
+        let key_guard = Zeroizing::new(payload_key);
+        payload_key.zeroize();
+
+        let header = EnvelopeHeaderV3::decode(header_bytes).map_err(|e| {
+            S3nomiError::aead_decryption_failed(format!(
+                "Invalid S3N\\x03 v3 envelope header: {}",
+                e.message
+            ))
+        })?;
+        let mut hdr = [0u8; ENVELOPE_HEADER_LEN];
+        hdr.copy_from_slice(header_bytes);
+        Ok(Self {
+            header,
+            header_bytes: hdr,
+            payload_key: *key_guard,
+            chunk_index: 0,
+            finished: false,
+        })
+    }
+
     #[inline]
     pub fn header(&self) -> &EnvelopeHeaderV3 {
         &self.header

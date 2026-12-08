@@ -56,6 +56,7 @@ fn test_session_state_and_bucket_management() {
         data_map: "autonomi://{\"chunks\":[\"test\"]}".to_string(),
         batch_offset: 0,
         file_length: 1024,
+        is_standalone: false,
     };
     session.add_object(new_item);
     assert_eq!(session.list_objects().len(), initial_count + 1);
@@ -159,6 +160,7 @@ fn test_session_s3_network_operations() {
         data_map: "autonomi://f".to_string(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     };
     session.add_object(folder_item);
     let del_cnt = session.delete_folder("net_folder".to_string()).unwrap();
@@ -174,6 +176,7 @@ fn test_cross_bucket_object_state_isolation() {
         data_map: format!("autonomi://{{\"key\":\"{k}\"}}"),
         batch_offset: 0,
         file_length: size,
+        is_standalone: false,
     };
 
     let (_srv, mut alpha_cfg) = sample_connected_server_and_config();
@@ -289,6 +292,7 @@ fn test_lazy_bucket_provisioning_no_such_bucket_listing_and_delete_bucket_purges
         data_map: "autonomi://{\"chunks\":[\"ghost\"]}".into(),
         batch_offset: 0,
         file_length: 10,
+        is_standalone: false,
     });
     assert_eq!(session.sync_from_gateway().unwrap(), 0);
     assert!(session.list_objects().is_empty());
@@ -310,6 +314,7 @@ fn test_lazy_bucket_provisioning_no_such_bucket_listing_and_delete_bucket_purges
         data_map: "autonomi://{\"chunks\":[\"local\"]}".into(),
         batch_offset: 0,
         file_length: 64,
+        is_standalone: false,
     });
     fail_delete.store(true, AtomicOrdering::SeqCst);
     assert!(session.delete_bucket("lazy-bucket".into()).is_err());
@@ -692,6 +697,7 @@ fn test_verify_and_connect_auth_lazy_bucket_and_restricted_metrics() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 1_048_576,
+        is_standalone: false,
     });
     let q_after_add = quota_session.get_quota_info();
     assert_eq!(q_after_add.used_bytes, 6_291_456);
@@ -748,6 +754,7 @@ fn test_gateway_error_propagation_and_state_consistency() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 256,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "folder1/nested.bin".into(),
@@ -756,6 +763,7 @@ fn test_gateway_error_propagation_and_state_consistency() {
         data_map: "autonomi://{\"chunks\":[\"nested\"]}".into(),
         batch_offset: 0,
         file_length: 512,
+        is_standalone: false,
     });
     session.apply_gateway_snapshot(GatewaySnapshot {
         pending_uploads: Some(2),
@@ -892,6 +900,7 @@ fn test_empty_passphrase_and_onboard_credentials_enforcement() {
         data_map: "autonomi://{\"chunks\":[\"1\"]}".into(),
         batch_offset: 0,
         file_length: 16,
+        is_standalone: false,
     });
     session.update_config(ConnectionConfig {
         endpoint: "http://127.0.0.1:9".into(),
@@ -1000,6 +1009,7 @@ fn test_unconfigured_session_rejects_all_remote_s3_operations() {
         data_map: "autonomi://{\"chunks\":[\"existing\"]}".into(),
         batch_offset: 0,
         file_length: 128,
+        is_standalone: false,
     });
 
     let payload = crate::api::payload::S3nomiPayload::new(b"test-bytes".to_vec());
@@ -1514,6 +1524,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "alpha_batch.bin".into(),
@@ -1522,6 +1533,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 200,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "alpha_old_dir/nested.bin".into(),
@@ -1530,6 +1542,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 300,
+        is_standalone: false,
     });
 
     // Create and switch to bucket-b, and seed bucket-b with objects of the same keys
@@ -1542,6 +1555,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 555,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "alpha_old_dir/nested.bin".into(),
@@ -1550,6 +1564,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 777,
+        is_standalone: false,
     });
 
     // While bucket-b is active, run in-flight uploads, folder creation, and deletions
@@ -1586,6 +1601,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 128,
+            is_standalone: false,
         },
         Some("bucket-a".into()),
     );
@@ -1682,6 +1698,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         data_map: "autonomi://{\"chunks\":[\"a1\"]}".into(),
         batch_offset: 0,
         file_length: 4_096,
+        is_standalone: false,
     });
     assert!(session.add_bucket("alpha-bucket-2".into()).unwrap());
     session.add_object(ObjectMetadata {
@@ -1691,6 +1708,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 8_192,
+        is_standalone: false,
     });
     assert!(session.add_bucket("shared-deleted-bucket".into()).unwrap());
     assert!(session
@@ -1718,6 +1736,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 512,
+        is_standalone: false,
     }]);
 
     let quota_alpha = session.get_quota_info();
@@ -1766,6 +1785,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 256,
+        is_standalone: false,
     });
     assert_eq!(session.finish_object_sync(true, false), 1);
     assert_eq!(session.list_objects().len(), 1);
@@ -1983,6 +2003,7 @@ fn test_delete_bucket_poisons_active_sync_and_apply_snapshot_switches_bucket() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     }]);
     assert!(
         session.list_objects().is_empty(),
@@ -2015,6 +2036,7 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 500,
+            is_standalone: false,
         }],
         objects_listed: true,
         datamap_updates: Vec::new(),
@@ -2048,6 +2070,7 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 999,
+            is_standalone: false,
         }],
         Some("auto-bucket".into()),
     );
@@ -2059,6 +2082,7 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 999,
+            is_standalone: false,
         }],
         Some("__batch__".into()),
     );
@@ -2102,6 +2126,7 @@ fn test_vault_lock_forget_credentials_hex_key_import_export_and_active_flag() {
         data_map: SPOOLED_DATAMAP.to_string(),
         batch_offset: 0,
         file_length: 128,
+        is_standalone: false,
     });
     assert_eq!(session.list_objects().len(), 1);
 

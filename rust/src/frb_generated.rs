@@ -43,7 +43,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 885605066;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1744848710;
 
 // Section: executor
 
@@ -8058,6 +8058,39 @@ fn wire__crate__api__client__config__normalize_s3_folder_prefix_impl(
         },
     )
 }
+fn wire__crate__api__client__metrics__object_metadata_default_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "object_metadata_default",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::api::client::metrics::ObjectMetadata::default())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__client__metrics__object_metadata_format_size_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -9558,6 +9591,7 @@ impl SseDecode for crate::api::client::metrics::ObjectMetadata {
         let mut var_dataMap = <String>::sse_decode(deserializer);
         let mut var_batchOffset = <u64>::sse_decode(deserializer);
         let mut var_fileLength = <u64>::sse_decode(deserializer);
+        let mut var_isStandalone = <bool>::sse_decode(deserializer);
         return crate::api::client::metrics::ObjectMetadata {
             key: var_key,
             size_bytes: var_sizeBytes,
@@ -9565,6 +9599,7 @@ impl SseDecode for crate::api::client::metrics::ObjectMetadata {
             data_map: var_dataMap,
             batch_offset: var_batchOffset,
             file_length: var_fileLength,
+            is_standalone: var_isStandalone,
         };
     }
 }
@@ -9825,7 +9860,10 @@ impl SseDecode for crate::errors::S3nomiErrorCode {
             24 => crate::errors::S3nomiErrorCode::OutOfBandP2pFailed,
             25 => crate::errors::S3nomiErrorCode::OutOfBandCoordinateInvalid,
             26 => crate::errors::S3nomiErrorCode::NonV3BespokeCiphertext,
-            27 => crate::errors::S3nomiErrorCode::Internal,
+            27 => crate::errors::S3nomiErrorCode::ShareRequiresStandaloneCommit,
+            28 => crate::errors::S3nomiErrorCode::ShareLinkExpiredOrRevoked,
+            29 => crate::errors::S3nomiErrorCode::ShareCapsuleInvalid,
+            30 => crate::errors::S3nomiErrorCode::Internal,
             _ => unreachable!("Invalid variant for S3nomiErrorCode: {}", inner),
         };
     }
@@ -10044,11 +10082,12 @@ fn pde_ffi_dispatcher_primary_impl(
 169 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
 176 => wire__crate__api__client__local_server__local_server_info_default_impl(port, ptr, rust_vec_len, data_len),
 177 => wire__crate__api__client__session__multipart_cleanup_result_default_impl(port, ptr, rust_vec_len, data_len),
-182 => wire__crate__api__client__oob_recovery__oob_read_telemetry_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
-187 => wire__crate__api__client__oob_recovery__recovery_manifest_bytes_export_result_default_impl(port, ptr, rust_vec_len, data_len),
-197 => wire__crate__api__client__session__signed_abort_request_default_impl(port, ptr, rust_vec_len, data_len),
-198 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
-201 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
+179 => wire__crate__api__client__metrics__object_metadata_default_impl(port, ptr, rust_vec_len, data_len),
+183 => wire__crate__api__client__oob_recovery__oob_read_telemetry_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
+188 => wire__crate__api__client__oob_recovery__recovery_manifest_bytes_export_result_default_impl(port, ptr, rust_vec_len, data_len),
+198 => wire__crate__api__client__session__signed_abort_request_default_impl(port, ptr, rust_vec_len, data_len),
+199 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
+202 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -10183,29 +10222,29 @@ fn pde_ffi_dispatcher_sync_impl(
 174 => wire__crate__api__client__diagnostics__list_diagnostic_logs_impl(ptr, rust_vec_len, data_len),
 175 => wire__crate__api__client__diagnostics__list_diagnostic_logs_scoped_impl(ptr, rust_vec_len, data_len),
 178 => wire__crate__api__client__config__normalize_s3_folder_prefix_impl(ptr, rust_vec_len, data_len),
-179 => wire__crate__api__client__metrics__object_metadata_format_size_impl(ptr, rust_vec_len, data_len),
-180 => wire__crate__api__client__metrics__object_metadata_get_display_name_impl(ptr, rust_vec_len, data_len),
-181 => wire__crate__api__client__metrics__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
-183 => wire__crate__api__client__metrics__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
-184 => wire__crate__api__client__metrics__parse_metrics_response_for_tenant_impl(ptr, rust_vec_len, data_len),
-185 => wire__crate__api__client__diagnostics__record_diagnostic_error_impl(ptr, rust_vec_len, data_len),
-186 => wire__crate__api__client__diagnostics__record_diagnostic_error_scoped_impl(ptr, rust_vec_len, data_len),
-188 => wire__crate__api__client__diagnostics__redact_diagnostic_text_impl(ptr, rust_vec_len, data_len),
-189 => wire__crate__api__client__config__resolve_design_system_impl(ptr, rust_vec_len, data_len),
-190 => wire__crate__api__client__config__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
-191 => wire__crate__api__client__config__sanitize_bridge_download_filename_impl(ptr, rust_vec_len, data_len),
-192 => wire__crate__api__client__config__sanitize_download_filename_impl(ptr, rust_vec_len, data_len),
-193 => wire__crate__api__client__config__sanitize_download_path_for_os_impl(ptr, rust_vec_len, data_len),
-194 => wire__crate__api__client__config__sanitize_local_path_segment_impl(ptr, rust_vec_len, data_len),
-195 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
-196 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(ptr, rust_vec_len, data_len),
-199 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
-200 => wire__crate__api__client__local_server__stop_local_server_preserving_data_impl(ptr, rust_vec_len, data_len),
-202 => wire__crate__api__client__config__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
-203 => wire__crate__api__client__config__validate_endpoint_impl(ptr, rust_vec_len, data_len),
-204 => wire__crate__api__client__config__validate_object_key_impl(ptr, rust_vec_len, data_len),
-205 => wire__crate__api__client__config__validate_tenant_name_impl(ptr, rust_vec_len, data_len),
-206 => wire__crate__api__client__config__validate_upload_file_key_impl(ptr, rust_vec_len, data_len),
+180 => wire__crate__api__client__metrics__object_metadata_format_size_impl(ptr, rust_vec_len, data_len),
+181 => wire__crate__api__client__metrics__object_metadata_get_display_name_impl(ptr, rust_vec_len, data_len),
+182 => wire__crate__api__client__metrics__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
+184 => wire__crate__api__client__metrics__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
+185 => wire__crate__api__client__metrics__parse_metrics_response_for_tenant_impl(ptr, rust_vec_len, data_len),
+186 => wire__crate__api__client__diagnostics__record_diagnostic_error_impl(ptr, rust_vec_len, data_len),
+187 => wire__crate__api__client__diagnostics__record_diagnostic_error_scoped_impl(ptr, rust_vec_len, data_len),
+189 => wire__crate__api__client__diagnostics__redact_diagnostic_text_impl(ptr, rust_vec_len, data_len),
+190 => wire__crate__api__client__config__resolve_design_system_impl(ptr, rust_vec_len, data_len),
+191 => wire__crate__api__client__config__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
+192 => wire__crate__api__client__config__sanitize_bridge_download_filename_impl(ptr, rust_vec_len, data_len),
+193 => wire__crate__api__client__config__sanitize_download_filename_impl(ptr, rust_vec_len, data_len),
+194 => wire__crate__api__client__config__sanitize_download_path_for_os_impl(ptr, rust_vec_len, data_len),
+195 => wire__crate__api__client__config__sanitize_local_path_segment_impl(ptr, rust_vec_len, data_len),
+196 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
+197 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(ptr, rust_vec_len, data_len),
+200 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
+201 => wire__crate__api__client__local_server__stop_local_server_preserving_data_impl(ptr, rust_vec_len, data_len),
+203 => wire__crate__api__client__config__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
+204 => wire__crate__api__client__config__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+205 => wire__crate__api__client__config__validate_object_key_impl(ptr, rust_vec_len, data_len),
+206 => wire__crate__api__client__config__validate_tenant_name_impl(ptr, rust_vec_len, data_len),
+207 => wire__crate__api__client__config__validate_upload_file_key_impl(ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -10648,6 +10687,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::metrics::ObjectMetada
             self.data_map.into_into_dart().into_dart(),
             self.batch_offset.into_into_dart().into_dart(),
             self.file_length.into_into_dart().into_dart(),
+            self.is_standalone.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10916,7 +10956,10 @@ impl flutter_rust_bridge::IntoDart for crate::errors::S3nomiErrorCode {
             Self::OutOfBandP2pFailed => 24.into_dart(),
             Self::OutOfBandCoordinateInvalid => 25.into_dart(),
             Self::NonV3BespokeCiphertext => 26.into_dart(),
-            Self::Internal => 27.into_dart(),
+            Self::ShareRequiresStandaloneCommit => 27.into_dart(),
+            Self::ShareLinkExpiredOrRevoked => 28.into_dart(),
+            Self::ShareCapsuleInvalid => 29.into_dart(),
+            Self::Internal => 30.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11519,6 +11562,7 @@ impl SseEncode for crate::api::client::metrics::ObjectMetadata {
         <String>::sse_encode(self.data_map, serializer);
         <u64>::sse_encode(self.batch_offset, serializer);
         <u64>::sse_encode(self.file_length, serializer);
+        <bool>::sse_encode(self.is_standalone, serializer);
     }
 }
 
@@ -11726,7 +11770,10 @@ impl SseEncode for crate::errors::S3nomiErrorCode {
                 crate::errors::S3nomiErrorCode::OutOfBandP2pFailed => 24,
                 crate::errors::S3nomiErrorCode::OutOfBandCoordinateInvalid => 25,
                 crate::errors::S3nomiErrorCode::NonV3BespokeCiphertext => 26,
-                crate::errors::S3nomiErrorCode::Internal => 27,
+                crate::errors::S3nomiErrorCode::ShareRequiresStandaloneCommit => 27,
+                crate::errors::S3nomiErrorCode::ShareLinkExpiredOrRevoked => 28,
+                crate::errors::S3nomiErrorCode::ShareCapsuleInvalid => 29,
+                crate::errors::S3nomiErrorCode::Internal => 30,
                 _ => {
                     unimplemented!("");
                 }

@@ -501,5 +501,8 @@
   "selectedRecoveryManifestLabel": "Выбранный архив: {fileName}",
   "offlineRecoveryRawOnlyToggleTitle": "Режим исходного шифротекста без пароля (.ndjson / .json)",
   "offlineRecoveryRawOnlyToggleSubtitle": "Для внешних предварительно зашифрованных бакетов S3 (.age, .gpg, rclone, restic) без парольной фразы S3N\\x03.",
-  "offlineRecoveryMountedAnnouncement": "Смонтирован каталог внеполосного восстановления только для чтения для {bucket} (объектов: {count})"
+  "offlineRecoveryMountedAnnouncement": "Смонтирован каталог внеполосного восстановления только для чтения для {bucket} (объектов: {count})",
+  "errorShareRequiresStandaloneCommit": "Для создания ссылки общий доступ должен быть включён при загрузке объекта (изолированная фиксация)",
+  "errorShareLinkExpiredOrRevoked": "Срок действия ссылки истёк, исчерпан лимит открытий или ссылка была отозвана",
+  "errorShareCapsuleInvalid": "Капсула общего доступа S3S\\x01 или ключ ссылки недействительны, повреждены либо не прошли проверку подлинности"
 }

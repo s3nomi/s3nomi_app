@@ -3182,6 +3182,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Mounted read-only Out-of-Band recovery catalog for {bucket} ({count} objects)'**
   String offlineRecoveryMountedAnnouncement(String bucket, int count);
+
+  /// Localized error summary when attempting to mint a share link for a co-batched or non-standalone object.
+  ///
+  /// In en, this message translates to:
+  /// **'Link sharing requires an object uploaded with Allow Link Sharing (standalone commit) enabled'**
+  String get errorShareRequiresStandaloneCommit;
+
+  /// Localized error summary when a requested share capsule no longer exists, expired, or was revoked.
+  ///
+  /// In en, this message translates to:
+  /// **'This share link has expired, reached its open limit, or been revoked'**
+  String get errorShareLinkExpiredOrRevoked;
+
+  /// Localized error summary when an S3S\x01 sealed share capsule or URL fragment token fails validation or AEAD verification.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid, corrupted, or unauthenticated S3S\\x01 share capsule or link key'**
+  String get errorShareCapsuleInvalid;
 }
 
 class _AppLocalizationsDelegate

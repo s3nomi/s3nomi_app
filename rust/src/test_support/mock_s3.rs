@@ -320,6 +320,7 @@ pub struct StoredMockObject {
     pub datamap: String,
     pub batch_offset: u64,
     pub file_length: u64,
+    pub standalone: bool,
     pub last_modified: String,
     pub version_id: Option<String>,
     pub is_latest: Option<bool>,
@@ -338,6 +339,7 @@ impl StoredMockObject {
             datamap: datamap.into(),
             batch_offset: 0,
             file_length: len,
+            standalone: false,
             last_modified: "2026-11-25T00:00:00Z".to_string(),
             version_id: None,
             is_latest: Some(true),
@@ -350,7 +352,20 @@ pub struct MultipartUploadSession {
     pub bucket: String,
     pub key: String,
     pub initiated: String,
+    pub standalone: bool,
     pub parts: BTreeMap<u32, Vec<u8>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredMockShare {
+    pub share_id: String,
+    pub bucket: String,
+    pub key: String,
+    pub sealed_bytes: Vec<u8>,
+    pub created_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub max_opens: Option<u64>,
+    pub open_count: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -409,6 +424,9 @@ pub struct MockS3Store {
     pub manifest_ndjson_error: Option<(u16, String)>,
     pub aborted_upload_ids: Vec<String>,
     pub next_upload_seq: usize,
+    pub shares: BTreeMap<String, StoredMockShare>,
+    pub next_share_seq: usize,
+    pub mock_now_ms_override: Option<u64>,
     pub quota_headers: TenantQuotaHeadersConfig,
     pub metrics_behavior: MetricsBehavior,
     pub manifest_behavior: ManifestBehavior,
@@ -435,6 +453,9 @@ impl Default for MockS3Store {
             manifest_ndjson_error: None,
             aborted_upload_ids: Vec::new(),
             next_upload_seq: 1,
+            shares: BTreeMap::new(),
+            next_share_seq: 1,
+            mock_now_ms_override: None,
             quota_headers: TenantQuotaHeadersConfig::default(),
             metrics_behavior: MetricsBehavior::default(),
             manifest_behavior: ManifestBehavior::default(),
@@ -488,6 +509,7 @@ impl MockS3Store {
         }
         let mut obj = StoredMockObject::new(sess.key.clone(), assembled, datamap);
         obj.etag = composite;
+        obj.standalone = sess.standalone;
         self.put_object_record(sess.bucket, obj);
     }
 
@@ -516,6 +538,7 @@ impl MockS3Store {
                 bucket: b,
                 key: k,
                 initiated: initiated.into(),
+                standalone: false,
                 parts: BTreeMap::new(),
             },
         );
@@ -704,6 +727,7 @@ impl MockS3Store {
                                 "datamap": dm,
                                 "batch_offset": obj.batch_offset,
                                 "file_length": obj.file_length,
+                                "standalone": obj.standalone && obj.batch_offset == 0,
                                 "created_at": obj.last_modified,
                                 "version_id": obj.version_id,
                                 "is_latest": obj.is_latest,
@@ -750,6 +774,190 @@ impl MockS3Store {
                     return resp;
                 }
             }
+        }
+
+        // 4b. `/_s3nomi/shares` & `/_s3nomi/shares/{share_id}` (`35.1`)
+        if req.path == "/_s3nomi/shares" || req.path.starts_with("/_s3nomi/shares/") {
+            let now_ms = self
+                .mock_now_ms_override
+                .unwrap_or_else(|| crate::utc_time::now_unix_millis().max(0) as u64);
+            let sub_id = req
+                .path
+                .strip_prefix("/_s3nomi/shares/")
+                .map(|s| percent_decode(s.trim_matches('/')))
+                .filter(|s| !s.is_empty());
+
+            // Public unauthenticated `GET /_s3nomi/shares/{share_id}`
+            if req.method == "GET" {
+                if let Some(share_id) = sub_id {
+                    let Some(share) = self.shares.get_mut(&share_id) else {
+                        return MockHttpResponse::status(404).with_json(
+                            r#"{"code":"ShareLinkExpiredOrRevoked","message":"Share link not found or revoked"}"#,
+                        );
+                    };
+                    let expired = share.expires_at_ms.is_some_and(|exp| now_ms >= exp);
+                    let exhausted = share.max_opens.is_some_and(|max| share.open_count >= max);
+                    if expired || exhausted {
+                        return MockHttpResponse::status(410).with_json(
+                            r#"{"code":"ShareLinkExpiredOrRevoked","message":"Share link expired or reached max_opens"}"#,
+                        );
+                    }
+                    share.open_count = share.open_count.saturating_add(1);
+                    return MockHttpResponse::status(200)
+                        .with_header("Content-Type", "application/octet-stream")
+                        .with_body(share.sealed_bytes.clone());
+                }
+            }
+
+            // All other `/_s3nomi/shares` operations require SigV4 authorization
+            if req
+                .header("authorization")
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .is_none()
+            {
+                return MockHttpResponse::s3_error(
+                    403,
+                    "AccessDenied",
+                    "SigV4 Authorization header required for /_s3nomi/shares",
+                );
+            }
+
+            if req.method == "POST" && sub_id.is_none() {
+                let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Invalid JSON body"}"#);
+                };
+                let bucket = json_val
+                    .get("bucket")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let key = json_val
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim_start_matches('/')
+                    .to_string();
+                let capsule_b64 = json_val
+                    .get("capsule_b64")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let ttl_secs = json_val.get("ttl_secs").and_then(|v| v.as_u64());
+                let max_opens = json_val.get("max_opens").and_then(|v| v.as_u64());
+                if ttl_secs == Some(0) || max_opens == Some(0) {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"ttl_secs and max_opens must be > 0"}"#);
+                }
+
+                let Ok(decoded_capsule) = crate::share_links::decode_base64url_nopad_bounded(
+                    capsule_b64,
+                    crate::share_links::SHARE_CAPSULE_MAX_WIRE_BYTES,
+                ) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Malformed capsule_b64"}"#);
+                };
+                if crate::share_links::validate_sealed_share_capsule_envelope(&decoded_capsule)
+                    .is_err()
+                {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Invalid S3S\\x01 share capsule envelope"}"#);
+                }
+
+                let Some(obj) = self.get_object(&bucket, &key) else {
+                    return MockHttpResponse::s3_error(
+                        404,
+                        "NoSuchKey",
+                        "The specified key does not exist",
+                    );
+                };
+                if !crate::s3_utils::is_committed_datamap(&obj.datamap) {
+                    return MockHttpResponse::status(409).with_json(
+                        r#"{"code":"OutOfBandNotCommitted","message":"Object is still spooled and not yet committed to Autonomi"}"#,
+                    );
+                }
+                if !obj.standalone || obj.batch_offset != 0 {
+                    return MockHttpResponse::status(409).with_json(
+                        r#"{"code":"ShareRequiresStandaloneCommit","message":"Object was not committed with standalone link-sharing opt-in"}"#,
+                    );
+                }
+
+                let share_id = format!("sh_mock_{}", self.next_share_seq);
+                self.next_share_seq += 1;
+                let expires_at_ms = ttl_secs.map(|s| now_ms.saturating_add(s.saturating_mul(1000)));
+                let rec = StoredMockShare {
+                    share_id: share_id.clone(),
+                    bucket: bucket.clone(),
+                    key: key.clone(),
+                    sealed_bytes: decoded_capsule.to_vec(),
+                    created_at_ms: now_ms,
+                    expires_at_ms,
+                    max_opens,
+                    open_count: 0,
+                };
+                self.shares.insert(share_id.clone(), rec);
+                let resp_json = serde_json::json!({
+                    "share_id": share_id,
+                    "bucket": bucket,
+                    "key": key,
+                    "created_at_ms": now_ms,
+                    "expires_at_ms": expires_at_ms,
+                    "max_opens": max_opens,
+                    "open_count": 0u64,
+                });
+                return MockHttpResponse::status(201).with_json(resp_json.to_string());
+            }
+
+            if req.method == "GET" && sub_id.is_none() {
+                let filter_bucket = req
+                    .query_param("bucket")
+                    .map(percent_decode)
+                    .unwrap_or_default();
+                let filter_key = req
+                    .query_param("key")
+                    .map(percent_decode)
+                    .filter(|s| !s.is_empty());
+                let items: Vec<serde_json::Value> = self
+                    .shares
+                    .values()
+                    .filter(|s| {
+                        let expired = s.expires_at_ms.is_some_and(|exp| now_ms >= exp);
+                        let exhausted = s.max_opens.is_some_and(|max| s.open_count >= max);
+                        !expired
+                            && !exhausted
+                            && (filter_bucket.is_empty() || s.bucket == filter_bucket)
+                            && filter_key.as_ref().is_none_or(|fk| &s.key == fk)
+                    })
+                    .map(|s| {
+                        serde_json::json!({
+                            "share_id": s.share_id,
+                            "bucket": s.bucket,
+                            "key": s.key,
+                            "created_at_ms": s.created_at_ms,
+                            "expires_at_ms": s.expires_at_ms,
+                            "max_opens": s.max_opens,
+                            "open_count": s.open_count,
+                        })
+                    })
+                    .collect();
+                return MockHttpResponse::status(200)
+                    .with_json(serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()));
+            }
+
+            if req.method == "DELETE" {
+                if let Some(share_id) = sub_id {
+                    return if self.shares.remove(&share_id).is_some() {
+                        MockHttpResponse::status(204)
+                    } else {
+                        MockHttpResponse::status(404).with_json(
+                            r#"{"code":"ShareLinkExpiredOrRevoked","message":"Share link not found"}"#,
+                        )
+                    };
+                }
+            }
+
+            return MockHttpResponse::status(405);
         }
 
         // Parse `/{bucket}` vs `/{bucket}/{key...}`
@@ -922,12 +1130,17 @@ impl MockS3Store {
             let uid = format!("mpu-{}", self.next_upload_seq);
             self.next_upload_seq += 1;
             self.buckets.insert(bucket.clone());
+            let standalone = !key.ends_with('/')
+                && req
+                    .header("x-s3nomi-standalone")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"));
             self.multipart_uploads.insert(
                 uid.clone(),
                 MultipartUploadSession {
                     bucket: bucket.clone(),
                     key: key.clone(),
                     initiated: crate::utc_time::UtcDateTime::now().format_rfc3339_millis(),
+                    standalone,
                     parts: BTreeMap::new(),
                 },
             );
@@ -955,16 +1168,23 @@ impl MockS3Store {
                 return MockHttpResponse::status(200).with_header("ETag", format!("\"{etag}\""));
             }
             if req.method == "POST" {
-                let Some(sess) = self.multipart_uploads.remove(&uid) else {
+                let Some(mut sess) = self.multipart_uploads.remove(&uid) else {
                     return MockHttpResponse::s3_error(404, "NoSuchUpload", "Upload ID not found");
                 };
+                if req
+                    .header("x-s3nomi-standalone")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                {
+                    sess.standalone = true;
+                }
                 // `32.3`: mirror the gateway's composite multipart ETag identity
                 // (`compute_composite_multipart_etag`) so the client's indeterminate-commit
                 // reconciliation probe can prove THIS write, not mere existence.
                 let dm = {
-                    let is_sync = req
-                        .header("x-s3nomi-sync")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                    let is_sync = sess.standalone
+                        || req
+                            .header("x-s3nomi-sync")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
                         || req.query_param("sync") == Some("true");
                     if is_sync {
                         self.sync_datamap_uri.clone()
@@ -978,13 +1198,16 @@ impl MockS3Store {
                     .expect("materialized object present");
                 let final_etag = obj.etag.clone();
                 let flen = obj.file_length;
+                let standalone_str = if obj.standalone { "true" } else { "false" };
 
                 let xml = format!(
                     "<CompleteMultipartUploadResult><ETag>\"{}\"</ETag></CompleteMultipartUploadResult>",
                     xml_escape(&final_etag)
                 );
                 let mut resp = MockHttpResponse::status(200)
+                    .with_header("x-amz-meta-batch-offset", "0")
                     .with_header("x-amz-meta-file-length", flen.to_string())
+                    .with_header("x-amz-meta-standalone", standalone_str)
                     .with_xml(xml);
                 if dm != "spooled" {
                     resp = resp.with_header("x-amz-meta-datamap", dm);
@@ -1005,23 +1228,32 @@ impl MockS3Store {
                     || req
                         .header("x-amz-meta-x-amz-key")
                         .is_some_and(|v| v.eq_ignore_ascii_case("folder-marker"));
+                let is_standalone = !is_folder_marker
+                    && req
+                        .header("x-s3nomi-standalone")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
                 let is_sync = !is_folder_marker
-                    && (req
-                        .header("x-s3nomi-sync")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                    && (is_standalone
+                        || req
+                            .header("x-s3nomi-sync")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
                         || req.query_param("sync") == Some("true"));
                 let dm = if is_sync {
                     self.sync_datamap_uri.clone()
                 } else {
                     "spooled".to_string()
                 };
-                let obj = StoredMockObject::new(key, req.body.clone(), dm.clone());
+                let mut obj = StoredMockObject::new(key, req.body.clone(), dm.clone());
+                obj.standalone = is_standalone;
                 let etag = obj.etag.clone();
                 let flen = obj.file_length;
+                let standalone_str = if is_standalone { "true" } else { "false" };
                 self.put_object_record(bucket, obj);
                 let mut resp = MockHttpResponse::status(200)
                     .with_header("ETag", format!("\"{etag}\""))
-                    .with_header("x-amz-meta-file-length", flen.to_string());
+                    .with_header("x-amz-meta-batch-offset", "0")
+                    .with_header("x-amz-meta-file-length", flen.to_string())
+                    .with_header("x-amz-meta-standalone", standalone_str);
                 if dm != "spooled" {
                     resp = resp.with_header("x-amz-meta-datamap", dm);
                 }
@@ -1031,10 +1263,16 @@ impl MockS3Store {
                 let Some(obj) = self.get_object(&bucket, &key) else {
                     return MockHttpResponse::status(404);
                 };
+                let standalone_str = if obj.standalone && obj.batch_offset == 0 {
+                    "true"
+                } else {
+                    "false"
+                };
                 let mut resp = MockHttpResponse::status(200)
                     .with_header("ETag", format!("\"{}\"", obj.etag))
                     .with_header("x-amz-meta-batch-offset", obj.batch_offset.to_string())
                     .with_header("x-amz-meta-file-length", obj.file_length.to_string())
+                    .with_header("x-amz-meta-standalone", standalone_str)
                     .with_declared_content_length(obj.bytes.len() as u64);
                 if obj.datamap != "spooled" && !obj.datamap.is_empty() {
                     resp = resp.with_header("x-amz-meta-datamap", obj.datamap.clone());
@@ -1120,6 +1358,8 @@ impl MockS3Store {
                 resp
             }
             "DELETE" => {
+                self.shares
+                    .retain(|_, s| !(s.bucket == bucket && s.key == key));
                 self.objects.remove(&(bucket, key));
                 MockHttpResponse::status(204)
             }

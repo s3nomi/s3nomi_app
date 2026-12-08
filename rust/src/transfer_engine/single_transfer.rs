@@ -55,13 +55,39 @@ pub fn upload_encrypted_envelope(
     encrypted_bytes: bytes::Bytes,
     is_sync: bool,
 ) -> Result<(u64, PutObjectResult), S3nomiError> {
+    upload_encrypted_envelope_with_options(
+        http_client,
+        target_bucket,
+        clean_key,
+        encrypted_bytes,
+        is_sync,
+        false,
+    )
+}
+
+/// Uploads an already-sealed v3 envelope (or 0-byte folder marker) with explicit `standalone`
+/// commit opt-in (`x-s3nomi-standalone: true` + `x-s3nomi-sync: true`) (`35.1`).
+pub fn upload_encrypted_envelope_with_options(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    clean_key: &str,
+    encrypted_bytes: bytes::Bytes,
+    is_sync: bool,
+    standalone: bool,
+) -> Result<(u64, PutObjectResult), S3nomiError> {
     let payload_len = encrypted_bytes.len() as u64;
+    let effective_standalone = standalone && !clean_key.ends_with('/');
+    let effective_sync = is_sync || effective_standalone;
     let res = if !clean_key.ends_with('/')
         && encrypted_bytes.len() > ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN
     {
         let header = EnvelopeHeaderV3::decode(&encrypted_bytes[..ENVELOPE_HEADER_LEN])?;
         let layout = V3WireLayout::compute(header, payload_len)?;
-        let upload_id = http_client.create_multipart_upload(target_bucket, clean_key)?;
+        let upload_id = http_client.create_multipart_upload_with_options(
+            target_bucket,
+            clean_key,
+            effective_standalone,
+        )?;
         let mut abort_guard =
             MultipartAbortGuard::new(http_client, target_bucket, clean_key, &upload_id);
         let mut parts = Vec::with_capacity(layout.total_chunks as usize);
@@ -81,12 +107,13 @@ pub fn upload_encrypted_envelope(
             )?;
             parts.push((part_number, etag));
         }
-        let complete = http_client.complete_multipart_upload(
+        let complete = http_client.complete_multipart_upload_with_options(
             target_bucket,
             clean_key,
             &upload_id,
             &parts,
-            is_sync,
+            effective_sync,
+            effective_standalone,
             payload_len,
         );
         if let Err(err) = complete.as_ref() {
@@ -101,7 +128,13 @@ pub fn upload_encrypted_envelope(
         drop(abort_guard);
         complete
     } else {
-        http_client.put_object_advanced(target_bucket, clean_key, encrypted_bytes, is_sync)?
+        http_client.put_object_with_options(
+            target_bucket,
+            clean_key,
+            encrypted_bytes,
+            effective_sync,
+            effective_standalone,
+        )?
     };
     Ok((payload_len, res))
 }
@@ -111,16 +144,18 @@ fn finish_prepared_upload(
     target: PreparedUploadTarget,
     encrypted_bytes: bytes::Bytes,
     is_sync: bool,
+    standalone: bool,
 ) -> Result<ObjectMetadata, S3nomiError> {
     if !target.clean_key.ends_with('/') && !is_vault_canary_key(&target.clean_key) {
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
     }
-    let (payload_len, res) = upload_encrypted_envelope(
+    let (payload_len, res) = upload_encrypted_envelope_with_options(
         &target.http_client,
         &target.target_bucket,
         &target.clean_key,
         encrypted_bytes,
         is_sync,
+        standalone,
     )?;
     Ok(commit_uploaded_object_metadata(
         session,
@@ -136,6 +171,17 @@ pub fn session_upload_payload(
     key: &str,
     payload: &S3nomiPayload,
     is_sync: bool,
+    bucket: Option<String>,
+) -> Result<ObjectMetadata, S3nomiError> {
+    session_upload_payload_with_options(session, key, payload, is_sync, false, bucket)
+}
+
+pub fn session_upload_payload_with_options(
+    session: &S3nomiSession,
+    key: &str,
+    payload: &S3nomiPayload,
+    is_sync: bool,
+    standalone: bool,
     bucket: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
     let target = {
@@ -171,7 +217,7 @@ pub fn session_upload_payload(
         let derived_key = Zeroizing::new(session.derive_vault_key()?);
         payload.to_envelope_bytes_with_key(*derived_key)?
     };
-    finish_prepared_upload(session, target, encrypted, is_sync)
+    finish_prepared_upload(session, target, encrypted, is_sync, standalone)
 }
 
 pub fn session_upload_object(
@@ -179,6 +225,17 @@ pub fn session_upload_object(
     key: &str,
     raw_bytes: Vec<u8>,
     is_sync: bool,
+    bucket: Option<String>,
+) -> Result<ObjectMetadata, S3nomiError> {
+    session_upload_object_with_options(session, key, raw_bytes, is_sync, false, bucket)
+}
+
+pub fn session_upload_object_with_options(
+    session: &S3nomiSession,
+    key: &str,
+    raw_bytes: Vec<u8>,
+    is_sync: bool,
+    standalone: bool,
     bucket: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
     let (target, encrypted) = {
@@ -198,7 +255,7 @@ pub fn session_upload_object(
         };
         (target, encrypted)
     };
-    finish_prepared_upload(session, target, encrypted, is_sync)
+    finish_prepared_upload(session, target, encrypted, is_sync, standalone)
 }
 
 pub fn session_upload_file_from_path(
@@ -208,6 +265,17 @@ pub fn session_upload_file_from_path(
     is_sync: bool,
     bucket: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
+    session_upload_file_from_path_with_options(session, key, file_path, is_sync, false, bucket)
+}
+
+pub fn session_upload_file_from_path_with_options(
+    session: &S3nomiSession,
+    key: &str,
+    file_path: &str,
+    is_sync: bool,
+    standalone: bool,
+    bucket: Option<String>,
+) -> Result<ObjectMetadata, S3nomiError> {
     let target = {
         let inner = session.read_inner();
         inner.oob_state.ensure_not_recovery_only("File upload")?;
@@ -215,7 +283,7 @@ pub fn session_upload_file_from_path(
     };
     if target.clean_key.ends_with('/') {
         let _ = S3nomiPayload::from_file(file_path)?;
-        return finish_prepared_upload(session, target, bytes::Bytes::new(), is_sync);
+        return finish_prepared_upload(session, target, bytes::Bytes::new(), is_sync, false);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -223,7 +291,7 @@ pub fn session_upload_file_from_path(
         let payload = S3nomiPayload::from_file(file_path)?;
         let derived_key = Zeroizing::new(session.derive_vault_key()?);
         let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
-        return finish_prepared_upload(session, target, encrypted_bytes, is_sync);
+        return finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -238,11 +306,11 @@ pub fn session_upload_file_from_path(
         if let Some(encrypted_bytes) =
             try_seal_small_file_single_chunk(&mut file, file_path, file_len, *derived_key)?
         {
-            return finish_prepared_upload(session, target, encrypted_bytes, is_sync);
+            return finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone);
         }
 
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
-        let (total_wire, res) = stream_file_multipart_upload(
+        let (total_wire, res) = stream_file_multipart_upload_with_options(
             &mut file,
             file_path,
             &target.http_client,
@@ -250,6 +318,7 @@ pub fn session_upload_file_from_path(
             &target.clean_key,
             *derived_key,
             is_sync,
+            standalone,
         )?;
         Ok(commit_uploaded_object_metadata(
             session,
@@ -360,8 +429,32 @@ pub fn stream_file_multipart_upload(
     http_client: &S3HttpClient,
     target_bucket: &str,
     clean_key: &str,
+    derived_key: [u8; 32],
+    is_sync: bool,
+) -> Result<(u64, PutObjectResult), S3nomiError> {
+    stream_file_multipart_upload_with_options(
+        file,
+        file_path,
+        http_client,
+        target_bucket,
+        clean_key,
+        derived_key,
+        is_sync,
+        false,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub fn stream_file_multipart_upload_with_options(
+    file: &mut std::fs::File,
+    file_path: &str,
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    clean_key: &str,
     mut derived_key: [u8; 32],
     is_sync: bool,
+    standalone: bool,
 ) -> Result<(u64, PutObjectResult), S3nomiError> {
     use crate::crypto_v3::{StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT, MAX_STREAM_PARTS};
     use std::io::Read;
@@ -369,7 +462,13 @@ pub fn stream_file_multipart_upload(
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
 
-    let upload_id = http_client.create_multipart_upload(target_bucket, clean_key)?;
+    let effective_standalone = standalone && !clean_key.ends_with('/');
+    let effective_sync = is_sync || effective_standalone;
+    let upload_id = http_client.create_multipart_upload_with_options(
+        target_bucket,
+        clean_key,
+        effective_standalone,
+    )?;
     let mut abort_guard =
         MultipartAbortGuard::new(http_client, target_bucket, clean_key, &upload_id);
     let mut encryptor = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
@@ -456,12 +555,13 @@ pub fn stream_file_multipart_upload(
         }
     }
 
-    let res = http_client.complete_multipart_upload(
+    let res = http_client.complete_multipart_upload_with_options(
         target_bucket,
         clean_key,
         &upload_id,
         &parts,
-        is_sync,
+        effective_sync,
+        effective_standalone,
         total_wire_bytes,
     );
     if let Err(err) = res.as_ref() {

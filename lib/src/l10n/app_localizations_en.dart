@@ -2037,4 +2037,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
     return 'Mounted read-only Out-of-Band recovery catalog for $bucket ($count objects)';
   }
+
+  @override
+  String get errorShareRequiresStandaloneCommit =>
+      'Link sharing requires an object uploaded with Allow Link Sharing (standalone commit) enabled';
+
+  @override
+  String get errorShareLinkExpiredOrRevoked =>
+      'This share link has expired, reached its open limit, or been revoked';
+
+  @override
+  String get errorShareCapsuleInvalid =>
+      'Invalid, corrupted, or unauthenticated S3S\\x01 share capsule or link key';
 }

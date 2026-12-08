@@ -21,6 +21,7 @@ fn test_session_download_object_success_and_error_branches() {
         data_map: "autonomi://{\"chunks\":[\"89f2a4b0c1e87d3a24b1\"]}".to_string(),
         batch_offset: 0,
         file_length: 65536,
+        is_standalone: false,
     };
     session.add_object(sample_obj.clone());
 
@@ -127,6 +128,7 @@ fn test_folder_and_path_style_s3_keys() {
         data_map: "autonomi://folder".to_string(),
         batch_offset: 0,
         file_length: 0,
+        is_standalone: false,
     };
     assert!(meta_folder.is_folder());
 
@@ -137,6 +139,7 @@ fn test_folder_and_path_style_s3_keys() {
         data_map: "autonomi://file".to_string(),
         batch_offset: 0,
         file_length: 1024,
+        is_standalone: false,
     };
     assert!(!meta_file.is_folder());
     assert_eq!(
@@ -164,6 +167,7 @@ fn test_folder_and_path_style_s3_keys() {
         data_map: "autonomi://tar".to_string(),
         batch_offset: 0,
         file_length: 2048,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "root_file.bin".to_string(),
@@ -172,6 +176,7 @@ fn test_folder_and_path_style_s3_keys() {
         data_map: "autonomi://root".to_string(),
         batch_offset: 0,
         file_length: 512,
+        is_standalone: false,
     });
 
     // Test uploading empty non-folder file requires passphrase; fails when empty and succeeds when set
@@ -301,6 +306,7 @@ fn test_client_download_fallback_and_remove_object() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: raw_bytes.len() as u64,
+        is_standalone: false,
     });
 
     // Decryption failures (e.g. non-envelope data) must surface as errors, never as raw bytes.
@@ -584,6 +590,7 @@ fn test_endpoint_authority_and_download_delete_normalization() {
         data_map: "autonomi://{\"chunks\":[\"norm\"]}".into(),
         batch_offset: 0,
         file_length: 12,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: " /// ".into(),
@@ -592,6 +599,7 @@ fn test_endpoint_authority_and_download_delete_normalization() {
         data_map: String::new(),
         batch_offset: 0,
         file_length: 0,
+        is_standalone: false,
     });
     assert_eq!(session.list_objects().len(), 1);
     assert_eq!(session.list_objects()[0].key, "docs/readme.txt");
@@ -721,6 +729,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
                 data_map: "spooled".into(),
                 batch_offset: 0,
                 file_length: 42,
+                is_standalone: false,
             },
             ObjectMetadata {
                 key: " /// ".into(),
@@ -729,6 +738,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
                 data_map: String::new(),
                 batch_offset: 0,
                 file_length: 0,
+                is_standalone: false,
             },
         ],
         objects_listed: true,
@@ -739,6 +749,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
             data_map: "autonomi://{\"chunks\":[\"confirmed\"]}".into(),
             batch_offset: 12,
             file_length: 42,
+            is_standalone: false,
         }],
         ..GatewaySnapshot::default()
     });
@@ -766,6 +777,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
             data_map: "autonomi://{\"chunks\":[\"confirmed2\"]}".into(),
             batch_offset: 0,
             file_length: 84,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "///".into(),
@@ -774,6 +786,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
             data_map: String::new(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
     ]);
     empty_bucket_session.finish_object_sync(true, false);
@@ -1024,6 +1037,7 @@ fn test_download_object_to_path_symlink_and_toctou_protection() {
             data_map: "autonomi://{\"chunks\":[\"sec\"]}".into(),
             batch_offset: 0,
             file_length: raw_payload.len() as u64,
+            is_standalone: false,
         });
     }
 
@@ -1350,6 +1364,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: size,
+            is_standalone: false,
         });
     }
     assert_eq!(session.get_quota_info().pending_uploads, 3);
@@ -1366,6 +1381,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             data_map: "autonomi://{\"chunks\":[\"00\"]}".into(),
             batch_offset: 0,
             file_length: 50,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "beta_target.bin".into(),
@@ -1374,6 +1390,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 200,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "gamma.bin".into(),
@@ -1382,6 +1399,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 300,
+            is_standalone: false,
         },
     ]);
     session.remove_local_objects(vec!["alpha.bin".into()]);
@@ -1480,6 +1498,7 @@ fn test_delete_folder_remote_lists_and_deletes_unpaged_remote_prefix_objects() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     });
     session.add_object(ObjectMetadata {
         key: "other/keep.bin".into(),
@@ -1488,6 +1507,7 @@ fn test_delete_folder_remote_lists_and_deletes_unpaged_remote_prefix_objects() {
         data_map: "spooled".into(),
         batch_offset: 0,
         file_length: 400,
+        is_standalone: false,
     });
 
     let removed_local = session.delete_folder("project".into()).unwrap();
@@ -1729,6 +1749,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 500,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "///".into(),
@@ -1737,6 +1758,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 500,
+            is_standalone: false,
         },
     ]);
     assert!(session.list_objects().is_empty());
@@ -1751,6 +1773,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
         data_map: "autonomi://{\"chunks\":[\"old_committed\"]}".into(),
         batch_offset: 0,
         file_length: 100,
+        is_standalone: false,
     });
     assert_eq!(session.get_quota_info().used_bytes, 1_100);
     assert_eq!(session.get_quota_info().pending_uploads, 0);
@@ -1770,6 +1793,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 250,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "dir/intra_flip.bin".into(),
@@ -1778,6 +1802,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "autonomi://{\"chunks\":[\"flip_v1\"]}".into(),
             batch_offset: 0,
             file_length: 50,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "dir/intra_flip.bin".into(),
@@ -1786,6 +1811,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 80,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "dir/intra_commit.bin".into(),
@@ -1794,6 +1820,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 60,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "dir/intra_commit.bin".into(),
@@ -1802,6 +1829,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "autonomi://{\"chunks\":[\"commit_v2\"]}".into(),
             batch_offset: 0,
             file_length: 70,
+            is_standalone: false,
         },
         ObjectMetadata {
             key: "///dir/new_spooled.bin".into(),
@@ -1810,6 +1838,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             data_map: "spooled".into(),
             batch_offset: 0,
             file_length: 100,
+            is_standalone: false,
         },
     ]);
 
@@ -1851,6 +1880,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
                 data_map: "spooled".into(),
                 batch_offset: 0,
                 file_length: 200,
+                is_standalone: false,
             },
             ObjectMetadata {
                 key: "other/b.bin".into(),
@@ -1859,6 +1889,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
                 data_map: "autonomi://{\"chunks\":[\"other_b\"]}".into(),
                 batch_offset: 0,
                 file_length: 300,
+                is_standalone: false,
             },
         ],
         Some("other-bucket".into()),
@@ -1908,6 +1939,7 @@ fn test_cross_bucket_download_isolation_and_worker_empty_object_list_download() 
             data_map: "autonomi://{\"chunks\":[\"a\"]}".into(),
             batch_offset: 0,
             file_length: bytes_a_len,
+            is_standalone: false,
         },
         Some("bucket-a".into()),
     );
@@ -1919,6 +1951,7 @@ fn test_cross_bucket_download_isolation_and_worker_empty_object_list_download() 
             data_map: "autonomi://{\"chunks\":[\"b\"]}".into(),
             batch_offset: 0,
             file_length: bytes_b_len,
+            is_standalone: false,
         },
         Some("bucket-b".into()),
     );
@@ -2070,6 +2103,7 @@ fn test_datamaps_and_list_objects_in_bucket_survive_active_bucket_switch() {
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
         Some("bucket-alpha".to_string()),
     );
@@ -2081,6 +2115,7 @@ fn test_datamaps_and_list_objects_in_bucket_survive_active_bucket_switch() {
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         },
         Some("bucket-beta".to_string()),
     );

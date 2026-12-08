@@ -18,6 +18,7 @@ fn make_obj(key: &str, size_bytes: u64, data_map: &str, epoch_ms: i64) -> Object
         data_map: data_map.to_string(),
         batch_offset: 0,
         file_length: size_bytes,
+        is_standalone: false,
     }
 }
 
@@ -3090,6 +3091,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
         data_map: "autonomi://dm-batch-old".to_string(),
         batch_offset: 4_096,
         file_length: 320,
+        is_standalone: false,
     };
     catalog.upsert_objects("b-active", vec![batched_initial.clone()], &mut quota);
     catalog.upsert_objects("b-inactive", vec![batched_initial], &mut quota);
@@ -3105,6 +3107,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             data_map: "spooled".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: false,
         }],
         &mut quota,
     );
@@ -3127,6 +3130,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             data_map: "autonomi://dm-standalone-new".to_string(),
             batch_offset: 0,
             file_length: 0,
+            is_standalone: true,
         }],
         &mut quota,
     );
@@ -3140,6 +3144,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
         "standalone committed overwrite must reset stale nonzero batch_offset to 0"
     );
     assert_eq!(overwritten_active.file_length, 900);
+    assert!(overwritten_active.is_standalone);
 
     // 3. Re-seed nonzero `batch_offset` on both active and inactive buckets and verify
     //    `apply_datamap_updates` with `batch_offset = 0` resets both to `0`.
@@ -3152,6 +3157,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             data_map: "spooled".to_string(),
             batch_offset: 8_192,
             file_length: 256,
+            is_standalone: false,
         }],
         &mut quota,
     );
@@ -3164,6 +3170,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             data_map: "spooled".to_string(),
             batch_offset: 8_192,
             file_length: 256,
+            is_standalone: false,
         }],
         &mut quota,
     );
@@ -3175,6 +3182,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
         data_map: "autonomi://dm-standalone-v3".to_string(),
         batch_offset: 0,
         file_length: 0,
+        is_standalone: true,
     };
     assert_eq!(
         catalog.apply_datamap_updates("b-active", vec![standalone_update.clone()], &mut quota),

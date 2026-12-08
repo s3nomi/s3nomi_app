@@ -1173,6 +1173,15 @@ impl S3nomiSession {
                     if coords.file_length > 0 {
                         meta.file_length = coords.file_length;
                     }
+                    meta.is_standalone = coords.is_standalone
+                        && coords.batch_offset == 0
+                        && !clean_key.ends_with('/');
+                } else if crate::s3_utils::is_committed_datamap(&meta.data_map)
+                    && coords.is_standalone
+                    && meta.batch_offset == 0
+                    && !clean_key.ends_with('/')
+                {
+                    meta.is_standalone = true;
                 }
                 Some(meta)
             }
@@ -1197,6 +1206,9 @@ impl S3nomiSession {
                     batch_offset: coords.batch_offset,
                     file_length: file_len,
                     last_modified_epoch_ms: 0,
+                    is_standalone: coords.is_standalone
+                        && coords.batch_offset == 0
+                        && !clean_key.ends_with('/'),
                 })
             }
             _ => None,

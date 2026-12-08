@@ -110,6 +110,7 @@ class ObjectMetadata {
   final String dataMap;
   final BigInt batchOffset;
   final BigInt fileLength;
+  final bool isStandalone;
 
   const ObjectMetadata({
     required this.key,
@@ -118,7 +119,11 @@ class ObjectMetadata {
     required this.dataMap,
     required this.batchOffset,
     required this.fileLength,
+    this.isStandalone = false,
   });
+
+  static Future<ObjectMetadata> default_() =>
+      RustLib.instance.api.crateApiClientMetricsObjectMetadataDefault();
 
   String formatSize() => RustLib.instance.api
       .crateApiClientMetricsObjectMetadataFormatSize(that: this);
@@ -139,7 +144,8 @@ class ObjectMetadata {
       lastModifiedEpochMs.hashCode ^
       dataMap.hashCode ^
       batchOffset.hashCode ^
-      fileLength.hashCode;
+      fileLength.hashCode ^
+      isStandalone.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -151,7 +157,8 @@ class ObjectMetadata {
           lastModifiedEpochMs == other.lastModifiedEpochMs &&
           dataMap == other.dataMap &&
           batchOffset == other.batchOffset &&
-          fileLength == other.fileLength;
+          fileLength == other.fileLength &&
+          isStandalone == other.isStandalone;
 }
 
 class S3FolderListing {
