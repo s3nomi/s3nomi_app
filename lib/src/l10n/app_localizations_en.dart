@@ -1918,4 +1918,123 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get keychainHydratingBannerLabel =>
       'Restoring saved credentials from OS keychain…';
+
+  @override
+  String get downloadRawCiphertextAction => 'Download Raw Ciphertext';
+
+  @override
+  String get forceRawCiphertextDialogTitle => 'Non-v3 Ciphertext Detected';
+
+  @override
+  String forceRawCiphertextDialogBody(String targetName) {
+    return '\"$targetName\" does not carry an S3N\\x03 Vault v3 AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?';
+  }
+
+  @override
+  String get forceRawCiphertextConfirmButton => 'Force Download Raw Ciphertext';
+
+  @override
+  String rawCiphertextDownloadedSnackbar(String target) {
+    return 'Saved raw ciphertext: $target';
+  }
+
+  @override
+  String get readOnlyOobRecoveryBadgeLabel => 'READ-ONLY OOB RECOVERY';
+
+  @override
+  String get readOnlyOobRecoveryBannerTitle =>
+      'Read-Only Out-of-Band Autonomi Recovery';
+
+  @override
+  String get readOnlyOobRecoveryBannerBody =>
+      'Gateway offline recovery active — uploads and deletions are disabled; files stream directly from Autonomi P2P.';
+
+  @override
+  String get readOnlyOobRecoveryRawModeBannerNote =>
+      'Mounted in passphrase-free Raw Ciphertext mode — downloads save unwrapped S3 object bytes.';
+
+  @override
+  String get exitOfflineRecoveryButton => 'Exit Recovery';
+
+  @override
+  String get offlineRecoveryExitedAnnouncement =>
+      'Exited read-only Out-of-Band Autonomi recovery session';
+
+  @override
+  String get oobTelemetrySectionTitle => 'Out-of-Band Autonomi Read Routing';
+
+  @override
+  String get oobReadsCompletedLabel => 'Out-of-Band P2P Reads';
+
+  @override
+  String get gatewaySpooledFallbacksLabel => 'Gateway Spooled Fallbacks';
+
+  @override
+  String get gatewayUdpBlockedFallbacksLabel => 'UDP Blocked Gateway Fallbacks';
+
+  @override
+  String get recoveryManifestSectionTitle =>
+      'Sovereign Recovery Manifest & Autonomi Bootstrap';
+
+  @override
+  String get recoveryManifestSectionHelper =>
+      'Archive committed Autonomi DataMap coordinates so you can recover files directly from Autonomi even if the S3 gateway is offline.';
+
+  @override
+  String get exportSealedManifestButton =>
+      'Export Sealed Manifest (.s3nomi-manifest.v3)';
+
+  @override
+  String get exportNdjsonManifestButton => 'Export Plain Manifest (.ndjson)';
+
+  @override
+  String recoveryManifestExportedSnackbar(int count, String target) {
+    return 'Exported $count committed objects to $target';
+  }
+
+  @override
+  String get customOobBootstrapFieldLabel =>
+      'Custom Autonomi Bootstrap Multiaddrs (Optional)';
+
+  @override
+  String get customOobBootstrapFieldHint =>
+      'One QUIC or WebRTC Direct multiaddr per line (leave blank for bundled Autonomi peers)';
+
+  @override
+  String customOobBootstrapSavedSnackbar(int count) {
+    return 'Saved $count custom Autonomi bootstrap multiaddrs';
+  }
+
+  @override
+  String get offlineOobRecoveryCardTitle =>
+      'Offline Out-of-Band Autonomi Recovery';
+
+  @override
+  String get offlineOobRecoveryCardSubtitle =>
+      'Gateway unreachable? Import a .s3nomi-manifest.v3 or .ndjson archive to mount a read-only catalog and download directly from Autonomi.';
+
+  @override
+  String get openOfflineOobRecoveryButton => 'Mount Recovery Manifest';
+
+  @override
+  String get selectRecoveryManifestButton =>
+      'Select Manifest (.s3nomi-manifest.v3 / .ndjson / .json)';
+
+  @override
+  String selectedRecoveryManifestLabel(String fileName) {
+    return 'Selected archive: $fileName';
+  }
+
+  @override
+  String get offlineRecoveryRawOnlyToggleTitle =>
+      'Passphrase-free Raw Ciphertext Mode (.ndjson / .json)';
+
+  @override
+  String get offlineRecoveryRawOnlyToggleSubtitle =>
+      'For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N\\x03 vault passphrase.';
+
+  @override
+  String offlineRecoveryMountedAnnouncement(String bucket, int count) {
+    return 'Mounted read-only Out-of-Band recovery catalog for $bucket ($count objects)';
+  }
 }

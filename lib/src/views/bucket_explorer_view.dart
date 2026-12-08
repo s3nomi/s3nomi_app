@@ -52,6 +52,7 @@ class StorageExplorerView extends StatefulWidget {
   final DirectoryUploadPoolRunner? directoryUploadPoolRunner;
   final String? selectedBucket;
   final VoidCallback? onBucketsUpdated;
+  final VoidCallback? onExitOfflineRecovery;
   final bool isActive;
 
   const StorageExplorerView({
@@ -62,6 +63,7 @@ class StorageExplorerView extends StatefulWidget {
     this.directoryUploadPoolRunner,
     this.selectedBucket,
     this.onBucketsUpdated,
+    this.onExitOfflineRecovery,
     this.isActive = true,
   });
 
@@ -93,8 +95,45 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       AdaptiveShellStyle.of(context, session: widget.session);
   bool get _isCupertino => _activeDesignSystem == AppDesignSystem.cupertino;
   bool get _isFluent => _activeDesignSystem == AppDesignSystem.fluent;
+  bool get _isReadOnlyOobRecovery =>
+      !widget.session.isDisposed && widget.session.isOobRecoveryOnly();
+  bool get _isRawOnlyOobRecovery =>
+      _isReadOnlyOobRecovery && widget.session.isOobRecoveryRawOnly();
   int get _effectiveMaxUploadWorkers =>
       kIsWeb ? getEffectiveWebTransferWorkers() : _maxUploadWorkers;
+
+  Future<bool> _confirmForceRawCiphertext(
+    BuildContext dialogContext,
+    String targetName,
+  ) {
+    if (!mounted) return Future.value(false);
+    return confirmForceRawCiphertextDownloadDialog(
+      context: dialogContext,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      targetName: targetName,
+      returnFocusNode:
+          _focusRegistry.lastTriggerFocusNode ?? _explorerFocusNode,
+    );
+  }
+
+  void _handleExitOfflineRecovery() {
+    if (!mounted) return;
+    scrubPlatformOobWebCaches();
+    if (widget.onExitOfflineRecovery != null) {
+      widget.onExitOfflineRecovery!.call();
+      return;
+    }
+    if (!widget.session.isDisposed) {
+      widget.session.exitOfflineManifestRecovery();
+    }
+    _refreshLocalStateFromRust();
+    AppAccessibility.announce(
+      context,
+      context.l10n.offlineRecoveryExitedAnnouncement,
+    );
+    widget.onBucketsUpdated?.call();
+  }
 
   bool _isSameBucketSession(String bucket, int generation) =>
       mounted && _catalog.isSameBucketGeneration(bucket, generation);
@@ -160,6 +199,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _singleFileTransfers = SingleFileTransferService(
       host: transferHost,
       controller: _transfers,
+      confirmForceRawCiphertext: _confirmForceRawCiphertext,
     );
     _folderUploads = FolderUploadCoordinator(
       host: transferHost,
@@ -426,6 +466,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _showNewFolderDialog() {
+    if (_isReadOnlyOobRecovery) return;
     _focusRegistry.lastTriggerFocusNode = _focusRegistry.newFolderFocusNode;
     unawaited(
       showExplorerNewFolderDialog(
@@ -495,6 +536,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _openUploadPickerMenu() {
+    if (_isReadOnlyOobRecovery) return;
     final l10n = context.l10n;
     _focusRegistry.lastTriggerFocusNode = _fabUploadFocusNode;
     final currentPrefix = _catalog.currentPrefix;
@@ -594,6 +636,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _handleRefresh() {
+    if (_isReadOnlyOobRecovery) return;
     unawaited(
       _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true),
     );
@@ -606,7 +649,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _handleDeleteShortcut() {
-    if (_isEditingText()) return;
+    if (_isReadOnlyOobRecovery || _isEditingText()) return;
 
     final targetObjectKey = _focusRegistry.resolveFocusedObjectKey();
     if (targetObjectKey != null) {
@@ -635,11 +678,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  Future<void> _downloadFolder(String folder) {
+  Future<void> _downloadFolder(String folder, {bool rawCiphertext = false}) {
     return _folderDownloads.downloadFolder(
       context: context,
       folderPrefix: folder,
+      rawCiphertext: rawCiphertext,
       onPickDirectory: widget.onPickDirectory,
+      confirmForceRawCiphertext: _confirmForceRawCiphertext,
       confirmOverwrite: ({required conflictCount, required targetBaseDirPath}) {
         if (!mounted) return Future.value(false);
         return confirmOverwriteFilesDialog(
@@ -667,6 +712,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       globalPosition: globalPosition,
       isCupertino: _isCupertino,
       isFluent: _isFluent,
+      isReadOnly: _isReadOnlyOobRecovery,
+      isRawCiphertextOnly: _isRawOnlyOobRecovery,
     );
     if (!mounted) return;
     if (selected == null) {
@@ -677,11 +724,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       case ExplorerFolderMenuAction.open:
         _navigateIntoFolder(folder);
       case ExplorerFolderMenuAction.download:
-        await _downloadFolder(folder);
+        await _downloadFolder(folder, rawCiphertext: _isRawOnlyOobRecovery);
+        if (mounted) {
+          AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
+        }
+      case ExplorerFolderMenuAction.downloadRawCiphertext:
+        await _downloadFolder(folder, rawCiphertext: true);
         if (mounted) {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
         }
       case ExplorerFolderMenuAction.delete:
+        if (_isReadOnlyOobRecovery) return;
         await _promptAndDeleteFolder(folder, returnFocusNode: returnFocusNode);
     }
   }
@@ -698,6 +751,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       globalPosition: globalPosition,
       isCupertino: _isCupertino,
       isFluent: _isFluent,
+      isReadOnly: _isReadOnlyOobRecovery,
+      isRawCiphertextOnly: _isRawOnlyOobRecovery,
     );
     if (!mounted) return;
     if (selected == null) {
@@ -706,7 +761,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
     switch (selected) {
       case ExplorerFileMenuAction.download:
-        await _singleFileTransfers.downloadObject(context, item.key);
+        await _singleFileTransfers.downloadObject(
+          context,
+          item.key,
+          rawCiphertext: _isRawOnlyOobRecovery,
+        );
+        if (mounted) {
+          AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
+        }
+      case ExplorerFileMenuAction.downloadRawCiphertext:
+        await _singleFileTransfers.downloadObject(
+          context,
+          item.key,
+          rawCiphertext: true,
+        );
         if (mounted) {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
         }
@@ -719,6 +787,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         );
         widget.onInspectDurability(item);
       case ExplorerFileMenuAction.delete:
+        if (_isReadOnlyOobRecovery) return;
         await _promptAndDeleteObject(item, returnFocusNode: returnFocusNode);
     }
   }
@@ -815,6 +884,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final adaptiveStyle = _adaptiveStyle;
     final isCupertino = adaptiveStyle.isCupertino;
     final isFluent = adaptiveStyle.isFluent;
+    final isReadOnlyOob = _isReadOnlyOobRecovery;
+    final isRawOnlyOob = _isRawOnlyOobRecovery;
     final currentPrefix = _catalog.currentPrefix;
     final selectedBucket = _catalog.selectedBucket;
     final subfolders = _catalog.subfolders;
@@ -961,6 +1032,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (isReadOnlyOob)
+                    ExplorerReadOnlyOobBanner(
+                      isRawOnly: isRawOnlyOob,
+                      isCupertino: isCupertino,
+                      isFluent: isFluent,
+                      onExitRecovery: _handleExitOfflineRecovery,
+                    ),
                   ExplorerHeaderToolbar(
                     selectedBucket: selectedBucket,
                     currentPrefix: currentPrefix,
@@ -968,6 +1046,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     fileCount: files.length,
                     availableWidth: availableWidth,
                     fastMode: _catalog.fastMode,
+                    isReadOnly: isReadOnlyOob,
                     adaptiveStyle: adaptiveStyle,
                     fastModeFocusNode: _focusRegistry.fastModeFocusNode,
                     refreshButtonFocusNode:
@@ -1250,17 +1329,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         ? fluent.FluentTheme.maybeOf(context)
                               ?.scaffoldBackgroundColor
                         : null),
-              floatingActionButton: ExplorerUploadFab(
-                selectedBucket: selectedBucket,
-                focusNode: _fabUploadFocusNode,
-                onPressed: _openUploadPickerMenu,
-                isCupertino: isCupertino,
-                isFluent: isFluent,
-              ),
+              floatingActionButton: isReadOnlyOob
+                  ? null
+                  : ExplorerUploadFab(
+                      selectedBucket: selectedBucket,
+                      focusNode: _fabUploadFocusNode,
+                      onPressed: _openUploadPickerMenu,
+                      isCupertino: isCupertino,
+                      isFluent: isFluent,
+                    ),
               body: DropTarget(
-                enable: widget.isActive,
+                enable: widget.isActive && !isReadOnlyOob,
                 onDragEntered: (_) {
-                  if (!widget.isActive) return;
+                  if (!widget.isActive || _isReadOnlyOobRecovery) return;
                   _isDraggingNotifier.value = true;
                 },
                 onDragExited: (_) {
@@ -1272,6 +1353,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   if (_isDraggingNotifier.value) {
                     _isDraggingNotifier.value = false;
                   }
+                  if (_isReadOnlyOobRecovery) return;
                   unawaited(
                     _dropHandler.handleDropDone(
                       context: context,
@@ -1298,6 +1380,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       selectedBucket: selectedBucket,
                       isCupertino: isCupertino,
                       isFluent: isFluent,
+                      isReadOnly: isReadOnlyOob,
                       onNavigateUp: _navigateUp,
                       onNavigateToPrefix: _navigateToPrefix,
                       onNewFolder: _showNewFolderDialog,
@@ -1341,7 +1424,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
-                                        if (isDragging)
+                                        if (isDragging && !isReadOnlyOob)
                                           ExplorerDropHoverBanner(
                                             currentPrefix: currentPrefix,
                                           ),

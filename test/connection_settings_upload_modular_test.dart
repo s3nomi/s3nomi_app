@@ -2026,6 +2026,12 @@ class _HousekeepingProbeSession implements S3NomiSession {
   bool isGatewaySessionActive() => gatewayActive;
 
   @override
+  bool isOobRecoveryOnly() => false;
+
+  @override
+  bool isOobRecoveryRawOnly() => false;
+
+  @override
   bool selectBucket({required String name}) {
     bucket = name;
     return true;

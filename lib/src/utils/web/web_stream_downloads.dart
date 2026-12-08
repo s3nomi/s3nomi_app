@@ -13,6 +13,7 @@ import '../streaming_download_pump.dart';
 import '../web_runtime_config.dart';
 import '../zip_stream_writer.dart';
 import 'fsa_dom_types.dart';
+import 'web_oob_stream_pump.dart';
 
 WebDownloadObserver? _debugWebDownloadObserver;
 
@@ -178,11 +179,75 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
   }
 }
 
-/// Streams a remote S3 object in authenticated 8 MiB HTTP `Range` (`If-Match`) frames on Web.
+/// Saves an exported in-memory archive (such as `.s3nomi-manifest.v3` or `.ndjson`) on Web via
+/// interactive `window.showSaveFilePicker` when available, falling back to `Blob` download, and
+/// zero-fill scrubs `bytes` in `finally` (`34.4`). Returns `null` on user cancellation.
+Future<String?> saveBytesInteractiveOnWeb({
+  required String suggestedFileName,
+  required Uint8List bytes,
+}) async {
+  final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+  try {
+    if (canUseInteractiveFileSystemAccess(
+      jsShowSaveFilePickerProp,
+      hasDebugDownloadObserver: _debugWebDownloadObserver != null,
+    )) {
+      FileSystemFileHandle? picked;
+      try {
+        picked = await jsShowSaveFilePicker(
+          SaveFilePickerOptions(suggestedName: safeName),
+        ).toDart;
+      } catch (pickerErr) {
+        final kind = classifyJsPickerException(pickerErr);
+        if (kind == WebPickerFailureKind.userCancelled) {
+          return null;
+        }
+        if (kind != WebPickerFailureKind.unsupportedOrBlocked) {
+          rethrow;
+        }
+        picked = null;
+      }
+      if (picked != null) {
+        final writable = await picked.createWritable().toDart;
+        try {
+          final jsChunk = Uint8List.fromList(bytes).toJS;
+          await writable.write(jsChunk).toDart;
+          await writable.close().toDart;
+          final pickedName = picked.name?.toDart;
+          final effective = (pickedName != null && pickedName.trim().isNotEmpty)
+              ? pickedName.trim()
+              : safeName;
+          _debugWebDownloadObserver?.onDownloadChunk?.call(effective, 0, bytes);
+          _debugWebDownloadObserver?.onDownloadComplete?.call(
+            effective,
+            bytes.length,
+            '',
+          );
+          return effective;
+        } catch (_) {
+          try {
+            await writable.abort().toDart;
+          } catch (_) {}
+          rethrow;
+        }
+      }
+    }
+
+    if (!triggerBrowserDownload(safeName, bytes)) {
+      throw StateError('Browser download failed for $safeName');
+    }
+    return 'Downloads/$safeName';
+  } finally {
+    bytes.fillRange(0, bytes.length, 0);
+  }
+}
+
+/// Streams a remote S3 object in authenticated 8 MiB frames on Web (**Out-of-Band WebRTC Direct**
+/// first via `web/pkg-oob/`, falling back strictly to HTTP `Range` + `If-Match` when `"spooled"`
+/// or `OutOfBandUdpBlocked`) (`34.4`).
 ///
 /// - Prompts `window.showSaveFilePicker()` **immediately** while transient user activation is
-///   active (before `beginStreamingDownload` fetches Chunk 0), returning `null` cleanly if the
-///   user cancels (`AbortError`) so no false error snackbar is shown and zero bandwidth is wasted.
+///   active, returning `null` cleanly if the user cancels (`AbortError`).
 /// - Falls back seamlessly to a multi-part `Blob` download capped at `kMaxWebBlobDownloadBytes`
 ///   (`1 GiB`) when `showSaveFilePicker` is unavailable or blocked by browser policy.
 Future<String?> streamDownloadObjectOnWeb({
@@ -191,6 +256,7 @@ Future<String?> streamDownloadObjectOnWeb({
   required String targetPathOrName,
   String? bucket,
   bool allowFilePicker = false,
+  bool rawCiphertext = false,
 }) async {
   final safeName = s3SanitizeBridgeFilename(targetPathOrName);
 
@@ -201,7 +267,7 @@ Future<String?> streamDownloadObjectOnWeb({
         jsShowSaveFilePickerProp,
         hasDebugDownloadObserver: _debugWebDownloadObserver != null,
       )) {
-    if (!session.hasVaultKey()) {
+    if (!rawCiphertext && !session.hasVaultKey()) {
       throw const S3nomiError(
         code: S3nomiErrorCode.missingVaultKey,
         message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
@@ -229,27 +295,56 @@ Future<String?> streamDownloadObjectOnWeb({
 
   if (pickedFileHandle != null) {
     final writable = await pickedFileHandle.createWritable().toDart;
+    WebOobPreparedDownload? oobDl;
     StreamingDownloadSession? dl;
     try {
-      dl = await session.beginStreamingDownload(key: key, bucket: bucket);
-      final writtenBytes = await pumpStreamingDownloadToSink(
+      oobDl = await WebOobPreparedDownload.tryOpen(
         session: session,
-        download: dl,
-        onChunk: (chunkIdx, chunk) async {
-          final jsChunk = Uint8List.fromList(chunk).toJS;
-          await writable.write(jsChunk).toDart;
-          _debugWebDownloadObserver?.onDownloadChunk?.call(
-            targetPathOrName,
-            chunkIdx,
-            chunk,
-          );
-        },
+        key: key,
+        bucket: bucket,
+        rawCiphertext: rawCiphertext,
       );
+      final int writtenBytes;
+      final String blake3Hex;
+      if (oobDl != null) {
+        writtenBytes = await oobDl.pumpToSink(
+          onChunk: (chunkIdx, chunk) async {
+            final jsChunk = Uint8List.fromList(chunk).toJS;
+            await writable.write(jsChunk).toDart;
+            _debugWebDownloadObserver?.onDownloadChunk?.call(
+              targetPathOrName,
+              chunkIdx,
+              chunk,
+            );
+          },
+        );
+        blake3Hex = oobDl.blake3Hex();
+      } else {
+        dl = await session.beginStreamingDownloadMode(
+          key: key,
+          bucket: bucket,
+          rawCiphertext: rawCiphertext,
+        );
+        writtenBytes = await pumpStreamingDownloadToSink(
+          session: session,
+          download: dl,
+          onChunk: (chunkIdx, chunk) async {
+            final jsChunk = Uint8List.fromList(chunk).toJS;
+            await writable.write(jsChunk).toDart;
+            _debugWebDownloadObserver?.onDownloadChunk?.call(
+              targetPathOrName,
+              chunkIdx,
+              chunk,
+            );
+          },
+        );
+        blake3Hex = dl.blake3Hex();
+      }
       await writable.close().toDart;
       _debugWebDownloadObserver?.onDownloadComplete?.call(
         targetPathOrName,
         writtenBytes,
-        dl.blake3Hex(),
+        blake3Hex,
       );
       return effectiveSavedName;
     } catch (e) {
@@ -264,11 +359,63 @@ Future<String?> streamDownloadObjectOnWeb({
       } catch (_) {}
       rethrow;
     } finally {
+      oobDl?.dispose();
       dl?.dispose();
     }
   }
 
-  final dl = await session.beginStreamingDownload(key: key, bucket: bucket);
+  final oobBlobDl = await WebOobPreparedDownload.tryOpen(
+    session: session,
+    key: key,
+    bucket: bucket,
+    rawCiphertext: rawCiphertext,
+  );
+  if (oobBlobDl != null) {
+    try {
+      final totalPlain = oobBlobDl.totalOutputBytes;
+      if (totalPlain > kMaxWebBlobDownloadBytes) {
+        throw S3nomiError(
+          code: S3nomiErrorCode.objectTooLargeForBuffer,
+          message:
+              'Browser Blob download size ($totalPlain bytes) exceeds 1 GiB tab-memory safety limit; '
+              'use a Chromium browser supporting File System Access or the native desktop client.',
+        );
+      }
+      final parts = <JSAny?>[];
+      final totalWritten = await oobBlobDl.pumpToSink(
+        onChunk: (chunkIdx, chunk) {
+          if (chunk.isNotEmpty) {
+            final jsChunk = Uint8List.fromList(chunk).toJS;
+            parts.add(jsChunk);
+          }
+          _debugWebDownloadObserver?.onDownloadChunk?.call(
+            targetPathOrName,
+            chunkIdx,
+            chunk,
+          );
+        },
+      );
+      if (!_triggerAnchorDownloadFromParts(safeName, parts.toJS)) {
+        throw StateError('Browser download failed for $safeName');
+      }
+      _debugWebDownloadObserver?.onDownloadComplete?.call(
+        targetPathOrName,
+        totalWritten,
+        oobBlobDl.blake3Hex(),
+      );
+      return targetPathOrName.contains('/')
+          ? targetPathOrName
+          : 'Downloads/$safeName';
+    } finally {
+      oobBlobDl.dispose();
+    }
+  }
+
+  final dl = await session.beginStreamingDownloadMode(
+    key: key,
+    bucket: bucket,
+    rawCiphertext: rawCiphertext,
+  );
   try {
     final totalPlain = dl.totalPlaintextBytes().toInt();
     if (totalPlain > kMaxWebBlobDownloadBytes) {
@@ -401,6 +548,8 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
   onProgress,
   required bool Function() shouldAbort,
   String? bucket,
+  bool rawCiphertext = false,
+  Future<bool> Function()? confirmForceRawCiphertext,
 }) async {
   final safeFolderName = s3SanitizeLocalSegment(
     folderDirName,
@@ -412,7 +561,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
     jsShowDirectoryPickerProp,
     hasDebugDownloadObserver: _debugWebDownloadObserver != null,
   )) {
-    if (files.isNotEmpty && !session.hasVaultKey()) {
+    if (files.isNotEmpty && !rawCiphertext && !session.hasVaultKey()) {
       throw const S3nomiError(
         code: S3nomiErrorCode.missingVaultKey,
         message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
@@ -487,131 +636,252 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
 
     int downloadedFiles = 0;
     int failedFiles = 0;
-    String? lastError;
-    S3nomiErrorCode? lastErrorCode;
+    String? lastOtherError;
+    S3nomiErrorCode? lastOtherErrorCode;
+    String? lastBespokeError;
+
+    if (files.isNotEmpty &&
+        !session.isDisposed &&
+        !session.isOobRecoveryOnly()) {
+      final first = files.first;
+      final prefixLen = first.key.length - first.relPath.length;
+      if (prefixLen > 0 && prefixLen <= first.key.length) {
+        try {
+          await session.hydratePrefixCoordinates(
+            prefix: first.key.substring(0, prefixLen),
+            bucket: bucket,
+          );
+        } catch (_) {}
+      }
+    }
 
     final effectiveCap = maxWorkers.clamp(1, getEffectiveWebTransferWorkers());
-    final desiredWorkers = files.length.clamp(1, effectiveCap);
-    final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
-      desiredWorkers,
-      shouldAbort: shouldAbort,
-    );
-    if (acquiredSlots <= 0 || shouldAbort()) {
-      if (acquiredSlots > 0) {
-        TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots);
+    final bespokeFailedEntries = <WebFolderFileEntry>[];
+
+    Future<bool> runFsaBatchPass(
+      List<WebFolderFileEntry> passFiles, {
+      required bool passRaw,
+      required List<WebFolderFileEntry> collectBespokeFailures,
+    }) async {
+      if (passFiles.isEmpty) return true;
+      final groups = groupWebFolderFilesByAutonomiContainer(
+        session: session,
+        files: passFiles,
+        bucket: bucket,
+      );
+      final desiredWorkers = groups.length.clamp(1, effectiveCap);
+      final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+        desiredWorkers,
+        shouldAbort: shouldAbort,
+      );
+      if (acquiredSlots <= 0 || shouldAbort()) {
+        if (acquiredSlots > 0) {
+          TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots);
+        }
+        return false;
       }
-      return null;
-    }
-    final workerCount = acquiredSlots.clamp(1, desiredWorkers);
-    if (acquiredSlots > workerCount) {
-      TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
-    }
+      final workerCount = acquiredSlots.clamp(1, desiredWorkers);
+      if (acquiredSlots > workerCount) {
+        TransferWorkerPoolLimiter.releaseWorkerSlots(
+          acquiredSlots - workerCount,
+        );
+      }
 
-    int nextIdx = 0;
-    Future<void> runFsaWorker() async {
-      try {
-        while (!shouldAbort()) {
-          final idx = nextIdx++;
-          if (idx >= files.length) break;
-          final entry = files[idx];
-          final segs = entry.relPath
-              .replaceAll(r'\', '/')
-              .split('/')
-              .where((s) => s.isNotEmpty && s != '.' && s != '..')
-              .toList();
-          if (segs.isEmpty) continue;
-          final leafName = s3SanitizeBridgeFilename(segs.last);
-          onProgress(leafName, downloadedFiles, failedFiles);
-
-          FileSystemDirectoryHandle? parentDir;
-          FileSystemWritableFileStream? writable;
-          bool existedBefore = false;
-          StreamingDownloadSession? dl;
-          try {
-            parentDir = await _ensureNestedParentDir(
-              targetFolderHandle,
-              segs.sublist(0, segs.length - 1),
+      int nextGroupIdx = 0;
+      Future<void> runFsaWorker() async {
+        try {
+          while (!shouldAbort()) {
+            final groupIdx = nextGroupIdx++;
+            if (groupIdx >= groups.length) break;
+            final group = groups[groupIdx];
+            final lease = await WebOobBatchContainerLease.acquireIfCoBatched(
+              session: session,
+              group: group,
             );
             try {
-              await parentDir
-                  .getFileHandle(
-                    leafName,
-                    FileSystemGetFileOptions(create: false),
-                  )
-                  .toDart;
-              existedBefore = true;
-            } catch (_) {
-              existedBefore = false;
-            }
+              for (final entry in group.entries) {
+                if (shouldAbort()) break;
+                final segs = entry.relPath
+                    .replaceAll(r'\', '/')
+                    .split('/')
+                    .where((s) => s.isNotEmpty && s != '.' && s != '..')
+                    .toList();
+                if (segs.isEmpty) continue;
+                final leafName = s3SanitizeBridgeFilename(segs.last);
+                onProgress(leafName, downloadedFiles, failedFiles);
 
-            final fileHandle = await parentDir
-                .getFileHandle(leafName, FileSystemGetFileOptions(create: true))
-                .toDart;
-            final activeWritable = await fileHandle.createWritable().toDart;
-            writable = activeWritable;
+                FileSystemDirectoryHandle? parentDir;
+                FileSystemWritableFileStream? writable;
+                bool existedBefore = false;
+                WebOobPreparedDownload? oobDl;
+                StreamingDownloadSession? dl;
+                try {
+                  oobDl = await WebOobPreparedDownload.tryOpen(
+                    session: session,
+                    key: entry.key,
+                    bucket: bucket,
+                    rawCiphertext: passRaw,
+                    shouldAbort: shouldAbort,
+                  );
+                  if (oobDl == null) {
+                    dl = await session.beginStreamingDownloadMode(
+                      key: entry.key,
+                      bucket: bucket,
+                      rawCiphertext: passRaw,
+                    );
+                  }
 
-            dl = await session.beginStreamingDownload(
-              key: entry.key,
-              bucket: bucket,
-            );
-            final written = await pumpStreamingDownloadToSink(
-              session: session,
-              download: dl,
-              shouldAbort: shouldAbort,
-              onChunk: (chunkIdx, chunk) async {
-                final jsChunk = Uint8List.fromList(chunk).toJS;
-                await activeWritable.write(jsChunk).toDart;
-                _debugWebDownloadObserver?.onDownloadChunk?.call(
-                  '$safeFolderName/${entry.relPath}',
-                  chunkIdx,
-                  chunk,
-                );
-              },
-            );
-            await activeWritable.close().toDart;
-            writable = null;
-            _debugWebDownloadObserver?.onDownloadComplete?.call(
-              '$safeFolderName/${entry.relPath}',
-              written,
-              dl.blake3Hex(),
-            );
-            downloadedFiles++;
-          } catch (e) {
-            if (writable != null) {
-              try {
-                await writable.abort().toDart;
-              } catch (_) {}
+                  parentDir = await _ensureNestedParentDir(
+                    targetFolderHandle,
+                    segs.sublist(0, segs.length - 1),
+                  );
+                  try {
+                    await parentDir
+                        .getFileHandle(
+                          leafName,
+                          FileSystemGetFileOptions(create: false),
+                        )
+                        .toDart;
+                    existedBefore = true;
+                  } catch (_) {
+                    existedBefore = false;
+                  }
+
+                  final fileHandle = await parentDir
+                      .getFileHandle(
+                        leafName,
+                        FileSystemGetFileOptions(create: true),
+                      )
+                      .toDart;
+                  final activeWritable = await fileHandle
+                      .createWritable()
+                      .toDart;
+                  writable = activeWritable;
+
+                  final int written;
+                  final String blake3Hex;
+                  if (oobDl != null) {
+                    written = await oobDl.pumpToSink(
+                      shouldAbort: shouldAbort,
+                      onChunk: (chunkIdx, chunk) async {
+                        final jsChunk = Uint8List.fromList(chunk).toJS;
+                        await activeWritable.write(jsChunk).toDart;
+                        _debugWebDownloadObserver?.onDownloadChunk?.call(
+                          '$safeFolderName/${entry.relPath}',
+                          chunkIdx,
+                          chunk,
+                        );
+                      },
+                    );
+                    blake3Hex = oobDl.blake3Hex();
+                  } else {
+                    written = await pumpStreamingDownloadToSink(
+                      session: session,
+                      download: dl!,
+                      shouldAbort: shouldAbort,
+                      onChunk: (chunkIdx, chunk) async {
+                        final jsChunk = Uint8List.fromList(chunk).toJS;
+                        await activeWritable.write(jsChunk).toDart;
+                        _debugWebDownloadObserver?.onDownloadChunk?.call(
+                          '$safeFolderName/${entry.relPath}',
+                          chunkIdx,
+                          chunk,
+                        );
+                      },
+                    );
+                    blake3Hex = dl.blake3Hex();
+                  }
+                  await activeWritable.close().toDart;
+                  writable = null;
+                  _debugWebDownloadObserver?.onDownloadComplete?.call(
+                    '$safeFolderName/${entry.relPath}',
+                    written,
+                    blake3Hex,
+                  );
+                  downloadedFiles++;
+                } catch (e) {
+                  if (writable != null) {
+                    try {
+                      await writable.abort().toDart;
+                    } catch (_) {}
+                  }
+                  if (!existedBefore && parentDir != null) {
+                    try {
+                      await parentDir.removeEntry(leafName).toDart;
+                    } catch (_) {}
+                  }
+                  if (shouldAbort()) break;
+                  final errCode = S3nomiErrorFormatter.codeOf(e);
+                  failedFiles++;
+                  if (!passRaw &&
+                      errCode == S3nomiErrorCode.nonV3BespokeCiphertext) {
+                    collectBespokeFailures.add(entry);
+                    lastBespokeError = S3nomiErrorFormatter.cleanMessage(e);
+                  } else {
+                    lastOtherError = S3nomiErrorFormatter.cleanMessage(e);
+                    lastOtherErrorCode = errCode;
+                  }
+                } finally {
+                  oobDl?.dispose();
+                  dl?.dispose();
+                }
+                onProgress(leafName, downloadedFiles, failedFiles);
+              }
+            } finally {
+              lease.close();
             }
-            if (!existedBefore && parentDir != null) {
-              try {
-                await parentDir.removeEntry(leafName).toDart;
-              } catch (_) {}
-            }
-            if (shouldAbort()) break;
-            failedFiles++;
-            lastError = S3nomiErrorFormatter.cleanMessage(e);
-            lastErrorCode = S3nomiErrorFormatter.codeOf(e);
-          } finally {
-            dl?.dispose();
           }
-          onProgress(leafName, downloadedFiles, failedFiles);
+        } finally {
+          TransferWorkerPoolLimiter.releaseWorkerSlots(1);
         }
-      } finally {
-        TransferWorkerPoolLimiter.releaseWorkerSlots(1);
+      }
+
+      await Future.wait(
+        List<Future<void>>.generate(workerCount, (_) => runFsaWorker()),
+      );
+      return !shouldAbort();
+    }
+
+    if (!await runFsaBatchPass(
+      files,
+      passRaw: rawCiphertext,
+      collectBespokeFailures: bespokeFailedEntries,
+    )) {
+      return null;
+    }
+
+    if (!rawCiphertext &&
+        bespokeFailedEntries.isNotEmpty &&
+        confirmForceRawCiphertext != null &&
+        !shouldAbort()) {
+      final confirmed = await confirmForceRawCiphertext();
+      if (confirmed && !shouldAbort()) {
+        failedFiles -= bespokeFailedEntries.length;
+        lastBespokeError = null;
+        onProgress(null, downloadedFiles, failedFiles);
+        if (!await runFsaBatchPass(
+          bespokeFailedEntries,
+          passRaw: true,
+          collectBespokeFailures: <WebFolderFileEntry>[],
+        )) {
+          return null;
+        }
       }
     }
 
-    await Future.wait(
-      List<Future<void>>.generate(workerCount, (_) => runFsaWorker()),
-    );
-
     if (shouldAbort()) return null;
+    final resolvedErr = lastOtherError ?? lastBespokeError;
+    final resolvedCode =
+        lastOtherErrorCode ??
+        (lastBespokeError != null
+            ? S3nomiErrorCode.nonV3BespokeCiphertext
+            : null);
     return WebFolderDownloadResult(
       destinationLabel: previewPath,
       downloadedFiles: downloadedFiles,
       failedFiles: failedFiles,
-      lastError: lastError,
-      lastErrorCode: lastErrorCode,
+      lastError: resolvedErr,
+      lastErrorCode: resolvedCode,
       usedZipArchive: false,
     );
   }
@@ -624,7 +894,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
     jsShowSaveFilePickerProp,
     hasDebugDownloadObserver: _debugWebDownloadObserver != null,
   )) {
-    if (files.isNotEmpty && !session.hasVaultKey()) {
+    if (files.isNotEmpty && !rawCiphertext && !session.hasVaultKey()) {
       throw const S3nomiError(
         code: S3nomiErrorCode.missingVaultKey,
         message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
@@ -716,50 +986,138 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
       await zipWriter.addDirectory('$safeFolderName/$emptyRel');
     }
 
-    for (final entry in files) {
-      if (shouldAbort()) throw const TransferCancelledException();
-      final leafName = entry.relPath.contains('/')
-          ? entry.relPath.substring(entry.relPath.lastIndexOf('/') + 1)
-          : entry.relPath;
-      onProgress(leafName, downloadedFiles, failedFiles);
-
-      StreamingDownloadSession? dl;
-      try {
-        dl = await session.beginStreamingDownload(
-          key: entry.key,
-          bucket: bucket,
-        );
-        final expectedPlain = dl.totalPlaintextBytes().toInt();
-        if (zipWritable == null &&
-            zipAccumulatedBytes + expectedPlain + 256 >
-                kMaxWebBlobDownloadBytes) {
-          throw const S3nomiError(
-            code: S3nomiErrorCode.objectTooLargeForBuffer,
-            message:
-                'Folder ZIP archive exceeds 1 GiB browser Blob memory safety limit; '
-                'use a Chromium browser supporting File System Access or the native desktop client.',
+    if (files.isNotEmpty &&
+        !session.isDisposed &&
+        !session.isOobRecoveryOnly()) {
+      final first = files.first;
+      final prefixLen = first.key.length - first.relPath.length;
+      if (prefixLen > 0 && prefixLen <= first.key.length) {
+        try {
+          await session.hydratePrefixCoordinates(
+            prefix: first.key.substring(0, prefixLen),
+            bucket: bucket,
           );
-        }
-        await zipWriter.writeFileFromChunkReader(
-          relativeFilePath: '$safeFolderName/${entry.relPath}',
-          expectedUncompressedSize: expectedPlain,
-          readNextChunk: () async {
-            if (shouldAbort()) {
-              throw const TransferCancelledException();
-            }
-            return await session.readNextStreamingDownloadChunk(download: dl!);
-          },
-        );
-        downloadedFiles++;
-      } catch (e) {
-        if (shouldAbort()) rethrow;
-        failedFiles++;
-        lastError = S3nomiErrorFormatter.cleanMessage(e);
-        lastErrorCode = S3nomiErrorFormatter.codeOf(e);
-      } finally {
-        dl?.dispose();
+        } catch (_) {}
       }
-      onProgress(leafName, downloadedFiles, failedFiles);
+    }
+
+    final zipGroups = groupWebFolderFilesByAutonomiContainer(
+      session: session,
+      files: files,
+      bucket: bucket,
+    );
+    bool? zipForceRawBespokeDecision;
+    for (final group in zipGroups) {
+      if (shouldAbort()) throw const TransferCancelledException();
+      final lease = await WebOobBatchContainerLease.acquireIfCoBatched(
+        session: session,
+        group: group,
+      );
+      try {
+        for (final entry in group.entries) {
+          if (shouldAbort()) throw const TransferCancelledException();
+          final leafName = entry.relPath.contains('/')
+              ? entry.relPath.substring(entry.relPath.lastIndexOf('/') + 1)
+              : entry.relPath;
+          onProgress(leafName, downloadedFiles, failedFiles);
+
+          WebOobPreparedDownload? oobDl;
+          StreamingDownloadSession? dl;
+          try {
+            var entryRaw = rawCiphertext;
+            try {
+              oobDl = await WebOobPreparedDownload.tryOpen(
+                session: session,
+                key: entry.key,
+                bucket: bucket,
+                rawCiphertext: entryRaw,
+                shouldAbort: shouldAbort,
+              );
+              if (oobDl == null) {
+                dl = await session.beginStreamingDownloadMode(
+                  key: entry.key,
+                  bucket: bucket,
+                  rawCiphertext: entryRaw,
+                );
+              }
+            } catch (openErr) {
+              if (!entryRaw &&
+                  S3nomiErrorFormatter.codeOf(openErr) ==
+                      S3nomiErrorCode.nonV3BespokeCiphertext &&
+                  confirmForceRawCiphertext != null &&
+                  !shouldAbort()) {
+                oobDl?.dispose();
+                oobDl = null;
+                dl?.dispose();
+                dl = null;
+                zipForceRawBespokeDecision ??=
+                    await confirmForceRawCiphertext();
+                if (zipForceRawBespokeDecision == true && !shouldAbort()) {
+                  entryRaw = true;
+                  oobDl = await WebOobPreparedDownload.tryOpen(
+                    session: session,
+                    key: entry.key,
+                    bucket: bucket,
+                    rawCiphertext: true,
+                    shouldAbort: shouldAbort,
+                  );
+                  if (oobDl == null) {
+                    dl = await session.beginStreamingDownloadMode(
+                      key: entry.key,
+                      bucket: bucket,
+                      rawCiphertext: true,
+                    );
+                  }
+                } else {
+                  rethrow;
+                }
+              } else {
+                rethrow;
+              }
+            }
+            final int expectedPlain = oobDl != null
+                ? oobDl.totalOutputBytes
+                : dl!.totalPlaintextBytes().toInt();
+            if (zipWritable == null &&
+                zipAccumulatedBytes + expectedPlain + 256 >
+                    kMaxWebBlobDownloadBytes) {
+              throw const S3nomiError(
+                code: S3nomiErrorCode.objectTooLargeForBuffer,
+                message:
+                    'Folder ZIP archive exceeds 1 GiB browser Blob memory safety limit; '
+                    'use a Chromium browser supporting File System Access or the native desktop client.',
+              );
+            }
+            await zipWriter.writeFileFromChunkReader(
+              relativeFilePath: '$safeFolderName/${entry.relPath}',
+              expectedUncompressedSize: expectedPlain,
+              readNextChunk: () async {
+                if (shouldAbort()) {
+                  throw const TransferCancelledException();
+                }
+                if (oobDl != null) {
+                  return await oobDl.readNextChunk(shouldAbort: shouldAbort);
+                }
+                return await session.readNextStreamingDownloadChunk(
+                  download: dl!,
+                );
+              },
+            );
+            downloadedFiles++;
+          } catch (e) {
+            if (shouldAbort()) rethrow;
+            failedFiles++;
+            lastError = S3nomiErrorFormatter.cleanMessage(e);
+            lastErrorCode = S3nomiErrorFormatter.codeOf(e);
+          } finally {
+            oobDl?.dispose();
+            dl?.dispose();
+          }
+          onProgress(leafName, downloadedFiles, failedFiles);
+        }
+      } finally {
+        lease.close();
+      }
     }
 
     if (downloadedFiles > 0 || files.isEmpty) {

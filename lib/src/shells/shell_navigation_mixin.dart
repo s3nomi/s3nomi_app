@@ -9,6 +9,7 @@ import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
 import '../utils/multipart_housekeeping.dart';
+import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
@@ -24,6 +25,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   int currentIndex = 0;
   String selectedBucket = '';
   int connectionRevision = 0;
+  int explorerRevision = 0;
   ObjectMetadata? inspectingItem;
   bool _isDeletingBucket = false;
 
@@ -40,16 +42,106 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   int get activeNavIndex => inspectingItem != null ? 1 : currentIndex;
 
-  bool get isShellGatewayActive => shellSession.isGatewaySessionActive();
+  bool get isShellGatewayActive =>
+      !shellSession.isDisposed &&
+      (shellSession.isGatewaySessionActive() ||
+          shellSession.isOobRecoveryOnly());
 
-  void handleShellVaultLocked() {
+  bool get isShellReadOnlyOobRecovery =>
+      !shellSession.isDisposed && shellSession.isOobRecoveryOnly();
+
+  void handleOfflineOobRecoveryMounted() {
     if (!mounted) return;
     setState(() {
       inspectingItem = null;
       selectedBucket = shellSession.currentBucket();
+      explorerRevision++;
+      currentIndex = 1;
+    });
+  }
+
+  void handleExitOfflineOobRecovery() {
+    if (!mounted) return;
+    scrubPlatformOobWebCaches();
+    var needsPersistenceHydration = false;
+    if (!shellSession.isDisposed) {
+      shellSession.exitOfflineManifestRecovery();
+      needsPersistenceHydration = shellSession
+          .getConfig()
+          .endpoint
+          .trim()
+          .isEmpty;
+    }
+    setState(() {
+      inspectingItem = null;
+      selectedBucket = shellSession.isDisposed
+          ? ''
+          : shellSession.currentBucket();
+      explorerRevision++;
       connectionRevision++;
       currentIndex = 0;
     });
+    if (needsPersistenceHydration && !shellSession.isDisposed) {
+      final targetSession = shellSession;
+      unawaited(
+        AppPersistenceService.instance
+            .restorePreferencesIntoSession(targetSession)
+            .then((_) {
+              if (!mounted ||
+                  targetSession.isDisposed ||
+                  !identical(shellSession, targetSession)) {
+                return;
+              }
+              if (targetSession.getConfig().endpoint.trim().isNotEmpty) {
+                setState(() {
+                  selectedBucket = targetSession.currentBucket();
+                  connectionRevision++;
+                });
+              }
+            }),
+      );
+    }
+    AppAccessibility.announce(
+      context,
+      context.l10n.offlineRecoveryExitedAnnouncement,
+    );
+  }
+
+  void handleShellVaultLocked() {
+    if (!mounted) return;
+    scrubPlatformOobWebCaches();
+    final needsPersistenceHydration =
+        !shellSession.isDisposed &&
+        shellSession.getConfig().endpoint.trim().isEmpty;
+    setState(() {
+      inspectingItem = null;
+      selectedBucket = shellSession.isDisposed
+          ? ''
+          : shellSession.currentBucket();
+      explorerRevision++;
+      connectionRevision++;
+      currentIndex = 0;
+    });
+    if (needsPersistenceHydration && !shellSession.isDisposed) {
+      final targetSession = shellSession;
+      unawaited(
+        AppPersistenceService.instance
+            .restorePreferencesIntoSession(targetSession)
+            .then((_) {
+              if (!mounted ||
+                  targetSession.isDisposed ||
+                  !identical(shellSession, targetSession)) {
+                return;
+              }
+              if (targetSession.getConfig().endpoint.trim().isNotEmpty) {
+                setState(() {
+                  selectedBucket = targetSession.currentBucket();
+                  connectionRevision++;
+                });
+              }
+            }),
+      );
+    }
   }
 
   String resolveSelectedBucket(List<String> buckets) {
@@ -139,6 +231,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           session: shellSession,
           securityRevision: connectionRevision,
           onVaultLocked: handleShellVaultLocked,
+          onOfflineRecoveryMounted: handleOfflineOobRecoveryMounted,
           onConnected: () {
             setState(() {
               inspectingItem = null;
@@ -149,10 +242,13 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           },
         ),
         BucketExplorerView(
-          key: AppKeys.explorerViewInstance(connectionRevision),
+          key: AppKeys.explorerViewInstance(
+            connectionRevision + explorerRevision,
+          ),
           session: shellSession,
           isActive: inspectingItem == null && currentIndex == 1,
           selectedBucket: selectedBucket.isNotEmpty ? selectedBucket : null,
+          onExitOfflineRecovery: handleExitOfflineOobRecovery,
           onBucketsUpdated: () {
             if (mounted) {
               setState(() {
@@ -188,6 +284,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     BuildContext homeContext, {
     required AppDesignSystem designSystem,
   }) {
+    if (isShellReadOnlyOobRecovery) return Future.value();
     final l10n = homeContext.l10n;
     return showAdaptiveTextInputDialog(
       context: homeContext,
@@ -271,7 +368,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     String bucketName, {
     required AppDesignSystem designSystem,
   }) async {
-    if (_isDeletingBucket) return;
+    if (_isDeletingBucket || isShellReadOnlyOobRecovery) return;
     final l10n = homeContext.l10n;
     final confirmed = await showAdaptiveConfirmDialog(
       context: homeContext,

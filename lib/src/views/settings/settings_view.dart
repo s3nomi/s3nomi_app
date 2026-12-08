@@ -1,15 +1,21 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/android_saf_bridge.dart';
 import '../../utils/app_persistence.dart';
+import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
+import '../../utils/s3nomi_error_formatter.dart';
 import '../connection/vault_session_actions.dart';
+import '../explorer/explorer_dialogs.dart';
 import 'appearance_section.dart';
 import 'diagnostics_card.dart';
 import 'quota_card.dart';
@@ -22,6 +28,13 @@ class SettingsView extends StatefulWidget {
   final VoidCallback? onVaultLocked;
   final VoidCallback? onClose;
   final FocusNode? returnFocusNode;
+
+  @visibleForTesting
+  static Future<String?> Function({
+    required String dialogTitle,
+    required String fileName,
+  })?
+  debugSaveManifestPathPicker;
 
   const SettingsView({
     super.key,
@@ -44,9 +57,12 @@ class _SettingsViewState extends State<SettingsView> {
   late AppScreenLayoutPreference _currentLayoutPref;
   late AppLanguagePreference _currentLanguagePref;
   late bool _currentFastMode;
+  final TextEditingController _customOobSeedsController =
+      TextEditingController();
   int _sessionEpoch = 0;
   int? _syncedUtcMonthKey;
   bool _isSecurityActionInFlight = false;
+  bool _isExportingManifest = false;
   FocusNode? _previousFocusNode;
 
   @override
@@ -65,6 +81,13 @@ class _SettingsViewState extends State<SettingsView> {
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
     _currentLanguagePref = widget.session.getLanguagePreference();
     _currentFastMode = widget.session.isFastMode();
+    try {
+      _customOobSeedsController.text = widget.session
+          .getCustomOobBootstrapSeeds()
+          .join('\n');
+    } catch (_) {
+      _customOobSeedsController.text = '';
+    }
   }
 
   @override
@@ -137,6 +160,7 @@ class _SettingsViewState extends State<SettingsView> {
 
   @override
   void dispose() {
+    _customOobSeedsController.dispose();
     final returnNode = widget.returnFocusNode;
     final prevNode = _previousFocusNode;
     super.dispose();
@@ -333,6 +357,206 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
+  String _suggestedManifestFilename(
+    S3NomiSession session,
+    RecoveryManifestExportFormat format,
+  ) {
+    final rawBucket = session.currentBucket().trim();
+    final safeBucket = rawBucket.isEmpty
+        ? 'bucket'
+        : rawBucket.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final ext = format == RecoveryManifestExportFormat.sealedV3
+        ? '.s3nomi-manifest.v3'
+        : '.manifest.ndjson';
+    return '$safeBucket$ext';
+  }
+
+  Future<void> _handleExportRecoveryManifest(
+    RecoveryManifestExportFormat format,
+  ) async {
+    final targetSession = widget.session;
+    if (_isExportingManifest || targetSession.isDisposed) return;
+    final opEpoch = _sessionEpoch;
+    setState(() {
+      _isExportingManifest = true;
+    });
+    try {
+      String? savedTarget;
+      int exportedCount = 0;
+
+      final debugPathPicker = SettingsView.debugSaveManifestPathPicker;
+      if (debugPathPicker == null && AppleStorageBridge.isIOSPlatform) {
+        final suggested = _suggestedManifestFilename(targetSession, format);
+        final iosExport = await AppleStorageBridge.exportRecoveryManifestOnIOS(
+          session: targetSession,
+          format: format,
+          suggestedFileName: suggested,
+        );
+        savedTarget = iosExport.savedPath;
+        exportedCount = iosExport.exportedEntries;
+      } else if (debugPathPicker == null &&
+          (kIsWeb || AndroidSafBridge.isAndroidPlatform)) {
+        final bundle = await targetSession.exportBucketRecoveryManifestToBytes(
+          format: format,
+        );
+        try {
+          exportedCount = bundle.exportedEntries.toInt();
+          if (kIsWeb) {
+            savedTarget = await saveBytesInteractiveOnWeb(
+              bytes: bundle.archiveBytes,
+              suggestedFileName: bundle.suggestedFilename,
+            );
+          } else {
+            savedTarget = await AndroidSafBridge.saveBytesViaSafDocument(
+              bytes: bundle.archiveBytes,
+              suggestedFileName: bundle.suggestedFilename,
+            );
+          }
+        } finally {
+          bundle.archiveBytes.fillRange(0, bundle.archiveBytes.length, 0);
+        }
+      } else {
+        final suggested = _suggestedManifestFilename(targetSession, format);
+        final dialogTitle = format == RecoveryManifestExportFormat.sealedV3
+            ? context.l10n.exportSealedManifestButton
+            : context.l10n.exportNdjsonManifestButton;
+        final picker = SettingsView.debugSaveManifestPathPicker;
+        final String? chosenPath;
+        if (picker != null) {
+          chosenPath = await picker(
+            dialogTitle: dialogTitle,
+            fileName: suggested,
+          );
+        } else {
+          final selectedDir = await FilePicker.getDirectoryPath(
+            dialogTitle: dialogTitle,
+          );
+          if (selectedDir == null || selectedDir.trim().isEmpty) {
+            chosenPath = null;
+          } else {
+            final cleanDir = selectedDir.trim().replaceFirst(
+              RegExp(r'[/\\]+$'),
+              '',
+            );
+            chosenPath = '$cleanDir/$suggested';
+          }
+        }
+        if (chosenPath == null || chosenPath.trim().isEmpty) {
+          return;
+        }
+        final targetPath = chosenPath.trim();
+        var allowOverwrite = false;
+        if (localFileExistsSync(targetPath)) {
+          if (!mounted ||
+              _sessionEpoch != opEpoch ||
+              !identical(widget.session, targetSession) ||
+              targetSession.isDisposed) {
+            return;
+          }
+          final active = targetSession.activeDesignSystem(
+            osName: defaultTargetPlatform.name,
+          );
+          final confirmed = await confirmOverwriteFilesDialog(
+            context: context,
+            isCupertino: active == AppDesignSystem.cupertino,
+            isFluent: active == AppDesignSystem.fluent,
+            conflictCount: 1,
+            targetBaseDirPath: targetPath,
+          );
+          if (!confirmed ||
+              !mounted ||
+              _sessionEpoch != opEpoch ||
+              !identical(widget.session, targetSession) ||
+              targetSession.isDisposed) {
+            return;
+          }
+          allowOverwrite = true;
+        }
+        final exported = await targetSession.exportBucketRecoveryManifestToPath(
+          targetPath: targetPath,
+          format: format,
+          overwrite: allowOverwrite,
+        );
+        savedTarget = exported.savedPath;
+        exportedCount = exported.exportedEntries.toInt();
+      }
+
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          savedTarget == null ||
+          savedTarget.isEmpty) {
+        return;
+      }
+      final msg = context.l10n.recoveryManifestExportedSnackbar(
+        exportedCount,
+        savedTarget,
+      );
+      AppAccessibility.announce(context, msg);
+      ScaffoldMessenger.maybeOf(context)
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
+      if (!mounted || _sessionEpoch != opEpoch) return;
+      final formatted = S3nomiErrorFormatter.format(e, context.l10n);
+      AppAccessibility.announce(context, formatted);
+      ScaffoldMessenger.maybeOf(context)
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(formatted),
+            backgroundColor: Colors.red.shade800,
+          ),
+        );
+    } finally {
+      if (mounted && _sessionEpoch == opEpoch) {
+        setState(() {
+          _isExportingManifest = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleSaveCustomOobBootstrapSeeds() async {
+    final targetSession = widget.session;
+    if (targetSession.isDisposed) return;
+    final parsed = _customOobSeedsController.text
+        .split(RegExp(r'[,;\r\n]+'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
+    try {
+      final saved = targetSession.setCustomOobBootstrapSeeds(seeds: parsed);
+      await AppPersistenceService.instance.persistCustomOobBootstrapSeeds(
+        saved,
+      );
+      if (!mounted || !identical(widget.session, targetSession)) return;
+      _customOobSeedsController.text = saved.join('\n');
+      final msg = context.l10n.customOobBootstrapSavedSnackbar(saved.length);
+      AppAccessibility.announce(context, msg);
+      ScaffoldMessenger.maybeOf(context)
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
+      if (!mounted) return;
+      final formatted = S3nomiErrorFormatter.format(e, context.l10n);
+      AppAccessibility.announce(context, formatted);
+      ScaffoldMessenger.maybeOf(context)
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(formatted),
+            backgroundColor: Colors.red.shade800,
+          ),
+        );
+    }
+  }
+
+  Future<void> _handleClearCustomOobBootstrapSeeds() async {
+    _customOobSeedsController.clear();
+    await _handleSaveCustomOobBootstrapSeeds();
+  }
+
   Widget _buildCloseButton(BuildContext context, AppLocalizations l10n) {
     return Semantics(
       attributedLabel: AppAccessibility.attributed(
@@ -445,12 +669,37 @@ class _SettingsViewState extends State<SettingsView> {
                 currentFastMode: _currentFastMode,
                 hasVaultKey:
                     !widget.session.isDisposed && widget.session.hasVaultKey(),
+                canExportSealedManifest:
+                    !widget.session.isDisposed &&
+                    widget.session.hasVaultKey() &&
+                    (widget.session.isGatewaySessionActive() ||
+                        widget.session.isOobRecoveryOnly()),
+                canExportNdjsonManifest:
+                    !widget.session.isDisposed &&
+                    (widget.session.isGatewaySessionActive() ||
+                        widget.session.isOobRecoveryOnly()),
+                isExportingManifest: _isExportingManifest,
+                customBootstrapController: _customOobSeedsController,
                 onFastModeChanged: _toggleFastMode,
                 onLockVault: _handleSettingsLockVault,
                 onForgetCredentials: _handleSettingsForgetCredentials,
+                onExportSealedManifest: () => unawaited(
+                  _handleExportRecoveryManifest(
+                    RecoveryManifestExportFormat.sealedV3,
+                  ),
+                ),
+                onExportNdjsonManifest: () => unawaited(
+                  _handleExportRecoveryManifest(
+                    RecoveryManifestExportFormat.plainNdjson,
+                  ),
+                ),
+                onSaveCustomBootstrapSeeds: () =>
+                    unawaited(_handleSaveCustomOobBootstrapSeeds()),
+                onClearCustomBootstrapSeeds: () =>
+                    unawaited(_handleClearCustomOobBootstrapSeeds()),
               ),
               const SizedBox(height: 24),
-              const SettingsDiagnosticsCard(),
+              SettingsDiagnosticsCard(session: widget.session),
             ],
           ),
         ),

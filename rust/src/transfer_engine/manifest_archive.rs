@@ -667,6 +667,35 @@ impl Write for BoundedMemoryExportWriter {
     }
 }
 
+/// Streams a remote bucket's committed coordinate manifest into a fallibly-reserved, byte-capped
+/// memory vector (`<= 32 MiB` on `wasm32`, `<= 128 MiB` on native) (`34.1`, `34.4`).
+pub fn export_remote_bucket_manifest_to_bytes(
+    http_client: &S3HttpClient,
+    bucket: &str,
+    options: &ManifestQueryOptions,
+    format: ManifestArchiveFormat,
+    mut master_key: Option<[u8; 32]>,
+) -> Result<(Vec<u8>, ManifestExportSummary), S3nomiError> {
+    let key_guard = wrap_and_zeroize_optional_key(&mut master_key);
+    let clean_bucket = normalize_bucket_name(bucket);
+    if clean_bucket.is_empty() {
+        return Err(S3nomiError::invalid_bucket_name(
+            "Bucket name cannot be empty",
+        ));
+    }
+    validate_bucket_name(clean_bucket)?;
+    let mut mem = BoundedMemoryExportWriter::new(MAX_EXPORT_MEMORY_BYTES);
+    let summary = export_remote_bucket_manifest_to_writer_with_key_ref(
+        http_client,
+        clean_bucket,
+        options,
+        format,
+        key_guard.as_deref(),
+        &mut mem,
+    )?;
+    Ok((mem.buf, summary))
+}
+
 /// Exports committed [`ManifestEntry`] items into a bounded memory byte vector (used for browser
 /// `Blob` downloads on `wasm32` and deterministic unit tests).
 pub fn export_manifest_entries_to_bytes<I>(

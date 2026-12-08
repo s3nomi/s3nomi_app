@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../l10n/app_language.dart';
 import '../rust/api/client.dart';
 import 'keychain_bridge.dart';
+import 'platform_io.dart';
 
 /// Abstract key-value store for **non-sensitive** UI & connection profile preferences.
 ///
@@ -359,6 +360,8 @@ class AppPersistenceService {
       's3nomi.pref.remember_credentials';
   static const String prefKeyRememberVaultKey =
       's3nomi.pref.remember_vault_key';
+  static const String prefKeyCustomOobBootstrapSeeds =
+      's3nomi.pref.custom_oob_bootstrap_seeds';
 
   static const String keychainAccountS3Credentials = 's3_credentials_v1';
   static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
@@ -610,7 +613,36 @@ class AppPersistenceService {
   ) async {
     final snap = await loadSnapshot();
     applyPreferencesSnapshotToSession(session, snap);
+    final rawSeeds = await _prefs.getString(prefKeyCustomOobBootstrapSeeds);
+    if (rawSeeds != null && rawSeeds.trim().isNotEmpty && !session.isDisposed) {
+      final parsed = rawSeeds
+          .split('\n')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList(growable: false);
+      if (parsed.isNotEmpty) {
+        try {
+          session.setCustomOobBootstrapSeeds(seeds: parsed);
+        } catch (_) {}
+      }
+    }
     return snap;
+  }
+
+  /// Persists validated non-sensitive custom Autonomi bootstrap multiaddrs (`34.4`).
+  Future<void> persistCustomOobBootstrapSeeds(List<String> seeds) async {
+    final cleaned = seeds
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    if (cleaned.isEmpty) {
+      await _prefs.remove(prefKeyCustomOobBootstrapSeeds);
+    } else {
+      await _prefs.setString(
+        prefKeyCustomOobBootstrapSeeds,
+        cleaned.join('\n'),
+      );
+    }
   }
 
   /// Asynchronously hydrates opt-in OS Keychain credentials and derived vault key
@@ -1050,6 +1082,7 @@ class AppPersistenceService {
     _sessionVaultKeyInvalidationEpochs[session] =
         (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
     session.lockVault();
+    scrubPlatformOobWebCaches();
     await _enqueueRememberPrefsWrite(() async {
       await _prefs.setBool(prefKeyRememberVaultKey, false);
     });
@@ -1071,6 +1104,7 @@ class AppPersistenceService {
     _sessionVaultKeyInvalidationEpochs[session] =
         (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
     session.forgetCredentials();
+    scrubPlatformOobWebCaches();
     await _enqueueRememberPrefsWrite(() async {
       await _prefs.setBool(prefKeyRememberCredentials, false);
       await _prefs.setBool(prefKeyRememberVaultKey, false);

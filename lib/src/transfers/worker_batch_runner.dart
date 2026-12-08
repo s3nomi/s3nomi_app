@@ -50,6 +50,51 @@ Map<String, int> buildFolderFileCountMap(
 bool isSafeDownloadRelativePath(String relPath) =>
     !relPath.replaceAll('\\', '/').split('/').any((s) => s == '.' || s == '..');
 
+/// Groups committed co-batched [ObjectMetadata] entries sharing the exact same `autonomi://`
+/// `dataMap` URI into sequential worker work units sorted ascending by `batchOffset` (`34.4`).
+///
+/// Ensures a single `TransferWorkerPoolLimiter` worker downloads adjacent files packed inside the
+/// same `__batch__` Autonomi container in monotonic `batchOffset` order so straddling `4 MiB`
+/// chunks hit the bounded `ChunkCache` once instead of being fetched redundantly across workers.
+List<List<ObjectMetadata>> groupObjectsByAutonomiContainer(
+  List<ObjectMetadata> files,
+) {
+  if (files.length <= 1) {
+    return <List<ObjectMetadata>>[if (files.isNotEmpty) files];
+  }
+  final byDatamap = <String, List<ObjectMetadata>>{};
+  final seenOrder = <String>[];
+  final standalone = <ObjectMetadata>[];
+
+  for (final obj in files) {
+    final dm = obj.dataMap.trim();
+    if (dm.startsWith('autonomi://') && dm.length > 'autonomi://'.length) {
+      final list = byDatamap[dm];
+      if (list == null) {
+        seenOrder.add(dm);
+        byDatamap[dm] = <ObjectMetadata>[obj];
+      } else {
+        list.add(obj);
+      }
+    } else {
+      standalone.add(obj);
+    }
+  }
+
+  final groups = <List<ObjectMetadata>>[];
+  for (final dm in seenOrder) {
+    final list = byDatamap[dm]!;
+    if (list.length > 1) {
+      list.sort((a, b) => a.batchOffset.compareTo(b.batchOffset));
+    }
+    groups.add(list);
+  }
+  for (final single in standalone) {
+    groups.add(<ObjectMetadata>[single]);
+  }
+  return groups;
+}
+
 /// `32.12`: recursive prefix walk over the session's sorted catalog index via
 /// `O(S log N + F)` `listFoldersAndFiles(prefix:)` seeks, replacing the `O(N)`
 /// UI-thread full-bucket `listObjects()` clones in folder download discovery

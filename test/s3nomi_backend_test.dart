@@ -980,5 +980,221 @@ void main() {
         equals('Live s3nomi canonical tenant roundtrip'),
       );
     });
+
+    test('Live Out-of-Band P2P reads bypass gateway GetObject (0 HTTP GET /{bucket}/{key}) and recover after HTTP gateway is stopped', () async {
+      // Front the live `s3nomi --devnet` daemon with a counting reverse proxy so we can assert
+      // exact HTTP request counts AND cleanly sever HTTP gateway connectivity without killing the
+      // local 25-node Autonomi devnet swarm!
+      final upstreamUri = Uri.parse(fixture.credentials.endpoint);
+      final proxyServer = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      var proxyClosed = false;
+      addTearDown(() async {
+        if (!proxyClosed) {
+          proxyClosed = true;
+          await proxyServer.close(force: true);
+        }
+      });
+
+      final recordedGetObjectPaths = <String>[];
+      proxyServer.listen((HttpRequest incoming) async {
+        if (incoming.method == 'GET' &&
+            !incoming.uri.path.startsWith('/_s3nomi/') &&
+            incoming.uri.path != '/metrics' &&
+            incoming.uri.path != '/' &&
+            incoming.uri.pathSegments.length >= 2) {
+          recordedGetObjectPaths.add(incoming.uri.path);
+        }
+        final upstreamClient = HttpClient();
+        try {
+          final targetUri = upstreamUri.replace(
+            path: incoming.uri.path,
+            query: incoming.uri.hasQuery ? incoming.uri.query : null,
+          );
+          final outReq = await upstreamClient.openUrl(
+            incoming.method,
+            targetUri,
+          );
+          outReq.followRedirects = false;
+          incoming.headers.forEach((name, values) {
+            if (name.toLowerCase() == 'host') {
+              outReq.headers.set(
+                'host',
+                '${upstreamUri.host}:${upstreamUri.port}',
+              );
+            } else {
+              for (final v in values) {
+                outReq.headers.add(name, v);
+              }
+            }
+          });
+          await outReq.addStream(incoming);
+          final upResp = await outReq.close();
+          incoming.response.statusCode = upResp.statusCode;
+          upResp.headers.forEach((name, values) {
+            if (name.toLowerCase() == 'transfer-encoding') return;
+            for (final v in values) {
+              incoming.response.headers.add(name, v);
+            }
+          });
+          await incoming.response.addStream(upResp);
+          await incoming.response.close();
+        } finally {
+          upstreamClient.close(force: false);
+        }
+      });
+
+      final proxyEndpoint = 'http://127.0.0.1:${proxyServer.port}';
+      const bucketName = 'live-oob-zero-egress';
+      const pass = 'LiveOobSovereignPass!2026';
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: proxyEndpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: bucketName,
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: pass,
+        ),
+      );
+      addTearDown(session.dispose);
+      expect((await session.verifyAndConnect()).isConnected, isTrue);
+
+      final expectedPlain = utf8.encode(
+        'Zero-egress live Autonomi P2P Out-of-Band payload verified without gateway GetObject!' *
+            32,
+      );
+      var meta = await session.uploadObjectSync(
+        key: 'oob/sovereign.bin',
+        rawBytes: expectedPlain,
+      );
+      if (!meta.dataMap.startsWith('autonomi://')) {
+        await fixture.triggerImmediateBatchFlush();
+        for (
+          var i = 0;
+          i < 40 && !meta.dataMap.startsWith('autonomi://');
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final updates = await session.fetchPendingDatamaps(
+            bucket: bucketName,
+          );
+          session.applyDatamapUpdates(updates: updates, bucket: bucketName);
+          final refreshed = session.getObjectMetadata(
+            key: 'oob/sovereign.bin',
+            bucket: bucketName,
+          );
+          if (refreshed != null) {
+            meta = refreshed;
+          }
+        }
+      }
+      expect(meta.dataMap, startsWith('autonomi://'));
+
+      recordedGetObjectPaths.clear();
+      session.resetOobReadTelemetry();
+
+      // 1. Download while connected: must execute Out-of-Band with ZERO `GET /{bucket}/{key}` calls!
+      final oobPayload = await session.downloadObjectToPayload(
+        key: 'oob/sovereign.bin',
+      );
+      addTearDown(oobPayload.dispose);
+      expect(oobPayload.intoBytes(), equals(expectedPlain));
+      expect(
+        recordedGetObjectPaths,
+        isEmpty,
+        reason: 'Committed download must issue 0 HTTP GetObject requests to the gateway',
+      );
+      expect(
+        session.getOobReadTelemetry().oobReadsCompleted,
+        greaterThanOrEqualTo(BigInt.one),
+      );
+
+      // 2. Export sealed `.s3nomi-manifest.v3` recovery archive, then STOP the HTTP gateway proxy!
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_live_oob_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+      final manifestPath = '${tempDir.path}/$bucketName.s3nomi-manifest.v3';
+      final exported = await session.exportBucketRecoveryManifestToPath(
+        targetPath: manifestPath,
+        format: RecoveryManifestExportFormat.sealedV3,
+        overwrite: true,
+        bucket: bucketName,
+      );
+      expect(exported.exportedEntries, greaterThanOrEqualTo(BigInt.one));
+
+      // Extract active local devnet QUIC multiaddrs for offline bootstrap override.
+      final homeDir = Platform.environment['HOME'] ?? '';
+      final devnetManifestFile = File(
+        '$homeDir/.local/share/autonomi/devnet-manifest.json',
+      );
+      final customSeeds = <String>[];
+      if (devnetManifestFile.existsSync()) {
+        final decoded = jsonDecode(
+          devnetManifestFile.readAsStringSync(),
+        ) as Map<String, dynamic>;
+        final quicList =
+            (decoded['quic'] ?? decoded['bootstrap'] ?? decoded['peers'])
+                as List<dynamic>?;
+        if (quicList != null) {
+          for (final entry in quicList) {
+            if (entry is String && entry.trim().isNotEmpty) {
+              customSeeds.add(entry.trim());
+            }
+          }
+        }
+      }
+      if (customSeeds.isEmpty) {
+        final logFile = File('${fixture.runDir.path}/s3nomi.log');
+        if (logFile.existsSync()) {
+          final matches = RegExp(
+            r'/ip4/127\.0\.0\.1/udp/\d+/quic(?:-v1)?(?:/p2p/[A-Za-z0-9]+)?',
+          ).allMatches(logFile.readAsStringSync());
+          for (final m in matches) {
+            final s = m.group(0)!;
+            if (!customSeeds.contains(s)) customSeeds.add(s);
+          }
+        }
+      }
+      expect(
+        customSeeds,
+        isNotEmpty,
+        reason: 'Expected active local devnet QUIC bootstrap multiaddrs',
+      );
+
+      // Shut down the HTTP gateway endpoint completely!
+      proxyClosed = true;
+      await proxyServer.close(force: true);
+
+      // 3. Mount `.s3nomi-manifest.v3` on a brand-new offline session and recover straight from Autonomi!
+      final offlineSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(offlineSession.dispose);
+      offlineSession.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      final summary = await offlineSession.mountOfflineManifestRecoveryFromPath(
+        archivePath: manifestPath,
+        bucketName: bucketName,
+        tenantId: fixture.credentials.tenant,
+        passphrase: pass,
+        rawCiphertextOnly: false,
+      );
+      expect(summary.objectCount, greaterThanOrEqualTo(BigInt.one));
+      expect(offlineSession.isOobRecoveryOnly(), isTrue);
+
+      final recoveredPath = '${tempDir.path}/recovered_sovereign.bin';
+      await offlineSession.downloadObjectToPath(
+        key: 'oob/sovereign.bin',
+        targetPath: recoveredPath,
+        overwrite: false,
+      );
+      expect(File(recoveredPath).readAsBytesSync(), equals(expectedPlain));
+    });
   });
 }

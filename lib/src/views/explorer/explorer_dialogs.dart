@@ -332,3 +332,29 @@ Future<void> showExplorerNewFolderDialog({
     },
   );
 }
+
+/// Accessible confirmation dialog shown when a default `S3N\x03` download encounters external
+/// bespoke pre-encryption (`S3nomiErrorCode.nonV3BespokeCiphertext`) (`34.4`).
+Future<bool> confirmForceRawCiphertextDownloadDialog({
+  required BuildContext context,
+  bool? isCupertino,
+  bool? isFluent,
+  required String targetName,
+  FocusNode? returnFocusNode,
+}) {
+  final l10n = context.l10n;
+  return showAdaptiveConfirmDialog(
+    context: context,
+    isCupertino: isCupertino,
+    isFluent: isFluent,
+    dialogKey: AppKeys.dialogForceRawCiphertextDownload,
+    cancelKey: AppKeys.btnCancelForceRawCiphertext,
+    confirmKey: AppKeys.btnConfirmForceRawCiphertext,
+    title: l10n.forceRawCiphertextDialogTitle,
+    message: l10n.forceRawCiphertextDialogBody(targetName),
+    confirmLabel: l10n.forceRawCiphertextConfirmButton,
+    cancelLabel: l10n.cancelButton,
+    isDestructive: false,
+    returnFocusNode: returnFocusNode,
+  );
+}

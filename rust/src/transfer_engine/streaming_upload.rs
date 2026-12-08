@@ -306,6 +306,10 @@ pub fn session_begin_streaming_upload(
     is_sync: bool,
     bucket: Option<String>,
 ) -> Result<StreamingUploadCore, S3nomiError> {
+    session
+        .read_inner()
+        .oob_state
+        .ensure_not_recovery_only("Streaming upload")?;
     let _ = validate_streaming_upload_request(key, total_plaintext_bytes)?;
     let target = {
         let inner = session.read_inner();

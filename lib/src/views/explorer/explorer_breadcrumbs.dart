@@ -14,6 +14,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
   final String selectedBucket;
   final bool isCupertino;
   final bool isFluent;
+  final bool isReadOnly;
   final VoidCallback onNavigateUp;
   final ValueChanged<String> onNavigateToPrefix;
   final VoidCallback onNewFolder;
@@ -26,6 +27,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     required this.selectedBucket,
     required this.isCupertino,
     required this.isFluent,
+    this.isReadOnly = false,
     required this.onNavigateUp,
     required this.onNavigateToPrefix,
     required this.onNewFolder,
@@ -379,21 +381,265 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxNewFolderWidth),
-                child: Semantics(
-                  button: true,
-                  attributedLabel: AppAccessibility.attributed(
-                    context,
-                    l10n.createNewFolderSemantic,
+              if (!isReadOnly) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxNewFolderWidth),
+                  child: Semantics(
+                    button: true,
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      l10n.createNewFolderSemantic,
+                    ),
+                    child: newFolderButton,
                   ),
-                  child: newFolderButton,
                 ),
-              ),
+              ],
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// High-contrast WCAG 2.1 AAA (`>= 8.9:1` light / `>= 13.5:1` dark) read-only
+/// Out-of-Band Autonomi recovery banner rendered at the top of Storage Explorer
+/// across Material, Cupertino, and Fluent shells (`34.4`).
+class ExplorerReadOnlyOobBanner extends StatelessWidget {
+  final bool isRawOnly;
+  final bool isCupertino;
+  final bool isFluent;
+  final VoidCallback onExitRecovery;
+
+  const ExplorerReadOnlyOobBanner({
+    super.key,
+    required this.isRawOnly,
+    required this.isCupertino,
+    required this.isFluent,
+    required this.onExitRecovery,
+  });
+
+  Widget _buildExitButton(
+    BuildContext context, {
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required Color buttonBg,
+    required Color buttonFg,
+  }) {
+    final label = l10n.exitOfflineRecoveryButton;
+    final Widget button;
+    if (isCupertino) {
+      button = cupertino.CupertinoButton(
+        key: AppKeys.btnExitReadOnlyOobRecovery,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        minimumSize: const Size(48, 48),
+        color: buttonBg,
+        borderRadius: BorderRadius.circular(8),
+        onPressed: onExitRecovery,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 13,
+            color: buttonFg,
+            fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
+          ),
+        ),
+      );
+    } else if (isFluent) {
+      button = ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        child: fluent.Button(
+          key: AppKeys.btnExitReadOnlyOobRecovery,
+          style: fluent.ButtonStyle(
+            backgroundColor: fluent.WidgetStateProperty.all(buttonBg),
+            foregroundColor: fluent.WidgetStateProperty.all(buttonFg),
+          ),
+          onPressed: onExitRecovery,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: buttonFg,
+              fontFamily: AdaptiveShellStyle.fluentFontFamily,
+            ),
+          ),
+        ),
+      );
+    } else {
+      button = FilledButton(
+        key: AppKeys.btnExitReadOnlyOobRecovery,
+        style: FilledButton.styleFrom(
+          backgroundColor: buttonBg,
+          foregroundColor: buttonFg,
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        ),
+        onPressed: onExitRecovery,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+        ),
+      );
+    }
+    return Semantics(
+      button: true,
+      attributedLabel: AppAccessibility.attributed(context, label),
+      child: button,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final style = context.adaptiveStyleFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
+    final isDark = style.isDark;
+
+    // Opaque WCAG 2.1 AAA palette (`16.8:1` dark / `16.1:1` light primary text;
+    // `13.5:1` dark / `8.92:1` light accent; `13.5:1` / `9.4:1` action button).
+    final bgColor = isDark ? const Color(0xFF0B192C) : const Color(0xFFF0F9FF);
+    final borderColor = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0369A1);
+    final titleColor = isDark
+        ? const Color(0xFFF8FAFC)
+        : const Color(0xFF0F172A);
+    final accentColor = isDark
+        ? const Color(0xFFBAE6FD)
+        : const Color(0xFF0C4A6E);
+    final buttonBg = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF0C4A6E);
+    final buttonFg = isDark ? const Color(0xFF0B192C) : const Color(0xFFFFFFFF);
+
+    final leadingIcon = isCupertino
+        ? Icon(
+            cupertino.CupertinoIcons.shield_fill,
+            color: accentColor,
+            size: 20,
+          )
+        : (isFluent
+              ? Icon(fluent.FluentIcons.shield, color: accentColor, size: 18)
+              : Icon(Icons.shield_outlined, color: accentColor, size: 20));
+    final scaledFontSize = MediaQuery.textScalerOf(context).scale(14.0);
+    final semanticSummary = isRawOnly
+        ? '${l10n.readOnlyOobRecoveryBannerTitle}. ${l10n.readOnlyOobRecoveryBannerBody} ${l10n.readOnlyOobRecoveryRawModeBannerNote}'
+        : '${l10n.readOnlyOobRecoveryBannerTitle}. ${l10n.readOnlyOobRecoveryBannerBody}';
+
+    return Semantics(
+      container: true,
+      attributedLabel: AppAccessibility.attributed(context, semanticSummary),
+      child: Container(
+        key: AppKeys.bannerReadOnlyOobRecovery,
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(isFluent ? 6 : 10),
+          border: Border.all(color: borderColor, width: 1.5),
+        ),
+        child: LayoutBuilder(
+          builder: (context, bannerConstraints) {
+            final useStackedLayout =
+                !bannerConstraints.maxWidth.isFinite ||
+                bannerConstraints.maxWidth < 560 ||
+                scaledFontSize > 18.0;
+            final maxActionWidth = bannerConstraints.maxWidth.isFinite
+                ? bannerConstraints.maxWidth
+                : 320.0;
+
+            final textColumn = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  l10n.readOnlyOobRecoveryBannerTitle,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                    color: titleColor,
+                    fontFamily: style.fontFamily,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  l10n.readOnlyOobRecoveryBannerBody,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: titleColor,
+                    fontFamily: style.fontFamily,
+                  ),
+                ),
+                if (isRawOnly) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    l10n.readOnlyOobRecoveryRawModeBannerNote,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: accentColor,
+                      fontFamily: style.fontFamily,
+                    ),
+                  ),
+                ],
+              ],
+            );
+
+            final exitButton = ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxActionWidth),
+              child: _buildExitButton(
+                context,
+                l10n: l10n,
+                style: style,
+                buttonBg: buttonBg,
+                buttonFg: buttonFg,
+              ),
+            );
+
+            if (useStackedLayout) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: leadingIcon,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(child: textColumn),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: exitButton,
+                  ),
+                ],
+              );
+            }
+
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                leadingIcon,
+                const SizedBox(width: 12),
+                Expanded(child: textColumn),
+                const SizedBox(width: 12),
+                Flexible(child: exitButton),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

@@ -179,6 +179,75 @@ class ShellDevnetActiveBadge extends StatelessWidget {
   }
 }
 
+/// Shared high-contrast WCAG 2.1 AAA (`>= 8.9:1` light / `>= 16.8:1` dark)
+/// shell chrome pill indicating the session is mounted in Read-Only Out-of-Band
+/// Autonomi Recovery mode (`34.4`).
+class ShellReadOnlyOobBadge extends StatelessWidget {
+  final AppDesignSystem designSystem;
+  final bool isDesktop;
+  final bool compactOnly;
+
+  const ShellReadOnlyOobBadge({
+    super.key,
+    required this.designSystem,
+    required this.isDesktop,
+    this.compactOnly = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final isDark = AdaptiveShellStyle.resolveIsDark(
+      context,
+      designSystem: designSystem,
+    );
+    final isCupertino = designSystem == AppDesignSystem.cupertino;
+    final isFluent = designSystem == AppDesignSystem.fluent;
+    final isMaterial = !isCupertino && !isFluent;
+    final useFullBadge = isDesktop && !compactOnly;
+    final bgColor = isDark ? const Color(0xFF0B192C) : const Color(0xFFF0F9FF);
+    final fgColor = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0C4A6E);
+    final borderColor = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0369A1);
+
+    return Semantics(
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.readOnlyOobRecoveryBadgeLabel,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: useFullBadge ? 230.0 : 88.0),
+        child: Container(
+          key: AppKeys.badgeShellReadOnlyOob,
+          padding: EdgeInsets.symmetric(
+            horizontal: isMaterial ? 10 : 8,
+            vertical: isCupertino ? 2 : 4,
+          ),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(
+              isCupertino ? 10 : (isFluent ? 6 : 12),
+            ),
+            border: Border.all(color: borderColor),
+          ),
+          child: Text(
+            l10n.readOnlyOobRecoveryBadgeLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: fgColor,
+              fontSize: isMaterial ? 11.5 : 11,
+              fontWeight: FontWeight.bold,
+              height: 1.15,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Shared 48×48 dp accessible Settings launcher button tailored to the active shell.
 class ShellSettingsButton extends StatelessWidget {
   final AppDesignSystem designSystem;
@@ -331,6 +400,7 @@ class ShellBrandAndStatusHeader extends StatelessWidget {
   final AppDesignSystem designSystem;
   final bool isDesktop;
   final bool isGatewayActive;
+  final bool isReadOnlyOobRecovery;
   final bool compactBadgeOnly;
   final double screenWidth;
   final FocusNode settingsFocusNode;
@@ -343,6 +413,7 @@ class ShellBrandAndStatusHeader extends StatelessWidget {
     required this.designSystem,
     required this.isDesktop,
     required this.isGatewayActive,
+    this.isReadOnlyOobRecovery = false,
     this.compactBadgeOnly = false,
     required this.screenWidth,
     required this.settingsFocusNode,
@@ -365,7 +436,14 @@ class ShellBrandAndStatusHeader extends StatelessWidget {
               bucketToolbarBuilder: bucketToolbarBuilder,
             ),
           ),
-          if (isGatewayActive) ...[
+          if (isReadOnlyOobRecovery) ...[
+            SizedBox(width: isDesktop ? 8 : 4),
+            ShellReadOnlyOobBadge(
+              designSystem: designSystem,
+              isDesktop: isDesktop,
+              compactOnly: compactBadgeOnly,
+            ),
+          ] else if (isGatewayActive) ...[
             SizedBox(width: isDesktop ? 8 : 4),
             ShellDevnetActiveBadge(
               designSystem: designSystem,
@@ -392,6 +470,7 @@ class ShellBucketToolbar extends StatelessWidget {
   final List<String> buckets;
   final String selectedBucket;
   final double? availableWidth;
+  final bool isReadOnly;
   final FocusNode addBucketFocusNode;
   final FocusNode deleteBucketFocusNode;
   final VoidCallback onAddBucket;
@@ -404,6 +483,7 @@ class ShellBucketToolbar extends StatelessWidget {
     required this.buckets,
     required this.selectedBucket,
     required this.availableWidth,
+    this.isReadOnly = false,
     required this.addBucketFocusNode,
     required this.deleteBucketFocusNode,
     required this.onAddBucket,
@@ -429,7 +509,9 @@ class ShellBucketToolbar extends StatelessWidget {
         final double toolbarMaxWidth = toolbarConstraints.maxWidth.isFinite
             ? toolbarConstraints.maxWidth
             : fallbackHostWidth;
-        final double buttonsAndGaps = 52.0 + (buckets.length > 1 ? 52.0 : 0.0);
+        final double buttonsAndGaps = isReadOnly
+            ? 0.0
+            : (52.0 + (buckets.length > 1 ? 52.0 : 0.0));
         final double selectorChrome = isCupertino ? 58.0 : 68.0;
         final bool fitsWithoutScroll =
             toolbarMaxWidth >= buttonsAndGaps + selectorChrome;
@@ -459,11 +541,13 @@ class ShellBucketToolbar extends StatelessWidget {
 
         final children = <Widget>[
           if (fitsWithoutScroll) Flexible(child: selector) else selector,
-          const SizedBox(width: 4),
-          _buildAddBucketButton(toolbarCtx, l10n, isCupertino, isFluent),
-          if (buckets.length > 1) ...[
+          if (!isReadOnly) ...[
             const SizedBox(width: 4),
-            _buildDeleteBucketButton(toolbarCtx, l10n, isCupertino, isFluent),
+            _buildAddBucketButton(toolbarCtx, l10n, isCupertino, isFluent),
+            if (buckets.length > 1) ...[
+              const SizedBox(width: 4),
+              _buildDeleteBucketButton(toolbarCtx, l10n, isCupertino, isFluent),
+            ],
           ],
         ];
 

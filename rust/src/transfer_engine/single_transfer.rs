@@ -1,19 +1,26 @@
 use super::context::{
     commit_uploaded_object_metadata, diagnose_object_decryption_error,
-    ensure_session_bucket_vault_verified_for_write, prepare_download_target, prepare_upload_target,
+    ensure_session_bucket_vault_verified_for_write, prepare_upload_target,
     validate_download_target_path_syntax, validate_single_file_download_key, MultipartAbortGuard,
     PreparedDownloadTarget, PreparedUploadTarget,
 };
+use super::oob_router::{
+    download_raw_gateway_object_to_payload, resolve_read_route_for_session, ObjectReadRoutePlan,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use super::oob_router::{stream_raw_gateway_to_downloads_dir, stream_raw_gateway_to_resolved_path};
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::api::payload::{S3nomiPayload, MAX_PAYLOAD_BUFFER_BYTES};
 use crate::crypto_v3::{
     seal_single_chunk_v3_in_place, seal_v3_in_place, EnvelopeHeaderV3, V3WireLayout,
-    ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
+    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN,
+    STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::S3nomiError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::errors::S3nomiErrorCode;
+use crate::oob_read::ensure_leading_v3_magic;
 use crate::s3_client::{PutObjectResult, S3HttpClient};
 use crate::s3_utils::{is_vault_canary_key, normalize_object_key, sanitize_download_filename};
 use zeroize::{Zeroize, Zeroizing};
@@ -133,6 +140,7 @@ pub fn session_upload_payload(
 ) -> Result<ObjectMetadata, S3nomiError> {
     let target = {
         let inner = session.read_inner();
+        inner.oob_state.ensure_not_recovery_only("Object upload")?;
         prepare_upload_target(
             &inner.vault_auth,
             &inner.catalog,
@@ -177,6 +185,7 @@ pub fn session_upload_object(
         let raw = Zeroizing::new(raw_bytes);
         let target = {
             let inner = session.read_inner();
+            inner.oob_state.ensure_not_recovery_only("Object upload")?;
             prepare_upload_target(&inner.vault_auth, &inner.catalog, key, bucket, true, false)?
         };
         let encrypted = if target.clean_key.ends_with('/') {
@@ -201,6 +210,7 @@ pub fn session_upload_file_from_path(
 ) -> Result<ObjectMetadata, S3nomiError> {
     let target = {
         let inner = session.read_inner();
+        inner.oob_state.ensure_not_recovery_only("File upload")?;
         prepare_upload_target(&inner.vault_auth, &inner.catalog, key, bucket, true, false)?
     };
     if target.clean_key.ends_with('/') {
@@ -550,16 +560,228 @@ pub fn session_download_object_to_path(
     overwrite: bool,
     bucket: Option<String>,
 ) -> Result<String, S3nomiError> {
+    session_download_object_to_path_mode(session, key, target_path, overwrite, bucket, false)
+}
+
+pub fn session_download_object_to_path_mode(
+    session: &S3nomiSession,
+    key: &str,
+    target_path: &str,
+    overwrite: bool,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+) -> Result<String, S3nomiError> {
     let _ = validate_single_file_download_key(key)?;
     let trimmed_target = validate_download_target_path_syntax(target_path)?;
-    let (target, tenant) = {
+
+    // Pre-validate local destination path BEFORE Argon2id or network/OOB calls so `!overwrite`
+    // existing-file or symlink rejections fail immediately without unnecessary key derivation.
+    #[cfg(not(target_arch = "wasm32"))]
+    let prevalidated_target = {
+        // First verify session auth / recovery pre-flight quickly under a read lock when
+        // disconnected so unauthenticated calls keep returning auth/not-found before touching FS.
         let inner = session.read_inner();
-        let target = prepare_download_target(&inner.vault_auth, &inner.catalog, key, bucket, true)?;
-        (target, inner.vault_auth.config().tenant.clone())
+        if !inner.oob_state.is_recovery_only() {
+            let _ = super::context::prepare_download_target_for_mode(
+                &inner.vault_auth,
+                &inner.catalog,
+                key,
+                bucket.clone(),
+                raw_ciphertext,
+                true,
+            )?;
+        }
+        drop(inner);
+        crate::fs_security::validate_and_prepare_download_target(trimmed_target, overwrite)?
     };
-    execute_download_to_path(&target, &tenant, trimmed_target, overwrite, || {
-        session.derive_vault_key()
-    })
+
+    let route = resolve_read_route_for_session(session, key, bucket, raw_ciphertext, true)?;
+
+    match route {
+        ObjectReadRoutePlan::HttpGatewayFallback {
+            target,
+            effective_tenant,
+            expected_etag,
+        } => {
+            if raw_ciphertext {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    ensure_download_fits_in_memory(target.expected_size)?;
+                    let payload =
+                        download_raw_gateway_object_to_payload(&target, expected_etag.as_deref())?;
+                    return write_downloaded_payload_to_path(
+                        payload.get_data(),
+                        trimmed_target,
+                        overwrite,
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    return stream_raw_gateway_to_resolved_path(
+                        &target,
+                        expected_etag.as_deref(),
+                        std::path::Path::new(trimmed_target),
+                        &prevalidated_target,
+                        overwrite,
+                    );
+                }
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                return execute_download_to_path(
+                    &target,
+                    &effective_tenant,
+                    trimmed_target,
+                    overwrite,
+                    || session.derive_vault_key(),
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let derived_key = Zeroizing::new(session.derive_vault_key()?);
+                stream_download_to_resolved_path(
+                    &target,
+                    &effective_tenant,
+                    *derived_key,
+                    std::path::Path::new(trimmed_target),
+                    &prevalidated_target,
+                    overwrite,
+                )
+            }
+        }
+        ObjectReadRoutePlan::CommittedOob {
+            target_bucket,
+            clean_key,
+            effective_tenant,
+            coords,
+            custom_seeds,
+            fallback_target,
+            cancel_flag,
+            telemetry,
+        } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let derived_key = if raw_ciphertext {
+                    None
+                } else {
+                    Some(Zeroizing::new(session.derive_vault_key()?))
+                };
+                let oob_mode = match &derived_key {
+                    Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                    None => crate::oob_read::OobReadMode::raw_ciphertext(coords.etag.clone()),
+                };
+                let endpoint_hint = fallback_target
+                    .as_ref()
+                    .map(|t| t.http_client.endpoint.as_str());
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+
+                let oob_res =
+                    super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
+                        .and_then(|fetcher| {
+                            crate::oob_read::stream_oob_object_to_atomic_path(
+                                &oob_coords,
+                                oob_mode,
+                                fetcher.as_ref(),
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                                std::path::Path::new(trimmed_target),
+                                overwrite,
+                            )
+                        });
+
+                match oob_res {
+                    Ok(outcome) => {
+                        telemetry.record_oob_read_completed();
+                        Ok(outcome
+                            .committed_path
+                            .unwrap_or_else(|| prevalidated_target.to_string_lossy().to_string()))
+                    }
+                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                        if let Some(target) = fallback_target {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            if raw_ciphertext {
+                                stream_raw_gateway_to_resolved_path(
+                                    &target,
+                                    coords.etag.as_deref(),
+                                    std::path::Path::new(trimmed_target),
+                                    &prevalidated_target,
+                                    overwrite,
+                                )
+                            } else {
+                                let key_guard = derived_key.ok_or_else(|| {
+                                    S3nomiError::missing_vault_key(
+                                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                                    )
+                                })?;
+                                stream_download_to_resolved_path(
+                                    &target,
+                                    &effective_tenant,
+                                    *key_guard,
+                                    std::path::Path::new(trimmed_target),
+                                    &prevalidated_target,
+                                    overwrite,
+                                )
+                            }
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => {
+                        if !raw_ciphertext
+                            && matches!(
+                                e.code,
+                                S3nomiErrorCode::AeadDecryptionFailed
+                                    | S3nomiErrorCode::NonV3BespokeCiphertext
+                            )
+                        {
+                            if let (Some(ref target), Some(ref key_guard)) =
+                                (&fallback_target, &derived_key)
+                            {
+                                return Err(diagnose_object_decryption_error(
+                                    &target.http_client,
+                                    &target_bucket,
+                                    &clean_key,
+                                    &effective_tenant,
+                                    **key_guard,
+                                    e,
+                                    false,
+                                ));
+                            }
+                            return Err(e.with_prefix(format!("Failed to decrypt '{clean_key}'")));
+                        }
+                        Err(e)
+                    }
+                }
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, clean_key, custom_seeds, cancel_flag);
+                let Some(target) = fallback_target else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web Out-of-Band downloads in Read-Only Offline Recovery mode must run via WebOobWebrtcClient",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                if raw_ciphertext {
+                    ensure_download_fits_in_memory(target.expected_size)?;
+                    let payload =
+                        download_raw_gateway_object_to_payload(&target, coords.etag.as_deref())?;
+                    write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite)
+                } else {
+                    execute_download_to_path(
+                        &target,
+                        &effective_tenant,
+                        trimmed_target,
+                        overwrite,
+                        || session.derive_vault_key(),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /// Executes `download_object_to_downloads_folder` across both Native (`stem (n).ext` non-overwriting
@@ -599,14 +821,211 @@ pub fn session_download_object_to_downloads_folder(
     key: &str,
     bucket: Option<String>,
 ) -> Result<String, S3nomiError> {
-    let _ = validate_single_file_download_key(key)?;
+    session_download_object_to_downloads_folder_mode(session, key, bucket, false)
+}
+
+pub fn session_download_object_to_downloads_folder_mode(
+    session: &S3nomiSession,
+    key: &str,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+) -> Result<String, S3nomiError> {
+    let clean_key_check = validate_single_file_download_key(key)?;
     let dl_dir = session.get_downloads_dir();
-    let (target, tenant) = {
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
         let inner = session.read_inner();
-        let target = prepare_download_target(&inner.vault_auth, &inner.catalog, key, bucket, true)?;
-        (target, inner.vault_auth.config().tenant.clone())
-    };
-    execute_download_to_downloads_folder(&target, &tenant, &dl_dir, || session.derive_vault_key())
+        if !inner.oob_state.is_recovery_only() {
+            let _ = super::context::prepare_download_target_for_mode(
+                &inner.vault_auth,
+                &inner.catalog,
+                key,
+                bucket.clone(),
+                raw_ciphertext,
+                true,
+            )?;
+        }
+        drop(inner);
+        let sanitized = sanitize_download_filename(&clean_key_check);
+        let probe_candidate = std::path::Path::new(&dl_dir).join(&sanitized);
+        crate::fs_security::verify_path_no_symlinks(&probe_candidate, true)?;
+        let _ = crate::fs_security::prepare_canonical_parent_and_leaf(&probe_candidate, true)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = clean_key_check;
+
+    let route = resolve_read_route_for_session(session, key, bucket, raw_ciphertext, true)?;
+
+    match route {
+        ObjectReadRoutePlan::HttpGatewayFallback {
+            target,
+            effective_tenant,
+            expected_etag,
+        } => {
+            if raw_ciphertext {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    ensure_download_fits_in_memory(target.expected_size)?;
+                    let sanitized = sanitize_download_filename(&target.clean_key);
+                    let payload =
+                        download_raw_gateway_object_to_payload(&target, expected_etag.as_deref())?;
+                    let candidate = std::path::Path::new(&dl_dir).join(&sanitized);
+                    return write_downloaded_payload_to_path(
+                        payload.get_data(),
+                        &candidate.to_string_lossy(),
+                        false,
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    return stream_raw_gateway_to_downloads_dir(
+                        &target,
+                        expected_etag.as_deref(),
+                        &dl_dir,
+                    );
+                }
+            }
+
+            execute_download_to_downloads_folder(&target, &effective_tenant, &dl_dir, || {
+                session.derive_vault_key()
+            })
+        }
+        ObjectReadRoutePlan::CommittedOob {
+            target_bucket,
+            clean_key,
+            effective_tenant,
+            coords,
+            custom_seeds,
+            fallback_target,
+            cancel_flag,
+            telemetry,
+        } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let derived_key = if raw_ciphertext {
+                    None
+                } else {
+                    Some(Zeroizing::new(session.derive_vault_key()?))
+                };
+                let oob_mode = match &derived_key {
+                    Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                    None => crate::oob_read::OobReadMode::raw_ciphertext(coords.etag.clone()),
+                };
+                let endpoint_hint = fallback_target
+                    .as_ref()
+                    .map(|t| t.http_client.endpoint.as_str());
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+
+                let oob_res =
+                    super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
+                        .and_then(|fetcher| {
+                            crate::oob_read::stream_oob_object_to_downloads_dir(
+                                &clean_key,
+                                &oob_coords,
+                                oob_mode,
+                                fetcher.as_ref(),
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                                &dl_dir,
+                            )
+                        });
+
+                match oob_res {
+                    Ok(outcome) => {
+                        telemetry.record_oob_read_completed();
+                        outcome.committed_path.ok_or_else(|| {
+                            S3nomiError::internal(
+                                "Out-of-Band downloads-folder commit succeeded without target path",
+                            )
+                        })
+                    }
+                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                        if let Some(target) = fallback_target {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            if raw_ciphertext {
+                                stream_raw_gateway_to_downloads_dir(
+                                    &target,
+                                    coords.etag.as_deref(),
+                                    &dl_dir,
+                                )
+                            } else {
+                                let key_guard = derived_key.ok_or_else(|| {
+                                    S3nomiError::missing_vault_key(
+                                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                                    )
+                                })?;
+                                stream_download_to_downloads_dir(
+                                    &target,
+                                    &effective_tenant,
+                                    *key_guard,
+                                    &dl_dir,
+                                )
+                            }
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => {
+                        if !raw_ciphertext
+                            && matches!(
+                                e.code,
+                                S3nomiErrorCode::AeadDecryptionFailed
+                                    | S3nomiErrorCode::NonV3BespokeCiphertext
+                            )
+                        {
+                            if let (Some(ref target), Some(ref key_guard)) =
+                                (&fallback_target, &derived_key)
+                            {
+                                return Err(diagnose_object_decryption_error(
+                                    &target.http_client,
+                                    &target_bucket,
+                                    &clean_key,
+                                    &effective_tenant,
+                                    **key_guard,
+                                    e,
+                                    false,
+                                ));
+                            }
+                            return Err(e.with_prefix(format!("Failed to decrypt '{clean_key}'")));
+                        }
+                        Err(e)
+                    }
+                }
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, clean_key, custom_seeds, cancel_flag);
+                let Some(target) = fallback_target else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web Out-of-Band downloads in Read-Only Offline Recovery mode must run via WebOobWebrtcClient",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                if raw_ciphertext {
+                    ensure_download_fits_in_memory(target.expected_size)?;
+                    let sanitized = sanitize_download_filename(&target.clean_key);
+                    let payload =
+                        download_raw_gateway_object_to_payload(&target, coords.etag.as_deref())?;
+                    let candidate = std::path::Path::new(&dl_dir).join(&sanitized);
+                    write_downloaded_payload_to_path(
+                        payload.get_data(),
+                        &candidate.to_string_lossy(),
+                        false,
+                    )
+                } else {
+                    execute_download_to_downloads_folder(
+                        &target,
+                        &effective_tenant,
+                        &dl_dir,
+                        || session.derive_vault_key(),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /// Streams and authenticates an S3 object in `8 MiB` v3 frames into a sibling `.part` file
@@ -770,6 +1189,14 @@ pub fn download_object_to_memory_payload(
         target.expected_size,
     )?;
     ensure_download_fits_in_memory(enc_bytes.len() as u64)?;
+    if !enc_bytes.is_empty()
+        && (enc_bytes.len() < ENVELOPE_MAGIC_V3.len()
+            || enc_bytes[..ENVELOPE_MAGIC_V3.len()] != ENVELOPE_MAGIC_V3)
+    {
+        return Err(ensure_leading_v3_magic(&enc_bytes)
+            .unwrap_err()
+            .with_prefix(format!("Failed to decrypt '{}'", target.clean_key)));
+    }
 
     let mut payload = S3nomiPayload::new(enc_bytes);
     if let Err(e) = payload.decrypt_envelope_with_key(*key_guard) {
@@ -791,14 +1218,169 @@ pub fn session_download_object_to_payload(
     key: &str,
     bucket: Option<String>,
 ) -> Result<S3nomiPayload, S3nomiError> {
-    let (target, tenant) = {
-        let inner = session.read_inner();
-        let target = prepare_download_target(&inner.vault_auth, &inner.catalog, key, bucket, true)?;
-        (target, inner.vault_auth.config().tenant.clone())
-    };
-    ensure_download_fits_in_memory(target.expected_size)?;
-    let derived_key = Zeroizing::new(session.derive_vault_key()?);
-    download_object_to_memory_payload(&target, &tenant, *derived_key)
+    session_download_object_to_payload_mode(session, key, bucket, false)
+}
+
+pub fn session_download_object_to_payload_mode(
+    session: &S3nomiSession,
+    key: &str,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+) -> Result<S3nomiPayload, S3nomiError> {
+    let route = resolve_read_route_for_session(session, key, bucket, raw_ciphertext, true)?;
+
+    match route {
+        ObjectReadRoutePlan::HttpGatewayFallback {
+            target,
+            effective_tenant,
+            expected_etag,
+        } => {
+            ensure_download_fits_in_memory(target.expected_size)?;
+            if raw_ciphertext {
+                download_raw_gateway_object_to_payload(&target, expected_etag.as_deref())
+            } else {
+                let derived_key = Zeroizing::new(session.derive_vault_key()?);
+                download_object_to_memory_payload(&target, &effective_tenant, *derived_key)
+            }
+        }
+        ObjectReadRoutePlan::CommittedOob {
+            target_bucket,
+            clean_key,
+            effective_tenant,
+            coords,
+            custom_seeds,
+            fallback_target,
+            cancel_flag,
+            telemetry,
+        } => {
+            ensure_download_fits_in_memory(coords.file_length)?;
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let derived_key = if raw_ciphertext {
+                    None
+                } else {
+                    Some(Zeroizing::new(session.derive_vault_key()?))
+                };
+                let oob_mode = match &derived_key {
+                    Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                    None => crate::oob_read::OobReadMode::raw_ciphertext(coords.etag.clone()),
+                };
+                let endpoint_hint = fallback_target
+                    .as_ref()
+                    .map(|t| t.http_client.endpoint.as_str());
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+
+                let reserve_cap = (coords.file_length as usize).min(MAX_PAYLOAD_BUFFER_BYTES);
+                let mut vec_buf = Vec::new();
+                if reserve_cap > 0 && vec_buf.try_reserve_exact(reserve_cap).is_err() {
+                    return Err(S3nomiError::object_too_large_for_buffer(format!(
+                        "Unable to reserve {reserve_cap} bytes for Out-of-Band payload buffer"
+                    )));
+                }
+                let mut sink_buf = Zeroizing::new(vec_buf);
+
+                let oob_res =
+                    super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
+                        .and_then(|fetcher| {
+                            crate::oob_read::stream_oob_object_to_writer(
+                                &oob_coords,
+                                oob_mode,
+                                fetcher.as_ref(),
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                                &mut *sink_buf,
+                            )
+                        });
+
+                match oob_res {
+                    Ok(_) => {
+                        if sink_buf.len() > MAX_PAYLOAD_BUFFER_BYTES {
+                            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                                "Object exceeds {} MB in-memory payload buffer limit",
+                                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+                            )));
+                        }
+                        telemetry.record_oob_read_completed();
+                        Ok(S3nomiPayload::new(std::mem::take(&mut *sink_buf)))
+                    }
+                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                        drop(sink_buf);
+                        if let Some(target) = fallback_target {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            ensure_download_fits_in_memory(target.expected_size)?;
+                            if raw_ciphertext {
+                                download_raw_gateway_object_to_payload(
+                                    &target,
+                                    coords.etag.as_deref(),
+                                )
+                            } else {
+                                let key_guard = derived_key.ok_or_else(|| {
+                                    S3nomiError::missing_vault_key(
+                                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                                    )
+                                })?;
+                                download_object_to_memory_payload(
+                                    &target,
+                                    &effective_tenant,
+                                    *key_guard,
+                                )
+                            }
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => {
+                        drop(sink_buf);
+                        if !raw_ciphertext {
+                            if let (Some(ref target), Some(ref key_guard)) =
+                                (&fallback_target, &derived_key)
+                            {
+                                return Err(diagnose_object_decryption_error(
+                                    &target.http_client,
+                                    &target_bucket,
+                                    &clean_key,
+                                    &effective_tenant,
+                                    **key_guard,
+                                    e,
+                                    false,
+                                ));
+                            }
+                            if matches!(
+                                e.code,
+                                S3nomiErrorCode::AeadDecryptionFailed
+                                    | S3nomiErrorCode::NonV3BespokeCiphertext
+                            ) {
+                                return Err(
+                                    e.with_prefix(format!("Failed to decrypt '{clean_key}'"))
+                                );
+                            }
+                        }
+                        Err(e)
+                    }
+                }
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, clean_key, custom_seeds, cancel_flag);
+                let Some(target) = fallback_target else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web Out-of-Band downloads in Read-Only Offline Recovery mode must run via WebOobWebrtcClient",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                ensure_download_fits_in_memory(target.expected_size)?;
+                if raw_ciphertext {
+                    download_raw_gateway_object_to_payload(&target, coords.etag.as_deref())
+                } else {
+                    let derived_key = Zeroizing::new(session.derive_vault_key()?);
+                    download_object_to_memory_payload(&target, &effective_tenant, *derived_key)
+                }
+            }
+        }
+    }
 }
 
 /// Fetches and decrypts only Chunk 0 (`<= 8 MiB`) via HTTP `Range` without buffering the whole object.
@@ -815,6 +1397,14 @@ pub fn download_first_chunk_preview(
     let end_inclusive = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
     let range_res =
         http_client.get_object_range(target_bucket, trimmed_key, 0, end_inclusive, None)?;
+    if !range_res.bytes.is_empty()
+        && (range_res.bytes.len() < ENVELOPE_MAGIC_V3.len()
+            || range_res.bytes[..ENVELOPE_MAGIC_V3.len()] != ENVELOPE_MAGIC_V3)
+    {
+        return Err(ensure_leading_v3_magic(&range_res.bytes)
+            .unwrap_err()
+            .with_prefix(format!("Failed to decrypt '{trimmed_key}'")));
+    }
     S3nomiPayload::decrypt_first_chunk_preview(
         &range_res.bytes,
         range_res.total_object_size,
@@ -839,29 +1429,114 @@ pub fn session_download_first_chunk_preview(
     bucket: Option<String>,
 ) -> Result<S3nomiPayload, S3nomiError> {
     let trimmed_key = normalize_object_key(key);
-    let (http_client, target_bucket, tenant) = {
-        let inner = session.read_inner();
-        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-        let http_client = inner
-            .vault_auth
-            .require_http_client_for_bucket(&target_bucket)?;
-        if target_bucket.trim().is_empty() {
-            return Err(S3nomiError::invalid_bucket_name(
-                "Target bucket cannot be empty",
-            ));
-        }
-        (
-            http_client,
-            target_bucket,
-            inner.vault_auth.config().tenant.clone(),
-        )
-    };
+    if trimmed_key.is_empty() {
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot be empty",
+        ));
+    }
+    let route = resolve_read_route_for_session(session, trimmed_key, bucket, false, false)?;
     let derived_key = Zeroizing::new(session.derive_vault_key()?);
-    download_first_chunk_preview(
-        &http_client,
-        &target_bucket,
-        trimmed_key,
-        &tenant,
-        *derived_key,
-    )
+
+    match route {
+        ObjectReadRoutePlan::HttpGatewayFallback {
+            target,
+            effective_tenant,
+            ..
+        } => download_first_chunk_preview(
+            &target.http_client,
+            &target.target_bucket,
+            &target.clean_key,
+            &effective_tenant,
+            *derived_key,
+        ),
+        ObjectReadRoutePlan::CommittedOob {
+            target_bucket,
+            clean_key,
+            effective_tenant,
+            coords,
+            custom_seeds,
+            fallback_target,
+            cancel_flag,
+            telemetry,
+        } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let endpoint_hint = fallback_target
+                    .as_ref()
+                    .map(|t| t.http_client.endpoint.as_str());
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let oob_res =
+                    super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
+                        .and_then(|fetcher| {
+                            crate::oob_read::read_oob_first_v3_chunk_preview(
+                                &oob_coords,
+                                &derived_key,
+                                fetcher.as_ref(),
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                            )
+                        });
+                match oob_res {
+                    Ok(payload) => {
+                        telemetry.record_oob_read_completed();
+                        Ok(payload)
+                    }
+                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                        if let Some(target) = fallback_target {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            download_first_chunk_preview(
+                                &target.http_client,
+                                &target.target_bucket,
+                                &target.clean_key,
+                                &effective_tenant,
+                                *derived_key,
+                            )
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => {
+                        if matches!(
+                            e.code,
+                            S3nomiErrorCode::AeadDecryptionFailed
+                                | S3nomiErrorCode::NonV3BespokeCiphertext
+                        ) {
+                            if let Some(ref target) = fallback_target {
+                                return Err(diagnose_object_decryption_error(
+                                    &target.http_client,
+                                    &target_bucket,
+                                    &clean_key,
+                                    &effective_tenant,
+                                    *derived_key,
+                                    e,
+                                    false,
+                                ));
+                            }
+                            return Err(e.with_prefix(format!("Failed to decrypt '{clean_key}'")));
+                        }
+                        Err(e)
+                    }
+                }
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, clean_key, coords, custom_seeds, cancel_flag);
+                let Some(target) = fallback_target else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web Out-of-Band previews in Read-Only Offline Recovery mode must run via WebOobWebrtcClient",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                download_first_chunk_preview(
+                    &target.http_client,
+                    &target.target_bucket,
+                    &target.clean_key,
+                    &effective_tenant,
+                    *derived_key,
+                )
+            }
+        }
+    }
 }

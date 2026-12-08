@@ -21,7 +21,7 @@ pub const DEFAULT_LOCAL_SERVER_BUCKET: &str = "dev-bucket";
 pub const INSECURE_ENDPOINT_ERROR: &str =
     "Gateway endpoint is not secure (HTTPS or loopback required)";
 
-fn extract_embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+pub(crate) fn extract_embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     if let Some(v4) = v6.to_ipv4_mapped() {
         return Some(v4);
     }

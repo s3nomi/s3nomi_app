@@ -15,11 +15,13 @@
 //!   reads never contend with catalog or transfer mutations.
 
 pub mod bucket_catalog;
+pub mod oob_state;
 pub mod quota_tracker;
 pub mod ui_preferences;
 pub mod vault_auth;
 
 pub use bucket_catalog::*;
+pub use oob_state::*;
 pub use quota_tracker::*;
 pub use ui_preferences::*;
 pub use vault_auth::*;

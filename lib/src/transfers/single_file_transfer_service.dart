@@ -31,11 +31,25 @@ typedef SingleObjectDownloadSaver = Future<String?> Function({
   required String bucket,
 });
 
-Future<String?> defaultPlatformSingleObjectDownloadSaver({
+typedef ModeSingleObjectDownloadSaver = Future<String?> Function({
   required S3NomiSession session,
   required String key,
   required String leafName,
   required String bucket,
+  required bool rawCiphertext,
+});
+
+typedef ConfirmForceRawCiphertextCallback = Future<bool> Function(
+  BuildContext context,
+  String targetName,
+);
+
+Future<String?> defaultPlatformModeSingleObjectDownloadSaver({
+  required S3NomiSession session,
+  required String key,
+  required String leafName,
+  required String bucket,
+  required bool rawCiphertext,
 }) {
   if (kIsWeb) {
     return streamDownloadObjectOnWeb(
@@ -44,6 +58,7 @@ Future<String?> defaultPlatformSingleObjectDownloadSaver({
       targetPathOrName: leafName,
       bucket: bucket,
       allowFilePicker: true,
+      rawCiphertext: rawCiphertext,
     );
   }
   if (AndroidSafBridge.isAndroidPlatform) {
@@ -52,6 +67,7 @@ Future<String?> defaultPlatformSingleObjectDownloadSaver({
       key: key,
       suggestedFileName: leafName,
       bucket: bucket,
+      rawCiphertext: rawCiphertext,
     );
   }
   if (AppleStorageBridge.isIOSPlatform) {
@@ -60,10 +76,31 @@ Future<String?> defaultPlatformSingleObjectDownloadSaver({
       key: key,
       suggestedFileName: leafName,
       bucket: bucket,
+      rawCiphertext: rawCiphertext,
+    );
+  }
+  if (rawCiphertext) {
+    return session.downloadObjectToDownloadsFolderMode(
+      key: key,
+      bucket: bucket,
+      rawCiphertext: true,
     );
   }
   return session.downloadObjectToDownloadsFolder(key: key, bucket: bucket);
 }
+
+Future<String?> defaultPlatformSingleObjectDownloadSaver({
+  required S3NomiSession session,
+  required String key,
+  required String leafName,
+  required String bucket,
+}) => defaultPlatformModeSingleObjectDownloadSaver(
+  session: session,
+  key: key,
+  leafName: leafName,
+  bucket: bucket,
+  rawCiphertext: false,
+);
 
 /// Unifies single-file upload/picker flows, 4-way platform single-object
 /// downloads, single-object deletion, and batched folder deletion.
@@ -71,11 +108,15 @@ class SingleFileTransferService {
   final ExplorerTransferHost host;
   final ExplorerTransferController controller;
   final SingleObjectDownloadSaver downloadSaver;
+  final ModeSingleObjectDownloadSaver? modeDownloadSaver;
+  final ConfirmForceRawCiphertextCallback? confirmForceRawCiphertext;
 
   const SingleFileTransferService({
     required this.host,
     required this.controller,
     this.downloadSaver = defaultPlatformSingleObjectDownloadSaver,
+    this.modeDownloadSaver,
+    this.confirmForceRawCiphertext,
   });
 
   static bool isDirectChildKey(String fileKey, String prefix) {
@@ -362,16 +403,24 @@ class SingleFileTransferService {
     }
   }
 
-  Future<void> downloadObject(BuildContext context, String key) async {
+  Future<void> downloadObject(
+    BuildContext context,
+    String key, {
+    bool rawCiphertext = false,
+  }) async {
     final cleanKey = key.replaceAll(RegExp(r'^/+'), '');
     if (cleanKey.isEmpty || controller.hasAnyActiveObjectTransfer(cleanKey)) {
       return;
     }
     controller.inFlightObjectDownloadKeys.add(cleanKey);
     final session = host.session;
+    final effectiveRaw =
+        rawCiphertext ||
+        (!session.isDisposed && session.isOobRecoveryRawOnly());
     final initialBucket = session.currentBucket();
     final initialBucketGen = host.bucketSwitchGeneration;
     bool cancelled = false;
+    bool promptForceRawRetry = false;
     void cancelDownload() {
       if (cancelled) return;
       cancelled = true;
@@ -387,34 +436,61 @@ class SingleFileTransferService {
     controller.registerCancel(cancelDownload);
     try {
       await controller.runWithBackgroundKeepalive(() async {
-        final savedPath = await downloadSaver(
-          session: session,
-          key: key,
-          leafName: extractLeafFileName(cleanKey),
-          bucket: initialBucket,
-        );
+        final leafName = extractLeafFileName(cleanKey);
+        final String? savedPath;
+        if (!effectiveRaw &&
+            modeDownloadSaver == null &&
+            downloadSaver != defaultPlatformSingleObjectDownloadSaver) {
+          savedPath = await downloadSaver(
+            session: session,
+            key: key,
+            leafName: leafName,
+            bucket: initialBucket,
+          );
+        } else {
+          final saver =
+              modeDownloadSaver ?? defaultPlatformModeSingleObjectDownloadSaver;
+          savedPath = await saver(
+            session: session,
+            key: key,
+            leafName: leafName,
+            bucket: initialBucket,
+            rawCiphertext: effectiveRaw,
+          );
+        }
         if (savedPath == null || cancelled) return;
         if (context.mounted &&
             host.isSameBucketSession(initialBucket, initialBucketGen)) {
           final l10n = context.l10n;
+          final msg = effectiveRaw
+              ? l10n.rawCiphertextDownloadedSnackbar(savedPath)
+              : l10n.downloadedObjectSnackbar(key, savedPath);
+          final announceMsg = effectiveRaw
+              ? l10n.rawCiphertextDownloadedSnackbar(savedPath)
+              : l10n.downloadedObjectAnnouncement(key, savedPath);
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()
             ..showSnackBar(
               SnackBar(
                 key: AppKeys.snackbarDownloadSuccess,
-                content: Text(l10n.downloadedObjectSnackbar(key, savedPath)),
+                content: Text(msg),
                 backgroundColor: Colors.teal,
                 duration: const Duration(seconds: 4),
               ),
             );
-          AppAccessibility.announce(
-            context,
-            l10n.downloadedObjectAnnouncement(key, savedPath),
-          );
+          AppAccessibility.announce(context, announceMsg);
         }
       }, reason: 'download_object');
     } catch (e) {
+      final errCode = S3nomiErrorFormatter.codeOf(e);
       if (!cancelled &&
+          !effectiveRaw &&
+          errCode == S3nomiErrorCode.nonV3BespokeCiphertext &&
+          confirmForceRawCiphertext != null &&
+          context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        promptForceRawRetry = true;
+      } else if (!cancelled &&
           context.mounted &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
@@ -439,6 +515,21 @@ class SingleFileTransferService {
           !session.isDisposed &&
           session.currentBucket() == initialBucket) {
         controller.inFlightObjectDownloadKeys.remove(cleanKey);
+      }
+    }
+
+    if (promptForceRawRetry &&
+        context.mounted &&
+        host.isSameBucketSession(initialBucket, initialBucketGen)) {
+      final leafName = extractLeafFileName(cleanKey);
+      final confirmed = await confirmForceRawCiphertext!(
+        context,
+        leafName.isNotEmpty ? leafName : cleanKey,
+      );
+      if (confirmed &&
+          context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        await downloadObject(context, key, rawCiphertext: true);
       }
     }
   }

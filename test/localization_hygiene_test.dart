@@ -303,6 +303,12 @@ class _EmptyBucketUninitializedSession implements S3NomiSession {
   bool hasVaultKey() => false;
 
   @override
+  bool isOobRecoveryOnly() => false;
+
+  @override
+  bool isOobRecoveryRawOnly() => false;
+
+  @override
   LocalServerInfo? getSpawnedServer() => null;
 
   @override
@@ -439,7 +445,7 @@ void main() {
       }
 
       final enKeys = enJson.keys.where((k) => !k.startsWith('@')).toList();
-      expect(enKeys.length, equals(471));
+      expect(enKeys.length, equals(502));
 
       // 1. Exact key-set AND key-order parity across all 6 ARB files (en, es, ar, zh, ru, hi)
       for (final code in supportedCodes.skip(1)) {

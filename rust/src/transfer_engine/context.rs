@@ -225,7 +225,7 @@ pub fn validate_download_target_path_syntax(target_path: &str) -> Result<&str, S
     Ok(target_path)
 }
 
-/// Unified download pre-flight (`30.12`) shared across `begin_streaming_download`,
+/// Unified download pre-flight (`30.12`, `34.4`) shared across `begin_streaming_download`,
 /// `download_object_to_path`, `download_object_to_payload`, and `download_object_to_downloads_folder`.
 pub fn prepare_download_target(
     vault_auth: &VaultAuthState,
@@ -234,9 +234,33 @@ pub fn prepare_download_target(
     bucket: Option<String>,
     check_catalog_not_found: bool,
 ) -> Result<PreparedDownloadTarget, S3nomiError> {
+    prepare_download_target_for_mode(
+        vault_auth,
+        catalog,
+        key,
+        bucket,
+        false,
+        check_catalog_not_found,
+    )
+}
+
+/// Mode-aware download pre-flight (`34.4`): requires a configured vault passphrase/key when
+/// `raw_ciphertext == false` (`StrictV3`), while allowing explicit `raw_ciphertext == true`
+/// downloads even on passphrase-free bespoke S3 buckets.
+pub fn prepare_download_target_for_mode(
+    vault_auth: &VaultAuthState,
+    catalog: &BucketCatalogStore,
+    key: &str,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+    check_catalog_not_found: bool,
+) -> Result<PreparedDownloadTarget, S3nomiError> {
     let clean_key = validate_single_file_download_key(key)?;
     let target_bucket = catalog.resolve_target_bucket(bucket);
-    if vault_auth.is_http_client_configured() && !vault_auth.has_vault_key_configured() {
+    if !raw_ciphertext
+        && vault_auth.is_http_client_configured()
+        && !vault_auth.has_vault_key_configured()
+    {
         return Err(S3nomiError::missing_vault_key(
             "Vault passphrase is required for zero-knowledge encryption/decryption",
         ));
@@ -286,7 +310,10 @@ pub fn diagnose_object_decryption_error(
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
 
-    if aead_err.code == S3nomiErrorCode::AeadDecryptionFailed && !target_bucket.trim().is_empty() {
+    if aead_err.code == S3nomiErrorCode::AeadDecryptionFailed
+        && !target_bucket.trim().is_empty()
+        && http_client.is_configured()
+    {
         let clean_tenant = effective_tenant.trim();
         if let Ok(Some(canary_bytes)) =
             http_client.get_object_optional(target_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)

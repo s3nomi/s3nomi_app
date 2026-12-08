@@ -1943,4 +1943,130 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get keychainHydratingBannerLabel =>
       'Restaurando credenciales guardadas desde el llavero del sistema…';
+
+  @override
+  String get downloadRawCiphertextAction =>
+      'Descargar texto cifrado sin procesar';
+
+  @override
+  String get forceRawCiphertextDialogTitle =>
+      'Texto cifrado externo detectado (no v3)';
+
+  @override
+  String forceRawCiphertextDialogBody(String targetName) {
+    return '«$targetName» no contiene una envolvente AEAD Vault v3 S3N\\x03 (por ejemplo, precifrado externo con .age, .gpg, rclone, restic o SDK). ¿Deseas descargar los bytes cifrados directamente desde Autonomi para descifrarlos externamente?';
+  }
+
+  @override
+  String get forceRawCiphertextConfirmButton =>
+      'Forzar descarga de texto cifrado';
+
+  @override
+  String rawCiphertextDownloadedSnackbar(String target) {
+    return 'Texto cifrado sin procesar guardado: $target';
+  }
+
+  @override
+  String get readOnlyOobRecoveryBadgeLabel => 'RECUPERACIÓN OOB SOLO LECTURA';
+
+  @override
+  String get readOnlyOobRecoveryBannerTitle =>
+      'Recuperación Autonomi fuera de banda de solo lectura';
+
+  @override
+  String get readOnlyOobRecoveryBannerBody =>
+      'Recuperación sin pasarela activa — las subidas y eliminaciones están deshabilitadas; los archivos se transmiten directamente desde Autonomi P2P.';
+
+  @override
+  String get readOnlyOobRecoveryRawModeBannerNote =>
+      'Montado en modo de texto cifrado sin frase maestra — las descargas guardan los bytes S3 sin desenvolver.';
+
+  @override
+  String get exitOfflineRecoveryButton => 'Salir de recuperación';
+
+  @override
+  String get offlineRecoveryExitedAnnouncement =>
+      'Sesión de recuperación Autonomi fuera de banda de solo lectura finalizada';
+
+  @override
+  String get oobTelemetrySectionTitle =>
+      'Enrutamiento de lectura Autonomi fuera de banda';
+
+  @override
+  String get oobReadsCompletedLabel => 'Lecturas P2P fuera de banda';
+
+  @override
+  String get gatewaySpooledFallbacksLabel => 'Respaldos a pasarela por spool';
+
+  @override
+  String get gatewayUdpBlockedFallbacksLabel =>
+      'Respaldos a pasarela por UDP bloqueado';
+
+  @override
+  String get recoveryManifestSectionTitle =>
+      'Manifiesto de recuperación soberana y arranque Autonomi';
+
+  @override
+  String get recoveryManifestSectionHelper =>
+      'Archiva las coordenadas DataMap confirmadas en Autonomi para recuperar archivos directamente desde Autonomi incluso si la pasarela S3 está sin conexión.';
+
+  @override
+  String get exportSealedManifestButton =>
+      'Exportar manifiesto sellado (.s3nomi-manifest.v3)';
+
+  @override
+  String get exportNdjsonManifestButton =>
+      'Exportar manifiesto plano (.ndjson)';
+
+  @override
+  String recoveryManifestExportedSnackbar(int count, String target) {
+    return 'Exportados $count objetos confirmados en $target';
+  }
+
+  @override
+  String get customOobBootstrapFieldLabel =>
+      'Multiaddrs de arranque Autonomi personalizados (opcional)';
+
+  @override
+  String get customOobBootstrapFieldHint =>
+      'Un multiaddr QUIC o WebRTC Direct por línea (déjalo vacío para usar los nodos integrados)';
+
+  @override
+  String customOobBootstrapSavedSnackbar(int count) {
+    return 'Guardados $count multiaddrs de arranque Autonomi personalizados';
+  }
+
+  @override
+  String get offlineOobRecoveryCardTitle =>
+      'Recuperación Autonomi fuera de banda sin pasarela';
+
+  @override
+  String get offlineOobRecoveryCardSubtitle =>
+      '¿Pasarela inaccesible? Importa un archivo .s3nomi-manifest.v3 o .ndjson para montar un catálogo de solo lectura y descargar directamente desde Autonomi.';
+
+  @override
+  String get openOfflineOobRecoveryButton =>
+      'Montar manifiesto de recuperación';
+
+  @override
+  String get selectRecoveryManifestButton =>
+      'Seleccionar manifiesto (.s3nomi-manifest.v3 / .ndjson / .json)';
+
+  @override
+  String selectedRecoveryManifestLabel(String fileName) {
+    return 'Archivo seleccionado: $fileName';
+  }
+
+  @override
+  String get offlineRecoveryRawOnlyToggleTitle =>
+      'Modo de texto cifrado sin frase maestra (.ndjson / .json)';
+
+  @override
+  String get offlineRecoveryRawOnlyToggleSubtitle =>
+      'Para cubos S3 precifrados externamente (.age, .gpg, rclone, restic) sin frase maestra S3N\\x03.';
+
+  @override
+  String offlineRecoveryMountedAnnouncement(String bucket, int count) {
+    return 'Catálogo de recuperación fuera de banda de solo lectura montado para $bucket ($count objetos)';
+  }
 }

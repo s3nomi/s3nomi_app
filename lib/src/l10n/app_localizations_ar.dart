@@ -1908,4 +1908,127 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get keychainHydratingBannerLabel =>
       'جارٍ استعادة بيانات الاعتماد المحفوظة من سلسلة مفاتيح النظام…';
+
+  @override
+  String get downloadRawCiphertextAction => 'تنزيل النص المشفّر الخام';
+
+  @override
+  String get forceRawCiphertextDialogTitle =>
+      'تم اكتشاف نص مشفّر خارجي غير متوافق مع v3';
+
+  @override
+  String forceRawCiphertextDialogBody(String targetName) {
+    return 'لا يحتوي «$targetName» على غلاف تشفير S3N\\x03 Vault v3 AEAD (مثل تشفير مسبق عبر .age أو .gpg أو rclone أو restic). هل تريد تنزيل البايتات المشفّرة الخام مباشرة من شبكة Autonomi لفك تشفيرها خارجياً؟';
+  }
+
+  @override
+  String get forceRawCiphertextConfirmButton => 'فرض تنزيل النص المشفّر الخام';
+
+  @override
+  String rawCiphertextDownloadedSnackbar(String target) {
+    return 'تم حفظ النص المشفّر الخام: $target';
+  }
+
+  @override
+  String get readOnlyOobRecoveryBadgeLabel => 'استرداد OOB للقراءة فقط';
+
+  @override
+  String get readOnlyOobRecoveryBannerTitle =>
+      'استرداد Autonomi خارج النطاق للقراءة فقط';
+
+  @override
+  String get readOnlyOobRecoveryBannerBody =>
+      'وضع الاسترداد دون بوابة نشط — تم تعطيل الرفع والحذف؛ تُبث الملفات مباشرة من شبكة Autonomi الند للند.';
+
+  @override
+  String get readOnlyOobRecoveryRawModeBannerNote =>
+      'تم التثبيت في وضع النص المشفّر الخام بدون عبارة مرور — تحفظ التنزيلات بايتات كائن S3 كما هي.';
+
+  @override
+  String get exitOfflineRecoveryButton => 'إنهاء الاسترداد';
+
+  @override
+  String get offlineRecoveryExitedAnnouncement =>
+      'تم الخروج من جلسة استرداد Autonomi خارج النطاق للقراءة فقط';
+
+  @override
+  String get oobTelemetrySectionTitle =>
+      'توجيه القراءة خارج النطاق عبر Autonomi';
+
+  @override
+  String get oobReadsCompletedLabel => 'قراءات P2P خارج النطاق';
+
+  @override
+  String get gatewaySpooledFallbacksLabel =>
+      'عمليات الرجوع للبوابة بسبب التخزين المؤقت';
+
+  @override
+  String get gatewayUdpBlockedFallbacksLabel =>
+      'عمليات الرجوع للبوابة بسبب حظر UDP';
+
+  @override
+  String get recoveryManifestSectionTitle =>
+      'بيان الاسترداد السيادي ونقاط تمهيد Autonomi';
+
+  @override
+  String get recoveryManifestSectionHelper =>
+      'احفظ إحداثيات DataMap المؤكدة على Autonomi لاسترداد ملفاتك مباشرة من الشبكة حتى في حال توقف بوابة S3.';
+
+  @override
+  String get exportSealedManifestButton =>
+      'تصدير بيان مختوم (.s3nomi-manifest.v3)';
+
+  @override
+  String get exportNdjsonManifestButton => 'تصدير بيان نصي (.ndjson)';
+
+  @override
+  String recoveryManifestExportedSnackbar(int count, String target) {
+    return 'تم تصدير $count من الكائنات المؤكدة إلى $target';
+  }
+
+  @override
+  String get customOobBootstrapFieldLabel =>
+      'عناوين تمهيد Autonomi المخصصة (اختياري)';
+
+  @override
+  String get customOobBootstrapFieldHint =>
+      'عنوان multiaddr واحد لبروتوكول QUIC أو WebRTC Direct في كل سطر (اتركه فارغاً لاستخدام العقد المدمجة)';
+
+  @override
+  String customOobBootstrapSavedSnackbar(int count) {
+    return 'تم حفظ $count من عناوين تمهيد Autonomi المخصصة';
+  }
+
+  @override
+  String get offlineOobRecoveryCardTitle =>
+      'استرداد Autonomi خارج النطاق دون اتصال بالبوابة';
+
+  @override
+  String get offlineOobRecoveryCardSubtitle =>
+      'هل البوابة غير متاحة؟ استورد ملف .s3nomi-manifest.v3 أو .ndjson لفتح فهرس للقراءة فقط والتنزيل مباشرة من Autonomi.';
+
+  @override
+  String get openOfflineOobRecoveryButton => 'تثبيت بيان الاسترداد';
+
+  @override
+  String get selectRecoveryManifestButton =>
+      'اختيار ملف البيان (.s3nomi-manifest.v3 / .ndjson / .json)';
+
+  @override
+  String selectedRecoveryManifestLabel(String fileName) {
+    return 'الملف المحدد: $fileName';
+  }
+
+  @override
+  String get offlineRecoveryRawOnlyToggleTitle =>
+      'وضع النص المشفّر الخام بدون عبارة مرور (.ndjson / .json)';
+
+  @override
+  String get offlineRecoveryRawOnlyToggleSubtitle =>
+      'لحاويات S3 المشفّرة مسبقاً بأدوات خارجية (.age، .gpg، rclone، restic) دون عبارة مرور خزنة S3N\\x03.';
+
+  @override
+  String offlineRecoveryMountedAnnouncement(String bucket, int count) {
+    return 'تم تثبيت فهرس الاسترداد للقراءة فقط للحاوية $bucket ($count عنصر)';
+  }
 }

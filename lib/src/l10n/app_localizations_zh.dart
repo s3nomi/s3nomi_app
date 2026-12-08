@@ -1810,4 +1810,116 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get keychainHydratingBannerLabel => '正在从系统钥匙串恢复已保存的凭据…';
+
+  @override
+  String get downloadRawCiphertextAction => '下载原始密文';
+
+  @override
+  String get forceRawCiphertextDialogTitle => '检测到非 v3 外部密文';
+
+  @override
+  String forceRawCiphertextDialogBody(String targetName) {
+    return '“$targetName”不包含 S3N\\x03 Vault v3 AEAD 加密信封（例如由外部 .age、.gpg、rclone、restic 或 SDK 预加密）。是否直接从 Autonomi 下载原始加密字节并在外部解密？';
+  }
+
+  @override
+  String get forceRawCiphertextConfirmButton => '强制下载原始密文';
+
+  @override
+  String rawCiphertextDownloadedSnackbar(String target) {
+    return '已保存原始密文：$target';
+  }
+
+  @override
+  String get readOnlyOobRecoveryBadgeLabel => '只读带外恢复';
+
+  @override
+  String get readOnlyOobRecoveryBannerTitle => '只读带外 Autonomi 主权恢复';
+
+  @override
+  String get readOnlyOobRecoveryBannerBody =>
+      '网关离线恢复已激活 — 上传与删除已禁用；文件直接通过 Autonomi P2P 网络流式传输。';
+
+  @override
+  String get readOnlyOobRecoveryRawModeBannerNote =>
+      '已按免口令原始密文模式挂载 — 下载将原样保存未解包的 S3 对象字节。';
+
+  @override
+  String get exitOfflineRecoveryButton => '退出恢复';
+
+  @override
+  String get offlineRecoveryExitedAnnouncement => '已退出只读带外 Autonomi 恢复会话';
+
+  @override
+  String get oobTelemetrySectionTitle => '带外 Autonomi 读取路由';
+
+  @override
+  String get oobReadsCompletedLabel => '带外 P2P 读取次数';
+
+  @override
+  String get gatewaySpooledFallbacksLabel => '网关暂存回退次数';
+
+  @override
+  String get gatewayUdpBlockedFallbacksLabel => 'UDP 受阻网关回退次数';
+
+  @override
+  String get recoveryManifestSectionTitle => '主权恢复清单与 Autonomi 引导节点';
+
+  @override
+  String get recoveryManifestSectionHelper =>
+      '备份已确认的 Autonomi DataMap 坐标，以便在 S3 网关完全离线时仍能直接从 Autonomi 恢复文件。';
+
+  @override
+  String get exportSealedManifestButton => '导出加密清单 (.s3nomi-manifest.v3)';
+
+  @override
+  String get exportNdjsonManifestButton => '导出明文清单 (.ndjson)';
+
+  @override
+  String recoveryManifestExportedSnackbar(int count, String target) {
+    return '已将 $count 个已提交对象导出至 $target';
+  }
+
+  @override
+  String get customOobBootstrapFieldLabel => '自定义 Autonomi 引导 Multiaddr（可选）';
+
+  @override
+  String get customOobBootstrapFieldHint =>
+      '每行输入一个 QUIC 或 WebRTC Direct multiaddr（留空则使用内置 Autonomi 节点）';
+
+  @override
+  String customOobBootstrapSavedSnackbar(int count) {
+    return '已保存 $count 个自定义 Autonomi 引导地址';
+  }
+
+  @override
+  String get offlineOobRecoveryCardTitle => '离线带外 Autonomi 恢复';
+
+  @override
+  String get offlineOobRecoveryCardSubtitle =>
+      '网关无法访问？导入 .s3nomi-manifest.v3 或 .ndjson 清单即可挂载只读目录并直接从 Autonomi 下载。';
+
+  @override
+  String get openOfflineOobRecoveryButton => '挂载恢复清单';
+
+  @override
+  String get selectRecoveryManifestButton =>
+      '选择清单文件 (.s3nomi-manifest.v3 / .ndjson / .json)';
+
+  @override
+  String selectedRecoveryManifestLabel(String fileName) {
+    return '已选择清单：$fileName';
+  }
+
+  @override
+  String get offlineRecoveryRawOnlyToggleTitle => '免口令原始密文模式 (.ndjson / .json)';
+
+  @override
+  String get offlineRecoveryRawOnlyToggleSubtitle =>
+      '适用于使用外部工具（.age、.gpg、rclone、restic）预加密且无 S3N\\x03 口令的 S3 存储桶。';
+
+  @override
+  String offlineRecoveryMountedAnnouncement(String bucket, int count) {
+    return '已为 $bucket 挂载只读带外恢复目录（共 $count 个对象）';
+  }
 }

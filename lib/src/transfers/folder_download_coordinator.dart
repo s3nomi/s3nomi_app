@@ -10,6 +10,7 @@ import '../rust/frb_generated.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
+import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
 import 'explorer_transfer_controller.dart';
 import 'worker_batch_runner.dart';
@@ -18,6 +19,11 @@ typedef FolderOverwriteConfirmationCallback = Future<bool> Function({
   required int conflictCount,
   required String targetBaseDirPath,
 });
+
+typedef FolderForceRawCiphertextConfirmationCallback = Future<bool> Function(
+  BuildContext context,
+  String folderLabel,
+);
 
 class DiscoveredFolderDownloadObjects {
   final String normalizedPrefix, rawFolderDirName;
@@ -36,16 +42,20 @@ class FolderDownloadExecutionContext {
   final ExplorerTransferController controller;
   final String bucket;
   final int bucketGen;
+  final bool rawCiphertext;
   final Future<DiscoveredFolderDownloadObjects?> Function() discoverObjects;
   final FolderOverwriteConfirmationCallback confirmOverwrite;
+  final Future<bool> Function(String folderLabel)? confirmForceRawCiphertext;
 
   const FolderDownloadExecutionContext({
     required this.host,
     required this.controller,
     required this.bucket,
     required this.bucketGen,
+    this.rawCiphertext = false,
     required this.discoverObjects,
     required this.confirmOverwrite,
+    this.confirmForceRawCiphertext,
   });
 
   S3NomiSession get session => host.session;
@@ -83,7 +93,11 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   required List<ObjectMetadata> filesToDownload,
   required FolderDownloadExecutionContext ctx,
   required String Function(ObjectMetadata obj) fileNameOf,
-  required Future<bool> Function(S3NomiSession session, ObjectMetadata obj)
+  required Future<bool> Function(
+    S3NomiSession session,
+    ObjectMetadata obj, {
+    required bool rawCiphertext,
+  })
   downloadSingleFile,
 }) async {
   final item = DownloadingFolderItem(
@@ -109,7 +123,9 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   int downloaded = 0, failed = 0;
   final throttleWatch = Stopwatch()..start();
   int? lastUiMs;
-  Object? lastError;
+  Object? lastOtherError;
+  S3nomiErrorCode? lastOtherErrorCode;
+  Object? lastBespokeError;
   bool cancelled = false;
 
   void cancelDownload() {
@@ -129,60 +145,107 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   ctx.controller.registerCancel(cancelDownload);
   try {
     if (filesToDownload.isNotEmpty) {
-      final desired = filesToDownload.length.clamp(1, ctx.host.maxWorkers);
-      final slots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
-        desired,
-        shouldAbort: () => cancelled || !ctx.isSameBucket,
-      );
-      if (slots > 0) {
+      var hydratedFiles = filesToDownload;
+      if (!ctx.session.isDisposed && !ctx.session.isOobRecoveryOnly()) {
+        try {
+          final hydrated = await ctx.session.hydratePrefixCoordinates(
+            prefix: normalizedPrefix,
+            bucket: ctx.bucket,
+          );
+          if (!cancelled && ctx.isSameBucket && hydrated > BigInt.zero) {
+            hydratedFiles = <ObjectMetadata>[
+              for (final f in filesToDownload)
+                ctx.session.getObjectMetadata(key: f.key, bucket: ctx.bucket) ??
+                    opSession.getObjectMetadata(
+                      key: f.key,
+                      bucket: ctx.bucket,
+                    ) ??
+                    f,
+            ];
+          }
+        } catch (_) {}
+      }
+
+      Future<void> runBatchPass(
+        List<ObjectMetadata> passFiles, {
+        required bool passRaw,
+        required List<ObjectMetadata> collectBespokeFailures,
+      }) async {
+        if (passFiles.isEmpty || cancelled || !ctx.isSameBucket) return;
+        final groups = groupObjectsByAutonomiContainer(passFiles);
+        final desired = groups.length.clamp(1, ctx.host.maxWorkers);
+        final slots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+          desired,
+          shouldAbort: () => cancelled || !ctx.isSameBucket,
+        );
+        if (slots <= 0) return;
         final workers = slots.clamp(1, desired);
         if (slots > workers) {
           TransferWorkerPoolLimiter.releaseWorkerSlots(slots - workers);
         }
-        int nextIdx = 0;
+        int nextGroupIdx = 0;
+        int dispatchedCount = 0;
 
         Future<void> runWorker() async {
           try {
             while (!cancelled && ctx.isSameBucket) {
-              final i = nextIdx++;
-              if (i >= filesToDownload.length) break;
-              final obj = filesToDownload[i];
-              item
-                ..currentFileName = fileNameOf(obj)
-                ..phase = FolderTransferPhase.inProgress;
-              final now = throttleWatch.elapsedMilliseconds;
-              if (lastUiMs == null || now - lastUiMs! >= 80) {
-                lastUiMs = now;
-                if (ctx.isMounted) ctx.controller.mutate(() {});
-              }
+              final gIdx = nextGroupIdx++;
+              if (gIdx >= groups.length) break;
+              final group = groups[gIdx];
+              for (final obj in group) {
+                if (cancelled || !ctx.isSameBucket) break;
+                final seq = dispatchedCount++;
+                item
+                  ..currentFileName = fileNameOf(obj)
+                  ..phase = FolderTransferPhase.inProgress;
+                final now = throttleWatch.elapsedMilliseconds;
+                if (lastUiMs == null || now - lastUiMs! >= 80) {
+                  lastUiMs = now;
+                  if (ctx.isMounted) ctx.controller.mutate(() {});
+                }
 
-              try {
-                if (!await downloadSingleFile(opSession, obj)) continue;
-                downloaded++;
-              } catch (e) {
-                failed++;
-                lastError = e;
-                debugPrint('Failed to download ${obj.key}: $e');
-              }
+                try {
+                  if (!await downloadSingleFile(
+                    opSession,
+                    obj,
+                    rawCiphertext: passRaw,
+                  )) {
+                    continue;
+                  }
+                  downloaded++;
+                } catch (e) {
+                  final errCode = S3nomiErrorFormatter.codeOf(e);
+                  failed++;
+                  if (!passRaw &&
+                      errCode == S3nomiErrorCode.nonV3BespokeCiphertext) {
+                    collectBespokeFailures.add(obj);
+                    lastBespokeError = e;
+                  } else {
+                    lastOtherError = e;
+                    lastOtherErrorCode = errCode;
+                  }
+                  debugPrint('Failed to download ${obj.key}: $e');
+                }
 
-              final processed = downloaded + failed;
-              item
-                ..completedFiles = downloaded
-                ..failedFiles = failed
-                ..progress = (processed / filesToDownload.length).clamp(
-                  0.0,
-                  1.0,
-                )
-                ..phase = FolderTransferPhase.inProgress;
-              final afterMs = throttleWatch.elapsedMilliseconds;
-              if (lastUiMs == null ||
-                  afterMs - lastUiMs! >= 80 ||
-                  item.processedFiles == filesToDownload.length) {
-                lastUiMs = afterMs;
-                if (ctx.isMounted) ctx.controller.mutate(() {});
-              }
-              if (i > 0 && i % 5 == 0) {
-                await Future<void>.delayed(Duration.zero);
+                final processed = downloaded + failed;
+                item
+                  ..completedFiles = downloaded
+                  ..failedFiles = failed
+                  ..progress = (processed / filesToDownload.length).clamp(
+                    0.0,
+                    1.0,
+                  )
+                  ..phase = FolderTransferPhase.inProgress;
+                final afterMs = throttleWatch.elapsedMilliseconds;
+                if (lastUiMs == null ||
+                    afterMs - lastUiMs! >= 80 ||
+                    item.processedFiles == filesToDownload.length) {
+                  lastUiMs = afterMs;
+                  if (ctx.isMounted) ctx.controller.mutate(() {});
+                }
+                if (seq > 0 && seq % 5 == 0) {
+                  await Future<void>.delayed(Duration.zero);
+                }
               }
             }
           } finally {
@@ -193,6 +256,40 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
         await Future.wait(
           List<Future<void>>.generate(workers, (_) => runWorker()),
         );
+      }
+
+      final bespokeFailedObjects = <ObjectMetadata>[];
+      await runBatchPass(
+        hydratedFiles,
+        passRaw: ctx.rawCiphertext,
+        collectBespokeFailures: bespokeFailedObjects,
+      );
+
+      if (!ctx.rawCiphertext &&
+          bespokeFailedObjects.isNotEmpty &&
+          ctx.confirmForceRawCiphertext != null &&
+          !cancelled &&
+          ctx.isMounted &&
+          ctx.isSameBucket) {
+        final confirmed = await ctx.confirmForceRawCiphertext!(
+          normalizedPrefix,
+        );
+        if (confirmed && !cancelled && ctx.isMounted && ctx.isSameBucket) {
+          failed -= bespokeFailedObjects.length;
+          lastBespokeError = null;
+          item
+            ..failedFiles = failed
+            ..progress = ((downloaded + failed) / filesToDownload.length).clamp(
+              0.0,
+              1.0,
+            );
+          if (ctx.isMounted) ctx.controller.mutate(() {});
+          await runBatchPass(
+            bespokeFailedObjects,
+            passRaw: true,
+            collectBespokeFailures: <ObjectMetadata>[],
+          );
+        }
       }
     }
 
@@ -208,13 +305,21 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
       return null;
     }
 
+    final resolvedError = lastOtherError ?? lastBespokeError;
+    final resolvedErrorCode =
+        lastOtherErrorCode ??
+        (lastBespokeError != null
+            ? S3nomiErrorCode.nonV3BespokeCiphertext
+            : null);
+
     return FolderDownloadRunOutcome(
       downloadItem: item,
       folderDirName: folderDirName,
       destinationLabel: targetBaseDirPath,
       downloadedFiles: downloaded,
       failedFiles: failed,
-      lastError: lastError,
+      lastError: resolvedError,
+      lastErrorCode: resolvedErrorCode,
     );
   } catch (_) {
     if (ctx.isMounted) {
@@ -359,7 +464,7 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
           final rel = relByKey[obj.key]!;
           return rel.substring(rel.lastIndexOf('/') + 1);
         },
-        downloadSingleFile: (session, obj) async {
+        downloadSingleFile: (session, obj, {required rawCiphertext}) async {
           final targetFile = '$targetDir/${relByKey[obj.key]!}';
           if (kIsWeb) {
             return await streamDownloadObjectOnWeb(
@@ -368,16 +473,27 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
                   targetPathOrName: targetFile,
                   bucket: ctx.bucket,
                   allowFilePicker: false,
+                  rawCiphertext: rawCiphertext,
                 ) !=
                 null;
           }
           createLocalParentDirectorySync(targetFile);
-          await session.downloadObjectToPath(
-            key: obj.key,
-            targetPath: targetFile,
-            overwrite: overwrite,
-            bucket: ctx.bucket,
-          );
+          if (rawCiphertext) {
+            await session.downloadObjectToPathMode(
+              key: obj.key,
+              targetPath: targetFile,
+              overwrite: overwrite,
+              bucket: ctx.bucket,
+              rawCiphertext: true,
+            );
+          } else {
+            await session.downloadObjectToPath(
+              key: obj.key,
+              targetPath: targetFile,
+              overwrite: overwrite,
+              bucket: ctx.bucket,
+            );
+          }
           return true;
         },
       );
@@ -448,7 +564,7 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
             .replaceAll('\\', '/');
         return rel.substring(rel.lastIndexOf('/') + 1);
       },
-      downloadSingleFile: (session, obj) async {
+      downloadSingleFile: (session, obj, {required rawCiphertext}) async {
         await AndroidSafBridge.streamDownloadObjectToSafTreeFile(
           session: session,
           treeUri: pickedTree.treeUri,
@@ -459,6 +575,7 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
           key: obj.key,
           overwrite: overwrite,
           bucket: ctx.bucket,
+          rawCiphertext: rawCiphertext,
         );
         return true;
       },
@@ -546,6 +663,10 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
         emptySubdirs: discovered.emptySubdirs,
         maxWorkers: ctx.host.maxWorkers,
         bucket: ctx.bucket,
+        rawCiphertext: ctx.rawCiphertext,
+        confirmForceRawCiphertext: ctx.confirmForceRawCiphertext == null
+            ? null
+            : () => ctx.confirmForceRawCiphertext!(normalizedPrefix),
         shouldAbort: () => cancelled || !ctx.isMounted || !ctx.isSameBucket,
         confirmOverwrite: (n, p) =>
             ctx.confirmOverwrite(conflictCount: n, targetBaseDirPath: p),
@@ -645,9 +766,12 @@ class FolderDownloadCoordinator {
     );
     var files = discovered.files;
 
-    if (host.syncInProgress ||
-        files.isEmpty ||
-        (!session.isDisposed && session.isActiveBucketIngestCapped())) {
+    final isOfflineRecovery =
+        !session.isDisposed && session.isOobRecoveryOnly();
+    if (!isOfflineRecovery &&
+        (host.syncInProgress ||
+            files.isEmpty ||
+            (!session.isDisposed && session.isActiveBucketIngestCapped()))) {
       List<ObjectMetadata> remoteItems = const <ObjectMetadata>[];
       try {
         if (host.syncAndCollectRemotePrefixObjects != null) {
@@ -695,8 +819,10 @@ class FolderDownloadCoordinator {
     required BuildContext context,
     required String folderPrefix,
     required FolderOverwriteConfirmationCallback confirmOverwrite,
+    FolderForceRawCiphertextConfirmationCallback? confirmForceRawCiphertext,
     Future<String?> Function()? onPickDirectory,
     DownloadFolderSink? sinkOverride,
+    bool rawCiphertext = false,
   }) async {
     final normalizedPrefix = s3NormalizeFolderPrefix(folderPrefix);
     if (normalizedPrefix.isEmpty ||
@@ -704,9 +830,13 @@ class FolderDownloadCoordinator {
       return;
     }
     final session = host.session;
+    final effectiveRaw =
+        rawCiphertext ||
+        (!session.isDisposed && session.isOobRecoveryRawOnly());
     final initialBucket = session.currentBucket();
     final initialBucketGen = host.bucketSwitchGeneration;
     controller.inFlightDownloadKeys.add(normalizedPrefix);
+    bool shouldPromptForceRaw = false;
 
     final sink =
         sinkOverride ??
@@ -729,12 +859,26 @@ class FolderDownloadCoordinator {
             controller: controller,
             bucket: initialBucket,
             bucketGen: initialBucketGen,
+            rawCiphertext: effectiveRaw,
             discoverObjects: () => _discoverPrefixObjects(
               normalizedPrefix: normalizedPrefix,
               initialBucket: initialBucket,
               initialBucketGen: initialBucketGen,
             ),
             confirmOverwrite: confirmOverwrite,
+            confirmForceRawCiphertext:
+                (!effectiveRaw && confirmForceRawCiphertext != null)
+                ? (folderLabel) async {
+                    if (!context.mounted ||
+                        !host.isSameBucketSession(
+                          initialBucket,
+                          initialBucketGen,
+                        )) {
+                      return false;
+                    }
+                    return confirmForceRawCiphertext(context, folderLabel);
+                  }
+                : null,
           ),
         );
         if (outcome == null ||
@@ -755,7 +899,14 @@ class FolderDownloadCoordinator {
         );
       }, reason: 'download_folder');
     } catch (e) {
-      if (context.mounted &&
+      if (!effectiveRaw &&
+          confirmForceRawCiphertext != null &&
+          S3nomiErrorFormatter.codeOf(e) ==
+              S3nomiErrorCode.nonV3BespokeCiphertext &&
+          context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        shouldPromptForceRaw = true;
+      } else if (context.mounted &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {
         controller.showFolderDownloadErrorFeedback(context, e);
       }
@@ -764,6 +915,27 @@ class FolderDownloadCoordinator {
           !session.isDisposed &&
           session.currentBucket() == initialBucket) {
         controller.inFlightDownloadKeys.remove(normalizedPrefix);
+      }
+    }
+
+    if (shouldPromptForceRaw &&
+        context.mounted &&
+        host.isSameBucketSession(initialBucket, initialBucketGen)) {
+      final confirmed = await confirmForceRawCiphertext!(
+        context,
+        normalizedPrefix,
+      );
+      if (confirmed &&
+          context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        await downloadFolder(
+          context: context,
+          folderPrefix: folderPrefix,
+          confirmOverwrite: confirmOverwrite,
+          onPickDirectory: onPickDirectory,
+          sinkOverride: sinkOverride,
+          rawCiphertext: true,
+        );
       }
     }
   }

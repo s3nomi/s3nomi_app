@@ -6,16 +6,19 @@ use super::session::S3nomiSession;
 use crate::api::payload::S3nomiPayload;
 use crate::errors::S3nomiError;
 use crate::transfer_engine::{
-    for_each_gateway_object_page_from_credentials, session_apply_datamap_updates,
-    session_begin_streaming_download, session_begin_streaming_upload, session_create_folder,
+    for_each_gateway_object_page_from_credentials, hydrate_prefix_coordinates_for_session,
+    session_apply_datamap_updates, session_begin_streaming_download,
+    session_begin_streaming_download_mode, session_begin_streaming_upload, session_create_folder,
     session_delete_folder, session_delete_folder_remote, session_delete_objects_batch,
     session_delete_remote_objects, session_download_first_chunk_preview,
-    session_download_object_to_downloads_folder, session_download_object_to_path,
-    session_download_object_to_payload, session_fetch_pending_datamaps,
-    session_remove_local_folder, session_remove_local_objects, session_update_pending_datamaps,
-    session_upload_file_from_path, session_upload_object, session_upload_payload,
-    session_upload_streaming_chunk, write_downloaded_payload_to_path as engine_write_payload,
-    StreamingDownloadCore, StreamingUploadCore,
+    session_download_object_to_downloads_folder, session_download_object_to_downloads_folder_mode,
+    session_download_object_to_path, session_download_object_to_path_mode,
+    session_download_object_to_payload, session_download_object_to_payload_mode,
+    session_fetch_pending_datamaps, session_remove_local_folder, session_remove_local_objects,
+    session_update_pending_datamaps, session_upload_file_from_path, session_upload_object,
+    session_upload_payload, session_upload_streaming_chunk,
+    write_downloaded_payload_to_path as engine_write_payload, StreamingDownloadCore,
+    StreamingUploadCore,
 };
 use zeroize::Zeroize;
 
@@ -331,14 +334,28 @@ impl S3nomiSession {
         upload.0.abort()
     }
 
-    /// Begins a chunked Range (`If-Match`) streaming download, fetching and authenticating Chunk 0
-    /// immediately so passphrase or corruption errors fail before opening a local output stream.
+    /// Begins an Out-of-Band-first chunked streaming download, fetching and authenticating Chunk 0
+    /// immediately so passphrase, `NonV3BespokeCiphertext`, or corruption errors fail before
+    /// opening a local output stream.
     pub fn begin_streaming_download(
         &self,
         key: String,
         bucket: Option<String>,
     ) -> Result<StreamingDownloadSession, S3nomiError> {
         session_begin_streaming_download(self, &key, bucket).map(StreamingDownloadSession)
+    }
+
+    /// Mode-aware Out-of-Band-first chunked streaming download (`34.4`): `raw_ciphertext == false`
+    /// enforces strict `S3N\x03` AEAD; `raw_ciphertext == true` streams unwrapped S3 ciphertext
+    /// bytes verbatim and verifies single-part 64-hex BLAKE3 `ETag` when available.
+    pub fn begin_streaming_download_mode(
+        &self,
+        key: String,
+        bucket: Option<String>,
+        raw_ciphertext: bool,
+    ) -> Result<StreamingDownloadSession, S3nomiError> {
+        session_begin_streaming_download_mode(self, &key, bucket, raw_ciphertext)
+            .map(StreamingDownloadSession)
     }
 
     /// Reads, authenticates, and decrypts the next chunk (`<= 8 MiB`) from an active
@@ -487,6 +504,27 @@ impl S3nomiSession {
         session_download_object_to_path(self, &key, &target_path, overwrite, bucket)
     }
 
+    /// Mode-aware Out-of-Band-first file download (`34.4`): `raw_ciphertext == false` enforces
+    /// strict `S3N\x03` AEAD; `raw_ciphertext == true` writes unwrapped Autonomi S3 object bytes
+    /// verbatim (verifying single-part 64-hex BLAKE3 `ETag` prior to `AtomicPartFile` commit).
+    pub fn download_object_to_path_mode(
+        &self,
+        key: String,
+        target_path: String,
+        overwrite: bool,
+        bucket: Option<String>,
+        raw_ciphertext: bool,
+    ) -> Result<String, S3nomiError> {
+        session_download_object_to_path_mode(
+            self,
+            &key,
+            &target_path,
+            overwrite,
+            bucket,
+            raw_ciphertext,
+        )
+    }
+
     #[flutter_rust_bridge::frb(ignore)]
     pub(super) fn write_downloaded_payload_to_path(
         payload_bytes: &[u8],
@@ -508,6 +546,15 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<S3nomiPayload, S3nomiError> {
         session_download_object_to_payload(self, &key, bucket)
+    }
+
+    pub fn download_object_to_payload_mode(
+        &self,
+        key: String,
+        bucket: Option<String>,
+        raw_ciphertext: bool,
+    ) -> Result<S3nomiPayload, S3nomiError> {
+        session_download_object_to_payload_mode(self, &key, bucket, raw_ciphertext)
     }
 
     /// Fetches and decrypts only Chunk 0 (`<= 8 MiB`) of a large remote S3 object via HTTP `Range`
@@ -533,6 +580,24 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<String, S3nomiError> {
         session_download_object_to_downloads_folder(self, &key, bucket)
+    }
+
+    pub fn download_object_to_downloads_folder_mode(
+        &self,
+        key: String,
+        bucket: Option<String>,
+        raw_ciphertext: bool,
+    ) -> Result<String, S3nomiError> {
+        session_download_object_to_downloads_folder_mode(self, &key, bucket, raw_ciphertext)
+    }
+
+    /// Upfront `?prefix=` manifest coordinate hydration for multi-worker folder downloads (`34.4`).
+    pub fn hydrate_prefix_coordinates(
+        &self,
+        prefix: String,
+        bucket: Option<String>,
+    ) -> Result<usize, S3nomiError> {
+        hydrate_prefix_coordinates_for_session(self, &prefix, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_create_folder")]

@@ -8,5 +8,6 @@ export 'client/diagnostics.dart';
 export 'client/keychain.dart';
 export 'client/local_server.dart';
 export 'client/metrics.dart';
+export 'client/oob_recovery.dart';
 export 'client/session.dart';
 export 'client/transfers.dart';

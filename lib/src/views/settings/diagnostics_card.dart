@@ -4,14 +4,76 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
+import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/diagnostic_logger.dart';
 
-/// Zero-telemetry local diagnostic ring-buffer viewer and clipboard exporter
-/// for `SettingsView` (`30.18`), scoped via [ListenableBuilder] so log updates
-/// never rebuild unrelated appearance or quota sections.
+/// Zero-telemetry local diagnostic ring-buffer viewer, Out-of-Band P2P read
+/// routing telemetry summary (`34.4`), and clipboard exporter for `SettingsView`
+/// (`30.18`), scoped via [ListenableBuilder] so log updates never rebuild
+/// unrelated appearance or quota sections.
 class SettingsDiagnosticsCard extends StatelessWidget {
-  const SettingsDiagnosticsCard({super.key});
+  final S3NomiSession? session;
+
+  const SettingsDiagnosticsCard({super.key, this.session});
+
+  OobReadTelemetrySnapshot? _readOobTelemetry() {
+    final activeSession = session;
+    if (activeSession == null || activeSession.isDisposed) return null;
+    try {
+      return activeSession.getOobReadTelemetry();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _buildTelemetryStatTile(
+    BuildContext context, {
+    required Key statKey,
+    required String label,
+    required BigInt count,
+    required ThemeData theme,
+  }) {
+    final valueText = '$count';
+    return Semantics(
+      container: true,
+      key: statKey,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        '$label: $valueText',
+      ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest.withAlpha(110),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            Text(
+              label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            Text(
+              valueText,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontFamily: 'monospace',
+                fontWeight: FontWeight.bold,
+                color: theme.colorScheme.primary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<void> _handleCopyDiagnostics(BuildContext context) async {
     final l10n = context.l10n;
@@ -46,10 +108,63 @@ class SettingsDiagnosticsCard extends StatelessWidget {
       builder: (context, _) {
         final entries = AppDiagnosticLogger.instance.listEntries();
         final previewEntries = entries.take(20).toList(growable: false);
+        final oobTelemetry = _readOobTelemetry();
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (oobTelemetry != null) ...[
+              Semantics(
+                header: true,
+                child: Text(
+                  l10n.oobTelemetrySectionTitle,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                key: AppKeys.cardOobReadTelemetry,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildTelemetryStatTile(
+                        context,
+                        statKey: AppKeys.statOobReadsCompleted,
+                        label: l10n.oobReadsCompletedLabel,
+                        count: oobTelemetry.oobReadsCompleted,
+                        theme: theme,
+                      ),
+                      const SizedBox(height: 8),
+                      _buildTelemetryStatTile(
+                        context,
+                        statKey: AppKeys.statGatewaySpooledFallbacks,
+                        label: l10n.gatewaySpooledFallbacksLabel,
+                        count: oobTelemetry.gatewaySpooledFallbacks,
+                        theme: theme,
+                      ),
+                      const SizedBox(height: 8),
+                      _buildTelemetryStatTile(
+                        context,
+                        statKey: AppKeys.statGatewayUdpBlockedFallbacks,
+                        label: l10n.gatewayUdpBlockedFallbacksLabel,
+                        count: oobTelemetry.gatewayUdpBlockedFallbacks,
+                        theme: theme,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+            ],
             Semantics(
               header: true,
               child: Text(

@@ -6,16 +6,18 @@
 import '../../errors.dart';
 import '../../frb_generated.dart';
 import '../../lib.dart';
+import '../../transfer_engine/oob_router.dart';
 import '../payload.dart';
 import 'config.dart';
 import 'local_server.dart';
 import 'metrics.dart';
+import 'oob_recovery.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `mark_verified_uncommitted_keys`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `exit_recovery_and_restore_profile`, `mark_verified_uncommitted_keys`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -48,11 +50,21 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Starts a streamed object sync: resets the set of keys seen remotely.
   void beginObjectSync();
 
-  /// Begins a chunked Range (`If-Match`) streaming download, fetching and authenticating Chunk 0
-  /// immediately so passphrase or corruption errors fail before opening a local output stream.
+  /// Begins an Out-of-Band-first chunked streaming download, fetching and authenticating Chunk 0
+  /// immediately so passphrase, `NonV3BespokeCiphertext`, or corruption errors fail before
+  /// opening a local output stream.
   Future<StreamingDownloadSession> beginStreamingDownload({
     required String key,
     String? bucket,
+  });
+
+  /// Mode-aware Out-of-Band-first chunked streaming download (`34.4`): `raw_ciphertext == false`
+  /// enforces strict `S3N\x03` AEAD; `raw_ciphertext == true` streams unwrapped S3 ciphertext
+  /// bytes verbatim and verifies single-part 64-hex BLAKE3 `ETag` when available.
+  Future<StreamingDownloadSession> beginStreamingDownloadMode({
+    required String key,
+    String? bucket,
+    required bool rawCiphertext,
   });
 
   /// Starts a chunked streaming AEAD upload session (used on Web with `Blob.slice` to upload
@@ -62,6 +74,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required BigInt totalPlaintextBytes,
     required bool isSync,
     String? bucket,
+  });
+
+  /// Opens an opaque [`WebOobStreamProcessor`] keeping `master_key` in `Zeroizing` Rust memory
+  /// while streaming `8 MiB` WebRTC Direct frames on Web (`34.4`).
+  Future<WebOobStreamProcessor> beginWebOobStreamProcessor({
+    required String key,
+    String? bucket,
+    required BigInt totalWireBytes,
+    required bool rawCiphertext,
+    String? expectedEtag,
   });
 
   /// Signals all in-flight S3 HTTP operations associated with this session (and its
@@ -125,6 +147,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
   });
 
+  Future<String> downloadObjectToDownloadsFolderMode({
+    required String key,
+    String? bucket,
+    required bool rawCiphertext,
+  });
+
   Future<String> downloadObjectToPath({
     required String key,
     required String targetPath,
@@ -132,14 +160,54 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
   });
 
+  /// Mode-aware Out-of-Band-first file download (`34.4`): `raw_ciphertext == false` enforces
+  /// strict `S3N\x03` AEAD; `raw_ciphertext == true` writes unwrapped Autonomi S3 object bytes
+  /// verbatim (verifying single-part 64-hex BLAKE3 `ETag` prior to `AtomicPartFile` commit).
+  Future<String> downloadObjectToPathMode({
+    required String key,
+    required String targetPath,
+    required bool overwrite,
+    String? bucket,
+    required bool rawCiphertext,
+  });
+
   Future<S3NomiPayload> downloadObjectToPayload({
     required String key,
     String? bucket,
   });
 
+  Future<S3NomiPayload> downloadObjectToPayloadMode({
+    required String key,
+    String? bucket,
+    required bool rawCiphertext,
+  });
+
   /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
   /// without exposing the cleartext passphrase to Dart.
   void encryptPayloadEnvelope({required S3NomiPayload payload});
+
+  /// Exits Read-Only Offline Out-of-Band Recovery mode, zeroizing any derived vault key and
+  /// imported coordinate catalog in-place while restoring the pre-recovery disconnected gateway
+  /// connection profile (`endpoint`, `tenant`, `bucket`, `access_key`, `secret_key` with
+  /// `passphrase` cleared) (`34.4`).
+  void exitOfflineManifestRecovery();
+
+  /// Exports a bucket's committed Autonomi coordinate manifest into bounded memory bytes with a
+  /// sanitized suggested filename (for Web FSA/`Blob`, Android SAF, and iOS share/save) (`34.4`).
+  Future<RecoveryManifestBytesExportResult>
+  exportBucketRecoveryManifestToBytes({
+    required RecoveryManifestExportFormat format,
+    String? bucket,
+  });
+
+  /// Exports a bucket's committed Autonomi coordinate manifest (`.s3nomi-manifest.v3` or
+  /// `.ndjson`) atomically to `target_path` via `O_NOFOLLOW` `0600` `AtomicPartFile` (`34.4`).
+  Future<RecoveryManifestExportResult> exportBucketRecoveryManifestToPath({
+    required String targetPath,
+    required RecoveryManifestExportFormat format,
+    required bool overwrite,
+    String? bucket,
+  });
 
   /// Exports the cached 256-bit Argon2id vault key as a 64-character lowercase hex string
   /// for opt-in OS Keychain storage (`None` if not yet derived).
@@ -168,6 +236,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   ConnectionConfig getConfig();
 
+  /// Returns the validated custom Autonomi bootstrap multiaddr overrides configured on this session.
+  List<String> getCustomOobBootstrapSeeds();
+
   AppDesignSystem getDesignSystem();
 
   /// Resolves the effective Downloads directory for this session, preferring any session-scoped
@@ -180,6 +251,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// `O(E × N)` full-bucket `listObjects()` clones in empty-folder creation loops. Returns
   /// `None` when the key is absent or is the reserved `.s3nomi-vault-canary.v3` marker.
   ObjectMetadata? getObjectMetadata({required String key, String? bucket});
+
+  /// Returns a snapshot of Out-of-Band P2P read routing counters (`oob_reads_completed`,
+  /// `gateway_spooled_fallbacks`, `gateway_udp_blocked_fallbacks`) (`34.4`).
+  OobReadTelemetrySnapshot getOobReadTelemetry();
 
   StorageQuotaInfo getQuotaInfo();
 
@@ -196,6 +271,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Returns whether this session has an active 256-bit vault encryption key configured
   /// (either already derived/cached in memory or derivable from a configured passphrase).
   bool hasVaultKey();
+
+  /// Upfront `?prefix=` manifest coordinate hydration for multi-worker folder downloads (`34.4`).
+  Future<BigInt> hydratePrefixCoordinates({
+    required String prefix,
+    String? bucket,
+  });
 
   /// Imports a 64-character hex-encoded 256-bit vault key from the OS Keychain, zeroizing
   /// the hex string buffer immediately and rejecting malformed or all-zero keys.
@@ -215,6 +296,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Returns whether the gateway session is currently active and unlocked (`29.30`, `29.49`).
   bool isGatewaySessionActive();
 
+  /// `true` when this session is mounted in Read-Only Offline Out-of-Band Recovery mode (`34.4`).
+  bool isOobRecoveryOnly();
+
+  /// `true` when this session is mounted in passphrase-free Raw Ciphertext Offline Recovery mode (`34.4`).
+  bool isOobRecoveryRawOnly();
+
   /// Returns whether per-bucket vault canary verification is active on this session (`29.5`, `29.34`).
   bool isVaultCanaryEnforcementActive();
 
@@ -228,6 +315,31 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// zeroizes `passphrase` and `derived_key` in Rust memory, clears cached object listings,
   /// and marks the gateway session inactive while preserving non-secret profile settings.
   void lockVault();
+
+  /// Imports an offline `.s3nomi-manifest.v3`, `.ndjson`, or `.json` coordinate archive from
+  /// memory bytes (zeroizing the input buffer before returning) and mounts `BucketExplorerView`
+  /// in a Read-Only Out-of-Band Autonomi Recovery session (`34.4`).
+  Future<OfflineManifestRecoverySummary> mountOfflineManifestRecoveryFromBytes({
+    required List<int> archiveBytes,
+    required String bucketName,
+    required String tenantId,
+    required String passphrase,
+    required bool rawCiphertextOnly,
+  });
+
+  /// Imports an offline `.s3nomi-manifest.v3`, `.ndjson`, or `.json` coordinate archive from
+  /// `archive_path` (`O_NOFOLLOW` + `(dev, ino)` verified) and mounts `BucketExplorerView` in a
+  /// Read-Only Out-of-Band Autonomi Recovery session (`34.4`).
+  ///
+  /// Preserves non-empty `passphrase` verbatim (never trimming intentional leading/trailing
+  /// whitespace) and derives Argon2id off the UI thread with zero locks held.
+  Future<OfflineManifestRecoverySummary> mountOfflineManifestRecoveryFromPath({
+    required String archivePath,
+    required String bucketName,
+    required String tenantId,
+    required String passphrase,
+    required bool rawCiphertextOnly,
+  });
 
   factory S3NomiSession({required ConnectionConfig config}) => RustLib
       .instance
@@ -257,6 +369,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required StreamingDownloadSession download,
   });
 
+  /// Increments `gateway_udp_blocked_fallbacks` when `web/pkg-oob/` reports `OutOfBandUdpBlocked`
+  /// on the browser `Window` event loop and falls back to `S3HttpClient` HTTP `Range` (`34.4`).
+  void recordWebUdpBlockedFallback();
+
   /// Removes `transfer_group_id` from the active cancellation registry after clean
   /// completion or worker drain (`31.7`).
   static void releaseTransferGroup({required String transferGroupId}) => RustLib
@@ -272,11 +388,26 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   Future<bool> removeObject({required String key, String? bucket});
 
+  void resetOobReadTelemetry();
+
   AppScreenMode resolveScreenLayout({required double widthDp});
+
+  /// Resolves whether a Web Vault download should stream via `web/pkg-oob/` WebRTC Direct
+  /// (`CommittedOob`) or fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`) (`34.4`).
+  Future<WebObjectReadPlan> resolveWebObjectReadPlan({
+    required String key,
+    String? bucket,
+    required bool rawCiphertext,
+  });
 
   bool selectBucket({required String name});
 
   void setColorPreset({required AppColorPreset preset});
+
+  /// Validates and installs optional custom Autonomi bootstrap multiaddr overrides (QUIC on
+  /// Native, certificate-pinned WebRTC Direct on Web), rejecting SSRF/link-local/IMDS and mixed
+  /// loopback + public seed lists (`34.4`).
+  List<String> setCustomOobBootstrapSeeds({required List<String> seeds});
 
   /// Updates the session's pre-derived 256-bit vault encryption key in-place.
   /// Rejects all-zero 32-byte keys (`[0u8; 32]`) so a zeroized buffer can never be installed.

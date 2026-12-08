@@ -18,6 +18,8 @@ void syncPlatformDocumentLocale({
 
 VoidCallback registerWebUnloadCancelHook(S3NomiSession session) => () {};
 
+void scrubPlatformOobWebCaches() {}
+
 int getEffectiveWebTransferWorkers() => 4;
 
 int toPlatformInt64(int value) => value;
@@ -214,12 +216,20 @@ void clearLocalSymlinksSync() {}
 
 bool triggerBrowserDownload(String fileName, Uint8List bytes) => false;
 
+Future<String?> saveBytesInteractiveOnWeb({
+  required String suggestedFileName,
+  required Uint8List bytes,
+}) {
+  throw UnsupportedError('saveBytesInteractiveOnWeb is only used on Web');
+}
+
 Future<String?> streamDownloadObjectOnWeb({
   required S3NomiSession session,
   required String key,
   required String targetPathOrName,
   String? bucket,
   bool allowFilePicker = false,
+  bool rawCiphertext = false,
 }) {
   throw UnsupportedError('streamDownloadObjectOnWeb is only used on Web');
 }
@@ -240,6 +250,8 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
   onProgress,
   required bool Function() shouldAbort,
   String? bucket,
+  bool rawCiphertext = false,
+  Future<bool> Function()? confirmForceRawCiphertext,
 }) {
   throw UnsupportedError('downloadFolderOnWeb is only used on Web');
 }

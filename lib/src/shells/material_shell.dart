@@ -112,7 +112,17 @@ class _MaterialShellState extends State<MaterialShell>
                     _buildBucketDropdown(homeContext, availWidth),
               ),
               actions: [
-                if (isShellGatewayActive)
+                if (isShellReadOnlyOobRecovery)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                    child: Center(
+                      child: ShellReadOnlyOobBadge(
+                        designSystem: AppDesignSystem.material,
+                        isDesktop: isDesktop,
+                      ),
+                    ),
+                  )
+                else if (isShellGatewayActive)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4.0),
                     child: Center(
@@ -218,6 +228,7 @@ class _MaterialShellState extends State<MaterialShell>
       buckets: buckets,
       selectedBucket: selected,
       availableWidth: availableWidth,
+      isReadOnly: isShellReadOnlyOobRecovery,
       addBucketFocusNode: addBucketFocusNode,
       deleteBucketFocusNode: deleteBucketFocusNode,
       onAddBucket: () => unawaited(

@@ -172,12 +172,17 @@ abstract final class AppleStorageBridge {
     required String key,
     required String suggestedFileName,
     String? bucket,
+    bool rawCiphertext = false,
   }) async {
     final safeName = s3SanitizeBridgeFilename(suggestedFileName);
     int? handleId;
     StreamingDownloadSession? dl;
     try {
-      dl = await session.beginStreamingDownload(key: key, bucket: bucket);
+      dl = await session.beginStreamingDownloadMode(
+        key: key,
+        bucket: bucket,
+        rawCiphertext: rawCiphertext,
+      );
       final Map<Object?, Object?>? opened;
       try {
         opened = await channel.invokeMapMethod<Object?, Object?>(
@@ -187,9 +192,10 @@ abstract final class AppleStorageBridge {
       } on MissingPluginException {
         dl.dispose();
         dl = null;
-        return await session.downloadObjectToDownloadsFolder(
+        return await session.downloadObjectToDownloadsFolderMode(
           key: key,
           bucket: bucket,
+          rawCiphertext: rawCiphertext,
         );
       }
 
@@ -234,6 +240,112 @@ abstract final class AppleStorageBridge {
       rethrow;
     } finally {
       dl?.dispose();
+    }
+  }
+
+  /// Exports a bucket recovery manifest (`.s3nomi-manifest.v3` or `.ndjson`) on iOS via
+  /// `UIDocumentPickerViewController(forExporting:, asCopy: true)`, falling back to Rust's
+  /// off-thread `exportBucketRecoveryManifestToPath` (`AtomicPartFile` `O_NOFOLLOW` `0600`
+  /// `sync_all()`) when headless (`MissingPluginException`), and zero-fill scrubbing in-memory
+  /// archive bytes in `finally` (`34.4`).
+  static Future<({String? savedPath, int exportedEntries})>
+  exportRecoveryManifestOnIOS({
+    required S3NomiSession session,
+    required RecoveryManifestExportFormat format,
+    required String suggestedFileName,
+  }) async {
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+    int? handleId;
+    Uint8List? archiveBytes;
+    try {
+      final Map<Object?, Object?>? opened;
+      try {
+        opened = await channel.invokeMapMethod<Object?, Object?>(
+          'openExportWriteStream',
+          <String, Object?>{'fileName': safeName},
+        );
+      } on MissingPluginException {
+        final dlDir = session.getDownloadsDir().replaceFirst(
+          RegExp(r'[/\\]+$'),
+          '',
+        );
+        const compoundExts = <String>[
+          '.s3nomi-manifest.v3',
+          '.manifest.ndjson',
+          '.manifest.json',
+        ];
+        String stem = safeName;
+        String ext = '';
+        for (final ce in compoundExts) {
+          if (safeName.toLowerCase().endsWith(ce) &&
+              safeName.length > ce.length) {
+            stem = safeName.substring(0, safeName.length - ce.length);
+            ext = safeName.substring(safeName.length - ce.length);
+            break;
+          }
+        }
+        if (ext.isEmpty) {
+          final dot = safeName.lastIndexOf('.');
+          if (dot > 0) {
+            stem = safeName.substring(0, dot);
+            ext = safeName.substring(dot);
+          }
+        }
+        var candidatePath = '$dlDir/$safeName';
+        for (var n = 1; localFileExistsSync(candidatePath); n++) {
+          candidatePath = '$dlDir/$stem ($n)$ext';
+        }
+        final exported = await session.exportBucketRecoveryManifestToPath(
+          targetPath: candidatePath,
+          format: format,
+          overwrite: false,
+        );
+        return (
+          savedPath: exported.savedPath,
+          exportedEntries: exported.exportedEntries.toInt(),
+        );
+      }
+      handleId = opened?['handleId'] as int?;
+      if (handleId == null) {
+        throw StateError(
+          'iOS export bridge did not return a valid write stream handle',
+        );
+      }
+      final bundle = await session.exportBucketRecoveryManifestToBytes(
+        format: format,
+      );
+      archiveBytes = bundle.archiveBytes;
+      await channel.invokeMethod<int>(
+        'writeExportStreamChunk',
+        <String, Object?>{'handleId': handleId, 'bytes': archiveBytes},
+      );
+      final completed = handleId;
+      handleId = null;
+      final savedName = await channel.invokeMethod<String>(
+        'finishAndPresentExportStream',
+        <String, Object?>{'handleId': completed},
+      );
+      if (savedName == null || savedName.trim().isEmpty) {
+        return (savedPath: null, exportedEntries: 0);
+      }
+      return (
+        savedPath: savedName.trim(),
+        exportedEntries: bundle.exportedEntries.toInt(),
+      );
+    } catch (_) {
+      if (handleId != null) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortExportWriteStream',
+            <String, Object?>{'handleId': handleId},
+          );
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      if (archiveBytes != null) {
+        archiveBytes.fillRange(0, archiveBytes.length, 0);
+      }
     }
   }
 

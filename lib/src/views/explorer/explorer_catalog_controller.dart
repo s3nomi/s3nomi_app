@@ -273,7 +273,12 @@ class ExplorerCatalogController extends ChangeNotifier {
   Future<int> pollDatamapsFromGateway({
     ValueChanged<int>? onDatamapsConfirmed,
   }) async {
-    if (_isDisposed || _datamapPollInProgress || _session.isDisposed) return 0;
+    if (_isDisposed ||
+        _datamapPollInProgress ||
+        _session.isDisposed ||
+        _session.isOobRecoveryOnly()) {
+      return 0;
+    }
     final capturedSession = _session;
     final initialBucket = capturedSession.currentBucket();
     if (initialBucket.trim().isEmpty) return 0;
@@ -427,7 +432,7 @@ class ExplorerCatalogController extends ChangeNotifier {
     if (_isDisposed || _session.isDisposed) return;
     try {
       refreshFromSession();
-      if (!syncGateway) return;
+      if (!syncGateway || _session.isOobRecoveryOnly()) return;
 
       final capturedSession = _session;
       final probeSource = capturedSession.objectStreamSource();

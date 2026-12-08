@@ -2879,5 +2879,165 @@
   "keychainHydratingBannerLabel": "Restoring saved credentials from OS keychain…",
   "@keychainHydratingBannerLabel": {
     "description": "Non-blocking status banner shown while saved S3 credentials and vault key are hydrating from the OS keychain after startup."
+  },
+  "downloadRawCiphertextAction": "Download Raw Ciphertext",
+  "@downloadRawCiphertextAction": {
+    "description": "Context-menu action on files and folders allowing explicit raw ciphertext download without S3N\\x03 v3 decryption."
+  },
+  "forceRawCiphertextDialogTitle": "Non-v3 Ciphertext Detected",
+  "@forceRawCiphertextDialogTitle": {
+    "description": "Title of confirmation dialog shown when a default vault download encounters an object lacking the S3N\\x03 v3 header."
+  },
+  "forceRawCiphertextDialogBody": "\"{targetName}\" does not carry an S3N\\x03 Vault v3 AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?",
+  "@forceRawCiphertextDialogBody": {
+    "description": "Explanation in the Non-v3 Ciphertext confirmation dialog offering to force-download unwrapped S3 ciphertext bytes.",
+    "placeholders": {
+      "targetName": {
+        "type": "String"
+      }
+    }
+  },
+  "forceRawCiphertextConfirmButton": "Force Download Raw Ciphertext",
+  "@forceRawCiphertextConfirmButton": {
+    "description": "Primary confirmation button in the Non-v3 Ciphertext dialog that retries the transfer in raw ciphertext mode."
+  },
+  "rawCiphertextDownloadedSnackbar": "Saved raw ciphertext: {target}",
+  "@rawCiphertextDownloadedSnackbar": {
+    "description": "Snackbar and screen-reader confirmation displayed after saving raw unwrapped ciphertext for an object.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "readOnlyOobRecoveryBadgeLabel": "READ-ONLY OOB RECOVERY",
+  "@readOnlyOobRecoveryBadgeLabel": {
+    "description": "High-contrast shell chrome badge indicating the session is mounted in read-only Out-of-Band Autonomi recovery mode."
+  },
+  "readOnlyOobRecoveryBannerTitle": "Read-Only Out-of-Band Autonomi Recovery",
+  "@readOnlyOobRecoveryBannerTitle": {
+    "description": "Headline of the WCAG AAA banner displayed at the top of Storage Explorer during offline manifest recovery."
+  },
+  "readOnlyOobRecoveryBannerBody": "Gateway offline recovery active — uploads and deletions are disabled; files stream directly from Autonomi P2P.",
+  "@readOnlyOobRecoveryBannerBody": {
+    "description": "Body copy inside the Storage Explorer read-only Out-of-Band recovery banner explaining disabled mutations."
+  },
+  "readOnlyOobRecoveryRawModeBannerNote": "Mounted in passphrase-free Raw Ciphertext mode — downloads save unwrapped S3 object bytes.",
+  "@readOnlyOobRecoveryRawModeBannerNote": {
+    "description": "Additional notice shown in the read-only Out-of-Band recovery banner when mounted without a vault passphrase."
+  },
+  "exitOfflineRecoveryButton": "Exit Recovery",
+  "@exitOfflineRecoveryButton": {
+    "description": "Button label inside the read-only Out-of-Band recovery banner that unmounts the offline manifest catalog."
+  },
+  "offlineRecoveryExitedAnnouncement": "Exited read-only Out-of-Band Autonomi recovery session",
+  "@offlineRecoveryExitedAnnouncement": {
+    "description": "Screen-reader announcement spoken when exiting an offline Out-of-Band recovery session."
+  },
+  "oobTelemetrySectionTitle": "Out-of-Band Autonomi Read Routing",
+  "@oobTelemetrySectionTitle": {
+    "description": "Subsection heading inside SettingsDiagnosticsCard displaying Out-of-Band P2P read and gateway fallback counters."
+  },
+  "oobReadsCompletedLabel": "Out-of-Band P2P Reads",
+  "@oobReadsCompletedLabel": {
+    "description": "Telemetry row label in SettingsDiagnosticsCard for completed Out-of-Band Autonomi P2P downloads."
+  },
+  "gatewaySpooledFallbacksLabel": "Gateway Spooled Fallbacks",
+  "@gatewaySpooledFallbacksLabel": {
+    "description": "Telemetry row label in SettingsDiagnosticsCard for downloads that fell back to HTTP because the object was still spooled."
+  },
+  "gatewayUdpBlockedFallbacksLabel": "UDP Blocked Gateway Fallbacks",
+  "@gatewayUdpBlockedFallbacksLabel": {
+    "description": "Telemetry row label in SettingsDiagnosticsCard for downloads that fell back to HTTP because UDP QUIC or WebRTC peers failed handshake."
+  },
+  "recoveryManifestSectionTitle": "Sovereign Recovery Manifest & Autonomi Bootstrap",
+  "@recoveryManifestSectionTitle": {
+    "description": "Section title in SettingsVaultSecuritySection for exporting recovery manifests and configuring custom bootstrap multiaddrs."
+  },
+  "recoveryManifestSectionHelper": "Archive committed Autonomi DataMap coordinates so you can recover files directly from Autonomi even if the S3 gateway is offline.",
+  "@recoveryManifestSectionHelper": {
+    "description": "Helper description in SettingsVaultSecuritySection explaining offline recovery manifest exports."
+  },
+  "exportSealedManifestButton": "Export Sealed Manifest (.s3nomi-manifest.v3)",
+  "@exportSealedManifestButton": {
+    "description": "Button in SettingsVaultSecuritySection exporting an S3N\\x03 encrypted bucket coordinate manifest."
+  },
+  "exportNdjsonManifestButton": "Export Plain Manifest (.ndjson)",
+  "@exportNdjsonManifestButton": {
+    "description": "Button in SettingsVaultSecuritySection exporting an unencrypted NDJSON bucket coordinate manifest."
+  },
+  "recoveryManifestExportedSnackbar": "Exported {count} committed objects to {target}",
+  "@recoveryManifestExportedSnackbar": {
+    "description": "Snackbar and screen-reader notice confirming successful export of a bucket recovery manifest.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "customOobBootstrapFieldLabel": "Custom Autonomi Bootstrap Multiaddrs (Optional)",
+  "@customOobBootstrapFieldLabel": {
+    "description": "Input field label for optional custom QUIC or WebRTC Direct Autonomi bootstrap multiaddr overrides."
+  },
+  "customOobBootstrapFieldHint": "One QUIC or WebRTC Direct multiaddr per line (leave blank for bundled Autonomi peers)",
+  "@customOobBootstrapFieldHint": {
+    "description": "Placeholder hint explaining the expected multiaddr format for custom Autonomi bootstrap overrides."
+  },
+  "customOobBootstrapSavedSnackbar": "Saved {count} custom Autonomi bootstrap multiaddrs",
+  "@customOobBootstrapSavedSnackbar": {
+    "description": "Snackbar confirmation shown after validating and applying custom Autonomi bootstrap multiaddrs.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "offlineOobRecoveryCardTitle": "Offline Out-of-Band Autonomi Recovery",
+  "@offlineOobRecoveryCardTitle": {
+    "description": "Card title on ConnectionView for mounting a read-only Out-of-Band recovery session when the gateway is offline."
+  },
+  "offlineOobRecoveryCardSubtitle": "Gateway unreachable? Import a .s3nomi-manifest.v3 or .ndjson archive to mount a read-only catalog and download directly from Autonomi.",
+  "@offlineOobRecoveryCardSubtitle": {
+    "description": "Card subtitle on ConnectionView explaining gateway-offline sovereign manifest recovery."
+  },
+  "openOfflineOobRecoveryButton": "Mount Recovery Manifest",
+  "@openOfflineOobRecoveryButton": {
+    "description": "Action button on ConnectionView opening the Offline Out-of-Band Autonomi Recovery setup dialog."
+  },
+  "selectRecoveryManifestButton": "Select Manifest (.s3nomi-manifest.v3 / .ndjson / .json)",
+  "@selectRecoveryManifestButton": {
+    "description": "File picker button label inside the Offline Out-of-Band Autonomi Recovery dialog."
+  },
+  "selectedRecoveryManifestLabel": "Selected archive: {fileName}",
+  "@selectedRecoveryManifestLabel": {
+    "description": "Status line inside the Offline Out-of-Band Autonomi Recovery dialog showing the chosen manifest filename.",
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "offlineRecoveryRawOnlyToggleTitle": "Passphrase-free Raw Ciphertext Mode (.ndjson / .json)",
+  "@offlineRecoveryRawOnlyToggleTitle": {
+    "description": "Switch label in the Offline Out-of-Band Autonomi Recovery dialog enabling passphrase-free raw ciphertext downloads."
+  },
+  "offlineRecoveryRawOnlyToggleSubtitle": "For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N\\x03 vault passphrase.",
+  "@offlineRecoveryRawOnlyToggleSubtitle": {
+    "description": "Helper subtitle beneath the passphrase-free Raw Ciphertext Mode toggle in the Offline Recovery dialog."
+  },
+  "offlineRecoveryMountedAnnouncement": "Mounted read-only Out-of-Band recovery catalog for {bucket} ({count} objects)",
+  "@offlineRecoveryMountedAnnouncement": {
+    "description": "Screen-reader announcement and snackbar shown when an offline recovery manifest mounts successfully.",
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

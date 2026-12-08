@@ -12,10 +12,12 @@ import '../explorer/explorer_dialogs.dart';
 import 'connection_auth_controller.dart';
 import 'dev_local_server_sandbox_card.dart';
 import 'keychain_persistence_card.dart';
+import 'offline_oob_recovery_card.dart';
 
 class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
   final VoidCallback onConnected;
+  final VoidCallback? onOfflineRecoveryMounted;
   final VoidCallback? onVaultLocked;
   final int securityRevision;
   final bool? enableDevServerOverride;
@@ -93,6 +95,7 @@ class ConnectionView extends StatefulWidget {
     super.key,
     required this.session,
     required this.onConnected,
+    this.onOfflineRecoveryMounted,
     this.onVaultLocked,
     this.securityRevision = 0,
     this.enableDevServerOverride,
@@ -870,6 +873,13 @@ class _ConnectionViewState extends State<ConnectionView> {
                       context,
                       onVaultLocked: widget.onVaultLocked,
                     ),
+                  ),
+                  const SizedBox(height: 20),
+                  OfflineOobRecoveryCard(
+                    session: widget.session,
+                    isBusy: _auth.isBusy,
+                    onRecoveryMounted:
+                        widget.onOfflineRecoveryMounted ?? widget.onConnected,
                   ),
                 ],
               ),

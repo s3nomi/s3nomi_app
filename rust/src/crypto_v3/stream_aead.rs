@@ -7,7 +7,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto_v3::header::{
     build_stream_chunk_aad, derive_stream_chunk_nonce, EnvelopeHeaderV3, V3WireLayout,
-    DEFAULT_STREAM_CHUNK_SHIFT, ENVELOPE_BASE_NONCE_LEN, ENVELOPE_HEADER_LEN,
+    DEFAULT_STREAM_CHUNK_SHIFT, ENVELOPE_BASE_NONCE_LEN, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3,
     ENVELOPE_OVERHEAD_LEN, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN,
 };
 use crate::crypto_v3::kdf::{derive_payload_key_v3, generate_base_nonce, generate_salt};
@@ -1006,8 +1006,11 @@ pub fn decrypt_v3_reader_to_writer<R: Read, W: Write>(
     let key_guard = Zeroizing::new(master_key);
     master_key.zeroize();
 
-    let mut header_bytes = [0u8; ENVELOPE_HEADER_LEN];
-    let hdr_read = read_exact_or_eof(&mut reader, &mut header_bytes)?;
+    let mut header_bytes = Zeroizing::new([0u8; ENVELOPE_HEADER_LEN]);
+    let hdr_read = read_exact_or_eof(&mut reader, &mut header_bytes[..])?;
+    if hdr_read >= ENVELOPE_MAGIC_V3.len() {
+        crate::oob_read::ensure_leading_v3_magic(&header_bytes[..ENVELOPE_MAGIC_V3.len()])?;
+    }
     if hdr_read < ENVELOPE_HEADER_LEN {
         if let Some(exp_wire) = expected_wire_len
             .filter(|&exp| exp >= ENVELOPE_HEADER_LEN as u64 && (hdr_read as u64) < exp)
@@ -1016,12 +1019,15 @@ pub fn decrypt_v3_reader_to_writer<R: Read, W: Write>(
                 "Truncated response stream: read {hdr_read} of {exp_wire} expected ciphertext bytes"
             )));
         }
+        if hdr_read > 0 && hdr_read < ENVELOPE_MAGIC_V3.len() {
+            crate::oob_read::ensure_leading_v3_magic(&header_bytes[..hdr_read])?;
+        }
         return Err(S3nomiError::internal(
             "Payload too short for ChaCha20-Poly1305 v3 envelope",
         ));
     }
     let mut total_wire_read = hdr_read as u64;
-    let mut decryptor = StreamDecryptorV3::from_header_bytes(*key_guard, &header_bytes)?;
+    let mut decryptor = StreamDecryptorV3::from_header_bytes(*key_guard, &header_bytes[..])?;
     if let Some(exp_wire) = expected_wire_len {
         let _ = V3WireLayout::compute(*decryptor.header(), exp_wire)?;
     }

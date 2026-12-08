@@ -117,6 +117,7 @@ class _CupertinoShellState extends State<CupertinoShell>
                     designSystem: AppDesignSystem.cupertino,
                     isDesktop: isDesktop,
                     isGatewayActive: isShellGatewayActive,
+                    isReadOnlyOobRecovery: isShellReadOnlyOobRecovery,
                     compactBadgeOnly: true,
                     screenWidth: screenWidth,
                     settingsFocusNode: settingsButtonFocusNode,
@@ -278,6 +279,7 @@ class _CupertinoShellState extends State<CupertinoShell>
       buckets: buckets,
       selectedBucket: selected,
       availableWidth: availableWidth,
+      isReadOnly: isShellReadOnlyOobRecovery,
       addBucketFocusNode: addBucketFocusNode,
       deleteBucketFocusNode: deleteBucketFocusNode,
       onAddBucket: () => unawaited(

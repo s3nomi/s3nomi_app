@@ -100,6 +100,9 @@ pub fn session_create_folder(
     let clean = validate_and_normalize_folder_key(folder_path)?;
     let (http_client, target_bucket) = {
         let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Folder creation")?;
         let (http_client, target_bucket) =
             resolve_upload_client_and_bucket(&inner.vault_auth, &inner.catalog, bucket)?;
         // `O(1)` point lookup (`32.13`): replaces the `O(N)` `objs.iter().any(...)` full-vector
@@ -125,6 +128,9 @@ pub fn session_delete_remote_objects(
 ) -> Result<(), S3nomiError> {
     let (http_client, current_bucket) = {
         let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Object deletion")?;
         let current_bucket = inner.catalog.resolve_target_bucket(bucket);
         (
             inner
@@ -147,6 +153,9 @@ pub fn session_remove_local_objects(
         .filter(|k| !is_empty_or_slash_only_key(k))
         .collect();
     let mut inner = session.write_inner();
+    if inner.oob_state.is_recovery_only() {
+        return 0;
+    }
     let target_bucket = inner.catalog.resolve_target_bucket(bucket);
     inner.remove_keys(&target_bucket, &key_set)
 }
@@ -155,7 +164,13 @@ pub fn session_delete_objects_batch(
     session: &S3nomiSession,
     keys: Vec<String>,
 ) -> Result<usize, S3nomiError> {
-    let target_bucket = session.read_inner().catalog.current_bucket().to_string();
+    let target_bucket = {
+        let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Object deletion")?;
+        inner.catalog.current_bucket().to_string()
+    };
     session_delete_remote_objects(session, &keys, Some(target_bucket.clone()))?;
     Ok(session_remove_local_objects(
         session,
@@ -169,6 +184,12 @@ pub fn session_delete_folder_remote(
     folder_prefix: &str,
     bucket: Option<String>,
 ) -> Result<(), S3nomiError> {
+    {
+        let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Folder deletion")?;
+    }
     let Some(clean) = normalize_folder_prefix(folder_prefix) else {
         session.read_inner().vault_auth.require_http_client()?;
         return Ok(());
@@ -203,6 +224,9 @@ pub fn session_remove_local_folder(
         return 0;
     };
     let mut inner = session.write_inner();
+    if inner.oob_state.is_recovery_only() {
+        return 0;
+    }
     let target_bucket = inner.catalog.resolve_target_bucket(bucket);
     inner.remove_prefix(&target_bucket, &clean)
 }

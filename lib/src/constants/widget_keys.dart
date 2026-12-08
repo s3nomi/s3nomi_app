@@ -283,4 +283,88 @@ abstract final class AppKeys {
   static const Key btnConfirmResetDevSandbox = Key(
     'btn_confirm_reset_dev_sandbox',
   );
+
+  // Out-of-Band Reads, Raw Ciphertext Escape Hatch & Offline Recovery (`34.4`)
+  static const Key menuItemDownloadRawCiphertext = Key(
+    'menu_item_download_raw_ciphertext',
+  );
+  static const Key menuFolderDownloadRawCiphertext = Key(
+    'menu_folder_download_raw_ciphertext',
+  );
+  static const Key dialogForceRawCiphertextDownload = Key(
+    'dialog_force_raw_ciphertext_download',
+  );
+  static const Key btnCancelForceRawCiphertext = Key(
+    'btn_cancel_force_raw_ciphertext',
+  );
+  static const Key btnConfirmForceRawCiphertext = Key(
+    'btn_confirm_force_raw_ciphertext',
+  );
+  static const Key bannerReadOnlyOobRecovery = Key(
+    'banner_read_only_oob_recovery',
+  );
+  static const Key btnExitReadOnlyOobRecovery = Key(
+    'btn_exit_read_only_oob_recovery',
+  );
+  static const Key badgeShellReadOnlyOob = Key('badge_shell_read_only_oob');
+
+  static const Key cardOobReadTelemetry = Key('card_oob_read_telemetry');
+  static const Key statOobReadsCompleted = Key('stat_oob_reads_completed');
+  static const Key statGatewaySpooledFallbacks = Key(
+    'stat_gateway_spooled_fallbacks',
+  );
+  static const Key statGatewayUdpBlockedFallbacks = Key(
+    'stat_gateway_udp_blocked_fallbacks',
+  );
+
+  static const Key btnExportSealedRecoveryManifest = Key(
+    'btn_export_sealed_recovery_manifest',
+  );
+  static const Key btnExportNdjsonRecoveryManifest = Key(
+    'btn_export_ndjson_recovery_manifest',
+  );
+  static const Key inputCustomOobBootstrapSeeds = Key(
+    'input_custom_oob_bootstrap_seeds',
+  );
+  static const Key btnSaveCustomOobBootstrapSeeds = Key(
+    'btn_save_custom_oob_bootstrap_seeds',
+  );
+  static const Key btnClearCustomOobBootstrapSeeds = Key(
+    'btn_clear_custom_oob_bootstrap_seeds',
+  );
+
+  static const Key cardOfflineOobRecovery = Key('card_offline_oob_recovery');
+  static const Key btnOpenOfflineOobRecoveryDialog = Key(
+    'btn_open_offline_oob_recovery_dialog',
+  );
+  static const Key dialogOfflineOobRecovery = Key(
+    'dialog_offline_oob_recovery',
+  );
+  static const Key btnPickOfflineRecoveryManifest = Key(
+    'btn_pick_offline_recovery_manifest',
+  );
+  static const Key inputOfflineRecoveryBucket = Key(
+    'input_offline_recovery_bucket',
+  );
+  static const Key inputOfflineRecoveryTenant = Key(
+    'input_offline_recovery_tenant',
+  );
+  static const Key inputOfflineRecoveryPassphrase = Key(
+    'input_offline_recovery_passphrase',
+  );
+  static const Key btnToggleOfflineRecoveryPassphraseVisibility = Key(
+    'btn_toggle_offline_recovery_passphrase_visibility',
+  );
+  static const Key switchOfflineRecoveryRawOnly = Key(
+    'switch_offline_recovery_raw_only',
+  );
+  static const Key inputOfflineRecoveryBootstrapSeeds = Key(
+    'input_offline_recovery_bootstrap_seeds',
+  );
+  static const Key btnCancelOfflineOobRecovery = Key(
+    'btn_cancel_offline_oob_recovery',
+  );
+  static const Key btnMountOfflineOobRecovery = Key(
+    'btn_mount_offline_oob_recovery',
+  );
 }

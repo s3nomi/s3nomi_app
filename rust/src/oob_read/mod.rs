@@ -44,6 +44,8 @@ pub use datamap_range::{
     MAX_SERIALIZED_DATAMAP_BYTES, OOB_CHUNK_MAX_ATTEMPTS, OOB_DOWNLOAD_IDLE_TIMEOUT,
 };
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use datamap_range::{stream_indexed_root_subrange_async, IndexedSubrangeSpec};
+#[cfg(not(target_arch = "wasm32"))]
 pub use stream_reader::{
     read_oob_first_v3_chunk_preview, stream_oob_object_to_atomic_path,
     stream_oob_object_to_downloads_dir, stream_oob_object_to_writer,

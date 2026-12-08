@@ -20,7 +20,7 @@ use crate::s3_utils::{
 };
 use crate::session_core::{
     probe_or_init_bucket_vault_remote, BucketCatalogStore, KeyDerivationPrep, QuotaTracker,
-    UiPreferences, VaultAuthState,
+    SessionOobState, UiPreferences, VaultAuthState,
 };
 use std::collections::HashSet;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -65,6 +65,7 @@ pub(crate) struct S3nomiSessionInner {
     pub(crate) vault_auth: VaultAuthState,
     pub(crate) catalog: BucketCatalogStore,
     pub(crate) quota: QuotaTracker,
+    pub(crate) oob_state: SessionOobState,
     pub(crate) spawned_server: Option<LocalServerInfo>,
     pub(crate) fast_mode: bool,
     /// Optional session-scoped writable Downloads directory override checked before
@@ -75,6 +76,7 @@ pub(crate) struct S3nomiSessionInner {
 impl Zeroize for S3nomiSessionInner {
     fn zeroize(&mut self) {
         self.vault_auth.zeroize();
+        self.oob_state.zeroize();
         if let Some(srv) = self.spawned_server.as_mut() {
             srv.zeroize();
         }
@@ -145,16 +147,21 @@ impl S3nomiSessionInner {
         target_bucket: &str,
         items: Vec<ObjectMetadata>,
     ) -> usize {
+        self.oob_state
+            .sync_from_object_metadata_batch(target_bucket, &items);
         self.catalog
             .upsert_objects(target_bucket, items, &mut self.quota)
     }
 
     pub(crate) fn remove_keys(&mut self, target_bucket: &str, keys: &HashSet<String>) -> usize {
+        self.oob_state.evict_hydrated_keys(target_bucket, keys);
         self.catalog
             .remove_keys(target_bucket, keys, &mut self.quota)
     }
 
     pub(crate) fn remove_prefix(&mut self, target_bucket: &str, clean_prefix: &str) -> usize {
+        self.oob_state
+            .evict_hydrated_prefix(target_bucket, clean_prefix);
         self.catalog
             .remove_prefix(target_bucket, clean_prefix, &mut self.quota)
     }
@@ -164,8 +171,49 @@ impl S3nomiSessionInner {
         target_bucket: &str,
         updates: Vec<ObjectMetadata>,
     ) -> usize {
+        self.oob_state
+            .sync_from_object_metadata_batch(target_bucket, &updates);
         self.catalog
             .apply_datamap_updates(target_bucket, updates, &mut self.quota)
+    }
+
+    pub(crate) fn exit_recovery_and_restore_profile(&mut self, keep_saved_s3_keys: bool) {
+        let restored_cfg = self.oob_state.exit_recovery_mode_taking_saved_config();
+        self.vault_auth.forget_credentials();
+        self.catalog.clear_all();
+        self.quota.reset(false);
+        if let Some(mut cfg) = restored_cfg {
+            cfg.passphrase.zeroize();
+            cfg.passphrase.clear();
+            if !keep_saved_s3_keys {
+                cfg.access_key.zeroize();
+                cfg.access_key.clear();
+                cfg.secret_key.zeroize();
+                cfg.secret_key.clear();
+            }
+            let trimmed_bucket = cfg.bucket.trim().to_string();
+            if keep_saved_s3_keys
+                && !trimmed_bucket.is_empty()
+                && validate_bucket_name(&trimmed_bucket).is_ok()
+            {
+                let _ = self.catalog.reset_for_new_context(&trimmed_bucket);
+                cfg.bucket = trimmed_bucket;
+            } else if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
+                cfg.bucket = trimmed_bucket;
+            } else {
+                cfg.bucket.clear();
+            }
+            let matches_local = self.spawned_server_matches_endpoint(&cfg.endpoint);
+            self.quota.reset(matches_local);
+            let diff = self.vault_auth.classify_config_change(&cfg);
+            self.vault_auth.apply_updated_config(
+                cfg,
+                crate::session_core::ConfigChangeDiff {
+                    next_derived_key: None,
+                    ..diff
+                },
+            );
+        }
     }
 
     pub(crate) fn mark_verified_uncommitted_keys<I, S>(&mut self, target_bucket: &str, keys: I)
@@ -214,6 +262,7 @@ impl S3nomiSession {
                 vault_auth: VaultAuthState::new(config),
                 catalog: BucketCatalogStore::new(initial_bucket),
                 quota: QuotaTracker::new(),
+                oob_state: SessionOobState::new(),
                 spawned_server: None,
                 fast_mode: true,
                 downloads_dir_override: None,
@@ -295,7 +344,9 @@ impl S3nomiSession {
     ) -> Result<S3nomiSession, S3nomiError> {
         let (mut cfg, target_bucket, fast_mode, downloads_dir_override) = {
             let inner = self.read_inner();
-            let _ = inner.vault_auth.require_http_client()?;
+            if !inner.oob_state.is_recovery_only() {
+                let _ = inner.vault_auth.require_http_client()?;
+            }
             let target_bucket = inner.catalog.resolve_target_bucket(bucket);
             if !target_bucket.is_empty() {
                 validate_bucket_name(&target_bucket)?;
@@ -307,6 +358,7 @@ impl S3nomiSession {
                 inner.downloads_dir_override.clone(),
             )
         };
+        let worker_bucket = target_bucket.clone();
         cfg.bucket = target_bucket;
         let scoped = Self::new(cfg);
         {
@@ -315,6 +367,12 @@ impl S3nomiSession {
             src_inner
                 .vault_auth
                 .copy_cached_secrets_into(&mut dst_inner.vault_auth);
+            dst_inner.oob_state = src_inner.oob_state.clone_for_scoped_worker();
+            if !worker_bucket.is_empty() {
+                dst_inner
+                    .catalog
+                    .register_and_activate_bucket(&worker_bucket);
+            }
             dst_inner.fast_mode = fast_mode;
             dst_inner.downloads_dir_override = downloads_dir_override;
             dst_inner
@@ -383,7 +441,12 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn lock_vault(&self) {
         let mut inner = self.write_inner();
+        if inner.oob_state.is_recovery_only() {
+            inner.exit_recovery_and_restore_profile(true);
+            return;
+        }
         inner.vault_auth.lock_vault();
+        inner.oob_state.exit_recovery_mode();
         inner.catalog.clear_cached_objects();
     }
 
@@ -393,13 +456,18 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn forget_credentials(&self) {
         let mut inner = self.write_inner();
-        inner.vault_auth.forget_credentials();
         if let Some(srv) = inner.spawned_server.as_mut() {
             srv.access_key.zeroize();
             srv.access_key.clear();
             srv.secret_key.zeroize();
             srv.secret_key.clear();
         }
+        if inner.oob_state.is_recovery_only() {
+            inner.exit_recovery_and_restore_profile(false);
+            return;
+        }
+        inner.vault_auth.forget_credentials();
+        inner.oob_state.exit_recovery_mode();
         inner.catalog.clear_all();
         let matches_local = inner.spawned_server_matches_active_endpoint();
         inner.quota.reset(matches_local);
@@ -617,6 +685,7 @@ impl S3nomiSession {
 
         {
             let mut inner = self.write_inner();
+            inner.oob_state.exit_recovery_mode();
             inner.vault_auth.enable_vault_canary_guard();
             inner
                 .vault_auth
@@ -645,6 +714,9 @@ impl S3nomiSession {
     ) -> Result<BucketVaultStatus, S3nomiError> {
         let (http_client, target_bucket, effective_tenant) = {
             let mut inner = self.write_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Bucket vault verification")?;
             inner.vault_auth.enable_vault_canary_guard();
             if inner.vault_auth.is_http_client_configured()
                 && !inner.vault_auth.has_vault_key_configured()
@@ -679,7 +751,13 @@ impl S3nomiSession {
         &self,
         bucket: Option<String>,
     ) -> Result<bool, S3nomiError> {
-        let target_bucket = self.read_inner().catalog.resolve_target_bucket(bucket);
+        let target_bucket = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Vault canary initialization")?;
+            inner.catalog.resolve_target_bucket(bucket)
+        };
         if target_bucket.trim().is_empty() {
             return Ok(false);
         }
@@ -723,6 +801,7 @@ impl S3nomiSession {
 
         let active_bucket_for_canary = {
             let mut inner = self.write_inner();
+            inner.oob_state.exit_recovery_mode();
             inner.vault_auth.enable_vault_canary_guard();
             inner
                 .vault_auth
@@ -950,6 +1029,7 @@ impl S3nomiSession {
         let trimmed_bucket = config.bucket.trim().to_string();
 
         if diff.context_changed {
+            inner.oob_state.exit_recovery_mode();
             let matches_local = inner.spawned_server_matches_endpoint(&config.endpoint);
             inner.quota.reset(matches_local);
             if inner.catalog.reset_for_new_context(&trimmed_bucket) {
@@ -984,6 +1064,9 @@ impl S3nomiSession {
     pub fn add_bucket(&self, name: String) -> Result<bool, S3nomiError> {
         let trimmed = name.trim();
         let mut inner = self.write_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Bucket creation")?;
         // s3nomi provisions buckets lazily on the first object write (PutObject);
         // PUT /{bucket} (CreateBucket) is not supported and returns 501 NotImplemented.
         let added = inner.catalog.add_bucket_local(trimmed)?;
@@ -1011,6 +1094,9 @@ impl S3nomiSession {
         let trimmed = name.trim();
         let (http_client, local_keys) = {
             let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Bucket deletion")?;
             let http_client = inner.vault_auth.require_http_client_for_bucket(trimmed)?;
             let Some(local_keys) = inner.catalog.keys_for_deletable_bucket(trimmed) else {
                 return Ok(false);
@@ -1023,9 +1109,11 @@ impl S3nomiSession {
             vault_auth,
             catalog,
             quota,
+            oob_state,
             ..
         } = &mut *inner;
         if let Some(next_active) = catalog.delete_bucket_local(trimmed, quota) {
+            oob_state.evict_hydrated_bucket(trimmed);
             vault_auth.remove_verified_vault_bucket(trimmed);
             vault_auth.set_config_bucket(next_active);
             Ok(true)
@@ -1056,11 +1144,63 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Option<ObjectMetadata> {
         let clean_key = normalize_object_key(&key);
+        if clean_key.is_empty() || crate::s3_utils::is_vault_canary_key(clean_key) {
+            return None;
+        }
         let inner = self.read_inner();
         let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-        inner
+        let cat_meta = inner
             .catalog
-            .get_visible_object_in_bucket(&target_bucket, clean_key)
+            .get_visible_object_in_bucket(&target_bucket, clean_key);
+        let oob_coords = inner
+            .oob_state
+            .lookup_recovery_coordinates(&target_bucket, clean_key)
+            .or_else(|| {
+                inner
+                    .oob_state
+                    .lookup_hydrated_coordinates(&target_bucket, clean_key)
+            });
+        match (cat_meta, oob_coords) {
+            (Some(mut meta), Some(coords)) => {
+                if !crate::s3_utils::is_committed_datamap(&meta.data_map)
+                    && crate::s3_utils::is_committed_datamap(&coords.data_map)
+                    && (meta.size_bytes == 0
+                        || coords.size_bytes == meta.size_bytes
+                        || coords.file_length == meta.size_bytes)
+                {
+                    meta.data_map = coords.data_map;
+                    meta.batch_offset = coords.batch_offset;
+                    if coords.file_length > 0 {
+                        meta.file_length = coords.file_length;
+                    }
+                }
+                Some(meta)
+            }
+            (Some(meta), None) => Some(meta),
+            (None, Some(coords))
+                if inner.oob_state.is_worker_clone() || inner.oob_state.is_recovery_only() =>
+            {
+                let file_len = if coords.file_length > 0 {
+                    coords.file_length
+                } else {
+                    coords.size_bytes
+                };
+                let size_bytes = if coords.size_bytes > 0 {
+                    coords.size_bytes
+                } else {
+                    file_len
+                };
+                Some(ObjectMetadata {
+                    key: clean_key.to_string(),
+                    size_bytes,
+                    data_map: coords.data_map,
+                    batch_offset: coords.batch_offset,
+                    file_length: file_len,
+                    last_modified_epoch_ms: 0,
+                })
+            }
+            _ => None,
+        }
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_add_object")]
@@ -1081,6 +1221,9 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync, name = "add_objects_batch")]
     pub fn add_objects_batch_in_bucket(&self, items: Vec<ObjectMetadata>, bucket: Option<String>) {
         let mut inner = self.write_inner();
+        if inner.oob_state.is_recovery_only() {
+            return;
+        }
         let target_bucket = inner.catalog.resolve_target_bucket(bucket);
         inner.upsert_objects(&target_bucket, items);
     }
@@ -1100,6 +1243,9 @@ impl S3nomiSession {
         reject_reserved_canary_key(&clean_key)?;
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Object deletion")?;
             let target_bucket = inner.catalog.resolve_target_bucket(bucket);
             let http_client = inner
                 .vault_auth
@@ -1130,6 +1276,9 @@ impl S3nomiSession {
     /// without buffering the entire bucket catalog into a single `Vec`.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn sync_from_gateway(&self) -> Result<usize, S3nomiError> {
+        self.read_inner()
+            .oob_state
+            .ensure_not_recovery_only("Gateway sync")?;
         let meta = self.fetch_gateway_metadata()?;
         self.apply_gateway_snapshot(meta);
         if !self.current_bucket().trim().is_empty() {
@@ -1152,6 +1301,9 @@ impl S3nomiSession {
     pub fn apply_gateway_snapshot(&self, snapshot: GatewaySnapshot) -> usize {
         {
             let mut inner = self.write_inner();
+            if inner.oob_state.is_recovery_only() {
+                return inner.catalog.active_objects_len();
+            }
             let S3nomiSessionInner {
                 vault_auth,
                 catalog,
@@ -1194,6 +1346,9 @@ impl S3nomiSession {
     pub fn fetch_gateway_metadata(&self) -> Result<GatewaySnapshot, S3nomiError> {
         let (http_client, token, tenant) = {
             let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Gateway metadata fetch")?;
             (
                 inner.vault_auth.require_http_client()?,
                 inner.vault_auth.effective_metrics_token(),
@@ -1259,15 +1414,37 @@ impl S3nomiSession {
     /// Starts a streamed object sync: resets the set of keys seen remotely.
     #[flutter_rust_bridge::frb(sync)]
     pub fn begin_object_sync(&self) {
-        self.write_inner().catalog.begin_page_sync();
+        let mut inner = self.write_inner();
+        if inner.oob_state.is_recovery_only() {
+            return;
+        }
+        inner.catalog.begin_page_sync();
     }
 
     /// Merges one streamed page of remote objects into local state.
     #[flutter_rust_bridge::frb(sync)]
     pub fn apply_object_page(&self, page: Vec<ObjectMetadata>) -> usize {
         let mut inner = self.write_inner();
-        let S3nomiSessionInner { catalog, quota, .. } = &mut *inner;
-        catalog.merge_gateway_page(page, quota)
+        if inner.oob_state.is_recovery_only() {
+            return inner.catalog.active_objects_len();
+        }
+        let page_keys: Vec<String> = page
+            .iter()
+            .map(|o| normalize_object_key(&o.key).to_string())
+            .filter(|k| !k.is_empty())
+            .collect();
+        let S3nomiSessionInner {
+            catalog,
+            quota,
+            oob_state,
+            ..
+        } = &mut *inner;
+        let current = catalog.current_bucket().to_string();
+        let count = catalog.merge_gateway_page(page, quota);
+        oob_state.reconcile_after_gateway_page_merge(&current, &page_keys, |k| {
+            catalog.get_visible_object_in_bucket(&current, k)
+        });
+        count
     }
 
     /// Ends a streamed object sync. Prunes local objects absent from the remote
@@ -1278,8 +1455,23 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn finish_object_sync(&self, complete: bool, stream_capped: bool) -> usize {
         let mut inner = self.write_inner();
-        let S3nomiSessionInner { catalog, quota, .. } = &mut *inner;
-        catalog.finish_page_sync(complete, stream_capped, quota)
+        if inner.oob_state.is_recovery_only() {
+            return inner.catalog.active_objects_len();
+        }
+        let S3nomiSessionInner {
+            catalog,
+            quota,
+            oob_state,
+            ..
+        } = &mut *inner;
+        let current = catalog.current_bucket().to_string();
+        let count = catalog.finish_page_sync(complete, stream_capped, quota);
+        if complete && !stream_capped {
+            oob_state.prune_absent_hydrated_keys(&current, |k| {
+                catalog.get_visible_object_in_bucket(&current, k).is_some()
+            });
+        }
+        count
     }
 
     /// `true` once gateway-page ingestion into the active bucket halted at
@@ -1315,6 +1507,9 @@ impl S3nomiSession {
     ) -> Result<MultipartCleanupResult, S3nomiError> {
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Multipart upload cleanup")?;
             let target_bucket = inner.catalog.resolve_target_bucket(bucket);
             let http_client = inner
                 .vault_auth

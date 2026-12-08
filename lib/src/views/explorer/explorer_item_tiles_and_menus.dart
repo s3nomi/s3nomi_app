@@ -10,10 +10,10 @@ import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Actions available from the folder row context / options popup menu.
-enum ExplorerFolderMenuAction { open, download, delete }
+enum ExplorerFolderMenuAction { open, download, downloadRawCiphertext, delete }
 
 /// Actions available from the object row context / options popup menu.
-enum ExplorerFileMenuAction { download, inspect, delete }
+enum ExplorerFileMenuAction { download, downloadRawCiphertext, inspect, delete }
 
 RelativeRect _resolvePopupMenuPosition(
   BuildContext context,
@@ -41,6 +41,8 @@ Future<ExplorerFolderMenuAction?> showExplorerFolderContextMenu({
   required Offset globalPosition,
   required bool isCupertino,
   required bool isFluent,
+  bool isReadOnly = false,
+  bool isRawCiphertextOnly = false,
 }) {
   final openIcon = isCupertino
       ? const Icon(
@@ -90,6 +92,24 @@ Future<ExplorerFolderMenuAction?> showExplorerFolderContextMenu({
                 color: Colors.redAccent,
               ));
 
+  final rawCiphertextFolderIcon = isCupertino
+      ? const Icon(
+          cupertino.CupertinoIcons.lock_shield,
+          size: 20,
+          color: Colors.deepPurpleAccent,
+        )
+      : (isFluent
+            ? const Icon(
+                fluent.FluentIcons.encryption,
+                size: 18,
+                color: Colors.deepPurpleAccent,
+              )
+            : const Icon(
+                Icons.enhanced_encryption_outlined,
+                size: 20,
+                color: Colors.deepPurpleAccent,
+              ));
+
   final l10n = context.l10n;
   return showMenu<ExplorerFolderMenuAction>(
     context: context,
@@ -106,28 +126,41 @@ Future<ExplorerFolderMenuAction?> showExplorerFolderContextMenu({
           ],
         ),
       ),
+      if (!isRawCiphertextOnly)
+        PopupMenuItem<ExplorerFolderMenuAction>(
+          key: AppKeys.menuItemDownloadFolder,
+          value: ExplorerFolderMenuAction.download,
+          child: Row(
+            children: [
+              downloadFolderIcon,
+              const SizedBox(width: 12),
+              Expanded(child: Text(l10n.downloadFolderMenu)),
+            ],
+          ),
+        ),
       PopupMenuItem<ExplorerFolderMenuAction>(
-        key: AppKeys.menuItemDownloadFolder,
-        value: ExplorerFolderMenuAction.download,
+        key: AppKeys.menuFolderDownloadRawCiphertext,
+        value: ExplorerFolderMenuAction.downloadRawCiphertext,
         child: Row(
           children: [
-            downloadFolderIcon,
+            rawCiphertextFolderIcon,
             const SizedBox(width: 12),
-            Expanded(child: Text(l10n.downloadFolderMenu)),
+            Expanded(child: Text(l10n.downloadRawCiphertextAction)),
           ],
         ),
       ),
-      PopupMenuItem<ExplorerFolderMenuAction>(
-        key: AppKeys.menuItemDeleteFolder,
-        value: ExplorerFolderMenuAction.delete,
-        child: Row(
-          children: [
-            deleteFolderIcon,
-            const SizedBox(width: 12),
-            Expanded(child: Text(l10n.deleteFolderMenu)),
-          ],
+      if (!isReadOnly)
+        PopupMenuItem<ExplorerFolderMenuAction>(
+          key: AppKeys.menuItemDeleteFolder,
+          value: ExplorerFolderMenuAction.delete,
+          child: Row(
+            children: [
+              deleteFolderIcon,
+              const SizedBox(width: 12),
+              Expanded(child: Text(l10n.deleteFolderMenu)),
+            ],
+          ),
         ),
-      ),
     ],
   );
 }
@@ -139,6 +172,8 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
   required Offset globalPosition,
   required bool isCupertino,
   required bool isFluent,
+  bool isReadOnly = false,
+  bool isRawCiphertextOnly = false,
 }) {
   final downloadFileIcon = isCupertino
       ? const Icon(
@@ -192,19 +227,49 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
                 color: Colors.redAccent,
               ));
 
+  final rawCiphertextFileIcon = isCupertino
+      ? const Icon(
+          cupertino.CupertinoIcons.lock_shield,
+          size: 20,
+          color: Colors.deepPurpleAccent,
+        )
+      : (isFluent
+            ? const Icon(
+                fluent.FluentIcons.encryption,
+                size: 18,
+                color: Colors.deepPurpleAccent,
+              )
+            : const Icon(
+                Icons.enhanced_encryption_outlined,
+                size: 20,
+                color: Colors.deepPurpleAccent,
+              ));
+
   final l10n = context.l10n;
   return showMenu<ExplorerFileMenuAction>(
     context: context,
     position: _resolvePopupMenuPosition(context, globalPosition),
     items: [
+      if (!isRawCiphertextOnly)
+        PopupMenuItem<ExplorerFileMenuAction>(
+          key: AppKeys.menuItemDownloadFile,
+          value: ExplorerFileMenuAction.download,
+          child: Row(
+            children: [
+              downloadFileIcon,
+              const SizedBox(width: 12),
+              Expanded(child: Text(l10n.downloadFileMenu)),
+            ],
+          ),
+        ),
       PopupMenuItem<ExplorerFileMenuAction>(
-        key: AppKeys.menuItemDownloadFile,
-        value: ExplorerFileMenuAction.download,
+        key: AppKeys.menuItemDownloadRawCiphertext,
+        value: ExplorerFileMenuAction.downloadRawCiphertext,
         child: Row(
           children: [
-            downloadFileIcon,
+            rawCiphertextFileIcon,
             const SizedBox(width: 12),
-            Expanded(child: Text(l10n.downloadFileMenu)),
+            Expanded(child: Text(l10n.downloadRawCiphertextAction)),
           ],
         ),
       ),
@@ -224,17 +289,18 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
           ],
         ),
       ),
-      PopupMenuItem<ExplorerFileMenuAction>(
-        key: AppKeys.menuItemDeleteFile,
-        value: ExplorerFileMenuAction.delete,
-        child: Row(
-          children: [
-            deleteFileIcon,
-            const SizedBox(width: 12),
-            Expanded(child: Text(l10n.deleteObjectMenu)),
-          ],
+      if (!isReadOnly)
+        PopupMenuItem<ExplorerFileMenuAction>(
+          key: AppKeys.menuItemDeleteFile,
+          value: ExplorerFileMenuAction.delete,
+          child: Row(
+            children: [
+              deleteFileIcon,
+              const SizedBox(width: 12),
+              Expanded(child: Text(l10n.deleteObjectMenu)),
+            ],
+          ),
         ),
-      ),
     ],
   );
 }
@@ -645,6 +711,7 @@ class ExplorerHeaderToolbar extends StatelessWidget {
   final int fileCount;
   final double availableWidth;
   final bool fastMode;
+  final bool isReadOnly;
   final AdaptiveShellStyle? adaptiveStyle;
   final FocusNode fastModeFocusNode;
   final FocusNode refreshButtonFocusNode;
@@ -659,6 +726,7 @@ class ExplorerHeaderToolbar extends StatelessWidget {
     required this.fileCount,
     required this.availableWidth,
     required this.fastMode,
+    this.isReadOnly = false,
     this.adaptiveStyle,
     required this.fastModeFocusNode,
     required this.refreshButtonFocusNode,
@@ -867,6 +935,9 @@ class ExplorerHeaderToolbar extends StatelessWidget {
       headerText,
       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
     );
+    if (isReadOnly) {
+      return Semantics(header: true, child: titleWidget);
+    }
     final controlsRow = Row(
       mainAxisSize: MainAxisSize.min,
       children: [

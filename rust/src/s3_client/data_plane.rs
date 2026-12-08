@@ -741,6 +741,141 @@ impl S3HttpClient {
         )
     }
 
+    /// Streams raw S3 object ciphertext verbatim into `part_file` on Native targets (`34.4`
+    /// explicit `"Download Raw Ciphertext"` HTTP gateway fallback when an object is `"spooled"`
+    /// or UDP is blocked), verifying single-part 64-hex BLAKE3 `ETag` (when available) prior to
+    /// returning so `AtomicPartFile` never commits tampered bytes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stream_raw_object_to_file(
+        &self,
+        bucket: &str,
+        key: &str,
+        expected_size_bytes: u64,
+        expected_etag_hint: Option<&str>,
+        part_file: &mut std::fs::File,
+    ) -> Result<u64, S3nomiError> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        use zeroize::Zeroize;
+
+        validate_non_empty_bucket(bucket)?;
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        let url = format!("{}{}", self.endpoint, path);
+        let req_timeout = self.download_timeout_for(expected_size_bytes);
+        let client = self.http_client()?;
+
+        self.execute_with_retry(
+            "S3 GET raw stream",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, "", &[], &[], None);
+                client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(req_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, mut resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    if let Err(e) = part_file
+                        .set_len(0)
+                        .and_then(|()| part_file.seek(SeekFrom::Start(0)).map(|_| ()))
+                    {
+                        return RetryDecision::Fail(S3nomiError::internal(format!(
+                            "Failed resetting raw download part file: {e}"
+                        )));
+                    }
+                    let declared = resp.content_length();
+                    let resp_etag = normalize_etag(
+                        resp.headers()
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
+                    let effective_etag = if !resp_etag.is_empty() {
+                        Some(resp_etag.as_str())
+                    } else {
+                        expected_etag_hint.filter(|s| !normalize_etag(s).is_empty())
+                    };
+
+                    let mut hasher = blake3::Hasher::new();
+                    let mut raw_buf = Vec::new();
+                    if raw_buf.try_reserve_exact(64 * 1024).is_err() {
+                        return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(
+                            "Unable to reserve 64 KiB read buffer for raw download stream",
+                        ));
+                    }
+                    raw_buf.resize(64 * 1024, 0);
+                    let mut buf = Zeroizing::new(raw_buf);
+                    let mut total_written: u64 = 0;
+
+                    loop {
+                        if self.is_cancelled() {
+                            hasher.zeroize();
+                            return RetryDecision::Fail(S3nomiError::cancelled());
+                        }
+                        match resp.read(&mut buf[..]) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                hasher.update(&buf[..n]);
+                                if let Err(e) = part_file.write_all(&buf[..n]) {
+                                    hasher.zeroize();
+                                    return RetryDecision::Fail(S3nomiError::internal(format!(
+                                        "Failed writing raw stream chunk for '{clean_key}': {e}"
+                                    )));
+                                }
+                                total_written = total_written.saturating_add(n as u64);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) => {
+                                hasher.zeroize();
+                                if !self.is_cancelled() && attempt < max_attempts {
+                                    return RetryDecision::Retry;
+                                }
+                                return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                    format!("Raw download stream interrupted for '{clean_key}': {e}"),
+                                ));
+                            }
+                        }
+                    }
+
+                    if let Some(exp) = declared {
+                        if total_written != exp {
+                            hasher.zeroize();
+                            if !self.is_cancelled() && attempt < max_attempts {
+                                return RetryDecision::Retry;
+                            }
+                            return RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                                "Truncated raw response stream for '{clean_key}': read {total_written} of {exp} expected bytes"
+                            )));
+                        }
+                    }
+
+                    let digest = hasher.finalize();
+                    let mut actual_blake3 = *digest.as_bytes();
+                    hasher.zeroize();
+                    let verify_res = crate::oob_read::verify_raw_ciphertext_blake3_etag(
+                        effective_etag,
+                        &actual_blake3,
+                    );
+                    actual_blake3.zeroize();
+                    if let Err(e) = verify_res {
+                        return RetryDecision::Fail(e);
+                    }
+                    return RetryDecision::Done(total_written);
+                }
+
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
+            },
+        )
+    }
+
     pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
@@ -914,6 +1049,16 @@ impl S3HttpClient {
         key: &str,
         expected_size_bytes: u64,
     ) -> Result<Vec<u8>, S3nomiError> {
+        self.get_object_with_etag_and_size_hint(bucket, key, expected_size_bytes)
+            .map(|(bytes, _)| bytes)
+    }
+
+    pub fn get_object_with_etag_and_size_hint(
+        &self,
+        bucket: &str,
+        key: &str,
+        expected_size_bytes: u64,
+    ) -> Result<(Vec<u8>, String), S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
@@ -935,7 +1080,13 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if status.is_success() {
-                    return read_bounded_body_checked(
+                    let etag = normalize_etag(
+                        resp.headers()
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
+                    return match read_bounded_body_checked(
                         resp,
                         attempt,
                         max_attempts,
@@ -952,7 +1103,11 @@ impl S3HttpClient {
                                 )
                             }
                         },
-                    );
+                    ) {
+                        RetryDecision::Done(buf) => RetryDecision::Done((buf, etag)),
+                        RetryDecision::Retry => RetryDecision::Retry,
+                        RetryDecision::Fail(err) => RetryDecision::Fail(err),
+                    };
                 }
 
                 let err_text = resp.text().unwrap_or_default();

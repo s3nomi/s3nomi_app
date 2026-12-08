@@ -1921,4 +1921,125 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get keychainHydratingBannerLabel =>
       'OS कीचेन से सहेजे गए क्रेडेंशियल पुनर्स्थापित किए जा रहे हैं…';
+
+  @override
+  String get downloadRawCiphertextAction => 'कच्चा साइफ़रटेक्स्ट डाउनलोड करें';
+
+  @override
+  String get forceRawCiphertextDialogTitle => 'गैर-v3 बाहरी साइफ़रटेक्स्ट मिला';
+
+  @override
+  String forceRawCiphertextDialogBody(String targetName) {
+    return '\"$targetName\" में S3N\\x03 Vault v3 AEAD आवरण नहीं है (उदाहरण के लिए बाहरी .age, .gpg, rclone, restic या SDK पूर्व-एन्क्रिप्शन)। क्या आप बाहरी रूप से डिक्रिप्ट करने के लिए सीधे Autonomi से कच्चे एन्क्रिप्टेड बाइट्स डाउनलोड करना चाहते हैं?';
+  }
+
+  @override
+  String get forceRawCiphertextConfirmButton =>
+      'कच्चा साइफ़रटेक्स्ट बलपूर्वक डाउनलोड करें';
+
+  @override
+  String rawCiphertextDownloadedSnackbar(String target) {
+    return 'कच्चा साइफ़रटेक्स्ट सहेजा गया: $target';
+  }
+
+  @override
+  String get readOnlyOobRecoveryBadgeLabel => 'केवल-पठन OOB रिकवरी';
+
+  @override
+  String get readOnlyOobRecoveryBannerTitle =>
+      'केवल-पठन आउट-ऑफ़-बैंड Autonomi रिकवरी';
+
+  @override
+  String get readOnlyOobRecoveryBannerBody =>
+      'गेटवे ऑफ़लाइन रिकवरी सक्रिय — अपलोड और हटाना अक्षम हैं; फ़ाइलें सीधे Autonomi P2P से स्ट्रीम होती हैं।';
+
+  @override
+  String get readOnlyOobRecoveryRawModeBannerNote =>
+      'पासफ़्रेज़-मुक्त कच्चे साइफ़रटेक्स्ट मोड में माउंट किया गया — डाउनलोड सीधे S3 ऑब्जेक्ट बाइट्स सहेजते हैं।';
+
+  @override
+  String get exitOfflineRecoveryButton => 'रिकवरी से बाहर निकलें';
+
+  @override
+  String get offlineRecoveryExitedAnnouncement =>
+      'केवल-पठन आउट-ऑफ़-बैंड Autonomi रिकवरी सत्र समाप्त किया गया';
+
+  @override
+  String get oobTelemetrySectionTitle => 'आउट-ऑफ़-बैंड Autonomi पठन रूटिंग';
+
+  @override
+  String get oobReadsCompletedLabel => 'आउट-ऑफ़-बैंड P2P पठन';
+
+  @override
+  String get gatewaySpooledFallbacksLabel => 'गेटवे स्पूल फ़ॉलबैक';
+
+  @override
+  String get gatewayUdpBlockedFallbacksLabel => 'UDP अवरुद्ध गेटवे फ़ॉलबैक';
+
+  @override
+  String get recoveryManifestSectionTitle =>
+      'संप्रभु रिकवरी मैनिफ़ेस्ट और Autonomi बूटस्ट्रैप';
+
+  @override
+  String get recoveryManifestSectionHelper =>
+      'प्रतिबद्ध Autonomi DataMap निर्देशांक संग्रहीत करें ताकि S3 गेटवे ऑफ़लाइन होने पर भी आप सीधे Autonomi से फ़ाइलें पुनर्प्राप्त कर सकें।';
+
+  @override
+  String get exportSealedManifestButton =>
+      'सीलबंद मैनिफ़ेस्ट निर्यात करें (.s3nomi-manifest.v3)';
+
+  @override
+  String get exportNdjsonManifestButton =>
+      'सादा मैनिफ़ेस्ट निर्यात करें (.ndjson)';
+
+  @override
+  String recoveryManifestExportedSnackbar(int count, String target) {
+    return '$target में $count प्रतिबद्ध ऑब्जेक्ट निर्यात किए गए';
+  }
+
+  @override
+  String get customOobBootstrapFieldLabel =>
+      'कस्टम Autonomi बूटस्ट्रैप Multiaddrs (वैकल्पिक)';
+
+  @override
+  String get customOobBootstrapFieldHint =>
+      'प्रति पंक्ति एक QUIC या WebRTC Direct multiaddr (बंडल किए गए Autonomi पीयर्स के लिए खाली छोड़ें)';
+
+  @override
+  String customOobBootstrapSavedSnackbar(int count) {
+    return '$count कस्टम Autonomi बूटस्ट्रैप multiaddrs सहेजे गए';
+  }
+
+  @override
+  String get offlineOobRecoveryCardTitle =>
+      'ऑफ़लाइन आउट-ऑफ़-बैंड Autonomi रिकवरी';
+
+  @override
+  String get offlineOobRecoveryCardSubtitle =>
+      'गेटवे अनुपलब्ध है? केवल-पठन कैटलॉग माउंट करने और सीधे Autonomi से डाउनलोड करने के लिए .s3nomi-manifest.v3 या .ndjson संग्रह आयात करें।';
+
+  @override
+  String get openOfflineOobRecoveryButton => 'रिकवरी मैनिफ़ेस्ट माउंट करें';
+
+  @override
+  String get selectRecoveryManifestButton =>
+      'मैनिफ़ेस्ट चुनें (.s3nomi-manifest.v3 / .ndjson / .json)';
+
+  @override
+  String selectedRecoveryManifestLabel(String fileName) {
+    return 'चयनित संग्रह: $fileName';
+  }
+
+  @override
+  String get offlineRecoveryRawOnlyToggleTitle =>
+      'पासफ़्रेज़-मुक्त कच्चा साइफ़रटेक्स्ट मोड (.ndjson / .json)';
+
+  @override
+  String get offlineRecoveryRawOnlyToggleSubtitle =>
+      'बिना S3N\\x03 वॉल्ट पासफ़्रेज़ वाले बाहरी पूर्व-एन्क्रिप्टेड S3 बकेट (.age, .gpg, rclone, restic) के लिए।';
+
+  @override
+  String offlineRecoveryMountedAnnouncement(String bucket, int count) {
+    return '$bucket के लिए केवल-पठन आउट-ऑफ़-बैंड रिकवरी कैटलॉग माउंट किया गया ($count ऑब्जेक्ट)';
+  }
 }

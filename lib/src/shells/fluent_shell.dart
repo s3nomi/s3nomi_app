@@ -145,6 +145,7 @@ class _FluentShellState extends State<FluentShell>
                   designSystem: AppDesignSystem.fluent,
                   isDesktop: isDesktop,
                   isGatewayActive: isShellGatewayActive,
+                  isReadOnlyOobRecovery: isShellReadOnlyOobRecovery,
                   screenWidth: screenWidth,
                   settingsFocusNode: settingsButtonFocusNode,
                   onOpenSettings: () => _openSettings(homeContext),
@@ -195,6 +196,7 @@ class _FluentShellState extends State<FluentShell>
       buckets: buckets,
       selectedBucket: selected,
       availableWidth: availableWidth,
+      isReadOnly: isShellReadOnlyOobRecovery,
       addBucketFocusNode: addBucketFocusNode,
       deleteBucketFocusNode: deleteBucketFocusNode,
       onAddBucket: () => unawaited(

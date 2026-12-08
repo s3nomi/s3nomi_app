@@ -4,6 +4,7 @@ pub mod errors;
 pub mod keychain;
 pub mod local_server;
 pub mod metrics;
+pub mod oob_recovery;
 pub mod session;
 pub mod transfers;
 
@@ -16,6 +17,7 @@ pub use errors::*;
 pub use keychain::*;
 pub use local_server::*;
 pub use metrics::*;
+pub use oob_recovery::*;
 pub use session::*;
 pub use transfers::*;
 

@@ -2342,6 +2342,17 @@ impl BucketCatalogStore {
         self.active_bucket_ingest_capped
     }
 
+    /// Marks whether the active bucket's catalog was capped at `MAX_ACTIVE_BUCKET_OBJECTS`
+    /// during an offline recovery manifest import (`34.4`).
+    pub fn mark_active_bucket_ingest_capped(&mut self, capped: bool) {
+        self.active_bucket_ingest_capped = capped;
+        if capped && !self.current_bucket.is_empty() {
+            self.capped_buckets.insert(self.current_bucket.clone());
+        } else if !capped && !self.current_bucket.is_empty() {
+            self.capped_buckets.remove(&self.current_bucket);
+        }
+    }
+
     fn effective_active_bucket_ingest_cap(&self) -> usize {
         #[cfg(test)]
         if let Some(cap) = self.test_active_bucket_ingest_cap {

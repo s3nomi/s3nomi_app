@@ -1928,4 +1928,128 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get keychainHydratingBannerLabel =>
       'Восстановление сохранённых учётных данных из связки ключей ОС…';
+
+  @override
+  String get downloadRawCiphertextAction => 'Скачать исходный шифротекст';
+
+  @override
+  String get forceRawCiphertextDialogTitle =>
+      'Обнаружен шифротекст стороннего формата (не v3)';
+
+  @override
+  String forceRawCiphertextDialogBody(String targetName) {
+    return '«$targetName» не содержит конверта S3N\\x03 Vault v3 AEAD (например, внешнее шифрование .age, .gpg, rclone, restic или SDK). Скачать исходные зашифрованные байты напрямую из Autonomi для внешней расшифровки?';
+  }
+
+  @override
+  String get forceRawCiphertextConfirmButton =>
+      'Скачать исходный шифротекст принудительно';
+
+  @override
+  String rawCiphertextDownloadedSnackbar(String target) {
+    return 'Исходный шифротекст сохранён: $target';
+  }
+
+  @override
+  String get readOnlyOobRecoveryBadgeLabel => 'ВОССТАНОВЛЕНИЕ OOB (ЧТЕНИЕ)';
+
+  @override
+  String get readOnlyOobRecoveryBannerTitle =>
+      'Внеполосное восстановление Autonomi (только чтение)';
+
+  @override
+  String get readOnlyOobRecoveryBannerBody =>
+      'Активно автономное восстановление без шлюза — загрузка и удаление отключены; файлы передаются напрямую из сети Autonomi P2P.';
+
+  @override
+  String get readOnlyOobRecoveryRawModeBannerNote =>
+      'Смонтировано в режиме исходного шифротекста без парольной фразы — файлы сохраняются без расшифровки.';
+
+  @override
+  String get exitOfflineRecoveryButton => 'Выйти из режима';
+
+  @override
+  String get offlineRecoveryExitedAnnouncement =>
+      'Сеанс внеполосного восстановления Autonomi только для чтения завершён';
+
+  @override
+  String get oobTelemetrySectionTitle =>
+      'Внеполосная маршрутизация чтения Autonomi';
+
+  @override
+  String get oobReadsCompletedLabel => 'Внеполосные чтения P2P';
+
+  @override
+  String get gatewaySpooledFallbacksLabel => 'Возвраты к шлюзу (в спуле)';
+
+  @override
+  String get gatewayUdpBlockedFallbacksLabel =>
+      'Возвраты к шлюзу (блокировка UDP)';
+
+  @override
+  String get recoveryManifestSectionTitle =>
+      'Суверенный манифест восстановления и узлы Autonomi';
+
+  @override
+  String get recoveryManifestSectionHelper =>
+      'Сохраните подтверждённые координаты DataMap Autonomi, чтобы восстанавливать файлы напрямую из сети Autonomi даже при недоступности S3-шлюза.';
+
+  @override
+  String get exportSealedManifestButton =>
+      'Экспорт защищённого манифеста (.s3nomi-manifest.v3)';
+
+  @override
+  String get exportNdjsonManifestButton =>
+      'Экспорт открытого манифеста (.ndjson)';
+
+  @override
+  String recoveryManifestExportedSnackbar(int count, String target) {
+    return 'Экспортировано подтверждённых объектов ($count) в $target';
+  }
+
+  @override
+  String get customOobBootstrapFieldLabel =>
+      'Пользовательские bootstrap-адреса Autonomi (необязательно)';
+
+  @override
+  String get customOobBootstrapFieldHint =>
+      'По одному multiaddr QUIC или WebRTC Direct на строку (оставьте пустым для встроенных узлов)';
+
+  @override
+  String customOobBootstrapSavedSnackbar(int count) {
+    return 'Сохранено пользовательских bootstrap-адресов Autonomi: $count';
+  }
+
+  @override
+  String get offlineOobRecoveryCardTitle =>
+      'Автономное внеполосное восстановление Autonomi';
+
+  @override
+  String get offlineOobRecoveryCardSubtitle =>
+      'Шлюз недоступен? Импортируйте архив .s3nomi-manifest.v3 или .ndjson для монтирования каталога только для чтения и прямой загрузки из Autonomi.';
+
+  @override
+  String get openOfflineOobRecoveryButton => 'Смонтировать манифест';
+
+  @override
+  String get selectRecoveryManifestButton =>
+      'Выбрать манифест (.s3nomi-manifest.v3 / .ndjson / .json)';
+
+  @override
+  String selectedRecoveryManifestLabel(String fileName) {
+    return 'Выбранный архив: $fileName';
+  }
+
+  @override
+  String get offlineRecoveryRawOnlyToggleTitle =>
+      'Режим исходного шифротекста без пароля (.ndjson / .json)';
+
+  @override
+  String get offlineRecoveryRawOnlyToggleSubtitle =>
+      'Для внешних предварительно зашифрованных бакетов S3 (.age, .gpg, rclone, restic) без парольной фразы S3N\\x03.';
+
+  @override
+  String offlineRecoveryMountedAnnouncement(String bucket, int count) {
+    return 'Смонтирован каталог внеполосного восстановления только для чтения для $bucket (объектов: $count)';
+  }
 }

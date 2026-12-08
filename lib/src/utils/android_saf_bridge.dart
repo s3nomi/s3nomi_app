@@ -326,12 +326,13 @@ abstract final class AndroidSafBridge {
   }
 
   /// Streams a single S3 object on Android via SAF `ACTION_CREATE_DOCUMENT` in bounded
-  /// 8 MiB authenticated v3 chunks. Returns `null` when the user cancels the system dialog.
+  /// 8 MiB chunks (Out-of-Band Autonomi P2P by default). Returns `null` when the user cancels.
   static Future<String?> streamDownloadObjectOnAndroid({
     required S3NomiSession session,
     required String key,
     required String suggestedFileName,
     String? bucket,
+    bool rawCiphertext = false,
   }) async {
     final safeName = s3SanitizeBridgeFilename(suggestedFileName);
     final picked = await createDocument(fileName: safeName);
@@ -342,7 +343,11 @@ abstract final class AndroidSafBridge {
     int? handleId;
     StreamingDownloadSession? dl;
     try {
-      dl = await session.beginStreamingDownload(key: key, bucket: bucket);
+      dl = await session.beginStreamingDownloadMode(
+        key: key,
+        bucket: bucket,
+        rawCiphertext: rawCiphertext,
+      );
       handleId = await channel.invokeMethod<int>(
         'openDocumentWriteStream',
         <String, Object?>{'uri': picked.uri},
@@ -399,8 +404,13 @@ abstract final class AndroidSafBridge {
     required String key,
     required bool overwrite,
     String? bucket,
+    bool rawCiphertext = false,
   }) async {
-    final dl = await session.beginStreamingDownload(key: key, bucket: bucket);
+    final dl = await session.beginStreamingDownloadMode(
+      key: key,
+      bucket: bucket,
+      rawCiphertext: rawCiphertext,
+    );
     int? handleId;
     String? docUri;
     try {
@@ -453,6 +463,58 @@ abstract final class AndroidSafBridge {
       rethrow;
     } finally {
       dl.dispose();
+    }
+  }
+
+  /// Saves an in-memory archive (e.g. `.s3nomi-manifest.v3` or `.ndjson`) via Android SAF
+  /// `ACTION_CREATE_DOCUMENT` and zero-fill scrubs [bytes] in `finally` (`34.4`).
+  static Future<String?> saveBytesViaSafDocument({
+    required String suggestedFileName,
+    required Uint8List bytes,
+  }) async {
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+    try {
+      final picked = await createDocument(fileName: safeName);
+      if (picked == null) {
+        return null;
+      }
+      int? handleId;
+      try {
+        handleId = await channel.invokeMethod<int>(
+          'openDocumentWriteStream',
+          <String, Object?>{'uri': picked.uri},
+        );
+        if (handleId == null) {
+          throw StateError(
+            'Android document provider did not return a write handle',
+          );
+        }
+        await channel.invokeMethod<int>(
+          'writeDocumentStreamChunk',
+          <String, Object?>{'handleId': handleId, 'bytes': bytes},
+        );
+        final closed = handleId;
+        handleId = null;
+        await channel.invokeMethod<bool>(
+          'closeDocumentWriteStream',
+          <String, Object?>{'handleId': closed},
+        );
+        return picked.displayName;
+      } catch (_) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortDocumentWriteStream',
+            <String, Object?>{
+              'handleId': handleId,
+              'uri': picked.uri,
+              'deleteDocument': true,
+            },
+          );
+        } catch (_) {}
+        rethrow;
+      }
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
     }
   }
 
