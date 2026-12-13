@@ -71,6 +71,9 @@
 - **Threat I4:** Cleartext S3 metadata disclosure (`bucket`, `key`/filename, `tenant_id`, upload timestamps, and exact framed wire sizes `plaintext_len + 48`) to the S3nomi gateway operator.
   - **Mitigation & Residual Scope:** Standard S3 REST routing requires cleartext bucket names, object keys/paths, `tenant_id`, and content lengths over the HTTPS channel to Trust Zone 2 (`S3nomi Gateway`). `ConnectionView`, `UploadDialog`, and legal/security docs explicitly warn users never to place sensitive PII, ePHI, or confidential identifiers in bucket names, folder prefixes, or filenames, and to use opaque identifiers when metadata confidentiality is required.
   - **DREAD Score:** 4.6 (Accepted Protocol Boundary / User-Guided Mitigation).
+- **Threat I5:** Sealed Share-Capsule (`S3S\x01`) Neighbor-Batch Leakage or Gateway Capsule Snooping (`rust/src/share_links/`).
+  - **Mitigation:** `rust/src/share_links/` strictly enforces `is_standalone && batch_offset == 0` before minting a share capsule so a shared `DataMap` never addresses a multi-object `__batch__` container; the `S3S\x01` payload (`V3Subkey` `32B` per-object subkey or `RawCiphertext` BLAKE3 `ETag`, optional sanitized `display_filename`, and `autonomi://` `DataMap`) is sealed with ChaCha20-Poly1305 under `blake3::derive_key("s3nomi-v3-share-capsule-key-v1", &capsule_key)` where the 256-bit `capsule_key` travels exclusively in the URL `#fragment` (never sent to the gateway).
+  - **DREAD Score:** 1.7 (Mitigated).
 
 ### 5. Denial of Service (DoS)
 - **Threat D1:** Malicious input or concurrent large transfers allocate excessive heap memory leading to OOM crash.

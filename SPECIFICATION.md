@@ -276,7 +276,7 @@ stateDiagram-v2
 
 ### 2.5 Internationalization (`l10n`)
 
-Configured via `l10n.yaml`, `lib/src/l10n/app_language.dart` (`AppLanguagePreference`), and `lib/src/l10n/app_*.arb`, `s3nomi_app` ships with `502`-key localized string catalogs across **6** locales in `lib/src/l10n/`:
+Configured via `l10n.yaml`, `lib/src/l10n/app_language.dart` (`AppLanguagePreference`), and `lib/src/l10n/app_*.arb`, `s3nomi_app` ships with `505`-key localized string catalogs across **6** locales in `lib/src/l10n/`:
 - `en` (English — `app_en.arb` / `AppLocalizationsEn`)
 - `es` (Spanish — `app_es.arb` / `AppLocalizationsEs`)
 - `ar` (Arabic RTL — `app_ar.arb` / `AppLocalizationsAr`)
@@ -296,12 +296,13 @@ rust_root: rust/
 dart_output: lib/src/rust
 ```
 
-All public Rust APIs under `rust/src/api/{mod,client,payload}.rs` (and `rust/src/api/client/*.rs`) are compiled into `lib/src/rust/api/*.dart` and `lib/src/rust/frb_generated.dart`, returning structured `Result<T, S3nomiError>` (`rust/src/errors.rs`). Five core structures cross the boundary as **opaque Rust-owned handles** (`#[frb(opaque)]`):
+All public Rust APIs under `rust/src/api/{mod,client,payload}.rs` (and `rust/src/api/client/*.rs`) are compiled into `lib/src/rust/api/*.dart` and `lib/src/rust/frb_generated.dart`, returning structured `Result<T, S3nomiError>` (`rust/src/errors.rs`). Six core structures cross the boundary as **opaque Rust-owned handles** (`#[frb(opaque)]`):
 1. `S3nomiSession` (Dart: `S3NomiSession`, defined in `rust/src/api/client/session.rs`) — Thread-safe session controller wrapping `RwLock<S3nomiSessionInner>` and a dedicated non-contending `RwLock<UiPreferences>` (`ZeroizeOnDrop`).
 2. `S3nomiPayload` (Dart: `S3NomiPayload`, defined in `rust/src/api/payload.rs`) — Zeroizing memory vault for plaintext/encrypted object bytes (`<= 64 MiB`).
 3. `GatewayListSource` (Dart: `GatewayListSource`, defined in `rust/src/api/client/transfers.rs`) — Zeroizing opaque credential handle for paginated `streamGatewayObjects` without copying `secret_key` onto the Dart heap.
 4. `StreamingUploadSession` (Dart: `StreamingUploadSession`, defined in `rust/src/api/client/transfers.rs`) — Opaque `StreamingUploadCore` handle for `8 MiB` chunked AEAD + S3 Multipart uploads (firing RAII `AbortMultipartUpload` on drop if unfinalized).
 5. `StreamingDownloadSession` (Dart: `StreamingDownloadSession`, defined in `rust/src/api/client/transfers.rs`) — Opaque `StreamingDownloadCore` handle for `8 MiB` `Range` + `If-Match` streaming AEAD downloads.
+6. `WebOobStreamProcessor` (Dart: `WebOobStreamProcessor`, defined in `rust/src/api/client/oob_recovery.rs`) — Opaque streaming AEAD/BLAKE3 verifier bridging WebRTC Direct P2P chunks from `web/pkg-oob/` without exposing derived keys to JS.
 
 ### 3.2 `S3nomiSession` Internal State & Modular Sub-Stores (`rust/src/session_core/`, `rust/src/api/client/session.rs`)
 
@@ -313,7 +314,7 @@ pub struct S3nomiSession {
 }
 ```
 
-`S3nomiSessionInner` delegates domain invariants to three sub-stores in `rust/src/session_core/` (`VaultAuthState`, `BucketCatalogStore`, `QuotaTracker`, implementing `Zeroize`), while `S3nomiSession` pairs `inner` with dedicated-lock `UiPreferences` and implements `Zeroize` + `ZeroizeOnDrop` (`Drop`):
+`S3nomiSessionInner` delegates domain invariants to four sub-stores in `rust/src/session_core/` (`VaultAuthState`, `BucketCatalogStore`, `QuotaTracker`, and `SessionOobState`, implementing `Zeroize`), while `S3nomiSession` pairs `inner` with dedicated-lock `UiPreferences` and implements `Zeroize` + `ZeroizeOnDrop` (`Drop`):
 
 | Sub-Store / Field | Rust Type | Default Value | Purpose & Invariants |
 | :--- | :--- | :--- | :--- |
@@ -323,6 +324,7 @@ pub struct S3nomiSession {
 | `vault_auth.metrics_token` | `Option<Zeroizing<String>>` | `None` | Optional Bearer token for `GET /metrics` scraping, zeroized on update/drop. |
 | `catalog` | `BucketCatalogStore` | Empty catalog | Invariant-enforcing multi-bucket catalog (`buckets`, `current_bucket`, `objects`, persistent `active_object_index: HashMap<String, usize>`, `bucket_objects`), inactive-bucket LRU capped at `MAX_CACHED_INACTIVE_BUCKETS = 4` / `MAX_CACHED_INACTIVE_OBJECTS = 50_000` with `EvictedBucketSummary` + `post_eviction_local_keys` quota preservation, streamed/snapshot sync merge & unseen-key pruning, `.s3nomi-vault-canary.v3` filtering, and unverified/pre-metrics pending-upload accounting. |
 | `quota` | `QuotaTracker` | `100 GiB` remote (`20 GiB` local sandbox) | Tracks live Prometheus `/metrics` & `ListBuckets` tenant/monthly/spool counters (`tenant_used_bytes`, `total_quota_bytes`, `pending_uploads`, `spool_*`) and optimistic local deltas (`adjust_local_quota_delta` decrements `tenant_used_bytes` only on object/folder delete while keeping `monthly_used_bytes` cumulative). |
+| `oob_state` | `SessionOobState` | Default P2P seeds | Tracks `OobReadTelemetry` (`oob_p2p_reads`, `gateway_spooled_fallbacks`, `gateway_udp_blocked_fallbacks`), SSRF-validated custom QUIC/WebRTC bootstrap overrides, hydrated `autonomi://` coordinates, and read-only offline manifest recovery catalogs. |
 | `ui_prefs` | `RwLock<UiPreferences>` | Platform defaults | Dedicated lightweight lock holding `AppDesignSystem`, `AppThemeMode`, `AppColorPreset`, and `AppScreenLayoutPreference` so synchronous UI shell reads never contend with catalog or vault mutations. |
 | `spawned_server` | `Option<LocalServerInfo>` | `None` | Child `s3nomi` daemon metadata (`ZeroizeOnDrop`, redacting `secret_key` in `Debug`). |
 | `fast_mode` | `bool` | `true` | When `true`, uploads omit `x-s3nomi-sync: true` for immediate gateway spooling; when `false`, sends `x-s3nomi-sync: true`. |
@@ -536,7 +538,7 @@ On WebAssembly (`wasm32`), `std::thread::sleep` is unsupported and busy-spinning
      - `Cross-Origin-Embedder-Policy: require-corp`
      - `Cross-Origin-Resource-Policy: same-origin` (if not already present)
    - `web/index.html` awaits `window.__s3nomiCoiRegistration` + `navigator.serviceWorker.ready` (with a `150ms` post-ready reload window and `COI_SW_FALLBACK_TIMEOUT_MS = 8000`) and renders `#s3nomi-coi-diagnostic` `role="alert"` if `!window.crossOriginIsolated`, unlocking `SharedArrayBuffer` and `Atomics.wait` in the browser.
-   - `deploy/nginx/s3nomi.conf` and `deploy/caddy/Caddyfile` serve un-hashed Dart/WASM entrypoints (`/main.dart.js`, `/main.dart.wasm`, `/main.dart.mjs`, `/pkg/rust_lib_s3nomi_app.js`, `/pkg/rust_lib_s3nomi_app_bg.wasm`) with `Cache-Control: no-cache, must-revalidate` (with Nginx explicitly re-declaring `always` security headers inside the entrypoint `location` block).
+   - `deploy/nginx/s3nomi.conf` and `deploy/caddy/Caddyfile` serve un-hashed Dart/WASM entrypoints (`/main.dart.js`, `/main.dart.wasm`, `/main.dart.mjs`, `/pkg/rust_lib_s3nomi_app.js`, `/pkg/rust_lib_s3nomi_app_bg.wasm`, `/pkg-oob/s3nomi_oob_wasm.js`, `/pkg-oob/s3nomi_oob_wasm_bg.wasm`) with `Cache-Control: no-cache, must-revalidate` (with Nginx explicitly re-declaring `always` security headers inside the entrypoint `location` block).
 2. **Cancellable Sleep (`cancellable_sleep` in `rust/src/s3_client/cancel.rs`):**
    - Slices any sleep duration into `20ms` (`Duration::from_millis(20)`) intervals, polling `cancel_flag.load(Ordering::Acquire)` before each slice so `cancel_active_transfers()` aborts retry backoffs within $\le 20\text{ ms}$.
    - On `wasm32` inside a Web Worker (`document` undefined on `js_sys::global()`), `cancellable_sleep` allocates a 4-byte `SharedArrayBuffer` viewed as `Int32Array` (`Reflect::construct`) and invokes `Atomics.wait(i32_arr, 0, 0, slice_ms)` via `Reflect::get` + `Reflect::apply`, putting the worker thread into a true kernel sleep with **0% CPU utilization**.
@@ -598,8 +600,8 @@ All S3 XML responses are parsed using zero-DOM streaming `quick_xml::Reader` vis
    - Verifies root `<ListAllMyBucketsResult>`, extracting `<Owner><ID>` at `["Owner", "ID"]` and `<Bucket><Name>` only at `["Buckets", "Bucket", "Name"]`.
 3. **`parse_initiate_multipart_upload_xml`, `parse_complete_multipart_upload_xml` & `parse_s3_error_xml`:**
    - Verifies `<InitiateMultipartUploadResult>` (`<UploadId>`), `<CompleteMultipartUploadResult>` (`<ETag>`), and `<Error>` (`<Code>` / `<Message>`), explicitly detecting and classifying S3 `<Error>` XML bodies returned even with HTTP `200 OK` during `CompleteMultipartUpload`.
-4. **Manifest JSON Fast-Path (`fold_bucket_manifest` / `get_bucket_manifest_for_keys`):**
-   - Queries `GET /_s3nomi/manifest/{bucket}?versions=true`, stream-filtering `ManifestEntry` records (`key`, `size`, `etag`, `datamap`, `batch_offset`, `file_length`, `created_at`, `version_id`, `is_latest`) via `stream_bounded_json_checked` (`64 KiB` `BufReader`) while intentionally skipping `datamap_json` via `serde::de::IgnoredAny` and retaining only requested `pending` keys to resolve committed `autonomi://` datamaps and container offsets without materializing full manifest ASTs.
+4. **Manifest Paginated/NDJSON Fast-Path & Share Capsules (`fold_bucket_manifest`, `get_bucket_manifest_for_keys`, `rust/src/share_links/`):**
+   - Queries `GET /_s3nomi/manifest/{bucket}?versions=true` (supporting bounded `?limit=10000&cursor=sn1:...` cursor pagination via `x-s3nomi-has-more` / `x-s3nomi-next-cursor` and streaming `?format=ndjson`), stream-filtering `ManifestEntry` records (`key`, `size`, `etag`, `datamap`, `batch_offset`, `file_length`, `standalone`, `created_at`, `version_id`, `is_latest`) via `stream_bounded_json_checked` (`64 KiB` `BufReader`) while intentionally skipping `datamap_json` via `serde::de::IgnoredAny` when polling commit status, and mints/manages `S3S\x01` ChaCha20-Poly1305 sealed share capsules (`/_s3nomi/shares`) strictly on standalone-committed (`is_standalone && batch_offset == 0`) objects.
 
 ---
 
@@ -810,7 +812,7 @@ erDiagram
 
 ### 8.2 Structured `S3nomiError` Classification & Recovery Contract (`rust/src/errors.rs`, `lib/src/utils/s3nomi_error_formatter.dart`)
 
-Every fallible Rust function returns `Result<T, S3nomiError>` (`S3nomiError { code: S3nomiErrorCode, message: String }` across all **22** `S3nomiErrorCode` variants, plus `[s3nomi:<code>]` wire-tag encoding across FRB `StreamSink::add_error`), mapped deterministically in Dart by `S3nomiErrorFormatter`:
+Every fallible Rust function returns `Result<T, S3nomiError>` (`S3nomiError { code: S3nomiErrorCode, message: String }` across all **31** `S3nomiErrorCode` variants, plus `[s3nomi:<code>]` wire-tag encoding across FRB `StreamSink::add_error`), mapped deterministically in Dart by `S3nomiErrorFormatter`:
 
 | Layer / Module | Error Condition | `S3nomiErrorCode` Variant (or Pre-Flight Gate) | Client Recovery & UI Presentation |
 | :--- | :--- | :--- | :--- |
@@ -818,7 +820,8 @@ Every fallible Rust function returns `Result<T, S3nomiError>` (`S3nomiError { co
 | **Payload Inspection (`s3nomi_inspection`)** | Unencrypted format (`UnencryptedPlaintext`) or low Shannon entropy (`LowEntropyUnencrypted`) | Boolean `is_entropy_valid() == false` (pre-flight gate) | Highlights security warning in `UploadDialog` and applies client-side v3 ChaCha20-Poly1305 encryption before upload. |
 | **Cryptographic Vault & Canary (`crypto_v3/`)** | Wrong passphrase, wrong tenant, tampered Poly1305 tag, malformed header, or `.s3nomi-vault-canary.v3` mismatch | `AeadDecryptionFailed` / `VaultPassphraseMismatch` / `VaultTenantMismatch` / `TenantIdMismatch` / `TenantIdCaseMismatch` / `MissingVaultKey` | Preserves original buffer untouched; wipes stale cached OS Keychain derived keys on vault/tenant mismatch and surfaces localized error dialog. |
 | **Filesystem & Studio Buffer Guards (`fs_security.rs`, `api/payload.rs`)** | Symlink component, `".."`, NUL, `(dev, ino)` mismatch, existing target when `overwrite == false`, or `> 64 MiB` in-memory studio payload | `FilesystemSecurity` / `AlreadyExists` / `ObjectTooLargeForBuffer` | Immediately aborts unsafe file read/write; `AlreadyExists` preserves sibling `.s3nomi.part` during unique `stem (n).ext` Downloads retries; routes `> 64 MiB` objects to `8 MiB` streaming pipelines. |
-| **S3 Gateway HTTP (`s3_client/*`)** | HTTP `429` / `503 SlowDown` vs truncated stream / `408 RequestTimeout` vs missing CORS headers | `RateLimited` / `StreamInterrupted` / `CorsHeaderMissing` / `NotFound` / `AuthFailed` | Retries transient `RateLimited` / `StreamInterrupted` in Rust + adaptive isolate backoff (`50..500ms`); downgrades sync-commit timeouts (`400`/`408`) to `"spooled"`. |
+| **S3 Gateway HTTP & Clock Guards (`s3_client/*`)** | HTTP `429` / `503 SlowDown` vs truncated stream / `408 RequestTimeout` vs missing CORS headers vs SigV4 clock skew | `RateLimited` / `StreamInterrupted` / `CorsHeaderMissing` / `NotFound` / `AuthFailed` / `ClockSkewed` | Retries transient `RateLimited` / `StreamInterrupted` in Rust + adaptive isolate backoff (`50..500ms`); downgrades sync-commit timeouts (`400`/`408`) to `"spooled"`; guides user on local clock skew. |
+| **Out-of-Band P2P & `S3S\x01` Share Capsules (`oob_read/`, `share_links/`)** | Uncommitted object, 100%-UDP-blocked network, P2P read/coordinate error, non-v3 bespoke ciphertext, or non-standalone / expired share capsule | `OutOfBandNotCommitted` / `OutOfBandUdpBlocked` / `OutOfBandP2pFailed` / `OutOfBandCoordinateInvalid` / `NonV3BespokeCiphertext` / `ShareRequiresStandaloneCommit` / `ShareLinkExpiredOrRevoked` / `ShareCapsuleInvalid` | Falls back to HTTP `Range` strictly on `"spooled"` or `OutOfBandUdpBlocked`; prompts explicit **Download Raw Ciphertext** on `NonV3BespokeCiphertext`; enforces standalone 1-object commits for `S3S\x01` share links. |
 | **Local Daemon & Internal Guards (`local_daemon/*`, `errors.rs`)** | `onboard` / `s3nomi --devnet` spawn or port-lock failure, or unexpected protocol/XML invariant violation | `LocalDaemon` / `Internal` | Surfaces redacted error diagnostics in `ConnectionView` / `AppDiagnosticLogger` without exposing secrets. |
 | **Transfer Cancellation (`s3_client/cancel.rs`)** | `cancel_active_transfers()` / bucket switch | `Cancelled` (`TransferCancelledException`) within $\le 20\text{ ms}$ | Unwinds worker threads/isolates cleanly; releases `TransferWorkerPoolLimiter` slots. |
 
@@ -917,7 +920,7 @@ flowchart LR
 | `file_picker` | `^13.1.0` | `13.3.3` | `079dc46b753abbddb7f77cd87e6ed9ecc62902580707514568321bdf8e050a86` | `lib/src/transfers/explorer_transfer_controller.dart`, `lib/src/views/upload_studio/payload_studio_controller.dart` | **Low** — Native OS file/directory chooser dialogs. |
 | `desktop_drop` | `^0.8.4` | `0.8.4` | `47ded09c85909edfed644fd4cbb5051b040d0aed5c79e7e062ea4b3b7156dbe4` | `lib/src/views/explorer/explorer_drop_handler.dart`, `lib/src/views/bucket_explorer_view.dart` (`DropTarget` OS drag-and-drop ingestion) | **Low** — Desktop drag-and-drop target plugin. |
 | `shared_preferences` | `^2.3.5` | `2.5.6` | `1e85e0dccf5b4a016077fea7dfbb4a7cb39c759ac1596fcf60c06deadb7da91f` | `lib/src/utils/app_persistence.dart` (non-secret UI & profile preferences only; secrets use `NativeKeychainBridge`) | **Low** — Cross-platform non-secret preference store. |
-| `intl` | Transitive (`flutter_localizations`) | `0.20.3` | `1ca20c894b1717686a2319b8548763d812bc0aabdac580420a44c5178c57a867` | `lib/src/l10n/app_localizations*.dart` (`en`, `es`, `ar`, `zh`, `ru`, `hi` message formatting across `465` keys) | **Low** — Official Dart internationalization library. |
+| `intl` | Transitive (`flutter_localizations`) | `0.20.3` | `1ca20c894b1717686a2319b8548763d812bc0aabdac580420a44c5178c57a867` | `lib/src/l10n/app_localizations*.dart` (`en`, `es`, `ar`, `zh`, `ru`, `hi` message formatting across `505` keys) | **Low** — Official Dart internationalization library. |
 | `crypto` | `^3.0.7` | `3.0.8` | `e3626ae6270383c9e3a549f34c9e4cd26c09ae6a9adaab2bf4737a00340efdc4` | `test/support/s3_mock_engine.dart` (AWS SigV4 HMAC-SHA256 verification) & digest helpers | **Trivial** — Pure-Dart SHA/HMAC. |
 | `collection` | `^1.19.1` | `1.19.1` | `2f5709ae4d3d59dd8f7cd309b4e023046b57d8a6c82130785d2b0e5868084e76` | Equality and list utilities across view models | **Trivial** — Standard Dart collection extensions. |
 | `ffi` | Transitive | `2.2.0` | `6d7fd89431262d8f3125e81b50d3847a091d846eafcd4fdb88dd06f36d705a45` | Used by `flutter_rust_bridge` native C-ABI marshaling & `test/support/test_rust_lib.dart` `flock` locking | **Low** — Official `dart:ffi` allocation utilities. |

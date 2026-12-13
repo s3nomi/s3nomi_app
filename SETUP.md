@@ -97,10 +97,10 @@ parent_dir/
 │   └── target/release/   # Compiled 's3nomi' and 'onboard' binaries
 └── s3nomi_app/           # Flutter + Rust Zero-Knowledge Client Application (this repo)
     ├── lib/              # Adaptive UI shells, views, transfer coordinators & bridges
-    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection'; 88 .rs files: 66 + 22) & FFI
-    ├── test/             # 31 focused unit/widget/hygiene suites + test/support/ S3MockEngine
+    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection'; 101 .rs files: 79 + 22) + s3nomi_oob_wasm
+    ├── test/             # 31 fast unit/widget/hygiene suites (33 total Dart suites + test/web/ WASM ITs)
     ├── integration_test/ # 8 desktop & Chrome integration driver suites
-    ├── tool/             # dev.sh, generate_frb.sh, build_web_wasm.sh, drive_chrome.sh
+    ├── tool/             # dev.sh, generate_frb.sh, build_web_wasm.sh, build_oob_wasm.sh, drive_chrome.sh
     └── scripts/          # Standalone s3nomi --devnet sandbox runner (test_server.sh)
 ```
 
@@ -145,7 +145,7 @@ flutter pub get
 flutter doctor -v
 ```
 
-If you modify `#[flutter_rust_bridge::frb]` signatures in `rust/src/api/*` or the `465`-key localization catalogs across `6` locales in `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb`:
+If you modify `#[flutter_rust_bridge::frb]` signatures in `rust/src/api/*` or the `505`-key localization catalogs across `6` locales in `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb`:
 ```bash
 ./tool/dev.sh codegen
 ./tool/dev.sh wasm   # Required whenever rust/src/api/* changes Web FFI exports/hash
@@ -176,16 +176,17 @@ The Web build runs `64 MiB` Argon2id KDF and `8 MiB` streaming AEAD transfers on
 # Interactive Chrome run
 flutter run -d chrome
 
-# Production Web bundle
+# Production Web bundle (256 MiB threaded main WASM + < 1.2 MiB single-threaded OOB WebRTC Direct sidecar)
 ./tool/build_web_wasm.sh
+./tool/build_oob_wasm.sh
 flutter build web --release
 ```
 
 > [!IMPORTANT]
 > **Mandatory Production Web & Reverse-Proxy Headers:**
 > 1. **Web Host (`build/web/`):** Emit `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` so `SharedArrayBuffer` activates on first load without a Service Worker reload. On static hosts lacking native headers, [`web/mini-coi.js`](web/mini-coi.js) captures `d.currentScript` synchronously, exposes `window.__s3nomiCoiRegistration`, and registers with `updateViaCache: 'none'` (also served as [`web/flutter_service_worker.js`](web/flutter_service_worker.js)), while [`web/index.html`](web/index.html) awaits `navigator.serviceWorker.ready` (plus a `150ms` post-ready reload window and `COI_SW_FALLBACK_TIMEOUT_MS = 8000`) and displays an accessible `#s3nomi-coi-diagnostic` `role="alert"` banner if `!window.crossOriginIsolated`.
-> 2. **`s3nomi` Gateway Reverse Proxy:** When connecting cross-origin from a browser to `s3nomi`, front the gateway with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, emit `Cross-Origin-Resource-Policy: cross-origin`, and explicitly list `ETag`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, and `x-s3nomi-tenant-monthly-quota-bytes` in `Access-Control-Expose-Headers` (browsers do not expand `x-s3nomi-*` prefix wildcards).
-> 3. **Web Redeploy Cache Coherency & Nginx Header Inheritance:** Serve `index.html`, `flutter_bootstrap.js`, `flutter.js`, `mini-coi.js`, `flutter_service_worker.js`, `manifest.json`, `version.json`, and un-hashed Dart/WASM entrypoints (`main.dart.js`, `main.dart.wasm`, `main.dart.mjs`, [`web/pkg/rust_lib_s3nomi_app.js`](web/pkg/rust_lib_s3nomi_app.js), and [`web/pkg/rust_lib_s3nomi_app_bg.wasm`](web/pkg/rust_lib_s3nomi_app_bg.wasm), served under `/pkg/` in `build/web/`) with `Cache-Control: no-cache, must-revalidate` (retaining `ETag` / `Last-Modified` for `304 Not Modified` revalidation) so returning clients never mix stale JS/WASM ABI bundles after a redeploy. In Nginx ([`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf)), any `location` block containing `add_header` suppresses all `server`-level `add_header` directives, so the entrypoint `location` block explicitly re-declares `Strict-Transport-Security`, `Referrer-Policy`, `X-Content-Type-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, and `Cross-Origin-Resource-Policy` with `always`.
+> 2. **`s3nomi` Gateway Reverse Proxy:** When connecting cross-origin from a browser to `s3nomi`, front the gateway with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, emit `Cross-Origin-Resource-Policy: cross-origin`, and explicitly list all 17 exposed headers (`ETag`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-amz-meta-standalone`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, `x-s3nomi-tenant-monthly-quota-bytes`, `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, and `x-s3nomi-stream`) in `Access-Control-Expose-Headers` (browsers do not expand `x-s3nomi-*` prefix wildcards).
+> 3. **Web Redeploy Cache Coherency & Nginx Header Inheritance:** Serve `index.html`, `flutter_bootstrap.js`, `flutter.js`, `mini-coi.js`, `flutter_service_worker.js`, `manifest.json`, `version.json`, and un-hashed Dart/WASM entrypoints (`main.dart.js`, `main.dart.wasm`, `main.dart.mjs`, [`web/pkg/rust_lib_s3nomi_app.js`](web/pkg/rust_lib_s3nomi_app.js), [`web/pkg/rust_lib_s3nomi_app_bg.wasm`](web/pkg/rust_lib_s3nomi_app_bg.wasm), [`web/pkg-oob/s3nomi_oob_wasm.js`](web/pkg-oob/s3nomi_oob_wasm.js), and [`web/pkg-oob/s3nomi_oob_wasm_bg.wasm`](web/pkg-oob/s3nomi_oob_wasm_bg.wasm), served under `/pkg/` and `/pkg-oob/` in `build/web/`) with `Cache-Control: no-cache, must-revalidate` (retaining `ETag` / `Last-Modified` for `304 Not Modified` revalidation) so returning clients never mix stale JS/WASM ABI bundles after a redeploy. In Nginx ([`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf)), any `location` block containing `add_header` suppresses all `server`-level `add_header` directives, so the entrypoint `location` block explicitly re-declares `Strict-Transport-Security`, `Referrer-Policy`, `X-Content-Type-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, and `Cross-Origin-Resource-Policy` with `always`.
 > 4. **Reverse-Proxy Upstream Timeout Sizing (`32.4`):** The client scales S3 data-plane wall-clock timeouts with payload size (`S3HttpClient::upload_timeout_for` in [`rust/src/s3_client/retry.rs`](rust/src/s3_client/retry.rs): `300s` base + `payload_bytes / 512 KiB/s` + a `120s` extra window for `x-s3nomi-sync: true` decentralized Autonomi commits), so a multi-ten-GiB `CompleteMultipartUpload` assembly or a congested sync commit legitimately runs for **hours**. Both reference gateway configs therefore set the S3 data-plane upstream response ceiling to **`3600s`** (`proxy_read_timeout` / `proxy_send_timeout` in Nginx; `read_timeout` / `write_timeout` / `response_header_timeout` in Caddy) while keeping connection establishment fast-fail (`proxy_connect_timeout 10s` / `dial_timeout 10s`). Do **not** shrink these back toward the default `60s`/`600s` when copying the configs: the proxy would answer `504 Gateway Time-out` mid-assembly while the gateway is still committing parts, and a client-side `504` on `CompleteMultipartUpload` is an *indeterminate* outcome the client must reconcile via composite-ETag `HeadObject` probes instead of a clean failure. **Fixed-timeout CDN caveat:** managed CDN/edge proxies (e.g. Cloudflare's `100s` read timeout) cannot be raised to `3600s`; behind such a proxy, prefer the gateway's default **fast-mode spooling** (asynchronous Autonomi commit returns before the CDN window closes) plus the client's `60s` manifest polling to observe eventual materialization, or bypass the CDN for the `PUT`/`POST ?uploadId=` data plane, rather than relying on long synchronous upstream windows.
 
 ### Gateway Spool Retention & Orphaned Multipart Upload Lifecycle
@@ -218,10 +219,10 @@ curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
 ## 9. Verification & Test Suites (`./tool/dev.sh`)
 
 ```bash
-# 1. Rust workspace unit tests (259 tests: 244 in rust_lib_s3nomi_app + 15 in s3nomi_inspection) + clippy
+# 1. Rust workspace + OOB WASM sidecar unit tests + clippy
 ./tool/dev.sh rust
 
-# 2. Fast parallel Dart, widget & hygiene tests (233 fast test definitions / 234 test-runner passes across 30 non-live suites — 31 total suites in test/, excluding 1 @Tags(['build-smoke']) test in test/repo_hygiene_test.dart and 10 @Tags(['live-daemon']) tests in test/s3nomi_backend_test.dart — building --profile dev-ffi once)
+# 2. Fast parallel Dart, widget & hygiene tests (all 31 fast suites in test/, building --profile dev-ffi once)
 ./tool/dev.sh quick
 
 # 3. Single cone inner-loop check (<15s)

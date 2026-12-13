@@ -34,8 +34,9 @@ Because `s3nomi_app` communicates over the standard path-style AWS S3 REST proto
    - `s3nomi_app` runs server-identical pre-flight MIME magic-byte inspection and computes size-scaled Shannon entropy $H$ over the leading `256 KiB` window in pure Rust (`s3nomi_inspection`) prior to transmission:
      $$H = -\sum_{i=0}^{255} p_i \log_2(p_i)$$
    - Payloads failing inspection are encrypted locally via v3 ChaCha20-Poly1305 before upload or locked out in the UI with an explicit security warning badge.
-3. **Decentralized Integrity via BLAKE3:**
-   - Payloads are hashed using BLAKE3 to verify data integrity alongside Autonomi DataMap addresses (`autonomi://`).
+3. **Decentralized Integrity, Out-of-Band P2P Reads & `S3S\x01` Sealed Share Capsules:**
+   - Committed downloads stream directly from decentralized Autonomi P2P peers (`rust/src/oob_read/` on Native; `web/pkg-oob/` on Web), enforcing both content-addressed BLAKE3 self-encryption verification and `S3N\x03` Poly1305 AEAD verification (`NonV3BespokeCiphertext` fail-closed on missing `S3N\x03` unless the user explicitly invokes **Download Raw Ciphertext**, which verifies single-part 64-hex BLAKE3 `ETag`).
+   - Coordinate archives can be exported as zero-knowledge `S3N\x03`-sealed `.s3nomi-manifest.v3` files for read-only gateway-offline sovereign recovery, and standalone-committed (`batch_offset == 0`) objects support `S3S\x01` ChaCha20-Poly1305 sealed share capsules (`rust/src/share_links/`, keyed under `"s3nomi-v3-share-capsule-key-v1"` from a 256-bit CSPRNG URL `#fragment` key that is never sent over HTTP).
 
 ---
 

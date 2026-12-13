@@ -4,8 +4,8 @@
 [![Rust](https://img.shields.io/badge/Rust-2021%20%2F%202024-000000?logo=rust)](https://rust-lang.org)
 [![WCAG 2.1 AA/AAA](https://img.shields.io/badge/Accessibility-WCAG%202.1%20AA%2FAAA-success)](#2-universal-accessibility-wcag-21-aa--aaa)
 [![Security: Zero-Knowledge Payloads](https://img.shields.io/badge/Security-ZK%20Payloads%20%28v3%20STREAM%29-critical)](#1-zero-knowledge-cryptographic-vault--metadata-scope)
-[![Rust Tests: 259 Passed](https://img.shields.io/badge/Rust%20Tests-259%20Passed-brightgreen)](#1-rust-workspace-unit-tests--clippy)
-[![Flutter Tests: 225+ Passed](https://img.shields.io/badge/Flutter%20Tests-225%2B%20Passed-brightgreen)](#2-flutter-unit-widget--hygiene-tests)
+[![Rust Tests: Passing](https://img.shields.io/badge/Rust%20Tests-Passing-brightgreen)](#1-rust-workspace-unit-tests--clippy)
+[![Flutter Tests: 31 Fast Suites](https://img.shields.io/badge/Flutter%20Tests-31%20Fast%20Suites-brightgreen)](#2-flutter-unit-widget--hygiene-tests)
 
 **`s3nomi_app`** is a high-performance, cross-platform client application for **[S3nomi](https://s3nomi.net)**, an S3-compatible cloud storage gateway backed by the decentralized **Autonomi** peer-to-peer storage network.
 
@@ -31,14 +31,13 @@ Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter 
                                        │ flutter_rust_bridge 2.13 (RustAutoOpaque)
                                        ▼ (Opaque handles + structured S3nomiError)
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ Pure-Rust Workspace Engine (rust/src/ + rust/s3nomi_inspection/)            │
-│  ├─ v3 Crypto Engine (crypto_v3/, utc_time.rs): 64 MiB per-tenant Argon2id  │
-│  │   + BLAKE3 KDF, 8 MiB STREAM ChaCha20-Poly1305 (S3N\x03), vault canary   │
+│ Pure-Rust Workspace Engine (rust/src/ + rust/s3nomi_inspection/ + pkg-oob)  │
+│  ├─ v3 Crypto & Share Capsules (crypto_v3/, share_links/, utc_time.rs):     │
+│  │   64 MiB Argon2id + BLAKE3 KDF, 8 MiB STREAM (S3N\x03), S3S\x01 capsules │
 │  ├─ Pre-Flight Inspection (s3nomi_inspection/): Server-identical 256 KiB    │
 │  │   size-scaled Shannon entropy & 60+ structural container/magic parsers   │
-│  ├─ S3 SigV4 Transport (s3_client/, s3_utils.rs): Native reqwest (OS +      │
-│  │   WebPKI roots, loopback proxy bypass), hierarchical CancelRegistry,     │
-│  │   wasm32 sync XHR/Atomics.wait, Multipart Upload, Range/If-Match, SSRF   │
+│  ├─ OOB P2P & S3 SigV4 Transport (oob_read/, s3nomi_oob_wasm/, s3_client/): │
+│  │   Multi-peer QUIC & < 1.2 MiB WebRTC Direct WASM, Multipart, Range, SSRF │
 │  ├─ Session, Transfers & FS Security (session_core/, transfer_engine/,      │
 │  │   active_uploads.rs, fs_security.rs): LRU catalog, O_NOFOLLOW + (dev,ino)│
 │  │   + ostree/Android mount normalization, AtomicPartFile, 24h part sweep   │
@@ -81,7 +80,7 @@ Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter 
 
 ### 4. Default Out-of-Band Autonomi P2P Reads, Streaming Multi-Gigabyte Transfers & Sovereign Offline Recovery
 - **Out-of-Band First Across All 6 Platforms (`0` Gateway Payload Egress):** Committed downloads across Linux, macOS, Windows, iOS, Android, and Web stream directly from the decentralized Autonomi P2P swarm by default (`rust/src/oob_read/` multi-peer QUIC on Native; standalone `< 1.2 MiB` single-threaded `web/pkg-oob/` WebRTC Direct sidecar on Web), falling back to `S3HttpClient` HTTP `Range` + `If-Match` `GetObject` strictly when an object is still `"spooled"` on gateway NVMe or when 100% of outbound UDP handshakes are blocked (`OutOfBandUdpBlocked`), with live routing counters surfaced in `SettingsDiagnosticsCard`.
-- **Strict `S3N\x03` Verification, Explicit Raw Ciphertext Escape Hatch & Offline Recovery:** Default downloads enforce strict `S3N\x03` STREAM AEAD (`NonV3BespokeCiphertext` on non-v3 objects) while offering an explicit **`Download Raw Ciphertext`** menu action and confirmation prompt (verifying single-part 64-hex BLAKE3 `ETag` when available) for bespoke pre-encrypted objects (`.age`, `.gpg`, `rclone`, `restic`). Users can export sealed `.s3nomi-manifest.v3` or plain `.ndjson` coordinate archives from `SettingsView` and mount a **Read-Only Out-of-Band Autonomi Recovery** catalog from `ConnectionView` even when the S3 gateway is completely offline.
+- **Strict `S3N\x03` Verification, Explicit Raw Ciphertext Escape Hatch, `S3S\x01` Share Capsules & Offline Recovery:** Default downloads enforce strict `S3N\x03` STREAM AEAD (`NonV3BespokeCiphertext` on non-v3 objects) while offering an explicit **`Download Raw Ciphertext`** menu action and confirmation prompt (verifying single-part 64-hex BLAKE3 `ETag` when available) for bespoke pre-encrypted objects (`.age`, `.gpg`, `rclone`, `restic`), alongside ChaCha20-Poly1305 sealed share-capsule primitives (`rust/src/share_links/`, `S3S\x01` + `x-s3nomi-standalone` 1-object commit isolation). Users can export sealed `.s3nomi-manifest.v3` or plain `.ndjson` coordinate archives from `SettingsView` and mount a **Read-Only Out-of-Band Autonomi Recovery** catalog from `ConnectionView` even when the S3 gateway is completely offline.
 - **Bounded `8 MiB` Streaming Up to `~80 GiB`:** Single `PutObject` ($\le 8\text{ MiB}$) and S3 Multipart Upload ($> 8\text{ MiB}$ up to `10,000` parts with RAII `AbortMultipartUpload`, `active_uploads.rs` `24h` post-connect orphan sweeps, and Web `pagehide`/`beforeunload` `keepalive: true` CORS `DELETE` aborts via `web_lifecycle.dart`), paired with desktop streaming into `AtomicPartFile` (including trusted-UID ostree/Android mount-symlink normalization, `24h` `.s3nomi.part*` startup sweeps, and macOS sandboxed `Downloads` symlink resolution via `AppleStorageBridge`) and chunked streaming downloads (`StreamingDownloadCore` / `WebOobPreparedDownload`) across `AndroidSafBridge` (`15m` idle stream reaper + `TransferForegroundService` `dataSync` keepalive), `AppleStorageBridge` (`beginBackgroundTransferTask` + `s3nomi_export/` zero-scrub), `BackgroundTransferKeepalive`, and Web `FileSystemWritableFileStream` / `Blob` / streaming ZIP `zip_stream_writer.dart`.
 - **4-Worker Isolate & Web Slice Pool:** Directory uploads and downloads are bounded by `TransferWorkerPoolLimiter` (`maxGlobalWorkers = 4`), warming the `64 MiB` Argon2id master key once off the UI thread and distributing files across `Isolate.spawn` workers (`lib/src/utils/folder_transfer_workers_io.dart`) or Web Worker slices (`lib/src/utils/folder_transfer_workers_web.dart`) over bounded shared WebAssembly memory (`maximum: 4096` WASM pages = `256 MiB`).
 - **Dual Upload Modes & Hierarchical Cancellation:** Toggle between Fast Mode (immediate gateway spooling) and Synchronous Mode (`x-s3nomi-sync: true`, blocking until `autonomi://` datamap consensus) with stream-filtered `/_s3nomi/manifest` reconciliation, bounded round-robin `HEAD` polling (`128` probes/sweep), and bucket/group-scoped `CancelRegistry` cancellation.
@@ -93,7 +92,7 @@ Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter 
 For full platform prerequisites, toolchain installation, Web reverse-proxy setup, and troubleshooting across Linux, macOS, Windows, Android, iOS, and Web, see **[`SETUP.md`](SETUP.md)**.
 
 ### 1. Hermetic Standalone Builds vs Optional `../s3nomi` Sibling Repository
-- **Standalone Out-of-the-Box Mode (Default):** `s3nomi_app` compiles, lints, and runs all `259` Rust workspace tests (`244` in `rust_lib_s3nomi_app` + `15` in `s3nomi_inspection`) and `225+` fast Flutter unit/widget tests **100% hermetically** without `../s3nomi` checked out (`rust/s3nomi_inspection/build.rs` compiles its verified `fallback/` snapshot, `tool/dev.sh` defaults `S3NOMI_DIR=/nonexistent/s3nomi` across `quick`/`codegen`/`wasm`/`ci`, and client binaries / `web/pkg/*.wasm` never embed upstream server sources).
+- **Standalone Out-of-the-Box Mode (Default):** `s3nomi_app` compiles, lints, and runs all Rust workspace & OOB WASM sidecar tests (`rust_lib_s3nomi_app`, `s3nomi_inspection`, and `rust/s3nomi_oob_wasm/`) and all `31` fast Flutter unit/widget/hygiene suites **100% hermetically** without `../s3nomi` checked out (`rust/s3nomi_inspection/build.rs` compiles its verified `fallback/` snapshot, `tool/dev.sh` defaults `S3NOMI_DIR=/nonexistent/s3nomi` across `quick`/`codegen`/`wasm`/`ci`, and client binaries / `web/pkg/*.wasm` never embed upstream server sources).
 - **Full Sibling Integration Mode (`../s3nomi` or `$S3NOMI_DIR`):** Placing the companion `s3nomi` repository alongside `s3nomi_app` (`parent_dir/{s3nomi,s3nomi_app}`) and installing Foundry's `anvil` additionally:
   1. Synchronizes `rust/s3nomi_inspection/fallback/` with upstream `s3nomi/src/gateway/inspection.rs` via [`tool/sync_inspection_fallback.sh`](tool/sync_inspection_fallback.sh).
   2. Enables live `s3nomi --devnet` integration fixtures via [`scripts/test_server.sh`](scripts/test_server.sh), [`test/support/s3nomi_fixture.dart`](test/support/s3nomi_fixture.dart), [`integration_test/view_coverage_test.dart`](integration_test/view_coverage_test.dart), and the desktop **Start Local S3nomi Server (Dev Sandbox)** launcher (which gracefully stops the daemon on app exit via `stopSpawnedServer()` while preserving `s3nomi.db` and `spool/`).
@@ -130,8 +129,9 @@ flutter run -d windows
 # Run in Chrome (Web Workers + Cross-Origin Isolation)
 flutter run -d chrome
 
-# Build production Web release (256 MiB bounded shared WASM memory + COI Service Worker)
+# Build production Web release (256 MiB bounded shared WASM memory + < 1.2 MiB OOB WebRTC sidecar + COI Service Worker)
 ./tool/build_web_wasm.sh
+./tool/build_oob_wasm.sh
 flutter build web --release
 ```
 
@@ -147,15 +147,16 @@ For production Web deployments, serve `build/web/` with `Cross-Origin-Opener-Pol
 ```bash
 ./tool/dev.sh rust
 ```
-- **Workspace Unit Tests:** **259 passed; 0 failed** (`244` in `rust_lib_s3nomi_app` + `15` in `s3nomi_inspection`), enforced alongside `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo audit`.
+- **Workspace & Sidecar Unit Tests:** Runs unit tests across `rust_lib_s3nomi_app`, `s3nomi_inspection`, and `rust/s3nomi_oob_wasm/`, enforced alongside `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo audit`.
 
 ### 2. Flutter Unit, Widget & Hygiene Tests
 ```bash
-# All 233 fast test definitions / 234 test-runner passes across 30 non-live suites (31 total suites in test/, excluding 1 @Tags(['build-smoke']) test in test/repo_hygiene_test.dart and 10 @Tags(['live-daemon']) tests in test/s3nomi_backend_test.dart)
+# All 31 fast unit, widget & hygiene suites in test/ (excluding opt-in @Tags(['build-smoke']) and @Tags(['live-daemon']) targets)
 ./tool/dev.sh quick
 
-# Full 7-stage pre-PR CI gate (codegen --check, hermetic cargo check, rust, audit, wasm --check, analyze, test)
+# Full 7-stage pre-PR CI gate (codegen --check, hermetic cargo check, rust, audit, wasm --check, analyze, test) + Node WASM integration tests
 ./tool/dev.sh ci
+./tool/dev.sh wasm-it
 
 # Live s3nomi --devnet integration suite (requires ../s3nomi release binaries + anvil)
 flutter test --preset live-daemon
@@ -183,14 +184,18 @@ flutter test -d linux integration_test/live_driver_walkthrough_test.dart
 | **[`AGENT.md`](AGENT.md)** | Human & AI agent engineering manual: authoritative module map, `./tool/dev.sh` workflows, step-by-step change playbooks, and non-negotiable invariants. |
 | **[`SPECIFICATION.md`](SPECIFICATION.md)** | Formal mathematical, cryptographic, protocol, dependency, Verus SMT, and architectural specification of `s3nomi_app`. |
 | **[`SETUP.md`](SETUP.md)** | Complete environment setup, hermetic vs sibling `../s3nomi` build guide, Web/CORS deployment, and troubleshooting. |
+| **[`LAUNCH.md`](LAUNCH.md)** | Multi-platform release build, code-signing, notarization, Web WASM deployment, and `SHA256SUMS` publication runbook. |
+| **[`SCALING.md`](SCALING.md)** | Zero-state Web-Vault static scaling, P2P swarm fan-out, `~80 GiB` streaming memory envelopes, and multi-cell gateway routing. |
 | **[`CONTRIBUTING.md`](CONTRIBUTING.md)** | Decoupled UI package rule, thin-FRB/pure-Rust architectural contract, test gates, and PR checklist. |
 | **[`COMPLIANCE.md`](COMPLIANCE.md)** | Technical standards & regulatory alignment report: v3 STREAM AEAD/Argon2id specs, HIPAA/SOC 2 technical-safeguard qualifications, GDPR/CCPA, WCAG 2.1 AA/AAA VPAT conformance, and EAR ECCN 5D002. |
 | **[`SECURITY.md`](SECURITY.md)** | Threat model, zero-knowledge cryptographic specification, memory isolation, and vulnerability disclosure policy. |
 | **[`ACCESSIBILITY.md`](ACCESSIBILITY.md)** | VPAT / WCAG 2.1 AA & AAA Conformance Report and assistive technology testing guide. |
 | **[`THREAT_MODEL.md`](THREAT_MODEL.md)** | STRIDE and DREAD threat matrix across trust zones 0–3. |
 | **[`DISCLAIMER.md`](DISCLAIMER.md)** | Non-custodial zero-knowledge storage disclaimer and export compliance notice. |
-| **[`PRIVACY.md`](PRIVACY.md)** | Zero-telemetry policy, local-only processing guarantee, and GDPR Article 17 cryptographic erasure. |
-| **[`TODO.md`](TODO.md)** | Historical remediation ledger and completed engineering roadmap across cryptographic, platform, accessibility, and IP-hygiene milestones. |
+| **[`PRIVACY.md`](PRIVACY.md)** | Zero-telemetry policy, local-only processing guarantee, Out-of-Band P2P network scope, and GDPR Article 17 cryptographic erasure. |
+| **[`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md)** | Open-source software license scope and hosted S3nomi service terms (`s3nomi LLC`). |
+| **[`LAW_ENFORCEMENT.md`](LAW_ENFORCEMENT.md)** | Zero-telemetry client architecture notice and hosted gateway statutory legal-process reference. |
+| **[`TODO.md`](TODO.md)** | Historical remediation ledger and active engineering roadmap across cryptographic, platform, accessibility, and IP-hygiene milestones. |
 
 ---
 

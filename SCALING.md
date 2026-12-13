@@ -1,0 +1,37 @@
+# S3nomi App (`s3nomi_app`) — Client, P2P Swarm & Web-Vault Scaling Guide (`SCALING.md`)
+
+Architectural scaling properties and operational tuning guide for **`s3nomi_app`** across millions of client downloads, 100k+ object bucket catalogs, multi-ten-gigabyte streaming transfers, and zero-state `app.s3nomi.net` Web-Vault hosting.
+
+---
+
+## 1. Why `s3nomi_app` Scales Horizontally at Zero Server Cost
+
+Unlike cloud-storage clients that funnel every encryption task, catalog render, and file download through a central application server:
+
+1. **100% Static Web-Vault Hosting (`https://app.s3nomi.net`):**
+   - `build/web/` is purely static HTML, JS, CSS, and two bounded WebAssembly binaries (`web/pkg/rust_lib_s3nomi_app_bg.wasm` `< 3.5 MiB` and `web/pkg-oob/s3nomi_oob_wasm_bg.wasm` `< 1.2 MiB`).
+   - Hosting `app.s3nomi.net` requires **zero server-side compute, zero sessions, and zero database**—a single Caddy/Nginx static vhost (or any COOP/COEP-preserving static edge) serves tens of thousands of concurrent Web-Vault users at negligible CPU/RAM cost.
+2. **Client-Side Cryptography (`0` Gateway Crypto CPU):**
+   - `64 MiB` Argon2id v0x13 key derivation, keyed BLAKE3 subkey generation, `256 KiB` pre-flight Shannon entropy + MIME inspection, and `8 MiB` `S3N\x03` STREAM ChaCha20-Poly1305 encryption/decryption run **100% on the user's device** (native background threads/isolates or browser Web Workers).
+3. **Zero-Egress Out-of-Band Autonomi P2P Downloads Across All 6 Platforms:**
+   - Committed downloads stream directly from the global Autonomi P2P network (`rust/src/oob_read/` multi-peer QUIC on Linux/macOS/Windows/iOS/Android; `web/pkg-oob/` certificate-pinned WebRTC Direct on Web).
+   - More concurrent `s3nomi_app` users downloading files **do not increase payload download bandwidth on your `s3nomi` gateway**; gateway HTTP `GetObject` (`Range` + `If-Match`) is used strictly for brand-new uncommitted `"spooled"` files or networks blocking 100% of outbound UDP (`OutOfBandUdpBlocked`).
+
+---
+
+## 2. Client Memory, Catalog & Transfer Scaling Envelopes
+
+| Dimension | Enforced Bound | Mechanism & Code Reference |
+| :--- | :--- | :--- |
+| **Max Single File Size (Streaming)** | `~80 GiB` (`10,000` × `8 MiB` frames) | `StreamingUploadCore` (S3 Multipart Upload) & `StreamingDownloadCore` / OOB P2P chunked readers (`MAX_STREAM_PARTS = 10,000`), keeping constant `~8–32 MiB` frame memory regardless of file size. |
+| **Web WASM Shared Linear Memory** | `256 MiB` (`maximum: 4096` pages) | Bounded in `tool/build_web_wasm.sh` and enforced by `test/repo_hygiene_test.dart`; WorkerPool adapts automatically (`2` workers on mobile/low-RAM browsers, `4` on desktop). |
+| **Concurrent Folder Transfer Workers** | `4` global workers (`maxGlobalWorkers = 4`) | `TransferWorkerPoolLimiter` (`lib/src/models/folder_transfer_models.dart`) warms `64 MiB` Argon2id once off the UI thread and distributes derived `32B` keys across `Isolate.spawn` / Web slices so concurrent folder drops never OOM mobile/Web devices. |
+| **Large Bucket Catalogs (`10,000`–`100,000+` Objects)** | `O(S log N + F)` prefix jump-seeking + LRU inactive buckets | `BucketCatalogStore` uses `BTreeSet` prefix seeking for instant virtual-folder navigation, caps cached inactive buckets (`MAX_CACHED_INACTIVE_BUCKETS = 4`, `MAX_CACHED_INACTIVE_OBJECTS = 50_000`), paginates `/_s3nomi/manifest` via `?limit=10000&cursor=sn1:...` / streaming `?format=ndjson` (skipping `datamap_json` via `IgnoredAny` when polling status), and caps round-robin `HEAD` sweeps at `128` probes/tick. |
+| **Gateway Backpressure Adaptation** | Automatic jittered exponential backoff | `execute_with_retry` (`100ms * 2^attempt` + jitter via zero-CPU `Atomics.wait` / `cancellable_sleep`) absorbs HTTP `429` and `503 SlowDown` responses smoothly during gateway spool bursts. |
+
+---
+
+## 3. Scaling With Multi-Cell `s3nomi` Gateways & Gateway-Offline Recovery
+
+1. **Multi-Cell Gateway Routing:** Because every `S3nomiSession` binds directly to the subscriber's assigned `endpoint` URL (e.g., `https://s3-eu1.s3nomi.net`, `https://s3-eu2.s3nomi.net`, `https://s3-us1.s3nomi.net`) and salts Argon2id by `tenant_id` (`s3nomi-v3-argon2id-tenant-salt`), `s3nomi_app` works across an arbitrary number of independent `s3nomi` gateway cells with zero client changes.
+2. **Sovereign Gateway-Offline Scalability:** Even if a gateway cell is under maintenance or permanently offline, subscribers holding an exported `.s3nomi-manifest.v3` (or `.ndjson`) coordinate archive mount **Read-Only Out-of-Band Autonomi Recovery** from `ConnectionView` (`OfflineOobRecoveryCard`) and download their files directly from the decentralized Autonomi P2P swarm.
