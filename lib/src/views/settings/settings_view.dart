@@ -1032,6 +1032,7 @@ class _SettingsViewState extends State<SettingsView> {
               ),
               const SizedBox(height: 24),
               SettingsVaultSecuritySection(
+                session: widget.session,
                 currentFastMode: _currentFastMode,
                 allowEnterpriseOsRoots: _allowEnterpriseOsRoots,
                 privacyProxyRead: _privacyProxyRead,

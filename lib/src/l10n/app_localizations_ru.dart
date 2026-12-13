@@ -2839,4 +2839,242 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get errorCameraUnavailable =>
       'На этом устройстве нет доступной камеры или политика браузера блокирует захват с камеры. Загрузите файл QR, вставьте токен настройки или выполните привязку по 12-символьному коду.';
+
+  @override
+  String get recoverVaultWithFamilyButton => 'Восстановить хранилище с семьёй';
+
+  @override
+  String get helpFamilyMemberRecoverButton =>
+      'Помочь члену семьи восстановиться';
+
+  @override
+  String get guardianRecoverySheetTitle => 'Семейное восстановление хранилища';
+
+  @override
+  String get guardianRecoverySheetSubtitle =>
+      'Восстановите доступ по телефонному звонку с родственниками-помощниками (без поездок и без утечки ключей на их устройства) или отсканируйте 2 карты безопасности офлайн.';
+
+  @override
+  String get guardianWorkflowPhoneCallTab => 'Звонок семье';
+
+  @override
+  String get guardianWorkflowOfflineScanTab => 'Сканировать 2 карты';
+
+  @override
+  String get guardianWorkflowHelperSendTab => 'Помочь родственнику';
+
+  @override
+  String get guardianPhoneCallStep1Helper =>
+      'Необязательно: сначала отсканируйте или загрузите свою распечатанную карту #1 для холодильника — тогда по телефону понадобится только 1 помощник из семьи.';
+
+  @override
+  String guardianQuorumProgressReadyBadge(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return 'Готово $collected из $required долей ✓ (Набор $setCode)';
+  }
+
+  @override
+  String guardianSecondRescueCodePrompt(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return 'Получено $collected из $required долей ✓ (Набор $setCode) — Продиктуйте этот следующий код спасения следующему помощнику:';
+  }
+
+  @override
+  String get guardianScanSafetyCardCameraButton =>
+      'Сканировать карту безопасности камерой';
+
+  @override
+  String get guardianLoadSafetyCardFileButton =>
+      'Загрузить файл карты (.s3nomi-guardian / SVG)';
+
+  @override
+  String get guardianManualShareUriLabel =>
+      'Или вставить URI карты безопасности';
+
+  @override
+  String get guardianStageShareButton => 'Добавить карту безопасности';
+
+  @override
+  String get guardianClearStagedSharesButton =>
+      'Сбросить отсканированные карты';
+
+  @override
+  String get guardianGetRescueCodeButton =>
+      'Получить 12-символьный код спасения';
+
+  @override
+  String guardianPhoneCallCodeInstructions(int seconds) {
+    return 'Продиктуйте этот 12-символьный код вашему родственнику-помощнику в течение $seconds с. Его устройство передаст только зашифрованную долю — ваш ключ хранилища никогда не попадёт в память его устройства.';
+  }
+
+  @override
+  String guardianOfflineScanInstructions(int threshold) {
+    return '100% офлайн-спасение: отсканируйте или выберите $threshold карты безопасности из одного набора (#XXXX), чтобы восстановить хранилище в локальной RAM.';
+  }
+
+  @override
+  String get guardianOfflineManifestToggleTitle =>
+      'Офлайн-спасение по P2P-манифесту Autonomi (шлюз недоступен)';
+
+  @override
+  String get guardianOfflineManifestToggleSubtitle =>
+      'Смонтировать прикреплённый .s3nomi-manifest.v3, запечатанный ключом K_rec, напрямую в режим внеполосного P2P-восстановления только для чтения без обращения к шлюзу S3nomi.';
+
+  @override
+  String get guardianHelperSelectHeldShareLabel =>
+      'Выберите сохранённую семейную долю';
+
+  @override
+  String get guardianHelperNoHeldSharesHint =>
+      'Сохранённых семейных долей пока нет — выберите файл .s3nomi-guardian ниже или добавьте доли в Настройки → Хранимые доли семьи.';
+
+  @override
+  String get guardianHelperPickOneOffShareButton =>
+      'Выбрать файл .s3nomi-guardian';
+
+  @override
+  String get guardianHelperPairingCodeLabel =>
+      '12-символьный код спасения родственника';
+
+  @override
+  String get guardianHelperPairingCodeHint => 'K7M4-9R2W-T8X3';
+
+  @override
+  String get guardianHelperSendShareButton =>
+      'Проверить SAS и отправить зашифрованную долю';
+
+  @override
+  String get guardianHelperShareSentSuccess =>
+      'Зашифрованная доля хранителя запечатана через X-Wing и отправлена! Ни один ключ семейного хранилища не коснулся этого устройства.';
+
+  @override
+  String get stolenDeviceRotationBannerTitle =>
+      'Ваше старое устройство украдено?';
+
+  @override
+  String get stolenDeviceRotationBannerBody =>
+      'Отключите учётные данные S3 старого устройства на шлюзе в один клик, сохранив ключ хранилища, а затем создайте новую Семейную сеть безопасности 2 из 3, чтобы аннулировать украденную карту с холодильника.';
+
+  @override
+  String get deactivateStolenDeviceButton =>
+      'Отключить доступ старого устройства';
+
+  @override
+  String get stolenDeviceRotatedSupersedePrompt =>
+      'Доступ S3 старого устройства отключён! При необходимости перезапечатайте локальный профиль и создайте сейчас новую Семейную сеть безопасности 2 из 3 вместо старых карт.';
+
+  @override
+  String get mintSupersedingGuardianSetButton =>
+      'Создать новую сеть безопасности 2 из 3';
+
+  @override
+  String get familySafetyNetSectionTitle =>
+      'Семейная сеть безопасности (безопекунское восстановление Шамира)';
+
+  @override
+  String get familySafetyNetSectionSubtitle =>
+      'Разделите зашифрованную капсулу восстановления по схеме 2 из 3 (пресет для бабушек и дедушек) или до 5 карт. Ни одна карта по отдельности не раскрывает имя аккаунта, бакет или ключи.';
+
+  @override
+  String get setUpFamilySafetyNetButton =>
+      'Настроить семейную сеть безопасности (2 из 3)';
+
+  @override
+  String get guardianWizardTitle => 'Настройка семейной сети безопасности';
+
+  @override
+  String get guardianQuorumPresetLabel =>
+      'Кворум восстановления (нужно карт из общего числа)';
+
+  @override
+  String get guardianQuorumPresetGrandparent2of3 =>
+      '2 из 3 карт — пресет для старших (рекомендуется)';
+
+  @override
+  String guardianQuorumPresetOption(int threshold, int total) {
+    return '$threshold из $total карт';
+  }
+
+  @override
+  String get guardianIncludeManifestToggleTitle =>
+      'Прикрепить зашифрованный снимок P2P-манифеста (.s3nomi-guardian-kit)';
+
+  @override
+  String get guardianIncludeManifestToggleSubtitle =>
+      'Запечатывает текущие координаты DataMap в Autonomi новым одноразовым номером под K_rec, чтобы семья могла восстановить файлы напрямую из Autonomi даже при отключённом шлюзе.';
+
+  @override
+  String get guardianMintCardsButton => 'Создать семейные карты безопасности';
+
+  @override
+  String guardianMintedSetHeader(String setBadge, int threshold, int total) {
+    return 'Семейная сеть безопасности готова — Набор $setBadge ($threshold из $total)';
+  }
+
+  @override
+  String get guardianShare1FridgeRoleTitle =>
+      'Карта #1 — Карта для холодильника / папки (печатный SVG 21:1)';
+
+  @override
+  String get guardianShare1FridgeRoleSubtitle =>
+      'Распечатайте и храните дома. Не содержит читаемых имён аккаунтов, бакетов или ключей — безопасна при случайных гостях.';
+
+  @override
+  String get guardianShare2PrimaryHelperTitle =>
+      'Карта #2 — Основной семейный помощник (внук / родственник)';
+
+  @override
+  String get guardianShare3BackupHelperTitle =>
+      'Карта #3 — Резервный помощник / документы о наследстве';
+
+  @override
+  String guardianShareExtraHelperTitle(int index) {
+    return 'Карта #$index — Дополнительный семейный помощник';
+  }
+
+  @override
+  String get guardianExportPrintableFridgeSvgButton =>
+      'Сохранить печатный лист для холодильника (.svg)';
+
+  @override
+  String guardianExportHelperShareFileButton(int index) {
+    return 'Экспортировать файл карты #$index';
+  }
+
+  @override
+  String guardianPreviewShareQrButton(int index) {
+    return 'Показать QR карты #$index';
+  }
+
+  @override
+  String get familySharesHeldSectionTitle =>
+      'Семейные доли, хранимые для родственников';
+
+  @override
+  String get familySharesHeldSectionSubtitle =>
+      'Храните непрозрачные карты .s3nomi-guardian родственников в локальном хранилище с правами 0600, помеченные только псевдонимом и Набором #XXXX.';
+
+  @override
+  String get heldGuardianNicknameLabel =>
+      'Псевдоним родственника (напр., Бабушка Роза)';
+
+  @override
+  String get importHeldGuardianShareButton =>
+      'Сохранить карту .s3nomi-guardian родственника';
+
+  @override
+  String heldGuardianShareCardSubtitle(
+    String setBadge,
+    int shareIndex,
+    int total,
+    int threshold,
+  ) {
+    return 'Набор $setBadge • Карта #$shareIndex из $total ($threshold из $total)';
+  }
 }

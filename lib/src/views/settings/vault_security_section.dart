@@ -10,12 +10,14 @@ import '../../utils/accessibility.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../connection/keyless_onboarding_card.dart';
+import 'guardian_safety_net_wizard.dart';
 
 /// Upload durability mode (`Fast` vs `Sync`), Privacy Proxy Read (`38.1.3`),
 /// Bucket Versioning selector (`38.2`), Sovereign Recovery Manifest export +
 /// custom Autonomi bootstrap multiaddrs (`34.4`), and Vault Lock / Forget
 /// Credentials controls for `SettingsView` (`30.18`).
 class SettingsVaultSecuritySection extends StatelessWidget {
+  final S3NomiSession? session;
   final bool currentFastMode;
   final bool allowEnterpriseOsRoots;
   final bool privacyProxyRead;
@@ -50,6 +52,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
 
   const SettingsVaultSecuritySection({
     super.key,
+    this.session,
     required this.currentFastMode,
     this.allowEnterpriseOsRoots = false,
     this.privacyProxyRead = false,
@@ -1130,6 +1133,12 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 24),
+        FamilySafetyNetSettingsCard(session: session),
+        if (GuardianSetupWizardDialog.isHeldSharesDrawerEnabled) ...[
+          const SizedBox(height: 16),
+          FamilySharesHeldSettingsCard(session: session),
+        ],
         const SizedBox(height: 24),
         Semantics(
           header: true,

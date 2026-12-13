@@ -2813,4 +2813,232 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorCameraUnavailable =>
       'No camera is available on this device or browser policy blocks camera capture. Load a QR file, paste a setup token, or pair via 12-character code.';
+
+  @override
+  String get recoverVaultWithFamilyButton => 'Recover Vault with Family';
+
+  @override
+  String get helpFamilyMemberRecoverButton => 'Help a Family Member Recover';
+
+  @override
+  String get guardianRecoverySheetTitle => 'Family Guardian Vault Recovery';
+
+  @override
+  String get guardianRecoverySheetSubtitle =>
+      'Restore access via a remote phone call with family helpers (zero travel, zero key exposure on helper devices) or scan 2 safety cards offline.';
+
+  @override
+  String get guardianWorkflowPhoneCallTab => 'Phone Call with Family';
+
+  @override
+  String get guardianWorkflowOfflineScanTab => 'Scan 2 Safety Cards';
+
+  @override
+  String get guardianWorkflowHelperSendTab => 'Help Family Member';
+
+  @override
+  String get guardianPhoneCallStep1Helper =>
+      'Optional: Scan or load your printed Share #1 Fridge Safety Card first so you only need 1 family helper on the phone.';
+
+  @override
+  String guardianQuorumProgressReadyBadge(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '$collected of $required shares ready ✓ (Set $setCode)';
+  }
+
+  @override
+  String guardianSecondRescueCodePrompt(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '$collected of $required shares received ✓ (Set $setCode) — Read this next Rescue Code to your next helper:';
+  }
+
+  @override
+  String get guardianScanSafetyCardCameraButton =>
+      'Scan Safety Card with Camera';
+
+  @override
+  String get guardianLoadSafetyCardFileButton =>
+      'Load Safety Card File (.s3nomi-guardian / SVG)';
+
+  @override
+  String get guardianManualShareUriLabel => 'Or Paste Safety Card URI';
+
+  @override
+  String get guardianStageShareButton => 'Add Safety Card';
+
+  @override
+  String get guardianClearStagedSharesButton => 'Reset Scanned Cards';
+
+  @override
+  String get guardianGetRescueCodeButton => 'Get 12-Character Rescue Code';
+
+  @override
+  String guardianPhoneCallCodeInstructions(int seconds) {
+    return 'Read this 12-character code to your family helper within ${seconds}s. Their device forwards only their encrypted share — your Vault Key never enters their device memory.';
+  }
+
+  @override
+  String guardianOfflineScanInstructions(int threshold) {
+    return '100% offline rescue: scan or select $threshold safety cards from the same Set (#XXXX) to reconstruct your vault in local RAM.';
+  }
+
+  @override
+  String get guardianOfflineManifestToggleTitle =>
+      'Offline Autonomi P2P Manifest Rescue (Gateway Offline)';
+
+  @override
+  String get guardianOfflineManifestToggleSubtitle =>
+      'Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the S3nomi gateway.';
+
+  @override
+  String get guardianHelperSelectHeldShareLabel => 'Select Held Family Share';
+
+  @override
+  String get guardianHelperNoHeldSharesHint =>
+      'No saved family shares yet — pick a .s3nomi-guardian file below or add shares in Settings → Family Shares Held.';
+
+  @override
+  String get guardianHelperPickOneOffShareButton =>
+      'Select .s3nomi-guardian File';
+
+  @override
+  String get guardianHelperPairingCodeLabel =>
+      'Family Member\'s 12-Character Rescue Code';
+
+  @override
+  String get guardianHelperPairingCodeHint => 'K7M4-9R2W-T8X3';
+
+  @override
+  String get guardianHelperSendShareButton =>
+      'Verify SAS & Send Encrypted Share';
+
+  @override
+  String get guardianHelperShareSentSuccess =>
+      'Encrypted Guardian share sealed via X-Wing and sent! Zero family vault keys touched this device.';
+
+  @override
+  String get stolenDeviceRotationBannerTitle => 'Was Your Old Device Stolen?';
+
+  @override
+  String get stolenDeviceRotationBannerBody =>
+      'Deactivate your old device\'s S3 credentials on the gateway in one click while keeping your Vault Key intact, then mint a fresh 2-of-3 Family Safety Net to supersede any stolen Fridge Card.';
+
+  @override
+  String get deactivateStolenDeviceButton => 'Deactivate Old Device Access';
+
+  @override
+  String get stolenDeviceRotatedSupersedePrompt =>
+      'Old device S3 access deactivated! Re-seal your local profile if prompted, and mint a fresh 2-of-3 Family Safety Net now to supersede your old cards.';
+
+  @override
+  String get mintSupersedingGuardianSetButton => 'Mint Fresh 2-of-3 Safety Net';
+
+  @override
+  String get familySafetyNetSectionTitle =>
+      'Family Safety Net (Zero-Custody Shamir Recovery)';
+
+  @override
+  String get familySafetyNetSectionSubtitle =>
+      'Split an encrypted recovery capsule across 2-of-3 (Grandparent Preset) or up to 5 cards. No single card reveals your account name, bucket, or keys.';
+
+  @override
+  String get setUpFamilySafetyNetButton => 'Set Up Family Safety Net (2-of-3)';
+
+  @override
+  String get guardianWizardTitle => 'Set Up Family Safety Net';
+
+  @override
+  String get guardianQuorumPresetLabel =>
+      'Recovery Quorum (Cards Needed of Total Cards)';
+
+  @override
+  String get guardianQuorumPresetGrandparent2of3 =>
+      '2-of-3 Cards — Grandparent Preset (Recommended)';
+
+  @override
+  String guardianQuorumPresetOption(int threshold, int total) {
+    return '$threshold-of-$total Cards';
+  }
+
+  @override
+  String get guardianIncludeManifestToggleTitle =>
+      'Attach Encrypted P2P Manifest Snapshot (.s3nomi-guardian-kit)';
+
+  @override
+  String get guardianIncludeManifestToggleSubtitle =>
+      'Seals your current Autonomi DataMap coordinates with a fresh nonce under K_rec so family can recover files directly from Autonomi even if the gateway is offline.';
+
+  @override
+  String get guardianMintCardsButton => 'Generate Family Safety Cards';
+
+  @override
+  String guardianMintedSetHeader(String setBadge, int threshold, int total) {
+    return 'Family Safety Net Ready — Set $setBadge ($threshold-of-$total)';
+  }
+
+  @override
+  String get guardianShare1FridgeRoleTitle =>
+      'Card #1 — Fridge / Binder Safety Card (Printable 21:1 SVG)';
+
+  @override
+  String get guardianShare1FridgeRoleSubtitle =>
+      'Print and keep at home. Contains zero readable account names, buckets, or keys — safe from casual visitors.';
+
+  @override
+  String get guardianShare2PrimaryHelperTitle =>
+      'Card #2 — Primary Family Helper (Grandchild / Relative)';
+
+  @override
+  String get guardianShare3BackupHelperTitle =>
+      'Card #3 — Backup Helper / Estate Papers';
+
+  @override
+  String guardianShareExtraHelperTitle(int index) {
+    return 'Card #$index — Additional Family Helper';
+  }
+
+  @override
+  String get guardianExportPrintableFridgeSvgButton =>
+      'Save Printable Fridge Safety Sheet (.svg)';
+
+  @override
+  String guardianExportHelperShareFileButton(int index) {
+    return 'Export Card #$index File';
+  }
+
+  @override
+  String guardianPreviewShareQrButton(int index) {
+    return 'Show Card #$index QR';
+  }
+
+  @override
+  String get familySharesHeldSectionTitle => 'Family Shares Held for Relatives';
+
+  @override
+  String get familySharesHeldSectionSubtitle =>
+      'Store opaque .s3nomi-guardian cards for family members in 0600 local storage labeled only by nickname and Set #XXXX.';
+
+  @override
+  String get heldGuardianNicknameLabel =>
+      'Relative Nickname (e.g. Grandma Rose)';
+
+  @override
+  String get importHeldGuardianShareButton =>
+      'Save Relative\'s .s3nomi-guardian Card';
+
+  @override
+  String heldGuardianShareCardSubtitle(
+    String setBadge,
+    int shareIndex,
+    int total,
+    int threshold,
+  ) {
+    return 'Set $setBadge • Card #$shareIndex of $total ($threshold-of-$total)';
+  }
 }

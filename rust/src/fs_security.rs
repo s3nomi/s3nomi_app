@@ -2794,6 +2794,55 @@ pub const SEALED_PROFILE_FILENAME: &str = ".s3nomi-profile.v3";
 /// Maximum accepted byte size for a sealed `.s3nomi-profile.v3` file (`64 KiB`) (`33.1`).
 pub const SEALED_PROFILE_MAX_BYTES: u64 = 64 * 1024;
 
+/// App-private subdirectory name holding opaque helper Guardian shares (`40.2`).
+pub const HELD_GUARDIAN_SHARES_DIR_NAME: &str = "guardian_shares_held";
+
+/// File extension for `0600` `O_NOFOLLOW` held Guardian share records (`40.2`).
+pub const HELD_GUARDIAN_SHARE_EXT: &str = ".s3nomi-held-guardian";
+
+/// Required lowercase ASCII hex character length for deterministic held Guardian `share_id`s (`40.2`).
+pub const HELD_GUARDIAN_SHARE_ID_HEX_LEN: usize = 16;
+
+/// Maximum serialized held Guardian record size (`200 MiB`, matching `MAX_GUARDIAN_KIT_JSON_BYTES`
+/// plus local nickname/timestamp metadata) (`40.2`).
+pub const HELD_GUARDIAN_RECORD_MAX_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Bounded upper limit on entries read from `guardian_shares_held/` (`40.2`).
+pub const MAX_HELD_GUARDIAN_SHARES: usize = 512;
+
+/// Validates and trims a helper's held Guardian share nickname (`1..=64` chars, rejecting control,
+/// null, Unicode bidirectional, and zero-width spoofing characters) (`40.2`).
+pub fn validate_held_guardian_nickname(raw: &str) -> Result<String, S3nomiError> {
+    if raw.contains('\0') || contains_unsafe_path_control_or_bidi(raw) {
+        return Err(S3nomiError::filesystem_security(
+            "Held guardian nickname cannot contain control, null, bidirectional, or zero-width characters",
+        ));
+    }
+    let trimmed = raw.trim();
+    let char_len = trimmed.chars().count();
+    if char_len == 0 || char_len > 64 {
+        return Err(S3nomiError::filesystem_security(
+            "Held guardian nickname must be 1 to 64 characters after trimming whitespace",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a held Guardian `share_id` (`16` lowercase ASCII hex chars `0-9a-f`) so record
+/// filenames `<share_id>.s3nomi-held-guardian` can never traverse directories (`40.2`).
+pub fn validate_held_guardian_share_id(share_id: &str) -> Result<&str, S3nomiError> {
+    if share_id.len() != HELD_GUARDIAN_SHARE_ID_HEX_LEN
+        || !share_id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(S3nomiError::filesystem_security(
+            "Invalid held guardian share_id: expected strictly 16 lowercase hexadecimal characters",
+        ));
+    }
+    Ok(share_id)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn validate_sealed_profile_path_syntax(path: &std::path::Path) -> Result<&str, S3nomiError> {
     let raw = path.to_str().ok_or_else(|| {
@@ -2822,9 +2871,9 @@ fn validate_sealed_profile_path_syntax(path: &std::path::Path) -> Result<&str, S
     Ok(raw)
 }
 
-/// Resolves the app-private `.s3nomi-profile.v3` path inside a dedicated `s3nomi` config directory (`33.1`).
+/// Resolves the app-private `s3nomi` configuration directory (`33.1`, `40.2`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn resolve_default_sealed_profile_path() -> Result<std::path::PathBuf, S3nomiError> {
+fn resolve_app_private_s3nomi_dir() -> Result<std::path::PathBuf, S3nomiError> {
     #[cfg(target_os = "android")]
     let base_dir: Option<std::path::PathBuf> = {
         let mut found = None;
@@ -2856,11 +2905,15 @@ pub fn resolve_default_sealed_profile_path() -> Result<std::path::PathBuf, S3nom
         .or_else(dirs::home_dir);
 
     let base = base_dir.ok_or_else(|| {
-        S3nomiError::filesystem_security(
-            "Unable to resolve app-private configuration directory for sealed profile",
-        )
+        S3nomiError::filesystem_security("Unable to resolve app-private configuration directory")
     })?;
-    let raw = base.join("s3nomi").join(SEALED_PROFILE_FILENAME);
+    Ok(normalize_platform_system_root_path(&base.join("s3nomi")))
+}
+
+/// Resolves the app-private `.s3nomi-profile.v3` path inside a dedicated `s3nomi` config directory (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_default_sealed_profile_path() -> Result<std::path::PathBuf, S3nomiError> {
+    let raw = resolve_app_private_s3nomi_dir()?.join(SEALED_PROFILE_FILENAME);
     Ok(normalize_platform_system_root_path(&raw))
 }
 
@@ -2881,6 +2934,117 @@ pub fn resolve_sealed_profile_target(
         return Ok(normalize_platform_system_root_path(candidate));
     }
     resolve_default_sealed_profile_path()
+}
+
+/// Validates every component of a directory path without creating directories, rejecting `..`,
+/// symlinks, and non-directory existing components (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_dir_path_components_no_symlinks(
+    dir: &std::path::Path,
+    label: &str,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    use std::path::{Component, PathBuf};
+
+    let normalized = normalize_platform_system_root_path(dir);
+    let mut cur = PathBuf::new();
+    for comp in normalized.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                }
+            }
+            Component::ParentDir => {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: {label} cannot contain '..' segments"
+                )));
+            }
+            Component::Normal(part) => {
+                #[cfg(windows)]
+                validate_windows_os_component(part)?;
+                cur.push(part);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                            return Err(S3nomiError::filesystem_security(format!(
+                                "Path traversal error: refusing symlink or non-directory component '{}'",
+                                cur.display()
+                            )));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(ref e) if is_os_symlink_open_error(e) => {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: refusing symlink at '{}': {e}",
+                            cur.display()
+                        )));
+                    }
+                    Err(e) => {
+                        return Err(S3nomiError::internal(format!(
+                            "Failed inspecting directory '{}': {e}",
+                            cur.display()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+/// Resolves the app-private `guardian_shares_held/` drawer directory (or validated `custom_dir`),
+/// rejecting empty inputs, control/bidi characters, `..` traversal, symlinks, and non-directories (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_held_guardian_shares_dir(
+    custom_dir: Option<&str>,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let candidate = if let Some(raw) = custom_dir {
+        if raw.contains('\0') || contains_unsafe_path_control_or_bidi(raw) {
+            return Err(S3nomiError::filesystem_security(
+                "Path security error: held guardian shares directory cannot contain control, null, bidi, or zero-width characters",
+            ));
+        }
+        if raw.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: held guardian shares directory cannot contain '..' segments",
+            ));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(S3nomiError::filesystem_security(
+                "Custom held guardian shares directory cannot be empty",
+            ));
+        }
+        std::path::PathBuf::from(trimmed)
+    } else {
+        resolve_app_private_s3nomi_dir()?.join(HELD_GUARDIAN_SHARES_DIR_NAME)
+    };
+    validate_dir_path_components_no_symlinks(&candidate, "held guardian shares directory")
+}
+
+/// Ensures `guardian_shares_held/` exists as a symlink-free directory (`0700` on Unix) (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ensure_held_guardian_shares_dir(
+    custom_dir: Option<&str>,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let dir = resolve_held_guardian_shares_dir(custom_dir)?;
+    ensure_secure_private_parent_dir(&dir)?;
+    Ok(dir)
+}
+
+/// Resolves `<drawer>/<share_id>.s3nomi-held-guardian` after validating `share_id` and `custom_dir` (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_held_guardian_share_file_path(
+    share_id: &str,
+    custom_dir: Option<&str>,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let valid_id = validate_held_guardian_share_id(share_id)?;
+    let dir = resolve_held_guardian_shares_dir(custom_dir)?;
+    Ok(normalize_platform_system_root_path(
+        &dir.join(format!("{valid_id}{HELD_GUARDIAN_SHARE_EXT}")),
+    ))
 }
 
 /// Ensures `parent` exists as a symlink-free directory, creating missing directories with `0700` on Unix (`33.1`).
@@ -2981,95 +3145,112 @@ fn ensure_secure_private_parent_dir(parent: &std::path::Path) -> Result<(), S3no
     Ok(())
 }
 
-/// Atomically writes sealed `.s3nomi-profile.v3` bytes via `AtomicPartFile` (`0600`, `O_NOFOLLOW`, `sync_all()`) (`33.1`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn write_sealed_profile_atomic(
-    target: &std::path::Path,
+fn write_private_file_atomic(
+    normalized_target: &std::path::Path,
+    raw_display_label: &str,
     bytes: &[u8],
+    max_bytes: u64,
+    kind_label: &str,
 ) -> Result<String, S3nomiError> {
     use std::io::Write;
 
-    if (bytes.len() as u64) > SEALED_PROFILE_MAX_BYTES {
+    if (bytes.len() as u64) > max_bytes {
         return Err(S3nomiError::object_too_large_for_buffer(format!(
-            "Sealed profile ({} bytes) exceeds {SEALED_PROFILE_MAX_BYTES}-byte limit",
+            "{kind_label} ({} bytes) exceeds {max_bytes}-byte limit",
             bytes.len()
         )));
     }
-    let normalized = normalize_platform_system_root_path(target);
-    let raw = validate_sealed_profile_path_syntax(&normalized)?;
-    if let Some(parent) = normalized.parent().filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(parent) = normalized_target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
         ensure_secure_private_parent_dir(parent)?;
     }
-    let resolved_target = validate_and_prepare_download_target(raw, true)?;
+    let resolved_target = validate_and_prepare_download_target(raw_display_label, true)?;
     let parent_dir = resolved_target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let mut part_file = AtomicPartFile::create_sibling(parent_dir, &normalized)?;
+    let mut part_file = AtomicPartFile::create_sibling(parent_dir, normalized_target)?;
     part_file.file_mut()?.write_all(bytes).map_err(|e| {
         S3nomiError::internal(format!(
-            "Failed writing sealed profile {}: {e}",
-            normalized.display()
+            "Failed writing {kind_label} {}: {e}",
+            normalized_target.display()
         ))
     })?;
     part_file.sync_and_close()?;
-    part_file.commit_to_target(&resolved_target, &normalized, true)?;
+    part_file.commit_to_target(&resolved_target, normalized_target, true)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::symlink_metadata(&resolved_target) {
+            if !meta.file_type().is_symlink() && meta.is_file() {
+                if let Ok((fd, _)) = open_nofollow_read_fd(
+                    &resolved_target,
+                    &meta,
+                    &resolved_target.to_string_lossy(),
+                    false,
+                ) {
+                    let _ = fd.set_permissions(std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+    }
     Ok(resolved_target.to_string_lossy().to_string())
 }
 
-/// Reads sealed `.s3nomi-profile.v3` bytes via `open_verified_regular_file_read` (`O_NOFOLLOW`, max `64 KiB`) (`33.1`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_sealed_profile_bytes(
-    target: &std::path::Path,
+fn read_verified_bounded_regular_file(
+    normalized_target: &std::path::Path,
+    raw_display_label: &str,
+    max_bytes: u64,
+    kind_label: &str,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, S3nomiError> {
     use std::io::Read;
 
-    let normalized = normalize_platform_system_root_path(target);
-    let raw = validate_sealed_profile_path_syntax(&normalized)?;
-    let (file, file_len) = open_verified_regular_file_read(raw, SEALED_PROFILE_MAX_BYTES)?;
-    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(
-        (file_len as usize).min(SEALED_PROFILE_MAX_BYTES as usize),
-    ));
-    file.take(SEALED_PROFILE_MAX_BYTES.saturating_add(1))
+    let (file, file_len) = open_verified_regular_file_read(raw_display_label, max_bytes)?;
+    let cap = usize::try_from(file_len.min(max_bytes)).map_err(|_| {
+        S3nomiError::object_too_large_for_buffer(format!(
+            "{kind_label} size exceeds addressable memory"
+        ))
+    })?;
+    let mut raw_vec = Vec::new();
+    if cap > 0 && raw_vec.try_reserve_exact(cap).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Unable to reserve {cap} bytes for {kind_label}"
+        )));
+    }
+    let mut out = zeroize::Zeroizing::new(raw_vec);
+    file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut out)
         .map_err(|e| {
             S3nomiError::internal(format!(
-                "Failed reading sealed profile {}: {e}",
-                normalized.display()
+                "Failed reading {kind_label} {}: {e}",
+                normalized_target.display()
             ))
         })?;
-    if (out.len() as u64) > SEALED_PROFILE_MAX_BYTES {
+    if (out.len() as u64) > max_bytes {
         return Err(S3nomiError::object_too_large_for_buffer(format!(
-            "Sealed profile {} exceeds {SEALED_PROFILE_MAX_BYTES}-byte limit",
-            normalized.display()
+            "{kind_label} {} exceeds {max_bytes}-byte limit",
+            normalized_target.display()
         )));
     }
     Ok(out)
 }
 
-/// Returns `true` when `target` exists as a symlink-free regular `.s3nomi-profile.v3` file (`33.1`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn sealed_profile_exists(target: &std::path::Path) -> bool {
-    let normalized = normalize_platform_system_root_path(target);
-    if validate_sealed_profile_path_syntax(&normalized).is_err() {
-        return false;
-    }
-    if verify_path_no_symlinks(&normalized, true).is_err() {
-        return false;
-    }
-    std::fs::symlink_metadata(&normalized).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-}
-
-/// Securely zero-overwrites, syncs, and removes a `.s3nomi-profile.v3` file without following symlinks (`33.1`).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn secure_delete_sealed_profile(target: &std::path::Path) -> Result<bool, S3nomiError> {
+fn secure_delete_verified_regular_file(
+    normalized: &std::path::Path,
+    display_label: &str,
+    max_bytes: u64,
+    kind_label: &str,
+) -> Result<bool, S3nomiError> {
     use std::io::{Seek, SeekFrom, Write};
 
-    let normalized = normalize_platform_system_root_path(target);
-    let display_label = validate_sealed_profile_path_syntax(&normalized)?;
-    verify_path_no_symlinks(&normalized, true)?;
+    verify_path_no_symlinks(normalized, true)?;
 
-    let pre_meta = match std::fs::symlink_metadata(&normalized) {
+    let pre_meta = match std::fs::symlink_metadata(normalized) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(ref e) if is_os_symlink_open_error(e) => {
@@ -3079,7 +3260,7 @@ pub fn secure_delete_sealed_profile(target: &std::path::Path) -> Result<bool, S3
         }
         Err(e) => {
             return Err(S3nomiError::internal(format!(
-                "Failed inspecting sealed profile '{display_label}': {e}"
+                "Failed inspecting {kind_label} '{display_label}': {e}"
             )));
         }
     };
@@ -3107,7 +3288,7 @@ pub fn secure_delete_sealed_profile(target: &std::path::Path) -> Result<bool, S3
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
 
-    let mut file = match opts.open(&normalized) {
+    let mut file = match opts.open(normalized) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(ref e) if is_os_symlink_open_error(e) => {
@@ -3117,7 +3298,7 @@ pub fn secure_delete_sealed_profile(target: &std::path::Path) -> Result<bool, S3
         }
         Err(e) => {
             return Err(S3nomiError::internal(format!(
-                "Failed opening sealed profile '{display_label}' for zero-overwrite: {e}"
+                "Failed opening {kind_label} '{display_label}' for zero-overwrite: {e}"
             )));
         }
     };
@@ -3142,31 +3323,229 @@ pub fn secure_delete_sealed_profile(target: &std::path::Path) -> Result<bool, S3
         }
     }
 
-    let overwrite_len = fd_meta.len().min(SEALED_PROFILE_MAX_BYTES) as usize;
-    if overwrite_len > 0 {
-        let zeros = vec![0u8; overwrite_len];
+    let mut remaining = fd_meta.len().min(max_bytes);
+    if remaining > 0 {
+        static ZERO_BUF: [u8; 64 * 1024] = [0u8; 64 * 1024];
         let _ = file.seek(SeekFrom::Start(0));
-        file.write_all(&zeros).map_err(|e| {
-            S3nomiError::internal(format!(
-                "Failed zero-overwriting sealed profile '{display_label}': {e}"
-            ))
-        })?;
+        while remaining > 0 {
+            let chunk_len = (remaining as usize).min(ZERO_BUF.len());
+            file.write_all(&ZERO_BUF[..chunk_len]).map_err(|e| {
+                S3nomiError::internal(format!(
+                    "Failed zero-overwriting {kind_label} '{display_label}': {e}"
+                ))
+            })?;
+            remaining -= chunk_len as u64;
+        }
         file.sync_all().map_err(|e| {
             S3nomiError::internal(format!(
-                "Failed syncing zeroed sealed profile '{display_label}': {e}"
+                "Failed syncing zeroed {kind_label} '{display_label}': {e}"
             ))
         })?;
         let _ = file.set_len(0);
     }
     drop(file);
 
-    match std::fs::remove_file(&normalized) {
+    match std::fs::remove_file(normalized) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(S3nomiError::internal(format!(
-            "Failed removing sealed profile '{display_label}': {e}"
+            "Failed removing {kind_label} '{display_label}': {e}"
         ))),
     }
+}
+
+/// Atomically writes sealed `.s3nomi-profile.v3` bytes via `AtomicPartFile` (`0600`, `O_NOFOLLOW`, `sync_all()`) (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_sealed_profile_atomic(
+    target: &std::path::Path,
+    bytes: &[u8],
+) -> Result<String, S3nomiError> {
+    let normalized = normalize_platform_system_root_path(target);
+    let raw = validate_sealed_profile_path_syntax(&normalized)?;
+    write_private_file_atomic(
+        &normalized,
+        raw,
+        bytes,
+        SEALED_PROFILE_MAX_BYTES,
+        "sealed profile",
+    )
+}
+
+/// Reads sealed `.s3nomi-profile.v3` bytes via `open_verified_regular_file_read` (`O_NOFOLLOW`, max `64 KiB`) (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_sealed_profile_bytes(
+    target: &std::path::Path,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, S3nomiError> {
+    let normalized = normalize_platform_system_root_path(target);
+    let raw = validate_sealed_profile_path_syntax(&normalized)?;
+    read_verified_bounded_regular_file(&normalized, raw, SEALED_PROFILE_MAX_BYTES, "sealed profile")
+}
+
+/// Returns `true` when `target` exists as a symlink-free regular `.s3nomi-profile.v3` file (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sealed_profile_exists(target: &std::path::Path) -> bool {
+    let normalized = normalize_platform_system_root_path(target);
+    if validate_sealed_profile_path_syntax(&normalized).is_err() {
+        return false;
+    }
+    if verify_path_no_symlinks(&normalized, true).is_err() {
+        return false;
+    }
+    std::fs::symlink_metadata(&normalized).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+}
+
+/// Securely zero-overwrites, syncs, and removes a `.s3nomi-profile.v3` file without following symlinks (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn secure_delete_sealed_profile(target: &std::path::Path) -> Result<bool, S3nomiError> {
+    let normalized = normalize_platform_system_root_path(target);
+    let display_label = validate_sealed_profile_path_syntax(&normalized)?;
+    secure_delete_verified_regular_file(
+        &normalized,
+        display_label,
+        SEALED_PROFILE_MAX_BYTES,
+        "sealed profile",
+    )
+}
+
+/// Atomically writes a held Guardian share record (`0600`, `O_NOFOLLOW`, `sync_all()`) inside
+/// `guardian_shares_held/` (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_held_guardian_share_record_atomic(
+    share_id: &str,
+    bytes: &[u8],
+    custom_dir: Option<&str>,
+) -> Result<String, S3nomiError> {
+    let dir = ensure_held_guardian_shares_dir(custom_dir)?;
+    let valid_id = validate_held_guardian_share_id(share_id)?;
+    let target = normalize_platform_system_root_path(
+        &dir.join(format!("{valid_id}{HELD_GUARDIAN_SHARE_EXT}")),
+    );
+    let target_str = target.to_str().ok_or_else(|| {
+        S3nomiError::filesystem_security("Held guardian share path contains invalid UTF-8")
+    })?;
+    write_private_file_atomic(
+        &target,
+        target_str,
+        bytes,
+        HELD_GUARDIAN_RECORD_MAX_BYTES,
+        "held guardian share record",
+    )
+}
+
+/// Reads a held Guardian share record via `open_verified_regular_file_read` (`O_NOFOLLOW`) (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_held_guardian_share_record(
+    share_id: &str,
+    custom_dir: Option<&str>,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, S3nomiError> {
+    let target = resolve_held_guardian_share_file_path(share_id, custom_dir)?;
+    let target_str = target.to_str().ok_or_else(|| {
+        S3nomiError::filesystem_security("Held guardian share path contains invalid UTF-8")
+    })?;
+    read_verified_bounded_regular_file(
+        &target,
+        target_str,
+        HELD_GUARDIAN_RECORD_MAX_BYTES,
+        "held guardian share record",
+    )
+}
+
+/// Enumerates verified `<16-hex>.s3nomi-held-guardian` share IDs in `guardian_shares_held/`,
+/// rejecting any symlink directory or symlink record entry (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_held_guardian_share_ids(custom_dir: Option<&str>) -> Result<Vec<String>, S3nomiError> {
+    let dir = resolve_held_guardian_shares_dir(custom_dir)?;
+    let dir_meta = match std::fs::symlink_metadata(&dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(ref e) if is_os_symlink_open_error(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: refusing symlink directory '{}': {e}",
+                dir.display()
+            )));
+        }
+        Err(e) => {
+            return Err(S3nomiError::internal(format!(
+                "Failed inspecting held guardian shares directory '{}': {e}",
+                dir.display()
+            )));
+        }
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Path traversal error: '{}' is not a real directory",
+            dir.display()
+        )));
+    }
+
+    let entries = std::fs::read_dir(&dir).map_err(|e| {
+        S3nomiError::internal(format!(
+            "Failed listing held guardian shares directory '{}': {e}",
+            dir.display()
+        ))
+    })?;
+    let mut ids = Vec::new();
+    for entry_res in entries {
+        if ids.len() >= MAX_HELD_GUARDIAN_SHARES {
+            break;
+        }
+        let entry = entry_res.map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed reading held guardian share directory entry: {e}"
+            ))
+        })?;
+        let fname = entry.file_name();
+        let Some(name_str) = fname.to_str() else {
+            continue;
+        };
+        let Some(stem) = name_str.strip_suffix(HELD_GUARDIAN_SHARE_EXT) else {
+            continue;
+        };
+        if validate_held_guardian_share_id(stem).is_err() {
+            continue;
+        }
+        let entry_path = dir.join(name_str);
+        let entry_meta = std::fs::symlink_metadata(&entry_path).map_err(|e| {
+            if is_os_symlink_open_error(&e) {
+                S3nomiError::filesystem_security(format!(
+                    "Path traversal error: refusing symlink at '{}': {e}",
+                    entry_path.display()
+                ))
+            } else {
+                S3nomiError::internal(format!(
+                    "Failed inspecting held guardian share '{}': {e}",
+                    entry_path.display()
+                ))
+            }
+        })?;
+        if entry_meta.file_type().is_symlink() || !entry_meta.is_file() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: refusing symlink or non-regular held guardian entry '{}'",
+                entry_path.display()
+            )));
+        }
+        ids.push(stem.to_string());
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// Securely zero-overwrites, syncs, and removes a held Guardian share record without following symlinks (`40.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn secure_delete_held_guardian_share(
+    share_id: &str,
+    custom_dir: Option<&str>,
+) -> Result<bool, S3nomiError> {
+    let target = resolve_held_guardian_share_file_path(share_id, custom_dir)?;
+    let target_str = target.to_str().ok_or_else(|| {
+        S3nomiError::filesystem_security("Held guardian share path contains invalid UTF-8")
+    })?;
+    secure_delete_verified_regular_file(
+        &target,
+        target_str,
+        HELD_GUARDIAN_RECORD_MAX_BYTES,
+        "held guardian share record",
+    )
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ import 'test_helpers/s3nomi_fixture.dart';
 import 'test_helpers/test_rust_lib.dart';
 
 const String _kLiveMetricsToken = 'live-s3nomi-metrics-secret-2026';
+const String _kLiveFixtureAdminToken = 's3nomi-test-fixture-admin-token';
 
 S3nomiTestFixture? _activeFixture;
 S3nomiTestFixture get fixture => _activeFixture!;
@@ -153,9 +154,13 @@ Future<void> _verifyOptionalLiveSitePairingRelay({
   required String siteBinPath,
   required S3NomiSession senderSession,
   required String claimKitJson,
+  required String share1FridgeSvg,
+  required List<int> share2KitBytes,
+  required String? expectedGuardianFingerprint,
   required String bucket,
   required String logicalKey,
   required List<int> expectedPlaintext,
+  required S3nomiCredentials guardianRotateTenant,
 }) async {
   final sitePort = await S3nomiTestFixture.findAvailablePort();
   final siteOrigin = 'http://127.0.0.1:$sitePort';
@@ -178,6 +183,11 @@ Future<void> _verifyOptionalLiveSitePairingRelay({
       'S3NOMI_DEVNET': 'true',
       'ORDERS_FILE': '${siteTempDir.path}/orders.jsonl',
       'S3NOMI_ADMIN_URL': fixture.credentials.endpoint,
+      'S3NOMI_ADMIN_TOKEN': _kLiveFixtureAdminToken,
+      'S3NOMI_METRICS_TOKEN': _kLiveMetricsToken,
+      'S3NOMI_PUBLIC_ENDPOINT': fixture.credentials.endpoint,
+      'S3NOMI_ALLOW_DEV': '1',
+      'LEPTOS_ENV': 'DEV',
     },
   );
   var siteExited = false;
@@ -290,6 +300,224 @@ Future<void> _verifyOptionalLiveSitePairingRelay({
     } finally {
       if (!receiver.isDisposed) receiver.dispose();
     }
+
+    // Live loopback s3nomi_site Family Guardian "m": "guardian_share" roundtrip.
+    final heldDir = Directory('${siteTempDir.path}/held_shares');
+    final heldShare2 = await saveHeldGuardianShareBytes(
+      nickname: 'Grandma Live',
+      rawShareOrKitBytes: share2KitBytes,
+      customDir: heldDir.path,
+    );
+    final helperSession = S3NomiSession(
+      config: ConnectionConfig.defaultConfig(),
+    );
+    final receiver2 = S3NomiSession(config: ConnectionConfig.defaultConfig());
+    try {
+      expect(helperSession.hasVaultKey(), isFalse);
+      final stage1 = await receiver2.stageGuardianShareOrUnlock(
+        rawShareInput: utf8.encode(share1FridgeSvg),
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      expect(stage1.unlockedProfile, isNull);
+      expect(stage1.guardianQuorumProgress?.collectedShares, equals(1));
+
+      final (pair2Handle, pair2Info) = await receiver2.startPairingCodeSession(
+        siteOrigin: siteOrigin,
+      );
+      try {
+        await helperSession.forwardHeldGuardianShareToPairingCode(
+          shareId: heldShare2.shareId,
+          pairingCode: pair2Info.formattedCode,
+          siteOrigin: siteOrigin,
+          customDir: heldDir.path,
+        );
+        expect(helperSession.hasVaultKey(), isFalse);
+
+        final outcome2 = await receiver2.pollAndApplyPairingCode(
+          handle: pair2Handle,
+          posture: VaultUnlockPosture.ephemeralRamOnly,
+        );
+        expect(outcome2, isNotNull);
+        expect(outcome2!.unlockedProfile, isNotNull);
+        expect(receiver2.hasVaultKey(), isTrue);
+        expect(
+          receiver2.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+        expect(
+          receiver2.exportCachedVaultKeyHex(),
+          equals(senderSession.exportCachedVaultKeyHex()),
+        );
+        expect(
+          receiver2.visualVaultAndBuildFingerprint(),
+          equals(expectedGuardianFingerprint),
+        );
+
+        final guardianStatus = await receiver2.verifyAndConnect();
+        expect(guardianStatus.isConnected, isTrue);
+
+        final guardianPayload = await receiver2.downloadObjectToPayload(
+          key: logicalKey,
+          bucket: bucket,
+        );
+        try {
+          expect(guardianPayload.intoBytes(), equals(expectedPlaintext));
+        } finally {
+          if (!guardianPayload.isDisposed) guardianPayload.dispose();
+        }
+      } finally {
+        if (!pair2Handle.isDisposed) pair2Handle.close();
+      }
+    } finally {
+      if (!helperSession.isDisposed) helperSession.dispose();
+      if (!receiver2.isDisposed) receiver2.dispose();
+    }
+
+    // End-to-end stolen-device POST /account/rotate-key against live s3nomi_site + s3nomi daemon
+    // on a dedicated tenant so fixture.credentials remains unrotated for subsequent tests.
+    const rotPassphrase = 'Guardian-Rotate-Live-Pass!2026';
+    const rotLogicalKey = 'stolen-device/audit-secret.txt';
+    final rotPlaintext = utf8.encode(
+      'Live s3nomi_site stolen-device key rotation verification payload',
+    );
+    final rotOwner = S3NomiSession(
+      config: ConnectionConfig(
+        endpoint: guardianRotateTenant.endpoint,
+        tenant: guardianRotateTenant.tenant,
+        bucket: guardianRotateTenant.bucket,
+        accessKey: guardianRotateTenant.accessKey,
+        secretKey: guardianRotateTenant.secretKey,
+        passphrase: rotPassphrase,
+      ),
+    );
+    final rotHelper = S3NomiSession(config: ConnectionConfig.defaultConfig());
+    final rotReceiver = S3NomiSession(config: ConnectionConfig.defaultConfig());
+    try {
+      rotOwner.setObjectPathEncryptionMode(
+        mode: ObjectPathEncryptionMode.encryptedSiv,
+      );
+      expect(
+        await rotOwner.initializeBucketVaultCanary(
+          bucket: guardianRotateTenant.bucket,
+        ),
+        isTrue,
+      );
+      expect((await rotOwner.verifyAndConnect()).isConnected, isTrue);
+      await rotOwner.uploadObject(
+        key: rotLogicalKey,
+        rawBytes: rotPlaintext,
+        bucket: guardianRotateTenant.bucket,
+      );
+
+      final (rotHandle, _) = await rotOwner.mintFamilyGuardianSet(
+        threshold: 2,
+        total: 3,
+        includeManifestSnapshot: false,
+      );
+      late final List<int> rotShare1Bytes;
+      late final List<int> rotShare2Bytes;
+      try {
+        rotShare1Bytes = await rotHandle.exportShareFileBytes(
+          shareIndex: 1,
+          includeManifestIfAvailable: false,
+        );
+        rotShare2Bytes = await rotHandle.exportShareFileBytes(
+          shareIndex: 2,
+          includeManifestIfAvailable: false,
+        );
+      } finally {
+        if (!rotHandle.isDisposed) {
+          rotHandle.close();
+          rotHandle.dispose();
+        }
+      }
+
+      final rotStage1 = await rotReceiver.stageGuardianShareOrUnlock(
+        rawShareInput: rotShare1Bytes,
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      expect(rotStage1.unlockedProfile, isNull);
+      expect(rotStage1.guardianQuorumProgress?.collectedShares, equals(1));
+
+      final (rotPairHandle, rotPairInfo) = await rotReceiver
+          .startPairingCodeSession(siteOrigin: siteOrigin);
+      try {
+        await rotHelper.forwardGuardianShareBytesToPairingCode(
+          rawShareOrKitBytes: rotShare2Bytes,
+          pairingCode: rotPairInfo.formattedCode,
+          siteOrigin: siteOrigin,
+        );
+        expect(rotHelper.hasVaultKey(), isFalse);
+
+        final rotOutcome = await rotReceiver.pollAndApplyPairingCode(
+          handle: rotPairHandle,
+          posture: VaultUnlockPosture.ephemeralRamOnly,
+        );
+        expect(rotOutcome, isNotNull);
+        expect(rotOutcome!.unlockedProfile, isNotNull);
+        expect(rotReceiver.hasVaultKey(), isTrue);
+      } finally {
+        if (!rotPairHandle.isDisposed) rotPairHandle.close();
+      }
+
+      final oldAk = guardianRotateTenant.accessKey;
+      final expectedVkHex = rotReceiver.exportCachedVaultKeyHex();
+      final rotated = await rotReceiver.rotateS3CredentialsViaSite(
+        siteOrigin: siteOrigin,
+        lang: 'en',
+      );
+      expect(rotated.accessKey, isNotEmpty);
+      expect(rotated.accessKey, isNot(equals(oldAk)));
+      expect(rotated.tenant, equals(guardianRotateTenant.tenant));
+      expect(rotReceiver.exportCachedVaultKeyHex(), equals(expectedVkHex));
+      expect(
+        rotReceiver.getObjectPathEncryptionMode(),
+        equals(ObjectPathEncryptionMode.encryptedSiv),
+      );
+      expect((await rotReceiver.verifyAndConnect()).isConnected, isTrue);
+
+      final rotPayload = await rotReceiver.downloadObjectToPayload(
+        key: rotLogicalKey,
+        bucket: guardianRotateTenant.bucket,
+      );
+      try {
+        expect(rotPayload.intoBytes(), equals(rotPlaintext));
+      } finally {
+        if (!rotPayload.isDisposed) rotPayload.dispose();
+      }
+
+      final burnedSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: guardianRotateTenant.endpoint,
+          tenant: guardianRotateTenant.tenant,
+          bucket: guardianRotateTenant.bucket,
+          accessKey: oldAk,
+          secretKey: guardianRotateTenant.secretKey,
+          passphrase: rotPassphrase,
+        ),
+      );
+      try {
+        var burnedRejected = false;
+        try {
+          final burnedStatus = await burnedSession.verifyAndConnect();
+          burnedRejected = !burnedStatus.isConnected;
+        } catch (_) {
+          burnedRejected = true;
+        }
+        expect(
+          burnedRejected,
+          isTrue,
+          reason:
+              'Burned old access key $oldAk must fail verifyAndConnect() after rotation',
+        );
+      } finally {
+        if (!burnedSession.isDisposed) burnedSession.dispose();
+      }
+    } finally {
+      if (!rotOwner.isDisposed) rotOwner.dispose();
+      if (!rotHelper.isDisposed) rotHelper.dispose();
+      if (!rotReceiver.isDisposed) rotReceiver.dispose();
+    }
   } finally {
     httpClient.close(force: true);
     if (!siteExited) {
@@ -313,6 +541,7 @@ void main() {
   final liveSkip = S3nomiTestFixture.liveDaemonSkipReason;
   late S3nomiCredentials secondTenant;
   late S3nomiCredentials onboardedUnderscore;
+  late S3nomiCredentials guardianRotateTenant;
   late String cliBinPath;
 
   setUpAll(() async {
@@ -332,6 +561,11 @@ void main() {
       onboardedUnderscore = await f.onboardTenant(
         'tenant_underscore',
         'vault.tenant-1',
+        quotaGb: 10,
+      );
+      guardianRotateTenant = await f.onboardTenant(
+        'guardian-rotate-tenant',
+        'guardian-rotate-bkt',
         quotaGb: 10,
       );
       await f.start();
@@ -2078,16 +2312,153 @@ void main() {
       addTearDown(decryptedPayload.dispose);
       expect(decryptedPayload.intoBytes(), equals(reportBytes));
 
-      // 5. Optional live loopback s3nomi_site /api/pair/* hybrid X-Wing relay roundtrip.
+      // 5. Mint 2-of-3 Family Guardian set with K_rec-sealed manifest & verify offline + live restore.
+      var committedMeta = uploadedMeta;
+      if (!committedMeta.dataMap.startsWith('autonomi://')) {
+        await fixture.triggerImmediateBatchFlush();
+        for (
+          var i = 0;
+          i < 40 && !committedMeta.dataMap.startsWith('autonomi://');
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final updates = await claimSession.fetchPendingDatamaps(
+            bucket: connBucket,
+          );
+          claimSession.applyDatamapUpdates(
+            updates: updates,
+            bucket: connBucket,
+          );
+          final refreshed = claimSession.getObjectMetadata(
+            key: logicalKey,
+            bucket: connBucket,
+          );
+          if (refreshed != null) committedMeta = refreshed;
+        }
+      }
+      expect(committedMeta.dataMap, startsWith('autonomi://'));
+
+      final (guardianHandle, guardianSummary) = await claimSession
+          .mintFamilyGuardianSet(
+            threshold: 2,
+            total: 3,
+            includeManifestSnapshot: true,
+          );
+      addTearDown(() {
+        if (!guardianHandle.isDisposed) {
+          guardianHandle.close();
+          guardianHandle.dispose();
+        }
+      });
+      expect(guardianSummary.threshold, equals(2));
+      expect(guardianSummary.total, equals(3));
+      expect(guardianSummary.includesManifestSnapshot, isTrue);
+      expect(
+        guardianSummary.manifestObjectCount,
+        greaterThanOrEqualTo(BigInt.one),
+      );
+
+      final share1FridgeSvg = guardianHandle.renderShareFridgeSafetySheetSvg(
+        shareIndex: 1,
+      );
+      expect(share1FridgeSvg, contains('Family Cloud Safety Card'));
+      expect(share1FridgeSvg, isNot(contains(fixture.credentials.accessKey)));
+      expect(share1FridgeSvg, isNot(contains(fixture.credentials.secretKey)));
+      expect(share1FridgeSvg, isNot(contains(fixture.credentials.tenant)));
+      expect(share1FridgeSvg, isNot(contains(connBucket)));
+
+      final share2KitBytes = await guardianHandle.exportShareFileBytes(
+        shareIndex: 2,
+        includeManifestIfAvailable: true,
+      );
+
+      // 5a. Direct offline K_rec-sealed manifest restore via Share #1 Fridge SVG + Share #2 kit.
+      final offlineGuardian = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(offlineGuardian.dispose);
+      final offStage1 = await offlineGuardian.stageGuardianShareOrUnlock(
+        rawShareInput: utf8.encode(share1FridgeSvg),
+        posture: VaultUnlockPosture.coldKitOrGuardian,
+      );
+      expect(offStage1.unlockedProfile, isNull);
+      expect(offStage1.guardianQuorumProgress?.collectedShares, equals(1));
+      final offStage2 = await offlineGuardian.stageGuardianShareOrUnlock(
+        rawShareInput: share2KitBytes,
+        posture: VaultUnlockPosture.coldKitOrGuardian,
+      );
+      expect(offStage2.unlockedProfile, isNotNull);
+      expect(offStage2.hasPendingOfflineManifest, isTrue);
+      expect(offlineGuardian.hasPendingGuardianOfflineManifest(), isTrue);
+
+      final customSeeds = _discoverLiveDevnetQuicSeeds(fixture.runDir.path);
+      if (customSeeds.isNotEmpty) {
+        offlineGuardian.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      }
+      final mountSummary = await offlineGuardian
+          .mountPendingGuardianOfflineManifest(rawCiphertextOnly: false);
+      expect(offlineGuardian.isOobRecoveryOnly(), isTrue);
+      expect(mountSummary.bucket, equals(connBucket));
+      expect(mountSummary.objectCount, greaterThanOrEqualTo(BigInt.one));
+      expect(
+        offlineGuardian.listObjects().map((m) => m.key),
+        contains(logicalKey),
+      );
+      final offlineP2pPayload = await offlineGuardian.downloadObjectToPayload(
+        key: logicalKey,
+        bucket: connBucket,
+      );
+      addTearDown(offlineP2pPayload.dispose);
+      expect(offlineP2pPayload.intoBytes(), equals(reportBytes));
+
+      // 5b. Direct live daemon restore via Share #1 Fridge SVG + Share #2 kit.
+      final liveGuardian = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(liveGuardian.dispose);
+      await liveGuardian.stageGuardianShareOrUnlock(
+        rawShareInput: utf8.encode(share1FridgeSvg),
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      final liveStage2 = await liveGuardian.stageGuardianShareOrUnlock(
+        rawShareInput: share2KitBytes,
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      expect(liveStage2.unlockedProfile, isNotNull);
+      expect(liveGuardian.hasVaultKey(), isTrue);
+      expect(
+        liveGuardian.getObjectPathEncryptionMode(),
+        equals(ObjectPathEncryptionMode.encryptedSiv),
+      );
+      expect(
+        liveGuardian.exportCachedVaultKeyHex(),
+        equals(claimSession.exportCachedVaultKeyHex()),
+      );
+      final guardianFingerprint = liveGuardian.visualVaultAndBuildFingerprint();
+      expect(guardianFingerprint, isNotNull);
+      expect((await liveGuardian.verifyAndConnect()).isConnected, isTrue);
+      liveGuardian.clearPendingGuardianOfflineManifest();
+      final liveGuardianPayload = await liveGuardian.downloadObjectToPayload(
+        key: logicalKey,
+        bucket: connBucket,
+      );
+      addTearDown(liveGuardianPayload.dispose);
+      expect(liveGuardianPayload.intoBytes(), equals(reportBytes));
+
+      // 6. Optional live loopback s3nomi_site /api/pair/* hybrid X-Wing relay roundtrip (claim & guardian_share).
       final siteBinPath = _resolveLiveSiteBinary();
       if (siteBinPath != null) {
         await _verifyOptionalLiveSitePairingRelay(
           siteBinPath: siteBinPath,
           senderSession: claimSession,
           claimKitJson: bundle.kitJson,
+          share1FridgeSvg: share1FridgeSvg,
+          share2KitBytes: share2KitBytes,
+          expectedGuardianFingerprint: guardianFingerprint,
           bucket: connBucket,
           logicalKey: logicalKey,
           expectedPlaintext: reportBytes,
+          guardianRotateTenant: guardianRotateTenant,
         );
       }
     });

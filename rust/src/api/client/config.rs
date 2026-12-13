@@ -597,6 +597,30 @@ pub struct GuardianQuorumProgress {
     pub has_manifest_sidecar: bool,
 }
 
+/// Non-secret summary metadata for a minted `T`-of-`N` `S3G\x01` Family Guardian set (`40.2`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MintedGuardianSetSummary {
+    pub set_badge: String,
+    pub threshold: u8,
+    pub total: u8,
+    pub includes_manifest_snapshot: bool,
+    pub manifest_object_count: u64,
+}
+
+/// Non-secret summary metadata for an opaque `S3G\x01` Family Guardian share stored in the
+/// local `0600` `O_NOFOLLOW` `"Family Shares Held"` drawer (`40.2`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldGuardianShareInfo {
+    pub share_id: String,
+    pub nickname: String,
+    pub set_badge: String,
+    pub share_index: u8,
+    pub threshold: u8,
+    pub total: u8,
+    pub has_manifest_snapshot: bool,
+    pub saved_at_unix: u64,
+}
+
 /// Outcome returned when `S3nomiSession::poll_and_apply_pairing_code` receives a sealed pairing
 /// payload or `stage_guardian_share_or_unlock` stages/combines a Guardian share (`33.2.2`, `40.2.2`).
 ///
@@ -607,6 +631,7 @@ pub struct PairingConsumeOutcome {
     pub unlocked_profile: Option<UnlockedProfileSummary>,
     pub guardian_quorum_progress: Option<GuardianQuorumProgress>,
     pub reseal_profile_recommended: bool,
+    pub has_pending_offline_manifest: bool,
 }
 
 /// Non-secret summary returned after unlocking a vault via Recovery Kit, BIP-39, Guardian

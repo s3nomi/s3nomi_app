@@ -906,6 +906,36 @@ final Map<String, _HelperContract> _parameterizedHelperContracts = {
     sampleA: () => AppKeys.diagnosticLogEntry(0),
     sampleB: () => AppKeys.diagnosticLogEntry(1),
   ),
+  'btnExportGuardianShareFile': _HelperContract(
+    prefix: 'btn_export_guardian_share_file_',
+    pattern: r'^btn_export_guardian_share_file_\d+$',
+    sampleA: () => AppKeys.btnExportGuardianShareFile(1),
+    sampleB: () => AppKeys.btnExportGuardianShareFile(2),
+  ),
+  'btnPreviewGuardianShareQr': _HelperContract(
+    prefix: 'btn_preview_guardian_share_qr_',
+    pattern: r'^btn_preview_guardian_share_qr_\d+$',
+    sampleA: () => AppKeys.btnPreviewGuardianShareQr(1),
+    sampleB: () => AppKeys.btnPreviewGuardianShareQr(2),
+  ),
+  'tileHeldGuardianShare': _HelperContract(
+    prefix: 'tile_held_guardian_share_',
+    pattern: r'^tile_held_guardian_share_.+$',
+    sampleA: () => AppKeys.tileHeldGuardianShare('a4f90001'),
+    sampleB: () => AppKeys.tileHeldGuardianShare('b7c80002'),
+  ),
+  'btnForwardHeldGuardianShare': _HelperContract(
+    prefix: 'btn_forward_held_guardian_share_',
+    pattern: r'^btn_forward_held_guardian_share_.+$',
+    sampleA: () => AppKeys.btnForwardHeldGuardianShare('a4f90001'),
+    sampleB: () => AppKeys.btnForwardHeldGuardianShare('b7c80002'),
+  ),
+  'btnDeleteHeldGuardianShare': _HelperContract(
+    prefix: 'btn_delete_held_guardian_share_',
+    pattern: r'^btn_delete_held_guardian_share_.+$',
+    sampleA: () => AppKeys.btnDeleteHeldGuardianShare('a4f90001'),
+    sampleB: () => AppKeys.btnDeleteHeldGuardianShare('b7c80002'),
+  ),
 };
 
 /// Strips `#!` shebang, `//` comments, and **nested** `/* /* ... */ */` comments

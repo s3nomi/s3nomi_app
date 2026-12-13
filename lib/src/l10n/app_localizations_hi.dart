@@ -2825,4 +2825,240 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get errorCameraUnavailable =>
       'इस डिवाइस पर कोई कैमरा उपलब्ध नहीं है या ब्राउज़र नीति कैमरा कैप्चर को रोकती है। QR फ़ाइल लोड करें, सेटअप टोकन चिपकाएँ, या 12-अक्षर कोड से पेयर करें।';
+
+  @override
+  String get recoverVaultWithFamilyButton =>
+      'परिवार के साथ वॉल्ट पुनर्प्राप्त करें';
+
+  @override
+  String get helpFamilyMemberRecoverButton =>
+      'परिवार के सदस्य की पुनर्प्राप्ति में मदद करें';
+
+  @override
+  String get guardianRecoverySheetTitle => 'फ़ैमिली गार्जियन वॉल्ट रिकवरी';
+
+  @override
+  String get guardianRecoverySheetSubtitle =>
+      'परिवार के मददगारों के साथ दूरस्थ फ़ोन कॉल से एक्सेस बहाल करें (शून्य यात्रा, मददगार डिवाइस पर शून्य कुंजी उजागर) या ऑफ़लाइन 2 सुरक्षा कार्ड स्कैन करें।';
+
+  @override
+  String get guardianWorkflowPhoneCallTab => 'परिवार से फ़ोन कॉल';
+
+  @override
+  String get guardianWorkflowOfflineScanTab => '2 सुरक्षा कार्ड स्कैन करें';
+
+  @override
+  String get guardianWorkflowHelperSendTab => 'परिवार की मदद करें';
+
+  @override
+  String get guardianPhoneCallStep1Helper =>
+      'वैकल्पिक: पहले अपना मुद्रित शेयर #1 फ्रिज सुरक्षा कार्ड स्कैन या लोड करें ताकि फ़ोन पर केवल 1 पारिवारिक मददगार की आवश्यकता हो।';
+
+  @override
+  String guardianQuorumProgressReadyBadge(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '$required में से $collected शेयर तैयार ✓ (सेट $setCode)';
+  }
+
+  @override
+  String guardianSecondRescueCodePrompt(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '$required में से $collected शेयर प्राप्त ✓ (सेट $setCode) — यह अगला रेस्क्यू कोड अपने अगले मददगार को पढ़कर सुनाएँ:';
+  }
+
+  @override
+  String get guardianScanSafetyCardCameraButton =>
+      'कैमरे से सुरक्षा कार्ड स्कैन करें';
+
+  @override
+  String get guardianLoadSafetyCardFileButton =>
+      'सुरक्षा कार्ड फ़ाइल लोड करें (.s3nomi-guardian / SVG)';
+
+  @override
+  String get guardianManualShareUriLabel => 'या सुरक्षा कार्ड URI चिपकाएँ';
+
+  @override
+  String get guardianStageShareButton => 'सुरक्षा कार्ड जोड़ें';
+
+  @override
+  String get guardianClearStagedSharesButton => 'स्कैन किए गए कार्ड रीसेट करें';
+
+  @override
+  String get guardianGetRescueCodeButton =>
+      '12-अक्षर रेस्क्यू कोड प्राप्त करें';
+
+  @override
+  String guardianPhoneCallCodeInstructions(int seconds) {
+    return 'यह 12-अक्षर कोड $seconds सेकंड के भीतर अपने पारिवारिक मददगार को पढ़कर सुनाएँ। उनका डिवाइस केवल उनका एन्क्रिप्टेड शेयर आगे भेजता है — आपकी वॉल्ट कुंजी कभी उनकी डिवाइस मेमोरी में नहीं जाती।';
+  }
+
+  @override
+  String guardianOfflineScanInstructions(int threshold) {
+    return '100% ऑफ़लाइन बचाव: स्थानीय RAM में अपना वॉल्ट पुनर्निर्मित करने के लिए एक ही सेट (#XXXX) से $threshold सुरक्षा कार्ड स्कैन करें या चुनें।';
+  }
+
+  @override
+  String get guardianOfflineManifestToggleTitle =>
+      'ऑफ़लाइन Autonomi P2P मैनिफ़ेस्ट बचाव (गेटवे ऑफ़लाइन)';
+
+  @override
+  String get guardianOfflineManifestToggleSubtitle =>
+      'S3nomi गेटवे से संपर्क किए बिना संलग्न K_rec-सील्ड .s3nomi-manifest.v3 को सीधे रीड-ओनली आउट-ऑफ़-बैंड P2P रिकवरी में माउंट करें।';
+
+  @override
+  String get guardianHelperSelectHeldShareLabel =>
+      'सहेजा गया पारिवारिक शेयर चुनें';
+
+  @override
+  String get guardianHelperNoHeldSharesHint =>
+      'अभी तक कोई सहेजा गया पारिवारिक शेयर नहीं है — नीचे .s3nomi-guardian फ़ाइल चुनें या सेटिंग्स → सहेजे गए पारिवारिक शेयर में जोड़ें।';
+
+  @override
+  String get guardianHelperPickOneOffShareButton =>
+      '.s3nomi-guardian फ़ाइल चुनें';
+
+  @override
+  String get guardianHelperPairingCodeLabel =>
+      'परिवार के सदस्य का 12-अक्षर रेस्क्यू कोड';
+
+  @override
+  String get guardianHelperPairingCodeHint => 'K7M4-9R2W-T8X3';
+
+  @override
+  String get guardianHelperSendShareButton =>
+      'SAS सत्यापित करें और एन्क्रिप्टेड शेयर भेजें';
+
+  @override
+  String get guardianHelperShareSentSuccess =>
+      'X-Wing से सील किया गया एन्क्रिप्टेड गार्जियन शेयर भेजा गया! किसी भी पारिवारिक वॉल्ट कुंजी ने इस डिवाइस को नहीं छुआ।';
+
+  @override
+  String get stolenDeviceRotationBannerTitle =>
+      'क्या आपका पुराना डिवाइस चोरी हो गया था?';
+
+  @override
+  String get stolenDeviceRotationBannerBody =>
+      'अपनी वॉल्ट कुंजी सुरक्षित रखते हुए एक क्लिक में गेटवे पर अपने पुराने डिवाइस के S3 क्रेडेंशियल निष्क्रिय करें, फिर किसी भी चोरी हुए फ्रिज कार्ड को निरस्त करने के लिए एक नया 2-में-से-3 फ़ैमिली सेफ़्टी नेट बनाएँ।';
+
+  @override
+  String get deactivateStolenDeviceButton =>
+      'पुराने डिवाइस की एक्सेस निष्क्रिय करें';
+
+  @override
+  String get stolenDeviceRotatedSupersedePrompt =>
+      'पुराने डिवाइस की S3 एक्सेस निष्क्रिय हो गई! यदि कहा जाए तो अपनी स्थानीय प्रोफ़ाइल पुनः सील करें, और अपने पुराने कार्ड निरस्त करने के लिए अभी नया 2-में-से-3 फ़ैमिली सेफ़्टी नेट बनाएँ।';
+
+  @override
+  String get mintSupersedingGuardianSetButton =>
+      'नया 2-में-से-3 सेफ़्टी नेट बनाएँ';
+
+  @override
+  String get familySafetyNetSectionTitle =>
+      'फ़ैमिली सेफ़्टी नेट (शून्य-कस्टडी शमीर रिकवरी)';
+
+  @override
+  String get familySafetyNetSectionSubtitle =>
+      'एक एन्क्रिप्टेड रिकवरी कैप्सूल को 2-में-से-3 (ग्रैंडपैरेंट प्रीसेट) या अधिकतम 5 कार्डों में विभाजित करें। कोई भी एकल कार्ड आपका खाता नाम, बकेट या कुंजियाँ उजागर नहीं करता।';
+
+  @override
+  String get setUpFamilySafetyNetButton =>
+      'फ़ैमिली सेफ़्टी नेट सेट अप करें (2-में-से-3)';
+
+  @override
+  String get guardianWizardTitle => 'फ़ैमिली सेफ़्टी नेट सेट अप करें';
+
+  @override
+  String get guardianQuorumPresetLabel =>
+      'रिकवरी कोरम (कुल कार्डों में से आवश्यक कार्ड)';
+
+  @override
+  String get guardianQuorumPresetGrandparent2of3 =>
+      '2-में-से-3 कार्ड — ग्रैंडपैरेंट प्रीसेट (अनुशंसित)';
+
+  @override
+  String guardianQuorumPresetOption(int threshold, int total) {
+    return '$total-में-से-$threshold कार्ड';
+  }
+
+  @override
+  String get guardianIncludeManifestToggleTitle =>
+      'एन्क्रिप्टेड P2P मैनिफ़ेस्ट स्नैपशॉट संलग्न करें (.s3nomi-guardian-kit)';
+
+  @override
+  String get guardianIncludeManifestToggleSubtitle =>
+      'आपके वर्तमान Autonomi DataMap निर्देशांकों को K_rec के अंतर्गत एक नए नॉन्स के साथ सील करता है ताकि गेटवे ऑफ़लाइन होने पर भी परिवार सीधे Autonomi से फ़ाइलें पुनर्प्राप्त कर सके।';
+
+  @override
+  String get guardianMintCardsButton => 'पारिवारिक सुरक्षा कार्ड बनाएँ';
+
+  @override
+  String guardianMintedSetHeader(String setBadge, int threshold, int total) {
+    return 'फ़ैमिली सेफ़्टी नेट तैयार — सेट $setBadge ($total-में-से-$threshold)';
+  }
+
+  @override
+  String get guardianShare1FridgeRoleTitle =>
+      'कार्ड #1 — फ्रिज / बाइंडर सुरक्षा कार्ड (प्रिंट करने योग्य 21:1 SVG)';
+
+  @override
+  String get guardianShare1FridgeRoleSubtitle =>
+      'प्रिंट करें और घर पर रखें। इसमें कोई पठनीय खाता नाम, बकेट या कुंजी नहीं है — आकस्मिक आगंतुकों से सुरक्षित।';
+
+  @override
+  String get guardianShare2PrimaryHelperTitle =>
+      'कार्ड #2 — प्राथमिक पारिवारिक मददगार (पोता-पोती / रिश्तेदार)';
+
+  @override
+  String get guardianShare3BackupHelperTitle =>
+      'कार्ड #3 — बैकअप मददगार / एस्टेट दस्तावेज़';
+
+  @override
+  String guardianShareExtraHelperTitle(int index) {
+    return 'कार्ड #$index — अतिरिक्त पारिवारिक मददगार';
+  }
+
+  @override
+  String get guardianExportPrintableFridgeSvgButton =>
+      'प्रिंट करने योग्य फ्रिज सुरक्षा शीट सहेजें (.svg)';
+
+  @override
+  String guardianExportHelperShareFileButton(int index) {
+    return 'कार्ड #$index फ़ाइल निर्यात करें';
+  }
+
+  @override
+  String guardianPreviewShareQrButton(int index) {
+    return 'कार्ड #$index QR दिखाएँ';
+  }
+
+  @override
+  String get familySharesHeldSectionTitle =>
+      'रिश्तेदारों के लिए सहेजे गए पारिवारिक शेयर';
+
+  @override
+  String get familySharesHeldSectionSubtitle =>
+      'परिवार के सदस्यों के अपारदर्शी .s3nomi-guardian कार्ड 0600 स्थानीय स्टोरेज में केवल उपनाम और सेट #XXXX के लेबल के साथ सहेजें।';
+
+  @override
+  String get heldGuardianNicknameLabel => 'रिश्तेदार का उपनाम (उदा. दादी रोज़)';
+
+  @override
+  String get importHeldGuardianShareButton =>
+      'रिश्तेदार का .s3nomi-guardian कार्ड सहेजें';
+
+  @override
+  String heldGuardianShareCardSubtitle(
+    String setBadge,
+    int shareIndex,
+    int total,
+    int threshold,
+  ) {
+    return 'सेट $setBadge • कार्ड #$shareIndex / $total ($total-में-से-$threshold)';
+  }
 }

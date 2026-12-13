@@ -2,9 +2,9 @@ use super::config::{
     validate_bucket_name, AccountNoticeItem, AppColorPreset, AppDesignSystem,
     AppScreenLayoutPreference, AppScreenMode, AppThemeMode, BucketVaultStatus,
     BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig,
-    ExportedRecoveryKitBundle, GuardianQuorumProgress, ObjectPathEncryptionMode,
-    PairingConsumeOutcome, StartedPairingCodeInfo, UnlockedProfileSummary, UpdateCheckReport,
-    VaultUnlockPosture,
+    ExportedRecoveryKitBundle, GuardianQuorumProgress, HeldGuardianShareInfo,
+    MintedGuardianSetSummary, ObjectPathEncryptionMode, PairingConsumeOutcome,
+    StartedPairingCodeInfo, UnlockedProfileSummary, UpdateCheckReport, VaultUnlockPosture,
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
@@ -14,7 +14,7 @@ use super::metrics::{
     parse_metrics_response_for_tenant, ConnectionStatus, ObjectMetadata, S3FolderListing,
     StorageQuotaInfo,
 };
-use super::oob_recovery::RecoveryManifestExportResult;
+use super::oob_recovery::{OfflineManifestRecoverySummary, RecoveryManifestExportResult};
 use super::transfers::{for_each_gateway_object_page, GatewayListSource};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::fs_security::validate_downloads_dir_path;
@@ -314,6 +314,271 @@ impl PairingRelayHandle {
     pub fn close(&self) {
         let taken = {
             let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        drop(taken);
+    }
+}
+
+struct MintedGuardianSetInternal {
+    minted: crate::guardian_recovery::MintedGuardianSetV1,
+    sealed_manifest_bytes: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl Zeroize for MintedGuardianSetInternal {
+    fn zeroize(&mut self) {
+        self.minted.zeroize();
+        if let Some(mut manifest) = self.sealed_manifest_bytes.take() {
+            manifest.zeroize();
+        }
+    }
+}
+
+impl Drop for MintedGuardianSetInternal {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for MintedGuardianSetInternal {}
+
+/// Opaque handle holding a freshly minted `T`-of-`N` `S3G\x01` Family Guardian share set (and
+/// optional `K_rec`-sealed `.s3nomi-manifest.v3` snapshot) strictly inside `ZeroizeOnDrop` Rust
+/// memory so shares and `K_rec` never enter the Dart GC heap (`40.2`).
+#[flutter_rust_bridge::frb(opaque)]
+pub struct MintedGuardianSetHandle {
+    inner: Mutex<Option<MintedGuardianSetInternal>>,
+    summary: MintedGuardianSetSummary,
+}
+
+impl Zeroize for MintedGuardianSetHandle {
+    fn zeroize(&mut self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(mut internal) = guard.take() {
+                internal.zeroize();
+            }
+        }
+        self.summary.set_badge.zeroize();
+        self.summary.threshold = 0;
+        self.summary.total = 0;
+        self.summary.includes_manifest_snapshot = false;
+        self.summary.manifest_object_count = 0;
+    }
+}
+
+impl Drop for MintedGuardianSetHandle {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for MintedGuardianSetHandle {}
+
+impl std::fmt::Debug for MintedGuardianSetHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MintedGuardianSetHandle")
+            .field("summary", &self.summary)
+            .field(
+                "active",
+                &self.inner.lock().ok().is_some_and(|g| g.is_some()),
+            )
+            .finish()
+    }
+}
+
+impl MintedGuardianSetHandle {
+    fn with_card_and_manifest<T>(
+        &self,
+        share_index: u8,
+        f: impl FnOnce(
+            &crate::guardian_recovery::GuardianShareCardV1,
+            Option<&[u8]>,
+        ) -> Result<T, S3nomiError>,
+    ) -> Result<T, S3nomiError> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref internal) = *guard else {
+            return Err(S3nomiError::guardian_share_corrupt(
+                "Minted guardian set handle has already been closed or scrubbed",
+            ));
+        };
+        let card = internal
+            .minted
+            .shares
+            .iter()
+            .find(|c| c.share_index == share_index)
+            .ok_or_else(|| {
+                S3nomiError::guardian_share_corrupt(format!(
+                    "Guardian share index #{share_index} not found in set {} (expected 1..={})",
+                    internal.minted.set_badge, internal.minted.total
+                ))
+            })?;
+        let manifest_slice = internal.sealed_manifest_bytes.as_deref().map(Vec::as_slice);
+        f(card, manifest_slice)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn summary(&self) -> MintedGuardianSetSummary {
+        self.summary.clone()
+    }
+
+    /// Renders a printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet for `share_index` (`1..=total`)
+    /// containing zero plaintext `tid`, `bkt`, `ep`, `ak`, `sk`, or `vk` (`40.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn render_share_fridge_safety_sheet_svg(
+        &self,
+        share_index: u8,
+    ) -> Result<String, S3nomiError> {
+        self.with_card_and_manifest(share_index, |card, _| {
+            crate::guardian_recovery::render_guardian_fridge_sheet_svg(card)
+        })
+    }
+
+    /// Renders a compact `21:1` inline SVG QR code for `share_index` (`1..=total`) (`40.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn render_share_qr_svg(&self, share_index: u8) -> Result<String, S3nomiError> {
+        self.with_card_and_manifest(share_index, |card, _| {
+            let mut svg_guard = crate::claim_pairing::render_claim_qr_svg(
+                &card.qr_uri,
+                &format!(
+                    "S3nomi Guardian {} Share {}/{}",
+                    card.set_badge, card.share_index, card.total
+                ),
+            )?;
+            Ok(std::mem::take(&mut *svg_guard))
+        })
+    }
+
+    /// Exports `share_index` (`1..=total`) either as `.s3nomi-guardian-kit` JSON (when
+    /// `include_manifest_if_available` is `true` and a `K_rec`-sealed manifest was minted) or as
+    /// a raw `S3G\x01` `.s3nomi-guardian` binary frame (`40.2`).
+    pub fn export_share_file_bytes(
+        &self,
+        share_index: u8,
+        include_manifest_if_available: bool,
+    ) -> Result<Vec<u8>, S3nomiError> {
+        self.with_card_and_manifest(share_index, |card, opt_manifest| {
+            if include_manifest_if_available {
+                if let Some(sm) = opt_manifest {
+                    let kit =
+                        crate::guardian_recovery::GuardianKitFileV1::from_card_and_optional_manifest(
+                            card,
+                            Some(sm),
+                        )?;
+                    let mut json_bytes = kit.to_json_bytes()?;
+                    return Ok(std::mem::take(&mut *json_bytes));
+                }
+            }
+            Ok(card.wire.clone())
+        })
+    }
+
+    /// Writes `share_index`'s printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet atomically
+    /// to `target_path` with `0600` `O_NOFOLLOW` protections (`AtomicPartFile`, `sync_all`) (`40.2`).
+    pub fn save_share_fridge_safety_sheet_svg_to_path(
+        &self,
+        share_index: u8,
+        target_path: String,
+        overwrite: bool,
+    ) -> Result<String, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (share_index, target_path, overwrite);
+            Err(S3nomiError::internal(
+                "Local guardian safety sheet file export is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Write;
+            let trimmed = target_path.trim();
+            if trimmed.is_empty() {
+                return Err(S3nomiError::filesystem_security(
+                    "Guardian safety sheet destination path cannot be empty",
+                ));
+            }
+            let svg = Zeroizing::new(self.render_share_fridge_safety_sheet_svg(share_index)?);
+            let resolved_target =
+                crate::fs_security::validate_and_prepare_download_target(trimmed, overwrite)?;
+            let file_path = std::path::Path::new(trimmed);
+            let parent_dir = resolved_target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut part_file =
+                crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
+            part_file
+                .file_mut()?
+                .write_all(svg.as_bytes())
+                .map_err(|e| {
+                    S3nomiError::filesystem_security(format!(
+                        "Failed writing guardian safety sheet '{}': {e}",
+                        resolved_target.display()
+                    ))
+                })?;
+            part_file.sync_and_close()?;
+            part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            Ok(resolved_target.to_string_lossy().to_string())
+        }
+    }
+
+    /// Writes `share_index` (`1..=total`) atomically to `target_path` with `0600` `O_NOFOLLOW`
+    /// protections (`AtomicPartFile`, `sync_all`) (`40.2`).
+    pub fn save_share_file_to_path(
+        &self,
+        share_index: u8,
+        target_path: String,
+        include_manifest_if_available: bool,
+        overwrite: bool,
+    ) -> Result<String, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                share_index,
+                target_path,
+                include_manifest_if_available,
+                overwrite,
+            );
+            Err(S3nomiError::internal(
+                "Local guardian share file export is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Write;
+            let trimmed = target_path.trim();
+            if trimmed.is_empty() {
+                return Err(S3nomiError::filesystem_security(
+                    "Guardian share destination path cannot be empty",
+                ));
+            }
+            let bytes = Zeroizing::new(
+                self.export_share_file_bytes(share_index, include_manifest_if_available)?,
+            );
+            let resolved_target =
+                crate::fs_security::validate_and_prepare_download_target(trimmed, overwrite)?;
+            let file_path = std::path::Path::new(trimmed);
+            let parent_dir = resolved_target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut part_file =
+                crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
+            part_file.file_mut()?.write_all(&bytes).map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed writing guardian share file '{}': {e}",
+                    resolved_target.display()
+                ))
+            })?;
+            part_file.sync_and_close()?;
+            part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            Ok(resolved_target.to_string_lossy().to_string())
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn close(&self) {
+        let taken = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
         };
         drop(taken);
@@ -3080,6 +3345,7 @@ impl S3nomiSession {
                     unlocked_profile: Some(summary),
                     guardian_quorum_progress: None,
                     reseal_profile_recommended: was_sealed_profile,
+                    has_pending_offline_manifest: false,
                 }))
             }
             crate::claim_pairing::ParsedClaimOrPairingPayloadV1::GuardianShare {
@@ -3133,6 +3399,263 @@ impl S3nomiSession {
             .staged_guardian_quorum_progress()
     }
 
+    /// Mints a `T`-of-`N` `S3G\x01` Family Guardian share set (`2 <= threshold <= total <= 5`)
+    /// inside an opaque `ZeroizeOnDrop` [`MintedGuardianSetHandle`] without exposing `K_rec`,
+    /// share coordinates, or vault secrets across FFI (`40.2`).
+    pub fn mint_family_guardian_set(
+        &self,
+        threshold: u8,
+        total: u8,
+        include_manifest_snapshot: bool,
+    ) -> Result<(MintedGuardianSetHandle, MintedGuardianSetSummary), S3nomiError> {
+        crate::guardian_recovery::validate_guardian_quorum(threshold, total)?;
+
+        let (endpoint, tenant, active_bucket, access_key, mut secret_key, path_mode, http_client) = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Minting Family Guardian shares")?;
+            let cfg = inner.vault_auth.config();
+            let cur_bkt = inner.catalog.current_bucket().trim();
+            let active_bucket = if cur_bkt.is_empty() {
+                normalize_bucket_name(&cfg.bucket).to_string()
+            } else {
+                normalize_bucket_name(cur_bkt).to_string()
+            };
+            (
+                cfg.endpoint.trim().to_string(),
+                cfg.tenant.trim().to_string(),
+                active_bucket,
+                cfg.access_key.trim().to_string(),
+                Zeroizing::new(cfg.secret_key.clone()),
+                inner.vault_auth.path_mode(),
+                inner
+                    .vault_auth
+                    .clone_http_client_for_bucket(if cur_bkt.is_empty() {
+                        cfg.bucket.trim()
+                    } else {
+                        cur_bkt
+                    }),
+            )
+        };
+
+        if endpoint.is_empty() {
+            return Err(S3nomiError::invalid_endpoint(
+                "Endpoint is required to mint Family Guardian shares",
+            ));
+        }
+        ensure_endpoint_secure_transport(&endpoint)?;
+        if tenant.is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required to mint Family Guardian shares",
+            ));
+        }
+        validate_tenant_name(&tenant)?;
+        if active_bucket.is_empty() {
+            return Err(S3nomiError::invalid_bucket_name(
+                "Select an active bucket before minting Family Guardian shares",
+            ));
+        }
+        validate_bucket_name(&active_bucket)?;
+        if access_key.is_empty() || secret_key.trim().is_empty() {
+            return Err(S3nomiError::auth_failed(
+                "Access Key ID and Secret Access Key are required to mint Family Guardian shares",
+            ));
+        }
+        validate_s3_credential_pair(&access_key, &secret_key)?;
+
+        let master_key = Zeroizing::new(self.derive_vault_key()?);
+        let claim = crate::guardian_recovery::GuardianClaimPayloadV1 {
+            endpoint,
+            tenant,
+            bucket: active_bucket.clone(),
+            access_key,
+            secret_key: std::mem::take(&mut *secret_key),
+            vault_key: *master_key,
+            path_mode: match path_mode {
+                ProfilePathMode::Siv => crate::guardian_recovery::GuardianPathMode::Siv,
+                ProfilePathMode::Cleartext => crate::guardian_recovery::GuardianPathMode::Cleartext,
+            },
+        };
+        let minted = crate::guardian_recovery::mint_guardian_share_set(&claim, threshold, total)?;
+        drop(claim);
+
+        let (sealed_manifest_bytes, manifest_object_count) = if include_manifest_snapshot {
+            let (inner_manifest_raw, export_summary) =
+                crate::transfer_engine::export_remote_bucket_manifest_to_bytes_with_siv_decode(
+                    &http_client,
+                    &active_bucket,
+                    &crate::s3_client::ManifestQueryOptions::default(),
+                    crate::transfer_engine::ManifestArchiveFormat::SealedV3,
+                    Some(*master_key),
+                    path_mode == ProfilePathMode::Siv,
+                )?;
+            let inner_manifest = Zeroizing::new(inner_manifest_raw);
+            let sealed = Zeroizing::new(crate::guardian_recovery::seal_manifest_for_guardian_set(
+                &minted.k_rec,
+                &inner_manifest,
+            )?);
+            drop(inner_manifest);
+            (Some(sealed), export_summary.exported_entries as u64)
+        } else {
+            (None, 0)
+        };
+
+        let summary = MintedGuardianSetSummary {
+            set_badge: minted.set_badge.clone(),
+            threshold: minted.threshold,
+            total: minted.total,
+            includes_manifest_snapshot: sealed_manifest_bytes.is_some(),
+            manifest_object_count,
+        };
+        let handle = MintedGuardianSetHandle {
+            inner: Mutex::new(Some(MintedGuardianSetInternal {
+                minted,
+                sealed_manifest_bytes,
+            })),
+            summary: summary.clone(),
+        };
+        Ok((handle, summary))
+    }
+
+    /// Mounts a previously unsealed Guardian offline manifest snapshot (stashed in `ZeroizeOnDrop`
+    /// RAM when `stage_guardian_share_or_unlock` or `poll_and_apply_pairing_code` combined a
+    /// `.s3nomi-guardian-kit` quorum) into Read-Only Out-of-Band Autonomi P2P Recovery (`40.2`).
+    pub fn mount_pending_guardian_offline_manifest(
+        &self,
+        raw_ciphertext_only: bool,
+    ) -> Result<OfflineManifestRecoverySummary, S3nomiError> {
+        let (mut manifest_bytes, bucket, tenant, derived_key, path_mode) = {
+            let mut inner = self.write_inner();
+            let manifest_bytes = inner
+                .vault_auth
+                .take_pending_unsealed_guardian_manifest()
+                .ok_or_else(|| {
+                    S3nomiError::not_found(
+                        "No pending Guardian offline manifest snapshot is available to mount",
+                    )
+                })?;
+            let derived_key =
+                Zeroizing::new(inner.vault_auth.cached_derived_key().ok_or_else(|| {
+                    S3nomiError::missing_vault_key(
+                        "Session vault key is required to mount pending Guardian offline manifest",
+                    )
+                })?);
+            let cfg = inner.vault_auth.config();
+            let cur_bkt = inner.catalog.current_bucket().trim();
+            let bucket = if cur_bkt.is_empty() {
+                cfg.bucket.trim().to_string()
+            } else {
+                cur_bkt.to_string()
+            };
+            let tenant = cfg.tenant.trim().to_string();
+            let path_mode = inner.vault_auth.path_mode();
+            (manifest_bytes, bucket, tenant, derived_key, path_mode)
+        };
+        let raw_bytes = std::mem::take(&mut *manifest_bytes);
+        self.mount_offline_manifest_recovery_with_prederived_key_from_bytes(
+            raw_bytes,
+            bucket,
+            tenant,
+            *derived_key,
+            Some(path_mode),
+            raw_ciphertext_only,
+        )
+    }
+
+    /// Scrubs and zeroizes any unmounted Guardian offline manifest snapshot stashed in session RAM
+    /// (called once live `verify_and_connect()` succeeds) (`40.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn clear_pending_guardian_offline_manifest(&self) {
+        self.write_inner()
+            .vault_auth
+            .clear_pending_guardian_offline_manifest();
+    }
+
+    /// Returns `true` when an unsealed Guardian offline manifest snapshot is waiting in session RAM (`40.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn has_pending_guardian_offline_manifest(&self) -> bool {
+        self.read_inner()
+            .vault_auth
+            .has_pending_unsealed_guardian_manifest()
+    }
+
+    /// Forwards an opaque held Guardian share from the local `0600` `O_NOFOLLOW` drawer to a
+    /// remote `SLOT4-SAS4-PIN4` `X-Wing` pairing slot without reconstructing `K_rec` or exposing
+    /// vault secrets in helper RAM or Dart heap (`40.2`).
+    pub fn forward_held_guardian_share_to_pairing_code(
+        &self,
+        share_id: String,
+        pairing_code: String,
+        site_origin: Option<String>,
+        custom_dir: Option<String>,
+    ) -> Result<(), S3nomiError> {
+        let valid_id = crate::fs_security::validate_held_guardian_share_id(&share_id)?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (valid_id, pairing_code, site_origin, custom_dir);
+            Err(S3nomiError::internal(
+                "Local held guardian shares drawer is unavailable in browser WASM; use forwardGuardianShareBytesToPairingCode",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let code_guard = Zeroizing::new(pairing_code);
+            let record_bytes = crate::fs_security::read_held_guardian_share_record(
+                valid_id,
+                custom_dir.as_deref(),
+            )?;
+            let decoded = decode_held_guardian_record_bytes(valid_id, record_bytes)?;
+            let mut card = decoded.card;
+            let mut manifest_bytes = decoded.manifest_bytes;
+            let origin = resolve_pairing_site_origin(site_origin.as_deref());
+            let allow_roots = self.allow_enterprise_os_roots();
+            let res = seal_verified_guardian_card_to_pairing_code(
+                origin,
+                &code_guard,
+                &card,
+                manifest_bytes.as_deref().map(Vec::as_slice),
+                allow_roots,
+            );
+            card.zeroize();
+            if let Some(mut m) = manifest_bytes.take() {
+                m.zeroize();
+            }
+            res
+        }
+    }
+
+    /// Forwards uploaded/picked `.s3nomi-guardian`, `.s3nomi-guardian-kit`, URI, or SVG bytes to a
+    /// remote `SLOT4-SAS4-PIN4` `X-Wing` pairing slot without reconstructing `K_rec` or exposing
+    /// vault secrets in helper RAM (`40.2`).
+    pub fn forward_guardian_share_bytes_to_pairing_code(
+        &self,
+        raw_share_or_kit_bytes: Vec<u8>,
+        pairing_code: String,
+        site_origin: Option<String>,
+    ) -> Result<(), S3nomiError> {
+        let mut raw_guard = Zeroizing::new(raw_share_or_kit_bytes);
+        let code_guard = Zeroizing::new(pairing_code);
+        let decoded_res = decode_guardian_share_or_kit_or_svg_input(&raw_guard);
+        raw_guard.zeroize();
+        let (mut card, opt_manifest) = decoded_res?;
+        let mut manifest_guard = opt_manifest.filter(|m| !m.is_empty()).map(Zeroizing::new);
+        let origin = resolve_pairing_site_origin(site_origin.as_deref());
+        let allow_roots = self.allow_enterprise_os_roots();
+        let res = seal_verified_guardian_card_to_pairing_code(
+            origin,
+            &code_guard,
+            &card,
+            manifest_guard.as_deref().map(Vec::as_slice),
+            allow_roots,
+        );
+        card.zeroize();
+        if let Some(mut m) = manifest_guard.take() {
+            m.zeroize();
+        }
+        res
+    }
+
     fn stage_verified_guardian_card_or_unlock(
         &self,
         card: crate::guardian_recovery::GuardianShareCardV1,
@@ -3151,21 +3674,23 @@ impl S3nomiSession {
                     unlocked_profile: None,
                     guardian_quorum_progress: Some(progress),
                     reseal_profile_recommended: false,
+                    has_pending_offline_manifest: false,
                 })
             }
             crate::session_core::StagedGuardianShareStatus::ReadyToCombine {
                 cards,
-                mut manifest,
+                manifest,
                 progress,
             } => {
-                if let Some(mut m) = manifest.take() {
-                    m.zeroize();
-                }
-                let summary = self.combine_and_install_guardian_cards(cards, posture)?;
+                let (summary, has_pending_offline_manifest) = self
+                    .combine_and_install_guardian_cards_with_optional_manifest(
+                        cards, manifest, posture,
+                    )?;
                 Ok(PairingConsumeOutcome {
                     unlocked_profile: Some(summary),
                     guardian_quorum_progress: Some(progress),
                     reseal_profile_recommended: false,
+                    has_pending_offline_manifest,
                 })
             }
         }
@@ -3505,9 +4030,19 @@ impl S3nomiSession {
 
     fn combine_and_install_guardian_cards(
         &self,
-        mut cards: Vec<crate::guardian_recovery::GuardianShareCardV1>,
+        cards: Vec<crate::guardian_recovery::GuardianShareCardV1>,
         posture: VaultUnlockPosture,
     ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        self.combine_and_install_guardian_cards_with_optional_manifest(cards, None, posture)
+            .map(|(summary, _)| summary)
+    }
+
+    fn combine_and_install_guardian_cards_with_optional_manifest(
+        &self,
+        mut cards: Vec<crate::guardian_recovery::GuardianShareCardV1>,
+        mut sealed_manifest: Option<Zeroizing<Vec<u8>>>,
+        posture: VaultUnlockPosture,
+    ) -> Result<(UnlockedProfileSummary, bool), S3nomiError> {
         let combine_res = crate::guardian_recovery::combine_guardian_shares(&cards);
         for card in &mut cards {
             card.zeroize();
@@ -3515,9 +4050,29 @@ impl S3nomiSession {
         cards.clear();
         drop(cards);
 
-        let (mut claim, mut k_rec) = combine_res?;
-        k_rec.zeroize();
-        drop(k_rec);
+        let (mut claim, mut k_rec) = match combine_res {
+            Ok(pair) => pair,
+            Err(e) => {
+                if let Some(mut m) = sealed_manifest.take() {
+                    m.zeroize();
+                }
+                return Err(e);
+            }
+        };
+
+        let unsealed_manifest = if let Some(mut sealed) = sealed_manifest.take() {
+            let unseal_res =
+                crate::guardian_recovery::unseal_manifest_from_guardian_set(&k_rec, &sealed);
+            sealed.zeroize();
+            drop(sealed);
+            k_rec.zeroize();
+            drop(k_rec);
+            Some(unseal_res?)
+        } else {
+            k_rec.zeroize();
+            drop(k_rec);
+            None
+        };
 
         let master_key = Zeroizing::new(claim.vault_key);
         let path_mode = match claim.path_mode {
@@ -3534,7 +4089,7 @@ impl S3nomiSession {
         };
         drop(claim);
 
-        Ok(self.install_unlocked_profile_into_session(
+        let summary = self.install_unlocked_profile_into_session(
             cfg,
             *master_key,
             None,
@@ -3543,7 +4098,21 @@ impl S3nomiSession {
             false,
             false,
             false,
-        ))
+        );
+
+        let has_pending_offline_manifest = if let Some(unsealed) = unsealed_manifest {
+            let non_empty = !unsealed.is_empty();
+            if non_empty {
+                self.write_inner()
+                    .vault_auth
+                    .set_pending_unsealed_guardian_manifest(Some(unsealed));
+            }
+            non_empty
+        } else {
+            false
+        };
+
+        Ok((summary, has_pending_offline_manifest))
     }
 
     /// Exports the session's Complete Recovery Kit (`kit_json`, `setup_token`, `claim_qr_uri`,
@@ -4072,6 +4641,316 @@ fn probe_conn_kit_no_existing_canary(
     Ok(())
 }
 
+fn resolve_pairing_site_origin(site_origin: Option<&str>) -> &str {
+    site_origin
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::claim_pairing::DEFAULT_PAIRING_SITE_ORIGIN)
+}
+
+fn seal_verified_guardian_card_to_pairing_code(
+    site_origin: &str,
+    code_12: &str,
+    card: &crate::guardian_recovery::GuardianShareCardV1,
+    manifest_bytes: Option<&[u8]>,
+    allow_enterprise_os_roots: bool,
+) -> Result<(), S3nomiError> {
+    let parsed = crate::claim_pairing::ParsedClaimOrPairingPayloadV1::from_guardian_share(
+        card,
+        manifest_bytes,
+    )?;
+    crate::claim_pairing::seal_claim_or_guardian_to_pairing_code(
+        site_origin,
+        code_12,
+        &parsed,
+        allow_enterprise_os_roots,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const HELD_GUARDIAN_RECORD_VERSION_V1: u8 = 1;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(deny_unknown_fields)]
+struct HeldGuardianRecordV1 {
+    v: u8,
+    nickname: String,
+    saved_at_unix: u64,
+    share_b64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed_manifest_b64: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compute_held_guardian_share_id(set_id: &[u8; 16], share_index: u8) -> String {
+    let mut input = [0u8; 17];
+    input[..16].copy_from_slice(set_id);
+    input[16] = share_index;
+    let digest = blake3::derive_key("s3nomi-held-share-id-v1", &input);
+    hex::encode(&digest[..8])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct DecodedHeldGuardianRecord {
+    info: HeldGuardianShareInfo,
+    card: crate::guardian_recovery::GuardianShareCardV1,
+    manifest_bytes: Option<Zeroizing<Vec<u8>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn decode_held_guardian_record_bytes(
+    expected_share_id: &str,
+    raw_bytes: Zeroizing<Vec<u8>>,
+) -> Result<DecodedHeldGuardianRecord, S3nomiError> {
+    let mut rec: HeldGuardianRecordV1 = serde_json::from_slice(&raw_bytes).map_err(|_| {
+        S3nomiError::guardian_share_corrupt(
+            "Held guardian share record is malformed JSON or contains unknown fields",
+        )
+    })?;
+    if rec.v != HELD_GUARDIAN_RECORD_VERSION_V1 {
+        return Err(S3nomiError::guardian_share_corrupt(format!(
+            "Unsupported held guardian record version {} (expected {HELD_GUARDIAN_RECORD_VERSION_V1})",
+            rec.v
+        )));
+    }
+    let clean_nickname = crate::fs_security::validate_held_guardian_nickname(&rec.nickname)?;
+    let share_wire = crate::share_links::decode_base64url_nopad_bounded(
+        rec.share_b64.trim(),
+        crate::guardian_recovery::GUARDIAN_MAX_FRAME_BYTES,
+    )
+    .map_err(|_| {
+        S3nomiError::guardian_share_corrupt(
+            "Malformed base64url share_b64 in held guardian share record",
+        )
+    })?;
+    if !share_wire.starts_with(&crate::guardian_recovery::GUARDIAN_SHARE_MAGIC_V1) {
+        return Err(S3nomiError::guardian_share_corrupt(
+            "Held guardian share record must contain raw S3G\\x01 frame bytes",
+        ));
+    }
+    let card = crate::guardian_recovery::decode_guardian_share_input(&share_wire)?;
+    let computed_id = compute_held_guardian_share_id(&card.set_id, card.share_index);
+    if computed_id != expected_share_id {
+        return Err(S3nomiError::guardian_share_corrupt(
+            "Held guardian share_id does not match embedded S3G\\x01 frame",
+        ));
+    }
+
+    let max_manifest = crate::guardian_recovery::MAX_GUARDIAN_MANIFEST_BYTES
+        + crate::crypto_v3::ENVELOPE_HEADER_LEN
+        + 256;
+    let manifest_bytes = match rec.sealed_manifest_b64.as_deref() {
+        Some(raw_b64) => {
+            let decoded =
+                crate::share_links::decode_base64url_nopad_bounded(raw_b64.trim(), max_manifest)
+                    .map_err(|_| {
+                        S3nomiError::guardian_share_corrupt(
+                            "Malformed base64url sealed_manifest_b64 in held guardian share record",
+                        )
+                    })?;
+            if decoded.len() < crate::crypto_v3::ENVELOPE_OVERHEAD_LEN
+                || decoded[0..4] != crate::crypto_v3::ENVELOPE_MAGIC_V3
+            {
+                return Err(S3nomiError::guardian_share_corrupt(
+                    "Held guardian share record sealed_manifest_b64 lacks valid S3N\\x03 envelope",
+                ));
+            }
+            Some(decoded)
+        }
+        None => None,
+    };
+
+    let info = HeldGuardianShareInfo {
+        share_id: computed_id,
+        nickname: clean_nickname,
+        set_badge: card.set_badge.clone(),
+        share_index: card.share_index,
+        threshold: card.threshold,
+        total: card.total,
+        has_manifest_snapshot: manifest_bytes.is_some(),
+        saved_at_unix: rec.saved_at_unix,
+    };
+    rec.zeroize();
+    Ok(DecodedHeldGuardianRecord {
+        info,
+        card,
+        manifest_bytes,
+    })
+}
+
+/// Lists non-secret metadata for all opaque `S3G\x01` Family Guardian shares stored in the helper's
+/// `0600` `O_NOFOLLOW` `"Family Shares Held"` drawer (`40.2`).
+pub fn list_held_guardian_shares(
+    custom_dir: Option<String>,
+) -> Result<Vec<HeldGuardianShareInfo>, S3nomiError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = custom_dir;
+        Ok(Vec::new())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let share_ids = crate::fs_security::list_held_guardian_share_ids(custom_dir.as_deref())?;
+        let mut items = Vec::with_capacity(share_ids.len());
+        for share_id in share_ids {
+            let raw_bytes = crate::fs_security::read_held_guardian_share_record(
+                &share_id,
+                custom_dir.as_deref(),
+            )?;
+            let mut decoded = decode_held_guardian_record_bytes(&share_id, raw_bytes)?;
+            decoded.card.zeroize();
+            if let Some(mut m) = decoded.manifest_bytes.take() {
+                m.zeroize();
+            }
+            items.push(decoded.info);
+        }
+        items.sort_by(|a, b| {
+            b.saved_at_unix
+                .cmp(&a.saved_at_unix)
+                .then_with(|| a.nickname.cmp(&b.nickname))
+                .then_with(|| a.share_id.cmp(&b.share_id))
+        });
+        Ok(items)
+    }
+}
+
+/// Verifies `share_mac` and stores an opaque `S3G\x01` Family Guardian share (or `.s3nomi-guardian-kit`)
+/// into the local `0600` `O_NOFOLLOW` `"Family Shares Held"` drawer without combining shares or
+/// decrypting any vault secrets (`40.2`).
+pub fn save_held_guardian_share_bytes(
+    nickname: String,
+    raw_share_or_kit_bytes: Vec<u8>,
+    custom_dir: Option<String>,
+) -> Result<HeldGuardianShareInfo, S3nomiError> {
+    let mut raw_guard = Zeroizing::new(raw_share_or_kit_bytes);
+    let clean_nickname = crate::fs_security::validate_held_guardian_nickname(&nickname)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        raw_guard.zeroize();
+        let _ = (clean_nickname, custom_dir);
+        Err(S3nomiError::internal(
+            "Local held guardian shares drawer is unavailable in browser WASM",
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let decoded_res = decode_guardian_share_or_kit_or_svg_input(&raw_guard);
+        raw_guard.zeroize();
+        let (mut card, opt_manifest) = decoded_res?;
+        let mut manifest_guard = opt_manifest.filter(|m| !m.is_empty()).map(Zeroizing::new);
+
+        let share_id = compute_held_guardian_share_id(&card.set_id, card.share_index);
+        let saved_at_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let mut share_b64 = crate::share_links::encode_base64url_nopad(&card.wire)?;
+        let mut sealed_manifest_b64 = match manifest_guard.as_deref() {
+            Some(bytes) => {
+                let mut enc = crate::share_links::encode_base64url_nopad(bytes)?;
+                Some(std::mem::take(&mut *enc))
+            }
+            None => None,
+        };
+        if let Some(mut m) = manifest_guard.take() {
+            m.zeroize();
+        }
+
+        let info = HeldGuardianShareInfo {
+            share_id: share_id.clone(),
+            nickname: clean_nickname.clone(),
+            set_badge: card.set_badge.clone(),
+            share_index: card.share_index,
+            threshold: card.threshold,
+            total: card.total,
+            has_manifest_snapshot: sealed_manifest_b64.is_some(),
+            saved_at_unix,
+        };
+        card.zeroize();
+
+        let mut record = HeldGuardianRecordV1 {
+            v: HELD_GUARDIAN_RECORD_VERSION_V1,
+            nickname: clean_nickname,
+            saved_at_unix,
+            share_b64: std::mem::take(&mut *share_b64),
+            sealed_manifest_b64: sealed_manifest_b64.take(),
+        };
+        let json_bytes = Zeroizing::new(serde_json::to_vec(&record).map_err(|e| {
+            S3nomiError::internal(format!("Failed serializing held guardian record: {e}"))
+        })?);
+        record.zeroize();
+
+        crate::fs_security::write_held_guardian_share_record_atomic(
+            &share_id,
+            &json_bytes,
+            custom_dir.as_deref(),
+        )?;
+        Ok(info)
+    }
+}
+
+/// Reads an opaque `.s3nomi-guardian`, `.s3nomi-guardian-kit`, URI, or SVG file via
+/// `open_verified_regular_file_read` (`O_NOFOLLOW`, bounded) and stores it in `"Family Shares Held"` (`40.2`).
+pub fn save_held_guardian_share_from_path(
+    nickname: String,
+    source_path: String,
+    custom_dir: Option<String>,
+) -> Result<HeldGuardianShareInfo, S3nomiError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (nickname, source_path, custom_dir);
+        Err(S3nomiError::internal(
+            "Local held guardian shares drawer is unavailable in browser WASM",
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::Read;
+        let trimmed = source_path.trim();
+        if trimmed.is_empty() {
+            return Err(S3nomiError::filesystem_security(
+                "Guardian share source file path cannot be empty",
+            ));
+        }
+        let max_bytes =
+            (crate::guardian_recovery::MAX_GUARDIAN_KIT_JSON_BYTES as u64).saturating_add(1);
+        let (file, _) = crate::fs_security::open_verified_regular_file_read(trimmed, max_bytes)?;
+        let mut buf = Zeroizing::new(Vec::new());
+        file.take(max_bytes).read_to_end(&mut buf).map_err(|e| {
+            S3nomiError::filesystem_security(format!(
+                "Failed reading guardian share file '{trimmed}': {e}"
+            ))
+        })?;
+        if buf.len() > crate::guardian_recovery::MAX_GUARDIAN_KIT_JSON_BYTES {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Guardian share file exceeds {}-byte limit",
+                crate::guardian_recovery::MAX_GUARDIAN_KIT_JSON_BYTES
+            )));
+        }
+        let raw = std::mem::take(&mut *buf);
+        save_held_guardian_share_bytes(nickname, raw, custom_dir)
+    }
+}
+
+/// Securely zero-overwrites, syncs, and removes a held Guardian share record (`0600`, `O_NOFOLLOW`) (`40.2`).
+pub fn delete_held_guardian_share(
+    share_id: String,
+    custom_dir: Option<String>,
+) -> Result<bool, S3nomiError> {
+    let valid_id = crate::fs_security::validate_held_guardian_share_id(&share_id)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (valid_id, custom_dir);
+        Ok(false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::fs_security::secure_delete_held_guardian_share(valid_id, custom_dir.as_deref())
+    }
+}
+
 pub(super) fn decode_guardian_share_or_kit_input(
     raw: &[u8],
 ) -> Result<
@@ -4091,6 +4970,205 @@ pub(super) fn decode_guardian_share_or_kit_input(
         }
     }
     crate::guardian_recovery::decode_guardian_share_input(raw).map(|card| (card, None))
+}
+
+fn try_decode_guardian_fridge_svg(
+    svg: &str,
+) -> Option<crate::guardian_recovery::GuardianShareCardV1> {
+    const MAX_SVG_BYTES: usize = 512 * 1024;
+    const MAX_COORD: usize = 4096;
+    if svg.len() > MAX_SVG_BYTES {
+        return None;
+    }
+
+    fn parse_uint(bytes: &[u8]) -> Option<(usize, &[u8])> {
+        let mut val = 0usize;
+        let mut digits = 0usize;
+        let mut rest = bytes;
+        while let Some(&b) = rest.first() {
+            if b.is_ascii_digit() {
+                val = val.checked_mul(10)?.checked_add(usize::from(b - b'0'))?;
+                if val > MAX_COORD {
+                    return None;
+                }
+                digits += 1;
+                rest = &rest[1..];
+            } else {
+                break;
+            }
+        }
+        (digits > 0).then_some((val, rest))
+    }
+
+    fn skip_sep(mut bytes: &[u8]) -> &[u8] {
+        while let Some(&b) = bytes.first() {
+            if b.is_ascii_whitespace() || b == b',' {
+                bytes = &bytes[1..];
+            } else {
+                break;
+            }
+        }
+        bytes
+    }
+
+    let mut search_from = 0usize;
+    while let Some(rel) = svg[search_from..].find("<path") {
+        let tag_start = search_from + rel;
+        let after_kw = &svg[tag_start + 5..];
+        let Some(tag_end_rel) = after_kw.find('>') else {
+            break;
+        };
+        let tag = &after_kw[..tag_end_rel];
+        search_from = tag_start + 5 + tag_end_rel + 1;
+
+        let mut attr_pos = 0usize;
+        let mut d_val: Option<&str> = None;
+        while let Some(d_rel) = tag[attr_pos..].find('d') {
+            let idx = attr_pos + d_rel;
+            let boundary_ok = idx == 0 || tag.as_bytes()[idx - 1].is_ascii_whitespace();
+            if boundary_ok {
+                let rest = tag[idx + 1..].trim_start();
+                if let Some(eq_rest) = rest.strip_prefix('=') {
+                    let val_start = eq_rest.trim_start();
+                    if let Some(q) = val_start.chars().next().filter(|&c| c == '"' || c == '\'') {
+                        let inner = &val_start[1..];
+                        if let Some(end_q) = inner.find(q) {
+                            d_val = Some(&inner[..end_q]);
+                            break;
+                        }
+                    }
+                }
+            }
+            attr_pos = idx + 1;
+        }
+        let Some(d_attr) = d_val else {
+            continue;
+        };
+
+        let quiet = crate::guardian_recovery::QR_QUIET_ZONE_MODULES;
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        let mut max_r = 0usize;
+        let mut max_c_end = 0usize;
+        let mut bytes = d_attr.as_bytes();
+        let mut valid_path = true;
+
+        while !bytes.is_empty() {
+            bytes = skip_sep(bytes);
+            if bytes.is_empty() {
+                break;
+            }
+            if bytes[0] != b'M' {
+                valid_path = false;
+                break;
+            }
+            let Some((gx, r1)) = parse_uint(skip_sep(&bytes[1..])) else {
+                valid_path = false;
+                break;
+            };
+            let Some((gy, r2)) = parse_uint(skip_sep(r1)) else {
+                valid_path = false;
+                break;
+            };
+            let Some(after_h) = skip_sep(r2).strip_prefix(b"h") else {
+                valid_path = false;
+                break;
+            };
+            let Some((run, r3)) = parse_uint(skip_sep(after_h)) else {
+                valid_path = false;
+                break;
+            };
+            if run == 0 || gx < quiet || gy < quiet {
+                valid_path = false;
+                break;
+            }
+            let r3 = skip_sep(r3);
+            let after_v = if let Some(v_tail) = r3.strip_prefix(b"v") {
+                let Some((dy, r4)) = parse_uint(skip_sep(v_tail)) else {
+                    valid_path = false;
+                    break;
+                };
+                if dy != 1 {
+                    valid_path = false;
+                    break;
+                }
+                let r4 = skip_sep(r4);
+                if let Some(neg_h) = r4.strip_prefix(b"h-") {
+                    let Some((back_run, r5)) = parse_uint(neg_h) else {
+                        valid_path = false;
+                        break;
+                    };
+                    if back_run != run {
+                        valid_path = false;
+                        break;
+                    }
+                    skip_sep(r5)
+                } else {
+                    r4
+                }
+            } else {
+                r3
+            };
+            let Some((&cmd_z, after_z)) = after_v.split_first() else {
+                valid_path = false;
+                break;
+            };
+            if cmd_z != b'z' && cmd_z != b'Z' {
+                valid_path = false;
+                break;
+            }
+            bytes = after_z;
+            let row = gy - quiet;
+            let col_start = gx - quiet;
+            let Some(col_end) = col_start.checked_add(run) else {
+                valid_path = false;
+                break;
+            };
+            max_r = max_r.max(row);
+            max_c_end = max_c_end.max(col_end);
+            runs.push((row, col_start, run));
+        }
+
+        if !valid_path || runs.is_empty() {
+            continue;
+        }
+        let size = (max_r + 1).max(max_c_end);
+        let Some(size_minus_17) = size.checked_sub(17) else {
+            continue;
+        };
+        if !size_minus_17.is_multiple_of(4) {
+            continue;
+        }
+        let version_usize = size_minus_17 / 4;
+        if !(1..=20).contains(&version_usize) {
+            continue;
+        }
+        let Some(mod_count) = size.checked_mul(size) else {
+            continue;
+        };
+        let mut modules = vec![false; mod_count];
+        for (row, col_start, run) in runs {
+            let row_off = row * size;
+            for c in col_start..(col_start + run) {
+                modules[row_off + c] = true;
+            }
+        }
+        let mut matrix = crate::guardian_recovery::QrCodeMatrix {
+            version: version_usize as u8,
+            size,
+            mask_id: 0,
+            modules,
+        };
+        let decode_res = crate::claim_pairing::decode_qr_matrix(&matrix);
+        matrix.modules.zeroize();
+        if let Ok(decoded_uri) = decode_res {
+            if let Ok(card) =
+                crate::guardian_recovery::decode_guardian_share_input(decoded_uri.as_bytes())
+            {
+                return Some(card);
+            }
+        }
+    }
+    None
 }
 
 fn decode_guardian_share_or_kit_or_svg_input(
@@ -4116,6 +5194,9 @@ fn decode_guardian_share_or_kit_or_svg_input(
                         ) {
                             return Ok((card, None));
                         }
+                    }
+                    if let Some(card) = try_decode_guardian_fridge_svg(trimmed) {
+                        return Ok((card, None));
                     }
                 }
             }

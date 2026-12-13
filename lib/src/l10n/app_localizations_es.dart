@@ -2865,4 +2865,243 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get errorCameraUnavailable =>
       'No hay ninguna cámara disponible en este dispositivo o la política del navegador bloquea la captura de cámara. Carga un archivo QR, pega un token de configuración o vincula mediante un código de 12 caracteres.';
+
+  @override
+  String get recoverVaultWithFamilyButton => 'Recuperar bóveda con la familia';
+
+  @override
+  String get helpFamilyMemberRecoverButton =>
+      'Ayudar a un familiar a recuperar';
+
+  @override
+  String get guardianRecoverySheetTitle =>
+      'Recuperación de bóveda con Guardián Familiar';
+
+  @override
+  String get guardianRecoverySheetSubtitle =>
+      'Restaura el acceso mediante una llamada telefónica remota con familiares ayudantes (cero viajes, cero exposición de claves en sus dispositivos) o escanea 2 tarjetas de seguridad sin conexión.';
+
+  @override
+  String get guardianWorkflowPhoneCallTab => 'Llamada con la familia';
+
+  @override
+  String get guardianWorkflowOfflineScanTab => 'Escanear 2 tarjetas';
+
+  @override
+  String get guardianWorkflowHelperSendTab => 'Ayudar a un familiar';
+
+  @override
+  String get guardianPhoneCallStep1Helper =>
+      'Opcional: escanea o carga primero tu Tarjeta de Seguridad de Nevera #1 impresa para necesitar solo 1 familiar ayudante por teléfono.';
+
+  @override
+  String guardianQuorumProgressReadyBadge(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '$collected de $required participaciones listas ✓ (Conjunto $setCode)';
+  }
+
+  @override
+  String guardianSecondRescueCodePrompt(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '$collected de $required participaciones recibidas ✓ (Conjunto $setCode) — Lee este siguiente Código de Rescate a tu siguiente ayudante:';
+  }
+
+  @override
+  String get guardianScanSafetyCardCameraButton =>
+      'Escanear tarjeta de seguridad con cámara';
+
+  @override
+  String get guardianLoadSafetyCardFileButton =>
+      'Cargar archivo de tarjeta (.s3nomi-guardian / SVG)';
+
+  @override
+  String get guardianManualShareUriLabel =>
+      'O pegar URI de la tarjeta de seguridad';
+
+  @override
+  String get guardianStageShareButton => 'Añadir tarjeta de seguridad';
+
+  @override
+  String get guardianClearStagedSharesButton => 'Reiniciar tarjetas escaneadas';
+
+  @override
+  String get guardianGetRescueCodeButton =>
+      'Obtener código de rescate de 12 caracteres';
+
+  @override
+  String guardianPhoneCallCodeInstructions(int seconds) {
+    return 'Lee este código de 12 caracteres a tu familiar ayudante antes de ${seconds}s. Su dispositivo reenvía solo su participación cifrada; tu Clave de Bóveda nunca entra en la memoria de su dispositivo.';
+  }
+
+  @override
+  String guardianOfflineScanInstructions(int threshold) {
+    return 'Rescate 100% sin conexión: escanea o selecciona $threshold tarjetas de seguridad del mismo Conjunto (#XXXX) para reconstruir tu bóveda en la RAM local.';
+  }
+
+  @override
+  String get guardianOfflineManifestToggleTitle =>
+      'Rescate de manifiesto P2P Autonomi sin conexión (pasarela desconectada)';
+
+  @override
+  String get guardianOfflineManifestToggleSubtitle =>
+      'Monta un .s3nomi-manifest.v3 adjunto sellado con K_rec directamente en Recuperación P2P Fuera de Banda de Solo Lectura sin contactar con la pasarela S3nomi.';
+
+  @override
+  String get guardianHelperSelectHeldShareLabel =>
+      'Seleccionar participación familiar guardada';
+
+  @override
+  String get guardianHelperNoHeldSharesHint =>
+      'Aún no hay participaciones familiares guardadas — elige un archivo .s3nomi-guardian abajo o añade participaciones en Ajustes → Participaciones familiares guardadas.';
+
+  @override
+  String get guardianHelperPickOneOffShareButton =>
+      'Seleccionar archivo .s3nomi-guardian';
+
+  @override
+  String get guardianHelperPairingCodeLabel =>
+      'Código de rescate de 12 caracteres del familiar';
+
+  @override
+  String get guardianHelperPairingCodeHint => 'K7M4-9R2W-T8X3';
+
+  @override
+  String get guardianHelperSendShareButton =>
+      'Verificar SAS y enviar participación cifrada';
+
+  @override
+  String get guardianHelperShareSentSuccess =>
+      '¡Participación de Guardián cifrada sellada con X-Wing y enviada! Cero claves de bóveda familiar tocaron este dispositivo.';
+
+  @override
+  String get stolenDeviceRotationBannerTitle =>
+      '¿Te robaron tu dispositivo anterior?';
+
+  @override
+  String get stolenDeviceRotationBannerBody =>
+      'Desactiva las credenciales S3 de tu dispositivo anterior en la pasarela con un clic manteniendo intacta tu Clave de Bóveda, y luego genera una nueva Red de Seguridad Familiar 2 de 3 para reemplazar cualquier Tarjeta de Nevera robada.';
+
+  @override
+  String get deactivateStolenDeviceButton =>
+      'Desactivar acceso del dispositivo anterior';
+
+  @override
+  String get stolenDeviceRotatedSupersedePrompt =>
+      '¡Acceso S3 del dispositivo anterior desactivado! Vuelve a sellar tu perfil local si se solicita y genera ahora una nueva Red de Seguridad Familiar 2 de 3 para reemplazar tus tarjetas anteriores.';
+
+  @override
+  String get mintSupersedingGuardianSetButton =>
+      'Generar nueva Red de Seguridad 2 de 3';
+
+  @override
+  String get familySafetyNetSectionTitle =>
+      'Red de Seguridad Familiar (Recuperación Shamir sin custodia)';
+
+  @override
+  String get familySafetyNetSectionSubtitle =>
+      'Divide una cápsula de recuperación cifrada en 2 de 3 (Preajuste de Abuelos) o hasta 5 tarjetas. Ninguna tarjeta individual revela el nombre de tu cuenta, bucket ni claves.';
+
+  @override
+  String get setUpFamilySafetyNetButton =>
+      'Configurar Red de Seguridad Familiar (2 de 3)';
+
+  @override
+  String get guardianWizardTitle => 'Configurar Red de Seguridad Familiar';
+
+  @override
+  String get guardianQuorumPresetLabel =>
+      'Quórum de recuperación (tarjetas necesarias del total)';
+
+  @override
+  String get guardianQuorumPresetGrandparent2of3 =>
+      '2 de 3 tarjetas — Preajuste de Abuelos (Recomendado)';
+
+  @override
+  String guardianQuorumPresetOption(int threshold, int total) {
+    return '$threshold de $total tarjetas';
+  }
+
+  @override
+  String get guardianIncludeManifestToggleTitle =>
+      'Adjuntar instantánea cifrada del manifiesto P2P (.s3nomi-guardian-kit)';
+
+  @override
+  String get guardianIncludeManifestToggleSubtitle =>
+      'Sella tus coordenadas actuales de DataMap de Autonomi con un nonce nuevo bajo K_rec para que tu familia pueda recuperar archivos directamente desde Autonomi incluso si la pasarela está desconectada.';
+
+  @override
+  String get guardianMintCardsButton =>
+      'Generar tarjetas de seguridad familiar';
+
+  @override
+  String guardianMintedSetHeader(String setBadge, int threshold, int total) {
+    return 'Red de Seguridad Familiar lista — Conjunto $setBadge ($threshold de $total)';
+  }
+
+  @override
+  String get guardianShare1FridgeRoleTitle =>
+      'Tarjeta #1 — Tarjeta de Nevera / Carpeta (SVG imprimible 21:1)';
+
+  @override
+  String get guardianShare1FridgeRoleSubtitle =>
+      'Imprímela y guárdala en casa. No contiene nombres de cuenta, buckets ni claves legibles — segura ante visitas ocasionales.';
+
+  @override
+  String get guardianShare2PrimaryHelperTitle =>
+      'Tarjeta #2 — Ayudante familiar principal (nieto/a o familiar)';
+
+  @override
+  String get guardianShare3BackupHelperTitle =>
+      'Tarjeta #3 — Ayudante de respaldo / Documentos sucesorios';
+
+  @override
+  String guardianShareExtraHelperTitle(int index) {
+    return 'Tarjeta #$index — Ayudante familiar adicional';
+  }
+
+  @override
+  String get guardianExportPrintableFridgeSvgButton =>
+      'Guardar hoja imprimible de nevera (.svg)';
+
+  @override
+  String guardianExportHelperShareFileButton(int index) {
+    return 'Exportar archivo de tarjeta #$index';
+  }
+
+  @override
+  String guardianPreviewShareQrButton(int index) {
+    return 'Mostrar QR de tarjeta #$index';
+  }
+
+  @override
+  String get familySharesHeldSectionTitle =>
+      'Participaciones familiares guardadas para parientes';
+
+  @override
+  String get familySharesHeldSectionSubtitle =>
+      'Guarda tarjetas opacas .s3nomi-guardian de familiares en almacenamiento local 0600 etiquetadas solo por apodo y Conjunto #XXXX.';
+
+  @override
+  String get heldGuardianNicknameLabel =>
+      'Apodo del familiar (p. ej., Abuela Rosa)';
+
+  @override
+  String get importHeldGuardianShareButton =>
+      'Guardar tarjeta .s3nomi-guardian del familiar';
+
+  @override
+  String heldGuardianShareCardSubtitle(
+    String setBadge,
+    int shareIndex,
+    int total,
+    int threshold,
+  ) {
+    return 'Conjunto $setBadge • Tarjeta #$shareIndex de $total ($threshold de $total)';
+  }
 }

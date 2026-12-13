@@ -2645,4 +2645,219 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get errorCameraUnavailable =>
       '此设备上没有可用相机，或浏览器策略阻止了相机捕获。请加载二维码文件、粘贴设置令牌，或通过 12 位配对码进行配对。';
+
+  @override
+  String get recoverVaultWithFamilyButton => '与家人一起恢复保险库';
+
+  @override
+  String get helpFamilyMemberRecoverButton => '协助家人恢复';
+
+  @override
+  String get guardianRecoverySheetTitle => '家庭守护者保险库恢复';
+
+  @override
+  String get guardianRecoverySheetSubtitle =>
+      '通过与家人协助者的远程通话恢复访问（无需奔波，协助者设备零密钥暴露），或离线扫描 2 张安全卡。';
+
+  @override
+  String get guardianWorkflowPhoneCallTab => '与家人通话';
+
+  @override
+  String get guardianWorkflowOfflineScanTab => '扫描 2 张安全卡';
+
+  @override
+  String get guardianWorkflowHelperSendTab => '协助家人';
+
+  @override
+  String get guardianPhoneCallStep1Helper =>
+      '可选：先扫描或加载您打印的 #1 冰箱安全卡，这样您只需通过电话联系 1 位家人协助者。';
+
+  @override
+  String guardianQuorumProgressReadyBadge(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '已就绪 $collected / $required 个分片 ✓（集合 $setCode）';
+  }
+
+  @override
+  String guardianSecondRescueCodePrompt(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '已收到 $collected / $required 个分片 ✓（集合 $setCode）— 请向下一位协助者读出此救援码：';
+  }
+
+  @override
+  String get guardianScanSafetyCardCameraButton => '使用相机扫描安全卡';
+
+  @override
+  String get guardianLoadSafetyCardFileButton =>
+      '加载安全卡文件 (.s3nomi-guardian / SVG)';
+
+  @override
+  String get guardianManualShareUriLabel => '或粘贴安全卡 URI';
+
+  @override
+  String get guardianStageShareButton => '添加安全卡';
+
+  @override
+  String get guardianClearStagedSharesButton => '重置已扫描的卡片';
+
+  @override
+  String get guardianGetRescueCodeButton => '获取 12 位救援码';
+
+  @override
+  String guardianPhoneCallCodeInstructions(int seconds) {
+    return '请在 $seconds 秒内向家人协助者读出此 12 位救援码。对方设备仅转发其加密分片 — 您的保险库密钥绝不会进入对方设备内存。';
+  }
+
+  @override
+  String guardianOfflineScanInstructions(int threshold) {
+    return '100% 离线救援：从同一集合（#XXXX）扫描或选择 $threshold 张安全卡，在本地 RAM 中重建您的保险库。';
+  }
+
+  @override
+  String get guardianOfflineManifestToggleTitle => '离线 Autonomi P2P 清单救援（网关离线）';
+
+  @override
+  String get guardianOfflineManifestToggleSubtitle =>
+      '无需联系 S3nomi 网关，直接将随附的 K_rec 密封 .s3nomi-manifest.v3 挂载到只读带外 P2P 恢复模式。';
+
+  @override
+  String get guardianHelperSelectHeldShareLabel => '选择保管的家人分片';
+
+  @override
+  String get guardianHelperNoHeldSharesHint =>
+      '尚无已保存的家人分片 — 请在下方选择 .s3nomi-guardian 文件，或在“设置 → 为亲友保管的分片”中添加。';
+
+  @override
+  String get guardianHelperPickOneOffShareButton => '选择 .s3nomi-guardian 文件';
+
+  @override
+  String get guardianHelperPairingCodeLabel => '家人的 12 位救援码';
+
+  @override
+  String get guardianHelperPairingCodeHint => 'K7M4-9R2W-T8X3';
+
+  @override
+  String get guardianHelperSendShareButton => '验证 SAS 并发送加密分片';
+
+  @override
+  String get guardianHelperShareSentSuccess =>
+      '已通过 X-Wing 密封并发送加密守护者分片！没有任何家人保险库密钥触及此设备。';
+
+  @override
+  String get stolenDeviceRotationBannerTitle => '您的旧设备是否被盗？';
+
+  @override
+  String get stolenDeviceRotationBannerBody =>
+      '一键停用网关上旧设备的 S3 凭据并保持保险库密钥完好，然后生成一套新的 2-of-3 家庭安全网以取代任何被盗的冰箱卡。';
+
+  @override
+  String get deactivateStolenDeviceButton => '停用旧设备访问权限';
+
+  @override
+  String get stolenDeviceRotatedSupersedePrompt =>
+      '旧设备 S3 访问已停用！如提示请重新密封本地配置，并立即生成新的 2-of-3 家庭安全网以取代旧卡片。';
+
+  @override
+  String get mintSupersedingGuardianSetButton => '生成新的 2-of-3 安全网';
+
+  @override
+  String get familySafetyNetSectionTitle => '家庭安全网（零托管 Shamir 恢复）';
+
+  @override
+  String get familySafetyNetSectionSubtitle =>
+      '将加密恢复胶囊拆分为 2-of-3（祖父母预设）或最多 5 张卡片。任何单张卡片都不会泄露您的账户名、存储桶或密钥。';
+
+  @override
+  String get setUpFamilySafetyNetButton => '设置家庭安全网 (2-of-3)';
+
+  @override
+  String get guardianWizardTitle => '设置家庭安全网';
+
+  @override
+  String get guardianQuorumPresetLabel => '恢复法定人数（总卡片中所需张数）';
+
+  @override
+  String get guardianQuorumPresetGrandparent2of3 => '2-of-3 卡片 — 祖父母预设（推荐）';
+
+  @override
+  String guardianQuorumPresetOption(int threshold, int total) {
+    return '$threshold-of-$total 张卡片';
+  }
+
+  @override
+  String get guardianIncludeManifestToggleTitle =>
+      '附加加密 P2P 清单快照 (.s3nomi-guardian-kit)';
+
+  @override
+  String get guardianIncludeManifestToggleSubtitle =>
+      '使用新随机数在 K_rec 下密封您当前的 Autonomi DataMap 坐标，即使网关离线，家人也能直接从 Autonomi 恢复文件。';
+
+  @override
+  String get guardianMintCardsButton => '生成家庭安全卡';
+
+  @override
+  String guardianMintedSetHeader(String setBadge, int threshold, int total) {
+    return '家庭安全网已就绪 — 集合 $setBadge ($threshold-of-$total)';
+  }
+
+  @override
+  String get guardianShare1FridgeRoleTitle =>
+      '卡片 #1 — 冰箱 / 文件夹安全卡（可打印 21:1 SVG）';
+
+  @override
+  String get guardianShare1FridgeRoleSubtitle =>
+      '打印并保存在家中。不包含任何可读账户名、存储桶或密钥 — 即使有访客经过也安全无虞。';
+
+  @override
+  String get guardianShare2PrimaryHelperTitle => '卡片 #2 — 主要家人协助者（孙辈 / 亲属）';
+
+  @override
+  String get guardianShare3BackupHelperTitle => '卡片 #3 — 备用协助者 / 遗产文件';
+
+  @override
+  String guardianShareExtraHelperTitle(int index) {
+    return '卡片 #$index — 额外家人协助者';
+  }
+
+  @override
+  String get guardianExportPrintableFridgeSvgButton => '保存可打印冰箱安全卡 (.svg)';
+
+  @override
+  String guardianExportHelperShareFileButton(int index) {
+    return '导出卡片 #$index 文件';
+  }
+
+  @override
+  String guardianPreviewShareQrButton(int index) {
+    return '显示卡片 #$index 二维码';
+  }
+
+  @override
+  String get familySharesHeldSectionTitle => '为亲友保管的家庭分片';
+
+  @override
+  String get familySharesHeldSectionSubtitle =>
+      '将亲友的不透明 .s3nomi-guardian 卡片保存在 0600 权限本地存储中，仅标注昵称和集合 #XXXX。';
+
+  @override
+  String get heldGuardianNicknameLabel => '亲友昵称（例如：外婆 Rose）';
+
+  @override
+  String get importHeldGuardianShareButton => '保存亲友的 .s3nomi-guardian 卡片';
+
+  @override
+  String heldGuardianShareCardSubtitle(
+    String setBadge,
+    int shareIndex,
+    int total,
+    int threshold,
+  ) {
+    return '集合 $setBadge • 第 #$shareIndex / $total 张卡片 ($threshold-of-$total)';
+  }
 }

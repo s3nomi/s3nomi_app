@@ -4412,6 +4412,355 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No camera is available on this device or browser policy blocks camera capture. Load a QR file, paste a setup token, or pair via 12-character code.'**
   String get errorCameraUnavailable;
+
+  /// Primary button label on the Connection screen opening the Family Guardian Vault Recovery sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Recover Vault with Family'**
+  String get recoverVaultWithFamilyButton;
+
+  /// Secondary button label on the Connection screen opening the Family Guardian helper workflow.
+  ///
+  /// In en, this message translates to:
+  /// **'Help a Family Member Recover'**
+  String get helpFamilyMemberRecoverButton;
+
+  /// Modal sheet title for the Family Guardian Shamir vault recovery and helper forwarding dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Family Guardian Vault Recovery'**
+  String get guardianRecoverySheetTitle;
+
+  /// Modal sheet subtitle explaining remote phone-call relay recovery and offline 2-card Shamir recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore access via a remote phone call with family helpers (zero travel, zero key exposure on helper devices) or scan 2 safety cards offline.'**
+  String get guardianRecoverySheetSubtitle;
+
+  /// Workflow tab label for recovering a vault over a remote phone call with family helpers.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone Call with Family'**
+  String get guardianWorkflowPhoneCallTab;
+
+  /// Workflow tab label for reconstructing a vault offline by scanning or loading safety cards.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan 2 Safety Cards'**
+  String get guardianWorkflowOfflineScanTab;
+
+  /// Workflow tab label for a family helper forwarding an X-Wing sealed share to a recovering relative.
+  ///
+  /// In en, this message translates to:
+  /// **'Help Family Member'**
+  String get guardianWorkflowHelperSendTab;
+
+  /// Helper hint for step 1 of phone-call recovery explaining optional pre-staging of local Share #1.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional: Scan or load your printed Share #1 Fridge Safety Card first so you only need 1 family helper on the phone.'**
+  String get guardianPhoneCallStep1Helper;
+
+  /// Status badge showing how many Guardian shares have been collected toward the required recovery quorum.
+  ///
+  /// In en, this message translates to:
+  /// **'{collected} of {required} shares ready ✓ (Set {setCode})'**
+  String guardianQuorumProgressReadyBadge(
+    int collected,
+    int required,
+    String setCode,
+  );
+
+  /// Prompt instructing the user to read a newly generated Rescue Code to the next family helper.
+  ///
+  /// In en, this message translates to:
+  /// **'{collected} of {required} shares received ✓ (Set {setCode}) — Read this next Rescue Code to your next helper:'**
+  String guardianSecondRescueCodePrompt(
+    int collected,
+    int required,
+    String setCode,
+  );
+
+  /// Button label opening the on-demand camera QR scanner to capture a Guardian safety card.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan Safety Card with Camera'**
+  String get guardianScanSafetyCardCameraButton;
+
+  /// Button label opening a file picker for a .s3nomi-guardian JSON or printable SVG safety card.
+  ///
+  /// In en, this message translates to:
+  /// **'Load Safety Card File (.s3nomi-guardian / SVG)'**
+  String get guardianLoadSafetyCardFileButton;
+
+  /// Text field label for manually pasting a S3NOMI://GUARDIAN/V1/... safety card URI.
+  ///
+  /// In en, this message translates to:
+  /// **'Or Paste Safety Card URI'**
+  String get guardianManualShareUriLabel;
+
+  /// Action button label staging a pasted Guardian safety card URI into local recovery memory.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Safety Card'**
+  String get guardianStageShareButton;
+
+  /// Action button label clearing all currently staged Guardian safety cards from RAM.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset Scanned Cards'**
+  String get guardianClearStagedSharesButton;
+
+  /// Action button label generating a fresh 12-character SLOT4-SAS4-PIN4 Guardian rescue code.
+  ///
+  /// In en, this message translates to:
+  /// **'Get 12-Character Rescue Code'**
+  String get guardianGetRescueCodeButton;
+
+  /// Instructions for reading the expiring 12-character rescue code aloud to a family helper over the phone.
+  ///
+  /// In en, this message translates to:
+  /// **'Read this 12-character code to your family helper within {seconds}s. Their device forwards only their encrypted share — your Vault Key never enters their device memory.'**
+  String guardianPhoneCallCodeInstructions(int seconds);
+
+  /// Instructions for 100% offline Guardian recovery requiring threshold safety cards from the same set.
+  ///
+  /// In en, this message translates to:
+  /// **'100% offline rescue: scan or select {threshold} safety cards from the same Set (#XXXX) to reconstruct your vault in local RAM.'**
+  String guardianOfflineScanInstructions(int threshold);
+
+  /// Switch title enabling direct Out-of-Band P2P manifest mounting from an attached Guardian manifest snapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline Autonomi P2P Manifest Rescue (Gateway Offline)'**
+  String get guardianOfflineManifestToggleTitle;
+
+  /// Switch subtitle explaining direct K_rec-sealed manifest mounting into Read-Only Out-of-Band P2P Recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the S3nomi gateway.'**
+  String get guardianOfflineManifestToggleSubtitle;
+
+  /// Dropdown label for choosing one of the locally stored relative Guardian shares to forward.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Held Family Share'**
+  String get guardianHelperSelectHeldShareLabel;
+
+  /// Empty-state helper message shown when no held family Guardian shares are stored locally yet.
+  ///
+  /// In en, this message translates to:
+  /// **'No saved family shares yet — pick a .s3nomi-guardian file below or add shares in Settings → Family Shares Held.'**
+  String get guardianHelperNoHeldSharesHint;
+
+  /// Button label allowing a helper to pick a one-off .s3nomi-guardian file from disk without saving it.
+  ///
+  /// In en, this message translates to:
+  /// **'Select .s3nomi-guardian File'**
+  String get guardianHelperPickOneOffShareButton;
+
+  /// Text field label where a family helper enters the recovering relative's 12-character rescue code.
+  ///
+  /// In en, this message translates to:
+  /// **'Family Member\'s 12-Character Rescue Code'**
+  String get guardianHelperPairingCodeLabel;
+
+  /// Example format hint for the recovering relative's 12-character Guardian rescue code.
+  ///
+  /// In en, this message translates to:
+  /// **'K7M4-9R2W-T8X3'**
+  String get guardianHelperPairingCodeHint;
+
+  /// Primary action button label verifying the relay SAS and sending an X-Wing sealed Guardian share.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify SAS & Send Encrypted Share'**
+  String get guardianHelperSendShareButton;
+
+  /// Success confirmation shown after a helper seals and transmits a Guardian share over the relay.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypted Guardian share sealed via X-Wing and sent! Zero family vault keys touched this device.'**
+  String get guardianHelperShareSentSuccess;
+
+  /// Post-Guardian-recovery banner heading prompting the user if their previous device was stolen.
+  ///
+  /// In en, this message translates to:
+  /// **'Was Your Old Device Stolen?'**
+  String get stolenDeviceRotationBannerTitle;
+
+  /// Post-recovery banner body explaining one-click S3 credential deactivation and minting a superseding Guardian set.
+  ///
+  /// In en, this message translates to:
+  /// **'Deactivate your old device\'s S3 credentials on the gateway in one click while keeping your Vault Key intact, then mint a fresh 2-of-3 Family Safety Net to supersede any stolen Fridge Card.'**
+  String get stolenDeviceRotationBannerBody;
+
+  /// Action button label triggering gateway S3 key rotation to revoke a stolen device's access.
+  ///
+  /// In en, this message translates to:
+  /// **'Deactivate Old Device Access'**
+  String get deactivateStolenDeviceButton;
+
+  /// Follow-up confirmation prompt after revoking old device S3 access advising to mint a superseding safety net.
+  ///
+  /// In en, this message translates to:
+  /// **'Old device S3 access deactivated! Re-seal your local profile if prompted, and mint a fresh 2-of-3 Family Safety Net now to supersede your old cards.'**
+  String get stolenDeviceRotatedSupersedePrompt;
+
+  /// Action button label opening the Guardian Setup Wizard to mint a superseding 2-of-3 safety net.
+  ///
+  /// In en, this message translates to:
+  /// **'Mint Fresh 2-of-3 Safety Net'**
+  String get mintSupersedingGuardianSetButton;
+
+  /// Settings section heading for configuring the Family Safety Net zero-custody Shamir recovery cards.
+  ///
+  /// In en, this message translates to:
+  /// **'Family Safety Net (Zero-Custody Shamir Recovery)'**
+  String get familySafetyNetSectionTitle;
+
+  /// Settings section subtitle describing Shamir capsule splitting across 2-of-3 up to 5 opaque safety cards.
+  ///
+  /// In en, this message translates to:
+  /// **'Split an encrypted recovery capsule across 2-of-3 (Grandparent Preset) or up to 5 cards. No single card reveals your account name, bucket, or keys.'**
+  String get familySafetyNetSectionSubtitle;
+
+  /// Settings button label launching the Family Safety Net 2-of-3 Guardian Setup Wizard.
+  ///
+  /// In en, this message translates to:
+  /// **'Set Up Family Safety Net (2-of-3)'**
+  String get setUpFamilySafetyNetButton;
+
+  /// Dialog title for the Family Safety Net Shamir share generation wizard.
+  ///
+  /// In en, this message translates to:
+  /// **'Set Up Family Safety Net'**
+  String get guardianWizardTitle;
+
+  /// Dropdown label selecting the threshold-of-total Shamir recovery quorum preset.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery Quorum (Cards Needed of Total Cards)'**
+  String get guardianQuorumPresetLabel;
+
+  /// Recommended 2-of-3 Grandparent Preset option label inside the Guardian Setup Wizard quorum selector.
+  ///
+  /// In en, this message translates to:
+  /// **'2-of-3 Cards — Grandparent Preset (Recommended)'**
+  String get guardianQuorumPresetGrandparent2of3;
+
+  /// Formatted Shamir recovery quorum option label showing threshold out of total cards.
+  ///
+  /// In en, this message translates to:
+  /// **'{threshold}-of-{total} Cards'**
+  String guardianQuorumPresetOption(int threshold, int total);
+
+  /// Wizard switch title opting to embed a K_rec-sealed P2P manifest snapshot inside the Guardian kit.
+  ///
+  /// In en, this message translates to:
+  /// **'Attach Encrypted P2P Manifest Snapshot (.s3nomi-guardian-kit)'**
+  String get guardianIncludeManifestToggleTitle;
+
+  /// Wizard switch subtitle explaining that attaching a sealed manifest enables gateway-free Autonomi recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Seals your current Autonomi DataMap coordinates with a fresh nonce under K_rec so family can recover files directly from Autonomi even if the gateway is offline.'**
+  String get guardianIncludeManifestToggleSubtitle;
+
+  /// Primary wizard button label minting the Family Guardian Shamir share set.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate Family Safety Cards'**
+  String get guardianMintCardsButton;
+
+  /// Header displaying the newly minted Guardian set identifier badge and quorum configuration.
+  ///
+  /// In en, this message translates to:
+  /// **'Family Safety Net Ready — Set {setBadge} ({threshold}-of-{total})'**
+  String guardianMintedSetHeader(String setBadge, int threshold, int total);
+
+  /// Role card title for Guardian Share #1 designated as the printable home Fridge or Binder Safety Card.
+  ///
+  /// In en, this message translates to:
+  /// **'Card #1 — Fridge / Binder Safety Card (Printable 21:1 SVG)'**
+  String get guardianShare1FridgeRoleTitle;
+
+  /// Role description for Share #1 reassuring users that printed home cards expose zero account identifiers or keys.
+  ///
+  /// In en, this message translates to:
+  /// **'Print and keep at home. Contains zero readable account names, buckets, or keys — safe from casual visitors.'**
+  String get guardianShare1FridgeRoleSubtitle;
+
+  /// Role card title for Guardian Share #2 designated for the primary family helper.
+  ///
+  /// In en, this message translates to:
+  /// **'Card #2 — Primary Family Helper (Grandchild / Relative)'**
+  String get guardianShare2PrimaryHelperTitle;
+
+  /// Role card title for Guardian Share #3 designated for a backup helper or estate records.
+  ///
+  /// In en, this message translates to:
+  /// **'Card #3 — Backup Helper / Estate Papers'**
+  String get guardianShare3BackupHelperTitle;
+
+  /// Role card title for Guardian Share #4 or #5 assigned to additional family helpers.
+  ///
+  /// In en, this message translates to:
+  /// **'Card #{index} — Additional Family Helper'**
+  String guardianShareExtraHelperTitle(int index);
+
+  /// Export button label saving Share #1 as a printable 21:1 Fridge Safety Card SVG sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Printable Fridge Safety Sheet (.svg)'**
+  String get guardianExportPrintableFridgeSvgButton;
+
+  /// Export button label saving a numbered Guardian helper card as a .s3nomi-guardian file.
+  ///
+  /// In en, this message translates to:
+  /// **'Export Card #{index} File'**
+  String guardianExportHelperShareFileButton(int index);
+
+  /// Preview button label displaying a scannable QR code dialog for a numbered Guardian share card.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Card #{index} QR'**
+  String guardianPreviewShareQrButton(int index);
+
+  /// Settings section heading listing opaque Guardian shares held on behalf of family members.
+  ///
+  /// In en, this message translates to:
+  /// **'Family Shares Held for Relatives'**
+  String get familySharesHeldSectionTitle;
+
+  /// Settings section subtitle explaining 0600 local storage of opaque relative Guardian shares by nickname and set badge.
+  ///
+  /// In en, this message translates to:
+  /// **'Store opaque .s3nomi-guardian cards for family members in 0600 local storage labeled only by nickname and Set #XXXX.'**
+  String get familySharesHeldSectionSubtitle;
+
+  /// Text field label for entering a friendly local nickname when storing a relative's Guardian card.
+  ///
+  /// In en, this message translates to:
+  /// **'Relative Nickname (e.g. Grandma Rose)'**
+  String get heldGuardianNicknameLabel;
+
+  /// Action button label importing and saving a relative's .s3nomi-guardian file into local held-shares storage.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Relative\'s .s3nomi-guardian Card'**
+  String get importHeldGuardianShareButton;
+
+  /// Subtitle on a held Guardian share list tile showing set badge, share index, and quorum.
+  ///
+  /// In en, this message translates to:
+  /// **'Set {setBadge} • Card #{shareIndex} of {total} ({threshold}-of-{total})'**
+  String heldGuardianShareCardSubtitle(
+    String setBadge,
+    int shareIndex,
+    int total,
+    int threshold,
+  );
 }
 
 class _AppLocalizationsDelegate

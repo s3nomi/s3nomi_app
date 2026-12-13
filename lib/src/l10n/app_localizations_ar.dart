@@ -2808,4 +2808,232 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get errorCameraUnavailable =>
       'لا تتوفر كاميرا على هذا الجهاز أو أن سياسة المتصفح تمنع التقاط الكاميرا. حمّل ملف QR، أو الصق رمز الإعداد، أو أقرن عبر رمز مكوّن من 12 حرفًا.';
+
+  @override
+  String get recoverVaultWithFamilyButton => 'استرداد الخزينة مع العائلة';
+
+  @override
+  String get helpFamilyMemberRecoverButton =>
+      'مساعدة أحد أفراد العائلة على الاسترداد';
+
+  @override
+  String get guardianRecoverySheetTitle => 'استرداد الخزينة عبر وصي العائلة';
+
+  @override
+  String get guardianRecoverySheetSubtitle =>
+      'استعد الوصول عبر مكالمة هاتفية عن بُعد مع مساعدي العائلة (دون سفر ودون كشف المفاتيح على أجهزة المساعدين) أو امسح بطاقتي أمان دون اتصال.';
+
+  @override
+  String get guardianWorkflowPhoneCallTab => 'مكالمة مع العائلة';
+
+  @override
+  String get guardianWorkflowOfflineScanTab => 'مسح بطاقتي أمان';
+
+  @override
+  String get guardianWorkflowHelperSendTab => 'مساعدة فرد من العائلة';
+
+  @override
+  String get guardianPhoneCallStep1Helper =>
+      'اختياري: امسح أو حمّل بطاقة أمان الثلاجة المطبوعة رقم #1 أولًا حتى لا تحتاج إلا لمساعد عائلي واحد على الهاتف.';
+
+  @override
+  String guardianQuorumProgressReadyBadge(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return '$collected من $required حصص جاهزة ✓ (المجموعة $setCode)';
+  }
+
+  @override
+  String guardianSecondRescueCodePrompt(
+    int collected,
+    int required,
+    String setCode,
+  ) {
+    return 'تم استلام $collected من $required حصص ✓ (المجموعة $setCode) — اقرأ رمز الإنقاذ التالي للمساعد التالي:';
+  }
+
+  @override
+  String get guardianScanSafetyCardCameraButton => 'مسح بطاقة الأمان بالكاميرا';
+
+  @override
+  String get guardianLoadSafetyCardFileButton =>
+      'تحميل ملف بطاقة الأمان (.s3nomi-guardian / SVG)';
+
+  @override
+  String get guardianManualShareUriLabel => 'أو الصق رابط URI لبطاقة الأمان';
+
+  @override
+  String get guardianStageShareButton => 'إضافة بطاقة أمان';
+
+  @override
+  String get guardianClearStagedSharesButton => 'إعادة ضبط البطاقات الممسوحة';
+
+  @override
+  String get guardianGetRescueCodeButton => 'الحصول على رمز إنقاذ من 12 حرفًا';
+
+  @override
+  String guardianPhoneCallCodeInstructions(int seconds) {
+    return 'اقرأ هذا الرمز المكوّن من 12 حرفًا لمساعد العائلة خلال $seconds ثانية. يرسل جهازه حصته المشفرة فقط — لا يدخل مفتاح خزينتك ذاكرة جهازه أبدًا.';
+  }
+
+  @override
+  String guardianOfflineScanInstructions(int threshold) {
+    return 'إنقاذ دون اتصال بنسبة 100%: امسح أو اختر $threshold بطاقات أمان من نفس المجموعة (#XXXX) لإعادة بناء خزينتك في ذاكرة RAM المحلية.';
+  }
+
+  @override
+  String get guardianOfflineManifestToggleTitle =>
+      'إنقاذ بيان P2P من Autonomi دون اتصال (البوابة غير متصلة)';
+
+  @override
+  String get guardianOfflineManifestToggleSubtitle =>
+      'ركّب ملف .s3nomi-manifest.v3 مرفقًا ومختومًا بمفتاح K_rec مباشرة في الاسترداد P2P خارج النطاق للقراءة فقط دون الاتصال ببوابة S3nomi.';
+
+  @override
+  String get guardianHelperSelectHeldShareLabel => 'اختر حصة عائلية محفوظة';
+
+  @override
+  String get guardianHelperNoHeldSharesHint =>
+      'لا توجد حصص عائلية محفوظة بعد — اختر ملف .s3nomi-guardian أدناه أو أضف حصصًا في الإعدادات ← الحصص العائلية المحفوظة.';
+
+  @override
+  String get guardianHelperPickOneOffShareButton =>
+      'اختيار ملف .s3nomi-guardian';
+
+  @override
+  String get guardianHelperPairingCodeLabel =>
+      'رمز الإنقاذ المكوّن من 12 حرفًا لفرد العائلة';
+
+  @override
+  String get guardianHelperPairingCodeHint => 'K7M4-9R2W-T8X3';
+
+  @override
+  String get guardianHelperSendShareButton =>
+      'التحقق من SAS وإرسال الحصة المشفرة';
+
+  @override
+  String get guardianHelperShareSentSuccess =>
+      'تم ختم حصة الوصي المشفرة عبر X-Wing وإرسالها! لم تلمس أي مفاتيح خزينة عائلية هذا الجهاز.';
+
+  @override
+  String get stolenDeviceRotationBannerTitle => 'هل سُرق جهازك القديم؟';
+
+  @override
+  String get stolenDeviceRotationBannerBody =>
+      'عطّل بيانات اعتماد S3 لجهازك القديم على البوابة بنقرة واحدة مع إبقاء مفتاح الخزينة سليمًا، ثم أنشئ شبكة أمان عائلية جديدة 2 من 3 لإبطال أي بطاقة ثلاجة مسروقة.';
+
+  @override
+  String get deactivateStolenDeviceButton => 'تعطيل وصول الجهاز القديم';
+
+  @override
+  String get stolenDeviceRotatedSupersedePrompt =>
+      'تم تعطيل وصول S3 للجهاز القديم! أعد ختم ملفك المحلي إذا طُلب منك، وأنشئ شبكة أمان عائلية جديدة 2 من 3 الآن لإبطال بطاقاتك القديمة.';
+
+  @override
+  String get mintSupersedingGuardianSetButton => 'إنشاء شبكة أمان جديدة 2 من 3';
+
+  @override
+  String get familySafetyNetSectionTitle =>
+      'شبكة الأمان العائلية (استرداد Shamir بدون وصاية)';
+
+  @override
+  String get familySafetyNetSectionSubtitle =>
+      'قسّم كبسولة استرداد مشفرة عبر 2 من 3 (إعداد الأجداد) أو حتى 5 بطاقات. لا تكشف أي بطاقة بمفردها اسم حسابك أو الحاوية أو المفاتيح.';
+
+  @override
+  String get setUpFamilySafetyNetButton =>
+      'إعداد شبكة الأمان العائلية (2 من 3)';
+
+  @override
+  String get guardianWizardTitle => 'إعداد شبكة الأمان العائلية';
+
+  @override
+  String get guardianQuorumPresetLabel =>
+      'نصاب الاسترداد (البطاقات المطلوبة من الإجمالي)';
+
+  @override
+  String get guardianQuorumPresetGrandparent2of3 =>
+      '2 من 3 بطاقات — إعداد الأجداد (موصى به)';
+
+  @override
+  String guardianQuorumPresetOption(int threshold, int total) {
+    return '$threshold من $total بطاقات';
+  }
+
+  @override
+  String get guardianIncludeManifestToggleTitle =>
+      'إرفاق لقطة بيان P2P مشفرة (.s3nomi-guardian-kit)';
+
+  @override
+  String get guardianIncludeManifestToggleSubtitle =>
+      'يختم إحداثيات DataMap الحالية على Autonomi برقم غير مكرر جديد تحت K_rec حتى تتمكن العائلة من استرداد الملفات مباشرة من Autonomi حتى لو كانت البوابة غير متصلة.';
+
+  @override
+  String get guardianMintCardsButton => 'إنشاء بطاقات الأمان العائلية';
+
+  @override
+  String guardianMintedSetHeader(String setBadge, int threshold, int total) {
+    return 'شبكة الأمان العائلية جاهزة — المجموعة $setBadge ($threshold من $total)';
+  }
+
+  @override
+  String get guardianShare1FridgeRoleTitle =>
+      'البطاقة #1 — بطاقة أمان الثلاجة / الملف (SVG قابلة للطباعة 21:1)';
+
+  @override
+  String get guardianShare1FridgeRoleSubtitle =>
+      'اطبعها واحفظها في المنزل. لا تحتوي على أي أسماء حسابات أو حاويات أو مفاتيح مقروءة — آمنة أمام الزوار العابرين.';
+
+  @override
+  String get guardianShare2PrimaryHelperTitle =>
+      'البطاقة #2 — المساعد العائلي الرئيسي (حفيد / قريب)';
+
+  @override
+  String get guardianShare3BackupHelperTitle =>
+      'البطاقة #3 — المساعد الاحتياطي / وثائق التركة';
+
+  @override
+  String guardianShareExtraHelperTitle(int index) {
+    return 'البطاقة #$index — مساعد عائلي إضافي';
+  }
+
+  @override
+  String get guardianExportPrintableFridgeSvgButton =>
+      'حفظ ورقة أمان الثلاجة القابلة للطباعة (.svg)';
+
+  @override
+  String guardianExportHelperShareFileButton(int index) {
+    return 'تصدير ملف البطاقة #$index';
+  }
+
+  @override
+  String guardianPreviewShareQrButton(int index) {
+    return 'عرض رمز QR للبطاقة #$index';
+  }
+
+  @override
+  String get familySharesHeldSectionTitle => 'حصص عائلية محفوظة للأقارب';
+
+  @override
+  String get familySharesHeldSectionSubtitle =>
+      'احفظ بطاقات .s3nomi-guardian المبهمة لأفراد العائلة في تخزين محلي بصلاحية 0600 موسومة باللقب والمجموعة #XXXX فقط.';
+
+  @override
+  String get heldGuardianNicknameLabel => 'لقب القريب (مثل الجدة روز)';
+
+  @override
+  String get importHeldGuardianShareButton =>
+      'حفظ بطاقة .s3nomi-guardian للقريب';
+
+  @override
+  String heldGuardianShareCardSubtitle(
+    String setBadge,
+    int shareIndex,
+    int total,
+    int threshold,
+  ) {
+    return 'المجموعة $setBadge • البطاقة #$shareIndex من $total ($threshold من $total)';
+  }
 }

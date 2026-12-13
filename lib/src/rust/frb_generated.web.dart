@@ -40,6 +40,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerGatewayListSource;
 
   CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_MintedGuardianSetHandlePtr => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle;
+
+  CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_OpenedShareLinkPtr => wire
       .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink;
 
@@ -73,6 +77,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   GatewayListSource
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerGatewayListSource(
+    dynamic raw,
+  );
+
+  @protected
+  MintedGuardianSetHandle
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
     dynamic raw,
   );
 
@@ -131,6 +141,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MintedGuardianSetHandle
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    dynamic raw,
+  );
+
+  @protected
   OpenedShareLink
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
     dynamic raw,
@@ -175,6 +191,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   GatewayListSource
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerGatewayListSource(
+    dynamic raw,
+  );
+
+  @protected
+  MintedGuardianSetHandle
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
     dynamic raw,
   );
 
@@ -335,6 +357,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GuardianQuorumProgress dco_decode_guardian_quorum_progress(dynamic raw);
 
   @protected
+  HeldGuardianShareInfo dco_decode_held_guardian_share_info(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -354,6 +379,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DiagnosticLogEntry> dco_decode_list_diagnostic_log_entry(dynamic raw);
+
+  @protected
+  List<HeldGuardianShareInfo> dco_decode_list_held_guardian_share_info(
+    dynamic raw,
+  );
 
   @protected
   List<Uint8List> dco_decode_list_list_prim_u_8_strict(dynamic raw);
@@ -378,6 +408,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalServerInfo dco_decode_local_server_info(dynamic raw);
+
+  @protected
+  MintedGuardianSetSummary dco_decode_minted_guardian_set_summary(dynamic raw);
 
   @protected
   MultipartCleanupResult dco_decode_multipart_cleanup_result(dynamic raw);
@@ -458,6 +491,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReceivedShareDownloadResult dco_decode_received_share_download_result(
+    dynamic raw,
+  );
+
+  @protected
+  (MintedGuardianSetHandle, MintedGuardianSetSummary)
+  dco_decode_record_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_minted_guardian_set_handle_minted_guardian_set_summary(
     dynamic raw,
   );
 
@@ -563,6 +602,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MintedGuardianSetHandle
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OpenedShareLink
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
     SseDeserializer deserializer,
@@ -617,6 +662,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MintedGuardianSetHandle
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OpenedShareLink
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
     SseDeserializer deserializer,
@@ -661,6 +712,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   GatewayListSource
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerGatewayListSource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MintedGuardianSetHandle
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
     SseDeserializer deserializer,
   );
 
@@ -847,6 +904,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  HeldGuardianShareInfo sse_decode_held_guardian_share_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -870,6 +932,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DiagnosticLogEntry> sse_decode_list_diagnostic_log_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<HeldGuardianShareInfo> sse_decode_list_held_guardian_share_info(
     SseDeserializer deserializer,
   );
 
@@ -906,6 +973,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalServerInfo sse_decode_local_server_info(SseDeserializer deserializer);
+
+  @protected
+  MintedGuardianSetSummary sse_decode_minted_guardian_set_summary(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MultipartCleanupResult sse_decode_multipart_cleanup_result(
@@ -1008,6 +1080,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReceivedShareDownloadResult sse_decode_received_share_download_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  (MintedGuardianSetHandle, MintedGuardianSetSummary)
+  sse_decode_record_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_minted_guardian_set_handle_minted_guardian_set_summary(
     SseDeserializer deserializer,
   );
 
@@ -1142,6 +1220,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    MintedGuardianSetHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
     OpenedShareLink self,
     SseSerializer serializer,
@@ -1205,6 +1290,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    MintedGuardianSetHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
     OpenedShareLink self,
     SseSerializer serializer,
@@ -1256,6 +1348,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerGatewayListSource(
     GatewayListSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    MintedGuardianSetHandle self,
     SseSerializer serializer,
   );
 
@@ -1486,6 +1585,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_held_guardian_share_info(
+    HeldGuardianShareInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -1515,6 +1620,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_diagnostic_log_entry(
     List<DiagnosticLogEntry> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_held_guardian_share_info(
+    List<HeldGuardianShareInfo> self,
     SseSerializer serializer,
   );
 
@@ -1560,6 +1671,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_local_server_info(
     LocalServerInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_minted_guardian_set_summary(
+    MintedGuardianSetSummary self,
     SseSerializer serializer,
   );
 
@@ -1689,6 +1806,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_received_share_download_result(
     ReceivedShareDownloadResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_record_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_minted_guardian_set_handle_minted_guardian_set_summary(
+    (MintedGuardianSetHandle, MintedGuardianSetSummary) self,
     SseSerializer serializer,
   );
 
@@ -1857,6 +1981,22 @@ class RustLibWire implements BaseWire {
       );
 
   void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    int ptr,
+  ) => wasmModule
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+        ptr,
+      );
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    int ptr,
+  ) => wasmModule
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+        ptr,
+      );
+
+  void
   rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
     int ptr,
   ) => wasmModule
@@ -1982,6 +2122,16 @@ extension type RustLibWasmModule._(JSObject _) implements JSObject {
 
   external void
   rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerGatewayListSource(
+    int ptr,
+  );
+
+  external void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
+    int ptr,
+  );
+
+  external void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMintedGuardianSetHandle(
     int ptr,
   );
 

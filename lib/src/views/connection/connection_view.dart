@@ -13,8 +13,10 @@ import '../../utils/accessibility.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../explorer/explorer_dialogs.dart';
 import '../explorer/explorer_notices_and_rescue.dart';
+import '../settings/guardian_safety_net_wizard.dart';
 import 'connection_auth_controller.dart';
 import 'dev_local_server_sandbox_card.dart';
+import 'guardian_recovery_sheet.dart';
 import 'keychain_persistence_card.dart';
 import 'keyless_onboarding_card.dart';
 import 'offline_oob_recovery_card.dart';
@@ -30,6 +32,7 @@ class ConnectionView extends StatefulWidget {
   final bool? enableDevServerOverride;
   final bool? initialAdvancedManualExpanded;
   final bool enableAutoPairingPollTimer;
+  final ValueChanged<BuildContext>? onOpenGuardianSetupWizard;
 
   /// Optional test hook invoked once per top-level form build to verify zero
   /// full-form rebuilds on keystrokes (`30.18`).
@@ -110,6 +113,7 @@ class ConnectionView extends StatefulWidget {
     this.enableDevServerOverride,
     this.initialAdvancedManualExpanded,
     this.enableAutoPairingPollTimer = true,
+    this.onOpenGuardianSetupWizard,
     this.onFormBuilt,
   });
 
@@ -129,6 +133,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     debugLabel: 'btn_reset_local_dev_sandbox',
   );
   bool _isRescuingLapsedSubscription = false;
+  bool _isGuardianSheetOpen = false;
   late bool _isAdvancedManualExpanded;
 
   bool get _shouldShowDevLocalServerLauncher {
@@ -207,6 +212,163 @@ class _ConnectionViewState extends State<ConnectionView> {
     if (mounted) {
       AppAccessibility.announce(context, message);
     }
+  }
+
+  Future<void> _openGuardianRecoverySheet(
+    GuardianRecoveryWorkflow initialWorkflow,
+  ) async {
+    if (!mounted ||
+        _auth.isBusy ||
+        _isGuardianSheetOpen ||
+        widget.session.isDisposed) {
+      return;
+    }
+    _isGuardianSheetOpen = true;
+    final style = context.adaptiveStyleFor(session: widget.session);
+    var didClose = false;
+
+    void closeModal(BuildContext modalCtx) {
+      if (didClose) return;
+      didClose = true;
+      if (modalCtx.mounted && (ModalRoute.of(modalCtx)?.isCurrent ?? false)) {
+        Navigator.of(modalCtx).pop();
+      }
+    }
+
+    Widget buildSheet(BuildContext modalCtx) => GuardianRecoverySheet(
+      session: widget.session,
+      controller: _auth,
+      initialWorkflow: initialWorkflow,
+      onConnected: widget.onConnected,
+      onOfflineRecoveryMounted: widget.onOfflineRecoveryMounted,
+      onCloseSheet: () => closeModal(modalCtx),
+    );
+
+    try {
+      if (style.isCupertino) {
+        await cupertino.showCupertinoDialog<void>(
+          context: context,
+          barrierDismissible: true,
+          builder: (dialogCtx) {
+            final mediaSize = MediaQuery.sizeOf(dialogCtx);
+            final maxHeight = (mediaSize.height - 32.0).clamp(240.0, 720.0);
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 16,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: 560,
+                      maxHeight: maxHeight,
+                    ),
+                    child: cupertino.CupertinoPopupSurface(
+                      child: buildSheet(dialogCtx),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      } else if (style.isFluent &&
+          AdaptiveShellStyle.canPresentFluentModal(context)) {
+        await fluent.showDialog<void>(
+          context: context,
+          barrierDismissible: true,
+          builder: (dialogCtx) {
+            final mediaSize = MediaQuery.sizeOf(dialogCtx);
+            final maxHeight = (mediaSize.height * 0.78).clamp(240.0, 680.0);
+            return fluent.ContentDialog(
+              constraints: const BoxConstraints(maxWidth: 560),
+              content: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: buildSheet(dialogCtx),
+              ),
+            );
+          },
+        );
+      } else {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: true,
+          builder: (dialogCtx) {
+            final mediaSize = MediaQuery.sizeOf(dialogCtx);
+            final maxHeight = (mediaSize.height - 32.0).clamp(240.0, 740.0);
+            return Dialog(
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 16,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(style.isFluent ? 8 : 16),
+              ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 560,
+                  maxHeight: maxHeight,
+                ),
+                child: buildSheet(dialogCtx),
+              ),
+            );
+          },
+        );
+      }
+    } finally {
+      _isGuardianSheetOpen = false;
+    }
+  }
+
+  Widget _buildGuardianEntryActions({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required bool useFluent,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        buildAdaptivePostureButton(
+          context: context,
+          style: style,
+          useFluent: useFluent,
+          buttonKey: AppKeys.btnOpenGuardianRecoverySheet,
+          label: l10n.recoverVaultWithFamilyButton,
+          materialIcon: Icons.group_outlined,
+          cupertinoIcon: cupertino.CupertinoIcons.person_2_fill,
+          fluentIcon: fluent.FluentIcons.people,
+          onPressed: _auth.isBusy
+              ? null
+              : () => unawaited(
+                  _openGuardianRecoverySheet(
+                    GuardianRecoveryWorkflow.phoneCall,
+                  ),
+                ),
+          fullWidth: true,
+        ),
+        const SizedBox(height: 10),
+        buildAdaptivePostureButton(
+          context: context,
+          style: style,
+          useFluent: useFluent,
+          buttonKey: AppKeys.btnOpenGuardianHelperSheet,
+          label: l10n.helpFamilyMemberRecoverButton,
+          materialIcon: Icons.send_outlined,
+          cupertinoIcon: cupertino.CupertinoIcons.paperplane,
+          fluentIcon: fluent.FluentIcons.send,
+          onPressed: _auth.isBusy
+              ? null
+              : () => unawaited(
+                  _openGuardianRecoverySheet(
+                    GuardianRecoveryWorkflow.helperSend,
+                  ),
+                ),
+          fullWidth: true,
+        ),
+      ],
+    );
   }
 
   void _generateQuantumSafePassphrase() {
@@ -1194,6 +1356,36 @@ class _ConnectionViewState extends State<ConnectionView> {
                     ),
                     const SizedBox(height: 20),
                   ],
+                  if (_auth.restoredViaGuardianRescue) ...[
+                    PostGuardianRestoreStolenDeviceBanner(
+                      session: widget.session,
+                      isBusy: _auth.isBusy,
+                      isDeactivated: _auth.stolenDeviceAccessDeactivated,
+                      onDeactivateOldDevice: () =>
+                          _auth.deactivateStolenDeviceAccess(
+                            localeCode: l10n.localeName,
+                            resolveL10n: () => context.l10n,
+                            isMounted: () => mounted,
+                            announce: _announceIfMounted,
+                          ),
+                      onOpenSupersedeWizard: () {
+                        if (widget.onOpenGuardianSetupWizard != null) {
+                          widget.onOpenGuardianSetupWizard!(context);
+                        } else {
+                          unawaited(
+                            showGuardianSetupWizardDialog(
+                              context: context,
+                              session: widget.session,
+                            ),
+                          );
+                        }
+                      },
+                      onDismiss: () => _auth.dismissStolenDeviceBanner(
+                        onConnected: widget.onConnected,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
                   Semantics(
                     header: true,
                     child: Column(
@@ -1310,6 +1502,13 @@ class _ConnectionViewState extends State<ConnectionView> {
                     onClipboardScrubbed: _auth.markClipboardScrubbedNotice,
                     onLocalError: (msg) =>
                         _auth.reportPostureError(msg, _announceIfMounted),
+                  ),
+                  const SizedBox(height: 16),
+                  _buildGuardianEntryActions(
+                    context: context,
+                    l10n: l10n,
+                    style: style,
+                    useFluent: useFluent,
                   ),
                   const SizedBox(height: 16),
                   ObjectPathEncryptionModeSelector(

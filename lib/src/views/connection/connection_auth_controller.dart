@@ -100,6 +100,11 @@ class ConnectionAuthController extends ChangeNotifier {
   bool _isStartingPairing = false;
   bool _isPollingPairing = false;
   GuardianQuorumProgress? _stagedGuardianQuorumProgress;
+  bool _restoredViaGuardianRescue = false;
+  bool _stolenDeviceAccessDeactivated = false;
+  bool _awaitingPostGuardianRestoreReview = false;
+  bool _isRotatingStolenDevice = false;
+  String? _lastPairingSiteOrigin;
 
   bool _devBinariesAvailable = false;
   bool _isDisposed = false;
@@ -186,6 +191,68 @@ class ConnectionAuthController extends ChangeNotifier {
     }
   }
 
+  static GuardianQuorumProgress? _safeStagedGuardianQuorumProgress(
+    S3NomiSession s,
+  ) {
+    if (s.isDisposed) return null;
+    try {
+      return s.stagedGuardianQuorumProgress();
+    } on NoSuchMethodError {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _safeHasPendingGuardianOfflineManifest(S3NomiSession s) {
+    if (s.isDisposed) return false;
+    try {
+      return s.hasPendingGuardianOfflineManifest();
+    } on NoSuchMethodError {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool _safeIsOobRecoveryOnly(S3NomiSession s) {
+    if (s.isDisposed) return false;
+    try {
+      return s.isOobRecoveryOnly();
+    } on NoSuchMethodError {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static void _safeClearPendingGuardianOfflineManifest(S3NomiSession s) {
+    if (s.isDisposed) return;
+    try {
+      s.clearPendingGuardianOfflineManifest();
+    } on NoSuchMethodError {
+      // Minimal test session mocks may not implement 40.2 guardian manifest methods.
+    } catch (_) {}
+  }
+
+  static bool _shouldFallbackToGuardianOfflineManifestOnConnectError(
+    Object error,
+  ) {
+    final code = S3nomiErrorFormatter.codeOf(error);
+    if (code == null) {
+      return true;
+    }
+    return switch (code) {
+      S3nomiErrorCode.streamInterrupted ||
+      S3nomiErrorCode.rateLimited ||
+      S3nomiErrorCode.internal ||
+      S3nomiErrorCode.localDaemon ||
+      S3nomiErrorCode.notFound ||
+      S3nomiErrorCode.subscriptionLapsedNaturalExpiry => true,
+      _ => false,
+    };
+  }
+
   static void _disposePairingHandle(PairingRelayHandle? handle) {
     if (handle == null) return;
     try {
@@ -217,6 +284,9 @@ class ConnectionAuthController extends ChangeNotifier {
       _activeSession,
     );
     _awaitingRecoveryKitBackup = _safeIsRecoveryKitBackupRequired(
+      _activeSession,
+    );
+    _stagedGuardianQuorumProgress = _safeStagedGuardianQuorumProgress(
       _activeSession,
     );
 
@@ -252,7 +322,9 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get isDisposed => _isDisposed;
   bool get isConnecting => _isConnecting;
   bool get isStartingServer => _isStartingServer;
-  bool get isBusy => _isConnecting || _isStartingServer;
+  bool get isRotatingStolenDevice => _isRotatingStolenDevice;
+  bool get isBusy =>
+      _isConnecting || _isStartingServer || _isRotatingStolenDevice;
   bool get isHydratingKeychain => _isScrubbingLegacyKeychainNotifier.value;
   bool get isScrubbingLegacyKeychain =>
       _isScrubbingLegacyKeychainNotifier.value;
@@ -288,6 +360,11 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get isPollingPairing => _isPollingPairing;
   GuardianQuorumProgress? get stagedGuardianQuorumProgress =>
       _stagedGuardianQuorumProgress;
+  bool get restoredViaGuardianRescue => _restoredViaGuardianRescue;
+  bool get stolenDeviceAccessDeactivated => _stolenDeviceAccessDeactivated;
+  bool get awaitingPostGuardianRestoreReview =>
+      _awaitingPostGuardianRestoreReview;
+  String? get lastPairingSiteOrigin => _lastPairingSiteOrigin;
 
   ValueListenable<bool> get hasPassphraseTextListenable =>
       _hasPassphraseTextNotifier;
@@ -639,12 +716,19 @@ class ConnectionAuthController extends ChangeNotifier {
         _userModifiedPathEncryptionMode = false;
         _clipboardScrubbedNoticeVisible = false;
         _resealProfileAfterRotationRecommended = false;
-        _stagedGuardianQuorumProgress = null;
+        _stagedGuardianQuorumProgress = _safeStagedGuardianQuorumProgress(
+          _activeSession,
+        );
+        _restoredViaGuardianRescue = false;
+        _stolenDeviceAccessDeactivated = false;
+        _awaitingPostGuardianRestoreReview = false;
+        _lastPairingSiteOrigin = null;
       }
       // Disowning in-flight opEpoch operations requires clearing busy flags on
       // both session swaps and same-session securityRevision invalidations.
       _isConnecting = false;
       _isStartingServer = false;
+      _isRotatingStolenDevice = false;
       if (_activeSession.isDisposed) {
         _syncDerivedFieldFlags();
         notifyListeners();
@@ -850,10 +934,25 @@ class ConnectionAuthController extends ChangeNotifier {
     _setValidationFailure(err, announce);
   }
 
+  bool _preparePostGuardianRestoreReview(S3NomiSession targetSession) {
+    _restoredViaGuardianRescue = true;
+    _stolenDeviceAccessDeactivated = false;
+    _awaitingPostGuardianRestoreReview = true;
+    if (!(kIsWeb && !_webSealedProfileConsent) &&
+        _unlockPosture != VaultUnlockPosture.sealedLocalProfile &&
+        !_userModifiedPosture) {
+      _unlockPosture = VaultUnlockPosture.sealedLocalProfile;
+      _safeSetUnlockPosture(targetSession, _unlockPosture);
+      return true;
+    }
+    return false;
+  }
+
   void _applyUnlockedProfileToControllers(
     UnlockedProfileSummary summary,
-    S3NomiSession targetSession,
-  ) {
+    S3NomiSession targetSession, {
+    bool preserveUnlockPosture = false,
+  }) {
     if (_isDisposed || targetSession.isDisposed) return;
     final cfg = targetSession.getConfig();
     final activeBucket = targetSession.currentBucket().trim().isNotEmpty
@@ -874,20 +973,21 @@ class ConnectionAuthController extends ChangeNotifier {
     } finally {
       _isApplyingProgrammaticText = false;
     }
-    _unlockPosture = summary.posture;
+    if (!preserveUnlockPosture) {
+      _unlockPosture = summary.posture;
+    }
     _userModifiedPosture = true;
     _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(targetSession);
     _userModifiedPathEncryptionMode = true;
     _awaitingRecoveryKitBackup =
         summary.requiresRecoveryKitBackup ||
-        targetSession.isRecoveryKitBackupRequired();
+        _safeIsRecoveryKitBackupRequired(targetSession);
     _lowEntropyPinWarningActive = summary.lowEntropyPinWarning;
     _resetSecretVisibilityAndConfirmation();
     _syncDerivedFieldFlags();
   }
 
-  Future<void> _handlePostUnlockSummary({
-    required UnlockedProfileSummary summary,
+  Future<void> _mountPendingGuardianManifestAndEnterRecovery({
     required S3NomiSession targetSession,
     required int opEpoch,
     required AppLocalizations Function() resolveL10n,
@@ -901,7 +1001,119 @@ class ConnectionAuthController extends ChangeNotifier {
         targetSession.isDisposed) {
       return;
     }
-    _applyUnlockedProfileToControllers(summary, targetSession);
+    final summary = await targetSession.mountPendingGuardianOfflineManifest(
+      rawCiphertextOnly: false,
+    );
+    if (_isDisposed ||
+        !isMounted() ||
+        _sessionEpoch != opEpoch ||
+        targetSession.isDisposed) {
+      return;
+    }
+    final activeBucket = targetSession.currentBucket().trim().isNotEmpty
+        ? targetSession.currentBucket().trim()
+        : summary.bucket.trim();
+    if (activeBucket.isNotEmpty && bucketCtrl.text.trim() != activeBucket) {
+      bucketCtrl.text = activeBucket;
+      _lastSyncedBucket = activeBucket;
+    }
+    _syncDerivedFieldFlags();
+    _awaitingPostGuardianRestoreReview = false;
+    _restoredViaGuardianRescue = false;
+    _stolenDeviceAccessDeactivated = false;
+    final announcement = resolveL10n().offlineRecoveryMountedAnnouncement(
+      summary.bucket,
+      summary.objectCount.toInt(),
+    );
+    _isSuccess = true;
+    _isConfirmPromptBanner = false;
+    _statusMessage = announcement;
+    _isConnecting = false;
+    notifyListeners();
+    announce(announcement);
+    onConnected();
+  }
+
+  Future<void> _completeUnlockedProfileOutcome({
+    required UnlockedProfileSummary summary,
+    required S3NomiSession targetSession,
+    required int opEpoch,
+    bool preserveUnlockPosture = false,
+    required bool allowGuardianOfflineManifestFallback,
+    required bool mountOfflineManifestImmediately,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
+  }) async {
+    if (_isDisposed ||
+        !isMounted() ||
+        _sessionEpoch != opEpoch ||
+        targetSession.isDisposed) {
+      return;
+    }
+    if (mountOfflineManifestImmediately &&
+        allowGuardianOfflineManifestFallback) {
+      _applyUnlockedProfileToControllers(
+        summary,
+        targetSession,
+        preserveUnlockPosture: preserveUnlockPosture,
+      );
+      await _mountPendingGuardianManifestAndEnterRecovery(
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onOfflineRecoveryMounted ?? onConnected,
+      );
+      return;
+    }
+    await _handlePostUnlockSummary(
+      summary: summary,
+      targetSession: targetSession,
+      opEpoch: opEpoch,
+      preserveUnlockPosture: preserveUnlockPosture,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      fallbackToPendingGuardianManifest: allowGuardianOfflineManifestFallback
+          ? () => _mountPendingGuardianManifestAndEnterRecovery(
+              targetSession: targetSession,
+              opEpoch: opEpoch,
+              resolveL10n: resolveL10n,
+              isMounted: isMounted,
+              announce: announce,
+              onConnected: onOfflineRecoveryMounted ?? onConnected,
+            )
+          : null,
+    );
+  }
+
+  Future<void> _handlePostUnlockSummary({
+    required UnlockedProfileSummary summary,
+    required S3NomiSession targetSession,
+    required int opEpoch,
+    bool preserveUnlockPosture = false,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    Future<void> Function()? fallbackToPendingGuardianManifest,
+  }) async {
+    if (_isDisposed ||
+        !isMounted() ||
+        _sessionEpoch != opEpoch ||
+        targetSession.isDisposed) {
+      return;
+    }
+    _applyUnlockedProfileToControllers(
+      summary,
+      targetSession,
+      preserveUnlockPosture: preserveUnlockPosture,
+    );
 
     final l10n = resolveL10n();
     if (_awaitingRecoveryKitBackup) {
@@ -923,16 +1135,26 @@ class ConnectionAuthController extends ChangeNotifier {
       return;
     }
 
-    final status = await targetSession.verifyAndConnect();
-    await _applyVerifiedGatewayConnectionStatus(
-      status: status,
-      targetSession: targetSession,
-      opEpoch: opEpoch,
-      resolveL10n: resolveL10n,
-      isMounted: isMounted,
-      announce: announce,
-      onConnected: onConnected,
-    );
+    try {
+      final status = await targetSession.verifyAndConnect();
+      await _applyVerifiedGatewayConnectionStatus(
+        status: status,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+        fallbackToPendingGuardianManifest: fallbackToPendingGuardianManifest,
+      );
+    } catch (e) {
+      if (fallbackToPendingGuardianManifest != null &&
+          _shouldFallbackToGuardianOfflineManifestOnConnectError(e)) {
+        await fallbackToPendingGuardianManifest();
+        return;
+      }
+      rethrow;
+    }
   }
 
   Future<void> _applyVerifiedGatewayConnectionStatus({
@@ -943,6 +1165,7 @@ class ConnectionAuthController extends ChangeNotifier {
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
+    Future<void> Function()? fallbackToPendingGuardianManifest,
   }) async {
     if (_isDisposed ||
         !isMounted() ||
@@ -951,6 +1174,7 @@ class ConnectionAuthController extends ChangeNotifier {
       return;
     }
     if (status.isConnected) {
+      _safeClearPendingGuardianOfflineManifest(targetSession);
       await AppPersistenceService.instance.persistConnectionSuccess(
         session: targetSession,
       );
@@ -987,7 +1211,12 @@ class ConnectionAuthController extends ChangeNotifier {
       if (targetSession.currentBucket().trim().isNotEmpty) {
         unawaited(_runPostConnectMultipartCleanup(targetSession));
       }
-      onConnected();
+      if (!_awaitingPostGuardianRestoreReview ||
+          _safeIsOobRecoveryOnly(targetSession)) {
+        onConnected();
+      }
+    } else if (fallbackToPendingGuardianManifest != null) {
+      await fallbackToPendingGuardianManifest();
     } else {
       final currentL10n = resolveL10n();
       final localizedDetail = localizeGatewayStatusMessage(
@@ -1251,6 +1480,7 @@ class ConnectionAuthController extends ChangeNotifier {
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
   }) {
     if (_isDisposed ||
         !enableAutoPairingPollTimer ||
@@ -1285,6 +1515,7 @@ class ConnectionAuthController extends ChangeNotifier {
         isMounted: isMounted,
         announce: announce,
         onConnected: onConnected,
+        onOfflineRecoveryMounted: onOfflineRecoveryMounted,
       );
       if (_pairingElapsedPollTicks % 2 == 0 && !_isPollingPairing && !isBusy) {
         unawaited(
@@ -1293,6 +1524,7 @@ class ConnectionAuthController extends ChangeNotifier {
             isMounted: isMounted,
             announce: announce,
             onConnected: onConnected,
+            onOfflineRecoveryMounted: onOfflineRecoveryMounted,
           ),
         );
       }
@@ -1306,6 +1538,7 @@ class ConnectionAuthController extends ChangeNotifier {
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
   }) async {
     final targetSession = _activeSession;
     if (isBusy ||
@@ -1340,6 +1573,12 @@ class ConnectionAuthController extends ChangeNotifier {
       _pairingHandle = acquiredHandle;
       acquiredHandle = null;
       _activePairingInfo = info;
+      final resolvedOrigin = info.siteOrigin.trim().isNotEmpty
+          ? info.siteOrigin.trim()
+          : cleanOrigin;
+      if (resolvedOrigin.isNotEmpty) {
+        _lastPairingSiteOrigin = resolvedOrigin;
+      }
       final rawTtl = info.expiresInSecs.toInt();
       final ttl = rawTtl > 0 ? rawTtl : 120;
       _pairingRemainingSeconds = ttl;
@@ -1354,6 +1593,7 @@ class ConnectionAuthController extends ChangeNotifier {
         isMounted: isMounted,
         announce: announce,
         onConnected: onConnected,
+        onOfflineRecoveryMounted: onOfflineRecoveryMounted,
       );
     } catch (e) {
       if (!_isDisposed &&
@@ -1381,6 +1621,7 @@ class ConnectionAuthController extends ChangeNotifier {
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
   }) async {
     final targetSession = _activeSession;
     final handle = _pairingHandle;
@@ -1412,31 +1653,59 @@ class ConnectionAuthController extends ChangeNotifier {
         return;
       }
       final previousPairingOrigin = _activePairingInfo?.siteOrigin ?? '';
+      if (previousPairingOrigin.trim().isNotEmpty) {
+        _lastPairingSiteOrigin = previousPairingOrigin.trim();
+      }
       _cancelActivePairingInternal(notify: false);
       if (outcome.resealProfileRecommended) {
         _resealProfileAfterRotationRecommended = true;
       }
       if (outcome.unlockedProfile != null) {
+        final isGuardianUnlock = outcome.guardianQuorumProgress != null;
+        final hasPendingManifest =
+            outcome.hasPendingOfflineManifest ||
+            _safeHasPendingGuardianOfflineManifest(targetSession);
         _stagedGuardianQuorumProgress = null;
+        var preservePromotedPosture = false;
+        if (isGuardianUnlock) {
+          preservePromotedPosture = _preparePostGuardianRestoreReview(
+            targetSession,
+          );
+        } else {
+          _restoredViaGuardianRescue = false;
+          _stolenDeviceAccessDeactivated = false;
+          _awaitingPostGuardianRestoreReview = false;
+        }
         _isConnecting = true;
         _isConfirmPromptBanner = false;
         _isSuccess = false;
         _statusMessage = null;
         notifyListeners();
-        await _handlePostUnlockSummary(
+        await _completeUnlockedProfileOutcome(
           summary: outcome.unlockedProfile!,
           targetSession: targetSession,
           opEpoch: opEpoch,
+          preserveUnlockPosture: preservePromotedPosture,
+          allowGuardianOfflineManifestFallback:
+              isGuardianUnlock && hasPendingManifest,
+          mountOfflineManifestImmediately: false,
           resolveL10n: resolveL10n,
           isMounted: isMounted,
           announce: announce,
           onConnected: onConnected,
+          onOfflineRecoveryMounted: onOfflineRecoveryMounted,
         );
       } else if (outcome.guardianQuorumProgress != null) {
         final progress = outcome.guardianQuorumProgress!;
         _stagedGuardianQuorumProgress = progress;
-        final progressBanner =
-            '${resolveL10n().unlockWithGuardianSharesButton} (#${progress.setCode}: ${progress.collectedShares}/${progress.requiredThreshold})';
+        final setBadge = progress.setCode.startsWith('#')
+            ? progress.setCode
+            : '#${progress.setCode}';
+        final progressBanner = resolveL10n().guardianQuorumProgressReadyBadge(
+          progress.collectedShares,
+          progress.requiredThreshold,
+          setBadge,
+        );
         if (progress.collectedShares < progress.requiredThreshold) {
           _isPollingPairing = false;
           await startPairingCodeSession(
@@ -1445,6 +1714,7 @@ class ConnectionAuthController extends ChangeNotifier {
             isMounted: isMounted,
             announce: announce,
             onConnected: onConnected,
+            onOfflineRecoveryMounted: onOfflineRecoveryMounted,
           );
           if (!_isDisposed &&
               isMounted() &&
@@ -1641,6 +1911,10 @@ class ConnectionAuthController extends ChangeNotifier {
         posture: VaultUnlockPosture.coldKitOrGuardian,
       );
       scrubInputs();
+      _restoredViaGuardianRescue = true;
+      _stolenDeviceAccessDeactivated = false;
+      _awaitingPostGuardianRestoreReview = true;
+      _stagedGuardianQuorumProgress = null;
       await _handlePostUnlockSummary(
         summary: summary,
         targetSession: targetSession,
@@ -1661,6 +1935,286 @@ class ConnectionAuthController extends ChangeNotifier {
         _isConnecting = false;
         notifyListeners();
       }
+    }
+  }
+
+  Future<PairingConsumeOutcome?> _runGuardianStageFlow({
+    required Future<PairingConsumeOutcome> Function(
+      S3NomiSession targetSession,
+      VaultUnlockPosture posture,
+    )
+    performStage,
+    required bool offlineManifestOnly,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
+    required VoidCallback cleanupInFinally,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) {
+      cleanupInFinally();
+      return null;
+    }
+    final opEpoch = _sessionEpoch;
+    _isConnecting = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+    try {
+      final outcome = await performStage(targetSession, _unlockPosture);
+      cleanupInFinally();
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return outcome;
+      }
+      if (outcome.unlockedProfile != null) {
+        final hasPendingManifest =
+            outcome.hasPendingOfflineManifest ||
+            _safeHasPendingGuardianOfflineManifest(targetSession);
+        final willMountOfflineImmediately =
+            offlineManifestOnly && hasPendingManifest;
+        _stagedGuardianQuorumProgress = null;
+        var preservePromotedPosture = false;
+        if (willMountOfflineImmediately) {
+          _restoredViaGuardianRescue = false;
+          _stolenDeviceAccessDeactivated = false;
+          _awaitingPostGuardianRestoreReview = false;
+        } else {
+          preservePromotedPosture = _preparePostGuardianRestoreReview(
+            targetSession,
+          );
+        }
+        await _completeUnlockedProfileOutcome(
+          summary: outcome.unlockedProfile!,
+          targetSession: targetSession,
+          opEpoch: opEpoch,
+          preserveUnlockPosture: preservePromotedPosture,
+          allowGuardianOfflineManifestFallback: hasPendingManifest,
+          mountOfflineManifestImmediately: willMountOfflineImmediately,
+          resolveL10n: resolveL10n,
+          isMounted: isMounted,
+          announce: announce,
+          onConnected: onConnected,
+          onOfflineRecoveryMounted: onOfflineRecoveryMounted,
+        );
+      } else {
+        final progress = outcome.guardianQuorumProgress;
+        _stagedGuardianQuorumProgress = progress;
+        _isConnecting = false;
+        if (progress != null) {
+          final setBadge = progress.setCode.startsWith('#')
+              ? progress.setCode
+              : '#${progress.setCode}';
+          final msg = resolveL10n().guardianQuorumProgressReadyBadge(
+            progress.collectedShares,
+            progress.requiredThreshold,
+            setBadge,
+          );
+          _isSuccess = true;
+          _isConfirmPromptBanner = false;
+          _statusMessage = msg;
+          notifyListeners();
+          announce(msg);
+        } else {
+          notifyListeners();
+        }
+      }
+      return outcome;
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        _setValidationFailure(
+          S3nomiErrorFormatter.format(e, resolveL10n()),
+          announce,
+        );
+      }
+      return null;
+    } finally {
+      cleanupInFinally();
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Stages an opaque `S3G\x01` Guardian share (binary, `.s3nomi-guardian-kit`, URI,
+  /// or printable Fridge SVG) in `ZeroizeOnDrop` Rust RAM, automatically combining and
+  /// unlocking or mounting offline P2P recovery once quorum is met (`40.2`).
+  Future<PairingConsumeOutcome?> stageGuardianShareBytes({
+    required Uint8List shareBytes,
+    required bool offlineManifestOnly,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
+  }) {
+    return _runGuardianStageFlow(
+      performStage: (targetSession, posture) =>
+          targetSession.stageGuardianShareOrUnlock(
+            rawShareInput: shareBytes,
+            posture: posture,
+          ),
+      offlineManifestOnly: offlineManifestOnly,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      onOfflineRecoveryMounted: onOfflineRecoveryMounted,
+      cleanupInFinally: () {
+        if (shareBytes.isNotEmpty) {
+          shareBytes.fillRange(0, shareBytes.length, 0);
+        }
+      },
+    );
+  }
+
+  /// Decodes and stages a single Guardian QR safety card directly from an 8-bit
+  /// grayscale camera frame in `ZeroizeOnDrop` Rust RAM, zero-filling [frame] in `finally` (`40.2`).
+  Future<PairingConsumeOutcome?> stageGuardianCameraFrame({
+    required QrLumaFrame frame,
+    required bool offlineManifestOnly,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
+  }) {
+    return _runGuardianStageFlow(
+      performStage: (targetSession, posture) =>
+          targetSession.stageGuardianQrLumaFrameOrUnlock(
+            luma: frame.luma,
+            width: frame.width,
+            height: frame.height,
+            posture: posture,
+          ),
+      offlineManifestOnly: offlineManifestOnly,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      onOfflineRecoveryMounted: onOfflineRecoveryMounted,
+      cleanupInFinally: frame.scrub,
+    );
+  }
+
+  /// Clears and zeroizes any partially staged Guardian safety cards from Rust RAM (`40.2`).
+  void clearStagedGuardianRescueShares({
+    AppLocalizations Function()? resolveL10n,
+    void Function(String message)? announce,
+  }) {
+    if (_isDisposed) return;
+    final targetSession = _activeSession;
+    if (!targetSession.isDisposed) {
+      try {
+        targetSession.clearStagedGuardianShares();
+      } on NoSuchMethodError {
+        // Minimal test session mocks may not implement 40.2 guardian methods.
+      }
+    }
+    _stagedGuardianQuorumProgress = null;
+    if (resolveL10n != null) {
+      final msg = resolveL10n().guardianClearStagedSharesButton;
+      _isSuccess = false;
+      _isConfirmPromptBanner = false;
+      _statusMessage = msg;
+      announce?.call(msg);
+    }
+    notifyListeners();
+  }
+
+  /// Rotates gateway S3 credentials via `POST /account/rotate-key` to revoke a
+  /// stolen device's access while keeping `vk` intact (`40.2`).
+  Future<bool> deactivateStolenDeviceAccess({
+    String? siteOrigin,
+    required String localeCode,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return false;
+    final opEpoch = _sessionEpoch;
+    _isRotatingStolenDevice = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+
+    final trimmedArg = siteOrigin?.trim() ?? '';
+    final fallbackOrigin = _lastPairingSiteOrigin?.trim() ?? '';
+    final effectiveOrigin = trimmedArg.isNotEmpty ? trimmedArg : fallbackOrigin;
+    final cleanOrigin = effectiveOrigin.isEmpty ? null : effectiveOrigin;
+    final cleanLocale = localeCode.trim().isEmpty ? 'en' : localeCode.trim();
+
+    try {
+      final summary = await targetSession.rotateS3CredentialsViaSite(
+        siteOrigin: cleanOrigin,
+        lang: cleanLocale,
+      );
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return false;
+      }
+      _applyUnlockedProfileToControllers(summary, targetSession);
+      _stolenDeviceAccessDeactivated = true;
+      if (_unlockPosture == VaultUnlockPosture.sealedLocalProfile ||
+          summary.posture == VaultUnlockPosture.sealedLocalProfile) {
+        _resealProfileAfterRotationRecommended = true;
+      }
+      await _persistence.persistConnectionSuccess(session: targetSession);
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return false;
+      }
+      final msg = resolveL10n().stolenDeviceRotatedSupersedePrompt;
+      _isRotatingStolenDevice = false;
+      _isSuccess = true;
+      _isConfirmPromptBanner = false;
+      _statusMessage = msg;
+      notifyListeners();
+      announce(msg);
+      return true;
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        _setValidationFailure(
+          S3nomiErrorFormatter.format(e, resolveL10n()),
+          announce,
+        );
+      }
+      return false;
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isRotatingStolenDevice) {
+        _isRotatingStolenDevice = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Dismisses the post-Guardian-recovery stolen-device rotation banner (`40.2`)
+  /// and enters Explorer when a verified online Guardian restore was awaiting review.
+  void dismissStolenDeviceBanner({VoidCallback? onConnected}) {
+    if (_isDisposed) return;
+    final wasAwaiting = _awaitingPostGuardianRestoreReview;
+    _restoredViaGuardianRescue = false;
+    _stolenDeviceAccessDeactivated = false;
+    _awaitingPostGuardianRestoreReview = false;
+    notifyListeners();
+    if (wasAwaiting &&
+        !_isDisposed &&
+        !_activeSession.isDisposed &&
+        _activeSession.hasVaultKey() &&
+        !_safeIsOobRecoveryOnly(_activeSession)) {
+      onConnected?.call();
     }
   }
 
@@ -2468,6 +3022,11 @@ class ConnectionAuthController extends ChangeNotifier {
         _clipboardScrubbedNoticeVisible = false;
         _resealProfileAfterRotationRecommended = false;
         _stagedGuardianQuorumProgress = null;
+        _restoredViaGuardianRescue = false;
+        _stolenDeviceAccessDeactivated = false;
+        _awaitingPostGuardianRestoreReview = false;
+        _isRotatingStolenDevice = false;
+        _lastPairingSiteOrigin = null;
         _resetSecretVisibilityAndConfirmation();
         _isSubscriptionLapsedRescueAvailable = false;
         _lapsedContextSignature = '';
@@ -2515,6 +3074,11 @@ class ConnectionAuthController extends ChangeNotifier {
         _clipboardScrubbedNoticeVisible = false;
         _resealProfileAfterRotationRecommended = false;
         _stagedGuardianQuorumProgress = null;
+        _restoredViaGuardianRescue = false;
+        _stolenDeviceAccessDeactivated = false;
+        _awaitingPostGuardianRestoreReview = false;
+        _isRotatingStolenDevice = false;
+        _lastPairingSiteOrigin = null;
         _userModifiedPathEncryptionMode = false;
         _resetSecretVisibilityAndConfirmation();
         _isSubscriptionLapsedRescueAvailable = false;

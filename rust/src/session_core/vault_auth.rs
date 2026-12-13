@@ -103,6 +103,7 @@ pub struct VaultAuthState {
     verified_vault_buckets: HashSet<String>,
     pending_guardian_shares: Vec<GuardianShareCardV1>,
     pending_guardian_manifest: Option<Zeroizing<Vec<u8>>>,
+    pending_unsealed_guardian_manifest: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl Zeroize for VaultAuthState {
@@ -184,6 +185,7 @@ impl VaultAuthState {
             verified_vault_buckets: HashSet::new(),
             pending_guardian_shares: Vec::new(),
             pending_guardian_manifest: None,
+            pending_unsealed_guardian_manifest: None,
         }
     }
 
@@ -932,6 +934,28 @@ impl VaultAuthState {
         if let Some(mut manifest) = self.pending_guardian_manifest.take() {
             manifest.zeroize();
         }
+        self.clear_pending_guardian_offline_manifest();
+    }
+
+    pub fn set_pending_unsealed_guardian_manifest(&mut self, manifest: Option<Zeroizing<Vec<u8>>>) {
+        self.clear_pending_guardian_offline_manifest();
+        self.pending_unsealed_guardian_manifest = manifest.filter(|m| !m.is_empty());
+    }
+
+    pub fn take_pending_unsealed_guardian_manifest(&mut self) -> Option<Zeroizing<Vec<u8>>> {
+        self.pending_unsealed_guardian_manifest.take()
+    }
+
+    pub fn clear_pending_guardian_offline_manifest(&mut self) {
+        if let Some(mut manifest) = self.pending_unsealed_guardian_manifest.take() {
+            manifest.zeroize();
+        }
+    }
+
+    pub fn has_pending_unsealed_guardian_manifest(&self) -> bool {
+        self.pending_unsealed_guardian_manifest
+            .as_ref()
+            .is_some_and(|m| !m.is_empty())
     }
 
     pub fn staged_guardian_quorum_progress(&self) -> Option<GuardianQuorumProgress> {

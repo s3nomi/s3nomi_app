@@ -4021,5 +4021,309 @@
   "errorCameraUnavailable": "No camera is available on this device or browser policy blocks camera capture. Load a QR file, paste a setup token, or pair via 12-character code.",
   "@errorCameraUnavailable": {
     "description": "Error guidance shown when no camera hardware or platform camera bridge is available for QR scanning."
+  },
+  "recoverVaultWithFamilyButton": "Recover Vault with Family",
+  "@recoverVaultWithFamilyButton": {
+    "description": "Primary button label on the Connection screen opening the Family Guardian Vault Recovery sheet."
+  },
+  "helpFamilyMemberRecoverButton": "Help a Family Member Recover",
+  "@helpFamilyMemberRecoverButton": {
+    "description": "Secondary button label on the Connection screen opening the Family Guardian helper workflow."
+  },
+  "guardianRecoverySheetTitle": "Family Guardian Vault Recovery",
+  "@guardianRecoverySheetTitle": {
+    "description": "Modal sheet title for the Family Guardian Shamir vault recovery and helper forwarding dialog."
+  },
+  "guardianRecoverySheetSubtitle": "Restore access via a remote phone call with family helpers (zero travel, zero key exposure on helper devices) or scan 2 safety cards offline.",
+  "@guardianRecoverySheetSubtitle": {
+    "description": "Modal sheet subtitle explaining remote phone-call relay recovery and offline 2-card Shamir recovery."
+  },
+  "guardianWorkflowPhoneCallTab": "Phone Call with Family",
+  "@guardianWorkflowPhoneCallTab": {
+    "description": "Workflow tab label for recovering a vault over a remote phone call with family helpers."
+  },
+  "guardianWorkflowOfflineScanTab": "Scan 2 Safety Cards",
+  "@guardianWorkflowOfflineScanTab": {
+    "description": "Workflow tab label for reconstructing a vault offline by scanning or loading safety cards."
+  },
+  "guardianWorkflowHelperSendTab": "Help Family Member",
+  "@guardianWorkflowHelperSendTab": {
+    "description": "Workflow tab label for a family helper forwarding an X-Wing sealed share to a recovering relative."
+  },
+  "guardianPhoneCallStep1Helper": "Optional: Scan or load your printed Share #1 Fridge Safety Card first so you only need 1 family helper on the phone.",
+  "@guardianPhoneCallStep1Helper": {
+    "description": "Helper hint for step 1 of phone-call recovery explaining optional pre-staging of local Share #1."
+  },
+  "guardianQuorumProgressReadyBadge": "{collected} of {required} shares ready ✓ (Set {setCode})",
+  "@guardianQuorumProgressReadyBadge": {
+    "description": "Status badge showing how many Guardian shares have been collected toward the required recovery quorum.",
+    "placeholders": {
+      "collected": {
+        "type": "int"
+      },
+      "required": {
+        "type": "int"
+      },
+      "setCode": {
+        "type": "String"
+      }
+    }
+  },
+  "guardianSecondRescueCodePrompt": "{collected} of {required} shares received ✓ (Set {setCode}) — Read this next Rescue Code to your next helper:",
+  "@guardianSecondRescueCodePrompt": {
+    "description": "Prompt instructing the user to read a newly generated Rescue Code to the next family helper.",
+    "placeholders": {
+      "collected": {
+        "type": "int"
+      },
+      "required": {
+        "type": "int"
+      },
+      "setCode": {
+        "type": "String"
+      }
+    }
+  },
+  "guardianScanSafetyCardCameraButton": "Scan Safety Card with Camera",
+  "@guardianScanSafetyCardCameraButton": {
+    "description": "Button label opening the on-demand camera QR scanner to capture a Guardian safety card."
+  },
+  "guardianLoadSafetyCardFileButton": "Load Safety Card File (.s3nomi-guardian / SVG)",
+  "@guardianLoadSafetyCardFileButton": {
+    "description": "Button label opening a file picker for a .s3nomi-guardian JSON or printable SVG safety card."
+  },
+  "guardianManualShareUriLabel": "Or Paste Safety Card URI",
+  "@guardianManualShareUriLabel": {
+    "description": "Text field label for manually pasting a S3NOMI://GUARDIAN/V1/... safety card URI."
+  },
+  "guardianStageShareButton": "Add Safety Card",
+  "@guardianStageShareButton": {
+    "description": "Action button label staging a pasted Guardian safety card URI into local recovery memory."
+  },
+  "guardianClearStagedSharesButton": "Reset Scanned Cards",
+  "@guardianClearStagedSharesButton": {
+    "description": "Action button label clearing all currently staged Guardian safety cards from RAM."
+  },
+  "guardianGetRescueCodeButton": "Get 12-Character Rescue Code",
+  "@guardianGetRescueCodeButton": {
+    "description": "Action button label generating a fresh 12-character SLOT4-SAS4-PIN4 Guardian rescue code."
+  },
+  "guardianPhoneCallCodeInstructions": "Read this 12-character code to your family helper within {seconds}s. Their device forwards only their encrypted share — your Vault Key never enters their device memory.",
+  "@guardianPhoneCallCodeInstructions": {
+    "description": "Instructions for reading the expiring 12-character rescue code aloud to a family helper over the phone.",
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "guardianOfflineScanInstructions": "100% offline rescue: scan or select {threshold} safety cards from the same Set (#XXXX) to reconstruct your vault in local RAM.",
+  "@guardianOfflineScanInstructions": {
+    "description": "Instructions for 100% offline Guardian recovery requiring threshold safety cards from the same set.",
+    "placeholders": {
+      "threshold": {
+        "type": "int"
+      }
+    }
+  },
+  "guardianOfflineManifestToggleTitle": "Offline Autonomi P2P Manifest Rescue (Gateway Offline)",
+  "@guardianOfflineManifestToggleTitle": {
+    "description": "Switch title enabling direct Out-of-Band P2P manifest mounting from an attached Guardian manifest snapshot."
+  },
+  "guardianOfflineManifestToggleSubtitle": "Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the S3nomi gateway.",
+  "@guardianOfflineManifestToggleSubtitle": {
+    "description": "Switch subtitle explaining direct K_rec-sealed manifest mounting into Read-Only Out-of-Band P2P Recovery."
+  },
+  "guardianHelperSelectHeldShareLabel": "Select Held Family Share",
+  "@guardianHelperSelectHeldShareLabel": {
+    "description": "Dropdown label for choosing one of the locally stored relative Guardian shares to forward."
+  },
+  "guardianHelperNoHeldSharesHint": "No saved family shares yet — pick a .s3nomi-guardian file below or add shares in Settings → Family Shares Held.",
+  "@guardianHelperNoHeldSharesHint": {
+    "description": "Empty-state helper message shown when no held family Guardian shares are stored locally yet."
+  },
+  "guardianHelperPickOneOffShareButton": "Select .s3nomi-guardian File",
+  "@guardianHelperPickOneOffShareButton": {
+    "description": "Button label allowing a helper to pick a one-off .s3nomi-guardian file from disk without saving it."
+  },
+  "guardianHelperPairingCodeLabel": "Family Member's 12-Character Rescue Code",
+  "@guardianHelperPairingCodeLabel": {
+    "description": "Text field label where a family helper enters the recovering relative's 12-character rescue code."
+  },
+  "guardianHelperPairingCodeHint": "K7M4-9R2W-T8X3",
+  "@guardianHelperPairingCodeHint": {
+    "description": "Example format hint for the recovering relative's 12-character Guardian rescue code."
+  },
+  "guardianHelperSendShareButton": "Verify SAS & Send Encrypted Share",
+  "@guardianHelperSendShareButton": {
+    "description": "Primary action button label verifying the relay SAS and sending an X-Wing sealed Guardian share."
+  },
+  "guardianHelperShareSentSuccess": "Encrypted Guardian share sealed via X-Wing and sent! Zero family vault keys touched this device.",
+  "@guardianHelperShareSentSuccess": {
+    "description": "Success confirmation shown after a helper seals and transmits a Guardian share over the relay."
+  },
+  "stolenDeviceRotationBannerTitle": "Was Your Old Device Stolen?",
+  "@stolenDeviceRotationBannerTitle": {
+    "description": "Post-Guardian-recovery banner heading prompting the user if their previous device was stolen."
+  },
+  "stolenDeviceRotationBannerBody": "Deactivate your old device's S3 credentials on the gateway in one click while keeping your Vault Key intact, then mint a fresh 2-of-3 Family Safety Net to supersede any stolen Fridge Card.",
+  "@stolenDeviceRotationBannerBody": {
+    "description": "Post-recovery banner body explaining one-click S3 credential deactivation and minting a superseding Guardian set."
+  },
+  "deactivateStolenDeviceButton": "Deactivate Old Device Access",
+  "@deactivateStolenDeviceButton": {
+    "description": "Action button label triggering gateway S3 key rotation to revoke a stolen device's access."
+  },
+  "stolenDeviceRotatedSupersedePrompt": "Old device S3 access deactivated! Re-seal your local profile if prompted, and mint a fresh 2-of-3 Family Safety Net now to supersede your old cards.",
+  "@stolenDeviceRotatedSupersedePrompt": {
+    "description": "Follow-up confirmation prompt after revoking old device S3 access advising to mint a superseding safety net."
+  },
+  "mintSupersedingGuardianSetButton": "Mint Fresh 2-of-3 Safety Net",
+  "@mintSupersedingGuardianSetButton": {
+    "description": "Action button label opening the Guardian Setup Wizard to mint a superseding 2-of-3 safety net."
+  },
+  "familySafetyNetSectionTitle": "Family Safety Net (Zero-Custody Shamir Recovery)",
+  "@familySafetyNetSectionTitle": {
+    "description": "Settings section heading for configuring the Family Safety Net zero-custody Shamir recovery cards."
+  },
+  "familySafetyNetSectionSubtitle": "Split an encrypted recovery capsule across 2-of-3 (Grandparent Preset) or up to 5 cards. No single card reveals your account name, bucket, or keys.",
+  "@familySafetyNetSectionSubtitle": {
+    "description": "Settings section subtitle describing Shamir capsule splitting across 2-of-3 up to 5 opaque safety cards."
+  },
+  "setUpFamilySafetyNetButton": "Set Up Family Safety Net (2-of-3)",
+  "@setUpFamilySafetyNetButton": {
+    "description": "Settings button label launching the Family Safety Net 2-of-3 Guardian Setup Wizard."
+  },
+  "guardianWizardTitle": "Set Up Family Safety Net",
+  "@guardianWizardTitle": {
+    "description": "Dialog title for the Family Safety Net Shamir share generation wizard."
+  },
+  "guardianQuorumPresetLabel": "Recovery Quorum (Cards Needed of Total Cards)",
+  "@guardianQuorumPresetLabel": {
+    "description": "Dropdown label selecting the threshold-of-total Shamir recovery quorum preset."
+  },
+  "guardianQuorumPresetGrandparent2of3": "2-of-3 Cards — Grandparent Preset (Recommended)",
+  "@guardianQuorumPresetGrandparent2of3": {
+    "description": "Recommended 2-of-3 Grandparent Preset option label inside the Guardian Setup Wizard quorum selector."
+  },
+  "guardianQuorumPresetOption": "{threshold}-of-{total} Cards",
+  "@guardianQuorumPresetOption": {
+    "description": "Formatted Shamir recovery quorum option label showing threshold out of total cards.",
+    "placeholders": {
+      "threshold": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "guardianIncludeManifestToggleTitle": "Attach Encrypted P2P Manifest Snapshot (.s3nomi-guardian-kit)",
+  "@guardianIncludeManifestToggleTitle": {
+    "description": "Wizard switch title opting to embed a K_rec-sealed P2P manifest snapshot inside the Guardian kit."
+  },
+  "guardianIncludeManifestToggleSubtitle": "Seals your current Autonomi DataMap coordinates with a fresh nonce under K_rec so family can recover files directly from Autonomi even if the gateway is offline.",
+  "@guardianIncludeManifestToggleSubtitle": {
+    "description": "Wizard switch subtitle explaining that attaching a sealed manifest enables gateway-free Autonomi recovery."
+  },
+  "guardianMintCardsButton": "Generate Family Safety Cards",
+  "@guardianMintCardsButton": {
+    "description": "Primary wizard button label minting the Family Guardian Shamir share set."
+  },
+  "guardianMintedSetHeader": "Family Safety Net Ready — Set {setBadge} ({threshold}-of-{total})",
+  "@guardianMintedSetHeader": {
+    "description": "Header displaying the newly minted Guardian set identifier badge and quorum configuration.",
+    "placeholders": {
+      "setBadge": {
+        "type": "String"
+      },
+      "threshold": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "guardianShare1FridgeRoleTitle": "Card #1 — Fridge / Binder Safety Card (Printable 21:1 SVG)",
+  "@guardianShare1FridgeRoleTitle": {
+    "description": "Role card title for Guardian Share #1 designated as the printable home Fridge or Binder Safety Card."
+  },
+  "guardianShare1FridgeRoleSubtitle": "Print and keep at home. Contains zero readable account names, buckets, or keys — safe from casual visitors.",
+  "@guardianShare1FridgeRoleSubtitle": {
+    "description": "Role description for Share #1 reassuring users that printed home cards expose zero account identifiers or keys."
+  },
+  "guardianShare2PrimaryHelperTitle": "Card #2 — Primary Family Helper (Grandchild / Relative)",
+  "@guardianShare2PrimaryHelperTitle": {
+    "description": "Role card title for Guardian Share #2 designated for the primary family helper."
+  },
+  "guardianShare3BackupHelperTitle": "Card #3 — Backup Helper / Estate Papers",
+  "@guardianShare3BackupHelperTitle": {
+    "description": "Role card title for Guardian Share #3 designated for a backup helper or estate records."
+  },
+  "guardianShareExtraHelperTitle": "Card #{index} — Additional Family Helper",
+  "@guardianShareExtraHelperTitle": {
+    "description": "Role card title for Guardian Share #4 or #5 assigned to additional family helpers.",
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "guardianExportPrintableFridgeSvgButton": "Save Printable Fridge Safety Sheet (.svg)",
+  "@guardianExportPrintableFridgeSvgButton": {
+    "description": "Export button label saving Share #1 as a printable 21:1 Fridge Safety Card SVG sheet."
+  },
+  "guardianExportHelperShareFileButton": "Export Card #{index} File",
+  "@guardianExportHelperShareFileButton": {
+    "description": "Export button label saving a numbered Guardian helper card as a .s3nomi-guardian file.",
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "guardianPreviewShareQrButton": "Show Card #{index} QR",
+  "@guardianPreviewShareQrButton": {
+    "description": "Preview button label displaying a scannable QR code dialog for a numbered Guardian share card.",
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "familySharesHeldSectionTitle": "Family Shares Held for Relatives",
+  "@familySharesHeldSectionTitle": {
+    "description": "Settings section heading listing opaque Guardian shares held on behalf of family members."
+  },
+  "familySharesHeldSectionSubtitle": "Store opaque .s3nomi-guardian cards for family members in 0600 local storage labeled only by nickname and Set #XXXX.",
+  "@familySharesHeldSectionSubtitle": {
+    "description": "Settings section subtitle explaining 0600 local storage of opaque relative Guardian shares by nickname and set badge."
+  },
+  "heldGuardianNicknameLabel": "Relative Nickname (e.g. Grandma Rose)",
+  "@heldGuardianNicknameLabel": {
+    "description": "Text field label for entering a friendly local nickname when storing a relative's Guardian card."
+  },
+  "importHeldGuardianShareButton": "Save Relative's .s3nomi-guardian Card",
+  "@importHeldGuardianShareButton": {
+    "description": "Action button label importing and saving a relative's .s3nomi-guardian file into local held-shares storage."
+  },
+  "heldGuardianShareCardSubtitle": "Set {setBadge} • Card #{shareIndex} of {total} ({threshold}-of-{total})",
+  "@heldGuardianShareCardSubtitle": {
+    "description": "Subtitle on a held Guardian share list tile showing set badge, share index, and quorum.",
+    "placeholders": {
+      "setBadge": {
+        "type": "String"
+      },
+      "shareIndex": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "threshold": {
+        "type": "int"
+      }
+    }
   }
 }

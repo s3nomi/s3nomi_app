@@ -1489,8 +1489,8 @@ fn test_pairing_relay_handle_qr_svg_visual_fingerprint_and_site_rotation() {
     };
     let minted_g = mint_guardian_share_set(&g_claim, 2, 3).unwrap();
     let expected_set_code = hex::encode(&minted_g.set_id[..2]).to_uppercase();
-    let mut sealed_man = b"guardian-manifest-payload".to_vec();
-    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut sealed_man, [0x22u8; 32]).unwrap();
+    let sealed_man =
+        seal_manifest_for_guardian_set(&minted_g.k_rec, b"guardian-manifest-payload").unwrap();
     let g_env_1 = crate::claim_pairing::ParsedClaimOrPairingPayloadV1::from_guardian_share(
         &minted_g.shares[0],
         Some(&sealed_man),
@@ -2069,8 +2069,8 @@ fn test_guardian_share_staging_quorum_mismatch_duplicate_clear_and_lock_zeroizat
 
     // Complete 3-of-5 recovery across mixed formats:
     // 1) raw binary wire, 2) .s3nomi-guardian-kit JSON with sealed manifest, 3) rendered QR SVG.
-    let mut sealed_man = b"guardian-stage-manifest".to_vec();
-    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut sealed_man, minted_a.k_rec).unwrap();
+    let sealed_man =
+        seal_manifest_for_guardian_set(&minted_a.k_rec, b"guardian-stage-manifest").unwrap();
     let kit2 =
         GuardianKitFileV1::from_card_and_optional_manifest(&minted_a.shares[2], Some(&sealed_man))
             .unwrap()
@@ -2418,4 +2418,895 @@ fn test_session_import_claim_qr_luma_frame_and_stage_guardian_qr_luma_frames_unl
     assert_eq!(g_unlocked.access_key, "AKIA_QR_GUARD");
     assert_eq!(g_sess.derive_vault_key().expect("mk"), expected_mk);
     assert_eq!(g_sess.get_config().secret_key, "SK_QR_GUARD_SECRET");
+}
+
+#[test]
+fn test_mint_family_guardian_set_two_of_three_and_three_of_five_fridge_svg_confidentiality_and_staging(
+) {
+    let dir = TempTestDir::new("s3nomi_mint_guardian_set");
+    let tenant = "guardian-mint-tenant";
+    let bucket = "guardian-mint-bkt";
+    let vk = [0x61u8; 32];
+    let mk = derive_master_key_from_vault_key(&vk, tenant).expect("mk");
+
+    let mut store = MockS3Store {
+        permissive_unmaterialized_buckets: true,
+        manifest_behavior: ManifestBehavior::Enabled,
+        ..Default::default()
+    };
+    store.buckets.insert(bucket.to_string());
+    let srv = TestS3Server::start_with_store_and_hook(store, None);
+
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_MINT_GUARDIAN".to_string(),
+        secret_key: "SK_MINT_GUARDIAN_SECRET".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let sess = S3nomiSession::new(ConnectionConfig::default_config());
+    sess.import_kit_or_token_from_bytes(
+        kit.to_canonical_json_bytes().expect("kit bytes").to_vec(),
+        VaultUnlockPosture::ColdKitOrGuardian,
+    )
+    .expect("import claim kit");
+    sess.verify_and_connect().expect("verify_and_connect");
+    sess.upload_object(
+        "family/photo.jpg".to_string(),
+        b"family-photo-plaintext-bytes".to_vec(),
+    )
+    .expect("upload family object");
+    srv.with_store(|st| {
+        for obj in st.objects.values_mut() {
+            obj.datamap = "autonomi://1122334455667788".to_string();
+            obj.standalone = true;
+        }
+    });
+
+    // Invalid quorums rejected.
+    assert_eq!(
+        sess.mint_family_guardian_set(1, 3, false)
+            .expect_err("threshold < 2 rejected")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+    assert_eq!(
+        sess.mint_family_guardian_set(4, 3, false)
+            .expect_err("threshold > total rejected")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+    assert_eq!(
+        sess.mint_family_guardian_set(2, 6, false)
+            .expect_err("total > 5 rejected")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+
+    // 1. Mint 2-of-3 without manifest snapshot.
+    let (handle_2of3, sum_2of3) = sess
+        .mint_family_guardian_set(2, 3, false)
+        .expect("mint 2-of-3 guardian set without manifest");
+    assert_eq!(sum_2of3.threshold, 2);
+    assert_eq!(sum_2of3.total, 3);
+    assert!(sum_2of3.set_badge.starts_with('#'));
+    assert_eq!(sum_2of3.set_badge.len(), 5);
+    assert!(!sum_2of3.includes_manifest_snapshot);
+    assert_eq!(sum_2of3.manifest_object_count, 0);
+    assert_eq!(handle_2of3.summary(), sum_2of3);
+
+    let dbg_handle = format!("{handle_2of3:?}");
+    assert!(!dbg_handle.contains("AKIA_MINT_GUARDIAN"));
+    assert!(!dbg_handle.contains("SK_MINT_GUARDIAN_SECRET"));
+
+    let fridge_svg = handle_2of3
+        .render_share_fridge_safety_sheet_svg(1)
+        .expect("render fridge SVG for share #1");
+    assert!(fridge_svg.contains("<svg"));
+    assert!(fridge_svg.contains("#000000"));
+    assert!(fridge_svg.contains("#ffffff"));
+    assert!(fridge_svg.contains(&sum_2of3.set_badge));
+    let vk_b64 = crate::share_links::encode_base64url_nopad(&vk).expect("vk b64");
+    let mk_b64 = crate::share_links::encode_base64url_nopad(&mk).expect("mk b64");
+    for secret_needle in [
+        tenant,
+        bucket,
+        &srv.endpoint(),
+        "AKIA_MINT_GUARDIAN",
+        "SK_MINT_GUARDIAN_SECRET",
+        &*vk_b64,
+        &*mk_b64,
+        &hex::encode(vk),
+        &hex::encode(mk),
+    ] {
+        assert!(
+            !fridge_svg.contains(secret_needle),
+            "Fridge SVG must NEVER leak plaintext secret '{secret_needle}'"
+        );
+    }
+
+    let qr_svg_2 = handle_2of3
+        .render_share_qr_svg(2)
+        .expect("render inline QR SVG for share #2");
+    assert!(qr_svg_2.contains("<path "));
+    assert!(qr_svg_2.contains("fill=\"#000000\""));
+
+    // Without manifest snapshot, even include_manifest_if_available=true yields raw S3G\x01 wire.
+    let share2_wire = handle_2of3
+        .export_share_file_bytes(2, true)
+        .expect("export share 2 wire");
+    assert!(share2_wire.starts_with(&crate::guardian_recovery::GUARDIAN_SHARE_MAGIC_V1));
+
+    // Share #1 Fridge SVG + Share #2 wire unlock via stage_guardian_share_or_unlock.
+    let rec_2of3 = S3nomiSession::new(ConnectionConfig::default_config());
+    let o1 = rec_2of3
+        .stage_guardian_share_or_unlock(
+            fridge_svg.into_bytes(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("stage share #1 fridge SVG");
+    assert!(o1.unlocked_profile.is_none());
+    assert!(!o1.has_pending_offline_manifest);
+    let o2 = rec_2of3
+        .stage_guardian_share_or_unlock(share2_wire, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage share #2 wire unlocks 2-of-3");
+    let u2 = o2.unlocked_profile.expect("unlocked 2-of-3");
+    assert_eq!(u2.tenant, tenant);
+    assert_eq!(u2.bucket, bucket);
+    assert_eq!(u2.access_key, "AKIA_MINT_GUARDIAN");
+    assert!(!o2.has_pending_offline_manifest);
+    assert_eq!(rec_2of3.derive_vault_key().expect("mk"), mk);
+    assert_eq!(rec_2of3.get_config().secret_key, "SK_MINT_GUARDIAN_SECRET");
+
+    // 2. Mint 3-of-5 WITH manifest snapshot + atomic 0600 file save & close scrubbing.
+    let (handle_3of5, sum_3of5) = sess
+        .mint_family_guardian_set(3, 5, true)
+        .expect("mint 3-of-5 guardian set with manifest");
+    assert_eq!(sum_3of5.threshold, 3);
+    assert_eq!(sum_3of5.total, 5);
+    assert!(sum_3of5.includes_manifest_snapshot);
+    assert_eq!(sum_3of5.manifest_object_count, 1);
+
+    let kit_path = dir.path().join("helper2.s3nomi-guardian-kit");
+    let saved_path = handle_3of5
+        .save_share_file_to_path(2, kit_path.to_string_lossy().to_string(), true, false)
+        .expect("save share #2 kit atomically");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved_path)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert_eq!(
+        handle_3of5
+            .save_share_file_to_path(2, kit_path.to_string_lossy().to_string(), true, false)
+            .expect_err("overwrite=false must refuse clobber")
+            .code,
+        S3nomiErrorCode::AlreadyExists
+    );
+    handle_3of5
+        .save_share_file_to_path(2, kit_path.to_string_lossy().to_string(), true, true)
+        .expect("overwrite=true replaces cleanly");
+
+    let fridge_svg_3of5 = handle_3of5
+        .render_share_fridge_safety_sheet_svg(1)
+        .expect("fridge SVG 3-of-5");
+    let kit_bytes_2 = std::fs::read(&saved_path).expect("read saved kit");
+    let qr_svg_5 = handle_3of5.render_share_qr_svg(5).expect("qr SVG share #5");
+
+    // Out-of-bounds share index rejected.
+    assert_eq!(
+        handle_3of5
+            .export_share_file_bytes(6, false)
+            .expect_err("share #6 out of bounds")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+
+    handle_3of5.close();
+    assert_eq!(
+        handle_3of5
+            .export_share_file_bytes(1, false)
+            .expect_err("closed handle must refuse export")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+
+    let rec_3of5 = S3nomiSession::new(ConnectionConfig::default_config());
+    assert!(rec_3of5
+        .stage_guardian_share_or_unlock(
+            fridge_svg_3of5.into_bytes(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("stage 1/3")
+        .unlocked_profile
+        .is_none());
+    assert!(rec_3of5
+        .stage_guardian_share_or_unlock(kit_bytes_2, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage 2/3")
+        .unlocked_profile
+        .is_none());
+    let done_3of5 = rec_3of5
+        .stage_guardian_share_or_unlock(
+            qr_svg_5.into_bytes(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("stage 3/3 unlocks 3-of-5");
+    assert!(done_3of5.unlocked_profile.is_some());
+    assert!(done_3of5.has_pending_offline_manifest);
+    assert!(rec_3of5.has_pending_guardian_offline_manifest());
+    assert_eq!(rec_3of5.derive_vault_key().expect("mk"), mk);
+
+    // Recovery-only OOB session refuses minting.
+    let oob_k = derive_master_key_from_vault_key(&[0x77u8; 32], "oob-mint-t").expect("k");
+    let (sealed_empty, _) = export_manifest_entries_to_bytes(
+        std::iter::empty::<ManifestEntry>(),
+        ManifestArchiveFormat::SealedV3,
+        Some(oob_k),
+        None,
+    )
+    .expect("export empty manifest");
+    let oob_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    oob_sess
+        .mount_offline_manifest_recovery_with_prederived_key_from_bytes(
+            sealed_empty,
+            "oob-bkt".to_string(),
+            "oob-mint-t".to_string(),
+            oob_k,
+            Some(ProfilePathMode::Siv),
+            false,
+        )
+        .expect("mount OOB");
+    assert_eq!(
+        oob_sess
+            .mint_family_guardian_set(2, 3, false)
+            .expect_err("recovery-only session cannot mint")
+            .code,
+        S3nomiErrorCode::AuthFailed
+    );
+}
+
+#[test]
+fn test_family_shares_held_drawer_crud_adversarial_guards_and_loopback_relay_forwarding() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    let dir = TempTestDir::new("s3nomi_held_drawer");
+    let drawer_dir = dir.path().join("held_drawer");
+    let drawer_str = drawer_dir.to_string_lossy().to_string();
+
+    // Listing non-existent drawer returns empty without creating directory.
+    assert!(list_held_guardian_shares(Some(drawer_str.clone()))
+        .expect("list non-existent drawer")
+        .is_empty());
+    assert!(!drawer_dir.exists());
+
+    let claim = GuardianClaimPayloadV1 {
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: "held-tenant".to_string(),
+        bucket: "held-bucket".to_string(),
+        access_key: "AKIA_HELD_VAULT".to_string(),
+        secret_key: "SK_HELD_VAULT_SECRET".to_string(),
+        vault_key: [0x55u8; 32],
+        path_mode: GuardianPathMode::Siv,
+    };
+    let minted = mint_guardian_share_set(&claim, 2, 3).expect("mint 2-of-3");
+    let sealed_manifest = seal_manifest_for_guardian_set(
+        &minted.k_rec,
+        b"{\"key\":\"docs/will.pdf\",\"size\":12,\"etag\":\"aa\",\"datamap\":\"autonomi://00112233\",\"batch_offset\":0,\"file_length\":12,\"is_latest\":true}\n",
+    )
+    .expect("seal manifest");
+    let kit_share2 = GuardianKitFileV1::from_card_and_optional_manifest(
+        &minted.shares[1],
+        Some(&sealed_manifest),
+    )
+    .expect("kit share2")
+    .to_json_bytes()
+    .expect("kit json")
+    .to_vec();
+
+    // Adversarial nickname rejections.
+    for bad_nick in [
+        "",
+        "   ",
+        &"A".repeat(65),
+        "Grandma\nSpoof",
+        "Bob\x1b[31m",
+        "Alice\u{202e}fdp",
+        "Eve\u{200b}Zero",
+        "Null\0Byte",
+    ] {
+        let err = save_held_guardian_share_bytes(
+            bad_nick.to_string(),
+            kit_share2.clone(),
+            Some(drawer_str.clone()),
+        )
+        .expect_err("invalid nickname must fail");
+        assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+    }
+
+    // Tampered share_mac rejected.
+    let mut bad_wire = minted.shares[0].wire.clone();
+    bad_wire[60] ^= 0xFF;
+    assert_eq!(
+        save_held_guardian_share_bytes("Tampered".to_string(), bad_wire, Some(drawer_str.clone()),)
+            .expect_err("tampered share_mac rejected")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+
+    // Save Share #2 (.s3nomi-guardian-kit with manifest) + Share #3 (via path).
+    let info2 = save_held_guardian_share_bytes(
+        "  Grandma Sarah  ".to_string(),
+        kit_share2,
+        Some(drawer_str.clone()),
+    )
+    .expect("save held share #2");
+    assert_eq!(info2.nickname, "Grandma Sarah");
+    assert_eq!(info2.set_badge, minted.set_badge);
+    assert_eq!(info2.share_index, 2);
+    assert_eq!(info2.threshold, 2);
+    assert_eq!(info2.total, 3);
+    assert!(info2.has_manifest_snapshot);
+    assert_eq!(info2.share_id.len(), 16);
+    assert!(info2
+        .share_id
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+    let share3_src = dir.path().join("share3.s3nomi-guardian");
+    std::fs::write(&share3_src, &minted.shares[2].wire).expect("write share3 src");
+    let info3 = save_held_guardian_share_from_path(
+        "Uncle Bob".to_string(),
+        share3_src.to_string_lossy().to_string(),
+        Some(drawer_str.clone()),
+    )
+    .expect("save held share #3 from path");
+    assert_eq!(info3.share_index, 3);
+    assert!(!info3.has_manifest_snapshot);
+    assert_ne!(info2.share_id, info3.share_id);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&drawer_dir)
+            .expect("drawer meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let rec_path = drawer_dir.join(format!("{}.s3nomi-held-guardian", info2.share_id));
+        let rec_mode = std::fs::metadata(&rec_path)
+            .expect("rec meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(rec_mode, 0o600);
+        let on_disk = std::fs::read_to_string(&rec_path).expect("read held file");
+        assert!(!on_disk.contains("AKIA_HELD_VAULT"));
+        assert!(!on_disk.contains("SK_HELD_VAULT_SECRET"));
+    }
+
+    let listed = list_held_guardian_shares(Some(drawer_str.clone())).expect("list held shares");
+    assert_eq!(listed.len(), 2);
+
+    // Path-traversal and malformed share_id rejections.
+    for bad_id in [
+        "../0123456789abcdef",
+        "0123456789ABCDEF",
+        "0123456789abcde",
+        "0123456789abcdef0",
+        "0123/56789abcdef",
+        "0123456789abcdeg",
+    ] {
+        assert_eq!(
+            delete_held_guardian_share(bad_id.to_string(), Some(drawer_str.clone()))
+                .expect_err("bad share_id rejected on delete")
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        let helper_probe = S3nomiSession::new(ConnectionConfig::default_config());
+        assert_eq!(
+            helper_probe
+                .forward_held_guardian_share_to_pairing_code(
+                    bad_id.to_string(),
+                    "K7M4-9R2W-T8X3".to_string(),
+                    None,
+                    Some(drawer_str.clone()),
+                )
+                .expect_err("bad share_id rejected on forward")
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+    }
+
+    // Symlink rejections on source_path, custom_dir, and held entry.
+    #[cfg(unix)]
+    {
+        let sym_src = dir.path().join("sym_share3.s3nomi-guardian");
+        std::os::unix::fs::symlink(&share3_src, &sym_src).expect("symlink src");
+        assert_eq!(
+            save_held_guardian_share_from_path(
+                "SymSrc".to_string(),
+                sym_src.to_string_lossy().to_string(),
+                Some(drawer_str.clone()),
+            )
+            .expect_err("symlink source must be rejected")
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        let sym_dir = dir.path().join("sym_drawer");
+        std::os::unix::fs::symlink(&drawer_dir, &sym_dir).expect("symlink dir");
+        assert_eq!(
+            list_held_guardian_shares(Some(sym_dir.to_string_lossy().to_string()))
+                .expect_err("symlink drawer dir must be rejected")
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        let sym_entry_id = "deadbeef01234567";
+        let sym_entry_path = drawer_dir.join(format!("{sym_entry_id}.s3nomi-held-guardian"));
+        let real_entry_path = drawer_dir.join(format!("{}.s3nomi-held-guardian", info3.share_id));
+        std::os::unix::fs::symlink(&real_entry_path, &sym_entry_path).expect("symlink entry");
+        assert_eq!(
+            list_held_guardian_shares(Some(drawer_str.clone()))
+                .expect_err("symlink record in drawer must be rejected")
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(
+            delete_held_guardian_share(sym_entry_id.to_string(), Some(drawer_str.clone()))
+                .expect_err("symlink record must be rejected on delete")
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        let _ = std::fs::remove_file(&sym_entry_path);
+    }
+
+    // Delete Share #3 cleanly (zero-overwrite + unlink).
+    assert!(
+        delete_held_guardian_share(info3.share_id.clone(), Some(drawer_str.clone()))
+            .expect("delete share #3")
+    );
+    assert!(
+        !delete_held_guardian_share(info3.share_id.clone(), Some(drawer_str.clone()))
+            .expect("second delete returns false")
+    );
+    assert_eq!(
+        list_held_guardian_shares(Some(drawer_str.clone()))
+            .expect("list after delete")
+            .len(),
+        1
+    );
+
+    // Workflow A loopback relay forwarding without helper ever decrypting claim or K_rec!
+    type SealedRelayEnvelope = (String, String, String);
+    type RelaySlotEntry = (String, String, String, Option<SealedRelayEnvelope>);
+    #[derive(Default)]
+    struct LoopbackRelayState {
+        next_idx: usize,
+        slots: std::collections::HashMap<String, RelaySlotEntry>,
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind relay");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("local_addr");
+    let relay_origin = format!("http://{addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let relay_state = Arc::new(Mutex::new(LoopbackRelayState::default()));
+    let state_bg = Arc::clone(&relay_state);
+
+    let relay_thread = thread::spawn(move || {
+        let slot_ids = ["H7K2", "M9P4"];
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("/");
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let t = line.trim_end_matches(['\r', '\n']);
+                        if t.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = t.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body);
+                    }
+                    let mut st = state_bg.lock().expect("relay lock");
+                    let (code, status_txt, resp_body) =
+                        if method == "POST" && target == "/api/pair/init" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("init json");
+                            let idx = st.next_idx;
+                            st.next_idx += 1;
+                            let sid = slot_ids[idx % slot_ids.len()].to_string();
+                            let tok = format!("tok_{idx}");
+                            st.slots.insert(
+                                sid.clone(),
+                                (
+                                    tok.clone(),
+                                    req["app_x25519_pk"].as_str().expect("pk").to_string(),
+                                    req["app_mlkem768_ek"].as_str().expect("ek").to_string(),
+                                    None,
+                                ),
+                            );
+                            (
+                                200,
+                                "OK",
+                                serde_json::json!({
+                                    "slot_id": sid,
+                                    "consume_token": tok,
+                                    "expires_in": 120,
+                                })
+                                .to_string(),
+                            )
+                        } else if method == "GET" && target.starts_with("/api/pair/lookup?slot=") {
+                            let sid = target.trim_start_matches("/api/pair/lookup?slot=");
+                            if let Some((_tok, pk, ek, _)) = st.slots.get(sid) {
+                                (
+                                    200,
+                                    "OK",
+                                    serde_json::json!({
+                                        "slot_id": sid,
+                                        "app_x25519_pk": pk,
+                                        "app_mlkem768_ek": ek,
+                                    })
+                                    .to_string(),
+                                )
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/api/pair/seal" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("seal json");
+                            let sid = req["slot_id"].as_str().expect("sid");
+                            if let Some(entry) = st.slots.get_mut(sid) {
+                                entry.3 = Some((
+                                    req["sender_x25519_pk"].as_str().expect("spk").to_string(),
+                                    req["mlkem768_ct"].as_str().expect("ct").to_string(),
+                                    req["ciphertext"].as_str().expect("ciph").to_string(),
+                                ));
+                                (200, "OK", r#"{"ok":true}"#.to_string())
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/api/pair/consume" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("consume json");
+                            let sid = req["slot_id"].as_str().expect("sid");
+                            if let Some(entry) = st.slots.get_mut(sid) {
+                                if let Some((spk, ct, ciph)) = entry.3.take() {
+                                    (
+                                        200,
+                                        "OK",
+                                        serde_json::json!({
+                                            "sender_x25519_pk": spk,
+                                            "mlkem768_ct": ct,
+                                            "ciphertext": ciph,
+                                        })
+                                        .to_string(),
+                                    )
+                                } else {
+                                    (202, "Accepted", r#"{"status":"pending"}"#.to_string())
+                                }
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else {
+                            (404, "Not Found", "{}".to_string())
+                        };
+                    let hdr = format!(
+                        "HTTP/1.1 {code} {status_txt}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(resp_body.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let target_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let helper_a = S3nomiSession::new(ConnectionConfig::default_config());
+    let helper_b = S3nomiSession::new(ConnectionConfig::default_config());
+
+    let (handle_1, info_1) = target_sess
+        .start_pairing_code_session(Some(relay_origin.clone()))
+        .expect("start pairing slot 1");
+    helper_a
+        .forward_held_guardian_share_to_pairing_code(
+            info2.share_id.clone(),
+            info_1.formatted_code,
+            Some(relay_origin.clone()),
+            Some(drawer_str),
+        )
+        .expect("helper A forwards held share #2");
+    let out_1 = target_sess
+        .poll_and_apply_pairing_code(&handle_1, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("consume 1")
+        .expect("outcome 1");
+    assert!(out_1.unlocked_profile.is_none());
+    assert!(!out_1.has_pending_offline_manifest);
+    assert_eq!(
+        out_1.guardian_quorum_progress.expect("p1").collected_shares,
+        1
+    );
+
+    let (handle_2, info_2) = target_sess
+        .start_pairing_code_session(Some(relay_origin.clone()))
+        .expect("start pairing slot 2");
+    helper_b
+        .forward_guardian_share_bytes_to_pairing_code(
+            minted.shares[0].wire.clone(),
+            info_2.formatted_code,
+            Some(relay_origin),
+        )
+        .expect("helper B forwards share #1 bytes");
+    let out_2 = target_sess
+        .poll_and_apply_pairing_code(&handle_2, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("consume 2")
+        .expect("outcome 2");
+    let unlocked = out_2.unlocked_profile.expect("quorum unlocked");
+    assert_eq!(unlocked.tenant, "held-tenant");
+    assert_eq!(unlocked.bucket, "held-bucket");
+    assert_eq!(unlocked.access_key, "AKIA_HELD_VAULT");
+    assert!(out_2.has_pending_offline_manifest);
+    assert!(target_sess.has_pending_guardian_offline_manifest());
+    assert_eq!(target_sess.derive_vault_key().expect("mk"), [0x55u8; 32]);
+    assert_eq!(target_sess.get_config().secret_key, "SK_HELD_VAULT_SECRET");
+
+    // Helpers NEVER held or decrypted target's vault secrets.
+    assert!(!helper_a.has_vault_key());
+    assert!(!helper_b.has_vault_key());
+    assert!(helper_a.derive_vault_key().is_err());
+    assert!(helper_b.derive_vault_key().is_err());
+
+    stop.store(true, Ordering::Release);
+    let _ = relay_thread.join();
+}
+
+#[test]
+fn test_guardian_offline_krec_manifest_rescue_mounts_siv_recovery_explorer_and_clears_when_online()
+{
+    use bytes::Bytes;
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+
+    struct InMemOobChunkFetcher {
+        chunks: Mutex<HashMap<ant_core::data::XorName, Bytes>>,
+    }
+
+    impl InMemOobChunkFetcher {
+        fn new() -> Self {
+            Self {
+                chunks: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn store_padded_wire(&self, wire: &[u8]) -> (String, u64) {
+            let prefix_pad = 64usize;
+            let mut container = vec![0x5Au8; prefix_pad + wire.len() + 2048];
+            container[prefix_pad..prefix_pad + wire.len()].copy_from_slice(wire);
+            let (dm, enc_chunks) =
+                self_encryption::encrypt(Bytes::from(container)).expect("self_encryption");
+            {
+                let mut map = self.chunks.lock().expect("chunks lock");
+                for c in enc_chunks {
+                    let addr = self_encryption::hash::content_hash(&c.content).0;
+                    map.insert(addr, c.content);
+                }
+            }
+            let uri = format!(
+                "autonomi://{}",
+                serde_json::to_string(&dm).expect("serialize datamap")
+            );
+            (uri, prefix_pad as u64)
+        }
+    }
+
+    impl crate::oob_read::ChunkFetcher for InMemOobChunkFetcher {
+        fn fetch_chunk<'a>(
+            &'a self,
+            addr: ant_core::data::XorName,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Bytes>, S3nomiError>> + Send + 'a>> {
+            Box::pin(
+                async move { Ok(self.chunks.lock().expect("chunks lock").get(&addr).cloned()) },
+            )
+        }
+    }
+
+    let bucket = "guardian-oob-siv-bkt";
+    let tenant = "guardian-oob-siv-tenant";
+    let vk = [0x93u8; 32];
+    let mk = derive_master_key_from_vault_key(&vk, tenant).expect("mk");
+
+    let mut store = MockS3Store {
+        permissive_unmaterialized_buckets: true,
+        manifest_behavior: ManifestBehavior::Enabled,
+        ..Default::default()
+    };
+    store.buckets.insert(bucket.to_string());
+    let srv = TestS3Server::start_with_store_and_hook(store, None);
+
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_OOB_GUARDIAN".to_string(),
+        secret_key: "SK_OOB_GUARDIAN_SECRET".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+
+    let online_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    online_sess
+        .import_kit_or_token_from_bytes(
+            kit.to_canonical_json_bytes().expect("kit").to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("import SIV kit");
+    online_sess
+        .verify_and_connect()
+        .expect("verify_and_connect");
+
+    let logical_key = "estate/will_2026.txt";
+    let plain = b"Sovereign K_rec-sealed offline guardian rescue payload".to_vec();
+    online_sess
+        .upload_object(logical_key.to_string(), plain.clone())
+        .expect("upload SIV object");
+    let expected_wire_key =
+        crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, logical_key).expect("siv wire");
+
+    let fetcher = Arc::new(InMemOobChunkFetcher::new());
+    srv.with_store(|st| {
+        let wire_obj = st
+            .objects
+            .get_mut(&(bucket.to_string(), expected_wire_key.clone()))
+            .expect("SIV wire object stored");
+        let (dm_uri, batch_offset) = fetcher.store_padded_wire(&wire_obj.bytes);
+        wire_obj.datamap = dm_uri;
+        wire_obj.batch_offset = batch_offset;
+        wire_obj.file_length = wire_obj.bytes.len() as u64;
+        wire_obj.standalone = false;
+    });
+
+    let (handle, summary) = online_sess
+        .mint_family_guardian_set(2, 3, true)
+        .expect("mint guardian set with K_rec manifest snapshot");
+    assert!(summary.includes_manifest_snapshot);
+    assert_eq!(summary.manifest_object_count, 1);
+
+    let svg1 = handle
+        .render_share_fridge_safety_sheet_svg(1)
+        .expect("fridge SVG 1");
+    let kit2 = handle
+        .export_share_file_bytes(2, true)
+        .expect("kit2 with sealed manifest");
+    let wire3 = handle.export_share_file_bytes(3, false).expect("wire3");
+    handle.close();
+
+    // Tampered sealed_manifest_b64 in kit2 fails cleanly without unlocking.
+    let mut parsed_kit2 = GuardianKitFileV1::from_json_bytes(&kit2).expect("parse kit2");
+    let mut tampered_b64 = parsed_kit2
+        .sealed_manifest_b64
+        .clone()
+        .expect("manifest b64");
+    let last_ch = tampered_b64.pop().expect("non-empty");
+    tampered_b64.push(if last_ch == 'A' { 'B' } else { 'A' });
+    parsed_kit2.sealed_manifest_b64 = Some(tampered_b64);
+    let bad_kit2 = parsed_kit2.to_json_bytes().expect("bad kit2 json").to_vec();
+    let tampered_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    tampered_sess
+        .stage_guardian_share_or_unlock(
+            svg1.as_bytes().to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("stage 1");
+    assert_eq!(
+        tampered_sess
+            .stage_guardian_share_or_unlock(bad_kit2, VaultUnlockPosture::ColdKitOrGuardian)
+            .expect_err("tampered K_rec manifest must fail")
+            .code,
+        S3nomiErrorCode::AeadDecryptionFailed
+    );
+    assert!(!tampered_sess.has_vault_key());
+    assert!(!tampered_sess.has_pending_guardian_offline_manifest());
+
+    // Offline Rescue Flow: stage Share #1 SVG + Share #2 .s3nomi-guardian-kit -> mount Read-Only OOB Explorer.
+    let rescue_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let step1 = rescue_sess
+        .stage_guardian_share_or_unlock(
+            svg1.as_bytes().to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("stage share 1 SVG");
+    assert!(step1.unlocked_profile.is_none());
+    assert!(!step1.has_pending_offline_manifest);
+
+    let step2 = rescue_sess
+        .stage_guardian_share_or_unlock(kit2.clone(), VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage kit 2 unlocks");
+    assert!(step2.unlocked_profile.is_some());
+    assert!(step2.has_pending_offline_manifest);
+    assert!(rescue_sess.has_pending_guardian_offline_manifest());
+
+    let mount_sum = rescue_sess
+        .mount_pending_guardian_offline_manifest(false)
+        .expect("mount pending guardian offline manifest");
+    assert_eq!(mount_sum.bucket, bucket);
+    assert_eq!(mount_sum.object_count, 1);
+    assert_eq!(mount_sum.archive_format, "sealed_v3");
+    assert!(!mount_sum.raw_ciphertext_only);
+    assert!(rescue_sess.is_oob_recovery_only());
+    assert!(!rescue_sess.has_pending_guardian_offline_manifest());
+    assert_eq!(
+        rescue_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    let objs = rescue_sess.list_objects();
+    assert_eq!(objs.len(), 1);
+    assert_eq!(objs[0].key, logical_key);
+
+    let _oob_guard = crate::transfer_engine::oob_router::TestOobFetcherGuard::install(fetcher);
+    let dl = rescue_sess
+        .download_object_to_payload(logical_key.to_string())
+        .expect("download decoded SIV object from mounted guardian offline manifest");
+    assert_eq!(dl.get_data(), plain.as_slice());
+
+    // Online verify path: clear_pending_guardian_offline_manifest scrubs stashed bytes cleanly.
+    let online_rescue = S3nomiSession::new(ConnectionConfig::default_config());
+    online_rescue
+        .stage_guardian_share_or_unlock(kit2, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage kit2");
+    let step_wire3 = online_rescue
+        .stage_guardian_share_or_unlock(wire3, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage wire3 unlocks");
+    assert!(step_wire3.has_pending_offline_manifest);
+    assert!(online_rescue.has_pending_guardian_offline_manifest());
+    online_rescue.clear_pending_guardian_offline_manifest();
+    assert!(!online_rescue.has_pending_guardian_offline_manifest());
+    assert_eq!(
+        online_rescue
+            .mount_pending_guardian_offline_manifest(false)
+            .expect_err("cleared pending manifest must return NotFound")
+            .code,
+        S3nomiErrorCode::NotFound
+    );
 }

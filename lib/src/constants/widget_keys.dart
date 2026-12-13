@@ -717,4 +717,135 @@ abstract final class AppKeys {
   static const Key btnScanOnboardingQrCamera = Key(
     'btn_scan_onboarding_qr_camera',
   );
+
+  // Family Guardian Shamir Recovery & Safety Net (`40.2`)
+  static const Key btnOpenGuardianRecoverySheet = Key(
+    'btn_open_guardian_recovery_sheet',
+  );
+  static const Key btnOpenGuardianHelperSheet = Key(
+    'btn_open_guardian_helper_sheet',
+  );
+  static const Key sheetGuardianRecovery = Key('sheet_guardian_recovery');
+  static const Key btnGuardianWorkflowPhoneCall = Key(
+    'btn_guardian_workflow_phone_call',
+  );
+  static const Key btnGuardianWorkflowOfflineScan = Key(
+    'btn_guardian_workflow_offline_scan',
+  );
+  static const Key btnGuardianWorkflowHelperSend = Key(
+    'btn_guardian_workflow_helper_send',
+  );
+  static const Key badgeGuardianQuorumProgress = Key(
+    'badge_guardian_quorum_progress',
+  );
+  static const Key btnGuardianScanLocalCardCamera = Key(
+    'btn_guardian_scan_local_card_camera',
+  );
+  static const Key btnGuardianPickLocalCardFile = Key(
+    'btn_guardian_pick_local_card_file',
+  );
+  static const Key inputGuardianManualShareUri = Key(
+    'input_guardian_manual_share_uri',
+  );
+  static const Key btnGuardianStageManualShare = Key(
+    'btn_guardian_stage_manual_share',
+  );
+  static const Key btnGuardianClearStagedShares = Key(
+    'btn_guardian_clear_staged_shares',
+  );
+  static const Key inputGuardianRescueRelayOrigin = Key(
+    'input_guardian_rescue_relay_origin',
+  );
+  static const Key btnGuardianStartRescueCode = Key(
+    'btn_guardian_start_rescue_code',
+  );
+  static const Key textGuardianActiveRescueCode = Key(
+    'text_guardian_active_rescue_code',
+  );
+  static const Key textGuardianRescueCountdown = Key(
+    'text_guardian_rescue_countdown',
+  );
+  static const Key btnGuardianPollRescueCodeNow = Key(
+    'btn_guardian_poll_rescue_code_now',
+  );
+  static const Key btnGuardianCancelRescueCode = Key(
+    'btn_guardian_cancel_rescue_code',
+  );
+  static const Key switchGuardianOfflineManifestMode = Key(
+    'switch_guardian_offline_manifest_mode',
+  );
+  static const Key selectGuardianHeldShareDropdown = Key(
+    'select_guardian_held_share_dropdown',
+  );
+  static const Key btnGuardianHelperPickShareFile = Key(
+    'btn_guardian_helper_pick_share_file',
+  );
+  static const Key inputGuardianHelperPairingCode = Key(
+    'input_guardian_helper_pairing_code',
+  );
+  static const Key inputGuardianHelperRelayOrigin = Key(
+    'input_guardian_helper_relay_origin',
+  );
+  static const Key btnGuardianHelperSendShare = Key(
+    'btn_guardian_helper_send_share',
+  );
+  static const Key btnCloseGuardianRecoverySheet = Key(
+    'btn_close_guardian_recovery_sheet',
+  );
+  static const Key bannerPostGuardianRestoreStolenDevice = Key(
+    'banner_post_guardian_restore_stolen_device',
+  );
+  static const Key btnDeactivateStolenDeviceAccess = Key(
+    'btn_deactivate_stolen_device_access',
+  );
+  static const Key btnSupersedeStolenGuardianSet = Key(
+    'btn_supersede_stolen_guardian_set',
+  );
+  static const Key btnDismissStolenDeviceBanner = Key(
+    'btn_dismiss_stolen_device_banner',
+  );
+  static const Key cardSettingsFamilySafetyNet = Key(
+    'card_settings_family_safety_net',
+  );
+  static const Key btnOpenGuardianSetupWizard = Key(
+    'btn_open_guardian_setup_wizard',
+  );
+  static const Key dialogGuardianSetupWizard = Key(
+    'dialog_guardian_setup_wizard',
+  );
+  static const Key selectGuardianQuorumPreset = Key(
+    'select_guardian_quorum_preset',
+  );
+  static const Key switchGuardianIncludeManifestSnapshot = Key(
+    'switch_guardian_include_manifest_snapshot',
+  );
+  static const Key btnMintFamilyGuardianSet = Key(
+    'btn_mint_family_guardian_set',
+  );
+  static const Key btnExportGuardianShare1FridgeSvg = Key(
+    'btn_export_guardian_share1_fridge_svg',
+  );
+  static const Key btnCloseGuardianSetupWizard = Key(
+    'btn_close_guardian_setup_wizard',
+  );
+  static const Key cardSettingsFamilySharesHeld = Key(
+    'card_settings_family_shares_held',
+  );
+  static const Key inputHeldGuardianShareNickname = Key(
+    'input_held_guardian_share_nickname',
+  );
+  static const Key btnImportHeldGuardianShareFile = Key(
+    'btn_import_held_guardian_share_file',
+  );
+
+  static Key btnExportGuardianShareFile(int index) =>
+      ValueKey<String>('btn_export_guardian_share_file_$index');
+  static Key btnPreviewGuardianShareQr(int index) =>
+      ValueKey<String>('btn_preview_guardian_share_qr_$index');
+  static Key tileHeldGuardianShare(String shareId) =>
+      ValueKey<String>('tile_held_guardian_share_$shareId');
+  static Key btnForwardHeldGuardianShare(String shareId) =>
+      ValueKey<String>('btn_forward_held_guardian_share_$shareId');
+  static Key btnDeleteHeldGuardianShare(String shareId) =>
+      ValueKey<String>('btn_delete_held_guardian_share_$shareId');
 }

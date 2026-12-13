@@ -17,10 +17,91 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards_with_optional_manifest`, `combine_and_install_guardian_cards`, `compute_held_guardian_share_id`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `decode_held_guardian_record_bytes`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `resolve_pairing_site_origin`, `seal_verified_guardian_card_to_pairing_code`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `try_decode_guardian_fridge_svg`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `with_card_and_manifest`, `write_inner`, `write_ui_prefs`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DecodedHeldGuardianRecord`, `HeldGuardianRecordV1`, `MintedGuardianSetInternal`, `S3nomiSessionInner`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `install_cli_unlocked_material`, `is_transfer_cancelled`, `list_objects`, `record_raw_wire_key_override`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
+
+/// Lists non-secret metadata for all opaque `S3G\x01` Family Guardian shares stored in the helper's
+/// `0600` `O_NOFOLLOW` `"Family Shares Held"` drawer (`40.2`).
+Future<List<HeldGuardianShareInfo>> listHeldGuardianShares({
+  String? customDir,
+}) => RustLib.instance.api.crateApiClientSessionListHeldGuardianShares(
+  customDir: customDir,
+);
+
+/// Verifies `share_mac` and stores an opaque `S3G\x01` Family Guardian share (or `.s3nomi-guardian-kit`)
+/// into the local `0600` `O_NOFOLLOW` `"Family Shares Held"` drawer without combining shares or
+/// decrypting any vault secrets (`40.2`).
+Future<HeldGuardianShareInfo> saveHeldGuardianShareBytes({
+  required String nickname,
+  required List<int> rawShareOrKitBytes,
+  String? customDir,
+}) => RustLib.instance.api.crateApiClientSessionSaveHeldGuardianShareBytes(
+  nickname: nickname,
+  rawShareOrKitBytes: rawShareOrKitBytes,
+  customDir: customDir,
+);
+
+/// Reads an opaque `.s3nomi-guardian`, `.s3nomi-guardian-kit`, URI, or SVG file via
+/// `open_verified_regular_file_read` (`O_NOFOLLOW`, bounded) and stores it in `"Family Shares Held"` (`40.2`).
+Future<HeldGuardianShareInfo> saveHeldGuardianShareFromPath({
+  required String nickname,
+  required String sourcePath,
+  String? customDir,
+}) => RustLib.instance.api.crateApiClientSessionSaveHeldGuardianShareFromPath(
+  nickname: nickname,
+  sourcePath: sourcePath,
+  customDir: customDir,
+);
+
+/// Securely zero-overwrites, syncs, and removes a held Guardian share record (`0600`, `O_NOFOLLOW`) (`40.2`).
+Future<bool> deleteHeldGuardianShare({
+  required String shareId,
+  String? customDir,
+}) => RustLib.instance.api.crateApiClientSessionDeleteHeldGuardianShare(
+  shareId: shareId,
+  customDir: customDir,
+);
+
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MintedGuardianSetHandle>>
+abstract class MintedGuardianSetHandle implements RustOpaqueInterface {
+  void close();
+
+  /// Exports `share_index` (`1..=total`) either as `.s3nomi-guardian-kit` JSON (when
+  /// `include_manifest_if_available` is `true` and a `K_rec`-sealed manifest was minted) or as
+  /// a raw `S3G\x01` `.s3nomi-guardian` binary frame (`40.2`).
+  Future<Uint8List> exportShareFileBytes({
+    required int shareIndex,
+    required bool includeManifestIfAvailable,
+  });
+
+  /// Renders a printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet for `share_index` (`1..=total`)
+  /// containing zero plaintext `tid`, `bkt`, `ep`, `ak`, `sk`, or `vk` (`40.2`).
+  String renderShareFridgeSafetySheetSvg({required int shareIndex});
+
+  /// Renders a compact `21:1` inline SVG QR code for `share_index` (`1..=total`) (`40.2`).
+  String renderShareQrSvg({required int shareIndex});
+
+  /// Writes `share_index` (`1..=total`) atomically to `target_path` with `0600` `O_NOFOLLOW`
+  /// protections (`AtomicPartFile`, `sync_all`) (`40.2`).
+  Future<String> saveShareFileToPath({
+    required int shareIndex,
+    required String targetPath,
+    required bool includeManifestIfAvailable,
+    required bool overwrite,
+  });
+
+  /// Writes `share_index`'s printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet atomically
+  /// to `target_path` with `0600` `O_NOFOLLOW` protections (`AtomicPartFile`, `sync_all`) (`40.2`).
+  Future<String> saveShareFridgeSafetySheetSvgToPath({
+    required int shareIndex,
+    required String targetPath,
+    required bool overwrite,
+  });
+
+  MintedGuardianSetSummary summary();
+}
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OpenedShareLink>>
 abstract class OpenedShareLink implements RustOpaqueInterface {
@@ -171,6 +252,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
     BigInt? minAgeSecs,
   });
+
+  /// Scrubs and zeroizes any unmounted Guardian offline manifest snapshot stashed in session RAM
+  /// (called once live `verify_and_connect()` succeeds) (`40.2`).
+  void clearPendingGuardianOfflineManifest();
 
   /// Clears and zeroizes any partially staged `S3G\x01` Guardian shares and optional manifest
   /// sidecar held inside `S3nomiSession` RAM (`33.2`, `40.2`).
@@ -363,6 +448,25 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// retaining only non-sensitive endpoint/tenant/bucket & UI preferences.
   void forgetCredentials();
 
+  /// Forwards uploaded/picked `.s3nomi-guardian`, `.s3nomi-guardian-kit`, URI, or SVG bytes to a
+  /// remote `SLOT4-SAS4-PIN4` `X-Wing` pairing slot without reconstructing `K_rec` or exposing
+  /// vault secrets in helper RAM (`40.2`).
+  Future<void> forwardGuardianShareBytesToPairingCode({
+    required List<int> rawShareOrKitBytes,
+    required String pairingCode,
+    String? siteOrigin,
+  });
+
+  /// Forwards an opaque held Guardian share from the local `0600` `O_NOFOLLOW` drawer to a
+  /// remote `SLOT4-SAS4-PIN4` `X-Wing` pairing slot without reconstructing `K_rec` or exposing
+  /// vault secrets in helper RAM or Dart heap (`40.2`).
+  Future<void> forwardHeldGuardianShareToPairingCode({
+    required String shareId,
+    required String pairingCode,
+    String? siteOrigin,
+    String? customDir,
+  });
+
   /// Returns the most recently observed `x-s3nomi-deactivation-reason` header for this session (`38.2`).
   String? gatewayDeactivationReason();
 
@@ -410,6 +514,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Returns `true` if the Argon2id vault master key has already been derived and cached
   /// in memory for the current `(passphrase, tenant)` configuration.
   bool hasCachedVaultKey();
+
+  /// Returns `true` when an unsealed Guardian offline manifest snapshot is waiting in session RAM (`40.2`).
+  bool hasPendingGuardianOfflineManifest();
 
   /// Returns whether this session has an active 256-bit vault encryption key configured
   /// (either already derived/cached in memory or derivable from a configured passphrase).
@@ -515,6 +622,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// and marks the gateway session inactive while preserving non-secret profile settings.
   void lockVault();
 
+  /// Mints a `T`-of-`N` `S3G\x01` Family Guardian share set (`2 <= threshold <= total <= 5`)
+  /// inside an opaque `ZeroizeOnDrop` [`MintedGuardianSetHandle`] without exposing `K_rec`,
+  /// share coordinates, or vault secrets across FFI (`40.2`).
+  Future<(MintedGuardianSetHandle, MintedGuardianSetSummary)>
+  mintFamilyGuardianSet({
+    required int threshold,
+    required int total,
+    required bool includeManifestSnapshot,
+  });
+
   /// Imports an offline `.s3nomi-manifest.v3`, `.ndjson`, or `.json` coordinate archive from
   /// memory bytes (zeroizing the input buffer before returning) and mounts `BucketExplorerView`
   /// in a Read-Only Out-of-Band Autonomi Recovery session (`34.4`).
@@ -565,6 +682,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required String bucketName,
     required String tenantId,
     required OfflineRecoveryKeyMaterial material,
+    required bool rawCiphertextOnly,
+  });
+
+  /// Mounts a previously unsealed Guardian offline manifest snapshot (stashed in `ZeroizeOnDrop`
+  /// RAM when `stage_guardian_share_or_unlock` or `poll_and_apply_pairing_code` combined a
+  /// `.s3nomi-guardian-kit` quorum) into Read-Only Out-of-Band Autonomi P2P Recovery (`40.2`).
+  Future<OfflineManifestRecoverySummary> mountPendingGuardianOfflineManifest({
     required bool rawCiphertextOnly,
   });
 

@@ -445,7 +445,7 @@ void main() {
       }
 
       final enKeys = enJson.keys.where((k) => !k.startsWith('@')).toList();
-      expect(enKeys.length, equals(707));
+      expect(enKeys.length, equals(763));
 
       // 1. Exact key-set AND key-order parity across all 6 ARB files (en, es, ar, zh, ru, hi)
       for (final code in supportedCodes.skip(1)) {

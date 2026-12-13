@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `zeroize`, `zeroize`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `zeroize`, `zeroize`, `zeroize`
 
 void validateEndpoint({required String endpoint}) => RustLib.instance.api
     .crateApiClientConfigValidateEndpoint(endpoint: endpoint);
@@ -439,6 +439,58 @@ class GuardianQuorumProgress {
           hasManifestSidecar == other.hasManifestSidecar;
 }
 
+/// Non-secret summary metadata for an opaque `S3G\x01` Family Guardian share stored in the
+/// local `0600` `O_NOFOLLOW` `"Family Shares Held"` drawer (`40.2`).
+class HeldGuardianShareInfo {
+  final String shareId;
+  final String nickname;
+  final String setBadge;
+  final int shareIndex;
+  final int threshold;
+  final int total;
+  final bool hasManifestSnapshot;
+  final BigInt savedAtUnix;
+
+  const HeldGuardianShareInfo({
+    required this.shareId,
+    required this.nickname,
+    required this.setBadge,
+    required this.shareIndex,
+    required this.threshold,
+    required this.total,
+    required this.hasManifestSnapshot,
+    required this.savedAtUnix,
+  });
+
+  static Future<HeldGuardianShareInfo> default_() =>
+      RustLib.instance.api.crateApiClientConfigHeldGuardianShareInfoDefault();
+
+  @override
+  int get hashCode =>
+      shareId.hashCode ^
+      nickname.hashCode ^
+      setBadge.hashCode ^
+      shareIndex.hashCode ^
+      threshold.hashCode ^
+      total.hashCode ^
+      hasManifestSnapshot.hashCode ^
+      savedAtUnix.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HeldGuardianShareInfo &&
+          runtimeType == other.runtimeType &&
+          shareId == other.shareId &&
+          nickname == other.nickname &&
+          setBadge == other.setBadge &&
+          shareIndex == other.shareIndex &&
+          threshold == other.threshold &&
+          total == other.total &&
+          hasManifestSnapshot == other.hasManifestSnapshot &&
+          savedAtUnix == other.savedAtUnix;
+}
+
 /// Keyless object-key path obfuscation mode (`33.1`).
 enum KeylessPathMode {
   siv,
@@ -446,6 +498,45 @@ enum KeylessPathMode {
 
   static Future<KeylessPathMode> default_() =>
       RustLib.instance.api.crateApiClientConfigKeylessPathModeDefault();
+}
+
+/// Non-secret summary metadata for a minted `T`-of-`N` `S3G\x01` Family Guardian set (`40.2`).
+class MintedGuardianSetSummary {
+  final String setBadge;
+  final int threshold;
+  final int total;
+  final bool includesManifestSnapshot;
+  final BigInt manifestObjectCount;
+
+  const MintedGuardianSetSummary({
+    required this.setBadge,
+    required this.threshold,
+    required this.total,
+    required this.includesManifestSnapshot,
+    required this.manifestObjectCount,
+  });
+
+  static Future<MintedGuardianSetSummary> default_() => RustLib.instance.api
+      .crateApiClientConfigMintedGuardianSetSummaryDefault();
+
+  @override
+  int get hashCode =>
+      setBadge.hashCode ^
+      threshold.hashCode ^
+      total.hashCode ^
+      includesManifestSnapshot.hashCode ^
+      manifestObjectCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MintedGuardianSetSummary &&
+          runtimeType == other.runtimeType &&
+          setBadge == other.setBadge &&
+          threshold == other.threshold &&
+          total == other.total &&
+          includesManifestSnapshot == other.includesManifestSnapshot &&
+          manifestObjectCount == other.manifestObjectCount;
 }
 
 /// Object path obfuscation mode for gateway & S3 wire object keys (`33.2.3`).
@@ -469,11 +560,13 @@ class PairingConsumeOutcome {
   final UnlockedProfileSummary? unlockedProfile;
   final GuardianQuorumProgress? guardianQuorumProgress;
   final bool resealProfileRecommended;
+  final bool hasPendingOfflineManifest;
 
   const PairingConsumeOutcome({
     this.unlockedProfile,
     this.guardianQuorumProgress,
     required this.resealProfileRecommended,
+    required this.hasPendingOfflineManifest,
   });
 
   static Future<PairingConsumeOutcome> default_() =>
@@ -483,7 +576,8 @@ class PairingConsumeOutcome {
   int get hashCode =>
       unlockedProfile.hashCode ^
       guardianQuorumProgress.hashCode ^
-      resealProfileRecommended.hashCode;
+      resealProfileRecommended.hashCode ^
+      hasPendingOfflineManifest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -492,7 +586,8 @@ class PairingConsumeOutcome {
           runtimeType == other.runtimeType &&
           unlockedProfile == other.unlockedProfile &&
           guardianQuorumProgress == other.guardianQuorumProgress &&
-          resealProfileRecommended == other.resealProfileRecommended;
+          resealProfileRecommended == other.resealProfileRecommended &&
+          hasPendingOfflineManifest == other.hasPendingOfflineManifest;
 }
 
 class PassphrasePqMargin {
