@@ -2425,4 +2425,94 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get dismissErrorTooltip => 'تجاهل';
+
+  @override
+  String get errorUpdateRollbackRejected =>
+      'تنبيه أمني: تم رفض تحديث البرنامج لأن رقمه التسلسلي تراجع دون الحد الموثّق لجهازك.';
+
+  @override
+  String get errorUpdateSignatureInvalid =>
+      'تنبيه أمني: فشل التحقق الإلزامي 2 من 2 لتوقيعي Ed25519 + FIPS 204 ML-DSA-65 على بيان تحديث البرنامج.';
+
+  @override
+  String get errorUpdateWitnessMismatch =>
+      'تنبيه أمني: شاهد Autonomi ML-DSA-65 Pointer غير متطابق أو متشعب مقارنة ببيان HTTPS (احتمال تلاعب CDN).';
+
+  @override
+  String get errorUpdateArchiveTampered =>
+      'تنبيه أمني: فشل أرشيف التحديث المؤقت أو الملف التنفيذي المستخرج في فحوصات التكامل أو المسارات الآمنة أو الروابط.';
+
+  @override
+  String get softwareUpdatesSectionTitle =>
+      'تحديثات البرنامج وتوثيق الإصدار ما بعد الكمي';
+
+  @override
+  String compiledReleaseVersionSeqLabel(String version, String seq) {
+    return 'الإصدار المترجم: v$version (التسلسل $seq)';
+  }
+
+  @override
+  String releaseRootFingerprintLabel(String fingerprint) {
+    return 'بصمة الجذر غير المتصل BLAKE3: $fingerprint';
+  }
+
+  @override
+  String get updatesRequireUserConfirmationNote =>
+      'موثّق بمفتاح جذر غير متصل 2 من 2 Ed25519 + FIPS 204 ML-DSA-65؛ لا يتم تثبيت أي تحديث تلقائياً دون تأكيدك الصريح.';
+
+  @override
+  String webOriginAttestedUpdateNotice(String version) {
+    return 'يتم توثيق إصدارات المتصفح Web/WASM عند المصدر (v$version). راجع الأصول المنشورة عبر s3nomi-cli audit-web؛ التحديثات الثنائية الأصلية غير مستخدمة على الويب.';
+  }
+
+  @override
+  String get checkForUpdatesButton => 'التحقق من التحديثات';
+
+  @override
+  String get checkingForUpdatesButton => 'جارٍ التحقق من التحديثات...';
+
+  @override
+  String updateUpToDateTitle(String version) {
+    return 'محدّث بالكامل (v$version)';
+  }
+
+  @override
+  String updateAvailableTitle(String version) {
+    return 'يتوفر تحديث موثّق: v$version';
+  }
+
+  @override
+  String updateManifestSeqLabel(String seq, String minSeq) {
+    return 'تسلسل البيان: $seq (الحد الأدنى المسموح: $minSeq)';
+  }
+
+  @override
+  String updateTargetBlake3Label(String targetName, String digest) {
+    return 'بصمة الهدف $targetName BLAKE3: $digest';
+  }
+
+  @override
+  String get updateWitnessVerifiedP2pBadge =>
+      'شاهد Autonomi ML-DSA-65 Pointer: تم التحقق عبر P2P';
+
+  @override
+  String get updateWitnessUnverifiedNoUdpBadge =>
+      'شاهد Autonomi ML-DSA-65 Pointer: غير متحقق (UDP P2P الصادر غير متاح)';
+
+  @override
+  String get updateWitnessSkippedPrivacyProxyBadge =>
+      'شاهد Autonomi ML-DSA-65 Pointer: تم التخطي (وكيل الخصوصية نشط)';
+
+  @override
+  String get updateCurrentEpochRevokedBanner =>
+      'تنبيه أمني: تم إلغاء حقبة هذا الإصدار المترجم في البيان الموقّع. قم بالترقية فوراً عبر مرآة موثّقة.';
+
+  @override
+  String updateManifestStaleWarningBanner(String mirrorUrl) {
+    return 'بيان التحديث قديم (>90 يوماً) — تحقق من Codeberg ($mirrorUrl) ومرايا Autonomi خارج النطاق.';
+  }
+
+  @override
+  String get updateManualConfirmInstallNote =>
+      'راجع الإصدار الموثّق وبصمة BLAKE3 أعلاه قبل التثبيت يدوياً. لا يثبّت S3nomi التحديثات بصمت أبداً.';
 }

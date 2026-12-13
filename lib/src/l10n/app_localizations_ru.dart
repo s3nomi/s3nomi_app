@@ -2452,4 +2452,94 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get dismissErrorTooltip => 'Скрыть';
+
+  @override
+  String get errorUpdateRollbackRejected =>
+      'Тревога безопасности: обновление отклонено, так как его порядковый номер откатился ниже проверенного уровня устройства.';
+
+  @override
+  String get errorUpdateSignatureInvalid =>
+      'Тревога безопасности: манифест обновления не прошёл обязательную двойную проверку подписей Ed25519 + FIPS 204 ML-DSA-65.';
+
+  @override
+  String get errorUpdateWitnessMismatch =>
+      'Тревога безопасности: свидетель Autonomi ML-DSA-65 Pointer не совпадает с HTTPS-манифестом или разветвлён (возможна подмена CDN).';
+
+  @override
+  String get errorUpdateArchiveTampered =>
+      'Тревога безопасности: загруженный архив обновления или извлечённый бинарный файл не прошёл проверку целостности, путей или ссылок.';
+
+  @override
+  String get softwareUpdatesSectionTitle =>
+      'Обновления ПО и постквантовая аттестация сборок';
+
+  @override
+  String compiledReleaseVersionSeqLabel(String version, String seq) {
+    return 'Скомпилированная сборка: v$version (посл. $seq)';
+  }
+
+  @override
+  String releaseRootFingerprintLabel(String fingerprint) {
+    return 'BLAKE3 офлайн-корня: $fingerprint';
+  }
+
+  @override
+  String get updatesRequireUserConfirmationNote =>
+      'Проверяется офлайн-корнем 2 из 2 Ed25519 + FIPS 204 ML-DSA-65; обновления никогда не устанавливаются без вашего явного подтверждения.';
+
+  @override
+  String webOriginAttestedUpdateNotice(String version) {
+    return 'Сборки Web/WASM заверяются на источнике (v$version). Проверяйте развёрнутые файлы через s3nomi-cli audit-web; нативное самообновление в браузере не используется.';
+  }
+
+  @override
+  String get checkForUpdatesButton => 'Проверить обновления';
+
+  @override
+  String get checkingForUpdatesButton => 'Проверка обновлений...';
+
+  @override
+  String updateUpToDateTitle(String version) {
+    return 'Актуальная версия (v$version)';
+  }
+
+  @override
+  String updateAvailableTitle(String version) {
+    return 'Доступно проверенное обновление: v$version';
+  }
+
+  @override
+  String updateManifestSeqLabel(String seq, String minSeq) {
+    return 'Последовательность манифеста: $seq (мин. допустимо: $minSeq)';
+  }
+
+  @override
+  String updateTargetBlake3Label(String targetName, String digest) {
+    return 'Целевой BLAKE3 ($targetName): $digest';
+  }
+
+  @override
+  String get updateWitnessVerifiedP2pBadge =>
+      'Свидетель Autonomi ML-DSA-65 Pointer: проверено P2P';
+
+  @override
+  String get updateWitnessUnverifiedNoUdpBadge =>
+      'Свидетель Autonomi ML-DSA-65 Pointer: не проверено (исходящий UDP P2P недоступен)';
+
+  @override
+  String get updateWitnessSkippedPrivacyProxyBadge =>
+      'Свидетель Autonomi ML-DSA-65 Pointer: пропущено (активен приватный прокси)';
+
+  @override
+  String get updateCurrentEpochRevokedBanner =>
+      'Тревога безопасности: эпоха этой скомпилированной сборки отозвана подписанным манифестом. Немедленно обновитесь через проверенное зеркало.';
+
+  @override
+  String updateManifestStaleWarningBanner(String mirrorUrl) {
+    return 'Манифест обновлений устарел (>90 дней) — проверьте Codeberg ($mirrorUrl) и внеполосные зеркала Autonomi.';
+  }
+
+  @override
+  String get updateManualConfirmInstallNote =>
+      'Перед ручной установкой проверьте версию и дайджест BLAKE3 выше. S3nomi никогда не устанавливает обновления скрытно.';
 }

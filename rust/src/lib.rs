@@ -12,4 +12,6 @@ pub mod share_links;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod transfer_engine;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod updater;
 pub mod utc_time;

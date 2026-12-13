@@ -1,11 +1,13 @@
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Upload durability mode (`Fast` vs `Sync`), Privacy Proxy Read (`38.1.3`),
@@ -35,6 +37,11 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   final VoidCallback? onExportNdjsonManifest;
   final VoidCallback? onSaveCustomBootstrapSeeds;
   final VoidCallback? onClearCustomBootstrapSeeds;
+  final ReleaseAttestationInfo? releaseAttestationInfo;
+  final UpdateCheckReport? updateCheckReport;
+  final String? updateCheckError;
+  final bool isCheckingForUpdates;
+  final VoidCallback? onCheckForUpdates;
 
   const SettingsVaultSecuritySection({
     super.key,
@@ -60,6 +67,11 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     this.onExportNdjsonManifest,
     this.onSaveCustomBootstrapSeeds,
     this.onClearCustomBootstrapSeeds,
+    this.releaseAttestationInfo,
+    this.updateCheckReport,
+    this.updateCheckError,
+    this.isCheckingForUpdates = false,
+    this.onCheckForUpdates,
   });
 
   Widget _buildVersioningOption({
@@ -206,6 +218,557 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     );
   }
 
+  static String _formatFingerprintPrefix(String hex) {
+    final trimmed = hex.trim();
+    if (trimmed.length <= 16) return trimmed;
+    return '${trimmed.substring(0, 16)}…';
+  }
+
+  Widget _buildStatusNoticeBox({
+    required BuildContext context,
+    required Key boxKey,
+    required IconData icon,
+    required String message,
+    required Color bg,
+    required Color fg,
+    required Color border,
+    required AdaptiveShellStyle style,
+    required ThemeData theme,
+  }) {
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      attributedLabel: AppAccessibility.attributed(context, message),
+      child: Container(
+        key: boxKey,
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: border, width: 1.5),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 20, color: fg),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                softWrap: true,
+                style: TextStyle(
+                  fontFamily: style.fontFamily,
+                  color: fg,
+                  fontWeight: FontWeight.bold,
+                  fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCheckForUpdatesButton({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required ThemeData theme,
+    required bool isDark,
+  }) {
+    final label = isCheckingForUpdates
+        ? l10n.checkingForUpdatesButton
+        : l10n.checkForUpdatesButton;
+    final bg = isDark ? const Color(0xFF0B192C) : const Color(0xFFE0F2FE);
+    final fg = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF0C4A6E);
+    final border = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1);
+    final effectiveOnPressed =
+        (!isCheckingForUpdates && onCheckForUpdates != null)
+        ? onCheckForUpdates
+        : null;
+    final useFluent =
+        style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+
+    final Widget inner = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (isCheckingForUpdates)
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              valueColor: AlwaysStoppedAnimation<Color>(fg),
+            ),
+          )
+        else
+          Icon(
+            style.isCupertino
+                ? cupertino.CupertinoIcons.arrow_down_circle
+                : (useFluent
+                      ? fluent.FluentIcons.sync_occurence
+                      : Icons.verified_user_outlined),
+            size: 18,
+            color: fg,
+          ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            label,
+            softWrap: true,
+            style: TextStyle(
+              fontFamily: style.fontFamily,
+              color: fg,
+              fontWeight: FontWeight.bold,
+              fontSize: theme.textTheme.bodyMedium?.fontSize ?? 14,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final Widget control;
+    if (style.isCupertino) {
+      control = Container(
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: border, width: 1.5),
+        ),
+        child: cupertino.CupertinoButton(
+          key: AppKeys.btnCheckForUpdates,
+          minimumSize: const Size(160, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          onPressed: effectiveOnPressed,
+          child: inner,
+        ),
+      );
+    } else if (useFluent) {
+      control = ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 160, minHeight: 48),
+        child: fluent.Button(
+          key: AppKeys.btnCheckForUpdates,
+          style: fluent.ButtonStyle(
+            backgroundColor: fluent.WidgetStateProperty.all(bg),
+            foregroundColor: fluent.WidgetStateProperty.all(fg),
+            padding: fluent.WidgetStateProperty.all(
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            ),
+            shape: fluent.WidgetStateProperty.all(
+              RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(6),
+                side: BorderSide(color: border, width: 1.5),
+              ),
+            ),
+          ),
+          onPressed: effectiveOnPressed,
+          child: inner,
+        ),
+      );
+    } else {
+      control = OutlinedButton(
+        key: AppKeys.btnCheckForUpdates,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(160, 48),
+          backgroundColor: bg,
+          foregroundColor: fg,
+          side: BorderSide(color: border, width: 1.5),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+        onPressed: effectiveOnPressed,
+        child: inner,
+      );
+    }
+
+    return Semantics(
+      button: true,
+      enabled: effectiveOnPressed != null,
+      attributedLabel: AppAccessibility.attributed(context, label),
+      child: control,
+    );
+  }
+
+  Widget _buildUpdateCheckResultCard({
+    required BuildContext context,
+    required UpdateCheckReport report,
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required ThemeData theme,
+    required bool isDark,
+  }) {
+    final surfaceBg = isDark
+        ? const Color(0xFF0F172A)
+        : const Color(0xFFFFFFFF);
+    final primaryFg = isDark
+        ? const Color(0xFFF8FAFC)
+        : const Color(0xFF0F172A);
+    final secondaryFg = isDark
+        ? const Color(0xFFE2E8F0)
+        : const Color(0xFF1E293B);
+    final successBg = isDark
+        ? const Color(0xFF052E16)
+        : const Color(0xFFECFDF5);
+    final successFg = isDark
+        ? const Color(0xFFA7F3D0)
+        : const Color(0xFF064E3B);
+    final successBorder = isDark
+        ? const Color(0xFF34D399)
+        : const Color(0xFF047857);
+    final infoBg = isDark ? const Color(0xFF0B192C) : const Color(0xFFF0F9FF);
+    final infoFg = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF0C4A6E);
+    final infoBorder = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0369A1);
+    final warningBg = isDark
+        ? const Color(0xFF271A06)
+        : const Color(0xFFFFFBEB);
+    final warningFg = isDark
+        ? const Color(0xFFFDE68A)
+        : const Color(0xFF5C2808);
+    final warningBorder = isDark
+        ? const Color(0xFFFBBF24)
+        : const Color(0xFFB45309);
+    final errorBg = isDark ? const Color(0xFF2A0A0A) : const Color(0xFFFEF2F2);
+    final errorFg = isDark ? const Color(0xFFFECACA) : const Color(0xFF7F1D1D);
+    final errorBorder = isDark
+        ? const Color(0xFFF87171)
+        : const Color(0xFFB91C1C);
+
+    final statusTitle = report.updateAvailable
+        ? l10n.updateAvailableTitle(report.latestVersion)
+        : l10n.updateUpToDateTitle(report.compiledVersion);
+
+    final (
+      Color witnessBg,
+      Color witnessFg,
+      Color witnessBorder,
+      IconData witnessIcon,
+      String witnessLabel,
+    ) = switch (report.witnessDisposition) {
+      UpdateWitnessDisposition.verifiedP2P => (
+        successBg,
+        successFg,
+        successBorder,
+        Icons.verified_outlined,
+        l10n.updateWitnessVerifiedP2pBadge,
+      ),
+      UpdateWitnessDisposition.unverifiedNoUdp => (
+        warningBg,
+        warningFg,
+        warningBorder,
+        Icons.wifi_off_outlined,
+        l10n.updateWitnessUnverifiedNoUdpBadge,
+      ),
+      UpdateWitnessDisposition.skippedPrivacyProxy => (
+        infoBg,
+        infoFg,
+        infoBorder,
+        Icons.vpn_lock_outlined,
+        l10n.updateWitnessSkippedPrivacyProxyBadge,
+      ),
+    };
+
+    final targetName =
+        (report.targetFilename != null &&
+            report.targetFilename!.trim().isNotEmpty)
+        ? report.targetFilename!.trim()
+        : report.targetKey;
+
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      attributedLabel: AppAccessibility.attributed(context, statusTitle),
+      child: Container(
+        key: AppKeys.cardUpdateCheckResult,
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: surfaceBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: report.currentEpochRevoked ? errorBorder : successBorder,
+            width: 1.5,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  report.updateAvailable
+                      ? Icons.system_update_alt_outlined
+                      : Icons.check_circle_outline,
+                  size: 20,
+                  color: successFg,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    statusTitle,
+                    softWrap: true,
+                    style: TextStyle(
+                      fontFamily: style.fontFamily,
+                      color: primaryFg,
+                      fontWeight: FontWeight.bold,
+                      fontSize: theme.textTheme.titleSmall?.fontSize ?? 14,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              l10n.updateManifestSeqLabel(
+                '${report.latestMonotonicSeq}',
+                '${report.minAllowedSeq}',
+              ),
+              softWrap: true,
+              style: TextStyle(
+                fontFamily: style.fontFamily,
+                color: secondaryFg,
+                fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+              ),
+            ),
+            if (report.targetBlake3Hex != null &&
+                report.targetBlake3Hex!.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                l10n.updateTargetBlake3Label(
+                  targetName,
+                  report.targetBlake3Hex!,
+                ),
+                key: AppKeys.textUpdateTargetDigest,
+                softWrap: true,
+                style: TextStyle(
+                  fontFamily: style.monoFontFamily,
+                  color: primaryFg,
+                  fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            _buildStatusNoticeBox(
+              context: context,
+              boxKey: AppKeys.badgeUpdateWitnessDisposition,
+              icon: witnessIcon,
+              message: witnessLabel,
+              bg: witnessBg,
+              fg: witnessFg,
+              border: witnessBorder,
+              style: style,
+              theme: theme,
+            ),
+            if (report.currentEpochRevoked) ...[
+              const SizedBox(height: 10),
+              _buildStatusNoticeBox(
+                context: context,
+                boxKey: AppKeys.bannerUpdateEpochRevoked,
+                icon: Icons.gpp_bad_outlined,
+                message: l10n.updateCurrentEpochRevokedBanner,
+                bg: errorBg,
+                fg: errorFg,
+                border: errorBorder,
+                style: style,
+                theme: theme,
+              ),
+            ],
+            if (report.staleManifestWarning != null) ...[
+              const SizedBox(height: 10),
+              _buildStatusNoticeBox(
+                context: context,
+                boxKey: AppKeys.bannerUpdateManifestStaleWarning,
+                icon: Icons.warning_amber_rounded,
+                message: l10n.updateManifestStaleWarningBanner(
+                  report.codebergMirrorUrl,
+                ),
+                bg: warningBg,
+                fg: warningFg,
+                border: warningBorder,
+                style: style,
+                theme: theme,
+              ),
+            ],
+            if (report.updateAvailable) ...[
+              const SizedBox(height: 10),
+              Text(
+                l10n.updateManualConfirmInstallNote,
+                softWrap: true,
+                style: TextStyle(
+                  fontFamily: style.fontFamily,
+                  color: secondaryFg,
+                  fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSoftwareUpdatesSection({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required ThemeData theme,
+    required bool isDark,
+    required ReleaseAttestationInfo attestation,
+  }) {
+    final surfaceBg = isDark
+        ? const Color(0xFF0F172A)
+        : const Color(0xFFFFFFFF);
+    final primaryFg = isDark
+        ? const Color(0xFFF8FAFC)
+        : const Color(0xFF0F172A);
+    final secondaryFg = isDark
+        ? const Color(0xFFE2E8F0)
+        : const Color(0xFF1E293B);
+    final infoBg = isDark ? const Color(0xFF0B192C) : const Color(0xFFF0F9FF);
+    final infoFg = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF0C4A6E);
+    final infoBorder = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0369A1);
+    final errorBg = isDark ? const Color(0xFF2A0A0A) : const Color(0xFFFEF2F2);
+    final errorFg = isDark ? const Color(0xFFFECACA) : const Color(0xFF7F1D1D);
+    final errorBorder = isDark
+        ? const Color(0xFFF87171)
+        : const Color(0xFFB91C1C);
+
+    final isNativeUpdaterSupported = !kIsWeb && attestation.updaterSupported;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 24),
+        Semantics(
+          header: true,
+          child: Text(
+            l10n.softwareUpdatesSectionTitle,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              fontFamily: style.fontFamily,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (!isNativeUpdaterSupported)
+          _buildStatusNoticeBox(
+            context: context,
+            boxKey: AppKeys.cardSoftwareUpdatesAttestation,
+            icon: Icons.verified_outlined,
+            message: l10n.webOriginAttestedUpdateNotice(
+              attestation.compiledVersion,
+            ),
+            bg: infoBg,
+            fg: infoFg,
+            border: infoBorder,
+            style: style,
+            theme: theme,
+          )
+        else ...[
+          Container(
+            key: AppKeys.cardSoftwareUpdatesAttestation,
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: surfaceBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  l10n.compiledReleaseVersionSeqLabel(
+                    attestation.compiledVersion,
+                    '${attestation.compiledMonotonicSeq}',
+                  ),
+                  key: AppKeys.textCompiledReleaseAttestation,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontFamily: style.fontFamily,
+                    color: primaryFg,
+                    fontWeight: FontWeight.bold,
+                    fontSize: theme.textTheme.titleSmall?.fontSize ?? 14,
+                  ),
+                ),
+                if (attestation.rootCompositeBlake3Hex.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    l10n.releaseRootFingerprintLabel(
+                      _formatFingerprintPrefix(
+                        attestation.rootCompositeBlake3Hex,
+                      ),
+                    ),
+                    softWrap: true,
+                    style: TextStyle(
+                      fontFamily: style.monoFontFamily,
+                      color: secondaryFg,
+                      fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                Text(
+                  l10n.updatesRequireUserConfirmationNote,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontFamily: style.fontFamily,
+                    color: secondaryFg,
+                    fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _buildCheckForUpdatesButton(
+                  context: context,
+                  l10n: l10n,
+                  style: style,
+                  theme: theme,
+                  isDark: isDark,
+                ),
+              ],
+            ),
+          ),
+          if (updateCheckError != null &&
+              updateCheckError!.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _buildStatusNoticeBox(
+              context: context,
+              boxKey: AppKeys.bannerUpdateCheckError,
+              icon: Icons.error_outline,
+              message: updateCheckError!,
+              bg: errorBg,
+              fg: errorFg,
+              border: errorBorder,
+              style: style,
+              theme: theme,
+            ),
+          ],
+          if (updateCheckReport != null) ...[
+            const SizedBox(height: 10),
+            _buildUpdateCheckResultCard(
+              context: context,
+              report: updateCheckReport!,
+              l10n: l10n,
+              style: style,
+              theme: theme,
+              isDark: isDark,
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -226,6 +789,10 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     final warningBorder = isDark
         ? const Color(0xFFFBBF24)
         : const Color(0xFFB45309);
+
+    final effectiveAttestation =
+        releaseAttestationInfo ??
+        (isRustFfiReady ? compiledReleaseAttestationInfo() : null);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -692,6 +1259,15 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             ],
           ),
         ],
+        if (effectiveAttestation != null)
+          _buildSoftwareUpdatesSection(
+            context: context,
+            l10n: l10n,
+            style: style,
+            theme: theme,
+            isDark: isDark,
+            attestation: effectiveAttestation,
+          ),
       ],
     );
   }

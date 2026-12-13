@@ -57,6 +57,14 @@ pub enum S3nomiErrorCode {
     ServerRollbackDetected,
     /// Gateway returned HTTP 403 with `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
     SubscriptionLapsedNaturalExpiry,
+    /// Self-updater manifest monotonic sequence regressed (`39.2`).
+    UpdateRollbackRejected,
+    /// Self-updater 2-of-2 `Ed25519 + ML-DSA-65` release manifest signature failed (`39.2`).
+    UpdateSignatureInvalid,
+    /// Autonomi `ML-DSA-65` `Pointer` witness mismatched or forked (`39.2`).
+    UpdateWitnessMismatch,
+    /// Staged update archive or extracted binary failed digest, path, or link validation (`39.2`).
+    UpdateArchiveTampered,
     Internal,
 }
 
@@ -127,6 +135,10 @@ impl S3nomiErrorCode {
             Self::ServerFakeCommitDetected => "serverFakeCommitDetected",
             Self::ServerRollbackDetected => "serverRollbackDetected",
             Self::SubscriptionLapsedNaturalExpiry => "subscriptionLapsedNaturalExpiry",
+            Self::UpdateRollbackRejected => "updateRollbackRejected",
+            Self::UpdateSignatureInvalid => "updateSignatureInvalid",
+            Self::UpdateWitnessMismatch => "updateWitnessMismatch",
+            Self::UpdateArchiveTampered => "updateArchiveTampered",
             Self::Internal => "internal",
         }
     }
@@ -334,6 +346,30 @@ impl S3nomiError {
     #[inline]
     pub fn subscription_lapsed_natural_expiry(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::SubscriptionLapsedNaturalExpiry, message)
+    }
+
+    /// Self-updater manifest monotonic sequence regressed (`39.2`).
+    #[inline]
+    pub fn update_rollback_rejected(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::UpdateRollbackRejected, message)
+    }
+
+    /// Self-updater 2-of-2 `Ed25519 + ML-DSA-65` manifest signature failed (`39.2`).
+    #[inline]
+    pub fn update_signature_invalid(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::UpdateSignatureInvalid, message)
+    }
+
+    /// Autonomi `ML-DSA-65` `Pointer` witness mismatched or forked (`39.2`).
+    #[inline]
+    pub fn update_witness_mismatch(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::UpdateWitnessMismatch, message)
+    }
+
+    /// Staged update archive or extracted binary failed digest or path validation (`39.2`).
+    #[inline]
+    pub fn update_archive_tampered(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::UpdateArchiveTampered, message)
     }
 
     #[inline]

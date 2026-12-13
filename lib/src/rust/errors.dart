@@ -98,5 +98,17 @@ enum S3nomiErrorCode {
 
   /// Gateway returned HTTP 403 with `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
   subscriptionLapsedNaturalExpiry,
+
+  /// Self-updater manifest monotonic sequence regressed (`39.2`).
+  updateRollbackRejected,
+
+  /// Self-updater 2-of-2 `Ed25519 + ML-DSA-65` release manifest signature failed (`39.2`).
+  updateSignatureInvalid,
+
+  /// Autonomi `ML-DSA-65` `Pointer` witness mismatched or forked (`39.2`).
+  updateWitnessMismatch,
+
+  /// Staged update archive or extracted binary failed digest, path, or link validation (`39.2`).
+  updateArchiveTampered,
   internal,
 }

@@ -161,6 +161,22 @@ abstract final class S3nomiErrorFormatter {
   static bool isSubscriptionLapsedNaturalExpiry(Object? error) =>
       codeOf(error) == S3nomiErrorCode.subscriptionLapsedNaturalExpiry;
 
+  /// Returns `true` when [error] indicates a release manifest or P2P witness rollback (`39.2`).
+  static bool isUpdateRollbackRejected(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.updateRollbackRejected;
+
+  /// Returns `true` when [error] indicates an invalid 2-of-2 release signature (`39.2`).
+  static bool isUpdateSignatureInvalid(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.updateSignatureInvalid;
+
+  /// Returns `true` when [error] indicates an Autonomi `Pointer` witness mismatch or fork (`39.2`).
+  static bool isUpdateWitnessMismatch(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.updateWitnessMismatch;
+
+  /// Returns `true` when [error] indicates a tampered update archive or unsafe path/link (`39.2`).
+  static bool isUpdateArchiveTampered(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.updateArchiveTampered;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -222,6 +238,12 @@ abstract final class S3nomiErrorFormatter {
         l10n.errorServerRollbackDetected('.s3nomi-vault-epoch.v3'),
       S3nomiErrorCode.subscriptionLapsedNaturalExpiry =>
         l10n.errorSubscriptionLapsedNaturalExpiry('lapsed_natural_expiry'),
+      S3nomiErrorCode.updateRollbackRejected =>
+        l10n.errorUpdateRollbackRejected,
+      S3nomiErrorCode.updateSignatureInvalid =>
+        l10n.errorUpdateSignatureInvalid,
+      S3nomiErrorCode.updateWitnessMismatch => l10n.errorUpdateWitnessMismatch,
+      S3nomiErrorCode.updateArchiveTampered => l10n.errorUpdateArchiveTampered,
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }

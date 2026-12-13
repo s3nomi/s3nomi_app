@@ -151,6 +151,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
         transferGroupId: transferGroupId,
       );
 
+  /// Checks for compromise-proof 2-of-2 (`Ed25519 + FIPS 204 ML-DSA-65`) signed application
+  /// updates from `manifest_url_override` (defaulting to `https://releases.s3nomi.net/latest.json`)
+  /// and cross-verifies the decentralized Autonomi `ML-DSA-65` `Pointer` witness over QUIC
+  /// unless `privacy_proxy_read` is enabled (`39.2`).
+  Future<UpdateCheckReport> checkForUpdates({String? manifestUrlOverride});
+
   /// Lists and aborts orphaned S3 multipart uploads in `bucket` (defaulting to the active bucket)
   /// older than `min_age_secs` (defaulting to `86_400`s = 24 hours) that do not match any active
   /// local multipart upload on this endpoint (`31.5`).

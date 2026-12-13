@@ -392,6 +392,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ReleaseAttestationInfo dco_decode_release_attestation_info(dynamic raw);
+
+  @protected
   S3FolderListing dco_decode_s_3_folder_listing(dynamic raw);
 
   @protected
@@ -429,6 +432,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  UpdateCheckReport dco_decode_update_check_report(dynamic raw);
+
+  @protected
+  UpdateWitnessDisposition dco_decode_update_witness_disposition(dynamic raw);
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
@@ -829,6 +838,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ReleaseAttestationInfo sse_decode_release_attestation_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   S3FolderListing sse_decode_s_3_folder_listing(SseDeserializer deserializer);
 
   @protected
@@ -870,6 +884,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  UpdateCheckReport sse_decode_update_check_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UpdateWitnessDisposition sse_decode_update_witness_disposition(
+    SseDeserializer deserializer,
+  );
 
   @protected
   BigInt sse_decode_usize(SseDeserializer deserializer);
@@ -1366,6 +1390,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_release_attestation_info(
+    ReleaseAttestationInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_s_3_folder_listing(
     S3FolderListing self,
     SseSerializer serializer,
@@ -1418,6 +1448,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_update_check_report(
+    UpdateCheckReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_update_witness_disposition(
+    UpdateWitnessDisposition self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);

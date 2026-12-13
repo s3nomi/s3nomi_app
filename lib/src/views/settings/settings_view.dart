@@ -14,6 +14,7 @@ import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../connection/vault_session_actions.dart';
 import '../explorer/explorer_dialogs.dart';
 import 'appearance_section.dart';
@@ -35,6 +36,10 @@ class SettingsView extends StatefulWidget {
     required String fileName,
   })?
   debugSaveManifestPathPicker;
+
+  @visibleForTesting
+  static Future<UpdateCheckReport> Function(S3NomiSession session)?
+  debugCheckForUpdatesOverride;
 
   const SettingsView({
     super.key,
@@ -68,6 +73,10 @@ class _SettingsViewState extends State<SettingsView> {
   int? _syncedUtcMonthKey;
   bool _isSecurityActionInFlight = false;
   bool _isExportingManifest = false;
+  ReleaseAttestationInfo? _releaseAttestationInfo;
+  UpdateCheckReport? _updateCheckReport;
+  String? _updateCheckError;
+  bool _isCheckingForUpdates = false;
   FocusNode? _previousFocusNode;
 
   @override
@@ -94,6 +103,18 @@ class _SettingsViewState extends State<SettingsView> {
         : widget.session.privacyProxyRead();
     _bucketVersioningMode = BucketVersioningMode.unversioned;
     _isUpdatingBucketVersioning = false;
+    _updateCheckReport = null;
+    _updateCheckError = null;
+    _isCheckingForUpdates = false;
+    if (isRustFfiReady) {
+      try {
+        _releaseAttestationInfo = compiledReleaseAttestationInfo();
+      } catch (_) {
+        _releaseAttestationInfo = null;
+      }
+    } else {
+      _releaseAttestationInfo = null;
+    }
     _trackedBucket = widget.session.isDisposed
         ? ''
         : widget.session.currentBucket().trim();
@@ -763,6 +784,65 @@ class _SettingsViewState extends State<SettingsView> {
     await _handleSaveCustomOobBootstrapSeeds();
   }
 
+  Future<void> _handleCheckForUpdates() async {
+    final targetSession = widget.session;
+    if (_isCheckingForUpdates || targetSession.isDisposed) return;
+    final opEpoch = _sessionEpoch;
+    setState(() {
+      _isCheckingForUpdates = true;
+      _updateCheckError = null;
+    });
+    try {
+      final overrideFn = SettingsView.debugCheckForUpdatesOverride;
+      final UpdateCheckReport report;
+      if (overrideFn != null) {
+        report = await overrideFn(targetSession);
+        await AppPersistenceService.instance.persistUpdaterMaxSeenSeq(
+          seqOverride: report.latestMonotonicSeq,
+        );
+      } else {
+        report = await targetSession.checkForUpdates();
+        await AppPersistenceService.instance.persistUpdaterMaxSeenSeq();
+      }
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+      final refreshedAttestation = isRustFfiReady
+          ? compiledReleaseAttestationInfo()
+          : _releaseAttestationInfo;
+      setState(() {
+        _updateCheckReport = report;
+        _releaseAttestationInfo = refreshedAttestation;
+      });
+      final l10n = context.l10n;
+      final announcement = report.updateAvailable
+          ? l10n.updateAvailableTitle(report.latestVersion)
+          : l10n.updateUpToDateTitle(report.compiledVersion);
+      AppAccessibility.announce(context, announcement);
+    } catch (e) {
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession)) {
+        return;
+      }
+      final formatted = S3nomiErrorFormatter.format(e, context.l10n);
+      setState(() {
+        _updateCheckReport = null;
+        _updateCheckError = formatted;
+      });
+      AppAccessibility.announce(context, formatted);
+    } finally {
+      if (mounted && _sessionEpoch == opEpoch) {
+        setState(() {
+          _isCheckingForUpdates = false;
+        });
+      }
+    }
+  }
+
   Widget _buildCloseButton(BuildContext context, AppLocalizations l10n) {
     return Semantics(
       attributedLabel: AppAccessibility.attributed(
@@ -937,6 +1017,11 @@ class _SettingsViewState extends State<SettingsView> {
                     unawaited(_handleSaveCustomOobBootstrapSeeds()),
                 onClearCustomBootstrapSeeds: () =>
                     unawaited(_handleClearCustomOobBootstrapSeeds()),
+                releaseAttestationInfo: _releaseAttestationInfo,
+                updateCheckReport: _updateCheckReport,
+                updateCheckError: _updateCheckError,
+                isCheckingForUpdates: _isCheckingForUpdates,
+                onCheckForUpdates: () => unawaited(_handleCheckForUpdates()),
               ),
               const SizedBox(height: 24),
               SettingsDiagnosticsCard(session: widget.session),

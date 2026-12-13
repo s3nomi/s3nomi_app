@@ -1511,12 +1511,26 @@ List<String> collectBrokenMarkdownDocPaths({
 
 void main() {
   group('Build, FRB Codegen, SDK/Import Rules & CI/CD Hygiene', () {
-    test('Hermetic rust/s3nomi_inspection/build.rs, absence of rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
+    test('Hermetic rust/s3nomi_inspection/build.rs, DT_SONAME-only rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
+      final rustBuildRsFile = File('rust/build.rs');
       expect(
-        File('rust/build.rs').existsSync(),
-        isFalse,
-        reason: 'rust/build.rs was removed with the client-side DRM vault (28.3, 29.10)',
+        rustBuildRsFile.existsSync(),
+        isTrue,
+        reason: 'rust/build.rs must emit ELF DT_SONAME for librust_lib_s3nomi_app.so on Linux (39.2)',
       );
+      final rustBuildRs = rustBuildRsFile.readAsStringSync();
+      expect(
+        rustBuildRs.split('\n').length,
+        lessThanOrEqualTo(25),
+        reason:
+            'rust/build.rs must remain a minimal <=25-line DT_SONAME emitter',
+      );
+      expect(rustBuildRs, contains('-Wl,-soname,librust_lib_s3nomi_app.so'));
+      expect(rustBuildRs, isNot(contains('frb_generated.rs')));
+      expect(rustBuildRs, isNot(contains('std::fs')));
+      expect(rustBuildRs, isNot(contains('fs::write')));
+      expect(rustBuildRs, isNot(contains('File::create')));
+      expect(rustBuildRs, isNot(contains('OpenOptions')));
       final inspectionBuildRs = File('rust/s3nomi_inspection/build.rs')
           .readAsStringSync();
       expect(inspectionBuildRs, isNot(contains('frb_generated.rs')));
@@ -1753,6 +1767,11 @@ void main() {
       );
       expect(raw, contains('./tool/build_oob_wasm.sh'));
       expect(raw, contains('./tool/dev.sh verify-web-pkg'));
+      expect(raw, contains('SOURCE_DATE_EPOCH'));
+      expect(raw, contains('--remap-path-prefix'));
+      expect(raw, isNot(contains('secrets.')));
+      expect(raw, isNot(contains('RELEASE_SIGNING')));
+      expect(raw, isNot(contains('ML_DSA_65_SK')));
 
       final wasmSteps =
           ((jobs['wasm-verification'] as YamlMap)['steps'] as YamlList)
@@ -3138,6 +3157,18 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       }
       expect(releaseEnt, isNot(contains('com.apple.security.cs.allow-jit')));
       expect(releaseEnt, isNot(contains('com.apple.security.network.server')));
+      for (final ent in <String>[releaseEnt, debugEnt]) {
+        expect(
+          ent,
+          isNot(contains('com.apple.security.cs.disable-library-validation')),
+        );
+        expect(
+          ent,
+          isNot(
+            contains('com.apple.security.cs.allow-dyld-environment-variables'),
+          ),
+        );
+      }
       expect(debugEnt, contains('<key>com.apple.security.cs.allow-jit</key>'));
       expect(
         debugEnt,
@@ -3347,6 +3378,11 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(gradleKts, contains('S3NOMI_REQUIRE_RELEASE_KEYSTORE'));
       expect(gradleKts, contains('signingConfigs.getByName("release")'));
       expect(gradleKts, contains('proguard-rules.pro'));
+      expect(
+        RegExp(r'v[34]SigningEnabled\s*=?\s*false').hasMatch(gradleKts),
+        isFalse,
+        reason: 'Android APK v3/v4 signing must never be disabled in build.gradle.kts',
+      );
       expect(File('android/app/proguard-rules.pro').existsSync(), isTrue);
       expect(File('android/key.properties.example').existsSync(), isTrue);
       expect(
@@ -3606,14 +3642,36 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(linuxMainSelfTestSrc, contains('dlsym('));
       expect(linuxMainSelfTestSrc, contains('frb_get_rust_content_hash'));
       expect(linuxMainSelfTestSrc, contains('librust_lib_s3nomi_app.so'));
+      expect(linuxMainSelfTestSrc, contains('O_NONBLOCK'));
+      expect(linuxMainSelfTestSrc, contains('EINTR'));
 
       final winMainSelfTestSrc = File('windows/runner/main.cpp')
           .readAsStringSync();
       expect(winMainSelfTestSrc, contains('--s3nomi-self-test'));
+      expect(winMainSelfTestSrc, contains('SetDllDirectoryW'));
+      expect(winMainSelfTestSrc, contains('SetDefaultDllDirectories'));
+      expect(
+        winMainSelfTestSrc,
+        contains('PROCESS_MITIGATION_IMAGE_LOAD_POLICY'),
+      );
+      expect(
+        winMainSelfTestSrc,
+        contains('PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY'),
+      );
+      expect(winMainSelfTestSrc, contains('GetProcessMitigationPolicy'));
+      expect(winMainSelfTestSrc, contains('FILE_FLAG_OPEN_REPARSE_POINT'));
+      expect(winMainSelfTestSrc, contains('WinVerifyTrust'));
+      expect(
+        winMainSelfTestSrc,
+        contains(
+          'LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32',
+        ),
+      );
       expect(winMainSelfTestSrc, contains('LoadLibraryExW('));
       expect(winMainSelfTestSrc, contains('GetProcAddress('));
       expect(winMainSelfTestSrc, contains('frb_get_rust_content_hash'));
       expect(winMainSelfTestSrc, contains('rust_lib_s3nomi_app.dll'));
+      expect(winMainSelfTestSrc, contains('mitigations=ok'));
 
       for (final (runnerTestsPath, moduleImport) in <(String, String)>[
         ('ios/RunnerTests/RunnerTests.swift', '@testable import Runner'),
@@ -3630,10 +3688,11 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       }
 
       expect(swiftHandlerSrc, contains('protocol S3nomiKeychainStore'));
-      expect(
-        File('windows/runner/CMakeLists.txt').readAsStringSync(),
-        contains('"shell32.lib"'),
-      );
+      final winCmakeSrc = File(
+        'windows/runner/CMakeLists.txt',
+      ).readAsStringSync();
+      expect(winCmakeSrc, contains('"shell32.lib"'));
+      expect(winCmakeSrc, contains('"wintrust.lib"'));
 
       final iosPbxSelfTest = File('ios/Runner.xcodeproj/project.pbxproj')
           .readAsStringSync();
@@ -3675,7 +3734,6 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
 
       // Client-side DRM Code Vault & font rasterizer removed on main (28.3 & 29.10)
       for (final removedPath in <String>[
-        'rust/build.rs',
         'rust/assets',
         'rust/src/drm',
         'rust/src/api/drm.rs',

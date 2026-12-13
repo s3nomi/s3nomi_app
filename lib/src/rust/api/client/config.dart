@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `zeroize`
 
 void validateEndpoint({required String endpoint}) => RustLib.instance.api
     .crateApiClientConfigValidateEndpoint(endpoint: endpoint);
@@ -99,6 +99,20 @@ AppScreenMode resolveScreenMode({required double widthDp}) => RustLib
     .instance
     .api
     .crateApiClientConfigResolveScreenMode(widthDp: widthDp);
+
+/// Returns compiled-in 2-of-2 (`Ed25519 + ML-DSA-65`) offline release attestation metadata (`39.2`).
+ReleaseAttestationInfo compiledReleaseAttestationInfo() =>
+    RustLib.instance.api.crateApiClientConfigCompiledReleaseAttestationInfo();
+
+/// Exports the persisted highest verified `monotonic_seq` floor for durable local storage (`39.2`).
+BigInt exportPersistedUpdaterMaxSeq() =>
+    RustLib.instance.api.crateApiClientConfigExportPersistedUpdaterMaxSeq();
+
+/// Restores the persisted highest verified `monotonic_seq` floor monotonically via `max` (`39.2`).
+BigInt restorePersistedUpdaterMaxSeq({required BigInt seq}) => RustLib
+    .instance
+    .api
+    .crateApiClientConfigRestorePersistedUpdaterMaxSeq(seq: seq);
 
 /// Sanitized zero-email statutory/account notice returned by `GET /_s3nomi/notices` (`38.2`).
 class AccountNoticeItem {
@@ -354,4 +368,164 @@ class PassphraseStrengthInfo {
           score == other.score &&
           feedback == other.feedback &&
           isAcceptable == other.isAcceptable;
+}
+
+/// Compiled-in 2-of-2 (`Ed25519 + ML-DSA-65`) offline release root attestation summary (`39.2`).
+class ReleaseAttestationInfo {
+  final bool updaterSupported;
+  final String compiledVersion;
+  final BigInt compiledMonotonicSeq;
+  final String ed25519PubkeyHex;
+  final String mlDsa65PubkeyBlake3Hex;
+  final String rootCompositeBlake3Hex;
+  final String autonomiPointerAddressHex;
+  final String defaultManifestUrl;
+  final String codebergMirrorUrl;
+  final BigInt persistedMaxSeenSeq;
+
+  const ReleaseAttestationInfo({
+    required this.updaterSupported,
+    required this.compiledVersion,
+    required this.compiledMonotonicSeq,
+    required this.ed25519PubkeyHex,
+    required this.mlDsa65PubkeyBlake3Hex,
+    required this.rootCompositeBlake3Hex,
+    required this.autonomiPointerAddressHex,
+    required this.defaultManifestUrl,
+    required this.codebergMirrorUrl,
+    required this.persistedMaxSeenSeq,
+  });
+
+  static Future<ReleaseAttestationInfo> default_() =>
+      RustLib.instance.api.crateApiClientConfigReleaseAttestationInfoDefault();
+
+  @override
+  int get hashCode =>
+      updaterSupported.hashCode ^
+      compiledVersion.hashCode ^
+      compiledMonotonicSeq.hashCode ^
+      ed25519PubkeyHex.hashCode ^
+      mlDsa65PubkeyBlake3Hex.hashCode ^
+      rootCompositeBlake3Hex.hashCode ^
+      autonomiPointerAddressHex.hashCode ^
+      defaultManifestUrl.hashCode ^
+      codebergMirrorUrl.hashCode ^
+      persistedMaxSeenSeq.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReleaseAttestationInfo &&
+          runtimeType == other.runtimeType &&
+          updaterSupported == other.updaterSupported &&
+          compiledVersion == other.compiledVersion &&
+          compiledMonotonicSeq == other.compiledMonotonicSeq &&
+          ed25519PubkeyHex == other.ed25519PubkeyHex &&
+          mlDsa65PubkeyBlake3Hex == other.mlDsa65PubkeyBlake3Hex &&
+          rootCompositeBlake3Hex == other.rootCompositeBlake3Hex &&
+          autonomiPointerAddressHex == other.autonomiPointerAddressHex &&
+          defaultManifestUrl == other.defaultManifestUrl &&
+          codebergMirrorUrl == other.codebergMirrorUrl &&
+          persistedMaxSeenSeq == other.persistedMaxSeenSeq;
+}
+
+/// Verified release update check summary returned by `S3nomiSession::check_for_updates` (`39.2`).
+class UpdateCheckReport {
+  final bool updateAvailable;
+  final String compiledVersion;
+  final BigInt compiledMonotonicSeq;
+  final String latestVersion;
+  final BigInt latestMonotonicSeq;
+  final BigInt minAllowedSeq;
+  final bool currentEpochRevoked;
+  final BigInt issuedAtUnix;
+  final BigInt expiresAtUnix;
+  final String manifestBlake3Hex;
+  final String targetKey;
+  final String? targetFilename;
+  final BigInt? targetSize;
+  final String? targetBlake3Hex;
+  final String? targetSha256Hex;
+  final UpdateWitnessDisposition witnessDisposition;
+  final String? staleManifestWarning;
+  final String codebergMirrorUrl;
+
+  const UpdateCheckReport({
+    required this.updateAvailable,
+    required this.compiledVersion,
+    required this.compiledMonotonicSeq,
+    required this.latestVersion,
+    required this.latestMonotonicSeq,
+    required this.minAllowedSeq,
+    required this.currentEpochRevoked,
+    required this.issuedAtUnix,
+    required this.expiresAtUnix,
+    required this.manifestBlake3Hex,
+    required this.targetKey,
+    this.targetFilename,
+    this.targetSize,
+    this.targetBlake3Hex,
+    this.targetSha256Hex,
+    required this.witnessDisposition,
+    this.staleManifestWarning,
+    required this.codebergMirrorUrl,
+  });
+
+  static Future<UpdateCheckReport> default_() =>
+      RustLib.instance.api.crateApiClientConfigUpdateCheckReportDefault();
+
+  @override
+  int get hashCode =>
+      updateAvailable.hashCode ^
+      compiledVersion.hashCode ^
+      compiledMonotonicSeq.hashCode ^
+      latestVersion.hashCode ^
+      latestMonotonicSeq.hashCode ^
+      minAllowedSeq.hashCode ^
+      currentEpochRevoked.hashCode ^
+      issuedAtUnix.hashCode ^
+      expiresAtUnix.hashCode ^
+      manifestBlake3Hex.hashCode ^
+      targetKey.hashCode ^
+      targetFilename.hashCode ^
+      targetSize.hashCode ^
+      targetBlake3Hex.hashCode ^
+      targetSha256Hex.hashCode ^
+      witnessDisposition.hashCode ^
+      staleManifestWarning.hashCode ^
+      codebergMirrorUrl.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UpdateCheckReport &&
+          runtimeType == other.runtimeType &&
+          updateAvailable == other.updateAvailable &&
+          compiledVersion == other.compiledVersion &&
+          compiledMonotonicSeq == other.compiledMonotonicSeq &&
+          latestVersion == other.latestVersion &&
+          latestMonotonicSeq == other.latestMonotonicSeq &&
+          minAllowedSeq == other.minAllowedSeq &&
+          currentEpochRevoked == other.currentEpochRevoked &&
+          issuedAtUnix == other.issuedAtUnix &&
+          expiresAtUnix == other.expiresAtUnix &&
+          manifestBlake3Hex == other.manifestBlake3Hex &&
+          targetKey == other.targetKey &&
+          targetFilename == other.targetFilename &&
+          targetSize == other.targetSize &&
+          targetBlake3Hex == other.targetBlake3Hex &&
+          targetSha256Hex == other.targetSha256Hex &&
+          witnessDisposition == other.witnessDisposition &&
+          staleManifestWarning == other.staleManifestWarning &&
+          codebergMirrorUrl == other.codebergMirrorUrl;
+}
+
+/// Decentralized Autonomi `ML-DSA-65` `Pointer` witness verification disposition (`39.2`).
+enum UpdateWitnessDisposition {
+  verifiedP2P,
+  unverifiedNoUdp,
+  skippedPrivacyProxy;
+
+  static Future<UpdateWitnessDisposition> default_() => RustLib.instance.api
+      .crateApiClientConfigUpdateWitnessDispositionDefault();
 }

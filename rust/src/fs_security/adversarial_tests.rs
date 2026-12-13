@@ -872,3 +872,442 @@ fn test_try_commit_non_overwriting_preserves_bytes_bit_for_bit_and_commits_disam
 
     let _ = std::fs::remove_dir_all(&sandbox);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod updater_extract_adversarial_tests {
+    use super::unique_adversarial_sandbox;
+    use crate::errors::S3nomiErrorCode;
+    use crate::updater::extract::stage_and_extract_verified_update_bytes;
+    use crate::updater::manifest::{
+        ReleaseManifestV1, ReleaseTargetEntry, RELEASE_MANIFEST_SCHEMA_V1, TARGET_LINUX_X86_64,
+        TARGET_WINDOWS_X86_64,
+    };
+    use crate::updater::verify::VerifiedReleaseManifest;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    fn make_verified_manifest_for_archive(
+        target_key: &str,
+        filename: &str,
+        archive_bytes: &[u8],
+    ) -> VerifiedReleaseManifest {
+        let sha = hex::encode(Sha256::digest(archive_bytes));
+        let b3 = hex::encode(blake3::hash(archive_bytes).as_bytes());
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            target_key.to_string(),
+            ReleaseTargetEntry {
+                filename: filename.to_string(),
+                sha256: sha,
+                blake3: b3,
+                size: archive_bytes.len() as u64,
+                inner_binary_rel_path: None,
+                inner_binary_blake3: None,
+            },
+        );
+        let manifest = ReleaseManifestV1 {
+            schema: RELEASE_MANIFEST_SCHEMA_V1.to_string(),
+            version: "2.0.0".to_string(),
+            monotonic_seq: 2,
+            min_allowed_seq: 1,
+            issued_at_unix: 1_750_000_000,
+            expires_at_unix: 1_752_000_000,
+            targets,
+            web_assets: None,
+            ed25519_sig: "00".repeat(64),
+            ml_dsa_65_sig: "00".repeat(3309),
+        };
+        VerifiedReleaseManifest {
+            manifest,
+            manifest_blake3: [0u8; 32],
+            manifest_blake3_hex: "00".repeat(32),
+            update_available: true,
+            current_epoch_revoked: false,
+            stale_manifest_warning: None,
+            next_persisted_max_seen_seq: 2,
+        }
+    }
+
+    fn write_octal(dst: &mut [u8], val: u64) {
+        let s = format!("{val:0width$o}", width = dst.len() - 1);
+        let bytes = s.as_bytes();
+        let copy_len = bytes.len().min(dst.len() - 1);
+        dst[..copy_len].copy_from_slice(&bytes[..copy_len]);
+        dst[dst.len() - 1] = 0;
+    }
+
+    type RawTarEntry<'a> = (&'a [u8], u8, u32, &'a [u8], Option<&'a [u8]>);
+
+    fn build_raw_ustar_tar_gz(entries: &[RawTarEntry<'_>]) -> Vec<u8> {
+        let mut tar_bytes = Vec::new();
+        for &(name, typeflag, mode, data, linkname) in entries {
+            let mut hdr = [0u8; 512];
+            let name_len = name.len().min(100);
+            hdr[0..name_len].copy_from_slice(&name[..name_len]);
+            write_octal(&mut hdr[100..108], u64::from(mode));
+            write_octal(&mut hdr[108..116], 0);
+            write_octal(&mut hdr[116..124], 0);
+            write_octal(&mut hdr[124..136], data.len() as u64);
+            write_octal(&mut hdr[136..148], 1_750_000_000);
+            hdr[148..156].fill(b' ');
+            hdr[156] = typeflag;
+            if let Some(link) = linkname {
+                let link_len = link.len().min(100);
+                hdr[157..157 + link_len].copy_from_slice(&link[..link_len]);
+            }
+            hdr[257..263].copy_from_slice(b"ustar\0");
+            hdr[263..265].copy_from_slice(b"00");
+            let cksum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+            let ck_str = format!("{cksum:06o}\0 ");
+            hdr[148..156].copy_from_slice(ck_str.as_bytes());
+            tar_bytes.extend_from_slice(&hdr);
+            if !data.is_empty() {
+                tar_bytes.extend_from_slice(data);
+                let rem = data.len() % 512;
+                if rem != 0 {
+                    tar_bytes.extend(std::iter::repeat_n(0u8, 512 - rem));
+                }
+            }
+        }
+        tar_bytes.extend(std::iter::repeat_n(0u8, 1024));
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&tar_bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn build_raw_zip(entries: &[(&str, &[u8], u32, bool)]) -> Vec<u8> {
+        let mut zw = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for &(name, data, mode, is_sym) in entries {
+            let opts = if (mode & 0o170000) != 0 && !is_sym {
+                SimpleFileOptions::default().external_attributes(mode << 16)
+            } else {
+                SimpleFileOptions::default().unix_permissions(mode)
+            };
+            if is_sym {
+                zw.add_symlink(name, "/etc/passwd", opts).unwrap();
+            } else {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+        }
+        zw.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn test_tar_gz_rejects_zipslip_absolute_windows_bidi_symlink_hardlink_device_and_duplicates() {
+        let sandbox = unique_adversarial_sandbox("updater_adv_tar");
+        let staging = sandbox.join("staging");
+
+        let malicious_cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "parent_traversal",
+                build_raw_ustar_tar_gz(&[(b"../escaped.txt", b'0', 0o644, b"pwn", None)]),
+            ),
+            (
+                "nested_traversal",
+                build_raw_ustar_tar_gz(&[(b"bin/../../escaped.txt", b'0', 0o644, b"pwn", None)]),
+            ),
+            (
+                "leading_slash",
+                build_raw_ustar_tar_gz(&[(b"/etc/shadow", b'0', 0o644, b"pwn", None)]),
+            ),
+            (
+                "leading_backslash",
+                build_raw_ustar_tar_gz(&[(b"\\Windows\\evil.dll", b'0', 0o644, b"pwn", None)]),
+            ),
+            (
+                "windows_drive_colon",
+                build_raw_ustar_tar_gz(&[(b"C:evil.exe", b'0', 0o644, b"pwn", None)]),
+            ),
+            (
+                "ntfs_ads_colon",
+                build_raw_ustar_tar_gz(&[(b"app.bin:Zone.Identifier", b'0', 0o644, b"pwn", None)]),
+            ),
+            (
+                "dos_reserved_device",
+                build_raw_ustar_tar_gz(&[(b"CON.txt", b'0', 0o644, b"pwn", None)]),
+            ),
+            (
+                "bidi_rlo_spoof",
+                build_raw_ustar_tar_gz(&[(
+                    "invoice_\u{202e}fdp.exe".as_bytes(),
+                    b'0',
+                    0o644,
+                    b"pwn",
+                    None,
+                )]),
+            ),
+            (
+                "symlink_entry",
+                build_raw_ustar_tar_gz(&[(b"bin/link", b'2', 0o777, b"", Some(b"/etc/passwd"))]),
+            ),
+            (
+                "hardlink_entry",
+                build_raw_ustar_tar_gz(&[
+                    (b"bin/real", b'0', 0o644, b"ok", None),
+                    (b"bin/hard", b'1', 0o644, b"", Some(b"/etc/passwd")),
+                ]),
+            ),
+            (
+                "fifo_entry",
+                build_raw_ustar_tar_gz(&[(b"bin/pipe", b'6', 0o600, b"", None)]),
+            ),
+            (
+                "char_device_entry",
+                build_raw_ustar_tar_gz(&[(b"bin/tty", b'3', 0o600, b"", None)]),
+            ),
+            (
+                "duplicate_normalized_path",
+                build_raw_ustar_tar_gz(&[
+                    (b"./bin/s3nomi", b'0', 0o755, b"one", None),
+                    (b"bin/s3nomi", b'0', 0o755, b"two", None),
+                ]),
+            ),
+            (
+                "case_colliding_path",
+                build_raw_ustar_tar_gz(&[
+                    (b"bin/S3nomi", b'0', 0o755, b"one", None),
+                    (b"bin/s3nomi", b'0', 0o755, b"two", None),
+                ]),
+            ),
+        ];
+
+        for (label, bytes) in malicious_cases {
+            let vm = make_verified_manifest_for_archive(
+                TARGET_LINUX_X86_64,
+                "s3nomi-bad.tar.gz",
+                &bytes,
+            );
+            let err = stage_and_extract_verified_update_bytes(
+                &bytes,
+                &vm,
+                TARGET_LINUX_X86_64,
+                &staging,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.code,
+                S3nomiErrorCode::UpdateArchiveTampered,
+                "tar.gz adversarial case '{label}' must fail with UpdateArchiveTampered, got {err:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn test_zip_rejects_zipslip_unc_symlink_fifo_mode_duplicates_and_entry_bomb() {
+        let sandbox = unique_adversarial_sandbox("updater_adv_zip");
+        let staging = sandbox.join("staging");
+
+        let malicious_zips: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "zipslip_parent",
+                build_raw_zip(&[("../escaped.exe", b"pwn", 0o644, false)]),
+            ),
+            (
+                "zip_leading_slash",
+                build_raw_zip(&[("/etc/passwd", b"pwn", 0o644, false)]),
+            ),
+            (
+                "zip_unc_backslash",
+                build_raw_zip(&[("\\\\attacker\\share\\evil.dll", b"pwn", 0o644, false)]),
+            ),
+            (
+                "zip_drive_prefix",
+                build_raw_zip(&[("C:\\Windows\\evil.dll", b"pwn", 0o644, false)]),
+            ),
+            (
+                "zip_symlink",
+                build_raw_zip(&[("bin/sym", b"", 0o777, true)]),
+            ),
+            (
+                "zip_fifo_mode",
+                build_raw_zip(&[("bin/fifo", b"", 0o010600, false)]),
+            ),
+            (
+                "zip_duplicate_path",
+                build_raw_zip(&[
+                    ("./bin/app.exe", b"a", 0o755, false),
+                    ("bin/app.exe", b"b", 0o755, false),
+                ]),
+            ),
+            (
+                "zip_case_collision",
+                build_raw_zip(&[
+                    ("Bin/App.exe", b"a", 0o755, false),
+                    ("bin/app.exe", b"b", 0o755, false),
+                ]),
+            ),
+        ];
+
+        for (label, bytes) in malicious_zips {
+            let vm =
+                make_verified_manifest_for_archive(TARGET_WINDOWS_X86_64, "s3nomi-bad.zip", &bytes);
+            let err = stage_and_extract_verified_update_bytes(
+                &bytes,
+                &vm,
+                TARGET_WINDOWS_X86_64,
+                &staging,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.code,
+                S3nomiErrorCode::UpdateArchiveTampered,
+                "zip adversarial case '{label}' must fail with UpdateArchiveTampered, got {err:?}"
+            );
+        }
+
+        // Entry-count bomb (> 512 entries)
+        let mut bomb_zw = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        for i in 0..520usize {
+            bomb_zw.start_file(format!("f_{i}.txt"), opts).unwrap();
+            bomb_zw.write_all(b"x").unwrap();
+        }
+        let bomb_zip = bomb_zw.finish().unwrap().into_inner();
+        let bomb_vm =
+            make_verified_manifest_for_archive(TARGET_WINDOWS_X86_64, "s3nomi-bomb.zip", &bomb_zip);
+        assert_eq!(
+            stage_and_extract_verified_update_bytes(
+                &bomb_zip,
+                &bomb_vm,
+                TARGET_WINDOWS_X86_64,
+                &staging,
+                None,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_tar_gz_decompression_bomb_and_unsafe_staging_dir_rejected() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let sandbox = unique_adversarial_sandbox("updater_bomb_dir");
+        // Test tar.gz entry-count bomb (> 512 entries)
+        let mut raw_entries_storage = Vec::with_capacity(520);
+        for i in 0..520usize {
+            raw_entries_storage.push(format!("e_{i}.txt").into_bytes());
+        }
+        let mut tar_refs = Vec::with_capacity(520);
+        for name in &raw_entries_storage {
+            tar_refs.push((name.as_slice(), b'0', 0o644, b"x".as_slice(), None));
+        }
+        let bomb_tar_gz = build_raw_ustar_tar_gz(&tar_refs);
+        let vm =
+            make_verified_manifest_for_archive(TARGET_LINUX_X86_64, "bomb.tar.gz", &bomb_tar_gz);
+        let good_staging = sandbox.join("good_staging");
+        assert_eq!(
+            stage_and_extract_verified_update_bytes(
+                &bomb_tar_gz,
+                &vm,
+                TARGET_LINUX_X86_64,
+                &good_staging,
+                None,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered
+        );
+
+        // Symlinked staging directory must fail with FilesystemSecurity.
+        let real_dir = sandbox.join("real_dir");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let sym_staging = sandbox.join("sym_staging");
+        symlink(&real_dir, &sym_staging).unwrap();
+        let valid_tar = build_raw_ustar_tar_gz(&[(b"s3nomi", b'0', 0o755, b"ok", None)]);
+        let valid_vm =
+            make_verified_manifest_for_archive(TARGET_LINUX_X86_64, "valid.tar.gz", &valid_tar);
+        assert_eq!(
+            stage_and_extract_verified_update_bytes(
+                &valid_tar,
+                &valid_vm,
+                TARGET_LINUX_X86_64,
+                &sym_staging,
+                None,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        // World-writable 0777 staging directory must fail with FilesystemSecurity.
+        let insecure_staging = sandbox.join("insecure_0777");
+        std::fs::create_dir_all(&insecure_staging).unwrap();
+        std::fs::set_permissions(&insecure_staging, std::fs::Permissions::from_mode(0o777))
+            .unwrap();
+        assert_eq!(
+            stage_and_extract_verified_update_bytes(
+                &valid_tar,
+                &valid_vm,
+                TARGET_LINUX_X86_64,
+                &insecure_staging,
+                None,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        // Real 513 MiB gzip decompression bomb streamed with ~64 KiB RAM (exceeds 512 MiB cap).
+        let bomb_entry_size = crate::updater::extract::MAX_UPDATE_EXTRACTED_BYTES + 1024 * 1024;
+        let mut hdr = [0u8; 512];
+        hdr[0..8].copy_from_slice(b"bomb.bin");
+        write_octal(&mut hdr[100..108], 0o644);
+        write_octal(&mut hdr[108..116], 0);
+        write_octal(&mut hdr[116..124], 0);
+        write_octal(&mut hdr[124..136], bomb_entry_size);
+        write_octal(&mut hdr[136..148], 1_750_000_000);
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let cksum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        let ck_str = format!("{cksum:06o}\0 ");
+        hdr[148..156].copy_from_slice(ck_str.as_bytes());
+        let mut gz_bomb = GzEncoder::new(Vec::new(), Compression::fast());
+        gz_bomb.write_all(&hdr).unwrap();
+        let zero_chunk = [0u8; 64 * 1024];
+        let mut remaining = bomb_entry_size;
+        while remaining > 0 {
+            let n = (remaining as usize).min(zero_chunk.len());
+            gz_bomb.write_all(&zero_chunk[..n]).unwrap();
+            remaining -= n as u64;
+        }
+        let trailer = [0u8; 1024];
+        gz_bomb.write_all(&trailer).unwrap();
+        let bomb_stream_bytes = gz_bomb.finish().unwrap();
+        let bomb_stream_vm = make_verified_manifest_for_archive(
+            TARGET_LINUX_X86_64,
+            "bomb_stream.tar.gz",
+            &bomb_stream_bytes,
+        );
+        assert_eq!(
+            stage_and_extract_verified_update_bytes(
+                &bomb_stream_bytes,
+                &bomb_stream_vm,
+                TARGET_LINUX_X86_64,
+                &good_staging,
+                None,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+}

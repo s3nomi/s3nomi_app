@@ -343,3 +343,157 @@ impl From<CommitVerificationDisposition>
         }
     }
 }
+
+/// Decentralized Autonomi `ML-DSA-65` `Pointer` witness verification disposition (`39.2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateWitnessDisposition {
+    #[default]
+    VerifiedP2p,
+    UnverifiedNoUdp,
+    SkippedPrivacyProxy,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<crate::updater::WitnessDisposition> for UpdateWitnessDisposition {
+    #[inline]
+    fn from(d: crate::updater::WitnessDisposition) -> Self {
+        match d {
+            crate::updater::WitnessDisposition::VerifiedP2p => Self::VerifiedP2p,
+            crate::updater::WitnessDisposition::UnverifiedNoUdp => Self::UnverifiedNoUdp,
+            crate::updater::WitnessDisposition::SkippedPrivacyProxy => Self::SkippedPrivacyProxy,
+        }
+    }
+}
+
+/// Compiled-in 2-of-2 (`Ed25519 + ML-DSA-65`) offline release root attestation summary (`39.2`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReleaseAttestationInfo {
+    pub updater_supported: bool,
+    pub compiled_version: String,
+    pub compiled_monotonic_seq: u64,
+    pub ed25519_pubkey_hex: String,
+    pub ml_dsa_65_pubkey_blake3_hex: String,
+    pub root_composite_blake3_hex: String,
+    pub autonomi_pointer_address_hex: String,
+    pub default_manifest_url: String,
+    pub codeberg_mirror_url: String,
+    pub persisted_max_seen_seq: u64,
+}
+
+/// Verified release update check summary returned by `S3nomiSession::check_for_updates` (`39.2`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateCheckReport {
+    pub update_available: bool,
+    pub compiled_version: String,
+    pub compiled_monotonic_seq: u64,
+    pub latest_version: String,
+    pub latest_monotonic_seq: u64,
+    pub min_allowed_seq: u64,
+    pub current_epoch_revoked: bool,
+    pub issued_at_unix: u64,
+    pub expires_at_unix: u64,
+    pub manifest_blake3_hex: String,
+    pub target_key: String,
+    pub target_filename: Option<String>,
+    pub target_size: Option<u64>,
+    pub target_blake3_hex: Option<String>,
+    pub target_sha256_hex: Option<String>,
+    pub witness_disposition: UpdateWitnessDisposition,
+    pub stale_manifest_warning: Option<String>,
+    pub codeberg_mirror_url: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<crate::updater::UpdateCheckOutcome> for UpdateCheckReport {
+    fn from(outcome: crate::updater::UpdateCheckOutcome) -> Self {
+        let target = outcome.target_entry;
+        Self {
+            update_available: outcome.verified.update_available,
+            compiled_version: crate::updater::COMPILED_APP_VERSION.to_string(),
+            compiled_monotonic_seq: crate::updater::COMPILED_MONOTONIC_SEQ,
+            latest_version: outcome.verified.manifest.version,
+            latest_monotonic_seq: outcome.verified.manifest.monotonic_seq,
+            min_allowed_seq: outcome.verified.manifest.min_allowed_seq,
+            current_epoch_revoked: outcome.verified.current_epoch_revoked,
+            issued_at_unix: outcome.verified.manifest.issued_at_unix,
+            expires_at_unix: outcome.verified.manifest.expires_at_unix,
+            manifest_blake3_hex: outcome.verified.manifest_blake3_hex,
+            target_key: outcome.target_key,
+            target_filename: target.as_ref().map(|t| t.filename.clone()),
+            target_size: target.as_ref().map(|t| t.size),
+            target_blake3_hex: target.as_ref().map(|t| t.blake3.clone()),
+            target_sha256_hex: target.as_ref().map(|t| t.sha256.clone()),
+            witness_disposition: outcome.witness_disposition.into(),
+            stale_manifest_warning: outcome.verified.stale_manifest_warning,
+            codeberg_mirror_url: crate::updater::CODEBERG_RELEASES_MIRROR_URL.to_string(),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+static WASM_PERSISTED_UPDATER_MAX_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Returns compiled-in 2-of-2 (`Ed25519 + ML-DSA-65`) offline release attestation metadata (`39.2`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn compiled_release_attestation_info() -> ReleaseAttestationInfo {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let root = crate::updater::RELEASE_ROOT_PUBKEY;
+        ReleaseAttestationInfo {
+            updater_supported: true,
+            compiled_version: crate::updater::COMPILED_APP_VERSION.to_string(),
+            compiled_monotonic_seq: crate::updater::COMPILED_MONOTONIC_SEQ,
+            ed25519_pubkey_hex: root.ed25519_pubkey_hex(),
+            ml_dsa_65_pubkey_blake3_hex: root.ml_dsa_65_pubkey_blake3_hex(),
+            root_composite_blake3_hex: root.composite_blake3_hex(),
+            autonomi_pointer_address_hex: root.autonomi_pointer_address_hex(),
+            default_manifest_url: crate::updater::DEFAULT_RELEASE_MANIFEST_URL.to_string(),
+            codeberg_mirror_url: crate::updater::CODEBERG_RELEASES_MIRROR_URL.to_string(),
+            persisted_max_seen_seq: crate::updater::export_persisted_updater_max_seq(),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        ReleaseAttestationInfo {
+            updater_supported: false,
+            compiled_version: env!("CARGO_PKG_VERSION").to_string(),
+            compiled_monotonic_seq: 1,
+            ed25519_pubkey_hex: String::new(),
+            ml_dsa_65_pubkey_blake3_hex: String::new(),
+            root_composite_blake3_hex: String::new(),
+            autonomi_pointer_address_hex: String::new(),
+            default_manifest_url: "https://releases.s3nomi.net/latest.json".to_string(),
+            codeberg_mirror_url: "https://codeberg.org/s3nomi/s3nomi_app/releases".to_string(),
+            persisted_max_seen_seq: export_persisted_updater_max_seq(),
+        }
+    }
+}
+
+/// Exports the persisted highest verified `monotonic_seq` floor for durable local storage (`39.2`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn export_persisted_updater_max_seq() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::updater::export_persisted_updater_max_seq()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        WASM_PERSISTED_UPDATER_MAX_SEQ.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Restores the persisted highest verified `monotonic_seq` floor monotonically via `max` (`39.2`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn restore_persisted_updater_max_seq(seq: u64) -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::updater::restore_persisted_updater_max_seq(seq)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        WASM_PERSISTED_UPDATER_MAX_SEQ
+            .fetch_max(seq, std::sync::atomic::Ordering::AcqRel)
+            .max(seq)
+    }
+}

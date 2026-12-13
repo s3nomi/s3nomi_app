@@ -2292,4 +2292,93 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get dismissErrorTooltip => '关闭';
+
+  @override
+  String get errorUpdateRollbackRejected =>
+      '安全警报：软件更新被拒绝，因为其序列号回退到了设备已验证的最低版本之下。';
+
+  @override
+  String get errorUpdateSignatureInvalid =>
+      '安全警报：软件更新清单未通过强制 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 双重签名验证。';
+
+  @override
+  String get errorUpdateWitnessMismatch =>
+      '安全警报：Autonomi ML-DSA-65 Pointer 见证与 HTTPS 发布清单不匹配或发生分叉（可能存在 CDN 欺诈）。';
+
+  @override
+  String get errorUpdateArchiveTampered =>
+      '安全警报：暂存的更新压缩包或提取的可执行文件未通过完整性摘要、路径穿越或链接校验。';
+
+  @override
+  String get softwareUpdatesSectionTitle => '软件更新与后量子发布认证';
+
+  @override
+  String compiledReleaseVersionSeqLabel(String version, String seq) {
+    return '当前编译版本：v$version（序列 $seq）';
+  }
+
+  @override
+  String releaseRootFingerprintLabel(String fingerprint) {
+    return '离线根公钥 BLAKE3：$fingerprint';
+  }
+
+  @override
+  String get updatesRequireUserConfirmationNote =>
+      '由 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 离线根公钥验证；未经您明确确认，更新绝不会静默自动安装。';
+
+  @override
+  String webOriginAttestedUpdateNotice(String version) {
+    return '浏览器 Web/WASM 构建在源站进行认证（v$version）。请通过 s3nomi-cli audit-web 审计已部署资产；Web 端不使用原生二进制自更新。';
+  }
+
+  @override
+  String get checkForUpdatesButton => '检查更新';
+
+  @override
+  String get checkingForUpdatesButton => '正在检查更新...';
+
+  @override
+  String updateUpToDateTitle(String version) {
+    return '已是最新版本 (v$version)';
+  }
+
+  @override
+  String updateAvailableTitle(String version) {
+    return '发现已验证更新：v$version';
+  }
+
+  @override
+  String updateManifestSeqLabel(String seq, String minSeq) {
+    return '清单序列号：$seq（最低允许：$minSeq）';
+  }
+
+  @override
+  String updateTargetBlake3Label(String targetName, String digest) {
+    return '目标 $targetName BLAKE3：$digest';
+  }
+
+  @override
+  String get updateWitnessVerifiedP2pBadge =>
+      'Autonomi ML-DSA-65 Pointer 见证：已通过 P2P 验证';
+
+  @override
+  String get updateWitnessUnverifiedNoUdpBadge =>
+      'Autonomi ML-DSA-65 Pointer 见证：未验证（出站 UDP P2P 不可用）';
+
+  @override
+  String get updateWitnessSkippedPrivacyProxyBadge =>
+      'Autonomi ML-DSA-65 Pointer 见证：已跳过（隐私代理已启用）';
+
+  @override
+  String get updateCurrentEpochRevokedBanner =>
+      '安全警报：此编译版本的纪元已被签名清单吊销。请立即通过已验证镜像升级。';
+
+  @override
+  String updateManifestStaleWarningBanner(String mirrorUrl) {
+    return '更新清单已过期（>90 天）— 请检查 Codeberg（$mirrorUrl）和 Autonomi 带外镜像。';
+  }
+
+  @override
+  String get updateManualConfirmInstallNote =>
+      '手动安装前请核对上方的已验证版本与 BLAKE3 摘要。S3nomi 绝不会静默自动安装更新。';
 }

@@ -2440,4 +2440,94 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get dismissErrorTooltip => 'ख़ारिज करें';
+
+  @override
+  String get errorUpdateRollbackRejected =>
+      'सुरक्षा चेतावनी: सॉफ़्टवेयर अपडेट अस्वीकार कर दिया गया क्योंकि इसकी अनुक्रम संख्या आपके डिवाइस के सत्यापित स्तर से नीचे चली गई है।';
+
+  @override
+  String get errorUpdateSignatureInvalid =>
+      'सुरक्षा चेतावनी: सॉफ़्टवेयर अपडेट मैनिफ़ेस्ट अनिवार्य 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 हस्ताक्षर सत्यापन में विफल रहा।';
+
+  @override
+  String get errorUpdateWitnessMismatch =>
+      'सुरक्षा चेतावनी: Autonomi ML-DSA-65 Pointer साक्षी HTTPS रिलीज़ मैनिफ़ेस्ट से मेल नहीं खाता या विभाजित है (संभावित CDN धोखाधड़ी)।';
+
+  @override
+  String get errorUpdateArchiveTampered =>
+      'सुरक्षा चेतावनी: स्टेज किए गए अपडेट संग्रह या निकाले गए बाइनरी की अखंडता डाइजेस्ट, पथ सुरक्षा या लिंक जाँच विफल रही।';
+
+  @override
+  String get softwareUpdatesSectionTitle =>
+      'सॉफ़्टवेयर अपडेट और पोस्ट-क्वांटम रिलीज़ सत्यापन';
+
+  @override
+  String compiledReleaseVersionSeqLabel(String version, String seq) {
+    return 'संकलित रिलीज़: v$version (अनुक्रम $seq)';
+  }
+
+  @override
+  String releaseRootFingerprintLabel(String fingerprint) {
+    return 'ऑफ़लाइन रूट BLAKE3: $fingerprint';
+  }
+
+  @override
+  String get updatesRequireUserConfirmationNote =>
+      '2-of-2 Ed25519 + FIPS 204 ML-DSA-65 ऑफ़लाइन रूट द्वारा सत्यापित; आपकी स्पष्ट पुष्टि के बिना अपडेट कभी स्वतः इंस्टॉल नहीं होते।';
+
+  @override
+  String webOriginAttestedUpdateNotice(String version) {
+    return 'ब्राउज़र Web/WASM बिल्ड मूल स्थान पर सत्यापित होते हैं (v$version)। परिनियोजित फ़ाइलों का ऑडिट s3nomi-cli audit-web से करें; वेब पर नेटिव स्व-अपडेट उपयोग नहीं होता।';
+  }
+
+  @override
+  String get checkForUpdatesButton => 'अपडेट की जाँच करें';
+
+  @override
+  String get checkingForUpdatesButton => 'अपडेट जाँचे जा रहे हैं...';
+
+  @override
+  String updateUpToDateTitle(String version) {
+    return 'अप-टू-डेट (v$version)';
+  }
+
+  @override
+  String updateAvailableTitle(String version) {
+    return 'सत्यापित अपडेट उपलब्ध: v$version';
+  }
+
+  @override
+  String updateManifestSeqLabel(String seq, String minSeq) {
+    return 'मैनिफ़ेस्ट अनुक्रम: $seq (न्यूनतम अनुमत: $minSeq)';
+  }
+
+  @override
+  String updateTargetBlake3Label(String targetName, String digest) {
+    return 'लक्ष्य $targetName BLAKE3: $digest';
+  }
+
+  @override
+  String get updateWitnessVerifiedP2pBadge =>
+      'Autonomi ML-DSA-65 Pointer साक्षी: P2P द्वारा सत्यापित';
+
+  @override
+  String get updateWitnessUnverifiedNoUdpBadge =>
+      'Autonomi ML-DSA-65 Pointer साक्षी: असत्यापित (आउटबाउंड UDP P2P अनुपलब्ध)';
+
+  @override
+  String get updateWitnessSkippedPrivacyProxyBadge =>
+      'Autonomi ML-DSA-65 Pointer साक्षी: छोड़ा गया (प्राइवेसी प्रॉक्सी सक्रिय)';
+
+  @override
+  String get updateCurrentEpochRevokedBanner =>
+      'सुरक्षा चेतावनी: हस्ताक्षरित मैनिफ़ेस्ट द्वारा इस संकलित रिलीज़ का युग निरस्त कर दिया गया है। सत्यापित मिरर से तुरंत अपग्रेड करें।';
+
+  @override
+  String updateManifestStaleWarningBanner(String mirrorUrl) {
+    return 'अपडेट मैनिफ़ेस्ट पुराना (>90 दिन) — Codeberg ($mirrorUrl) / Autonomi आउट-ऑफ़-बैंड मिरर जाँचें।';
+  }
+
+  @override
+  String get updateManualConfirmInstallNote =>
+      'मैन्युअल रूप से इंस्टॉल करने से पहले ऊपर दिए गए सत्यापित संस्करण और BLAKE3 डाइजेस्ट की समीक्षा करें। S3nomi कभी भी चुपचाप अपडेट स्वतः इंस्टॉल नहीं करता।';
 }

@@ -4976,11 +4976,15 @@ name = "rust_lib_s3nomi_app"
 version = "0.1.0"
 dependencies = [
  "ant-core",
+ "ant-protocol",
  "argon2",
+ "aws-lc-rs",
  "blake3",
  "bytes",
  "chacha20poly1305",
  "dirs 7.0.0",
+ "fips204",
+ "flate2",
  "flutter_rust_bridge",
  "futures",
  "getrandom 0.2.17",
@@ -4997,15 +5001,18 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pki-types",
  "s3nomi_inspection",
+ "s3nomi_loader_verify",
  "self_encryption",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tokio",
  "url",
  "wasm-bindgen",
  "webpki-roots",
  "zeroize",
+ "zip 2.6.1",
 ]
 
 [[package]]
@@ -5180,6 +5187,21 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "s3nomi_loader_verify"
+version = "0.1.0"
+dependencies = [
+ "ant-protocol",
+ "aws-lc-rs",
+ "blake3",
+ "fips204",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]

@@ -139,8 +139,8 @@ void main() {
       );
     });
 
-    test('All 36 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
-      expect(S3nomiErrorCode.values.length, equals(36));
+    test('All 40 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(40));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -418,6 +418,61 @@ void main() {
         isFalse,
       );
       expect(S3nomiErrorFormatter.isNonV3BespokeCiphertext(decoyOob), isFalse);
+
+      // `39.2`: Compromise-proof self-updater error predicates
+      expect(
+        S3nomiErrorFormatter.isUpdateRollbackRejected(
+          const S3nomiError(
+            code: S3nomiErrorCode.updateRollbackRejected,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isUpdateSignatureInvalid(
+          Exception('[s3nomi:updateSignatureInvalid] ML-DSA-65 mismatch'),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isUpdateWitnessMismatch(
+          const S3nomiError(
+            code: S3nomiErrorCode.updateWitnessMismatch,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isUpdateArchiveTampered(
+          const S3nomiError(
+            code: S3nomiErrorCode.updateArchiveTampered,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      const decoyUpdater = S3nomiError(
+        code: S3nomiErrorCode.internal,
+        message: 'updateRollbackRejected updateSignatureInvalid updateWitnessMismatch updateArchiveTampered',
+      );
+      expect(
+        S3nomiErrorFormatter.isUpdateRollbackRejected(decoyUpdater),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isUpdateSignatureInvalid(decoyUpdater),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isUpdateWitnessMismatch(decoyUpdater),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isUpdateArchiveTampered(decoyUpdater),
+        isFalse,
+      );
     });
 
     test('clockSkewed (RequestTimeTooSkewed) formats with actionable NTP guidance and never collapses into authFailed (`32.10`)', () {

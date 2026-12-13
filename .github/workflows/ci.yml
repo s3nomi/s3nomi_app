@@ -321,6 +321,21 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Configure reproducible build environment (SOURCE_DATE_EPOCH & --remap-path-prefix)
+        shell: bash
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" >> "${GITHUB_ENV}"
+          if [[ "${{ matrix.target }}" != "web" ]]; then
+            WORKSPACE_PATH="${GITHUB_WORKSPACE}"
+            CARGO_HOME_PATH="${CARGO_HOME:-${HOME}/.cargo}"
+            if command -v cygpath >/dev/null 2>&1; then
+              WORKSPACE_PATH="$(cygpath -w "${WORKSPACE_PATH}")"
+              CARGO_HOME_PATH="$(cygpath -w "${CARGO_HOME_PATH}")"
+            fi
+            echo "RUSTFLAGS=--remap-path-prefix=${WORKSPACE_PATH}=/s3nomi-src --remap-path-prefix=${CARGO_HOME_PATH}=/cargo" >> "${GITHUB_ENV}"
+          fi
+
       - name: Execute release smoke build (${{ matrix.target }})
         shell: bash
         run: ${{ matrix.build_cmd }}
@@ -373,7 +388,11 @@ jobs:
       - name: Verify Windows headless --s3nomi-self-test
         if: matrix.target == 'windows'
         shell: bash
-        run: ./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test
+        run: |
+          OUT="$(./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test)"
+          echo "${OUT}"
+          printf '%s\n' "${OUT}" | grep -Fq "mitigations=ok"
+          printf '%s\n' "${OUT}" | grep -Fq "image_load_policy=strict"
 
       - name: Verify Web COI Service Worker, manifest & WASM cap on Web release
         if: matrix.target == 'web'

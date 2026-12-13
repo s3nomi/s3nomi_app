@@ -2433,4 +2433,94 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get dismissErrorTooltip => 'Dismiss';
+
+  @override
+  String get errorUpdateRollbackRejected =>
+      'Security alert: Software update rejected because its sequence number regressed below your device\'s verified release floor.';
+
+  @override
+  String get errorUpdateSignatureInvalid =>
+      'Security alert: Software update release manifest failed mandatory 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 signature verification.';
+
+  @override
+  String get errorUpdateWitnessMismatch =>
+      'Security alert: Autonomi ML-DSA-65 Pointer witness mismatched or forked against the HTTPS release manifest (possible CDN equivocation).';
+
+  @override
+  String get errorUpdateArchiveTampered =>
+      'Security alert: Staged update archive or extracted binary failed integrity digest, path traversal, or link checks.';
+
+  @override
+  String get softwareUpdatesSectionTitle =>
+      'Software Updates & Post-Quantum Release Attestation';
+
+  @override
+  String compiledReleaseVersionSeqLabel(String version, String seq) {
+    return 'Compiled release: v$version (seq $seq)';
+  }
+
+  @override
+  String releaseRootFingerprintLabel(String fingerprint) {
+    return 'Offline root BLAKE3: $fingerprint';
+  }
+
+  @override
+  String get updatesRequireUserConfirmationNote =>
+      'Verified with 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 offline root; updates never auto-install without your explicit confirmation.';
+
+  @override
+  String webOriginAttestedUpdateNotice(String version) {
+    return 'Browser Web/WASM builds are attested at origin (v$version). Audit deployed assets via s3nomi-cli audit-web; native binary self-updates are not used on Web.';
+  }
+
+  @override
+  String get checkForUpdatesButton => 'Check for Updates';
+
+  @override
+  String get checkingForUpdatesButton => 'Checking for Updates...';
+
+  @override
+  String updateUpToDateTitle(String version) {
+    return 'Up to date (v$version)';
+  }
+
+  @override
+  String updateAvailableTitle(String version) {
+    return 'Verified Update Available: v$version';
+  }
+
+  @override
+  String updateManifestSeqLabel(String seq, String minSeq) {
+    return 'Manifest sequence: $seq (min allowed: $minSeq)';
+  }
+
+  @override
+  String updateTargetBlake3Label(String targetName, String digest) {
+    return 'Target $targetName BLAKE3: $digest';
+  }
+
+  @override
+  String get updateWitnessVerifiedP2pBadge =>
+      'Autonomi ML-DSA-65 Pointer Witness: Verified P2P';
+
+  @override
+  String get updateWitnessUnverifiedNoUdpBadge =>
+      'Autonomi ML-DSA-65 Pointer Witness: Unverified (Outbound UDP P2P Unavailable)';
+
+  @override
+  String get updateWitnessSkippedPrivacyProxyBadge =>
+      'Autonomi ML-DSA-65 Pointer Witness: Skipped (Privacy Proxy Active)';
+
+  @override
+  String get updateCurrentEpochRevokedBanner =>
+      'Security alert: This compiled release epoch has been revoked by the signed manifest. Upgrade immediately via a verified mirror.';
+
+  @override
+  String updateManifestStaleWarningBanner(String mirrorUrl) {
+    return 'Update manifest stale (>90 days) — check Codeberg ($mirrorUrl) / Autonomi out-of-band mirrors.';
+  }
+
+  @override
+  String get updateManualConfirmInstallNote =>
+      'Review the verified version and BLAKE3 digest above before installing manually. S3nomi never auto-installs updates silently.';
 }

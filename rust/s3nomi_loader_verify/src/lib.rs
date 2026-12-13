@@ -1,0 +1,919 @@
+//! Standalone 2-of-2 hybrid post-quantum (`Ed25519 + FIPS 204 ML-DSA-65`) root public key
+//! definition and C-ABI detached shared-library signature verifier (`39.2`).
+//!
+//! Used in two places:
+//! 1. Linked as a static library into native desktop runners (`linux/runner/main.cc`) to verify
+//!    `librust_lib_s3nomi_app.so` via `pread` on open file descriptors before `dlopen` without
+//!    mutating file offsets or touching filesystem paths (zero TOCTOU).
+//! 2. Imported by `rust_lib_s3nomi_app::updater` as the single source of truth for
+//!    [`RELEASE_ROOT_PUBKEY`], [`DEFAULT_RELEASE_MANIFEST_URL`], and
+//!    [`CODEBERG_RELEASES_MIRROR_URL`].
+
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::signature::{Ed25519KeyPair, ParsedPublicKey, UnparsedPublicKey, ED25519};
+use fips204::ml_dsa_65;
+use fips204::traits::{SerDes, Signer, Verifier};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use zeroize::Zeroizing;
+
+pub const ED25519_PUBKEY_LEN: usize = 32;
+pub const ED25519_SIG_LEN: usize = 64;
+pub const ML_DSA_65_PUBKEY_LEN: usize = ml_dsa_65::PK_LEN; // 1952
+pub const ML_DSA_65_PRIVKEY_LEN: usize = ml_dsa_65::SK_LEN; // 4032
+pub const ML_DSA_65_SIG_LEN: usize = ml_dsa_65::SIG_LEN; // 3309
+
+pub const RELEASE_ROOT_PUBKEY_DOMAIN: &[u8] = b"s3nomi-release-root-pubkey-v1\0";
+pub const DETACHED_LIB_SIG_SCHEMA_V1: &str = "s3nomi-lib-sig-v1";
+pub const DETACHED_LIB_SIG_DOMAIN: &[u8] = b"s3nomi-detached-lib-sig-v1\0";
+pub const RELEASE_POINTER_ADDRESS_KDF_CONTEXT: &str = "autonomi.pointer.address.v1";
+
+pub const MAX_DETACHED_LIB_SIG_BYTES: usize = 32 * 1024;
+
+pub const CODEBERG_RELEASES_MIRROR_URL: &str = "https://codeberg.org/s3nomi/s3nomi_app/releases";
+pub const DEFAULT_RELEASE_MANIFEST_URL: &str = "https://releases.s3nomi.net/latest.json";
+
+/// C-ABI return codes for [`s3nomi_verify_detached_lib_fd`].
+pub const LOADER_VERIFY_OK: i32 = 0;
+pub const LOADER_VERIFY_ERR_INVALID_FD: i32 = -1;
+pub const LOADER_VERIFY_ERR_EMPTY_OR_IO: i32 = -2;
+pub const LOADER_VERIFY_ERR_OVERSIZED_OR_EMPTY_SIG: i32 = -3;
+pub const LOADER_VERIFY_ERR_MALFORMED_SIG_OR_ROOT: i32 = -4;
+pub const LOADER_VERIFY_ERR_SIZE_MISMATCH: i32 = -5;
+pub const LOADER_VERIFY_ERR_BLAKE3_MISMATCH: i32 = -6;
+pub const LOADER_VERIFY_ERR_ED25519_INVALID: i32 = -7;
+pub const LOADER_VERIFY_ERR_ML_DSA_INVALID: i32 = -8;
+pub const LOADER_VERIFY_ERR_INTERNAL: i32 = -9;
+
+/// Offline 2-of-2 hybrid post-quantum release signing root public key (`Ed25519 + ML-DSA-65`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseRootPubkey {
+    pub ed25519_pubkey: [u8; ED25519_PUBKEY_LEN],
+    pub ml_dsa_65_pubkey: [u8; ML_DSA_65_PUBKEY_LEN],
+}
+
+impl fmt::Debug for ReleaseRootPubkey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReleaseRootPubkey")
+            .field("ed25519_pubkey_hex", &self.ed25519_pubkey_hex())
+            .field("composite_blake3_hex", &self.composite_blake3_hex())
+            .field(
+                "autonomi_pointer_address_hex",
+                &self.autonomi_pointer_address_hex(),
+            )
+            .finish()
+    }
+}
+
+impl ReleaseRootPubkey {
+    /// Computes the domain-separated composite BLAKE3 digest binding both classical and PQ keys:
+    /// `BLAKE3("s3nomi-release-root-pubkey-v1\0" || ed25519_pubkey || ml_dsa_65_pubkey)`.
+    pub fn composite_blake3_bytes(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(RELEASE_ROOT_PUBKEY_DOMAIN);
+        hasher.update(&self.ed25519_pubkey);
+        hasher.update(&self.ml_dsa_65_pubkey);
+        *hasher.finalize().as_bytes()
+    }
+
+    pub fn composite_blake3_hex(&self) -> String {
+        hex::encode(self.composite_blake3_bytes())
+    }
+
+    /// Derives the deterministic Autonomi `Pointer` address (`BLAKE3::derive_key("autonomi.pointer.address.v1", owner_pk)`).
+    pub fn autonomi_pointer_address_bytes(&self) -> [u8; 32] {
+        blake3::derive_key(RELEASE_POINTER_ADDRESS_KDF_CONTEXT, &self.ml_dsa_65_pubkey)
+    }
+
+    pub fn autonomi_pointer_address_hex(&self) -> String {
+        hex::encode(self.autonomi_pointer_address_bytes())
+    }
+
+    pub fn ed25519_pubkey_hex(&self) -> String {
+        hex::encode(self.ed25519_pubkey)
+    }
+
+    pub fn ml_dsa_65_pubkey_hex(&self) -> String {
+        hex::encode(self.ml_dsa_65_pubkey)
+    }
+
+    pub fn ml_dsa_65_pubkey_blake3_hex(&self) -> String {
+        hex::encode(blake3::hash(&self.ml_dsa_65_pubkey).as_bytes())
+    }
+
+    /// Validates that both public keys parse cleanly under `aws-lc-rs` and `fips204`.
+    pub fn validate(&self) -> Result<(), LoaderVerifyError> {
+        ParsedPublicKey::new(&ED25519, &self.ed25519_pubkey[..]).map_err(|_| {
+            LoaderVerifyError::MalformedInput("Invalid Ed25519 root public key bytes".to_string())
+        })?;
+        ml_dsa_65::PublicKey::try_from_bytes(self.ml_dsa_65_pubkey).map_err(|e| {
+            LoaderVerifyError::MalformedInput(format!(
+                "Invalid ML-DSA-65 root public key bytes: {e}"
+            ))
+        })?;
+        Ok(())
+    }
+
+    /// Parses and validates a [`ReleaseRootPubkey`] from hex-encoded `Ed25519` (64 hex) and
+    /// `ML-DSA-65` (3904 hex) public keys.
+    pub fn from_hex(ed25519_hex: &str, ml_dsa_65_hex: &str) -> Result<Self, LoaderVerifyError> {
+        let ed = decode_exact_hex::<ED25519_PUBKEY_LEN>(ed25519_hex, "ed25519_pubkey_hex")?;
+        let ml = decode_exact_hex::<ML_DSA_65_PUBKEY_LEN>(ml_dsa_65_hex, "ml_dsa_65_pubkey_hex")?;
+        let root = Self {
+            ed25519_pubkey: ed,
+            ml_dsa_65_pubkey: ml,
+        };
+        root.validate()?;
+        Ok(root)
+    }
+}
+
+/// Compiled-in S3nomi offline release-signing root public key (`Ed25519 + FIPS 204 ML-DSA-65`).
+///
+/// Private key material is NEVER stored in the repository.
+pub const RELEASE_ROOT_PUBKEY: ReleaseRootPubkey = ReleaseRootPubkey {
+    ed25519_pubkey: [
+        0xd1, 0x01, 0x1e, 0xe4, 0xff, 0x20, 0xd3, 0x42, 0xa8, 0x76, 0xce, 0x34, 0xbb, 0x21, 0x9c,
+        0xca, 0x85, 0x1d, 0xe3, 0x19, 0x25, 0x00, 0x24, 0xc5, 0x21, 0x0a, 0xe5, 0x18, 0x2d, 0x55,
+        0x80, 0xb0,
+    ],
+    ml_dsa_65_pubkey: [
+        0x2c, 0x95, 0x35, 0xd5, 0xe6, 0x94, 0xdc, 0x53, 0x1e, 0x18, 0xa2, 0x77, 0xca, 0x62, 0xbf,
+        0x89, 0x89, 0x8b, 0x1e, 0x14, 0x54, 0xcb, 0x7d, 0xdf, 0xb7, 0x47, 0x66, 0x88, 0x43, 0x9d,
+        0x85, 0x06, 0x21, 0x62, 0xf1, 0xd3, 0x3c, 0x61, 0x9d, 0xe5, 0xe2, 0x5c, 0x95, 0x77, 0xf3,
+        0x36, 0x49, 0x55, 0x10, 0x28, 0xda, 0x07, 0x3a, 0x74, 0x9e, 0x76, 0x29, 0xab, 0x53, 0x25,
+        0x75, 0x97, 0x54, 0x77, 0x71, 0x9a, 0xd0, 0x92, 0x00, 0x07, 0x1d, 0x09, 0x2d, 0xfa, 0x71,
+        0x5f, 0xfc, 0x76, 0xd8, 0x79, 0xb2, 0x40, 0xbc, 0x99, 0x55, 0xab, 0x4f, 0xd8, 0x7e, 0x73,
+        0xa0, 0x68, 0xef, 0xd8, 0xa7, 0xfa, 0x6d, 0xc3, 0x29, 0x80, 0x0f, 0x6e, 0xfa, 0x4a, 0x84,
+        0x69, 0x96, 0xad, 0x00, 0x52, 0x06, 0xee, 0x75, 0xef, 0xcd, 0x39, 0xc8, 0xd5, 0xcf, 0x52,
+        0x54, 0xc6, 0xdf, 0x6a, 0x27, 0x24, 0x6b, 0x1b, 0xe4, 0xaf, 0x52, 0xcd, 0x9f, 0x9c, 0x69,
+        0xc0, 0x37, 0x50, 0xc5, 0x7c, 0xf6, 0xa2, 0x9e, 0x5a, 0xc5, 0xbe, 0x97, 0x3d, 0x94, 0x60,
+        0x14, 0x84, 0x21, 0x99, 0xf2, 0x6b, 0xd9, 0xfc, 0x2f, 0x25, 0x87, 0x65, 0x73, 0x40, 0x1e,
+        0x80, 0x0b, 0x9b, 0x3d, 0xd1, 0x99, 0xbb, 0xe6, 0xc4, 0xf3, 0x5c, 0x37, 0xcb, 0x15, 0xea,
+        0x19, 0x19, 0xb5, 0xb9, 0x3e, 0x00, 0xb8, 0xd5, 0x01, 0xa7, 0x84, 0x39, 0xe7, 0x94, 0xac,
+        0x06, 0xad, 0x63, 0x3c, 0x02, 0x88, 0xa2, 0x34, 0xc6, 0xcf, 0xc4, 0xaa, 0x2f, 0x22, 0x88,
+        0x01, 0x87, 0x27, 0x05, 0xbf, 0xb4, 0x04, 0x51, 0x64, 0xf7, 0x61, 0x6b, 0x12, 0x6b, 0x00,
+        0x2f, 0xa9, 0xe6, 0x41, 0xae, 0xe9, 0x96, 0x57, 0x64, 0xe1, 0x68, 0x21, 0x4f, 0xea, 0x35,
+        0x9c, 0x9f, 0xb5, 0xd1, 0x41, 0x4b, 0x61, 0x4b, 0x2b, 0x61, 0xa3, 0xb6, 0x29, 0xfe, 0xf0,
+        0x92, 0xc6, 0x36, 0x24, 0x86, 0x3a, 0x06, 0x71, 0x2f, 0xc5, 0x46, 0xe6, 0x22, 0xfe, 0x0e,
+        0xc4, 0x9e, 0xe2, 0x93, 0x53, 0x08, 0xca, 0x84, 0x71, 0xde, 0x2b, 0xd0, 0xde, 0x65, 0xf4,
+        0xe7, 0x88, 0x5d, 0xae, 0xee, 0xd9, 0x24, 0x3a, 0x61, 0x22, 0x9b, 0xe8, 0xcb, 0x2e, 0x4a,
+        0x12, 0xfa, 0x3f, 0xaa, 0x8c, 0x53, 0x11, 0x5e, 0x1b, 0x11, 0x74, 0xfd, 0x93, 0xce, 0x0d,
+        0xa8, 0x6b, 0xbc, 0x4c, 0x26, 0x1d, 0x6f, 0x01, 0xb4, 0x42, 0xae, 0x2f, 0x88, 0x0c, 0x07,
+        0xc7, 0xaa, 0x7d, 0x3b, 0x08, 0xe9, 0x31, 0x49, 0x08, 0xb5, 0x64, 0x95, 0x06, 0x2b, 0x18,
+        0xa1, 0xce, 0xa8, 0x8c, 0x88, 0x38, 0xe6, 0xe4, 0x50, 0xa4, 0x15, 0x9e, 0x33, 0x08, 0xc3,
+        0x45, 0xe3, 0x2c, 0x0d, 0x7e, 0x0a, 0x04, 0xbd, 0xa5, 0xed, 0xd9, 0x75, 0xc1, 0x3b, 0x55,
+        0x6e, 0xb8, 0x59, 0xed, 0xeb, 0x55, 0x34, 0xa9, 0x1e, 0x1a, 0x94, 0x3a, 0x73, 0x38, 0xa5,
+        0xd7, 0xe3, 0x4b, 0x9d, 0xc1, 0x61, 0x99, 0x03, 0xb9, 0xf7, 0x88, 0x1b, 0x8f, 0x5d, 0x2f,
+        0x83, 0xdc, 0xfb, 0x7c, 0xbe, 0x44, 0xae, 0x2c, 0xee, 0xc4, 0xd4, 0x97, 0xce, 0xc6, 0x39,
+        0xd8, 0xb0, 0xea, 0x8a, 0x3e, 0x85, 0x82, 0x70, 0xb9, 0x5b, 0xbe, 0xef, 0xa5, 0x5e, 0xfa,
+        0xe2, 0x45, 0xec, 0x45, 0xb4, 0xf7, 0x10, 0x05, 0x79, 0x79, 0xbf, 0x42, 0xaa, 0x69, 0x7f,
+        0xb1, 0x50, 0xfd, 0x42, 0xf5, 0xbb, 0xdf, 0xfe, 0x73, 0x87, 0xb0, 0xcf, 0x02, 0x69, 0x53,
+        0x01, 0x21, 0x86, 0x13, 0x3c, 0xef, 0xfb, 0x8c, 0xcb, 0x92, 0xaa, 0xe2, 0x2c, 0x3a, 0x22,
+        0x73, 0x1f, 0x4e, 0xfc, 0x59, 0xf7, 0xd1, 0x2f, 0xc4, 0xe6, 0xe6, 0x64, 0x81, 0xb9, 0x29,
+        0x10, 0xb2, 0x02, 0x20, 0x5d, 0x16, 0x1e, 0x59, 0x19, 0x2b, 0xa0, 0x6e, 0xd7, 0x62, 0xfa,
+        0x31, 0x30, 0x60, 0x77, 0x5f, 0x51, 0x60, 0x02, 0x10, 0x3d, 0x4a, 0x71, 0xc8, 0xaf, 0xa5,
+        0x7f, 0x4b, 0xf8, 0x61, 0x27, 0x06, 0xf5, 0xf9, 0x03, 0xe4, 0xb4, 0x8c, 0x10, 0x5e, 0x20,
+        0xb2, 0xb6, 0x52, 0x6a, 0x2b, 0x1a, 0xb5, 0xb5, 0x2d, 0x17, 0xd6, 0x43, 0x7e, 0xf1, 0xc0,
+        0xf4, 0x6d, 0x9e, 0xf4, 0x9b, 0x06, 0xff, 0xa5, 0xa4, 0x2f, 0x8c, 0x5d, 0x82, 0x44, 0x64,
+        0xd6, 0x06, 0xad, 0xc2, 0xd4, 0x30, 0x76, 0x4a, 0xe2, 0xa8, 0xd8, 0xf8, 0x0e, 0x9e, 0x2f,
+        0x7c, 0x11, 0xd1, 0x23, 0xb9, 0x48, 0x37, 0x10, 0x3d, 0x93, 0xc2, 0x8e, 0x04, 0x32, 0x4e,
+        0x57, 0xe2, 0x84, 0x99, 0x8c, 0x56, 0x7e, 0xca, 0x8e, 0x80, 0x24, 0x36, 0x3a, 0xca, 0x45,
+        0x9b, 0xa6, 0x5c, 0x3e, 0x27, 0x47, 0x78, 0x22, 0x71, 0x84, 0xca, 0x76, 0x81, 0xcf, 0x5a,
+        0x39, 0x89, 0xe3, 0x26, 0xd7, 0x7a, 0x5f, 0x1d, 0xfb, 0xb1, 0xc5, 0xbe, 0x39, 0x8e, 0x81,
+        0x8f, 0x25, 0x95, 0x35, 0x43, 0x7a, 0xd1, 0x02, 0xe1, 0x18, 0x46, 0xb9, 0xd3, 0xd0, 0x30,
+        0x8d, 0x79, 0x4f, 0x8b, 0xd8, 0xe6, 0x6f, 0x89, 0x60, 0xf6, 0x01, 0x0f, 0x15, 0x80, 0xcd,
+        0x00, 0x94, 0x04, 0x4c, 0xcc, 0xa4, 0x3d, 0x0f, 0x59, 0x17, 0x5e, 0x48, 0xd4, 0xbc, 0x9d,
+        0x74, 0x05, 0x47, 0x5d, 0xcc, 0x2f, 0x94, 0xab, 0xce, 0xd9, 0x0e, 0xa3, 0x72, 0xf7, 0xd7,
+        0x99, 0x49, 0xfa, 0x74, 0xfd, 0x1e, 0x55, 0x1f, 0xa8, 0xe9, 0x0d, 0x7e, 0xf4, 0x98, 0xe1,
+        0xf4, 0x02, 0xff, 0xad, 0x94, 0x37, 0x5d, 0x60, 0xa1, 0xa3, 0xea, 0xe4, 0xc2, 0x47, 0xdb,
+        0x12, 0x64, 0xfc, 0xb5, 0x69, 0x65, 0x62, 0x14, 0x72, 0x64, 0x41, 0xc0, 0xa5, 0x14, 0x08,
+        0x4c, 0xff, 0x31, 0x03, 0xa2, 0x70, 0x49, 0xcb, 0x82, 0x44, 0x8d, 0xcf, 0xbb, 0x07, 0x4f,
+        0x0a, 0xbc, 0xa9, 0x4f, 0x92, 0x12, 0x2b, 0x5e, 0xdd, 0x5b, 0x84, 0xe3, 0x62, 0xdc, 0x5a,
+        0xc9, 0x44, 0x74, 0xee, 0x9a, 0x7a, 0xe9, 0x2a, 0xdc, 0xba, 0x90, 0x93, 0xba, 0x4f, 0xa4,
+        0xff, 0xdd, 0x1e, 0x8e, 0x84, 0x42, 0x58, 0x2b, 0x91, 0x1c, 0xcd, 0xd3, 0x47, 0xbd, 0x80,
+        0x6f, 0x38, 0x91, 0x31, 0xbf, 0xc0, 0x74, 0x4d, 0x7a, 0x5c, 0x4d, 0x2e, 0x5a, 0xf0, 0xc0,
+        0x2f, 0x20, 0x77, 0x9a, 0xc4, 0x52, 0x44, 0xad, 0x28, 0x5c, 0x21, 0x6d, 0xda, 0x4b, 0x1c,
+        0xd1, 0x18, 0x21, 0x62, 0x06, 0x07, 0x01, 0x85, 0xe1, 0xc8, 0x92, 0xd9, 0x6d, 0x35, 0x29,
+        0xe8, 0x82, 0xdd, 0x17, 0x6d, 0x6c, 0x14, 0x80, 0xbe, 0xbf, 0xf8, 0x84, 0x08, 0x60, 0xca,
+        0xd7, 0x4d, 0x53, 0xfe, 0x9b, 0x0a, 0xb8, 0x06, 0x11, 0xd6, 0xe0, 0xc1, 0xdf, 0xca, 0x63,
+        0xd1, 0xc5, 0xad, 0xc1, 0xaf, 0x80, 0x51, 0x72, 0xff, 0xf8, 0xc0, 0x47, 0x9f, 0xb5, 0x7a,
+        0x72, 0xb5, 0x44, 0xc7, 0x47, 0xae, 0x46, 0x82, 0x1d, 0xcf, 0xfe, 0xe5, 0x6d, 0x23, 0xce,
+        0x0d, 0xb6, 0x9e, 0xda, 0xe0, 0x84, 0xef, 0xeb, 0x02, 0x2d, 0xa9, 0x51, 0xe8, 0xdf, 0xc5,
+        0xdc, 0x02, 0x7a, 0xda, 0xbb, 0x39, 0xc9, 0xe9, 0x21, 0xce, 0x93, 0x5a, 0xac, 0xe1, 0x2a,
+        0x3c, 0x5b, 0xde, 0x01, 0x91, 0xb2, 0xe7, 0xdf, 0x4c, 0x69, 0x22, 0x47, 0x08, 0x07, 0x70,
+        0x94, 0xe5, 0x8e, 0x4f, 0xcf, 0x57, 0xd2, 0xd8, 0x69, 0x76, 0x73, 0xbc, 0xf0, 0x38, 0x47,
+        0x82, 0x8d, 0xb0, 0xc3, 0xdb, 0xae, 0x7a, 0xa3, 0xdb, 0xd1, 0x94, 0x08, 0x21, 0x7e, 0xf2,
+        0xfa, 0x24, 0x55, 0x34, 0x6a, 0xf1, 0x9c, 0x92, 0xb1, 0xbf, 0xaf, 0x54, 0x4f, 0xc6, 0x54,
+        0x40, 0x94, 0x11, 0xa4, 0xbb, 0x6f, 0xfd, 0x0b, 0x9e, 0xf4, 0xcf, 0x35, 0x79, 0x72, 0xad,
+        0x23, 0xc6, 0xe1, 0x56, 0x4b, 0x78, 0xce, 0xbd, 0x84, 0xa5, 0x52, 0xc5, 0x65, 0xa8, 0xb4,
+        0x8b, 0xa3, 0x7b, 0x08, 0x8a, 0x58, 0x8a, 0xe6, 0x79, 0xc3, 0xc5, 0xd8, 0x9d, 0xf9, 0x42,
+        0x00, 0x20, 0x9a, 0xf4, 0xea, 0xd3, 0x5c, 0xe3, 0x06, 0xea, 0xf1, 0x80, 0x38, 0xb0, 0x0c,
+        0x11, 0x19, 0xe4, 0x36, 0x26, 0xca, 0xc5, 0x9b, 0xab, 0xab, 0x90, 0x2c, 0x08, 0x0c, 0xe7,
+        0xab, 0xf4, 0x85, 0xf2, 0x03, 0xfa, 0x59, 0xf7, 0x09, 0xe5, 0xc5, 0x7f, 0x3e, 0x6a, 0x8e,
+        0xab, 0x1c, 0x7e, 0x1f, 0x4b, 0xc2, 0x79, 0xcd, 0x6c, 0x7d, 0x68, 0xdc, 0x8e, 0xdd, 0xf2,
+        0xd2, 0x71, 0x9c, 0x50, 0x5d, 0x46, 0x11, 0x60, 0x67, 0x58, 0xee, 0x12, 0x1c, 0x51, 0xa5,
+        0xd7, 0xcc, 0xce, 0x94, 0xb2, 0xe3, 0xcc, 0x66, 0x41, 0x0c, 0x66, 0x39, 0x4c, 0xf8, 0x42,
+        0x1d, 0x35, 0x01, 0xda, 0x28, 0x73, 0xff, 0xd6, 0x82, 0xa0, 0x95, 0x46, 0xf4, 0x47, 0x39,
+        0x70, 0x1d, 0xde, 0x0c, 0xc5, 0x1b, 0x01, 0xec, 0x59, 0xbe, 0xcc, 0xeb, 0xde, 0xbc, 0xfa,
+        0x36, 0x1e, 0x9d, 0x94, 0x19, 0xaf, 0xd5, 0x3e, 0x99, 0xb3, 0xef, 0x87, 0xeb, 0xc2, 0x8a,
+        0x63, 0x50, 0xb5, 0xd5, 0xb1, 0x42, 0xd9, 0x70, 0xc3, 0xfb, 0x5e, 0xd4, 0xf0, 0xfe, 0x36,
+        0x95, 0xba, 0x8f, 0x98, 0x90, 0x66, 0xe6, 0x60, 0xa8, 0x67, 0x01, 0x15, 0x53, 0xaf, 0x67,
+        0x55, 0xa8, 0x2b, 0xf7, 0x9c, 0x4a, 0xa8, 0xe8, 0xb7, 0x87, 0x3a, 0x05, 0x26, 0x22, 0xc2,
+        0x70, 0x80, 0x09, 0x08, 0x49, 0x51, 0xfa, 0xb3, 0x54, 0x79, 0x4d, 0x1e, 0xe2, 0x6a, 0x3c,
+        0x9c, 0x56, 0x9d, 0xc3, 0xd3, 0xe1, 0x9b, 0x21, 0xe7, 0x20, 0x74, 0x66, 0x87, 0x1d, 0x87,
+        0x9e, 0x19, 0x4e, 0x7e, 0x5c, 0x5e, 0x7b, 0x0a, 0xb4, 0x15, 0xe2, 0x4a, 0x06, 0x2c, 0xe2,
+        0xd7, 0x9a, 0xfe, 0xad, 0x72, 0x6d, 0xde, 0x22, 0xa4, 0x85, 0x73, 0x3a, 0x1a, 0x9e, 0x99,
+        0xe8, 0x88, 0xc7, 0x0b, 0xa6, 0x93, 0x39, 0x1e, 0x2f, 0x93, 0x99, 0x63, 0xbd, 0x6d, 0x6b,
+        0x11, 0x47, 0xa8, 0x26, 0xe4, 0x1f, 0x96, 0x23, 0x64, 0x5d, 0x37, 0x2d, 0x0e, 0xb8, 0xb6,
+        0xcb, 0xdd, 0x0a, 0xf3, 0xe7, 0xe9, 0xb3, 0x3c, 0xbc, 0x7d, 0x61, 0x9e, 0x0f, 0x85, 0xd2,
+        0xbb, 0xc1, 0xeb, 0x8a, 0x46, 0x1b, 0x75, 0x57, 0x91, 0xbc, 0xee, 0x10, 0x00, 0x38, 0xce,
+        0x23, 0x27, 0xbb, 0x02, 0xd2, 0xf3, 0x66, 0xef, 0x96, 0xa6, 0x7b, 0x93, 0xdc, 0x6a, 0x9d,
+        0xb4, 0x81, 0x6c, 0x8d, 0x18, 0x0e, 0xf5, 0x05, 0x9f, 0x93, 0xaa, 0x05, 0xf4, 0x61, 0x6f,
+        0x0b, 0x72, 0x83, 0x6a, 0x2c, 0xa6, 0xaa, 0x6c, 0x1a, 0x16, 0xb4, 0xa2, 0xbc, 0xed, 0x04,
+        0x64, 0x0a, 0xbf, 0x65, 0xf4, 0xf7, 0xa2, 0xf7, 0xc9, 0x5b, 0x4d, 0xfc, 0x68, 0x70, 0x44,
+        0x1e, 0x81, 0xc9, 0xe3, 0xe1, 0xa0, 0x7f, 0x43, 0xca, 0x91, 0xd3, 0x71, 0xfa, 0x8d, 0x9f,
+        0xf7, 0xd8, 0x25, 0xdc, 0x29, 0x0a, 0x4b, 0x32, 0xd1, 0x05, 0x51, 0xce, 0x7f, 0x82, 0x0e,
+        0x5a, 0x67, 0x50, 0x41, 0x60, 0x69, 0xdf, 0xba, 0x24, 0x73, 0xbc, 0x4b, 0x87, 0x18, 0xe8,
+        0x96, 0xa9, 0xb4, 0x9f, 0xf8, 0x45, 0xe1, 0xf9, 0x0b, 0x36, 0xb4, 0xd3, 0x96, 0xa6, 0xd1,
+        0xe0, 0x05, 0xfe, 0x91, 0xc0, 0x22, 0xcc, 0x6c, 0x5d, 0x82, 0x17, 0xc0, 0xdb, 0x56, 0xd5,
+        0xc3, 0xe0, 0x11, 0x75, 0x01, 0xf6, 0x56, 0x26, 0xee, 0xe2, 0x42, 0xe7, 0xa6, 0xf9, 0x8a,
+        0x6c, 0x5e, 0xd2, 0x87, 0xaa, 0xad, 0x33, 0x57, 0xe8, 0xe5, 0xbd, 0xfc, 0x75, 0x03, 0xc9,
+        0xfd, 0x20, 0x8e, 0x32, 0x2a, 0xa8, 0x72, 0xf3, 0x8c, 0x9d, 0x1e, 0x08, 0x6e, 0xa6, 0x3e,
+        0x59, 0x94, 0xc0, 0xc9, 0xe6, 0x3f, 0x70, 0xc5, 0xbe, 0x05, 0xe7, 0x3f, 0x16, 0xf0, 0x4c,
+        0xa8, 0xff, 0x41, 0xe6, 0xdb, 0x12, 0x27, 0x8b, 0xa8, 0xbe, 0x42, 0x9d, 0x91, 0xd0, 0xaf,
+        0x6e, 0x4c, 0x1b, 0xd7, 0xc1, 0xce, 0x86, 0x48, 0x81, 0x70, 0xc6, 0x17, 0xa1, 0xef, 0x49,
+        0xde, 0x08, 0x1d, 0x63, 0x15, 0x69, 0xe7, 0x2f, 0x6c, 0x84, 0xa4, 0xb1, 0xca, 0xa1, 0x71,
+        0xef, 0x07, 0xbb, 0x1e, 0x8a, 0x40, 0xb4, 0x40, 0x7a, 0x29, 0x64, 0x50, 0xc5, 0x5c, 0x8a,
+        0xf7, 0x88, 0x4f, 0x2b, 0xe7, 0x10, 0xcb, 0x53, 0xbc, 0xea, 0x59, 0xe1, 0xaf, 0x1f, 0xa7,
+        0x59, 0x94, 0x9b, 0xc5, 0x28, 0xf0, 0x8b, 0xaa, 0xd4, 0xd9, 0x61, 0x3a, 0xda, 0x70, 0xba,
+        0x50, 0x54, 0xeb, 0x8d, 0x1a, 0xf4, 0x51, 0xa6, 0x75, 0xd0, 0xf6, 0xbe, 0x84, 0xff, 0xb7,
+        0xbb, 0xb6, 0x24, 0xdb, 0x33, 0x0e, 0x34, 0xc6, 0x2d, 0xb6, 0x03, 0xb3, 0x6f, 0xf8, 0x41,
+        0x17, 0x6f, 0xb6, 0xfd, 0x5a, 0xf2, 0x27, 0x6a, 0xdd, 0xc8, 0x1a, 0xfe, 0x05, 0xc4, 0x1b,
+        0x94, 0x21, 0x39, 0xc2, 0x76, 0xa9, 0x7f, 0xb6, 0xa9, 0xc3, 0x63, 0x20, 0x94, 0xec, 0x3e,
+        0xaa, 0x59, 0x85, 0x14, 0x72, 0x63, 0x31, 0xa9, 0xd9, 0x78, 0x46, 0x9d, 0x71, 0xfe, 0xd6,
+        0x33, 0xf0, 0x71, 0x54, 0xe5, 0x06, 0x0d, 0x62, 0xe4, 0xda, 0xbd, 0x88, 0x44, 0xb9, 0x20,
+        0xd1, 0xc8, 0xf4, 0x3a, 0xe3, 0x56, 0xef, 0x6a, 0x82, 0x78, 0x21, 0xd4, 0x40, 0xe5, 0x2a,
+        0x2e, 0x9f, 0x19, 0xd0, 0x05, 0x8b, 0x3d, 0xf3, 0xd6, 0x70, 0x44, 0xac, 0x49, 0x13, 0x97,
+        0x46, 0xa0, 0xf1, 0x56, 0xb7, 0x3c, 0xe2, 0xa7, 0x95, 0x69, 0x9e, 0xc0, 0xae, 0x27, 0xfe,
+        0x12, 0x11, 0x7c, 0xf7, 0xa1, 0x62, 0xfd, 0xf7, 0xe6, 0x96, 0x9e, 0x94, 0x79, 0x49, 0xd1,
+        0x59, 0x92, 0xdb, 0x0d, 0x0e, 0x6f, 0xdb, 0x92, 0xda, 0xc1, 0x5a, 0xe1, 0x44, 0x4e, 0xc4,
+        0xdf, 0x3b, 0x45, 0xaa, 0x5b, 0xd7, 0xeb, 0xd4, 0x6f, 0x00, 0xab, 0xc3, 0xc0, 0xc5, 0xaa,
+        0x30, 0x51, 0x94, 0xfa, 0x2b, 0x0c, 0xaf, 0xe3, 0x71, 0x8b, 0xf2, 0xe6, 0x9a, 0x69, 0x96,
+        0xe4, 0xdb, 0x7e, 0x5b, 0x36, 0x41, 0xa8, 0x35, 0x48, 0xb0, 0xb8, 0xbc, 0x59, 0x6e, 0xef,
+        0x47, 0x06, 0x6b, 0x9d, 0x3e, 0xba, 0x22, 0x05, 0x33, 0xc9, 0x46, 0x76, 0x0f, 0x88, 0x1a,
+        0xb2, 0xc9, 0xd0, 0xaa, 0xea, 0x16, 0xaf, 0xb0, 0x07, 0x88, 0xe0, 0x42, 0xdf, 0x2e, 0x12,
+        0xc5, 0x6e, 0x78, 0x3f, 0x3c, 0x03, 0x8f, 0xaf, 0xa8, 0xef, 0x56, 0x38, 0xea, 0x90, 0x2e,
+        0x35, 0x48, 0x67, 0xc3, 0x02, 0x32, 0x94, 0xac, 0xbd, 0x02, 0x61, 0x58, 0xb7, 0x5d, 0xe7,
+        0xe4, 0x5e, 0x72, 0xc3, 0x7b, 0xdb, 0xc5, 0xf8, 0x96, 0xfb, 0x35, 0x62, 0x38, 0x8a, 0x3a,
+        0x9e, 0x0c, 0x74, 0x1e, 0x36, 0x88, 0xfc, 0x82, 0xea, 0x12, 0x75, 0x87, 0xbb, 0x77, 0xd5,
+        0x4e, 0xfd, 0xcf, 0xe5, 0x1b, 0xc2, 0xa5, 0x6f, 0x26, 0x17, 0xb1, 0xf2, 0x1f, 0x62, 0x48,
+        0xbd, 0xfe,
+    ],
+};
+
+/// 2-of-2 detached signature descriptor (`librust_lib_s3nomi_app.so.sig`) authenticating a native
+/// shared library by exact byte length and BLAKE3 digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetachedLibrarySigV1 {
+    pub schema: String,
+    pub size: u64,
+    pub blake3: String,
+    pub ed25519_sig: String,
+    pub ml_dsa_65_sig: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoaderVerifyError {
+    InvalidFd(String),
+    EmptyOrIo(String),
+    OversizedOrEmptySignature(String),
+    MalformedInput(String),
+    SizeMismatch { expected: u64, actual: u64 },
+    Blake3Mismatch,
+    Ed25519Invalid,
+    MlDsaInvalid,
+}
+
+impl LoaderVerifyError {
+    pub const fn as_c_code(&self) -> i32 {
+        match self {
+            Self::InvalidFd(_) => LOADER_VERIFY_ERR_INVALID_FD,
+            Self::EmptyOrIo(_) => LOADER_VERIFY_ERR_EMPTY_OR_IO,
+            Self::OversizedOrEmptySignature(_) => LOADER_VERIFY_ERR_OVERSIZED_OR_EMPTY_SIG,
+            Self::MalformedInput(_) => LOADER_VERIFY_ERR_MALFORMED_SIG_OR_ROOT,
+            Self::SizeMismatch { .. } => LOADER_VERIFY_ERR_SIZE_MISMATCH,
+            Self::Blake3Mismatch => LOADER_VERIFY_ERR_BLAKE3_MISMATCH,
+            Self::Ed25519Invalid => LOADER_VERIFY_ERR_ED25519_INVALID,
+            Self::MlDsaInvalid => LOADER_VERIFY_ERR_ML_DSA_INVALID,
+        }
+    }
+}
+
+impl fmt::Display for LoaderVerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFd(msg)
+            | Self::EmptyOrIo(msg)
+            | Self::OversizedOrEmptySignature(msg)
+            | Self::MalformedInput(msg) => f.write_str(msg),
+            Self::SizeMismatch { expected, actual } => write!(
+                f,
+                "Detached library byte size mismatch (expected {expected}, got {actual})"
+            ),
+            Self::Blake3Mismatch => write!(f, "Detached library BLAKE3 digest mismatch"),
+            Self::Ed25519Invalid => write!(f, "Detached Ed25519 signature verification failed"),
+            Self::MlDsaInvalid => write!(f, "Detached ML-DSA-65 signature verification failed"),
+        }
+    }
+}
+
+impl std::error::Error for LoaderVerifyError {}
+
+fn is_strict_lowercase_hex(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn decode_exact_hex<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], LoaderVerifyError> {
+    let trimmed = raw.trim();
+    if trimmed.len() != N * 2 || !is_strict_lowercase_hex(trimmed) {
+        return Err(LoaderVerifyError::MalformedInput(format!(
+            "Field '{field}' must be {} lowercase hex chars",
+            N * 2
+        )));
+    }
+    let mut out = [0u8; N];
+    hex::decode_to_slice(trimmed, &mut out).map_err(|_| {
+        LoaderVerifyError::MalformedInput(format!("Field '{field}' contains invalid hex"))
+    })?;
+    Ok(out)
+}
+
+/// Builds the domain-separated signing preimage for [`DetachedLibrarySigV1`]:
+/// `b"s3nomi-detached-lib-sig-v1\0" || size.to_le_bytes() || blake3_32b`.
+pub fn detached_library_sig_preimage(size: u64, blake3_digest: &[u8; 32]) -> Vec<u8> {
+    let mut preimage = Vec::with_capacity(DETACHED_LIB_SIG_DOMAIN.len() + 8 + 32);
+    preimage.extend_from_slice(DETACHED_LIB_SIG_DOMAIN);
+    preimage.extend_from_slice(&size.to_le_bytes());
+    preimage.extend_from_slice(blake3_digest);
+    preimage
+}
+
+/// Signs an arbitrary preimage with BOTH `Ed25519` (`32B` raw seed) and `FIPS 204 ML-DSA-65`
+/// (`4032B` private key) wrapped in `Zeroizing`.
+pub fn sign_2of2_preimage(
+    preimage: &[u8],
+    ed25519_seed: &Zeroizing<[u8; 32]>,
+    ml_dsa_65_sk: &Zeroizing<[u8; ML_DSA_65_PRIVKEY_LEN]>,
+) -> Result<([u8; ED25519_SIG_LEN], [u8; ML_DSA_65_SIG_LEN]), LoaderVerifyError> {
+    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed25519_seed[..]).map_err(|_| {
+        LoaderVerifyError::MalformedInput("Invalid Ed25519 signing seed".to_string())
+    })?;
+    let ed_sig_raw = ed_pair.sign(preimage);
+    let mut ed_sig = [0u8; ED25519_SIG_LEN];
+    if ed_sig_raw.as_ref().len() != ED25519_SIG_LEN {
+        return Err(LoaderVerifyError::MalformedInput(
+            "Unexpected Ed25519 signature length".to_string(),
+        ));
+    }
+    ed_sig.copy_from_slice(ed_sig_raw.as_ref());
+
+    let mut sk_copy = Zeroizing::new(**ml_dsa_65_sk);
+    let ml_sk = ml_dsa_65::PrivateKey::try_from_bytes(*sk_copy).map_err(|e| {
+        LoaderVerifyError::MalformedInput(format!("Invalid ML-DSA-65 private key: {e}"))
+    })?;
+    sk_copy.fill(0);
+    let ml_sig = ml_sk
+        .try_sign(preimage, b"")
+        .map_err(|e| LoaderVerifyError::MalformedInput(format!("ML-DSA-65 signing failed: {e}")))?;
+    Ok((ed_sig, ml_sig))
+}
+
+/// Verifies BOTH `Ed25519` and `FIPS 204 ML-DSA-65` signatures over `preimage` against `root`.
+/// Fails closed if either public key is invalid or either signature fails verification.
+pub fn verify_2of2_preimage(
+    preimage: &[u8],
+    ed25519_sig: &[u8],
+    ml_dsa_65_sig: &[u8],
+    root: &ReleaseRootPubkey,
+) -> Result<(), LoaderVerifyError> {
+    if ed25519_sig.len() != ED25519_SIG_LEN {
+        return Err(LoaderVerifyError::MalformedInput(format!(
+            "Ed25519 signature must be {ED25519_SIG_LEN} bytes"
+        )));
+    }
+    if ml_dsa_65_sig.len() != ML_DSA_65_SIG_LEN {
+        return Err(LoaderVerifyError::MalformedInput(format!(
+            "ML-DSA-65 signature must be {ML_DSA_65_SIG_LEN} bytes"
+        )));
+    }
+
+    let ed_pk = UnparsedPublicKey::new(&ED25519, &root.ed25519_pubkey[..]);
+    if ed_pk.verify(preimage, ed25519_sig).is_err() {
+        return Err(LoaderVerifyError::Ed25519Invalid);
+    }
+
+    let ml_pk = ml_dsa_65::PublicKey::try_from_bytes(root.ml_dsa_65_pubkey).map_err(|e| {
+        LoaderVerifyError::MalformedInput(format!("Invalid ML-DSA-65 public key: {e}"))
+    })?;
+    let ml_sig_arr: &[u8; ML_DSA_65_SIG_LEN] = ml_dsa_65_sig.try_into().map_err(|_| {
+        LoaderVerifyError::MalformedInput("Invalid ML-DSA-65 signature length".to_string())
+    })?;
+    if !ml_pk.verify(preimage, ml_sig_arr, b"") {
+        return Err(LoaderVerifyError::MlDsaInvalid);
+    }
+
+    Ok(())
+}
+
+/// Signs a library digest `(size, blake3_digest)` with BOTH `Ed25519` and `ML-DSA-65`.
+pub fn sign_detached_library_digest(
+    size: u64,
+    blake3_digest: &[u8; 32],
+    ed25519_seed: &Zeroizing<[u8; 32]>,
+    ml_dsa_65_sk: &Zeroizing<[u8; ML_DSA_65_PRIVKEY_LEN]>,
+) -> Result<DetachedLibrarySigV1, LoaderVerifyError> {
+    if size == 0 {
+        return Err(LoaderVerifyError::EmptyOrIo(
+            "Cannot sign an empty shared library".to_string(),
+        ));
+    }
+    let preimage = detached_library_sig_preimage(size, blake3_digest);
+    let (ed_sig, ml_sig) = sign_2of2_preimage(&preimage, ed25519_seed, ml_dsa_65_sk)?;
+    Ok(DetachedLibrarySigV1 {
+        schema: DETACHED_LIB_SIG_SCHEMA_V1.to_string(),
+        size,
+        blake3: hex::encode(blake3_digest),
+        ed25519_sig: hex::encode(ed_sig),
+        ml_dsa_65_sig: hex::encode(ml_sig),
+    })
+}
+
+/// Hashes `lib_bytes` with `BLAKE3` and produces a 2-of-2 [`DetachedLibrarySigV1`].
+pub fn sign_detached_library_bytes(
+    lib_bytes: &[u8],
+    ed25519_seed: &Zeroizing<[u8; 32]>,
+    ml_dsa_65_sk: &Zeroizing<[u8; ML_DSA_65_PRIVKEY_LEN]>,
+) -> Result<DetachedLibrarySigV1, LoaderVerifyError> {
+    let digest = blake3::hash(lib_bytes);
+    sign_detached_library_digest(
+        lib_bytes.len() as u64,
+        digest.as_bytes(),
+        ed25519_seed,
+        ml_dsa_65_sk,
+    )
+}
+
+/// Verifies a [`DetachedLibrarySigV1`] JSON payload against `(size, blake3_digest)` and `root`.
+pub fn verify_detached_library_digest_with_root(
+    size: u64,
+    blake3_digest: &[u8; 32],
+    sig_json_bytes: &[u8],
+    root: &ReleaseRootPubkey,
+) -> Result<(), LoaderVerifyError> {
+    if size == 0 {
+        return Err(LoaderVerifyError::EmptyOrIo(
+            "Shared library cannot be empty".to_string(),
+        ));
+    }
+    if sig_json_bytes.is_empty() || sig_json_bytes.len() > MAX_DETACHED_LIB_SIG_BYTES {
+        return Err(LoaderVerifyError::OversizedOrEmptySignature(format!(
+            "Detached signature file must be 1..={MAX_DETACHED_LIB_SIG_BYTES} bytes"
+        )));
+    }
+
+    let parsed: DetachedLibrarySigV1 = serde_json::from_slice(sig_json_bytes).map_err(|e| {
+        LoaderVerifyError::MalformedInput(format!("Malformed detached signature JSON: {e}"))
+    })?;
+    if parsed.schema != DETACHED_LIB_SIG_SCHEMA_V1 {
+        return Err(LoaderVerifyError::MalformedInput(format!(
+            "Unsupported detached signature schema '{}'",
+            parsed.schema
+        )));
+    }
+
+    let declared_blake3 = decode_exact_hex::<32>(&parsed.blake3, "blake3")?;
+    let ed_sig = decode_exact_hex::<ED25519_SIG_LEN>(&parsed.ed25519_sig, "ed25519_sig")?;
+    let ml_sig = decode_exact_hex::<ML_DSA_65_SIG_LEN>(&parsed.ml_dsa_65_sig, "ml_dsa_65_sig")?;
+
+    if parsed.size != size {
+        return Err(LoaderVerifyError::SizeMismatch {
+            expected: parsed.size,
+            actual: size,
+        });
+    }
+    if verify_slices_are_equal(&declared_blake3, blake3_digest).is_err() {
+        return Err(LoaderVerifyError::Blake3Mismatch);
+    }
+
+    let preimage = detached_library_sig_preimage(size, blake3_digest);
+    verify_2of2_preimage(&preimage, &ed_sig, &ml_sig, root)
+}
+
+/// Convenience wrapper verifying an in-memory shared library slice against `sig_json_bytes` and `root`.
+pub fn verify_detached_library_bytes_with_root(
+    lib_bytes: &[u8],
+    sig_json_bytes: &[u8],
+    root: &ReleaseRootPubkey,
+) -> Result<(), LoaderVerifyError> {
+    let digest = blake3::hash(lib_bytes);
+    verify_detached_library_digest_with_root(
+        lib_bytes.len() as u64,
+        digest.as_bytes(),
+        sig_json_bytes,
+        root,
+    )
+}
+
+/// Resolves the active loader root public key.
+///
+/// - Release builds (`#[cfg(not(debug_assertions))]`): ALWAYS uses compiled-in
+///   [`RELEASE_ROOT_PUBKEY`] with zero environment overrides.
+/// - Debug builds (`#[cfg(debug_assertions)]`): honors `S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON`
+///   when set and non-empty (failing closed if malformed), otherwise uses [`RELEASE_ROOT_PUBKEY`].
+pub fn resolve_loader_root_pubkey() -> Result<ReleaseRootPubkey, LoaderVerifyError> {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(raw_os) = std::env::var_os("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON") {
+            if !raw_os.is_empty() {
+                let raw_str = raw_os.to_str().ok_or_else(|| {
+                    LoaderVerifyError::MalformedInput(
+                        "S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON is not valid UTF-8".to_string(),
+                    )
+                })?;
+                if !raw_str.trim().is_empty() {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct DebugRootPubkeyJson {
+                        ed25519_pubkey_hex: String,
+                        ml_dsa_65_pubkey_hex: String,
+                    }
+                    let parsed: DebugRootPubkeyJson =
+                        serde_json::from_str(raw_str).map_err(|e| {
+                            LoaderVerifyError::MalformedInput(format!(
+                                "Invalid S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON: {e}"
+                            ))
+                        })?;
+                    return ReleaseRootPubkey::from_hex(
+                        &parsed.ed25519_pubkey_hex,
+                        &parsed.ml_dsa_65_pubkey_hex,
+                    );
+                }
+            }
+        }
+    }
+    Ok(RELEASE_ROOT_PUBKEY)
+}
+
+#[cfg(unix)]
+fn fstat_regular_size(fd: i32, is_sig: bool) -> Result<u64, LoaderVerifyError> {
+    if fd < 0 {
+        return Err(LoaderVerifyError::InvalidFd(
+            "Negative file descriptor".to_string(),
+        ));
+    }
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    loop {
+        let rc = unsafe { libc::fstat(fd, &mut st) };
+        if rc == 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(LoaderVerifyError::InvalidFd(format!("fstat failed: {err}")));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(LoaderVerifyError::InvalidFd(
+            "Descriptor does not refer to a regular file".to_string(),
+        ));
+    }
+    if st.st_size <= 0 {
+        if is_sig {
+            return Err(LoaderVerifyError::OversizedOrEmptySignature(
+                "Detached signature file is empty".to_string(),
+            ));
+        }
+        return Err(LoaderVerifyError::EmptyOrIo(
+            "Shared library file is empty".to_string(),
+        ));
+    }
+    u64::try_from(st.st_size)
+        .map_err(|_| LoaderVerifyError::EmptyOrIo("File size overflow".to_string()))
+}
+
+#[cfg(unix)]
+fn pread_exact_slice(fd: i32, buf: &mut [u8], offset: u64) -> Result<usize, LoaderVerifyError> {
+    let Ok(off) = libc::off_t::try_from(offset) else {
+        return Err(LoaderVerifyError::EmptyOrIo("Offset overflow".to_string()));
+    };
+    loop {
+        let n = unsafe { libc::pread(fd, buf.as_mut_ptr().cast(), buf.len(), off) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(LoaderVerifyError::EmptyOrIo(format!("pread failed: {err}")));
+    }
+}
+
+#[cfg(unix)]
+fn verify_detached_lib_fd_unix(lib_fd: i32, sig_fd: i32) -> Result<(), LoaderVerifyError> {
+    if lib_fd < 0 || sig_fd < 0 || lib_fd == sig_fd {
+        return Err(LoaderVerifyError::InvalidFd(
+            "Invalid or aliased file descriptors".to_string(),
+        ));
+    }
+    let root = resolve_loader_root_pubkey()?;
+    let expected_lib_size = fstat_regular_size(lib_fd, false)?;
+    let expected_sig_size = fstat_regular_size(sig_fd, true)?;
+    if expected_sig_size > MAX_DETACHED_LIB_SIG_BYTES as u64 {
+        return Err(LoaderVerifyError::OversizedOrEmptySignature(format!(
+            "Detached signature exceeds {MAX_DETACHED_LIB_SIG_BYTES} bytes"
+        )));
+    }
+
+    let mut sig_buf = Vec::new();
+    let max_sig_read = MAX_DETACHED_LIB_SIG_BYTES + 1;
+    sig_buf
+        .try_reserve_exact(max_sig_read)
+        .map_err(|_| LoaderVerifyError::EmptyOrIo("Signature buffer OOM".to_string()))?;
+    let mut chunk = [0u8; 4096];
+    let mut sig_offset = 0u64;
+    while sig_buf.len() < max_sig_read {
+        let want = chunk.len().min(max_sig_read - sig_buf.len());
+        let n = pread_exact_slice(sig_fd, &mut chunk[..want], sig_offset)?;
+        if n == 0 {
+            break;
+        }
+        sig_buf.extend_from_slice(&chunk[..n]);
+        sig_offset = sig_offset.saturating_add(n as u64);
+        if sig_offset > MAX_DETACHED_LIB_SIG_BYTES as u64 {
+            return Err(LoaderVerifyError::OversizedOrEmptySignature(format!(
+                "Detached signature exceeds {MAX_DETACHED_LIB_SIG_BYTES} bytes"
+            )));
+        }
+    }
+    if sig_buf.len() as u64 != expected_sig_size {
+        return Err(LoaderVerifyError::OversizedOrEmptySignature(
+            "Detached signature changed size during verification".to_string(),
+        ));
+    }
+
+    let mut hasher = blake3::Hasher::new();
+    let mut lib_buf = vec![0u8; 64 * 1024];
+    let mut lib_offset = 0u64;
+    loop {
+        let n = pread_exact_slice(lib_fd, &mut lib_buf, lib_offset)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&lib_buf[..n]);
+        lib_offset = lib_offset
+            .checked_add(n as u64)
+            .ok_or_else(|| LoaderVerifyError::EmptyOrIo("Library size overflow".to_string()))?;
+        if lib_offset > expected_lib_size {
+            return Err(LoaderVerifyError::EmptyOrIo(
+                "Shared library grew concurrently during verification".to_string(),
+            ));
+        }
+    }
+    if lib_offset == 0 || lib_offset != expected_lib_size {
+        return Err(LoaderVerifyError::EmptyOrIo(
+            "Shared library truncated or changed size during verification".to_string(),
+        ));
+    }
+
+    let digest = hasher.finalize();
+    verify_detached_library_digest_with_root(lib_offset, digest.as_bytes(), &sig_buf, &root)
+}
+
+/// C-ABI detached signature verifier for an already-opened shared library FD (`lib_fd`) and
+/// signature JSON FD (`sig_fd`), using `pread` on Unix so file offsets are never mutated.
+///
+/// Returns `0` (`LOADER_VERIFY_OK`) iff BOTH `Ed25519` and `FIPS 204 ML-DSA-65` signatures verify
+/// over the exact byte length and BLAKE3 digest of `lib_fd`; returns a negative error code on any
+/// error or signature mismatch. Never unwinds across the FFI boundary.
+#[no_mangle]
+pub extern "C" fn s3nomi_verify_detached_lib_fd(lib_fd: i32, sig_fd: i32) -> i32 {
+    let outcome = std::panic::catch_unwind(|| {
+        #[cfg(unix)]
+        {
+            match verify_detached_lib_fd_unix(lib_fd, sig_fd) {
+                Ok(()) => LOADER_VERIFY_OK,
+                Err(e) => e.as_c_code(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (lib_fd, sig_fd);
+            LOADER_VERIFY_ERR_INVALID_FD
+        }
+    });
+    outcome.unwrap_or(LOADER_VERIFY_ERR_INTERNAL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_lc_rs::signature::KeyPair;
+    use fips204::traits::KeyGen;
+
+    fn make_test_keypair() -> (
+        ReleaseRootPubkey,
+        Zeroizing<[u8; 32]>,
+        Zeroizing<[u8; ML_DSA_65_PRIVKEY_LEN]>,
+    ) {
+        let mut ed_seed = Zeroizing::new([0u8; 32]);
+        aws_lc_rs::rand::fill(&mut ed_seed[..]).expect("ed25519 seed csprng");
+        let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..]).expect("ed25519 keypair");
+        let mut ed_pk = [0u8; ED25519_PUBKEY_LEN];
+        ed_pk.copy_from_slice(ed_pair.public_key().as_ref());
+
+        let (ml_pk_obj, ml_sk_obj) = ml_dsa_65::KG::try_keygen().expect("ml-dsa-65 keygen");
+        let ml_pk = ml_pk_obj.into_bytes();
+        let ml_sk = Zeroizing::new(ml_sk_obj.into_bytes());
+        let root = ReleaseRootPubkey {
+            ed25519_pubkey: ed_pk,
+            ml_dsa_65_pubkey: ml_pk,
+        };
+        (root, ed_seed, ml_sk)
+    }
+
+    #[test]
+    fn test_compiled_release_root_pubkey_is_valid_across_all_parsers() {
+        assert_ne!(RELEASE_ROOT_PUBKEY.ed25519_pubkey, [0u8; 32]);
+        assert_ne!(RELEASE_ROOT_PUBKEY.ml_dsa_65_pubkey, [0u8; 1952]);
+        RELEASE_ROOT_PUBKEY
+            .validate()
+            .expect("compiled RELEASE_ROOT_PUBKEY must parse under aws-lc-rs and fips204");
+
+        let ant_pk = ant_protocol::pqc::api::MlDsaPublicKey::from_bytes(
+            ant_protocol::pqc::api::MlDsaVariant::MlDsa65,
+            &RELEASE_ROOT_PUBKEY.ml_dsa_65_pubkey,
+        )
+        .expect("ant_protocol MlDsaPublicKey parse");
+        assert_eq!(
+            ant_protocol::pointer::pointer_address(&ant_pk),
+            RELEASE_ROOT_PUBKEY.autonomi_pointer_address_bytes()
+        );
+    }
+
+    #[test]
+    fn test_detached_library_sig_roundtrip_and_tamper_rejection() {
+        let (root, ed_seed, ml_sk) = make_test_keypair();
+        let lib_bytes = b"ELF-fake-shared-library-bytes-39.2";
+        let sig = sign_detached_library_bytes(lib_bytes, &ed_seed, &ml_sk).expect("sign");
+        let sig_json = serde_json::to_vec(&sig).expect("serialize");
+
+        verify_detached_library_bytes_with_root(lib_bytes, &sig_json, &root)
+            .expect("valid 2-of-2 signature must pass");
+
+        // Wrong root fails closed.
+        assert_eq!(
+            verify_detached_library_bytes_with_root(lib_bytes, &sig_json, &RELEASE_ROOT_PUBKEY)
+                .unwrap_err()
+                .as_c_code(),
+            LOADER_VERIFY_ERR_ED25519_INVALID
+        );
+
+        // Tampered library byte fails BLAKE3 or size.
+        let mut tampered_lib = lib_bytes.to_vec();
+        tampered_lib[0] ^= 0xFF;
+        assert_eq!(
+            verify_detached_library_bytes_with_root(&tampered_lib, &sig_json, &root)
+                .unwrap_err()
+                .as_c_code(),
+            LOADER_VERIFY_ERR_BLAKE3_MISMATCH
+        );
+
+        // Truncated library fails size check.
+        assert_eq!(
+            verify_detached_library_bytes_with_root(&lib_bytes[..10], &sig_json, &root)
+                .unwrap_err()
+                .as_c_code(),
+            LOADER_VERIFY_ERR_SIZE_MISMATCH
+        );
+
+        // Tampered Ed25519 signature fails even when ML-DSA-65 is valid.
+        let mut bad_ed = sig.clone();
+        bad_ed.ed25519_sig = "00".repeat(ED25519_SIG_LEN);
+        assert_eq!(
+            verify_detached_library_bytes_with_root(
+                lib_bytes,
+                &serde_json::to_vec(&bad_ed).expect("json"),
+                &root
+            )
+            .unwrap_err()
+            .as_c_code(),
+            LOADER_VERIFY_ERR_ED25519_INVALID
+        );
+
+        // Tampered ML-DSA-65 signature fails even when Ed25519 is valid.
+        let mut bad_ml = sig;
+        bad_ml.ml_dsa_65_sig = "00".repeat(ML_DSA_65_SIG_LEN);
+        assert_eq!(
+            verify_detached_library_bytes_with_root(
+                lib_bytes,
+                &serde_json::to_vec(&bad_ml).expect("json"),
+                &root
+            )
+            .unwrap_err()
+            .as_c_code(),
+            LOADER_VERIFY_ERR_ML_DSA_INVALID
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_s3nomi_verify_detached_lib_fd_pread_preserves_offsets_and_rejects_bad_inputs() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::os::fd::AsRawFd;
+
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let (root, ed_seed, ml_sk) = make_test_keypair();
+        let debug_root_json = serde_json::json!({
+            "ed25519_pubkey_hex": root.ed25519_pubkey_hex(),
+            "ml_dsa_65_pubkey_hex": root.ml_dsa_65_pubkey_hex(),
+        })
+        .to_string();
+        std::env::set_var("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON", &debug_root_json);
+
+        let dir = std::env::temp_dir().join(format!("s3nomi_lv_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let lib_path = dir.join("libtest.so");
+        let sig_path = dir.join("libtest.so.sig");
+        let lib_bytes = b"synthetic-shared-object-payload-0123456789abcdef";
+        std::fs::write(&lib_path, lib_bytes).expect("write lib");
+        let sig = sign_detached_library_bytes(lib_bytes, &ed_seed, &ml_sk).expect("sign");
+        std::fs::write(&sig_path, serde_json::to_vec(&sig).expect("json")).expect("write sig");
+
+        let mut lib_file = std::fs::File::open(&lib_path).expect("open lib");
+        let mut sig_file = std::fs::File::open(&sig_path).expect("open sig");
+        lib_file.seek(SeekFrom::Start(7)).expect("seek lib");
+        sig_file.seek(SeekFrom::Start(5)).expect("seek sig");
+
+        assert_eq!(
+            s3nomi_verify_detached_lib_fd(lib_file.as_raw_fd(), sig_file.as_raw_fd()),
+            LOADER_VERIFY_OK
+        );
+        // `pread` must leave caller FD offsets untouched.
+        assert_eq!(lib_file.stream_position().expect("pos"), 7);
+        assert_eq!(sig_file.stream_position().expect("pos"), 5);
+
+        // Invalid FDs fail closed.
+        assert_eq!(
+            s3nomi_verify_detached_lib_fd(-1, sig_file.as_raw_fd()),
+            LOADER_VERIFY_ERR_INVALID_FD
+        );
+        assert_eq!(
+            s3nomi_verify_detached_lib_fd(lib_file.as_raw_fd(), lib_file.as_raw_fd()),
+            LOADER_VERIFY_ERR_INVALID_FD
+        );
+
+        // Oversized sig (> 32 KiB) fails with LOADER_VERIFY_ERR_OVERSIZED_OR_EMPTY_SIG.
+        let big_sig_path = dir.join("big.sig");
+        let mut big_f = std::fs::File::create(&big_sig_path).expect("create big sig");
+        big_f
+            .write_all(&vec![b' '; MAX_DETACHED_LIB_SIG_BYTES + 1])
+            .expect("write big");
+        let big_read = std::fs::File::open(&big_sig_path).expect("open big");
+        assert_eq!(
+            s3nomi_verify_detached_lib_fd(lib_file.as_raw_fd(), big_read.as_raw_fd()),
+            LOADER_VERIFY_ERR_OVERSIZED_OR_EMPTY_SIG
+        );
+
+        // Empty lib fails with LOADER_VERIFY_ERR_EMPTY_OR_IO.
+        let empty_lib_path = dir.join("empty.so");
+        std::fs::write(&empty_lib_path, b"").expect("write empty");
+        let empty_f = std::fs::File::open(&empty_lib_path).expect("open empty");
+        assert_eq!(
+            s3nomi_verify_detached_lib_fd(empty_f.as_raw_fd(), sig_file.as_raw_fd()),
+            LOADER_VERIFY_ERR_EMPTY_OR_IO
+        );
+
+        // Unknown JSON fields in `.so.sig` fail closed (`deny_unknown_fields`).
+        let mut sig_val = serde_json::to_value(&sig).expect("to_value");
+        sig_val
+            .as_object_mut()
+            .expect("obj")
+            .insert("unauthenticated_extra".to_string(), serde_json::json!(true));
+        let extra_sig_bytes = serde_json::to_vec(&sig_val).expect("vec");
+        assert!(matches!(
+            verify_detached_library_bytes_with_root(lib_bytes, &extra_sig_bytes, &root),
+            Err(LoaderVerifyError::MalformedInput(_))
+        ));
+
+        std::env::remove_var("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

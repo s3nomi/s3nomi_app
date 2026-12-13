@@ -288,6 +288,7 @@ class PersistedPreferenceSnapshot {
   final bool rememberCredentials;
   final bool rememberVaultKey;
   final String? vaultEpochStateJson;
+  final BigInt? persistedUpdaterMaxSeenSeq;
 
   const PersistedPreferenceSnapshot({
     required this.endpoint,
@@ -304,6 +305,7 @@ class PersistedPreferenceSnapshot {
     required this.rememberCredentials,
     required this.rememberVaultKey,
     this.vaultEpochStateJson,
+    this.persistedUpdaterMaxSeenSeq,
   });
 }
 
@@ -373,6 +375,8 @@ class AppPersistenceService {
   static const String prefKeyCustomOobBootstrapSeeds =
       's3nomi.pref.custom_oob_bootstrap_seeds';
   static const String prefKeyVaultEpochState = 's3nomi_vault_epoch_state_v1';
+  static const String prefKeyUpdaterMaxSeenSeq =
+      's3nomi_updater_max_seen_seq_v1';
 
   static const String keychainAccountS3Credentials = 's3_credentials_v1';
   static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
@@ -415,6 +419,7 @@ class AppPersistenceService {
   );
   Future<void>? _pendingRememberPrefsWrite;
   Future<void>? _pendingVaultEpochWrite;
+  Future<void>? _pendingUpdaterSeqWrite;
   bool? _knownRememberCredentials;
   bool? _knownRememberVaultKey;
   int _rememberPrefsEpoch = 0;
@@ -448,6 +453,29 @@ class AppPersistenceService {
 
     next = runWrite();
     _pendingVaultEpochWrite = next;
+    return next;
+  }
+
+  Future<void> _enqueueUpdaterSeqWrite(Future<void> Function() writeFn) {
+    final prior = _pendingUpdaterSeqWrite;
+    late final Future<void> next;
+    Future<void> runWrite() async {
+      if (prior != null) {
+        try {
+          await prior;
+        } catch (_) {}
+      }
+      try {
+        await writeFn();
+      } finally {
+        if (identical(_pendingUpdaterSeqWrite, next)) {
+          _pendingUpdaterSeqWrite = null;
+        }
+      }
+    }
+
+    next = runWrite();
+    _pendingUpdaterSeqWrite = next;
     return next;
   }
 
@@ -555,6 +583,12 @@ class AppPersistenceService {
         await pendingEpochWrite;
       } catch (_) {}
     }
+    final pendingUpdaterSeqWrite = _pendingUpdaterSeqWrite;
+    if (pendingUpdaterSeqWrite != null) {
+      try {
+        await pendingUpdaterSeqWrite;
+      } catch (_) {}
+    }
     final endpoint = _sanitizePersistedEndpoint(
       await _prefs.getString(prefKeyEndpoint),
     );
@@ -595,6 +629,14 @@ class AppPersistenceService {
     final privacyProxyRead =
         await _prefs.getBool(prefKeyPrivacyProxyRead) ?? false;
     final vaultEpochStateJson = await _prefs.getString(prefKeyVaultEpochState);
+    final rawUpdaterSeq = await _prefs.getString(prefKeyUpdaterMaxSeenSeq);
+    final parsedUpdaterSeq = rawUpdaterSeq == null
+        ? null
+        : BigInt.tryParse(rawUpdaterSeq.trim());
+    final persistedUpdaterMaxSeenSeq =
+        (parsedUpdaterSeq != null && parsedUpdaterSeq >= BigInt.zero)
+        ? parsedUpdaterSeq
+        : null;
 
     final keychainSupported = isOsKeychainSupported();
     final readEpoch = _rememberPrefsEpoch;
@@ -625,6 +667,7 @@ class AppPersistenceService {
       rememberCredentials: rememberCreds,
       rememberVaultKey: rememberVault,
       vaultEpochStateJson: vaultEpochStateJson,
+      persistedUpdaterMaxSeenSeq: persistedUpdaterMaxSeenSeq,
     );
   }
 
@@ -692,7 +735,54 @@ class AppPersistenceService {
         );
       }
     }
+    final persistedSeq = snap.persistedUpdaterMaxSeenSeq;
+    if (persistedSeq != null &&
+        persistedSeq > BigInt.zero &&
+        !session.isDisposed &&
+        isRustFfiReady) {
+      try {
+        restorePersistedUpdaterMaxSeq(seq: persistedSeq);
+      } catch (e) {
+        debugPrint(
+          'AppPersistenceService.restorePreferencesIntoSession updater max seq restore warning: $e',
+        );
+      }
+    }
     return snap;
+  }
+
+  /// Monotonically persists the highest verified release `monotonic_seq` floor
+  /// (`exportPersistedUpdaterMaxSeq()` or [seqOverride]) to `SharedPreferences` (`39.2`).
+  Future<void> persistUpdaterMaxSeenSeq({BigInt? seqOverride}) {
+    final BigInt candidateSeq;
+    if (seqOverride != null) {
+      candidateSeq = seqOverride;
+    } else {
+      if (!isRustFfiReady) {
+        return Future<void>.value();
+      }
+      try {
+        candidateSeq = exportPersistedUpdaterMaxSeq();
+      } catch (e) {
+        debugPrint(
+          'AppPersistenceService.persistUpdaterMaxSeenSeq export warning: $e',
+        );
+        return Future<void>.value();
+      }
+    }
+    if (candidateSeq <= BigInt.zero) {
+      return Future<void>.value();
+    }
+    return _enqueueUpdaterSeqWrite(() async {
+      final existingRaw = await _prefs.getString(prefKeyUpdaterMaxSeenSeq);
+      final existingSeq = existingRaw == null
+          ? null
+          : BigInt.tryParse(existingRaw.trim());
+      final monotonicSeq = (existingSeq != null && existingSeq > candidateSeq)
+          ? existingSeq
+          : candidateSeq;
+      await _prefs.setString(prefKeyUpdaterMaxSeenSeq, monotonicSeq.toString());
+    });
   }
 
   /// Snapshots the monotonic `.s3nomi-vault-epoch.v3` vector clocks and
@@ -789,6 +879,7 @@ class AppPersistenceService {
           rememberCredentials: effectiveCreds,
           rememberVaultKey: effectiveVault,
           vaultEpochStateJson: snap.vaultEpochStateJson,
+          persistedUpdaterMaxSeenSeq: snap.persistedUpdaterMaxSeenSeq,
         );
       }
     }
@@ -988,6 +1079,7 @@ class AppPersistenceService {
                 ? false
                 : snap.rememberVaultKey,
             vaultEpochStateJson: snap.vaultEpochStateJson,
+            persistedUpdaterMaxSeenSeq: snap.persistedUpdaterMaxSeenSeq,
           )
         : snap;
 

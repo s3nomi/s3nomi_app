@@ -2,12 +2,15 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <wintrust.h>
+#include <softpub.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -15,6 +18,210 @@
 #include "utils.h"
 
 namespace {
+
+bool IsWin32EnvTruthy(const wchar_t* name) {
+  wchar_t buf[32] = {};
+  const DWORD len = ::GetEnvironmentVariableW(
+      name, buf, static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
+  if (len == 0 || len >= (sizeof(buf) / sizeof(buf[0]))) {
+    return false;
+  }
+  std::wstring normalized;
+  for (DWORD i = 0; i < len; ++i) {
+    const wchar_t ch = buf[i];
+    if (std::iswspace(ch) != 0) {
+      continue;
+    }
+    normalized.push_back(static_cast<wchar_t>(std::towlower(ch)));
+  }
+  return normalized == L"1" || normalized == L"true" || normalized == L"yes";
+}
+
+class ScopedWinHandle {
+ public:
+  explicit ScopedWinHandle(HANDLE h = INVALID_HANDLE_VALUE) : h_(h) {}
+  ~ScopedWinHandle() { reset(); }
+  ScopedWinHandle(const ScopedWinHandle&) = delete;
+  ScopedWinHandle& operator=(const ScopedWinHandle&) = delete;
+
+  HANDLE get() const { return h_; }
+  bool valid() const { return h_ != INVALID_HANDLE_VALUE && h_ != nullptr; }
+  void reset(HANDLE next = INVALID_HANDLE_VALUE) {
+    if (valid()) {
+      ::CloseHandle(h_);
+    }
+    h_ = next;
+  }
+
+ private:
+  HANDLE h_;
+};
+
+bool HardenProcessDllLoading(DWORD* out_failed_error,
+                             const wchar_t** out_failed_step) {
+  // Remove CWD from DLL search order and restrict default DLL search directories
+  // to System32 and the application directory before loading any DLLs (`39.2`).
+  if (!::SetDllDirectoryW(L"")) {
+    if (out_failed_error != nullptr) {
+      *out_failed_error = ::GetLastError();
+    }
+    if (out_failed_step != nullptr) {
+      *out_failed_step = L"SetDllDirectoryW";
+    }
+    return false;
+  }
+  if (!::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 |
+                                  LOAD_LIBRARY_SEARCH_APPLICATION_DIR)) {
+    if (out_failed_error != nullptr) {
+      *out_failed_error = ::GetLastError();
+    }
+    if (out_failed_step != nullptr) {
+      *out_failed_step = L"SetDefaultDllDirectories";
+    }
+    return false;
+  }
+
+  PROCESS_MITIGATION_IMAGE_LOAD_POLICY image_load_policy{};
+  image_load_policy.NoRemoteImages = 1;
+  image_load_policy.NoLowMandatoryLabelImages = 1;
+  image_load_policy.PreferSystem32Images = 1;
+  if (!::SetProcessMitigationPolicy(ProcessImageLoadPolicy,
+                                    &image_load_policy,
+                                    sizeof(image_load_policy))) {
+    if (out_failed_error != nullptr) {
+      *out_failed_error = ::GetLastError();
+    }
+    if (out_failed_step != nullptr) {
+      *out_failed_step = L"SetProcessMitigationPolicy(ProcessImageLoadPolicy)";
+    }
+    return false;
+  }
+
+  if (IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_SIGNED_DLLS")) {
+    PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sig_policy{};
+    sig_policy.MicrosoftSignedOnly = 1;
+    if (!::SetProcessMitigationPolicy(ProcessSignaturePolicy,
+                                      &sig_policy,
+                                      sizeof(sig_policy))) {
+      if (out_failed_error != nullptr) {
+        *out_failed_error = ::GetLastError();
+      }
+      if (out_failed_step != nullptr) {
+        *out_failed_step =
+            L"SetProcessMitigationPolicy(ProcessSignaturePolicy)";
+      }
+      return false;
+    }
+  }
+
+  return true;
+}
+
+bool VerifyActiveProcessMitigations(const wchar_t** out_failed_check,
+                                    DWORD* out_failed_error) {
+  wchar_t dll_dir_buf[8] = {L'X'};
+  const DWORD dll_dir_len = ::GetDllDirectoryW(
+      static_cast<DWORD>(sizeof(dll_dir_buf) / sizeof(dll_dir_buf[0])),
+      dll_dir_buf);
+  if (dll_dir_len != 0 || dll_dir_buf[0] != L'\0') {
+    if (out_failed_check != nullptr) {
+      *out_failed_check = L"GetDllDirectoryW(expected empty CWD override)";
+    }
+    if (out_failed_error != nullptr) {
+      *out_failed_error = ::GetLastError();
+    }
+    return false;
+  }
+
+  PROCESS_MITIGATION_IMAGE_LOAD_POLICY queried_image_policy{};
+  if (!::GetProcessMitigationPolicy(::GetCurrentProcess(),
+                                    ProcessImageLoadPolicy,
+                                    &queried_image_policy,
+                                    sizeof(queried_image_policy))) {
+    if (out_failed_check != nullptr) {
+      *out_failed_check = L"GetProcessMitigationPolicy(ProcessImageLoadPolicy)";
+    }
+    if (out_failed_error != nullptr) {
+      *out_failed_error = ::GetLastError();
+    }
+    return false;
+  }
+  if (queried_image_policy.NoRemoteImages != 1 ||
+      queried_image_policy.NoLowMandatoryLabelImages != 1 ||
+      queried_image_policy.PreferSystem32Images != 1) {
+    if (out_failed_check != nullptr) {
+      *out_failed_check =
+          L"ProcessImageLoadPolicy(NoRemoteImages/NoLowMandatoryLabelImages/PreferSystem32Images)";
+    }
+    if (out_failed_error != nullptr) {
+      *out_failed_error = ERROR_INVALID_STATE;
+    }
+    return false;
+  }
+
+  if (IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_SIGNED_DLLS")) {
+    PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY queried_sig_policy{};
+    if (!::GetProcessMitigationPolicy(::GetCurrentProcess(),
+                                      ProcessSignaturePolicy,
+                                      &queried_sig_policy,
+                                      sizeof(queried_sig_policy)) ||
+        queried_sig_policy.MicrosoftSignedOnly != 1) {
+      if (out_failed_check != nullptr) {
+        *out_failed_check =
+            L"GetProcessMitigationPolicy(ProcessSignaturePolicy)";
+      }
+      if (out_failed_error != nullptr) {
+        *out_failed_error = ::GetLastError();
+      }
+      return false;
+    }
+  }
+
+  return true;
+}
+
+bool VerifyDllAuthenticodeWithLockedHandle(const std::wstring& dll_path,
+                                           HANDLE locked_file_handle,
+                                           bool require_authenticode,
+                                           LONG* out_trust_status) {
+  WINTRUST_FILE_INFO file_info{};
+  file_info.cbStruct = sizeof(file_info);
+  file_info.pcwszFilePath = dll_path.c_str();
+  file_info.hFile = locked_file_handle;
+  file_info.pgKnownSubject = nullptr;
+
+  WINTRUST_DATA trust_data{};
+  trust_data.cbStruct = sizeof(trust_data);
+  trust_data.pPolicyCallbackData = nullptr;
+  trust_data.pSIPClientData = nullptr;
+  trust_data.dwUIChoice = WTD_UI_NONE;
+  trust_data.fdwRevocationChecks = WTD_REVOKE_NONE;
+  trust_data.dwUnionChoice = WTD_CHOICE_FILE;
+  trust_data.pFile = &file_info;
+  trust_data.dwStateAction = WTD_STATEACTION_VERIFY;
+  trust_data.hWVTStateData = nullptr;
+  trust_data.pwszURLReference = nullptr;
+  trust_data.dwProvFlags = WTD_SAFER_FLAG | WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+  GUID policy_guid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  const LONG status = ::WinVerifyTrust(
+      static_cast<HWND>(INVALID_HANDLE_VALUE), &policy_guid, &trust_data);
+
+  trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
+  (void)::WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policy_guid,
+                         &trust_data);
+
+  if (out_trust_status != nullptr) {
+    *out_trust_status = status;
+  }
+  if (status == ERROR_SUCCESS) {
+    return true;
+  }
+  if (!require_authenticode && status == TRUST_E_NOSIGNATURE) {
+    return true;
+  }
+  return false;
+}
 
 bool HasCommandLineFlag(const wchar_t* flag) {
   int argc = 0;
@@ -57,51 +264,96 @@ bool ResolveExecutablePath(std::wstring* out_path) {
   }
 }
 
-// Verifies the bundled Rust FFI DLL loads from the runner directory and exports
-// a core FRB symbol before initializing COM or creating any Win32 window.
-int RunHeadlessSelfTest() {
+// Opens `rust_lib_s3nomi_app.dll` with `FILE_SHARE_READ | FILE_FLAG_OPEN_REPARSE_POINT`
+// (rejecting NTFS symlinks/junctions and holding a kernel write-deny share lock across
+// Authenticode verification and `LoadLibraryExW`), verifies `frb_get_rust_content_hash`,
+// and either keeps the module pinned in memory for Dart FFI (`keep_loaded = true`) or
+// unloads cleanly for `--s3nomi-self-test` (`keep_loaded = false`).
+bool LoadAndVerifyBundledRustDll(bool keep_loaded,
+                                 std::wstring* out_dll_path,
+                                 std::int32_t* out_content_hash) {
   std::wstring exe_path;
   if (!ResolveExecutablePath(&exe_path)) {
-    return EXIT_FAILURE;
+    return false;
   }
   const std::size_t slash = exe_path.find_last_of(L"\\/");
   if (slash == std::wstring::npos) {
     std::fwprintf(stderr,
-                  L"s3nomi self-test failed: invalid executable path '%ls'\n",
+                  L"s3nomi loader failed: invalid executable path '%ls'\n",
                   exe_path.c_str());
-    return EXIT_FAILURE;
+    return false;
   }
   const std::wstring exe_dir = exe_path.substr(0, slash);
   const std::wstring dll_path = exe_dir + L"\\rust_lib_s3nomi_app.dll";
 
-  const DWORD attrs = ::GetFileAttributesW(dll_path.c_str());
-  if (attrs == INVALID_FILE_ATTRIBUTES ||
-      (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+  ScopedWinHandle locked_dll(::CreateFileW(
+      dll_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+  if (!locked_dll.valid()) {
     std::fwprintf(
         stderr,
-        L"s3nomi self-test failed: missing bundled Rust FFI DLL at '%ls'\n",
-        dll_path.c_str());
-    return EXIT_FAILURE;
+        L"s3nomi loader failed: CreateFileW('%ls') error %lu\n",
+        dll_path.c_str(), ::GetLastError());
+    return false;
+  }
+
+  BY_HANDLE_FILE_INFORMATION file_info{};
+  if (!::GetFileInformationByHandle(locked_dll.get(), &file_info)) {
+    std::fwprintf(
+        stderr,
+        L"s3nomi loader failed: GetFileInformationByHandle('%ls') error %lu\n",
+        dll_path.c_str(), ::GetLastError());
+    return false;
+  }
+  if ((file_info.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+    std::fwprintf(
+        stderr,
+        L"s3nomi loader failed: '%ls' is a directory or NTFS reparse point (attrs=0x%lx)\n",
+        dll_path.c_str(), file_info.dwFileAttributes);
+    return false;
+  }
+  if (file_info.nFileSizeHigh == 0 && file_info.nFileSizeLow == 0) {
+    std::fwprintf(stderr,
+                  L"s3nomi loader failed: '%ls' is empty\n",
+                  dll_path.c_str());
+    return false;
+  }
+
+  const bool require_authenticode =
+      IsWin32EnvTruthy(L"S3NOMI_REQUIRE_SIGNED_LIBS") ||
+      IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_AUTHENTICODE");
+  LONG trust_status = ERROR_SUCCESS;
+  if (!VerifyDllAuthenticodeWithLockedHandle(
+          dll_path, locked_dll.get(), require_authenticode, &trust_status)) {
+    std::fwprintf(
+        stderr,
+        L"s3nomi loader failed: Authenticode verification rejected '%ls' (status=0x%08lx)\n",
+        dll_path.c_str(), static_cast<unsigned long>(trust_status));
+    return false;
   }
 
   HMODULE module = ::LoadLibraryExW(
-      dll_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+      dll_path.c_str(), nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  // Safe to release the explicit file lock once mapped into the process address space.
+  locked_dll.reset();
   if (module == nullptr) {
     std::fwprintf(
         stderr,
-        L"s3nomi self-test failed: LoadLibraryExW('%ls') error %lu\n",
+        L"s3nomi loader failed: LoadLibraryExW('%ls') error %lu\n",
         dll_path.c_str(), ::GetLastError());
-    return EXIT_FAILURE;
+    return false;
   }
 
   FARPROC proc = ::GetProcAddress(module, "frb_get_rust_content_hash");
   if (proc == nullptr) {
     std::fwprintf(
         stderr,
-        L"s3nomi self-test failed: missing frb_get_rust_content_hash in '%ls' (error %lu)\n",
+        L"s3nomi loader failed: missing frb_get_rust_content_hash in '%ls' (error %lu)\n",
         dll_path.c_str(), ::GetLastError());
     ::FreeLibrary(module);
-    return EXIT_FAILURE;
+    return false;
   }
 
   using FrbContentHashFn = std::int32_t (*)();
@@ -111,15 +363,57 @@ int RunHeadlessSelfTest() {
   std::memcpy(&content_hash_fn, &proc, sizeof(content_hash_fn));
   const std::int32_t content_hash = content_hash_fn();
 
-  if (!::FreeLibrary(module)) {
-    std::fwprintf(stderr,
-                  L"s3nomi self-test failed: FreeLibrary('%ls') error %lu\n",
-                  dll_path.c_str(), ::GetLastError());
+  if (!keep_loaded) {
+    if (!::FreeLibrary(module)) {
+      std::fwprintf(stderr,
+                    L"s3nomi self-test failed: FreeLibrary('%ls') error %lu\n",
+                    dll_path.c_str(), ::GetLastError());
+      return false;
+    }
+  }
+
+  if (out_dll_path != nullptr) {
+    *out_dll_path = dll_path;
+  }
+  if (out_content_hash != nullptr) {
+    *out_content_hash = content_hash;
+  }
+  return true;
+}
+
+int RunHeadlessSelfTest(bool dll_hardening_ok,
+                        const wchar_t* hardening_failed_step,
+                        DWORD hardening_failed_error) {
+  if (!dll_hardening_ok) {
+    std::fwprintf(
+        stderr,
+        L"s3nomi self-test failed: %ls failed (%lu)\n",
+        hardening_failed_step != nullptr ? hardening_failed_step : L"hardening",
+        hardening_failed_error);
     return EXIT_FAILURE;
   }
 
-  std::fwprintf(stdout, L"s3nomi self-test ok: %ls (frb_hash=%d)\n",
-                dll_path.c_str(), static_cast<int>(content_hash));
+  const wchar_t* failed_check = nullptr;
+  DWORD failed_check_err = ERROR_SUCCESS;
+  if (!VerifyActiveProcessMitigations(&failed_check, &failed_check_err)) {
+    std::fwprintf(
+        stderr,
+        L"s3nomi self-test failed: mitigation check %ls failed (%lu)\n",
+        failed_check != nullptr ? failed_check : L"unknown",
+        failed_check_err);
+    return EXIT_FAILURE;
+  }
+
+  std::wstring dll_path;
+  std::int32_t content_hash = 0;
+  if (!LoadAndVerifyBundledRustDll(false, &dll_path, &content_hash)) {
+    return EXIT_FAILURE;
+  }
+
+  std::fwprintf(
+      stdout,
+      L"s3nomi self-test ok: %ls (frb_hash=%d, mitigations=ok, image_load_policy=strict)\n",
+      dll_path.c_str(), static_cast<int>(content_hash));
   return EXIT_SUCCESS;
 }
 
@@ -127,6 +421,11 @@ int RunHeadlessSelfTest() {
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  DWORD hardening_failed_error = ERROR_SUCCESS;
+  const wchar_t* hardening_failed_step = nullptr;
+  const bool dll_hardening_ok =
+      HardenProcessDllLoading(&hardening_failed_error, &hardening_failed_step);
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
@@ -134,7 +433,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   if (HasCommandLineFlag(L"--s3nomi-self-test")) {
-    return RunHeadlessSelfTest();
+    return RunHeadlessSelfTest(dll_hardening_ok, hardening_failed_step,
+                               hardening_failed_error);
+  }
+
+  if (!dll_hardening_ok) {
+    std::fwprintf(
+        stderr,
+        L"s3nomi security error: %ls failed (%lu)\n",
+        hardening_failed_step != nullptr ? hardening_failed_step : L"hardening",
+        hardening_failed_error);
+    return EXIT_FAILURE;
+  }
+
+  if (!LoadAndVerifyBundledRustDll(true, nullptr, nullptr)) {
+    return EXIT_FAILURE;
   }
 
   // Initialize COM, so that it is available for use in the library and/or

@@ -1,0 +1,869 @@
+use super::*;
+use crate::api::client::config::{
+    compiled_release_attestation_info, export_persisted_updater_max_seq,
+    restore_persisted_updater_max_seq, ConnectionConfig, UpdateWitnessDisposition,
+};
+use crate::api::client::session::S3nomiSession;
+use crate::errors::S3nomiErrorCode;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use fips204::ml_dsa_65;
+use fips204::traits::{KeyGen, SerDes};
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Mutex;
+use zeroize::Zeroizing;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
+
+static PERSISTED_SEQ_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn generate_test_root_keys() -> (
+    ReleaseRootPubkey,
+    Zeroizing<[u8; 32]>,
+    Zeroizing<[u8; ML_DSA_65_PRIVKEY_LEN]>,
+) {
+    let mut ed_seed = Zeroizing::new([0u8; 32]);
+    aws_lc_rs::rand::fill(&mut ed_seed[..]).expect("ed25519 csprng");
+    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..]).expect("ed25519 keypair");
+    let mut ed_pk = [0u8; ED25519_PUBKEY_LEN];
+    ed_pk.copy_from_slice(ed_pair.public_key().as_ref());
+
+    let (ml_pk_obj, ml_sk_obj) = ml_dsa_65::KG::try_keygen().expect("ml-dsa-65 keygen");
+    let root = ReleaseRootPubkey {
+        ed25519_pubkey: ed_pk,
+        ml_dsa_65_pubkey: ml_pk_obj.into_bytes(),
+    };
+    (root, ed_seed, Zeroizing::new(ml_sk_obj.into_bytes()))
+}
+
+fn digest_target_entry(
+    filename: &str,
+    archive_bytes: &[u8],
+    inner_binary_rel_path: Option<&str>,
+    inner_binary_bytes: Option<&[u8]>,
+) -> ReleaseTargetEntry {
+    let sha_hex = hex::encode(Sha256::digest(archive_bytes));
+    let b3_hex = hex::encode(blake3::hash(archive_bytes).as_bytes());
+    let inner_b3_hex = inner_binary_bytes.map(|b| hex::encode(blake3::hash(b).as_bytes()));
+    ReleaseTargetEntry {
+        filename: filename.to_string(),
+        sha256: sha_hex,
+        blake3: b3_hex,
+        size: archive_bytes.len() as u64,
+        inner_binary_rel_path: inner_binary_rel_path.map(ToString::to_string),
+        inner_binary_blake3: inner_b3_hex,
+    }
+}
+
+fn build_sample_tar_gz(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let gz_buf = Vec::new();
+    let enc = GzEncoder::new(gz_buf, Compression::default());
+    let mut builder = tar::Builder::new(enc);
+    for &(rel_path, content, mode) in files {
+        let mut hdr = tar::Header::new_ustar();
+        hdr.set_size(content.len() as u64);
+        hdr.set_mode(mode);
+        hdr.set_entry_type(tar::EntryType::Regular);
+        hdr.set_cksum();
+        builder
+            .append_data(&mut hdr, rel_path, content)
+            .expect("append tar entry");
+    }
+    let enc = builder.into_inner().expect("finish tar");
+    enc.finish().expect("finish gzip")
+}
+
+fn build_sample_zip(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let buf = std::io::Cursor::new(Vec::new());
+    let mut zw = ZipWriter::new(buf);
+    for &(rel_path, content, mode) in files {
+        let opts = SimpleFileOptions::default().unix_permissions(mode);
+        zw.start_file(rel_path, opts).expect("start zip file");
+        zw.write_all(content).expect("write zip entry");
+    }
+    zw.finish().expect("finish zip").into_inner()
+}
+
+fn build_sample_unsigned_manifest(
+    seq: u64,
+    min_allowed_seq: u64,
+    issued_at_unix: u64,
+    expires_at_unix: u64,
+    target_key: &str,
+    entry: ReleaseTargetEntry,
+) -> UnsignedReleaseManifestV1 {
+    let mut targets = BTreeMap::new();
+    targets.insert(target_key.to_string(), entry);
+    let mut web_assets = BTreeMap::new();
+    web_assets.insert(
+        "index.html".to_string(),
+        ReleaseAssetDigest {
+            sha256: hex::encode(Sha256::digest(b"<html>s3nomi</html>")),
+            blake3: hex::encode(blake3::hash(b"<html>s3nomi</html>").as_bytes()),
+            size: 19,
+        },
+    );
+    UnsignedReleaseManifestV1 {
+        schema: RELEASE_MANIFEST_SCHEMA_V1.to_string(),
+        version: format!("0.{seq}.0"),
+        monotonic_seq: seq,
+        min_allowed_seq,
+        issued_at_unix,
+        expires_at_unix,
+        targets,
+        web_assets: Some(web_assets),
+    }
+}
+
+fn unique_test_staging_dir(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "s3nomi_updater_test_{tag}_{}_{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn test_compiled_attestation_info_and_persisted_seq_monotonicity() {
+    let _lock = PERSISTED_SEQ_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    reset_persisted_updater_max_seq_for_test(0);
+
+    let info = compiled_release_attestation_info();
+    assert!(info.updater_supported);
+    assert_eq!(info.compiled_monotonic_seq, COMPILED_MONOTONIC_SEQ);
+    assert_eq!(info.compiled_version, COMPILED_APP_VERSION);
+    assert_eq!(
+        info.root_composite_blake3_hex,
+        RELEASE_ROOT_PUBKEY.composite_blake3_hex()
+    );
+    assert_eq!(
+        info.autonomi_pointer_address_hex,
+        RELEASE_ROOT_PUBKEY.autonomi_pointer_address_hex()
+    );
+    assert_eq!(info.default_manifest_url, DEFAULT_RELEASE_MANIFEST_URL);
+    assert_eq!(info.codeberg_mirror_url, CODEBERG_RELEASES_MIRROR_URL);
+
+    assert_eq!(export_persisted_updater_max_seq(), 0);
+    assert_eq!(restore_persisted_updater_max_seq(5), 5);
+    assert_eq!(restore_persisted_updater_max_seq(2), 5);
+    assert_eq!(export_persisted_updater_max_seq(), 5);
+
+    reset_persisted_updater_max_seq_for_test(0);
+}
+
+#[test]
+fn test_manifest_2of2_signatures_and_tamper_rejection() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let bin_bytes = b"#!/bin/sh\necho s3nomi-v2\n";
+    let archive_bytes = build_sample_tar_gz(&[("bin/s3nomi_app", bin_bytes, 0o755)]);
+    let entry = digest_target_entry(
+        "s3nomi-linux-x86_64.tar.gz",
+        &archive_bytes,
+        Some("bin/s3nomi_app"),
+        Some(bin_bytes),
+    );
+    let unsigned = build_sample_unsigned_manifest(
+        2,
+        1,
+        1_750_000_000,
+        1_750_000_000 + 30 * 86_400,
+        current_platform_target_key(),
+        entry,
+    );
+    let (signed, raw_bytes, manifest_b3) =
+        sign_release_manifest_v1(unsigned, &ed_seed, &ml_sk).expect("sign manifest");
+
+    let verified =
+        verify_release_manifest_bytes_with_root(&raw_bytes, &root, 0, 1_750_000_100, true)
+            .expect("valid manifest must pass");
+    assert_eq!(verified.manifest_blake3, manifest_b3);
+    assert!(verified.update_available);
+    assert!(!verified.current_epoch_revoked);
+    assert_eq!(verified.stale_manifest_warning, None);
+
+    // Fails closed against compiled production root key.
+    assert_eq!(
+        verify_release_manifest_bytes(&raw_bytes, 0, 1_750_000_100, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+
+    // Corrupted Ed25519 signature fails even when ML-DSA-65 is valid.
+    let mut bad_ed = signed.clone();
+    bad_ed.ed25519_sig = "aa".repeat(ED25519_SIG_LEN);
+    let bad_ed_raw = serde_json::to_vec(&bad_ed).expect("json");
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&bad_ed_raw, &root, 0, 1_750_000_100, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+
+    // Corrupted ML-DSA-65 signature fails even when Ed25519 is valid.
+    let mut bad_ml = signed.clone();
+    bad_ml.ml_dsa_65_sig = "bb".repeat(ML_DSA_65_SIG_LEN);
+    let bad_ml_raw = serde_json::to_vec(&bad_ml).expect("json");
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&bad_ml_raw, &root, 0, 1_750_000_100, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+
+    // Post-signing field tampering fails signature check.
+    let mut tampered = signed;
+    tampered.version = "9.9.9-pwned".to_string();
+    let tampered_raw = serde_json::to_vec(&tampered).expect("json");
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&tampered_raw, &root, 0, 1_750_000_100, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+
+    // Oversized manifest > 64 KiB fails.
+    let oversized = vec![b' '; MAX_RELEASE_MANIFEST_JSON_BYTES + 1];
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&oversized, &root, 0, 1_750_000_100, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+}
+
+#[test]
+fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let dummy_bin = b"binary";
+    let archive = build_sample_tar_gz(&[("s3nomi", dummy_bin, 0o755)]);
+    let entry = digest_target_entry("s3nomi.tar.gz", &archive, Some("s3nomi"), Some(dummy_bin));
+
+    let issued = 1_750_000_000u64;
+    let expires = issued + 120 * 86_400;
+
+    // seq = 1 (equal to COMPILED_MONOTONIC_SEQ = 1)
+    let (_, raw_seq1, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(1, 1, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign seq1");
+    let passive_seq1 =
+        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, false)
+            .expect("passive seq1 is up-to-date");
+    assert!(!passive_seq1.update_available);
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, true)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+
+    // seq = 0 (< COMPILED_MONOTONIC_SEQ) rejected even in passive mode.
+    let (_, raw_seq0, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(0, 0, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign seq0");
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&raw_seq0, &root, 0, issued + 10, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+
+    // seq = 4 (< persisted_max_seen_seq = 5) rejected.
+    let (_, raw_seq4, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(4, 2, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign seq4");
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&raw_seq4, &root, 5, issued + 10, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+
+    // seq = 5 (== persisted_max_seen_seq = 5 while COMPILED_MONOTONIC_SEQ = 1):
+    // repeating a read-only update check MUST still report `update_available == true` and allow
+    // staging `seq = 5` (no self-poisoning lockout), while flagging `min_allowed_seq = 3` revoked epoch.
+    let (_, raw_seq5, seq5_b3) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            5,
+            3,
+            issued,
+            expires,
+            TARGET_LINUX_X86_64,
+            entry.clone(),
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign seq5");
+    let passive_seq5 =
+        verify_release_manifest_bytes_with_root(&raw_seq5, &root, 5, issued + 10, false)
+            .expect("passive seq5");
+    assert!(passive_seq5.update_available);
+    assert!(passive_seq5.current_epoch_revoked);
+    assert_eq!(passive_seq5.stale_manifest_warning, None);
+    assert_eq!(passive_seq5.next_persisted_max_seen_seq, 5);
+    let staged_seq5 =
+        verify_release_manifest_bytes_with_root(&raw_seq5, &root, 5, issued + 10, true)
+            .expect("staging unapplied seq5 after passive check must succeed");
+    assert!(staged_seq5.update_available);
+
+    // Multi-check transport flow: Check #1 advances persisted floor from 0 -> 5, Check #2 with
+    // persisted floor 5 still reports `update_available == true`, and subsequent rollback to seq=4 fails.
+    let pointer_seq5_bytes =
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 5, seq5_b3)
+            .expect("mint seq5 witness");
+    let pointer_seq5 =
+        ant_protocol::pointer::Pointer::from_bytes(&pointer_seq5_bytes).expect("seq5 ptr");
+    let check1 = check_for_app_updates_with_transport(
+        "https://releases.s3nomi.net/latest.json",
+        &root,
+        0,
+        issued + 10,
+        false,
+        true,
+        |_| Ok(raw_seq5.clone()),
+        |_| UpdateWitnessFetchResult::Pointer(pointer_seq5.clone()),
+    )
+    .expect("check1");
+    assert!(check1.verified.update_available);
+    assert_eq!(check1.verified.next_persisted_max_seen_seq, 5);
+
+    let check2 = check_for_app_updates_with_transport(
+        "https://releases.s3nomi.net/latest.json",
+        &root,
+        check1.verified.next_persisted_max_seen_seq,
+        issued + 20,
+        false,
+        true,
+        |_| Ok(raw_seq5.clone()),
+        |_| UpdateWitnessFetchResult::Pointer(pointer_seq5),
+    )
+    .expect("check2");
+    assert!(check2.verified.update_available);
+    assert_eq!(check2.verified.next_persisted_max_seen_seq, 5);
+
+    // Injecting unknown JSON fields into signed manifest or target entry must fail closed (`deny_unknown_fields`).
+    let mut manifest_json: serde_json::Value =
+        serde_json::from_slice(&raw_seq5).expect("parse seq5 json");
+    manifest_json
+        .as_object_mut()
+        .expect("manifest obj")
+        .insert("injected_field".to_string(), serde_json::json!("evil"));
+    let tampered_unknown_root = serde_json::to_vec(&manifest_json).expect("serialize");
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&tampered_unknown_root, &root, 0, issued + 10, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+
+    let mut target_unknown_json: serde_json::Value =
+        serde_json::from_slice(&raw_seq5).expect("parse seq5 json");
+    target_unknown_json["targets"][TARGET_LINUX_X86_64]
+        .as_object_mut()
+        .expect("target obj")
+        .insert("extra_target_key".to_string(), serde_json::json!(123));
+    let tampered_unknown_target = serde_json::to_vec(&target_unknown_json).expect("serialize");
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(
+            &tampered_unknown_target,
+            &root,
+            0,
+            issued + 10,
+            false
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+
+    // seq = 1 (== COMPILED_MONOTONIC_SEQ = 1) passive check reports update_available = false and
+    // rejects staging (`require_strictly_newer = true` and `stage_and_extract_verified_update_bytes`).
+    let (_, raw_seq1, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(1, 1, issued, expires, TARGET_LINUX_X86_64, entry),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign seq1");
+    let passive_seq1 =
+        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, false)
+            .expect("passive seq1");
+    assert!(!passive_seq1.update_available);
+    assert_eq!(
+        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, true)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+    let tmp_stage = unique_test_staging_dir("reject_seq1_stage");
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &archive,
+            &passive_seq1,
+            TARGET_LINUX_X86_64,
+            &tmp_stage,
+            None,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+    let _ = std::fs::remove_dir_all(&tmp_stage);
+
+    // Anti-freeze: > 90 days since issued_at triggers exact stale warning even before expires_at.
+    let stale_after_91d =
+        verify_release_manifest_bytes_with_root(&raw_seq5, &root, 0, issued + 91 * 86_400, false)
+            .expect("stale check");
+    assert_eq!(
+        stale_after_91d.stale_manifest_warning.as_deref(),
+        Some(RELEASE_MANIFEST_STALE_WARNING)
+    );
+
+    // Anti-freeze: past expires_at_unix triggers stale warning.
+    let expired = verify_release_manifest_bytes_with_root(&raw_seq5, &root, 0, expires + 1, false)
+        .expect("expired check");
+    assert_eq!(
+        expired.stale_manifest_warning.as_deref(),
+        Some(RELEASE_MANIFEST_STALE_WARNING)
+    );
+}
+
+#[test]
+fn test_autonomi_pointer_witness_mint_verify_equivocation_and_dispositions() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let (other_root, _, other_ml_sk) = generate_test_root_keys();
+
+    let dummy_bin = b"binary-v3";
+    let archive = build_sample_tar_gz(&[("s3nomi", dummy_bin, 0o755)]);
+    let entry = digest_target_entry("s3nomi.tar.gz", &archive, Some("s3nomi"), Some(dummy_bin));
+    let issued = 1_750_000_000u64;
+    let (_, raw_manifest, manifest_b3) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            3,
+            1,
+            issued,
+            issued + 30 * 86_400,
+            current_platform_target_key(),
+            entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign manifest");
+
+    let witness_bytes =
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 3, manifest_b3)
+            .expect("mint pointer witness");
+    verify_autonomi_release_pointer_witness_bytes(&witness_bytes, &root, 3, manifest_b3)
+        .expect("valid witness verifies");
+
+    // Wrong key fails.
+    let wrong_witness = mint_autonomi_release_pointer_witness(
+        &other_ml_sk,
+        &other_root.ml_dsa_65_pubkey,
+        3,
+        manifest_b3,
+    )
+    .expect("mint other witness");
+    assert_eq!(
+        verify_autonomi_release_pointer_witness_bytes(&wrong_witness, &root, 3, manifest_b3)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateWitnessMismatch
+    );
+
+    // Witness pointing at newer counter than HTTP manifest -> CDN freeze/rollback attack!
+    let newer_witness =
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 4, manifest_b3)
+            .expect("mint seq4 witness");
+    assert_eq!(
+        verify_autonomi_release_pointer_witness_bytes(&newer_witness, &root, 3, manifest_b3)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+
+    // Witness pointing at different manifest hash at same seq -> CDN equivocation!
+    let mut alt_b3 = manifest_b3;
+    alt_b3[0] ^= 0x5A;
+    let equivocating_witness =
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 3, alt_b3)
+            .expect("mint equivocating witness");
+    assert_eq!(
+        verify_autonomi_release_pointer_witness_bytes(&equivocating_witness, &root, 3, manifest_b3)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateWitnessMismatch
+    );
+
+    // Full check_for_app_updates_with_transport witness disposition coverage:
+    let valid_ptr = ant_protocol::pointer::Pointer::from_bytes(&witness_bytes).expect("ptr");
+
+    let ok_p2p = check_for_app_updates_with_transport(
+        "https://releases.s3nomi.net/latest.json",
+        &root,
+        0,
+        issued + 60,
+        false,
+        true,
+        |_| Ok(raw_manifest.clone()),
+        |_| UpdateWitnessFetchResult::Pointer(valid_ptr.clone()),
+    )
+    .expect("p2p verified");
+    assert_eq!(ok_p2p.witness_disposition, WitnessDisposition::VerifiedP2p);
+    assert!(ok_p2p.verified.update_available);
+
+    let skipped_proxy = check_for_app_updates_with_transport(
+        "https://releases.s3nomi.net/latest.json",
+        &root,
+        0,
+        issued + 60,
+        true,
+        false,
+        |_| Ok(raw_manifest.clone()),
+        |_| panic!("must not dial UDP when privacy_proxy_read is true"),
+    )
+    .expect("privacy proxy skips UDP");
+    assert_eq!(
+        skipped_proxy.witness_disposition,
+        WitnessDisposition::SkippedPrivacyProxy
+    );
+
+    let no_udp_soft = check_for_app_updates_with_transport(
+        "https://releases.s3nomi.net/latest.json",
+        &root,
+        0,
+        issued + 60,
+        false,
+        false,
+        |_| Ok(raw_manifest.clone()),
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("non-strict allows UnverifiedNoUdp");
+    assert_eq!(
+        no_udp_soft.witness_disposition,
+        WitnessDisposition::UnverifiedNoUdp
+    );
+
+    let no_udp_strict = check_for_app_updates_with_transport(
+        "https://releases.s3nomi.net/latest.json",
+        &root,
+        0,
+        issued + 60,
+        false,
+        true,
+        |_| Ok(raw_manifest.clone()),
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .unwrap_err();
+    assert_eq!(no_udp_strict.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+
+    // Even when require_p2p_witness == false, a mismatched returned Pointer MUST fail closed!
+    let equiv_ptr =
+        ant_protocol::pointer::Pointer::from_bytes(&equivocating_witness).expect("equiv ptr");
+    let equiv_err = check_for_app_updates_with_transport(
+        "https://releases.s3nomi.net/latest.json",
+        &root,
+        0,
+        issued + 60,
+        false,
+        false,
+        |_| Ok(raw_manifest),
+        |_| UpdateWitnessFetchResult::Pointer(equiv_ptr),
+    )
+    .unwrap_err();
+    assert_eq!(equiv_err.code, S3nomiErrorCode::UpdateWitnessMismatch);
+
+    // UpdateWitnessDisposition conversion sanity
+    assert_eq!(
+        UpdateWitnessDisposition::from(WitnessDisposition::VerifiedP2p),
+        UpdateWitnessDisposition::VerifiedP2p
+    );
+}
+
+#[test]
+fn test_manifest_url_ssrf_redirect_blocking_and_session_check_for_updates() {
+    // Reject non-HTTPS non-loopback, IMDS, userinfo, fragment.
+    assert_eq!(
+        validate_manifest_fetch_url("http://releases.s3nomi.net/latest.json")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::InsecureEndpoint
+    );
+    assert_eq!(
+        validate_manifest_fetch_url("http://169.254.169.254/latest.json")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::InvalidEndpoint
+    );
+    assert_eq!(
+        validate_manifest_fetch_url("https://user:pass@releases.s3nomi.net/latest.json")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::InvalidEndpoint
+    );
+    assert_eq!(
+        validate_manifest_fetch_url("https://releases.s3nomi.net/latest.json#frag")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::InvalidEndpoint
+    );
+
+    // Mock HTTP 302 redirect server must be rejected (Policy::none() + status 3xx guard).
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect mock");
+    let redirect_port = redirect_listener.local_addr().expect("addr").port();
+    let redirect_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = redirect_listener.accept() {
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let session = S3nomiSession::new(ConnectionConfig::default_config());
+    let redirect_err = session
+        .check_for_updates(Some(format!(
+            "http://127.0.0.1:{redirect_port}/latest.json"
+        )))
+        .unwrap_err();
+    assert_eq!(redirect_err.code, S3nomiErrorCode::InvalidEndpoint);
+    let _ = redirect_thread.join();
+
+    // Mock HTTP server serving a test-signed manifest fails closed against compiled RELEASE_ROOT_PUBKEY.
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let _ = root;
+    let bin = b"app";
+    let archive = build_sample_tar_gz(&[("s3nomi", bin, 0o755)]);
+    let entry = digest_target_entry("s3nomi.tar.gz", &archive, Some("s3nomi"), Some(bin));
+    let (_, raw_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            2,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 86_400,
+            current_platform_target_key(),
+            entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign");
+
+    let manifest_listener = TcpListener::bind("127.0.0.1:0").expect("bind manifest mock");
+    let manifest_port = manifest_listener.local_addr().expect("addr").port();
+    let manifest_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = manifest_listener.accept() {
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                raw_manifest.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.write_all(&raw_manifest);
+        }
+    });
+    let sig_err = session
+        .check_for_updates(Some(format!(
+            "http://127.0.0.1:{manifest_port}/latest.json"
+        )))
+        .unwrap_err();
+    assert_eq!(sig_err.code, S3nomiErrorCode::UpdateSignatureInvalid);
+    let _ = manifest_thread.join();
+}
+
+#[test]
+fn test_stage_and_extract_valid_tar_gz_and_zip_and_reject_tampered_payloads() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let bin_bytes = b"#!/bin/sh\necho verified-binary\n";
+    let readme_bytes = b"S3nomi release notes\n";
+
+    // 1. Valid .tar.gz roundtrip
+    let tar_bytes = build_sample_tar_gz(&[
+        ("bin/s3nomi_app", bin_bytes, 0o755),
+        ("README.txt", readme_bytes, 0o644),
+    ]);
+    let tar_entry = digest_target_entry(
+        "s3nomi-linux-x86_64.tar.gz",
+        &tar_bytes,
+        Some("bin/s3nomi_app"),
+        Some(bin_bytes),
+    );
+    let (_, raw_tar_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            2,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_LINUX_X86_64,
+            tar_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign tar manifest");
+    let verified_tar =
+        verify_release_manifest_bytes_with_root(&raw_tar_manifest, &root, 0, 1_750_000_100, true)
+            .expect("verify tar manifest");
+
+    let staging_root = unique_test_staging_dir("valid_tar_zip");
+    let tar_bundle = stage_and_extract_verified_update_bytes(
+        &tar_bytes,
+        &verified_tar,
+        TARGET_LINUX_X86_64,
+        &staging_root,
+        Some(&["bin/s3nomi_app", "README.txt"]),
+    )
+    .expect("valid tar.gz extraction must succeed");
+    assert_eq!(tar_bundle.extracted_files.len(), 2);
+    let extracted_bin = tar_bundle.inner_binary_path.as_ref().expect("inner bin");
+    assert_eq!(std::fs::read(extracted_bin).expect("read bin"), bin_bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dir_mode = std::fs::symlink_metadata(&tar_bundle.staging_dir)
+            .expect("stat staging")
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let bin_mode = std::fs::symlink_metadata(extracted_bin)
+            .expect("stat bin")
+            .mode()
+            & 0o777;
+        assert_eq!(bin_mode, 0o700);
+    }
+
+    // Tampered archive bytes fail with UpdateArchiveTampered.
+    let mut bad_tar = tar_bytes.clone();
+    bad_tar[0] ^= 0x01;
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &bad_tar,
+            &verified_tar,
+            TARGET_LINUX_X86_64,
+            &staging_root,
+            None,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Allowlist rejects unmanifested extra file.
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &tar_bytes,
+            &verified_tar,
+            TARGET_LINUX_X86_64,
+            &staging_root,
+            Some(&["bin/s3nomi_app"]),
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // 2. Valid .zip roundtrip
+    let zip_bytes = build_sample_zip(&[
+        ("bin/s3nomi_app.exe", bin_bytes, 0o755),
+        ("LICENSE.txt", readme_bytes, 0o644),
+    ]);
+    let zip_entry = digest_target_entry(
+        "s3nomi-windows-x86_64.zip",
+        &zip_bytes,
+        Some("bin/s3nomi_app.exe"),
+        Some(bin_bytes),
+    );
+    let (_, raw_zip_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            3,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_WINDOWS_X86_64,
+            zip_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign zip manifest");
+    let verified_zip =
+        verify_release_manifest_bytes_with_root(&raw_zip_manifest, &root, 0, 1_750_000_100, true)
+            .expect("verify zip manifest");
+
+    let zip_bundle = stage_and_extract_verified_update_bytes(
+        &zip_bytes,
+        &verified_zip,
+        TARGET_WINDOWS_X86_64,
+        &staging_root,
+        Some(&["bin/s3nomi_app.exe", "LICENSE.txt"]),
+    )
+    .expect("valid zip extraction must succeed");
+    assert_eq!(zip_bundle.extracted_files.len(), 2);
+    assert_eq!(
+        std::fs::read(zip_bundle.inner_binary_path.as_ref().expect("zip bin")).expect("read"),
+        bin_bytes
+    );
+
+    // 3. Mismatched inner_binary_blake3 fails with UpdateArchiveTampered.
+    let mut bad_inner_entry = digest_target_entry(
+        "s3nomi-linux-x86_64.tar.gz",
+        &tar_bytes,
+        Some("bin/s3nomi_app"),
+        Some(b"wrong-inner-binary-contents"),
+    );
+    bad_inner_entry.inner_binary_blake3 = Some(hex::encode(
+        blake3::hash(b"wrong-inner-binary-contents").as_bytes(),
+    ));
+    let (_, raw_bad_inner, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            4,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_LINUX_X86_64,
+            bad_inner_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign");
+    let verified_bad_inner =
+        verify_release_manifest_bytes_with_root(&raw_bad_inner, &root, 0, 1_750_000_100, true)
+            .expect("verify");
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &tar_bytes,
+            &verified_bad_inner,
+            TARGET_LINUX_X86_64,
+            &staging_root,
+            None,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    let _ = std::fs::remove_dir_all(&staging_root);
+}

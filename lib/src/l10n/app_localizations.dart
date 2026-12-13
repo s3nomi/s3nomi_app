@@ -3812,6 +3812,132 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Dismiss'**
   String get dismissErrorTooltip;
+
+  /// Error summary when a signed release manifest or P2P witness violates monotonic anti-rollback sequence guards.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: Software update rejected because its sequence number regressed below your device\'s verified release floor.'**
+  String get errorUpdateRollbackRejected;
+
+  /// Error summary when a release manifest fails dual classical and post-quantum signature verification.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: Software update release manifest failed mandatory 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 signature verification.'**
+  String get errorUpdateSignatureInvalid;
+
+  /// Error summary when the decentralized Autonomi ML-DSA-65 Pointer witness conflicts with the HTTPS release manifest.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: Autonomi ML-DSA-65 Pointer witness mismatched or forked against the HTTPS release manifest (possible CDN equivocation).'**
+  String get errorUpdateWitnessMismatch;
+
+  /// Error summary when a staged update archive or extracted binary fails BLAKE3, ZipSlip, or symlink validation.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: Staged update archive or extracted binary failed integrity digest, path traversal, or link checks.'**
+  String get errorUpdateArchiveTampered;
+
+  /// Settings section heading for offline-root release attestation and manual update checks.
+  ///
+  /// In en, this message translates to:
+  /// **'Software Updates & Post-Quantum Release Attestation'**
+  String get softwareUpdatesSectionTitle;
+
+  /// Label displaying the compiled-in application version and monotonic release sequence number.
+  ///
+  /// In en, this message translates to:
+  /// **'Compiled release: v{version} (seq {seq})'**
+  String compiledReleaseVersionSeqLabel(String version, String seq);
+
+  /// Label displaying the truncated composite BLAKE3 fingerprint of the compiled-in offline signing root.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline root BLAKE3: {fingerprint}'**
+  String releaseRootFingerprintLabel(String fingerprint);
+
+  /// Security note explaining offline dual-signature verification and no silent automatic updates.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified with 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 offline root; updates never auto-install without your explicit confirmation.'**
+  String get updatesRequireUserConfirmationNote;
+
+  /// Notice shown in Settings on Web builds directing operators to s3nomi-cli audit-web instead of native self-update.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser Web/WASM builds are attested at origin (v{version}). Audit deployed assets via s3nomi-cli audit-web; native binary self-updates are not used on Web.'**
+  String webOriginAttestedUpdateNotice(String version);
+
+  /// Primary button label triggering a verified release manifest and P2P witness check.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for Updates'**
+  String get checkForUpdatesButton;
+
+  /// Button label displayed while a software update check is in flight.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking for Updates...'**
+  String get checkingForUpdatesButton;
+
+  /// Verified update check headline shown when the running binary matches or exceeds the latest release.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date (v{version})'**
+  String updateUpToDateTitle(String version);
+
+  /// Verified update check headline shown when a strictly newer dual-signed release is available.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified Update Available: v{version}'**
+  String updateAvailableTitle(String version);
+
+  /// Line displaying the verified manifest monotonic sequence number and minimum allowed epoch sequence.
+  ///
+  /// In en, this message translates to:
+  /// **'Manifest sequence: {seq} (min allowed: {minSeq})'**
+  String updateManifestSeqLabel(String seq, String minSeq);
+
+  /// Line displaying the verified platform update archive filename and BLAKE3 digest.
+  ///
+  /// In en, this message translates to:
+  /// **'Target {targetName} BLAKE3: {digest}'**
+  String updateTargetBlake3Label(String targetName, String digest);
+
+  /// Badge shown when the Autonomi ML-DSA-65 Pointer witness verified over direct QUIC P2P.
+  ///
+  /// In en, this message translates to:
+  /// **'Autonomi ML-DSA-65 Pointer Witness: Verified P2P'**
+  String get updateWitnessVerifiedP2pBadge;
+
+  /// Badge shown when outbound UDP QUIC was unavailable to reach the Autonomi Pointer witness.
+  ///
+  /// In en, this message translates to:
+  /// **'Autonomi ML-DSA-65 Pointer Witness: Unverified (Outbound UDP P2P Unavailable)'**
+  String get updateWitnessUnverifiedNoUdpBadge;
+
+  /// Badge shown when the Autonomi Pointer witness check was skipped because Privacy Proxy Read is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Autonomi ML-DSA-65 Pointer Witness: Skipped (Privacy Proxy Active)'**
+  String get updateWitnessSkippedPrivacyProxyBadge;
+
+  /// High-contrast alert banner displayed when the compiled release monotonic sequence is below min_allowed_seq.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: This compiled release epoch has been revoked by the signed manifest. Upgrade immediately via a verified mirror.'**
+  String get updateCurrentEpochRevokedBanner;
+
+  /// Anti-freeze warning banner shown when the signed update manifest is older than 90 days or expired.
+  ///
+  /// In en, this message translates to:
+  /// **'Update manifest stale (>90 days) — check Codeberg ({mirrorUrl}) / Autonomi out-of-band mirrors.'**
+  String updateManifestStaleWarningBanner(String mirrorUrl);
+
+  /// Confirmation note reminding the user to review version and BLAKE3 digest before manual installation.
+  ///
+  /// In en, this message translates to:
+  /// **'Review the verified version and BLAKE3 digest above before installing manually. S3nomi never auto-installs updates silently.'**
+  String get updateManualConfirmInstallNote;
 }
 
 class _AppLocalizationsDelegate

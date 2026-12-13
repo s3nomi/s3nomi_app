@@ -1,7 +1,7 @@
 use super::config::{
     validate_bucket_name, AccountNoticeItem, AppColorPreset, AppDesignSystem,
     AppScreenLayoutPreference, AppScreenMode, AppThemeMode, BucketVaultStatus,
-    BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig,
+    BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig, UpdateCheckReport,
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
@@ -2553,6 +2553,42 @@ impl S3nomiSession {
                 archive_bytes_written: export_summary.archive_bytes_written,
                 sealed_v3: true,
             })
+        }
+    }
+
+    /// Checks for compromise-proof 2-of-2 (`Ed25519 + FIPS 204 ML-DSA-65`) signed application
+    /// updates from `manifest_url_override` (defaulting to `https://releases.s3nomi.net/latest.json`)
+    /// and cross-verifies the decentralized Autonomi `ML-DSA-65` `Pointer` witness over QUIC
+    /// unless `privacy_proxy_read` is enabled (`39.2`).
+    pub fn check_for_updates(
+        &self,
+        manifest_url_override: Option<String>,
+    ) -> Result<UpdateCheckReport, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = manifest_url_override;
+            Err(S3nomiError::internal(
+                "Native self-updater is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let privacy_proxy_read = self.read_ui_prefs().privacy_proxy_read();
+            let (custom_seeds, cancel_flag) = {
+                let inner = self.read_inner();
+                (
+                    inner.oob_state.custom_bootstrap_seeds().to_vec(),
+                    inner.vault_auth.clone_http_client().cancel_flag.clone(),
+                )
+            };
+            let outcome = crate::updater::check_for_app_updates(
+                manifest_url_override.as_deref(),
+                &custom_seeds,
+                privacy_proxy_read,
+                false,
+                Some(cancel_flag.as_ref()),
+            )?;
+            Ok(outcome.into())
         }
     }
 }

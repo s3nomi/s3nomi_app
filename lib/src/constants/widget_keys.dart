@@ -517,4 +517,25 @@ abstract final class AppKeys {
   static const Key btnExportAndMountLapsedP2pRescue = Key(
     'btn_export_and_mount_lapsed_p2p_rescue',
   );
+
+  // Compromise-Proof Self-Updater & Release Attestation (`39.2`)
+  static const Key cardSoftwareUpdatesAttestation = Key(
+    'card_software_updates_attestation',
+  );
+  static const Key textCompiledReleaseAttestation = Key(
+    'text_compiled_release_attestation',
+  );
+  static const Key btnCheckForUpdates = Key('btn_check_for_updates');
+  static const Key cardUpdateCheckResult = Key('card_update_check_result');
+  static const Key textUpdateTargetDigest = Key('text_update_target_digest');
+  static const Key badgeUpdateWitnessDisposition = Key(
+    'badge_update_witness_disposition',
+  );
+  static const Key bannerUpdateEpochRevoked = Key(
+    'banner_update_epoch_revoked',
+  );
+  static const Key bannerUpdateManifestStaleWarning = Key(
+    'banner_update_manifest_stale_warning',
+  );
+  static const Key bannerUpdateCheckError = Key('banner_update_check_error');
 }

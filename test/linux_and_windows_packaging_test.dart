@@ -548,10 +548,61 @@ void main() {
           isTrue,
         );
 
+        // Verify ELF DT_NEEDED & DT_SONAME invariants (`39.2`):
+        // 1) `s3nomi_app` must have ZERO `DT_NEEDED` entry for `librust_lib_s3nomi_app.so`
+        //    so ld-linux.so never maps it before `main()` verifies it.
+        // 2) `librust_lib_s3nomi_app.so` must advertise `(SONAME) [librust_lib_s3nomi_app.so]`
+        //    so `dlopen("/proc/self/fd/<N>", RTLD_GLOBAL | RTLD_NODELETE)` populates
+        //    Dart & worker Isolate `DynamicLibrary.open('librust_lib_s3nomi_app.so')` in memory.
+        final exeReadelf = await Process.run('readelf', <String>[
+          '-d',
+          runnerExe.path,
+        ]);
+        expect(
+          exeReadelf.exitCode,
+          equals(0),
+          reason: 'readelf -d on s3nomi_app failed: ${exeReadelf.stderr}',
+        );
+        final exeNeededLines = exeReadelf.stdout
+            .toString()
+            .split('\n')
+            .where((line) => line.contains('(NEEDED)'))
+            .toList();
+        expect(exeNeededLines, isNotEmpty);
+        expect(
+          exeNeededLines.any(
+            (line) => line.contains('librust_lib_s3nomi_app.so'),
+          ),
+          isFalse,
+          reason:
+              's3nomi_app must NOT have DT_NEEDED for librust_lib_s3nomi_app.so:\n${exeNeededLines.join('\n')}',
+        );
+
+        final soReadelf = await Process.run('readelf', <String>[
+          '-d',
+          rustLib.path,
+        ]);
+        expect(
+          soReadelf.exitCode,
+          equals(0),
+          reason:
+              'readelf -d on librust_lib_s3nomi_app.so failed: ${soReadelf.stderr}',
+        );
+        expect(
+          RegExp(
+            r'\(SONAME\)\s+Library soname:\s+\[librust_lib_s3nomi_app\.so\]',
+          ).hasMatch(soReadelf.stdout.toString()),
+          isTrue,
+          reason:
+              'Expected DT_SONAME [librust_lib_s3nomi_app.so] in readelf -d:\n${soReadelf.stdout}',
+        );
+
         final headlessEnv = Map<String, String>.from(Platform.environment)
           ..remove('DISPLAY')
           ..remove('WAYLAND_DISPLAY')
-          ..remove('GDK_BACKEND');
+          ..remove('GDK_BACKEND')
+          ..remove('S3NOMI_REQUIRE_SIGNED_LIBS')
+          ..remove('S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON');
         final selfTestRes = await Process.run(runnerExe.path, const [
           '--s3nomi-self-test',
         ], environment: headlessEnv);
@@ -565,6 +616,7 @@ void main() {
           selfTestRes.stdout.toString(),
           contains('librust_lib_s3nomi_app.so'),
         );
+        expect(selfTestRes.stdout.toString(), contains('soname_noload=ok'));
 
         final tempCopy = Directory.systemTemp.createTempSync(
           's3nomi_linux_bundle_copy_',
@@ -582,13 +634,194 @@ void main() {
         expect(copyRes.exitCode, equals(0));
 
         final copiedExe = File('${tempCopy.path}/s3nomi_app');
-        final copiedSo = File('${tempCopy.path}/lib/librust_lib_s3nomi_app.so');
+        final copiedLibDir = Directory('${tempCopy.path}/lib');
+        final copiedSo = File('${copiedLibDir.path}/librust_lib_s3nomi_app.so');
+        final copiedSig = File(
+          '${copiedLibDir.path}/librust_lib_s3nomi_app.so.sig',
+        );
         expect(copiedSo.existsSync(), isTrue);
+        if (copiedSig.existsSync()) {
+          copiedSig.deleteSync();
+        }
+        // Pin safe directory/file modes deterministically regardless of host umask.
+        expect(
+          Process.runSync('chmod', <String>[
+            '0755',
+            copiedLibDir.path,
+          ]).exitCode,
+          equals(0),
+        );
+        expect(
+          Process.runSync('chmod', <String>['0644', copiedSo.path]).exitCode,
+          equals(0),
+        );
 
+        // Fixture 1: Unsigned bundle (no .so.sig, S3NOMI_REQUIRE_SIGNED_LIBS unset) -> pass + soname_noload=ok.
         final intactCopyRes = await Process.run(copiedExe.path, const [
           '--s3nomi-self-test',
         ], environment: headlessEnv);
-        expect(intactCopyRes.exitCode, equals(0));
+        expect(
+          intactCopyRes.exitCode,
+          equals(0),
+          reason:
+              'Unsigned bundle self-test failed:\n${intactCopyRes.stdout}\n${intactCopyRes.stderr}',
+        );
+        expect(intactCopyRes.stdout.toString(), contains('soname_noload=ok'));
+
+        // Fixture 2: Unsigned bundle + S3NOMI_REQUIRE_SIGNED_LIBS=1 -> fail closed.
+        final requireSignedMissingSigEnv = Map<String, String>.from(headlessEnv)
+          ..['S3NOMI_REQUIRE_SIGNED_LIBS'] = '1';
+        final missingSigStrictRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: requireSignedMissingSigEnv);
+        expect(missingSigStrictRes.exitCode, isNot(equals(0)));
+
+        // Fixture 3: Real 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 `.so.sig` + S3NOMI_REQUIRE_SIGNED_LIBS=1 -> pass,
+        //            and flipping 1 byte in `.so.sig` OR `.so` fails closed!
+        final debugRootFile = File('${tempCopy.path}/debug_root_pubkey.json');
+        final mintEnv = Map<String, String>.from(Platform.environment)
+          ..['S3NOMI_DIR'] = '/nonexistent/s3nomi';
+        final mintRes = await Process.run('cargo', <String>[
+          'run',
+          '--locked',
+          '--manifest-path',
+          'rust/Cargo.toml',
+          '-p',
+          's3nomi_loader_verify',
+          '--example',
+          'mint_debug_sig',
+          '--',
+          copiedSo.path,
+          copiedSig.path,
+          debugRootFile.path,
+        ], environment: mintEnv);
+        expect(
+          mintRes.exitCode,
+          equals(0),
+          reason:
+              'mint_debug_sig failed:\n${mintRes.stdout}\n${mintRes.stderr}',
+        );
+        expect(copiedSig.existsSync(), isTrue);
+        expect(debugRootFile.existsSync(), isTrue);
+        expect(
+          Process.runSync('chmod', <String>['0644', copiedSig.path]).exitCode,
+          equals(0),
+        );
+        final debugRootJson = debugRootFile.readAsStringSync().trim();
+        final signedValidEnv = Map<String, String>.from(
+          requireSignedMissingSigEnv,
+        )..['S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON'] = debugRootJson;
+
+        final validSignedRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: signedValidEnv);
+        expect(
+          validSignedRes.exitCode,
+          equals(0),
+          reason:
+              'Valid 2-of-2 signed bundle self-test failed:\n${validSignedRes.stdout}\n${validSignedRes.stderr}',
+        );
+        expect(validSignedRes.stdout.toString(), contains('soname_noload=ok'));
+
+        // Flip 1 byte inside `.so.sig` -> must fail closed!
+        final originalSigBytes = copiedSig.readAsBytesSync();
+        final tamperedSigBytes = Uint8List.fromList(originalSigBytes);
+        final sigHexIdx = tamperedSigBytes.length ~/ 2;
+        tamperedSigBytes[sigHexIdx] = tamperedSigBytes[sigHexIdx] == 0x61
+            ? 0x62
+            : 0x61;
+        copiedSig.writeAsBytesSync(tamperedSigBytes);
+        expect(
+          Process.runSync('chmod', <String>['0644', copiedSig.path]).exitCode,
+          equals(0),
+        );
+        final tamperedSigRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: signedValidEnv);
+        expect(tamperedSigRes.exitCode, isNot(equals(0)));
+
+        // Restore valid `.so.sig` and flip 1 byte inside `.so` -> must fail closed!
+        copiedSig.writeAsBytesSync(originalSigBytes);
+        expect(
+          Process.runSync('chmod', <String>['0644', copiedSig.path]).exitCode,
+          equals(0),
+        );
+        final flipSoRes = await Process.run('python3', <String>[
+          '-c',
+          "import sys; f=open(sys.argv[1],'r+b'); b=f.read(1); f.seek(0); f.write(bytes([b[0]^0xff]))",
+          copiedSo.path,
+        ]);
+        expect(flipSoRes.exitCode, equals(0));
+        final tamperedSoRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: signedValidEnv);
+        expect(tamperedSoRes.exitCode, isNot(equals(0)));
+
+        // Flip the 1 byte back in `.so` and remove `.so.sig` for subsequent fixtures.
+        final unflipSoRes = await Process.run('python3', <String>[
+          '-c',
+          "import sys; f=open(sys.argv[1],'r+b'); b=f.read(1); f.seek(0); f.write(bytes([b[0]^0xff]))",
+          copiedSo.path,
+        ]);
+        expect(unflipSoRes.exitCode, equals(0));
+        copiedSig.deleteSync();
+
+        // Fixture 4: Symlink `librust_lib_s3nomi_app.so` -> must fail closed (`O_NOFOLLOW`).
+        final relocatedSo = File('${tempCopy.path}/real_rust_lib.so');
+        copiedSo.renameSync(relocatedSo.path);
+        Link(copiedSo.path).createSync(relocatedSo.path);
+        final symlinkSoRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv);
+        expect(symlinkSoRes.exitCode, isNot(equals(0)));
+        Link(copiedSo.path).deleteSync();
+        relocatedSo.renameSync(copiedSo.path);
+        expect(
+          Process.runSync('chmod', <String>['0644', copiedSo.path]).exitCode,
+          equals(0),
+        );
+
+        // Fixture 5: World-writable `chmod 0777` `librust_lib_s3nomi_app.so` -> must fail closed.
+        expect(
+          Process.runSync('chmod', <String>['0777', copiedSo.path]).exitCode,
+          equals(0),
+        );
+        final writableSoRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv);
+        expect(writableSoRes.exitCode, isNot(equals(0)));
+        expect(
+          Process.runSync('chmod', <String>['0644', copiedSo.path]).exitCode,
+          equals(0),
+        );
+
+        // Fixture 6: Named FIFO (`mkfifo`) replacing `.so.sig` or `.so` -> must fail closed immediately without hanging (`O_NONBLOCK`).
+        expect(
+          Process.runSync('mkfifo', <String>[copiedSig.path]).exitCode,
+          equals(0),
+        );
+        final fifoSigRes = await Process.run(
+          copiedExe.path,
+          const ['--s3nomi-self-test'],
+          environment: headlessEnv,
+        ).timeout(const Duration(seconds: 5));
+        expect(fifoSigRes.exitCode, isNot(equals(0)));
+        copiedSig.deleteSync();
+
+        final savedRealSo = File('${tempCopy.path}/saved_real.so');
+        copiedSo.renameSync(savedRealSo.path);
+        expect(
+          Process.runSync('mkfifo', <String>[copiedSo.path]).exitCode,
+          equals(0),
+        );
+        final fifoSoRes = await Process.run(
+          copiedExe.path,
+          const ['--s3nomi-self-test'],
+          environment: headlessEnv,
+        ).timeout(const Duration(seconds: 5));
+        expect(fifoSoRes.exitCode, isNot(equals(0)));
+        copiedSo.deleteSync();
+        savedRealSo.renameSync(copiedSo.path);
 
         // Missing librust_lib_s3nomi_app.so must fail non-zero.
         copiedSo.deleteSync();
@@ -600,6 +833,10 @@ void main() {
         // Corrupt non-ELF librust_lib_s3nomi_app.so must also fail non-zero.
         copiedSo.writeAsBytesSync(
           utf8.encode('not-a-valid-elf-shared-library'),
+        );
+        expect(
+          Process.runSync('chmod', <String>['0644', copiedSo.path]).exitCode,
+          equals(0),
         );
         final corruptSoRes = await Process.run(copiedExe.path, const [
           '--s3nomi-self-test',

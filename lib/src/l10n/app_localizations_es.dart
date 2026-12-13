@@ -2474,4 +2474,94 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get dismissErrorTooltip => 'Descartar';
+
+  @override
+  String get errorUpdateRollbackRejected =>
+      'Alerta de seguridad: Actualización rechazada porque su número de secuencia retrocedió por debajo del nivel verificado del dispositivo.';
+
+  @override
+  String get errorUpdateSignatureInvalid =>
+      'Alerta de seguridad: El manifiesto de actualización falló la verificación obligatoria 2 de 2 Ed25519 + FIPS 204 ML-DSA-65.';
+
+  @override
+  String get errorUpdateWitnessMismatch =>
+      'Alerta de seguridad: El testigo Pointer ML-DSA-65 de Autonomi no coincide o está bifurcado respecto al manifiesto HTTPS (posible equivocación del CDN).';
+
+  @override
+  String get errorUpdateArchiveTampered =>
+      'Alerta de seguridad: El archivo de actualización o binario extraído falló la verificación de integridad, rutas seguras o enlaces.';
+
+  @override
+  String get softwareUpdatesSectionTitle =>
+      'Actualizaciones y atestación poscuántica de versiones';
+
+  @override
+  String compiledReleaseVersionSeqLabel(String version, String seq) {
+    return 'Versión compilada: v$version (sec $seq)';
+  }
+
+  @override
+  String releaseRootFingerprintLabel(String fingerprint) {
+    return 'Raíz sin conexión BLAKE3: $fingerprint';
+  }
+
+  @override
+  String get updatesRequireUserConfirmationNote =>
+      'Verificado con raíz sin conexión 2 de 2 Ed25519 + FIPS 204 ML-DSA-65; las actualizaciones nunca se instalan automáticamente sin tu confirmación explícita.';
+
+  @override
+  String webOriginAttestedUpdateNotice(String version) {
+    return 'Las compilaciones Web/WASM se atestan en origen (v$version). Audita los archivos publicados con s3nomi-cli audit-web; las autoactualizaciones nativas no se usan en Web.';
+  }
+
+  @override
+  String get checkForUpdatesButton => 'Buscar actualizaciones';
+
+  @override
+  String get checkingForUpdatesButton => 'Buscando actualizaciones...';
+
+  @override
+  String updateUpToDateTitle(String version) {
+    return 'Actualizado (v$version)';
+  }
+
+  @override
+  String updateAvailableTitle(String version) {
+    return 'Actualización verificada disponible: v$version';
+  }
+
+  @override
+  String updateManifestSeqLabel(String seq, String minSeq) {
+    return 'Secuencia del manifiesto: $seq (mín. permitido: $minSeq)';
+  }
+
+  @override
+  String updateTargetBlake3Label(String targetName, String digest) {
+    return 'Objetivo $targetName BLAKE3: $digest';
+  }
+
+  @override
+  String get updateWitnessVerifiedP2pBadge =>
+      'Testigo Pointer ML-DSA-65 de Autonomi: Verificado P2P';
+
+  @override
+  String get updateWitnessUnverifiedNoUdpBadge =>
+      'Testigo Pointer ML-DSA-65 de Autonomi: Sin verificar (UDP P2P saliente no disponible)';
+
+  @override
+  String get updateWitnessSkippedPrivacyProxyBadge =>
+      'Testigo Pointer ML-DSA-65 de Autonomi: Omitido (Proxy de privacidad activo)';
+
+  @override
+  String get updateCurrentEpochRevokedBanner =>
+      'Alerta de seguridad: Esta época de versión compilada fue revocada por el manifiesto firmado. Actualiza de inmediato mediante un espejo verificado.';
+
+  @override
+  String updateManifestStaleWarningBanner(String mirrorUrl) {
+    return 'Manifiesto de actualización obsoleto (>90 días) — revisa Codeberg ($mirrorUrl) y los espejos fuera de banda de Autonomi.';
+  }
+
+  @override
+  String get updateManualConfirmInstallNote =>
+      'Revisa la versión verificada y el resumen BLAKE3 antes de instalar manualmente. S3nomi nunca instala actualizaciones en silencio.';
 }
