@@ -378,13 +378,17 @@ pub fn resolve_desktop_downloads_dir_fallback(
         }
     }
 
-    if let Some(dl) = os_download_dir.filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(dl) = os_download_dir.filter(|p| {
+        !p.as_os_str().is_empty()
+            && p.to_str()
+                .is_none_or(|s| !super::contains_unsafe_path_control_or_bidi(s))
+    }) {
         return dl.to_path_buf();
     }
 
     let non_empty_path = |opt: Option<&str>| -> Option<PathBuf> {
         let s = opt?.trim();
-        if s.is_empty() {
+        if s.is_empty() || super::contains_unsafe_path_control_or_bidi(s) {
             None
         } else {
             Some(PathBuf::from(s))
@@ -396,22 +400,34 @@ pub fn resolve_desktop_downloads_dir_fallback(
             return up.join("Downloads");
         }
         if let (Some(drive), Some(hpath)) = (
-            env_homedrive.map(str::trim).filter(|s| !s.is_empty()),
-            env_homepath.map(str::trim).filter(|s| !s.is_empty()),
+            env_homedrive
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !super::contains_unsafe_path_control_or_bidi(s)),
+            env_homepath
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !super::contains_unsafe_path_control_or_bidi(s)),
         ) {
             return PathBuf::from(format!("{drive}{hpath}")).join("Downloads");
         }
         if let Some(home) = non_empty_path(env_home) {
             return home.join("Downloads");
         }
-        if let Some(home) = os_home_dir.filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(home) = os_home_dir.filter(|p| {
+            !p.as_os_str().is_empty()
+                && p.to_str()
+                    .is_none_or(|s| !super::contains_unsafe_path_control_or_bidi(s))
+        }) {
             return home.join("Downloads");
         }
     } else {
         if let Some(home) = non_empty_path(env_home) {
             return home.join("Downloads");
         }
-        if let Some(home) = os_home_dir.filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(home) = os_home_dir.filter(|p| {
+            !p.as_os_str().is_empty()
+                && p.to_str()
+                    .is_none_or(|s| !super::contains_unsafe_path_control_or_bidi(s))
+        }) {
             return home.join("Downloads");
         }
         if let Some(up) = non_empty_path(env_userprofile) {
@@ -420,9 +436,63 @@ pub fn resolve_desktop_downloads_dir_fallback(
     }
 
     current_dir
-        .filter(|p| !p.as_os_str().is_empty())
+        .filter(|p| {
+            !p.as_os_str().is_empty()
+                && p.to_str()
+                    .is_none_or(|s| !super::contains_unsafe_path_control_or_bidi(s))
+        })
         .map(|p| p.join("Downloads"))
         .unwrap_or_else(|| PathBuf::from("Downloads"))
+}
+
+/// Derives a safe local download basename from a remote `s3_key` (stripping Unicode bidi
+/// overrides, zero-width spoofing chars, C0/C1 controls, and ANSI escape sequences while
+/// keeping the remote `s3_key` unaltered for SigV4 wire requests) (`36.2`).
+pub fn derive_safe_download_filename_for_key(s3_key: &str) -> String {
+    crate::s3_utils::sanitize_download_filename(s3_key)
+}
+
+/// Resolves a validated local single-file download path `<downloads_dir>/<sanitized_basename>`
+/// from a remote `s3_key` (`36.2`).
+pub fn resolve_download_target_in_dir(
+    downloads_dir: &str,
+    s3_key: &str,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let valid_dir = validate_downloads_dir_path(downloads_dir)?;
+    let safe_name = derive_safe_download_filename_for_key(s3_key);
+    if super::contains_unsafe_path_control_or_bidi(&safe_name) {
+        return Err(S3nomiError::filesystem_security(
+            "Derived download filename contains unsafe control or bidirectional characters",
+        ));
+    }
+    Ok(std::path::PathBuf::from(valid_dir).join(safe_name))
+}
+
+/// Resolves a validated local relative folder-download path inside `base_dir` from `rel_s3_key`,
+/// stripping traversal segments, ANSI escapes, C0/C1 controls, zero-width chars, and Unicode
+/// bidi overrides across both Windows and POSIX targets (`36.2`).
+#[cfg(test)]
+pub fn resolve_folder_download_target_in_dir(
+    base_dir: &str,
+    rel_s3_key: &str,
+    is_windows: bool,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let valid_dir = validate_downloads_dir_path(base_dir)?;
+    let rel = crate::s3_utils::sanitize_download_relative_path(
+        rel_s3_key,
+        if is_windows { "windows" } else { "posix" },
+    );
+    let mut out = std::path::PathBuf::from(valid_dir);
+    if rel.is_empty() {
+        out.push("downloaded_object");
+        return Ok(out);
+    }
+    for seg in rel.split('/') {
+        if !seg.is_empty() && seg != "." && seg != ".." {
+            out.push(seg);
+        }
+    }
+    Ok(out)
 }
 
 /// Resolves the canonical writable Downloads directory on the active host OS.
@@ -896,6 +966,58 @@ mod tests {
             should_schedule_desktop_sweep_for_dir(&mut swept, &sess_str, false),
             "distinct override directory must still be swept"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_downloads_dir_derives_bidi_safe_targets_and_rejects_poisoned_env() {
+        let tmp = std::env::temp_dir().join(format!(
+            "s3nomi_dl_bidi_unit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        #[cfg(unix)]
+        set_dir_tree_mode_0755(&tmp).unwrap();
+        let norm_tmp = super::super::normalize_platform_system_root_path(&tmp);
+        let tmp_str = norm_tmp.to_string_lossy().to_string();
+
+        // Poisoned XDG_DOWNLOAD_DIR / HOME / USERPROFILE containing bidi/ANSI is ignored cleanly.
+        let env_fallback = resolve_desktop_downloads_dir_fallback(
+            false,
+            Some("/tmp/dl_\u{202e}fake"),
+            Some(Path::new("/tmp/os_\x1b[31mdl")),
+            Some("/home/\u{200b}evil"),
+            None,
+            None,
+            None,
+            Some(Path::new("/home/safe_alice")),
+            None,
+        );
+        assert_eq!(env_fallback, Path::new("/home/safe_alice/Downloads"));
+
+        // Bidi/ANSI-spoofed remote S3 key resolves locally to `invoice_fdp.exe` while canonical
+        // remote `s3_key` remains untouched for SigV4 addressing.
+        let remote_key = "docs/invoice_\u{202e}fdp.exe";
+        assert_eq!(
+            crate::s3_utils::normalize_object_key(remote_key),
+            remote_key
+        );
+        let target = resolve_download_target_in_dir(&tmp_str, remote_key).unwrap();
+        assert_eq!(target, norm_tmp.join("invoice_fdp.exe"));
+
+        let folder_target = resolve_folder_download_target_in_dir(
+            &tmp_str,
+            "sub/\u{202e}../\x1b[31mfin\x1b[0m/invoice_\u{202e}fdp.exe",
+            false,
+        )
+        .unwrap();
+        assert_eq!(folder_target, norm_tmp.join("sub/fin/invoice_fdp.exe"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

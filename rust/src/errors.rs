@@ -60,6 +60,21 @@ pub struct S3nomiError {
 
 pub type S3nomiResult<T> = Result<T, S3nomiError>;
 
+/// Maximum UTF-8 byte length retained for `S3nomiError.message` (`36.2`).
+pub const MAX_S3NOMI_ERROR_MESSAGE_BYTES: usize = crate::s3_utils::MAX_WIRE_ERROR_TEXT_BYTES;
+
+/// Internal CORS reverse-proxy guidance lists all 17 required exposed header names (~580 B);
+/// keep it tightly bounded below `1 KiB` while bounding all wire/domain error codes to `512 B`.
+const MAX_CORS_DIAGNOSTIC_ERROR_BYTES: usize = 1024;
+
+#[inline]
+fn max_bytes_for_error_code(code: S3nomiErrorCode) -> usize {
+    match code {
+        S3nomiErrorCode::CorsHeaderMissing => MAX_CORS_DIAGNOSTIC_ERROR_BYTES,
+        _ => MAX_S3NOMI_ERROR_MESSAGE_BYTES,
+    }
+}
+
 #[flutter_rust_bridge::frb(ignore)]
 impl S3nomiErrorCode {
     /// Canonical camelCase wire tag matching Dart `S3nomiErrorCode.name`, used to preserve
@@ -106,9 +121,11 @@ impl S3nomiErrorCode {
 impl S3nomiError {
     #[inline]
     pub fn new(code: S3nomiErrorCode, message: impl Into<String>) -> Self {
+        let raw = message.into();
+        let clean = crate::s3_utils::sanitize_wire_error_text(&raw, max_bytes_for_error_code(code));
         Self {
             code,
-            message: message.into(),
+            message: clean,
         }
     }
 
@@ -116,7 +133,11 @@ impl S3nomiError {
     /// `AnyhowException` strings) so `S3nomiErrorFormatter` recovers the exact `S3nomiErrorCode`.
     #[inline]
     pub fn to_stream_wire_string(&self) -> String {
-        format!("[s3nomi:{}] {}", self.code.as_wire_tag(), self.message)
+        let clean = crate::s3_utils::sanitize_wire_error_text(
+            &self.message,
+            max_bytes_for_error_code(self.code),
+        );
+        format!("[s3nomi:{}] {clean}", self.code.as_wire_tag())
     }
 
     #[inline]
@@ -275,13 +296,11 @@ impl S3nomiError {
         Self::new(S3nomiErrorCode::Internal, message)
     }
 
-    /// Prepends human-readable context while preserving the structured `S3nomiErrorCode`.
+    /// Prepends human-readable context while preserving the structured `S3nomiErrorCode`
+    /// and sanitizing/bounding the resulting message (`36.2`).
     #[inline]
     pub fn with_prefix(self, prefix: impl fmt::Display) -> Self {
-        Self {
-            code: self.code,
-            message: format!("{prefix}: {}", self.message),
-        }
+        Self::new(self.code, format!("{prefix}: {}", self.message))
     }
 
     #[inline]
@@ -332,5 +351,32 @@ impl PartialEq<String> for S3nomiError {
     #[inline]
     fn eq(&self, other: &String) -> bool {
         &self.message == other
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_s3nomi_error_new_and_wire_constructors_sanitize_and_bound_messages() {
+        let poisoned = S3nomiError::auth_failed(
+            "Access denied\x1b]52;c;c2VjcmV0\x07\x1b[2J\u{009b}31m\rFORGED\x08\u{202e}RLO\u{200b}",
+        );
+        assert_eq!(poisoned.code, S3nomiErrorCode::AuthFailed);
+        assert_eq!(poisoned.message, "Access denied FORGEDRLO");
+        assert!(!poisoned.to_stream_wire_string().contains('\x1b'));
+        assert!(!poisoned.to_stream_wire_string().contains('\u{202e}'));
+
+        let prefixed = S3nomiError::aead_decryption_failed("bad tag\x1b[31m")
+            .with_prefix("Failed to decrypt 'invoice_\u{202e}fdp.exe'");
+        assert_eq!(
+            prefixed.message,
+            "Failed to decrypt 'invoice_fdp.exe': bad tag"
+        );
+
+        let oversized = S3nomiError::internal("🔒".repeat(5_000));
+        assert!(oversized.message.len() <= MAX_S3NOMI_ERROR_MESSAGE_BYTES);
+        assert!(oversized.message.ends_with("..."));
     }
 }

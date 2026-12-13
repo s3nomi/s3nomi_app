@@ -84,6 +84,7 @@ const List<String> _kOobHashSourcePaths = <String>[
   'rust/s3nomi_oob_wasm/src/error.rs',
   'rust/s3nomi_oob_wasm/src/reader.rs',
   'rust/s3nomi_oob_wasm/src/seeds.rs',
+  'rust/s3nomi_oob_wasm/src/share_capsule.rs',
   'rust/s3nomi_oob_wasm/src/wasm_api.rs',
   'rust/patches/ant-core/Cargo.toml',
   'rust/patches/ant-core/src/browser.rs',
@@ -2156,6 +2157,8 @@ void main() {
 
       const revalidatedAssetPaths = <String>[
         '/index.html',
+        '/share.html',
+        '/share.js',
         '/flutter_bootstrap.js',
         '/flutter.js',
         '/mini-coi.js',
@@ -2240,6 +2243,9 @@ void main() {
         isNotNull,
         reason: 'Expected static SPA fallback `location /` without partial add_header overrides',
       );
+      expect(nginxConf, contains('location ^~ /s/'));
+      expect(nginxConf, contains('try_files /share.html =404;'));
+      expect(nginxConf, contains('location ^~ /_s3nomi/shares/'));
 
       // 2. Caddy: verify `@entrypoints` matcher covers `/` and every un-hashed
       //    Dart/WASM/bootstrap asset with `Cache-Control "no-cache, must-revalidate"`,
@@ -2280,6 +2286,9 @@ void main() {
           'Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"',
         ),
       );
+      expect(caddyConf, contains('@share_drop path /s/*'));
+      expect(caddyConf, contains('rewrite * /share.html'));
+      expect(caddyConf, contains('@public_share_read'));
     });
 
     test('Production Nginx and Caddy upstream timeouts cover multi-GiB multipart finalization and sync commits', () {
@@ -3408,8 +3417,8 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
           .readAsBytesSync();
       expect(
         oobWasmBytes.length,
-        lessThanOrEqualTo(1258291),
-        reason: 'web/pkg-oob/s3nomi_oob_wasm_bg.wasm must stay within the strict < 1.2 MiB (1,258,291 B) sidecar size ceiling (34.3)',
+        lessThanOrEqualTo(1468006),
+        reason: 'web/pkg-oob/s3nomi_oob_wasm_bg.wasm must stay within the strict < 1.4 MiB (1,468,006 B) sidecar size ceiling (34.3, 35.2)',
       );
       final oobWasmLatin1 = String.fromCharCodes(oobWasmBytes);
       final oobWasmJsSrc = File('web/pkg-oob/s3nomi_oob_wasm.js')
@@ -3459,6 +3468,10 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         'closeOobRangeReader',
         'scrubOobWebrtcCaches',
         's3nomi_oob_get_rust_content_hash',
+        'openSealedShareCapsule',
+        'streamSharedObject',
+        'closeShareCapsule',
+        'validateShareSdpAndIce',
       ]) {
         expect(
           oobWasmJsSrc,
@@ -3510,6 +3523,64 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
               'OOB WASM sidecar JS glue must not reference proprietary server path or DRM marker $forbiddenMarker',
         );
       }
+    });
+
+    test('35.2 standalone web/share.{html,js} stays < 15 KiB, Flutter-free, inline-script-free, and SW-isolated', () {
+      final shareHtmlFile = File('web/share.html');
+      final shareJsFile = File('web/share.js');
+      expect(shareHtmlFile.existsSync(), isTrue);
+      expect(shareJsFile.existsSync(), isTrue);
+      final shareHtmlBytes = shareHtmlFile.lengthSync();
+      final shareJsBytes = shareJsFile.lengthSync();
+      expect(
+        shareHtmlBytes + shareJsBytes,
+        lessThan(15 * 1024),
+        reason:
+            'Combined web/share.html ($shareHtmlBytes B) + web/share.js ($shareJsBytes B) must stay strictly < 15 KiB (15,360 B)',
+      );
+
+      final html = shareHtmlFile.readAsStringSync();
+      final js = shareJsFile.readAsStringSync();
+      final sw = File('web/flutter_service_worker.js').readAsStringSync();
+
+      // Zero inline <script> blocks and zero inline on*= event handlers.
+      expect(
+        RegExp(
+          r'<script\b(?![^>]*\bsrc=)',
+          caseSensitive: false,
+        ).hasMatch(html),
+        isFalse,
+        reason: 'web/share.html must never embed inline <script> blocks (CSP readiness)',
+      );
+      expect(html, contains('<script type="module" src="/share.js"></script>'));
+      expect(
+        RegExp(
+          r'<[a-z][^>]*\bon[a-z]+\s*=',
+          caseSensitive: false,
+        ).hasMatch(html),
+        isFalse,
+        reason: 'web/share.html must never declare inline on*= event handlers',
+      );
+      expect(html, contains('<meta name="referrer" content="no-referrer">'));
+
+      for (final forbidden in const <String>[
+        'main.dart.js',
+        'main.dart.wasm',
+        'main.dart.mjs',
+        'flutter.js',
+        'flutter_bootstrap.js',
+        'mini-coi.js',
+        'canvaskit',
+        'rust_lib_s3nomi_app',
+      ]) {
+        expect(html.toLowerCase(), isNot(contains(forbidden.toLowerCase())));
+        expect(js.toLowerCase(), isNot(contains(forbidden.toLowerCase())));
+      }
+      expect(js, contains("'/pkg-oob/s3nomi_oob_wasm.js'"));
+      expect(sw, contains("reqUrl.pathname.startsWith('/s/')"));
+      expect(sw, contains("reqUrl.pathname === '/share.html'"));
+      expect(sw, contains("reqUrl.pathname === '/share.js'"));
+      expect(sw, contains("reqUrl.pathname.startsWith('/_s3nomi/shares/')"));
     });
 
     test('SECURITY.md, PRIVACY.md, COMPLIANCE.md, THREAT_MODEL.md, DISCLAIMER.md, ACCESSIBILITY.md, README.md, and AGENT.md enforce v3 crypto, cleartext metadata disclosure, qualified HIPAA/SOC2 scope, and full exception-free WCAG accessibility', () {

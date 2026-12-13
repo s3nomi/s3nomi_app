@@ -25,13 +25,15 @@ use crate::s3_utils::{
 };
 use crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS;
 use crate::share_links::{
-    decode_base64url_nopad_bounded, encode_base64url_nopad, validate_sealed_share_capsule_envelope,
-    SHARE_CAPSULE_MAX_WIRE_BYTES,
+    decode_base64url_nopad_bounded, derive_share_id_from_token, encode_base64url_nopad,
+    validate_sealed_share_capsule_envelope, SHARE_CAPSULE_MAX_WIRE_BYTES, SHARE_ID_TOKEN_LEN,
 };
 use reqwest::header::HeaderValue;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+const MAX_S3_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 impl S3HttpClient {
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), S3nomiError> {
@@ -60,7 +62,7 @@ impl S3HttpClient {
                     return RetryDecision::Done(());
                 }
 
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -136,7 +138,7 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if !status.is_success() {
-                    let err_text = resp.text().unwrap_or_default();
+                    let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let parsed_xml = parse_s3_error_xml(&err_text);
                     let is_lazy_missing_bucket = match parsed_xml.as_ref() {
                         Some(xml_err) => {
@@ -335,7 +337,7 @@ impl S3HttpClient {
                 let status = resp.status();
                 if !status.is_success() {
                     let code = status.as_u16();
-                    let err_text = resp.text().unwrap_or_default();
+                    let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let parsed_xml = parse_s3_error_xml(&err_text);
                     if code == 501
                         || parsed_xml
@@ -526,7 +528,7 @@ impl S3HttpClient {
                         RetryDecision::Fail(err) => RetryDecision::Fail(err),
                     };
                 }
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -783,7 +785,7 @@ impl S3HttpClient {
                             RetryDecision::Fail(err) => RetryDecision::Fail(err),
                         };
                     }
-                    let err_text = resp.text().unwrap_or_default();
+                    let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let is_lazy_missing_bucket = is_first_page
                         && status.as_u16() == 404
                         && (parse_s3_error_xml(&err_text)
@@ -1234,7 +1236,7 @@ impl S3HttpClient {
                             RetryDecision::Fail(err) => RetryDecision::Fail(err),
                         };
                     }
-                    let err_text = resp.text().unwrap_or_default();
+                    let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let is_lazy_missing_bucket = is_first_page
                         && status.as_u16() == 404
                         && (parse_s3_error_xml(&err_text)
@@ -1614,7 +1616,7 @@ impl S3HttpClient {
                         };
                     }
 
-                    let err_text = resp.text().unwrap_or_default();
+                    let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let is_lazy_missing_bucket = is_first_page
                         && status.as_u16() == 404
                         && (parse_s3_error_xml(&err_text)
@@ -1885,6 +1887,15 @@ impl S3HttpClient {
         let clean_err =
             crate::api::client::diagnostics::redact_diagnostic_text(err_text.trim().to_string());
         let lower = clean_err.to_ascii_lowercase();
+        if code_u16 == 451
+            || lower.contains("sharelinkdisabledlegal")
+            || lower.contains("share_disabled_legal")
+            || lower.contains("unavailable for legal reasons")
+        {
+            return S3nomiError::share_link_expired_or_revoked(format!(
+                "{op_prefix} returned status {status} (ShareLinkDisabledLegal): {clean_err}"
+            ));
+        }
         if code_u16 == 410
             || (code_u16 == 404 && treat_not_found_as_expired)
             || lower.contains("sharelinkexpiredorrevoked")
@@ -1926,6 +1937,25 @@ impl S3HttpClient {
         &self,
         req: &CreateShareCapsuleRequest,
     ) -> Result<ShareCapsuleRecord, S3nomiError> {
+        self.create_share_capsule_inner(req, None)
+    }
+
+    /// Registers a self-attested sealed `S3S\x01` share capsule (`48..=4096 B`) on the S3nomi
+    /// gateway via SigV4-authenticated `POST /_s3nomi/shares`, sending `capsule_id_token_b64` and
+    /// verifying that the gateway returned the exact deterministic `sh_...` `share_id` (`35.2`).
+    pub fn create_share_capsule_with_id_token(
+        &self,
+        req: &CreateShareCapsuleRequest,
+        capsule_id_token: &[u8; SHARE_ID_TOKEN_LEN],
+    ) -> Result<ShareCapsuleRecord, S3nomiError> {
+        self.create_share_capsule_inner(req, Some(capsule_id_token))
+    }
+
+    fn create_share_capsule_inner(
+        &self,
+        req: &CreateShareCapsuleRequest,
+        capsule_id_token: Option<&[u8; SHARE_ID_TOKEN_LEN]>,
+    ) -> Result<ShareCapsuleRecord, S3nomiError> {
         let clean_bucket = validate_non_empty_bucket(&req.bucket)?;
         if clean_bucket.is_empty() {
             return Err(S3nomiError::invalid_bucket_name(
@@ -1952,6 +1982,11 @@ impl S3HttpClient {
             ));
         }
 
+        let expected_share_id = match capsule_id_token {
+            Some(tok) => Some(derive_share_id_from_token(tok)?),
+            None => None,
+        };
+
         let capsule_b64 = encode_base64url_nopad(&req.sealed_capsule)?;
         let mut payload_obj = serde_json::Map::new();
         payload_obj.insert(
@@ -1966,6 +2001,13 @@ impl S3HttpClient {
             "capsule_b64".to_string(),
             serde_json::Value::String((*capsule_b64).clone()),
         );
+        if let Some(tok) = capsule_id_token {
+            let tok_b64 = encode_base64url_nopad(tok)?;
+            payload_obj.insert(
+                "capsule_id_token_b64".to_string(),
+                serde_json::Value::String((*tok_b64).clone()),
+            );
+        }
         if let Some(ttl) = req.ttl_secs {
             payload_obj.insert("ttl_secs".to_string(), serde_json::Value::from(ttl));
         }
@@ -2054,6 +2096,13 @@ impl S3HttpClient {
             ))
         })?;
         record.share_id = validate_share_id(&record.share_id)?.to_string();
+        if let Some(expected_id) = expected_share_id {
+            if record.share_id != expected_id {
+                return Err(S3nomiError::share_capsule_invalid(
+                    "Gateway returned mismatched share_id for client-derived capsule_id_token",
+                ));
+            }
+        }
         if record.bucket.is_empty() {
             record.bucket = clean_bucket.to_string();
         }

@@ -10,18 +10,26 @@ use crate::reader::{
     OobSidecarRegistry, OobWasmRetryPolicy, WasmChunkFetcher, MAX_OPEN_OOB_RANGE_READERS,
     OOB_WASM_ADAPTIVE_MAX_FETCH, OOB_WASM_CONTAINER_CACHE_CHUNKS,
 };
-use crate::seeds::resolve_effective_webrtc_seeds;
+use crate::seeds::{
+    resolve_effective_share_webrtc_seeds, resolve_effective_webrtc_seeds,
+    validate_share_ice_or_sdp,
+};
+use crate::share_capsule::{
+    stream_shared_object_with_fetcher, unseal_share_capsule_from_fragment, ShareCapsuleRegistry,
+    SharePayloadMode, SharePlaintextSink,
+};
 use ant_core::browser::ReadonlyBrowserClient;
 use bytes::Bytes;
 use futures_channel::oneshot;
 use gloo_timers::future::TimeoutFuture;
-use js_sys::{Array, Number, Uint8Array};
+use js_sys::{Array, Function, Number, Promise, Uint8Array};
 use self_encryption::DataMapIndex;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 use web_sys::AbortSignal;
 
 /// Maximum time (`45,000ms` = `45s`) allowed for initial WebRTC Direct bootstrap peer ICE/DTLS/PQ
@@ -63,6 +71,8 @@ impl Drop for PooledClientOpGuard {
 thread_local! {
     static OOB_REGISTRY: Rc<RefCell<OobSidecarRegistry>> =
         Rc::new(RefCell::new(OobSidecarRegistry::new()));
+    static SHARE_CAPSULE_REGISTRY: Rc<RefCell<ShareCapsuleRegistry>> =
+        Rc::new(RefCell::new(ShareCapsuleRegistry::new()));
     static OOB_BROWSER_CLIENTS: RefCell<HashMap<String, Rc<PooledBrowserClient>>> =
         RefCell::new(HashMap::new());
 }
@@ -249,6 +259,8 @@ fn sweep_idle_other_seed_profiles(keep_key: &str) {
                 k.as_str() != keep_key
                     && entry.active_ops.get() == 0
                     && !OOB_REGISTRY.with(|reg| reg.borrow().has_open_reader_for_seed_key(k))
+                    && !SHARE_CAPSULE_REGISTRY
+                        .with(|reg| reg.borrow().has_open_for_seed_key(k))
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -262,10 +274,10 @@ fn sweep_idle_other_seed_profiles(keep_key: &str) {
     }
 }
 
-fn get_or_create_pooled_browser_client(
+fn get_or_create_pooled_browser_client_with_key(
+    key: String,
     seeds: &[String],
 ) -> Result<(String, Rc<PooledBrowserClient>), OobWasmError> {
-    let key = seeds.join("\n");
     sweep_idle_other_seed_profiles(&key);
     let existing = OOB_BROWSER_CLIENTS.with(|map| map.borrow().get(&key).cloned());
     if let Some(found) = existing {
@@ -325,12 +337,14 @@ fn evict_pooled_browser_client_if_idle_and_disconnected(
     if pooled.active_ops.get() == 0
         && pooled.client.connected_peer_count() == 0
         && !OOB_REGISTRY.with(|reg| reg.borrow().has_open_reader_for_seed_key(seed_key))
+        && !SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow().has_open_for_seed_key(seed_key))
     {
         evict_pooled_browser_client(seed_key, pooled);
     }
 }
 
-async fn acquire_bootstrapped_browser_client(
+async fn acquire_bootstrapped_browser_client_with_key(
+    pool_key: String,
     seeds: &[String],
     cancel: &JsAbortCancelSignal,
 ) -> Result<
@@ -342,7 +356,7 @@ async fn acquire_bootstrapped_browser_client(
     ),
     OobWasmError,
 > {
-    let (seed_key, pooled) = get_or_create_pooled_browser_client(seeds)?;
+    let (seed_key, pooled) = get_or_create_pooled_browser_client_with_key(pool_key, seeds)?;
     let op_guard = PooledClientOpGuard::acquire(&pooled);
     let fetcher = AntCoreBrowserWasmFetcher {
         seed_key: seed_key.clone(),
@@ -387,6 +401,37 @@ async fn acquire_bootstrapped_browser_client(
             Err(timeout_or_cancel)
         }
     }
+}
+
+async fn acquire_bootstrapped_browser_client(
+    seeds: &[String],
+    cancel: &JsAbortCancelSignal,
+) -> Result<
+    (
+        String,
+        Rc<PooledBrowserClient>,
+        AntCoreBrowserWasmFetcher,
+        PooledClientOpGuard,
+    ),
+    OobWasmError,
+> {
+    acquire_bootstrapped_browser_client_with_key(seeds.join("\n"), seeds, cancel).await
+}
+
+async fn acquire_bootstrapped_share_browser_client(
+    seeds: &[String],
+    cancel: &JsAbortCancelSignal,
+) -> Result<
+    (
+        String,
+        Rc<PooledBrowserClient>,
+        AntCoreBrowserWasmFetcher,
+        PooledClientOpGuard,
+    ),
+    OobWasmError,
+> {
+    let pool_key = format!("share:{}", seeds.join("\n"));
+    acquire_bootstrapped_browser_client_with_key(pool_key, seeds, cancel).await
 }
 
 /// Opens a chunk-selective Out-of-Band Autonomi WebRTC Direct range reader (`34.3`).
@@ -612,16 +657,273 @@ pub fn s3nomi_oob_get_rust_content_hash() -> i32 {
     crate::S3NOMI_OOB_RUST_CONTENT_HASH
 }
 
-/// Unconditionally zeroizes all open reader handles, all `4`-chunk container caches, and closes all
-/// pooled WebRTC Direct `RTCPeerConnection` associations (`34.3`).
+/// Unconditionally zeroizes all open reader handles, all open share capsule handles, all
+/// `4`-chunk container caches, and closes all pooled WebRTC Direct `RTCPeerConnection` associations (`34.3`, `35.2`).
 #[wasm_bindgen(js_name = scrubOobWebrtcCaches)]
 pub fn scrub_oob_webrtc_caches() {
-    OOB_REGISTRY.with(|reg| reg.borrow_mut().scrub_all());
+    let oob_reg = OOB_REGISTRY.with(Rc::clone);
+    SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow_mut().scrub_all(&oob_reg));
+    oob_reg.borrow_mut().scrub_all();
     let drained: Vec<Rc<PooledBrowserClient>> =
         OOB_BROWSER_CLIENTS.with(|map| map.borrow_mut().drain().map(|(_, v)| v).collect());
     for entry in drained {
         entry.client.scrub_and_close();
     }
+}
+
+struct JsChunkCallbackSink {
+    callback: Function,
+}
+
+impl SharePlaintextSink for JsChunkCallbackSink {
+    fn emit_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> LocalBoxFuture<'a, Result<(), OobWasmError>> {
+        Box::pin(async move {
+            let arr = Uint8Array::from(chunk);
+            let ret = self.callback.call1(&JsValue::UNDEFINED, &arr).map_err(|err| {
+                let msg = err
+                    .as_string()
+                    .unwrap_or_else(|| "Share download sink callback threw an error".to_string());
+                OobWasmError::stream_interrupted(msg)
+            })?;
+            let is_thenable = ret.is_instance_of::<Promise>()
+                || (ret.is_object()
+                    && js_sys::Reflect::get(&ret, &JsValue::from_str("then"))
+                        .is_ok_and(|t| t.is_function()));
+            if is_thenable {
+                let promise = Promise::resolve(&ret);
+                JsFuture::from(promise).await.map_err(|err| {
+                    let msg = err
+                        .as_string()
+                        .unwrap_or_else(|| "Async download sink rejected".to_string());
+                    OobWasmError::stream_interrupted(msg)
+                })?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Validates an SDP offer/answer or ICE candidate line against strict public-unicast IPv4/IPv6/NAT64
+/// LAN-SSRF guards in share drop-page mode (`35.2`).
+#[wasm_bindgen(js_name = validateShareSdpAndIce)]
+pub fn validate_share_sdp_and_ice(sdp_or_candidate: &str) -> Result<(), JsValue> {
+    validate_share_ice_or_sdp(sdp_or_candidate).map_err(to_js_error)
+}
+
+/// Unseals and self-attests an `S3S\x01` sealed share capsule with `aad = b"S3S\x01:" || shareId`,
+/// enforces client TTL against `nowUnixMs`, verifies root `DataMap` digest when unwrapped, and
+/// returns a handle + redacted metadata object without transmitting keys (`35.2`).
+#[wasm_bindgen(js_name = openSealedShareCapsule)]
+pub fn open_sealed_share_capsule(
+    sealed_bytes: &[u8],
+    share_id: &str,
+    fragment_token: &str,
+    now_unix_ms: JsValue,
+) -> Result<JsValue, JsValue> {
+    open_sealed_share_capsule_inner(sealed_bytes, share_id, fragment_token, &now_unix_ms)
+        .map_err(to_js_error)
+}
+
+fn open_sealed_share_capsule_inner(
+    sealed_bytes: &[u8],
+    share_id: &str,
+    fragment_token: &str,
+    now_unix_ms_js: &JsValue,
+) -> Result<JsValue, OobWasmError> {
+    let now_ms = if now_unix_ms_js.is_undefined() || now_unix_ms_js.is_null() {
+        js_sys::Date::now().max(0.0) as u64
+    } else {
+        parse_nonneg_safe_u64(now_unix_ms_js, "nowUnixMs")?
+    };
+
+    let mut json_decoded: Option<zeroize::Zeroizing<Vec<u8>>> = None;
+    let wire_bytes: &[u8] = if sealed_bytes.starts_with(b"S3S\x01") {
+        if sealed_bytes.len() > crate::share_capsule::MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES {
+            return Err(OobWasmError::share_capsule_invalid(
+                "Share capsule response exceeds 8192-byte safety limit",
+            ));
+        }
+        sealed_bytes
+    } else {
+        let decoded = crate::share_capsule::unwrap_json_share_capsule(sealed_bytes)?;
+        json_decoded.insert(decoded).as_slice()
+    };
+
+    let capsule =
+        unseal_share_capsule_from_fragment(wire_bytes, share_id, fragment_token, now_ms)?;
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OpenedShareCapsuleMeta {
+        handle: u32,
+        share_id: String,
+        mode: &'static str,
+        file_length: f64,
+        plaintext_size: Option<f64>,
+        has_expected_blake3_etag: bool,
+        expected_blake3_etag_hex: Option<String>,
+        expires_at_unix_ms: Option<f64>,
+        display_filename: Option<String>,
+        is_child_datamap: bool,
+    }
+
+    let (mode, plaintext_size, has_expected_blake3_etag, expected_blake3_etag_hex) =
+        match &capsule.payload_mode {
+            SharePayloadMode::V3Subkey { plaintext_size, .. } => {
+                ("v3Subkey", Some(*plaintext_size as f64), false, None)
+            }
+            SharePayloadMode::RawCiphertext {
+                expected_blake3_etag,
+            } => (
+                "rawCiphertext",
+                None,
+                expected_blake3_etag.is_some(),
+                expected_blake3_etag.map(hex::encode),
+            ),
+        };
+    let meta_share_id = capsule.share_id.clone();
+    let file_length = capsule.file_length as f64;
+    let expires_at_unix_ms = capsule.expires_at_unix_ms.map(|v| v as f64);
+    let display_filename = capsule.display_filename.clone();
+    let is_child_datamap = capsule.data_map.is_child();
+
+    let handle = SHARE_CAPSULE_REGISTRY
+        .with(|reg| reg.borrow_mut().register(capsule, String::new()))?;
+
+    let meta = OpenedShareCapsuleMeta {
+        handle,
+        share_id: meta_share_id,
+        mode,
+        file_length,
+        plaintext_size,
+        has_expected_blake3_etag,
+        expected_blake3_etag_hex,
+        expires_at_unix_ms,
+        display_filename,
+        is_child_datamap,
+    };
+
+    serde_wasm_bindgen::to_value(&meta).map_err(|e| {
+        SHARE_CAPSULE_REGISTRY.with(|reg| {
+            let oob_reg = OOB_REGISTRY.with(Rc::clone);
+            let _ = reg.borrow_mut().close(handle, &oob_reg);
+        });
+        OobWasmError::share_capsule_invalid(format!("Failed to serialize share capsule metadata: {e}"))
+    })
+}
+
+/// Streams decrypted `S3N\x03` plaintext (or verified `RawCiphertext`) chunks exclusively via
+/// certificate-pinned public-unicast Autonomi WebRTC Direct peers, invoking `onChunkBytes(Uint8Array)`
+/// with bounded memory (`<= 8 MiB` / `4 MiB` slices) (`35.2`).
+#[wasm_bindgen(js_name = streamSharedObject)]
+pub async fn stream_shared_object(
+    handle: u32,
+    on_chunk_bytes: Function,
+    abort_signal: JsValue,
+    custom_webrtc_seeds: JsValue,
+) -> Result<f64, JsValue> {
+    stream_shared_object_inner(handle, on_chunk_bytes, &abort_signal, &custom_webrtc_seeds)
+        .await
+        .map_err(to_js_error)
+}
+
+async fn stream_shared_object_inner(
+    handle: u32,
+    on_chunk_bytes: Function,
+    abort_signal_js: &JsValue,
+    custom_webrtc_seeds_js: &JsValue,
+) -> Result<f64, OobWasmError> {
+    let cancel = JsAbortCancelSignal::from_js(abort_signal_js)?;
+    if cancel.is_cancelled() {
+        return Err(OobWasmError::cancelled());
+    }
+
+    let share_registry = SHARE_CAPSULE_REGISTRY.with(Rc::clone);
+    let oob_registry = OOB_REGISTRY.with(Rc::clone);
+    let _entry = share_registry.borrow().get(handle)?;
+
+    let raw_seeds = parse_optional_custom_seeds_js(custom_webrtc_seeds_js)?;
+    let effective_seeds = resolve_effective_share_webrtc_seeds(&raw_seeds)?;
+
+    let now_ms = js_sys::Date::now().max(0.0) as u64;
+    let mut sink = JsChunkCallbackSink {
+        callback: on_chunk_bytes,
+    };
+
+    #[cfg(s3nomi_it_hooks)]
+    if it_hooks::is_mock_active() {
+        let seed_profile = format!("share:{}", effective_seeds.join("\n"));
+        share_registry
+            .borrow_mut()
+            .set_seed_profile_key(handle, seed_profile);
+        let fetcher = it_hooks::ItMockWasmFetcher;
+        let policy = it_hooks::current_retry_policy();
+        let streamed = stream_shared_object_with_fetcher(
+            &share_registry,
+            &oob_registry,
+            handle,
+            now_ms,
+            &fetcher,
+            &policy,
+            &cancel,
+            &mut sink,
+        )
+        .await?;
+        return Ok(streamed as f64);
+    }
+
+    let (seed_key, pooled, fetcher, op_guard) =
+        acquire_bootstrapped_share_browser_client(&effective_seeds, &cancel).await?;
+    share_registry
+        .borrow_mut()
+        .set_seed_profile_key(handle, seed_key.clone());
+
+    let policy = OobWasmRetryPolicy::default();
+    let res = stream_shared_object_with_fetcher(
+        &share_registry,
+        &oob_registry,
+        handle,
+        now_ms,
+        &fetcher,
+        &policy,
+        &cancel,
+        &mut sink,
+    )
+    .await;
+
+    drop(op_guard);
+    if let Err(err) = &res {
+        if err.code == OobWasmErrorCode::Cancelled {
+            evict_pooled_browser_client_if_idle_and_disconnected(&seed_key, &pooled);
+        }
+    }
+    res.map(|v| v as f64)
+}
+
+/// Closes an open share capsule handle, zeroizing `payload_key` and releasing cached Autonomi chunks (`35.2`).
+#[wasm_bindgen(js_name = closeShareCapsule)]
+pub fn close_share_capsule(handle: u32) -> bool {
+    let oob_reg = OOB_REGISTRY.with(Rc::clone);
+    let closed = SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow_mut().close(handle, &oob_reg));
+    if closed
+        && oob_reg.borrow().open_reader_count() == 0
+        && SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow().open_count() == 0)
+    {
+        let idle_clients: Vec<Rc<PooledBrowserClient>> = OOB_BROWSER_CLIENTS.with(|map| {
+            map.borrow()
+                .values()
+                .filter(|entry| entry.active_ops.get() == 0)
+                .cloned()
+                .collect()
+        });
+        for entry in idle_clients {
+            entry.client.clear_chunk_cache();
+        }
+    }
+    closed
 }
 
 /// Test-only integration hooks compiled **strictly** under `--cfg s3nomi_it_hooks` into
@@ -803,7 +1105,8 @@ mod it_hooks {
             .map_err(|e| to_js_error(OobWasmError::coordinate_invalid(e.to_string())))?;
         let seeds = resolve_effective_webrtc_seeds(&[]).map_err(to_js_error)?;
         let (seed_key, pooled) =
-            get_or_create_pooled_browser_client(&seeds).map_err(to_js_error)?;
+            get_or_create_pooled_browser_client_with_key(seeds.join("\n"), &seeds)
+                .map_err(to_js_error)?;
         pooled.bootstrapped.set(true);
         OOB_REGISTRY
             .with(|reg| {
@@ -823,18 +1126,220 @@ mod it_hooks {
         #[serde(rename_all = "camelCase")]
         struct Stats {
             open_readers: usize,
+            open_share_capsules: usize,
             cached_chunks: usize,
             pooled_clients: usize,
         }
         let pooled_clients = OOB_BROWSER_CLIENTS.with(|map| map.borrow().len());
+        let open_share_capsules = SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow().open_count());
         let stats = OOB_REGISTRY.with(|reg| {
             let r = reg.borrow();
             Stats {
                 open_readers: r.open_reader_count(),
+                open_share_capsules,
                 cached_chunks: r.cached_chunk_count(),
                 pooled_clients,
             }
         });
         serde_wasm_bindgen::to_value(&stats).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen(js_name = s3nomiItSeedSealedShareFixture)]
+    pub fn s3nomi_it_seed_sealed_share_fixture(
+        payload: &[u8],
+        share_id: &str,
+        mode: &str,
+        chunk_shift: u8,
+        display_filename: Option<String>,
+        expires_at_unix_ms: JsValue,
+        corrupt_root_digest: bool,
+        override_child_depth: u8,
+    ) -> Result<JsValue, JsValue> {
+        use crate::share_capsule::{
+            compute_datamap_root_blake3_from_index, derive_share_id_from_token,
+            encode_base64url_nopad, encrypt_v3_stream_envelope_for_test, seal_share_capsule_v1,
+            SHARE_CAPSULE_NONCE_LEN,
+        };
+        use self_encryption::DataMap;
+
+        let mut token = [0u8; 24];
+        token.copy_from_slice(&blake3::hash(share_id.as_bytes()).as_bytes()[..24]);
+        let effective_share_id = if share_id.is_empty() {
+            derive_share_id_from_token(&token).map_err(to_js_error)?
+        } else {
+            share_id.to_string()
+        };
+
+        let effective_shift = if chunk_shift == 0 { 16 } else { chunk_shift };
+        let payload_key = *blake3::derive_key("s3nomi-it-payload-key", b"test-payload-key")
+            .as_slice()
+            .first_chunk::<32>()
+            .ok_or_else(|| JsValue::from_str("unreachable"))?;
+        let capsule_key = blake3::derive_key("s3nomi-it-capsule-key", effective_share_id.as_bytes());
+        let nonce_hash = blake3::hash(b"s3nomi-it-capsule-nonce");
+        let mut nonce = [0u8; SHARE_CAPSULE_NONCE_LEN];
+        nonce.copy_from_slice(&nonce_hash.as_bytes()[..SHARE_CAPSULE_NONCE_LEN]);
+        let salt = [0x42u8; 16];
+        let base_nonce = [0x24u8; 8];
+
+        let (wire_bytes, share_mode) = match mode {
+            "v3Subkey" => {
+                let enc = encrypt_v3_stream_envelope_for_test(
+                    payload,
+                    &payload_key,
+                    effective_shift,
+                    salt,
+                    base_nonce,
+                )
+                .map_err(to_js_error)?;
+                let mut key_z = zeroize::Zeroizing::new([0u8; 32]);
+                key_z.copy_from_slice(&payload_key);
+                (
+                    enc,
+                    SharePayloadMode::V3Subkey {
+                        payload_key: key_z,
+                        plaintext_size: payload.len() as u64,
+                    },
+                )
+            }
+            "rawCiphertext" => (
+                payload.to_vec(),
+                SharePayloadMode::RawCiphertext {
+                    expected_blake3_etag: None,
+                },
+            ),
+            "rawCiphertextWithEtag" => (
+                payload.to_vec(),
+                SharePayloadMode::RawCiphertext {
+                    expected_blake3_etag: Some(*blake3::hash(payload).as_bytes()),
+                },
+            ),
+            other => {
+                return Err(JsValue::from_str(&format!(
+                    "Unsupported fixture mode '{other}'"
+                )))
+            }
+        };
+
+        let file_length = wire_bytes.len() as u64;
+        let (published_dm, chunks) = self_encryption::encrypt(Bytes::from(wire_bytes))
+            .map_err(|e| JsValue::from_str(&format!("self_encryption failed: {e}")))?;
+
+        let stored_chunk_count = chunks.len();
+        let mut by_addr: HashMap<[u8; 32], Bytes> = HashMap::with_capacity(stored_chunk_count);
+        for chunk in &chunks {
+            let addr = ant_core::data::compute_address(&chunk.content);
+            by_addr.insert(addr, chunk.content.clone());
+        }
+
+        let mut unwrapped = published_dm.clone();
+        while unwrapped.is_child() {
+            let map_idx = DataMapIndex::new(&unwrapped)
+                .map_err(|e| to_js_error(OobWasmError::coordinate_invalid(e.to_string())))?;
+            let mut parent_bytes = Vec::new();
+            for (ci, info) in map_idx.infos().iter().enumerate() {
+                let enc = by_addr
+                    .get(&info.dst_hash.0)
+                    .ok_or_else(|| JsValue::from_str("Missing child DataMap chunk"))?;
+                let pt = map_idx
+                    .decrypt_chunk(ci, enc)
+                    .map_err(|e| JsValue::from_str(&format!("Child decrypt failed: {e}")))?;
+                parent_bytes.extend_from_slice(&pt);
+            }
+            unwrapped = DataMap::from_bytes(&parent_bytes)
+                .or_else(|_| serde_json::from_slice::<DataMap>(&parent_bytes))
+                .map_err(|e| JsValue::from_str(&format!("Parent DataMap decode failed: {e}")))?;
+        }
+
+        let root_index = DataMapIndex::new(&unwrapped)
+            .map_err(|e| to_js_error(OobWasmError::coordinate_invalid(e.to_string())))?;
+        let mut root_digest = compute_datamap_root_blake3_from_index(&root_index, file_length);
+        if corrupt_root_digest {
+            root_digest[0] ^= 0xff;
+        }
+
+        let top_dm_json = if override_child_depth > 0 {
+            let mut val = serde_json::to_value(&published_dm)
+                .map_err(|e| JsValue::from_str(&format!("to_value failed: {e}")))?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "child".to_string(),
+                    serde_json::Value::Number(serde_json::Number::from(override_child_depth)),
+                );
+            }
+            serde_json::to_string(&val)
+                .map_err(|e| JsValue::from_str(&format!("to_string failed: {e}")))?
+        } else {
+            serde_json::to_string(&published_dm)
+                .map_err(|e| JsValue::from_str(&format!("serde_json failed: {e}")))?
+        };
+
+        IT_MOCK.with(|m| {
+            let mut st = m.borrow_mut();
+            st.active = true;
+            for chunk in &chunks {
+                let addr = ant_core::data::compute_address(&chunk.content);
+                st.chunks.insert(addr, chunk.content.to_vec());
+            }
+        });
+
+        let exp_ms = if expires_at_unix_ms.is_undefined() || expires_at_unix_ms.is_null() {
+            None
+        } else {
+            Some(parse_nonneg_safe_u64(&expires_at_unix_ms, "expiresAtUnixMs").map_err(to_js_error)?)
+        };
+
+        let datamap_uri = format!("autonomi://{top_dm_json}");
+        let sealed = seal_share_capsule_v1(
+            &effective_share_id,
+            &capsule_key,
+            &nonce,
+            &datamap_uri,
+            file_length,
+            exp_ms,
+            root_digest,
+            display_filename.as_deref(),
+            &share_mode,
+        )
+        .map_err(to_js_error)?;
+        let frag = encode_base64url_nopad(&capsule_key).map_err(to_js_error)?;
+
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SeededShareFixture {
+            share_id: String,
+            fragment_token: String,
+            sealed_bytes: Vec<u8>,
+            datamap_uri: String,
+            file_length: f64,
+            plaintext_size: f64,
+            datamap_root_blake3_hex: String,
+            stored_chunk_count: usize,
+            is_child: bool,
+        }
+
+        serde_wasm_bindgen::to_value(&SeededShareFixture {
+            share_id: effective_share_id,
+            fragment_token: frag.to_string(),
+            sealed_bytes: sealed.to_vec(),
+            datamap_uri,
+            file_length: file_length as f64,
+            plaintext_size: payload.len() as f64,
+            datamap_root_blake3_hex: hex::encode(root_digest),
+            stored_chunk_count,
+            is_child: published_dm.is_child() || override_child_depth > 0,
+        })
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen(js_name = s3nomiItSeedPrebootstrappedShareClient)]
+    pub fn s3nomi_it_seed_prebootstrapped_share_client() -> Result<(), JsValue> {
+        IT_MOCK.with(|m| m.borrow_mut().active = false);
+        let seeds = resolve_effective_share_webrtc_seeds(&[]).map_err(to_js_error)?;
+        let pool_key = format!("share:{}", seeds.join("\n"));
+        let (_k, pooled) =
+            get_or_create_pooled_browser_client_with_key(pool_key, &seeds).map_err(to_js_error)?;
+        pooled.bootstrapped.set(true);
+        Ok(())
     }
 }

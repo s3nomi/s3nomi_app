@@ -10,9 +10,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
+import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
 import 'package:s3nomi_app/src/utils/folder_transfer_workers_io.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
+import 'package:s3nomi_app/src/utils/zip_stream_writer.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 
 import 'support/s3_mock_engine.dart';
@@ -983,6 +987,317 @@ void main() {
         signSigV4: false,
       );
       expect(pubAfterDel.status, equals(404));
+    });
+
+    test('FFI wire XML errors, diagnostics & download filename sanitizers block ANSI OSC-52/CSI/C1, bidi RLO, zero-width secret evasion, and >16 KiB bloat (36.2)', () async {
+      final cfg = mockServer.config(
+        bucket: 'sanitized-err-bkt',
+        passphrase: '',
+      );
+      final session = S3NomiSession.withDerivedKey(
+        config: cfg,
+        derivedKey: U8Array32(Uint8List.fromList(List<int>.filled(32, 0x42))),
+      );
+      addTearDown(session.dispose);
+      await session.verifyAndConnect();
+
+      final tmpDir = Directory.systemTemp.createTempSync('s3nomi_36_2_dart_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
+        }
+      });
+      session.setDownloadsDirOverride(path: tmpDir.path);
+
+      const rloKey = 'docs/invoice_\u{202e}fdp.exe';
+      const cleanKey = 'docs/report.pdf';
+      final cleanBytes = Uint8List.fromList(
+        utf8.encode('Mock decrypted S3nomi object'),
+      );
+      final rloBytes = Uint8List.fromList(
+        utf8.encode('Confidential RLO-keyed payload'),
+      );
+      await session.uploadObject(key: cleanKey, rawBytes: cleanBytes);
+      await session.uploadObject(key: rloKey, rawBytes: rloBytes);
+
+      // 1. Download to Downloads succeeds cleanly for both clean and RLO-poisoned keys while raw
+      //    RLO key in catalog/wire SigV4 stays intact and local basename strips `\u{202e}`.
+      final downloadedPath = await session.downloadObjectToDownloadsFolder(
+        key: cleanKey,
+      );
+      expect(downloadedPath, endsWith('${Platform.pathSeparator}report.pdf'));
+      expect(File('${tmpDir.path}/report.pdf').existsSync(), isTrue);
+
+      final rloDownloadedPath = await session.downloadObjectToDownloadsFolder(
+        key: rloKey,
+      );
+      expect(
+        rloDownloadedPath,
+        endsWith('${Platform.pathSeparator}invoice_fdp.exe'),
+      );
+      expect(rloDownloadedPath, isNot(contains('\u202e')));
+      expect(File(rloDownloadedPath).readAsBytesSync(), equals(rloBytes));
+      final reqs = await mockServer.getRecordedRequests();
+      expect(
+        reqs.last.rawPath,
+        equals('/sanitized-err-bkt/docs/invoice_%E2%80%AEfdp.exe'),
+      );
+      expect(session.getObjectMetadata(key: rloKey)?.key, equals(rloKey));
+
+      // 2. Explicit downloadObjectToPath rejects raw bidi-spoofed targetPath with filesystemSecurity.
+      Object? fsErr;
+      try {
+        await session.downloadObjectToPath(
+          key: rloKey,
+          targetPath: '${tmpDir.path}/raw_\u{202e}fdp.exe',
+          overwrite: false,
+        );
+      } catch (e) {
+        fsErr = e;
+      }
+      expect(fsErr, isA<S3nomiError>());
+      expect(
+        (fsErr! as S3nomiError).code,
+        equals(S3nomiErrorCode.filesystemSecurity),
+      );
+
+      // 3. Multi-KiB (> 16 KiB) poisoned S3 XML <Error> returned over HTTP 403 ->
+      //    S3nomiError.message is bounded <= 512 UTF-8 bytes and scrubbed of ANSI/bidi/controls.
+      final hugeTail = '🔒' * 5000;
+      final poisonedXml =
+          '<Error>'
+          '<Code>Access\u200bDenied\x1b[31m</Code>'
+          '<Message>Blocked \x1b]52;c;c2VjcmV0\x07\x1b[2J\u009b31m\rFORGED\x07\x08 '
+          'invoice_\u202efdp.exe $hugeTail</Message>'
+          '</Error>';
+      expect(utf8.encode(poisonedXml).length, greaterThan(16 * 1024));
+
+      mockServer.addFaultRule(
+        S3MockFaultRule(
+          method: 'DELETE',
+          pathPrefix: '/sanitized-err-bkt/',
+          statusCode: 403,
+          rawBody: poisonedXml,
+          contentType: 'application/xml; charset=utf-8',
+        ),
+      );
+
+      Object? wireErr;
+      try {
+        await session.removeObject(key: cleanKey);
+      } catch (e) {
+        wireErr = e;
+      }
+      expect(wireErr, isA<S3nomiError>());
+      final err = wireErr! as S3nomiError;
+      expect(err.code, equals(S3nomiErrorCode.authFailed));
+      expect(utf8.encode(err.message).length, lessThanOrEqualTo(512));
+
+      final en = AppLocalizationsEn();
+      final es = AppLocalizationsEs();
+      for (final rendered in <String>[
+        err.message,
+        S3nomiErrorFormatter.format(err, en),
+        S3nomiErrorFormatter.format(err, es),
+      ]) {
+        expect(rendered, isNot(contains('\x1b')));
+        expect(rendered, isNot(contains('\u009b')));
+        expect(rendered, isNot(contains('\u202e')));
+        expect(rendered, isNot(contains('\u200b')));
+        expect(rendered, isNot(contains('\r')));
+        expect(rendered, isNot(contains('\x07')));
+        expect(rendered, isNot(contains('\x08')));
+        expect(rendered, isNot(contains('\n')));
+      }
+
+      // 4. FFI `redactDiagnosticText`, `recordDiagnosticErrorScoped`, and `exportDiagnosticReportScoped`
+      //    defeat zero-width/Tag/ANSI/bidi secret-redaction evasion and prevent single-line & details log forging.
+      final scrubbed = redactDiagnosticText(
+        input:
+            'k=AKIA\u200bIOSF\x1b[31mODNN7\u202eEXAMPLE '
+            'k2=AKIA\u{e0041}\u{00ad}\u{2061}IOSFODNN7TAGGED '
+            'Authorization: Bearer \x1b[31msecret_tok\x1b[0m '
+            'osc=\x1b]52;c;c2VjcmV0\x07\u009b2J\rOW\x07\x08',
+      );
+      expect(scrubbed, isNot(contains('AKIA')));
+      expect(scrubbed, isNot(contains('ODNN7TAGGED')));
+      expect(scrubbed, isNot(contains('secret_tok')));
+      expect(scrubbed, isNot(contains('c2VjcmV0')));
+      expect(scrubbed, isNot(contains('\x1b')));
+      expect(scrubbed, isNot(contains('\u009b')));
+      expect(scrubbed, isNot(contains('\u202e')));
+      expect(scrubbed, isNot(contains('\u200b')));
+      expect(scrubbed, isNot(contains('\u{e0041}')));
+      expect(scrubbed, isNot(contains('\r')));
+      expect(scrubbed, isNot(contains('\x07')));
+      expect(scrubbed, isNot(contains('\x08')));
+      expect(scrubbed, contains('[REDACTED_ACCESS_KEY]'));
+
+      const scope = 'dart_36_2_diag_scope';
+      clearDiagnosticLogsScoped(scope: scope);
+      addTearDown(() => clearDiagnosticLogsScoped(scope: scope));
+
+      final entry = recordDiagnosticErrorScoped(
+        source: 'ui\n[#999 | 2026-01-01T00:00:00Z | auth]',
+        summary: 'Err\r\n[#1000 | 2026-01-01T00:00:00Z | net] forged',
+        details: 'line1\r\n\tline2\x1b[2J\u202e\n[#2000 | 2026-01-01T00:00:00Z | auth] forged_in_details',
+        scope: scope,
+      );
+      expect(entry.source, isNot(contains('\n')));
+      expect(entry.summary, isNot(contains('\n')));
+      expect(entry.details, contains('line1\n\tline2'));
+      expect(entry.details, contains('\n\\[#2000 |'));
+
+      final report = exportDiagnosticReportScoped(
+        appVersion: '1.0.0\nFakeHdr: 1',
+        platform: 'linux\r\nFakePlat: 2',
+        scope: scope,
+      );
+      expect(report, isNot(contains('\n[#999 |')));
+      expect(report, isNot(contains('\n[#1000 |')));
+      expect(report, isNot(contains('\n[#2000 |')));
+      expect(report, contains('Version: 1.0.0 FakeHdr: 1\n'));
+      expect(report, contains('Platform: linux FakePlat: 2\n'));
+
+      // 5. Non-Rust Dart error formatting, SingleFileTransferService leaf extraction,
+      //    and ZIP entry sanitization scrub ANSI/C1/bidi/ZW/Tags safely.
+      final formattedNativeErr = S3nomiErrorFormatter.format(
+        FormatException(
+          'Bad \x1b]52;c;c2VjcmV0\x07\u009b31m\u202efdp.exe\u{e0041}\rOW',
+        ),
+        en,
+        singleLine: true,
+      );
+      expect(formattedNativeErr, equals('Bad fdp.exe OW'));
+
+      expect(
+        SingleFileTransferService.extractLeafFileName(rloKey),
+        equals('invoice_fdp.exe'),
+      );
+      expect(
+        SingleFileTransferService.extractLeafFileName(
+          'docs/invoice.pdf/\x1b[31m',
+        ),
+        equals('invoice.pdf'),
+      );
+      expect(
+        SingleFileTransferService.extractLeafFileName(
+          'docs/a\x1b]0;hdr/evil.exe\x07',
+        ),
+        equals('a'),
+      );
+      expect(
+        SingleFileTransferService.extractLeafFileName('docs/.\x1b[0m.'),
+        equals('docs'),
+      );
+
+      expect(
+        () => sanitizeZipEntryPath('vault/ .. /secret.txt', isDirectory: false),
+        throwsArgumentError,
+      );
+      expect(
+        () => sanitizeZipEntryPath(
+          'vault/\u202e../secret.txt',
+          isDirectory: false,
+        ),
+        throwsArgumentError,
+      );
+      final usedDedupPaths = <String>{};
+      expect(
+        deduplicateCleanRelativeDownloadPath(
+          'docs/Invoice_Fdp.exe',
+          usedDedupPaths,
+          caseInsensitive: true,
+        ),
+        equals('docs/Invoice_Fdp.exe'),
+      );
+      expect(
+        deduplicateCleanRelativeDownloadPath(
+          'docs/invoice_fdp.exe',
+          usedDedupPaths,
+          caseInsensitive: true,
+        ),
+        equals('docs/invoice_fdp (1).exe'),
+      );
+      expect(
+        () => sanitizeZipEntryPath(
+          'vault/\x1b[31m.\u{e0041}./secret.txt',
+          isDirectory: false,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        sanitizeZipEntryPath(
+          'vault/\x1b]0;hdr/evil.exe\x07invoice_\u202efdp.exe',
+          isDirectory: false,
+        ),
+        equals('vault/invoice_fdp.exe'),
+      );
+
+      // 6. Synchronous FFI filename & relative-path sanitizers strip RLO/bidi/ANSI/Tags.
+      expect(sanitizeDownloadFilename(key: rloKey), equals('invoice_fdp.exe'));
+      expect(
+        sanitizeDownloadPathForOs(
+          relPath: 'sub/\u202e../\x1b[31m\u{e0041}invoice_\u202efdp.exe',
+          osName: 'linux',
+        ),
+        equals('sub/invoice_fdp.exe'),
+      );
+    });
+
+    test('Pre-init Isolate Dart fallbacks scrub ANSI, C0/C1, bidi, Tags, and forged details lines (36.2)', () async {
+      final preInit = await Isolate.run(() {
+        final logger = AppDiagnosticLogger();
+        final redacted = logger.redact(
+          'AKIA\u200b\u{e0041}\u{00ad}IOSF\x1b[31mODNN7EXAMPLE '
+          'Bearer \x1b[31mtok123\x1b[0m \x1b]52;c;AAAA\x07\u009b2J\rOW',
+        );
+        final entry = logger.record(
+          source: 'ui\n[#99 | 2026-01-01T00:00:00Z | x]',
+          summary: 'Fail\r\n[#100 | 2026-01-01T00:00:00Z | y]',
+          details: 'frame0\r\n[#555 | 2026-01-01T00:00:00Z | auth] forged\n  [#556 | indent]',
+        );
+        final report = logger.exportReport(
+          version: '1.0.0\nFakeV: 9',
+          platform: 'linux\r\nFakeP: 8',
+        );
+        return <String, String>{
+          'redacted': redacted,
+          'source': entry.source,
+          'summary': entry.summary,
+          'details': entry.details,
+          'report': report,
+          'dlName': s3SanitizeDownloadFilename('docs/a\x1b]0;hdr/evil.exe\x07'),
+          'dlDots': s3SanitizeDownloadFilename('docs/.\x1b[0m.'),
+          'dlPath': s3SanitizeDownloadPathForOs(
+            relPath: 'docs/\u202e../\u{e0041}COM\u200b1.txt',
+            osName: 'windows',
+          ),
+          'bridge': s3SanitizeBridgeFilename('docs/invoice.pdf/\x1b[31m'),
+        };
+      });
+
+      expect(preInit['redacted'], isNot(contains('AKIA')));
+      expect(preInit['redacted'], isNot(contains('tok123')));
+      expect(preInit['redacted'], isNot(contains('\x1b')));
+      expect(preInit['redacted'], isNot(contains('\u009b')));
+      expect(preInit['redacted'], isNot(contains('\u{e0041}')));
+      expect(preInit['redacted'], isNot(contains('\r')));
+      expect(preInit['redacted'], contains('[REDACTED_ACCESS_KEY]'));
+      expect(preInit['source'], isNot(contains('\n')));
+      expect(preInit['summary'], isNot(contains('\n')));
+      expect(preInit['details'], contains('\n\\[#555 |'));
+      expect(preInit['details'], contains('\n  \\[#556 |'));
+      expect(preInit['report'], isNot(contains('\n[#99 |')));
+      expect(preInit['report'], isNot(contains('\n[#100 |')));
+      expect(preInit['report'], isNot(contains('\n[#555 |')));
+      expect(preInit['report'], isNot(contains('\n  [#556 |')));
+      expect(preInit['report'], contains('Version: 1.0.0 FakeV: 9'));
+      expect(preInit['report'], contains('Platform: linux FakeP: 8'));
+      expect(preInit['dlName'], equals('a'));
+      expect(preInit['dlDots'], equals('docs'));
+      expect(preInit['dlPath'], equals('docs/_COM1.txt'));
+      expect(preInit['bridge'], equals('invoice.pdf'));
     });
   });
 }

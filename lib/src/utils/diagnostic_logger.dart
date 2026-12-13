@@ -1,7 +1,10 @@
 import 'dart:collection';
+
 import 'package:flutter/foundation.dart';
+
 import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
+import 's3nomi_ffi_validators.dart';
 
 /// Local, zero-telemetry diagnostic ring-buffer coordinator backed by Pure-Rust
 /// secret redaction (`redact_diagnostic_text` / `record_diagnostic_error` in
@@ -55,11 +58,51 @@ class AppDiagnosticLogger extends ChangeNotifier {
     return _fallbackRedactDart(raw);
   }
 
-  static String _fallbackRedactDart(String input) {
-    var out = input;
+  static String _neutralizeDetailsForging(String details) {
+    if (details.isEmpty || !details.contains('[#')) {
+      return details;
+    }
+    final lines = details.split('\n');
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final trimmedLeft = line.trimLeft();
+      if (trimmedLeft.startsWith('[#')) {
+        final wsLen = line.length - trimmedLeft.length;
+        lines[i] = '${line.substring(0, wsLen)}\\$trimmedLeft';
+      }
+    }
+    return lines.join('\n');
+  }
+
+  static String _fallbackRedactDart(String input, {bool singleLine = false}) {
+    if (input.isEmpty) return '';
+    // Strip ANSI/C1 escapes, C0/C1 controls, bidi overrides, zero-width spoofing,
+    // invisible `Cf`, and Unicode Tag characters BEFORE secret regexes so split
+    // secrets like `AKIA\u{200b}IOSFODNN7EXAMPLE` or `AKIA\u{e0041}...` cannot
+    // evade redaction prior to `RustLib.init()`.
+    var out = s3SanitizeUntrustedControlText(
+      input,
+      mode: singleLine
+          ? DartControlSanitizeMode.singleLineSpace
+          : DartControlSanitizeMode.multilinePreserveNewlineTab,
+    );
     out = out.replaceAllMapped(
       RegExp(r'(https?://)([^/\s:@]+:[^/\s@]+)@', caseSensitive: false),
       (m) => '${m[1]}[REDACTED]@',
+    );
+    out = out.replaceAllMapped(
+      RegExp(
+        r'''(#[A-Za-z0-9_-]{22,})|((?:https?://[^\s#]+|/s/[^\s#]+|/_s3nomi/shares/[^\s#]+)#[A-Za-z0-9_-]+)''',
+        caseSensitive: false,
+      ),
+      (m) {
+        final full = m[0]!;
+        final hashIdx = full.indexOf('#');
+        if (hashIdx < 0) return full;
+        final frag = full.substring(hashIdx + 1);
+        if (frag.isEmpty || frag == '[REDACTED]') return full;
+        return '${full.substring(0, hashIdx + 1)}[REDACTED]';
+      },
     );
     out = out.replaceAllMapped(
       RegExp(
@@ -70,7 +113,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
     );
     out = out.replaceAllMapped(
       RegExp(
-        r'''(\b(?:secret[_-]?key|aws[_-]?secret[_-]?access[_-]?key|secretaccesskey|access[_-]?key(?:[_-]?id)?|aws[_-]?access[_-]?key[_-]?id|passphrase|master[_-]?passphrase|confirm[_-]?passphrase|derived[_-]?key(?:[_-]?hex)?|vault[_-]?key|metrics[_-]?token|password|passwd|private[_-]?key|api[_-]?key|session[_-]?token|x-amz-signature|x-amz-credential|x-amz-security-token|signature)["']?\s*[:=]\s*)(["']?)([^"'\s&,\r\n;}\)\]]+)''',
+        r'''(\b(?:secret[_-]?key|aws[_-]?secret[_-]?access[_-]?key|secretaccesskey|access[_-]?key(?:[_-]?id)?|aws[_-]?access[_-]?key[_-]?id|passphrase|master[_-]?passphrase|confirm[_-]?passphrase|derived[_-]?key(?:[_-]?hex)?|vault[_-]?key|capsule[_-]?key|share[_-]?capsule[_-]?key|fragment[_-]?token|share[_-]?fragment|payload[_-]?key|capsule[_-]?b64|metrics[_-]?token|password|passwd|private[_-]?key|api[_-]?key|session[_-]?token|x-amz-signature|x-amz-credential|x-amz-security-token|signature)["']?\s*[:=]\s*)(["']?)([^"'\s&,\r\n;}\)\]]+)''',
         caseSensitive: false,
       ),
       (m) => '${m[1]}${m[2]}[REDACTED]',
@@ -148,17 +191,21 @@ class AppDiagnosticLogger extends ChangeNotifier {
     }
 
     final cleanSource = _truncate(
-      _fallbackRedactDart(source.trim().isEmpty ? 'runtime' : source.trim()),
+      _fallbackRedactDart(
+        source.trim().isEmpty ? 'runtime' : source.trim(),
+        singleLine: true,
+      ).trim(),
       64,
     );
     final cleanSummary = _truncate(
       _fallbackRedactDart(
         summary.trim().isEmpty ? 'Unhandled application error' : summary.trim(),
-      ),
+        singleLine: true,
+      ).trim(),
       maxFieldChars,
     );
     final cleanDetails = _truncate(
-      _fallbackRedactDart(details.trim()),
+      _neutralizeDetailsForging(_fallbackRedactDart(details.trim()).trim()),
       maxFieldChars,
     );
     final nowUtc = DateTime.now().toUtc().toIso8601String();
@@ -197,11 +244,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
         ? '[$contextDesc] ${details.exceptionAsString()}'
         : details.exceptionAsString();
     final stackText = details.stack?.toString() ?? '';
-    return record(
-      source: source,
-      summary: summary,
-      details: stackText,
-    );
+    return record(source: source, summary: summary, details: stackText);
   }
 
   /// Records an uncaught asynchronous [PlatformDispatcher.onError] exception.
@@ -252,10 +295,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
   }
 
   /// Exports a sanitized plain-text report suitable for clipboard bug reporting.
-  String exportReport({
-    String version = appVersion,
-    String? platform,
-  }) {
+  String exportReport({String version = appVersion, String? platform}) {
     final effectivePlatform = platform ?? defaultTargetPlatform.name;
     if (_isRustReady) {
       flushPreInitToRust();
@@ -272,12 +312,17 @@ class AppDiagnosticLogger extends ChangeNotifier {
             );
     }
     final entries = listEntries();
+    final cleanVer = _fallbackRedactDart(version, singleLine: true).trim();
+    final cleanPlat = _fallbackRedactDart(
+      effectivePlatform,
+      singleLine: true,
+    ).trim();
     final buf = StringBuffer()
       ..writeln(
         '=== S3nomi Local Diagnostic Report (Zero-Telemetry / Secrets Redacted) ===',
       )
-      ..writeln('Version: ${_fallbackRedactDart(version)}')
-      ..writeln('Platform: ${_fallbackRedactDart(effectivePlatform)}')
+      ..writeln('Version: ${cleanVer.isEmpty ? '1.0.0' : cleanVer}')
+      ..writeln('Platform: ${cleanPlat.isEmpty ? 'unknown' : cleanPlat}')
       ..writeln('Generated: ${DateTime.now().toUtc().toIso8601String()}')
       ..writeln('Recorded Events: ${entries.length}')
       ..writeln();
@@ -292,7 +337,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
         '[#${entry.id} | ${entry.timestampUtc} | ${entry.source}] ${entry.summary}',
       );
       if (entry.details.isNotEmpty) {
-        buf.writeln(entry.details);
+        buf.writeln(_neutralizeDetailsForging(entry.details));
       }
       buf.writeln();
     }

@@ -1,0 +1,19 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>S3nomi Share</title><style>
+:root{--b:#f8fafc;--s:#fff;--d:#334155;--f:#0b0f19;--a:#0a367f;--g:#e2e8f0}
+@media(prefers-color-scheme:dark){:root{--b:#090d16;--s:#111827;--d:#94a3b8;--f:#f8fafc;--a:#93c5fd;--g:#1e293b}.c{border-color:#93c5fd;background:#0f1f3d;color:#dbeafe}.w{border-color:#fbbf24;background:#3b1d06;color:#fef3c7}.e{border-color:#fca5a5;background:#3f0d0d;color:#fee2e2}.o{border-color:#86efac;background:#082f1a;color:#dcfce7}.p{color:#090d16}}
+*{box-sizing:border-box}body{font:1rem/1.5 system-ui,sans-serif;margin:8px auto;padding:0 8px;max-width:720px;background:var(--b);color:var(--f);overflow-wrap:anywhere}
+main,.c,select,button,.btn{border:2px solid var(--d);border-radius:8px}main,.c{padding:10px;background:var(--s)}header,.a{display:flex;flex-wrap:wrap;align-items:center;gap:8px}header{justify-content:space-between;margin-bottom:8px}
+dt{font-weight:700}dd{margin:0 0 6px}select,button,.btn{min-height:48px;min-width:48px;padding:8px;font:600 1rem inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;max-width:100%;background:var(--g);color:var(--f)}
+select{background:var(--s)}.p{background:var(--a);color:#fff;border-color:var(--a)}button:disabled{opacity:.55}:focus-visible{outline:3px solid var(--a);outline-offset:2px}
+.c{border-color:#1d4ed8;background:#eff6ff;color:#0f296b;margin:8px 0}.w{border-color:#92400e;background:#fffbeb;color:#5c2804}.e{border-color:#991b1b;background:#fef2f2;color:#6b1111}.o{border-color:#166534;background:#f0fdf4;color:#14532d}
+progress{width:100%}[hidden]{display:none!important}
+</style></head><body><main id="share-main">
+<header><h1 id=t0>S3nomi</h1><div><label for=lang-select id=t1></label><select id="lang-select"><option value="en">English<option value="es">Español<option value="ar">العربية<option value="zh">中文<option value="ru">Русский<option value="hi">हिन्दी</select></div></header>
+<section id=sb class=c role=status><h2 id="status-title"></h2><p id="status-body"></p></section>
+<section id=ep class="c e" role=alert hidden><h2 id="error-title"></h2><p id="error-body"></p><div class=a id=ea hidden><a id=edl class="btn p" href=#></a><button id=ecp></button></div></section>
+<section id=rp hidden><dl><dt id=t2></dt><dd id="meta-filename-val"></dd><dt id=t3></dt><dd id=msz></dd><dt id=t4></dt><dd id="meta-mode-val"></dd><dt id=t5></dt><dd id=mex></dd></dl>
+<div id="raw-warning" class="c w" hidden><h2 id=t6></h2><p id=t7></p><p id=rel hidden><code id="raw-etag-val"></code></p></div>
+<div id=pw hidden><progress id=dp value=0 max=100></progress><p id=pt role=status aria-live=polite></p></div>
+<div class=a><button id=db class=p></button><button id=t8 hidden></button><a id="deep-link-btn" class=btn href=#></a><button id=t10></button></div></section>
+<aside class="c w"><h2 id="opsec-title"></h2><p id="opsec-body"></p></aside>
+</main><script type="module" src="/share.js"></script></body></html>

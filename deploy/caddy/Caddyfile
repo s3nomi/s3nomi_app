@@ -18,11 +18,39 @@ app.s3nomi.example.com {
 
 	# Always revalidate HTML, bootstrap, un-hashed Dart/WASM entrypoints, and Service Worker scripts
 	# so redeploys take effect immediately (file_server retains ETag / Last-Modified for 304 Not Modified).
-	@entrypoints path / /index.html /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json /main.dart.js /main.dart.wasm /main.dart.mjs /pkg/rust_lib_s3nomi_app.js /pkg/rust_lib_s3nomi_app_bg.wasm /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
+	@entrypoints path / /index.html /share.html /share.js /s/* /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json /main.dart.js /main.dart.wasm /main.dart.mjs /pkg/rust_lib_s3nomi_app.js /pkg/rust_lib_s3nomi_app_bg.wasm /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
 	header @entrypoints Cache-Control "no-cache, must-revalidate"
 
-	try_files {path} /index.html
-	file_server
+	@share_drop path /s/*
+	handle @share_drop {
+		header Referrer-Policy "no-referrer"
+		rewrite * /share.html
+		file_server
+	}
+
+	@public_share_read {
+		method GET HEAD
+		path /_s3nomi/shares/*
+	}
+	handle @public_share_read {
+		header Cache-Control "private, no-store"
+		header Referrer-Policy "no-referrer"
+		reverse_proxy 127.0.0.1:8080 {
+			header_down -Cache-Control
+			header_up -Authorization
+		}
+	}
+
+	@public_share_write {
+		not method GET HEAD
+		path /_s3nomi/shares/*
+	}
+	respond @public_share_write 405
+
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
 }
 
 s3.s3nomi.example.com {

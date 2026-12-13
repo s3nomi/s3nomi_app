@@ -479,15 +479,80 @@ Future<FileSystemDirectoryHandle?> _getSubdirectoryHandle(
   }
 }
 
+List<String> _sanitizeWebRelativeSegments(String rawRelPath) {
+  final cleanRel = s3SanitizeDownloadPathForOs(
+    relPath: rawRelPath,
+    osName: 'windows',
+  );
+  if (cleanRel.isEmpty) return const [];
+  return cleanRel
+      .split('/')
+      .where((s) => s.isNotEmpty && s != '.' && s != '..')
+      .map((s) => s3SanitizeLocalSegment(s, fallback: 'unnamed'))
+      .toList();
+}
+
+String _deriveHydratePrefixFromFiles(List<WebFolderFileEntry> files) {
+  if (files.isEmpty) return '';
+  final first = files.first;
+  if (first.key.endsWith(first.relPath)) {
+    final prefixLen = first.key.length - first.relPath.length;
+    if (prefixLen > 0 && prefixLen <= first.key.length) {
+      return first.key.substring(0, prefixLen);
+    }
+    return '';
+  }
+  final cleanSegCount = _sanitizeWebRelativeSegments(first.relPath).length;
+  var end = first.key.length;
+  var segsRemaining = cleanSegCount;
+  while (segsRemaining > 0 && end > 0) {
+    final slash = first.key.lastIndexOf('/', end - 1);
+    if (slash < 0) {
+      end = 0;
+      break;
+    }
+    end = slash;
+    segsRemaining--;
+  }
+  var prefix = end > 0 ? first.key.substring(0, end + 1) : '';
+  if (files.length > 1) {
+    for (final f in files.skip(1)) {
+      while (prefix.isNotEmpty && !f.key.startsWith(prefix)) {
+        final trimAt = prefix.length >= 2
+            ? prefix.lastIndexOf('/', prefix.length - 2)
+            : -1;
+        prefix = trimAt >= 0 ? prefix.substring(0, trimAt + 1) : '';
+      }
+      if (prefix.isEmpty) break;
+    }
+  }
+  return prefix;
+}
+
+Map<String, String> _deduplicateWebEntryRelPaths(
+  List<WebFolderFileEntry> files,
+) {
+  final out = <String, String>{};
+  final used = <String>{};
+  for (final f in files) {
+    final segs = _sanitizeWebRelativeSegments(f.relPath);
+    final baseRel = segs.isNotEmpty
+        ? segs.join('/')
+        : s3SanitizeDownloadFilename(f.key);
+    out[f.key] = deduplicateCleanRelativeDownloadPath(
+      baseRel,
+      used,
+      caseInsensitive: true,
+    );
+  }
+  return out;
+}
+
 Future<bool> _directoryTreeFileExists(
   FileSystemDirectoryHandle baseFolderHandle,
   String relPath,
 ) async {
-  final segs = relPath
-      .replaceAll(r'\', '/')
-      .split('/')
-      .where((s) => s.isNotEmpty && s != '.' && s != '..')
-      .toList();
+  final segs = _sanitizeWebRelativeSegments(relPath);
   if (segs.isEmpty) return false;
   FileSystemDirectoryHandle currentDir = baseFolderHandle;
   for (int i = 0; i < segs.length - 1; i++) {
@@ -583,6 +648,8 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
     }
   }
 
+  final cleanRelByKey = _deduplicateWebEntryRelPaths(files);
+
   if (pickedRootDirHandle != null) {
     final parentName = pickedRootDirHandle.name?.toDart ?? 'Selected Folder';
     final previewPath = '$parentName/$safeFolderName';
@@ -595,7 +662,10 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
       int conflictCount = 0;
       for (final f in files) {
         if (shouldAbort()) return null;
-        if (await _directoryTreeFileExists(existingBaseDir, f.relPath)) {
+        if (await _directoryTreeFileExists(
+          existingBaseDir,
+          cleanRelByKey[f.key] ?? f.relPath,
+        )) {
           conflictCount++;
         }
       }
@@ -615,11 +685,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
 
     for (final emptyRel in emptySubdirs) {
       if (shouldAbort()) return null;
-      final dirSegs = emptyRel
-          .replaceAll(r'\', '/')
-          .split('/')
-          .where((s) => s.isNotEmpty && s != '.' && s != '..')
-          .toList();
+      final dirSegs = _sanitizeWebRelativeSegments(emptyRel);
       if (dirSegs.isNotEmpty) {
         await _ensureNestedParentDir(targetFolderHandle, dirSegs);
       }
@@ -643,12 +709,11 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
     if (files.isNotEmpty &&
         !session.isDisposed &&
         !session.isOobRecoveryOnly()) {
-      final first = files.first;
-      final prefixLen = first.key.length - first.relPath.length;
-      if (prefixLen > 0 && prefixLen <= first.key.length) {
+      final hydratePrefix = _deriveHydratePrefixFromFiles(files);
+      if (hydratePrefix.isNotEmpty) {
         try {
           await session.hydratePrefixCoordinates(
-            prefix: first.key.substring(0, prefixLen),
+            prefix: hydratePrefix,
             bucket: bucket,
           );
         } catch (_) {}
@@ -701,12 +766,10 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
             try {
               for (final entry in group.entries) {
                 if (shouldAbort()) break;
-                final segs = entry.relPath
-                    .replaceAll(r'\', '/')
-                    .split('/')
-                    .where((s) => s.isNotEmpty && s != '.' && s != '..')
-                    .toList();
+                final dedupedRel = cleanRelByKey[entry.key] ?? entry.relPath;
+                final segs = _sanitizeWebRelativeSegments(dedupedRel);
                 if (segs.isEmpty) continue;
+                final cleanRelJoined = segs.join('/');
                 final leafName = s3SanitizeBridgeFilename(segs.last);
                 onProgress(leafName, downloadedFiles, failedFiles);
 
@@ -767,7 +830,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
                         final jsChunk = Uint8List.fromList(chunk).toJS;
                         await activeWritable.write(jsChunk).toDart;
                         _debugWebDownloadObserver?.onDownloadChunk?.call(
-                          '$safeFolderName/${entry.relPath}',
+                          '$safeFolderName/$cleanRelJoined',
                           chunkIdx,
                           chunk,
                         );
@@ -783,7 +846,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
                         final jsChunk = Uint8List.fromList(chunk).toJS;
                         await activeWritable.write(jsChunk).toDart;
                         _debugWebDownloadObserver?.onDownloadChunk?.call(
-                          '$safeFolderName/${entry.relPath}',
+                          '$safeFolderName/$cleanRelJoined',
                           chunkIdx,
                           chunk,
                         );
@@ -794,7 +857,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
                   await activeWritable.close().toDart;
                   writable = null;
                   _debugWebDownloadObserver?.onDownloadComplete?.call(
-                    '$safeFolderName/${entry.relPath}',
+                    '$safeFolderName/$cleanRelJoined',
                     written,
                     blake3Hex,
                   );
@@ -983,18 +1046,20 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
     await zipWriter.addDirectory('$safeFolderName/');
     for (final emptyRel in emptySubdirs) {
       if (shouldAbort()) throw const TransferCancelledException();
-      await zipWriter.addDirectory('$safeFolderName/$emptyRel');
+      final dirSegs = _sanitizeWebRelativeSegments(emptyRel);
+      if (dirSegs.isNotEmpty) {
+        await zipWriter.addDirectory('$safeFolderName/${dirSegs.join('/')}');
+      }
     }
 
     if (files.isNotEmpty &&
         !session.isDisposed &&
         !session.isOobRecoveryOnly()) {
-      final first = files.first;
-      final prefixLen = first.key.length - first.relPath.length;
-      if (prefixLen > 0 && prefixLen <= first.key.length) {
+      final hydratePrefix = _deriveHydratePrefixFromFiles(files);
+      if (hydratePrefix.isNotEmpty) {
         try {
           await session.hydratePrefixCoordinates(
-            prefix: first.key.substring(0, prefixLen),
+            prefix: hydratePrefix,
             bucket: bucket,
           );
         } catch (_) {}
@@ -1016,9 +1081,11 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
       try {
         for (final entry in group.entries) {
           if (shouldAbort()) throw const TransferCancelledException();
-          final leafName = entry.relPath.contains('/')
-              ? entry.relPath.substring(entry.relPath.lastIndexOf('/') + 1)
-              : entry.relPath;
+          final dedupedRel = cleanRelByKey[entry.key] ?? entry.relPath;
+          final entrySegs = _sanitizeWebRelativeSegments(dedupedRel);
+          if (entrySegs.isEmpty) continue;
+          final cleanEntryRelPath = entrySegs.join('/');
+          final leafName = s3SanitizeBridgeFilename(entrySegs.last);
           onProgress(leafName, downloadedFiles, failedFiles);
 
           WebOobPreparedDownload? oobDl;
@@ -1089,7 +1156,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
               );
             }
             await zipWriter.writeFileFromChunkReader(
-              relativeFilePath: '$safeFolderName/${entry.relPath}',
+              relativeFilePath: '$safeFolderName/$cleanEntryRelPath',
               expectedUncompressedSize: expectedPlain,
               readNextChunk: () async {
                 if (shouldAbort()) {

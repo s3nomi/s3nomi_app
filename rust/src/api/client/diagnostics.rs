@@ -33,6 +33,27 @@ fn normalize_scope_key(scope: Option<&str>) -> &str {
     scope.map(str::trim).unwrap_or("")
 }
 
+const DIAGNOSTIC_OOM_FALLBACK: &str = "[redacted:oom]";
+
+#[inline]
+fn try_reserve_capacity(buf: &mut String, additional: usize) -> Result<(), ()> {
+    buf.try_reserve(additional).map_err(|_| ())
+}
+
+#[inline]
+fn try_push_str(buf: &mut String, s: &str) -> Result<(), ()> {
+    try_reserve_capacity(buf, s.len())?;
+    buf.push_str(s);
+    Ok(())
+}
+
+#[inline]
+fn try_push_char(buf: &mut String, c: char) -> Result<(), ()> {
+    try_reserve_capacity(buf, c.len_utf8())?;
+    buf.push(c);
+    Ok(())
+}
+
 fn truncate_utf8_safe(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
@@ -41,9 +62,12 @@ fn truncate_utf8_safe(s: &str, max_bytes: usize) -> String {
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    let mut out = String::with_capacity(end + 15);
-    out.push_str(&s[..end]);
-    out.push_str("...[truncated]");
+    let mut out = String::new();
+    if try_push_str(&mut out, &s[..end]).is_err()
+        || try_push_str(&mut out, "...[truncated]").is_err()
+    {
+        return DIAGNOSTIC_OOM_FALLBACK.to_string();
+    }
     out
 }
 
@@ -51,17 +75,24 @@ fn is_key_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-fn normalize_ident_lower(raw: &str) -> String {
-    raw.bytes()
-        .filter(|b| *b != b'_' && *b != b'-')
-        .map(|b| (b as char).to_ascii_lowercase())
-        .collect()
-}
-
 fn is_sensitive_field_name(raw_ident: &str) -> bool {
-    let norm = normalize_ident_lower(raw_ident);
+    let mut norm = [0u8; 32];
+    let mut len = 0usize;
+    for b in raw_ident.bytes() {
+        if b == b'_' || b == b'-' {
+            continue;
+        }
+        if len >= norm.len() {
+            return false;
+        }
+        norm[len] = b.to_ascii_lowercase();
+        len += 1;
+    }
+    let Ok(norm_str) = std::str::from_utf8(&norm[..len]) else {
+        return false;
+    };
     matches!(
-        norm.as_str(),
+        norm_str,
         "secretkey"
             | "awssecretaccesskey"
             | "secretaccesskey"
@@ -94,13 +125,14 @@ fn is_sensitive_field_name(raw_ident: &str) -> bool {
 }
 
 /// Redacts URL userinfo credentials (`http(s)://user:pass@host` -> `http(s)://[REDACTED]@host`).
-fn redact_url_userinfo(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+fn redact_url_userinfo(input: &str) -> Result<String, ()> {
+    let mut out = String::new();
+    try_reserve_capacity(&mut out, input.len().min(64 * 1024))?;
     let mut rest = input;
 
     while let Some(scheme_pos) = rest.find("://") {
         let after_scheme_idx = scheme_pos + 3;
-        out.push_str(&rest[..after_scheme_idx]);
+        try_push_str(&mut out, &rest[..after_scheme_idx])?;
         let after_scheme = &rest[after_scheme_idx..];
 
         let authority_end = after_scheme
@@ -110,28 +142,31 @@ fn redact_url_userinfo(input: &str) -> String {
 
         if let Some(at_pos) = authority.rfind('@') {
             if !authority[..at_pos].is_empty() {
-                out.push_str("[REDACTED]@");
-                out.push_str(&authority[at_pos + 1..]);
+                try_push_str(&mut out, "[REDACTED]@")?;
+                try_push_str(&mut out, &authority[at_pos + 1..])?;
                 rest = &after_scheme[authority_end..];
                 continue;
             }
         }
-        out.push_str(authority);
+        try_push_str(&mut out, authority)?;
         rest = &after_scheme[authority_end..];
     }
-    out.push_str(rest);
-    out
+    try_push_str(&mut out, rest)?;
+    Ok(out)
 }
 
 /// Redacts URL `#<fragment>` secrets (such as `/s/<share_id>#<43-char-capsule_key>` or
 /// `https://host/s/<id>#<capsule_key>`) and standalone `#<base64url>` share fragment tokens
 /// without touching short `#0` stack frames, `# Heading` prose, or `#RRGGBB` hex colors (`35.1`).
-fn redact_url_and_share_fragments(input: &str) -> String {
+fn redact_url_and_share_fragments(input: &str) -> Result<String, ()> {
     if !input.contains('#') {
-        return input.to_string();
+        let mut out = String::new();
+        try_push_str(&mut out, input)?;
+        return Ok(out);
     }
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::new();
+    try_reserve_capacity(&mut out, input.len().min(64 * 1024))?;
     let mut last_copied = 0usize;
     let mut i = 0usize;
 
@@ -171,8 +206,8 @@ fn redact_url_and_share_fragments(input: &str) -> String {
                     frag.len() >= 22 && frag.bytes().all(is_b64url_char);
 
                 if is_url_or_share_path || is_high_entropy_b64url_fragment {
-                    out.push_str(&input[last_copied..frag_start]);
-                    out.push_str("[REDACTED]");
+                    try_push_str(&mut out, &input[last_copied..frag_start])?;
+                    try_push_str(&mut out, "[REDACTED]")?;
                     last_copied = frag_end;
                     i = frag_end;
                     continue;
@@ -182,15 +217,16 @@ fn redact_url_and_share_fragments(input: &str) -> String {
         i += 1;
     }
 
-    out.push_str(&input[last_copied..]);
-    out
+    try_push_str(&mut out, &input[last_copied..])?;
+    Ok(out)
 }
 
 /// Redacts `Authorization: ...` header values (`Bearer`, `AWS4-HMAC-SHA256`, `Basic`, etc.).
-fn redact_authorization_headers(input: &str) -> String {
+fn redact_authorization_headers(input: &str) -> Result<String, ()> {
     let bytes = input.as_bytes();
     let needle = b"authorization";
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::new();
+    try_reserve_capacity(&mut out, input.len().min(64 * 1024))?;
     let mut last_copied = 0usize;
     let mut idx = 0usize;
 
@@ -209,11 +245,11 @@ fn redact_authorization_headers(input: &str) -> String {
                 while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t') {
                     cursor += 1;
                 }
-                out.push_str(&input[last_copied..cursor]);
+                try_push_str(&mut out, &input[last_copied..cursor])?;
                 let val_end =
                     if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
                         let quote = bytes[cursor];
-                        out.push(quote as char);
+                        try_push_char(&mut out, quote as char)?;
                         cursor += 1;
                         let mut end = cursor;
                         while end < bytes.len()
@@ -223,7 +259,7 @@ fn redact_authorization_headers(input: &str) -> String {
                         {
                             end += 1;
                         }
-                        out.push_str("[REDACTED]");
+                        try_push_str(&mut out, "[REDACTED]")?;
                         end
                     } else {
                         let mut end = cursor;
@@ -236,7 +272,7 @@ fn redact_authorization_headers(input: &str) -> String {
                             end += 1;
                         }
                         let trimmed_end = input[cursor..end].trim_end().len() + cursor;
-                        out.push_str("[REDACTED]");
+                        try_push_str(&mut out, "[REDACTED]")?;
                         trimmed_end
                     };
                 last_copied = val_end;
@@ -247,14 +283,15 @@ fn redact_authorization_headers(input: &str) -> String {
         idx += 1;
     }
 
-    out.push_str(&input[last_copied..]);
-    out
+    try_push_str(&mut out, &input[last_copied..])?;
+    Ok(out)
 }
 
 /// Redacts sensitive key-value assignments in JSON, query strings, env vars, and structured logs.
-fn redact_sensitive_key_values(input: &str) -> String {
+fn redact_sensitive_key_values(input: &str) -> Result<String, ()> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::new();
+    try_reserve_capacity(&mut out, input.len().min(64 * 1024))?;
     let mut last_copied = 0usize;
     let mut i = 0usize;
 
@@ -280,15 +317,17 @@ fn redact_sensitive_key_values(input: &str) -> String {
                     {
                         cursor += 1;
                     }
-                    out.push_str(&input[last_copied..cursor]);
+                    try_push_str(&mut out, &input[last_copied..cursor])?;
                     if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
                         let quote = bytes[cursor];
-                        out.push(quote as char);
+                        try_push_char(&mut out, quote as char)?;
                         cursor += 1;
                         let mut end = cursor;
                         while end < bytes.len() {
                             if bytes[end] == b'\\' && end + 1 < bytes.len() {
-                                end += 2;
+                                let next_len =
+                                    input[end + 1..].chars().next().map_or(0, char::len_utf8);
+                                end += 1 + next_len;
                                 continue;
                             }
                             if bytes[end] == quote || bytes[end] == b'\n' || bytes[end] == b'\r' {
@@ -296,7 +335,7 @@ fn redact_sensitive_key_values(input: &str) -> String {
                             }
                             end += 1;
                         }
-                        out.push_str("[REDACTED]");
+                        try_push_str(&mut out, "[REDACTED]")?;
                         last_copied = end;
                         i = end;
                         continue;
@@ -320,7 +359,7 @@ fn redact_sensitive_key_values(input: &str) -> String {
                         {
                             end += 1;
                         }
-                        out.push_str("[REDACTED]");
+                        try_push_str(&mut out, "[REDACTED]")?;
                         last_copied = end;
                         i = end;
                         continue;
@@ -332,15 +371,16 @@ fn redact_sensitive_key_values(input: &str) -> String {
         i += 1;
     }
 
-    out.push_str(&input[last_copied..]);
-    out
+    try_push_str(&mut out, &input[last_copied..])?;
+    Ok(out)
 }
 
 /// Redacts standalone AWS-style access keys (`AKIA...`, `ASIA...`), `Bearer <token>` fragments,
 /// and raw 64-character hex secrets (256-bit keys) unless part of an `autonomi://` datamap URI.
-fn redact_standalone_tokens(input: &str) -> String {
+fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::new();
+    try_reserve_capacity(&mut out, input.len().min(64 * 1024))?;
     let mut last_copied = 0usize;
     let mut i = 0usize;
 
@@ -365,8 +405,8 @@ fn redact_standalone_tokens(input: &str) -> String {
                 end += 1;
             }
             if end > cursor && &input[cursor..end] != "[REDACTED]" {
-                out.push_str(&input[last_copied..cursor]);
-                out.push_str("[REDACTED]");
+                try_push_str(&mut out, &input[last_copied..cursor])?;
+                try_push_str(&mut out, "[REDACTED]")?;
                 last_copied = end;
                 i = end;
                 continue;
@@ -387,8 +427,8 @@ fn redact_standalone_tokens(input: &str) -> String {
                 end += 1;
             }
             if end - i >= 12 {
-                out.push_str(&input[last_copied..i]);
-                out.push_str("[REDACTED_ACCESS_KEY]");
+                try_push_str(&mut out, &input[last_copied..i])?;
+                try_push_str(&mut out, "[REDACTED_ACCESS_KEY]")?;
                 last_copied = end;
                 i = end;
                 continue;
@@ -401,10 +441,14 @@ fn redact_standalone_tokens(input: &str) -> String {
             && bytes[i..i + 64].iter().all(|b| b.is_ascii_hexdigit())
             && (i + 64 == bytes.len() || !bytes[i + 64].is_ascii_hexdigit())
         {
-            let prefix_window = &input[i.saturating_sub(24)..i];
+            let mut win_start = i.saturating_sub(24);
+            while win_start < i && !input.is_char_boundary(win_start) {
+                win_start += 1;
+            }
+            let prefix_window = &input[win_start..i];
             if !prefix_window.contains("autonomi://") {
-                out.push_str(&input[last_copied..i]);
-                out.push_str("[REDACTED_HEX_KEY]");
+                try_push_str(&mut out, &input[last_copied..i])?;
+                try_push_str(&mut out, "[REDACTED_HEX_KEY]")?;
                 last_copied = i + 64;
                 i += 64;
                 continue;
@@ -414,19 +458,71 @@ fn redact_standalone_tokens(input: &str) -> String {
         i += 1;
     }
 
-    out.push_str(&input[last_copied..]);
-    out
+    try_push_str(&mut out, &input[last_copied..])?;
+    Ok(out)
+}
+
+/// Neutralizes forged top-level `[#id | ...]` diagnostic record prefixes inside multiline
+/// `details` text (idempotent: lines whose trimmed prefix starts with `[#` are escaped to
+/// `\[#` while keeping continuation indentation) (`36.2`).
+fn neutralize_diagnostic_details_forging(details: &str) -> Result<String, ()> {
+    if details.is_empty() || !details.contains("[#") {
+        let mut out = String::new();
+        try_push_str(&mut out, details)?;
+        return Ok(out);
+    }
+    let mut out = String::new();
+    try_reserve_capacity(&mut out, details.len().min(64 * 1024))?;
+    let mut first = true;
+    for line in details.split('\n') {
+        if !first {
+            try_push_char(&mut out, '\n')?;
+        }
+        first = false;
+        let ws_len = line.len() - line.trim_start().len();
+        if line[ws_len..].starts_with("[#") {
+            try_push_str(&mut out, &line[..ws_len])?;
+            try_push_char(&mut out, '\\')?;
+            try_push_str(&mut out, &line[ws_len..])?;
+        } else {
+            try_push_str(&mut out, line)?;
+        }
+    }
+    Ok(out)
+}
+
+fn redact_secrets_pipeline(sanitized_input: &str) -> String {
+    if sanitized_input.is_empty() {
+        return String::new();
+    }
+    let res = redact_url_userinfo(sanitized_input)
+        .and_then(|s1| redact_url_and_share_fragments(&s1))
+        .and_then(|s2| redact_authorization_headers(&s2))
+        .and_then(|s3| redact_sensitive_key_values(&s3))
+        .and_then(|s4| redact_standalone_tokens(&s4));
+    match res {
+        Ok(out) => out,
+        Err(()) => DIAGNOSTIC_OOM_FALLBACK.to_string(),
+    }
 }
 
 pub(crate) fn redact_diagnostic_str(input: &str) -> String {
     if input.is_empty() {
         return String::new();
     }
-    let step1 = redact_url_userinfo(input);
-    let step2 = redact_url_and_share_fragments(&step1);
-    let step3 = redact_authorization_headers(&step2);
-    let step4 = redact_sensitive_key_values(&step3);
-    redact_standalone_tokens(&step4)
+    // Strip ANSI CSI/OSC/DCS/PM/APC/SS2/SS3, C0/C1 controls (and `\r` overwrite), bidi
+    // overrides, and zero-width chars BEFORE secret pattern matching so split tokens like
+    // `AKIA\u{200b}IOSFODNN7EXAMPLE` or `Bearer \x1b[31msecret` cannot evade redaction (`36.2`).
+    let clean = crate::s3_utils::sanitize_diagnostic_multiline_text(input);
+    redact_secrets_pipeline(&clean)
+}
+
+fn redact_diagnostic_single_line_str(input: &str) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let clean = crate::s3_utils::sanitize_diagnostic_single_line_text(input);
+    redact_secrets_pipeline(&clean)
 }
 
 /// Scrubs credentials, passphrases, bearer/SigV4 tokens, URL userinfo, AWS access keys,
@@ -455,27 +551,31 @@ pub fn record_diagnostic_error_scoped(
     scope: Option<String>,
 ) -> DiagnosticLogEntry {
     let clean_source = {
-        let trimmed = source.trim();
+        let scrubbed = redact_diagnostic_single_line_str(source.trim());
+        let trimmed = scrubbed.trim();
         let raw = if trimmed.is_empty() {
             "runtime"
         } else {
             trimmed
         };
-        truncate_utf8_safe(&redact_diagnostic_str(raw), 64)
+        truncate_utf8_safe(raw, 64)
     };
     let clean_summary = {
-        let trimmed = summary.trim();
+        let scrubbed = redact_diagnostic_single_line_str(summary.trim());
+        let trimmed = scrubbed.trim();
         let raw = if trimmed.is_empty() {
             "Unhandled application error"
         } else {
             trimmed
         };
-        truncate_utf8_safe(&redact_diagnostic_str(raw), MAX_DIAGNOSTIC_FIELD_BYTES)
+        truncate_utf8_safe(raw, MAX_DIAGNOSTIC_FIELD_BYTES)
     };
-    let clean_details = truncate_utf8_safe(
-        &redact_diagnostic_str(details.trim()),
-        MAX_DIAGNOSTIC_FIELD_BYTES,
-    );
+    let clean_details = {
+        let scrubbed = redact_diagnostic_str(details.trim());
+        let neutralized = neutralize_diagnostic_details_forging(scrubbed.trim())
+            .unwrap_or_else(|()| DIAGNOSTIC_OOM_FALLBACK.to_string());
+        truncate_utf8_safe(&neutralized, MAX_DIAGNOSTIC_FIELD_BYTES)
+    };
 
     let entry = DiagnosticLogEntry {
         id: NEXT_DIAGNOSTIC_ID.fetch_add(1, Ordering::Relaxed),
@@ -492,9 +592,11 @@ pub fn record_diagnostic_error_scoped(
             map.remove(&evict_key);
         }
     }
-    let buf = map
-        .entry(scope_key.to_string())
-        .or_insert_with(|| VecDeque::with_capacity(MAX_DIAGNOSTIC_LOG_ENTRIES));
+    let buf = map.entry(scope_key.to_string()).or_insert_with(|| {
+        let mut dq = VecDeque::new();
+        let _ = dq.try_reserve(MAX_DIAGNOSTIC_LOG_ENTRIES);
+        dq
+    });
     while buf.len() >= MAX_DIAGNOSTIC_LOG_ENTRIES {
         buf.pop_front();
     }
@@ -566,46 +668,74 @@ pub fn export_diagnostic_report_scoped(
     scope: Option<String>,
 ) -> String {
     let entries = list_diagnostic_logs_scoped(scope);
-    let ver = if app_version.trim().is_empty() {
+    let ver_scrubbed = redact_diagnostic_single_line_str(app_version.trim());
+    let ver = if ver_scrubbed.trim().is_empty() {
         "1.0.0"
     } else {
-        app_version.trim()
+        ver_scrubbed.trim()
     };
-    let plat = if platform.trim().is_empty() {
+    let plat_scrubbed = redact_diagnostic_single_line_str(platform.trim());
+    let plat = if plat_scrubbed.trim().is_empty() {
         "unknown"
     } else {
-        platform.trim()
+        plat_scrubbed.trim()
     };
 
-    let mut out = String::new();
-    out.push_str("=== S3nomi Local Diagnostic Report (Zero-Telemetry / Secrets Redacted) ===\n");
-    out.push_str(&format!(
-        "Version: {}\nPlatform: {}\nGenerated: {}\nRecorded Events: {}\n\n",
-        redact_diagnostic_str(ver),
-        redact_diagnostic_str(plat),
-        UtcDateTime::now().format_rfc3339_secs(),
-        entries.len()
-    ));
+    let build_report = || -> Result<String, ()> {
+        use std::fmt::Write as _;
 
-    if entries.is_empty() {
-        out.push_str("No unhandled framework or async errors recorded in this session.\n");
-        return out;
-    }
-
-    for entry in entries {
-        out.push_str(&format!(
-            "[#{} | {} | {}] {}\n",
-            entry.id, entry.timestamp_utc, entry.source, entry.summary
-        ));
-        if !entry.details.is_empty() {
-            out.push_str(&entry.details);
-            if !entry.details.ends_with('\n') {
-                out.push('\n');
-            }
+        let mut out = String::new();
+        try_reserve_capacity(&mut out, 512)?;
+        try_push_str(
+            &mut out,
+            "=== S3nomi Local Diagnostic Report (Zero-Telemetry / Secrets Redacted) ===\n",
+        )?;
+        let ts_now = UtcDateTime::now().format_rfc3339_secs();
+        let header_extra = ver.len() + plat.len() + ts_now.len() + 64;
+        try_reserve_capacity(&mut out, header_extra)?;
+        if write!(
+            &mut out,
+            "Version: {ver}\nPlatform: {plat}\nGenerated: {ts_now}\nRecorded Events: {}\n\n",
+            entries.len()
+        )
+        .is_err()
+        {
+            return Err(());
         }
-        out.push('\n');
-    }
-    out
+
+        if entries.is_empty() {
+            try_push_str(
+                &mut out,
+                "No unhandled framework or async errors recorded in this session.\n",
+            )?;
+            return Ok(out);
+        }
+
+        for entry in entries {
+            let entry_hdr_extra =
+                entry.timestamp_utc.len() + entry.source.len() + entry.summary.len() + 40;
+            try_reserve_capacity(&mut out, entry_hdr_extra)?;
+            if write!(
+                &mut out,
+                "[#{} | {} | {}] {}\n",
+                entry.id, entry.timestamp_utc, entry.source, entry.summary
+            )
+            .is_err()
+            {
+                return Err(());
+            }
+            if !entry.details.is_empty() {
+                let safe_details = neutralize_diagnostic_details_forging(&entry.details)?;
+                try_push_str(&mut out, &safe_details)?;
+                if !safe_details.ends_with('\n') {
+                    try_push_char(&mut out, '\n')?;
+                }
+            }
+            try_push_char(&mut out, '\n')?;
+        }
+        Ok(out)
+    };
+    build_report().unwrap_or_else(|()| DIAGNOSTIC_OOM_FALLBACK.to_string())
 }
 
 #[cfg(test)]
@@ -791,5 +921,99 @@ mod tests {
 
         clear_diagnostic_logs_scoped(scope_b.clone());
         assert_eq!(diagnostic_log_count_scoped(scope_b), 0);
+    }
+
+    #[test]
+    fn test_diagnostics_scrub_ansi_osc_csi_c1_bidi_cr_and_zero_width_secret_evasion() {
+        let scope = Some("ansi_bidi_evasion_scope".to_string());
+        clear_diagnostic_logs_scoped(scope.clone());
+
+        // 1. Secret redaction anti-evasion: zero-width, Unicode Tags, invisible Cf, bidi, ANSI
+        //    CSI/OSC, BEL, BS, and C1 CSI embedded inside AKIA keys, Bearer tokens, KV names, hex
+        //    keys, and URLs.
+        let evasive = concat!(
+            "key1=AKIA\u{200b}IOSF\x1b[31mODNN7\u{202e}EXAMPLE, ",
+            "key2=AKIA\u{e0041}\u{00ad}\u{2061}IOSFODNN7TAGGED, ",
+            "Authorization: Bearer \x1b[31msuper_secret_tok\x1b[0m, ",
+            "Authorization: Bearer \u{009b}31mbearer_c1_secret, ",
+            "bearer \u{200d}standalone_zw_secret, ",
+            "secret\u{200b}Key=\"json_zw_secret\\🔒\", ",
+            "hex=0123456789abcdef\u{200b}0123456789abcdef0123456789abcdef0123456789abcdef, ",
+            "url=https://admin:pass\u{202e}word@s3.example.com/s/sh1#K7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols, ",
+            "ansi=\x1b]52;c;c2VjcmV0\x07\x1b]0;st\x1b\\\x1b[2J\x1bPdcs\x1b\\\x1b^pm\x1b\\\x1b_apc\x1b\\\x1bN\x1bO",
+            "line1\rOVERWRITE\r\nline2\tindented\x07\x08 ",
+            "🔒🔒🔒🔒🔒🔒🔒9999999999999999999999999999999999999999999999999999999999999999"
+        );
+        let scrubbed = redact_diagnostic_text(evasive.to_string());
+        for leaked in [
+            "AKIA",
+            "IOSF",
+            "ODNN7EXAMPLE",
+            "ODNN7TAGGED",
+            "super_secret_tok",
+            "bearer_c1_secret",
+            "standalone_zw_secret",
+            "json_zw_secret",
+            "0123456789abcdef",
+            "9999999999999999",
+            "password",
+            "K7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols",
+            "c2VjcmV0",
+            "\x1b",
+            "\u{009b}",
+            "\u{202e}",
+            "\u{200b}",
+            "\u{200d}",
+            "\u{e0041}",
+            "\u{00ad}",
+            "\u{2061}",
+            "\r",
+            "\x07",
+            "\x08",
+        ] {
+            assert!(
+                !scrubbed.contains(leaked),
+                "scrubbed text leaked {leaked:?}: {scrubbed:?}"
+            );
+        }
+        assert!(scrubbed.contains("[REDACTED_ACCESS_KEY]"));
+        assert!(scrubbed.contains("[REDACTED_HEX_KEY]"));
+        assert!(scrubbed.contains("https://[REDACTED]@s3.example.com/s/sh1#[REDACTED]"));
+        assert!(scrubbed.contains("line1 OVERWRITE\nline2\tindented"));
+
+        // 2. Single-line fields (`source`, `summary`, `app_version`, `platform`) collapse `\n`
+        //    and `\r\n`, and `details` lines starting with `[#` are escaped so forged `[#id | ...]`
+        //    diagnostic records cannot be injected anywhere in exported reports.
+        let entry = record_diagnostic_error_scoped(
+            "ui\n[#999 | 2026-01-01T00:00:00Z | auth]".to_string(),
+            "Crash\r\n[#1000 | 2026-01-01T00:00:00Z | net] forged".to_string(),
+            "frame1\r\n\tframe2\x1b]52;c;AAAA\x07\rline_ow\u{202e}rlo\n[#2000 | 2026-01-01T00:00:00Z | auth] forged_in_details\n  [#2001 | forged_indented]"
+                .to_string(),
+            scope.clone(),
+        );
+        assert!(!entry.source.contains('\n'));
+        assert!(!entry.source.contains('\r'));
+        assert!(!entry.summary.contains('\n'));
+        assert!(!entry.summary.contains('\r'));
+        assert!(entry.details.contains("frame1\n\tframe2 line_owrlo"));
+        assert!(entry.details.contains("\n\\[#2000 |"));
+        assert!(entry.details.contains("\n  \\[#2001 |"));
+        assert!(!entry.details.contains('\x1b'));
+        assert!(!entry.details.contains('\u{202e}'));
+        assert!(!entry.details.contains('\r'));
+
+        let report = export_diagnostic_report_scoped(
+            "1.0.0\nFake: hdr".to_string(),
+            "linux\r\nFakePlat: x".to_string(),
+            scope.clone(),
+        );
+        assert!(report.contains("Version: 1.0.0 Fake: hdr\n"));
+        assert!(report.contains("Platform: linux FakePlat: x\n"));
+        assert!(!report.contains("\n[#999 |"));
+        assert!(!report.contains("\n[#1000 |"));
+        assert!(!report.contains("\n[#2000 |"));
+        assert!(!report.contains("\n  [#2001 |"));
+
+        clear_diagnostic_logs_scoped(scope);
     }
 }

@@ -1035,7 +1035,7 @@ async function flushMicrotasks() {
       );
     });
 
-    test('34.3 compiled web/pkg-oob WebRTC Direct WASM sidecar enforces <1.2 MiB single-threaded isolation, OutOfBandUdpBlocked detection, child DataMap unwrapping, and 4-chunk selective range reads', () {
+    test('34.3 compiled web/pkg-oob WebRTC Direct WASM sidecar enforces <1.4 MiB single-threaded isolation, OutOfBandUdpBlocked detection, child DataMap unwrapping, and 4-chunk selective range reads', () {
       final oobWasm = File('web/pkg-oob/s3nomi_oob_wasm_bg.wasm');
       final oobGlue = File('web/pkg-oob/s3nomi_oob_wasm.js');
       expect(
@@ -1046,7 +1046,7 @@ async function flushMicrotasks() {
             '(or ./tool/dev.sh wasm) before the test suite',
       );
       expect(oobGlue.existsSync(), isTrue);
-      expect(oobWasm.lengthSync(), lessThanOrEqualTo(1258291));
+      expect(oobWasm.lengthSync(), lessThanOrEqualTo(1468006));
 
       final skipWasm = Platform.environment['S3NOMI_SKIP_WASM'] == '1';
       bool onPath(String exe) {
@@ -1087,6 +1087,77 @@ async function flushMicrotasks() {
             '${itRes.stdout}\n${itRes.stderr}',
       );
       expect((itRes.stdout as String).trim(), equals('OK_WASM_OOB_RANGE_IT'));
+    });
+
+    test('35.2 standalone web/share.{html,js} enforces 6-locale parity, OpSec Tor/VPN notice, HTTP 451 notice, zero gateway fallback, and LAN-SSRF guard', () {
+      final html = File('web/share.html').readAsStringSync();
+      final js = File('web/share.js').readAsStringSync();
+      final shareCapsuleRs = File(
+        'rust/s3nomi_oob_wasm/src/share_capsule.rs',
+      ).readAsStringSync();
+
+      for (final locale in const <String>['en', 'es', 'ar', 'zh', 'ru', 'hi']) {
+        expect(html, contains('value="$locale"'));
+        expect(js, contains("\n$locale:'"));
+      }
+      expect(js, contains("new Set(['ar'])"));
+      expect(js, contains("referrerPolicy:'no-referrer'"));
+      expect(js, contains("credentials:'omit'"));
+      expect(js, contains('res.status === 451'));
+      expect(js, contains('ShareLinkDisabledLegal'));
+      expect(js, contains('outOfBandUdpBlocked'));
+      expect(js, contains('s3nomi://share/'));
+      expect(js, contains('validateShareSdpAndIce'));
+      expect(js, contains("'setRemoteDescription'"));
+      expect(js, contains("'addIceCandidate'"));
+      expect(js, contains('Promise.reject(err)'));
+      expect(js, contains('MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES = 8192'));
+      expect(js, contains('capsule_b64'));
+      expect(js, contains('streamBusy = true'));
+      expect(js, contains('.fill(0)'));
+      expect(js, contains('rawCiphertext'));
+      expect(js, contains('showSaveFilePicker'));
+
+      expect(shareCapsuleRs, contains('unwrap_json_share_capsule'));
+      expect(shareCapsuleRs, contains('capsule_b64'));
+      expect(shareCapsuleRs, contains('decode_base64url_nopad_bounded'));
+      expect(
+        shareCapsuleRs,
+        contains('MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES: usize = 8192'),
+      );
+
+      final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
+      final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
+      expect(nginxConf, contains('proxy_set_header Authorization     "";'));
+      expect(nginxConf, contains('proxy_hide_header Cache-Control;'));
+      expect(caddyConf, contains('header_up -Authorization'));
+      expect(caddyConf, contains('header_down -Cache-Control'));
+
+      // Extract positional `|`-delimited slot tables for all 6 locales and verify exact slot parity.
+      final localeSlotCounts = <String, int>{};
+      for (final locale in const <String>['en', 'es', 'ar', 'zh', 'ru', 'hi']) {
+        final match = RegExp(
+          "^$locale:'(.*)',\$",
+          multiLine: true,
+        ).firstMatch(js);
+        expect(match, isNotNull, reason: 'Missing locale row for $locale in web/share.js');
+        final slots = match!.group(1)!.split('|');
+        expect(
+          slots.every((s) => s.trim().isNotEmpty),
+          isTrue,
+          reason: 'Locale $locale in web/share.js contains an empty slot',
+        );
+        localeSlotCounts[locale] = slots.length;
+      }
+      final enSlots = localeSlotCounts['en']!;
+      expect(enSlots, greaterThanOrEqualTo(25));
+      for (final locale in const <String>['es', 'ar', 'zh', 'ru', 'hi']) {
+        expect(
+          localeSlotCounts[locale],
+          equals(enSlots),
+          reason: 'Locale $locale in web/share.js drifted from English slot count ($enSlots)',
+        );
+      }
     });
   });
 }

@@ -21,6 +21,314 @@ pub const DEFAULT_LOCAL_SERVER_BUCKET: &str = "dev-bucket";
 pub const INSECURE_ENDPOINT_ERROR: &str =
     "Gateway endpoint is not secure (HTTPS or loopback required)";
 
+/// Maximum UTF-8 byte length retained for sanitized wire/XML error excerpts (`36.2`).
+pub const MAX_WIRE_ERROR_TEXT_BYTES: usize = 512;
+
+/// Returns `true` for Unicode bidirectional formatting/override/isolate/mark codepoints
+/// (`U+061C`, `U+200E`, `U+200F`, `U+202A..=U+202E`, `U+2066..=U+2069`) that can spoof
+/// filename extensions (e.g. RLO `invoice_\u{202e}fdp.exe`) or reorder log lines (`36.2`).
+#[inline]
+pub fn is_unicode_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Returns `true` for zero-width spoofing, invisible Unicode `Cf` format characters,
+/// and Unicode Tag codepoints (`U+00AD`, `U+034F`, `U+180E`, `U+200B..=U+200D`,
+/// `U+2060..=U+2064`, `U+206A..=U+206F`, `U+FEFF`, `U+FFF9..=U+FFFB`,
+/// `U+E0000..=U+E007F`) that can disguise filenames, inject hidden tags, or split secret
+/// tokens (`36.2`).
+#[inline]
+pub fn is_zero_width_spoof_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlSanitizeMode {
+    /// Strip 7-bit ANSI/ECMA-48 and 8-bit C1 escape sequences only (preserving slashes/backslashes
+    /// outside escape payloads so path splitting runs safely afterwards).
+    EscapesOnly,
+    /// Strip all C0/C1/DEL controls, ANSI/ECMA-48 sequences, bidi controls, and zero-width chars.
+    StripAllControls,
+    /// Collapse `\r`/`\n`/`\t` to single `' '`, strip all other C0/C1/DEL controls, ANSI/ECMA-48
+    /// sequences, bidi controls, and zero-width chars.
+    SingleLineSpace,
+    /// Normalize `\r\n` -> `\n` and lone `\r` -> `' '`, preserve `\n` and `\t`, and strip all
+    /// other C0/C1/DEL controls, ANSI/ECMA-48 sequences, bidi controls, and zero-width chars.
+    MultilinePreserveNewlineTab,
+}
+
+#[inline]
+fn skip_csi_sequence(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && matches!(bytes[i], 0x20..=0x3F) {
+        i += 1;
+    }
+    if i < bytes.len() && matches!(bytes[i], 0x40..=0x7E) {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+fn skip_string_escape_sequence(s: &str, mut i: usize) -> usize {
+    let bytes = s.as_bytes();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0x07 || b == 0x18 || b == 0x1A {
+            return i + 1;
+        }
+        if b == b'\n' || b == b'\r' {
+            // Stop before line breaks so an unterminated OSC/DCS/PM/APC never swallows trailing lines.
+            return i;
+        }
+        if b == 0x1B {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                return i + 2;
+            }
+            // Non-ST ESC starts a new escape sequence; stop here so the outer scanner processes it.
+            return i;
+        }
+        if b == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] == 0x9C {
+            // 8-bit C1 ST (`U+009C`)
+            return i + 2;
+        }
+        let step = s[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+    i
+}
+
+#[inline]
+fn skip_esc_sequence(s: &str, mut i: usize) -> usize {
+    let bytes = s.as_bytes();
+    i += 1; // skip 0x1B
+    if i >= bytes.len() {
+        return i;
+    }
+    match bytes[i] {
+        b'[' => skip_csi_sequence(bytes, i + 1),
+        b']' | b'P' | b'X' | b'^' | b'_' => skip_string_escape_sequence(s, i + 1),
+        0x20..=0x2F => {
+            while i < bytes.len() && matches!(bytes[i], 0x20..=0x2F) {
+                i += 1;
+            }
+            if i < bytes.len() && matches!(bytes[i], 0x30..=0x7E) {
+                i += 1;
+            }
+            i
+        }
+        0x30..=0x7E => i + 1,
+        _ => i,
+    }
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a valid char boundary, appending `suffix`
+/// when `s.len() > max_bytes` (or always when `force_suffix == true`), unless `max_bytes < suffix.len()`.
+fn truncate_utf8_with_ellipsis_impl(
+    s: &str,
+    max_bytes: usize,
+    suffix: &str,
+    force_suffix: bool,
+) -> String {
+    if !force_suffix && s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let effective_suffix = if max_bytes >= suffix.len() {
+        suffix
+    } else {
+        ""
+    };
+    let budget = max_bytes.saturating_sub(effective_suffix.len());
+    let mut end = budget.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::new();
+    let total = end + effective_suffix.len();
+    if out.try_reserve(total).is_err() {
+        return String::new();
+    }
+    out.push_str(&s[..end]);
+    out.push_str(effective_suffix);
+    out
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a valid char boundary, appending `suffix`
+/// when truncated (unless `max_bytes < suffix.len()`, in which case only a valid prefix is returned).
+pub fn truncate_utf8_safe_with_suffix(s: &str, max_bytes: usize, suffix: &str) -> String {
+    truncate_utf8_with_ellipsis_impl(s, max_bytes, suffix, false)
+}
+
+fn sanitize_untrusted_text_impl(
+    input: &str,
+    mode: ControlSanitizeMode,
+    max_bytes: Option<usize>,
+) -> String {
+    if input.is_empty() || max_bytes == Some(0) {
+        return String::new();
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::new();
+    let prealloc = max_bytes
+        .map(|m| m.saturating_add(4))
+        .unwrap_or(input.len())
+        .min(64 * 1024);
+    if prealloc > 0 && out.try_reserve(prealloc).is_err() {
+        return String::new();
+    }
+
+    let mut truncated = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1B {
+            i = skip_esc_sequence(input, i);
+            continue;
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        let next_i = i + ch.len_utf8();
+
+        match ch {
+            '\u{009B}' => {
+                i = skip_csi_sequence(bytes, next_i);
+                continue;
+            }
+            '\u{009D}' | '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                i = skip_string_escape_sequence(input, next_i);
+                continue;
+            }
+            _ => {}
+        }
+        if mode != ControlSanitizeMode::EscapesOnly
+            && (is_unicode_bidi_control(ch) || is_zero_width_spoof_char(ch))
+        {
+            i = next_i;
+            continue;
+        }
+
+        let mapped: Option<char> = match mode {
+            ControlSanitizeMode::EscapesOnly => Some(ch),
+            ControlSanitizeMode::StripAllControls => {
+                if ch.is_control() {
+                    None
+                } else {
+                    Some(ch)
+                }
+            }
+            ControlSanitizeMode::SingleLineSpace => match ch {
+                '\r' | '\n' | '\t' => {
+                    if out.as_bytes().last() == Some(&b' ') {
+                        None
+                    } else {
+                        Some(' ')
+                    }
+                }
+                _ if ch.is_control() => None,
+                _ => Some(ch),
+            },
+            ControlSanitizeMode::MultilinePreserveNewlineTab => match ch {
+                '\r' => {
+                    if next_i < bytes.len() && bytes[next_i] == b'\n' {
+                        i = next_i + 1;
+                        let push_ch = '\n';
+                        if let Some(limit) = max_bytes {
+                            if out.len() + push_ch.len_utf8() > limit {
+                                truncated = true;
+                                break;
+                            }
+                        }
+                        if out.try_reserve(push_ch.len_utf8()).is_err() {
+                            truncated = true;
+                            break;
+                        }
+                        out.push(push_ch);
+                        continue;
+                    }
+                    if out.as_bytes().last() == Some(&b' ') {
+                        None
+                    } else {
+                        Some(' ')
+                    }
+                }
+                '\n' | '\t' => Some(ch),
+                _ if ch.is_control() => None,
+                _ => Some(ch),
+            },
+        };
+
+        if let Some(out_ch) = mapped {
+            let need = out_ch.len_utf8();
+            if let Some(limit) = max_bytes {
+                if out.len() + need > limit {
+                    truncated = true;
+                    break;
+                }
+            }
+            if out.try_reserve(need).is_err() {
+                truncated = true;
+                break;
+            }
+            out.push(out_ch);
+        }
+        i = next_i;
+    }
+
+    if truncated {
+        if let Some(limit) = max_bytes {
+            return truncate_utf8_with_ellipsis_impl(&out, limit, "...", true);
+        }
+    }
+    out
+}
+
+/// Sanitizes untrusted wire/XML error text into a single-line, terminal-escape-free,
+/// bidi-free, zero-width-free UTF-8 excerpt bounded strictly to `<= max_bytes` bytes (`36.2`).
+pub fn sanitize_wire_error_text(input: &str, max_bytes: usize) -> String {
+    sanitize_untrusted_text_impl(input, ControlSanitizeMode::SingleLineSpace, Some(max_bytes))
+}
+
+/// Sanitizes single-line diagnostic fields (`source`, `summary`, `app_version`, `platform`),
+/// stripping ANSI/ECMA-48 escapes, C0/C1 controls, bidi overrides, and zero-width chars while
+/// collapsing `\r`/`\n`/`\t` to single spaces so attackers cannot forge fake log lines (`36.2`).
+pub fn sanitize_diagnostic_single_line_text(input: &str) -> String {
+    sanitize_untrusted_text_impl(input, ControlSanitizeMode::SingleLineSpace, None)
+}
+
+/// Sanitizes multiline diagnostic details (`redact_diagnostic_text`, `details`), stripping
+/// ANSI/ECMA-48 escapes, `\r` line-overwrite smuggling, C0/C1 controls, bidi overrides, and
+/// zero-width chars while preserving `\n` and `\t` (`36.2`).
+pub fn sanitize_diagnostic_multiline_text(input: &str) -> String {
+    sanitize_untrusted_text_impl(
+        input,
+        ControlSanitizeMode::MultilinePreserveNewlineTab,
+        None,
+    )
+}
+
+/// Strips ANSI/ECMA-48 escape sequences, C0/C1 controls, Unicode bidi formatting/override
+/// codepoints, and zero-width spoofing characters from an untrusted filename/path segment (`36.2`).
+pub fn strip_escapes_bidi_zw_controls(input: &str) -> String {
+    sanitize_untrusted_text_impl(input, ControlSanitizeMode::StripAllControls, None)
+}
+
 pub(crate) fn extract_embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     if let Some(v4) = v6.to_ipv4_mapped() {
         return Some(v4);
@@ -407,92 +715,147 @@ pub fn is_windows_reserved_device_stem(stem: &str) -> bool {
     )
 }
 
-/// Sanitizes a single local filesystem path segment so it is safe across POSIX and
-/// Windows/NTFS/FAT32/exFAT filesystems (replacing `< > : " / \ | ? *` and control
-/// characters, stripping trailing dots/spaces, and prefixing `_` onto Windows DOS device names).
-pub fn sanitize_local_path_segment(segment: &str, fallback: &str) -> String {
-    let eff_fallback = fallback.trim_start_matches('\u{FEFF}');
-    let trimmed = segment.trim_matches(is_ws_or_bom);
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return eff_fallback.to_string();
+fn replace_unsafe_filename_chars_fallible(input: &str) -> String {
+    let mut out = String::new();
+    if out.try_reserve(input.len()).is_err() {
+        return String::new();
     }
-    let replaced: String = trimmed
-        .chars()
-        .map(|c| {
-            if c.is_control()
-                || c == '\u{FEFF}'
-                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            {
-                '_'
+    for c in input.chars() {
+        let mapped = if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            '_'
+        } else {
+            c
+        };
+        if out.try_reserve(mapped.len_utf8()).is_err() {
+            return String::new();
+        }
+        out.push(mapped);
+    }
+    out
+}
+
+fn prefix_underscore_fallible(s: &str, fallback_literal: &str) -> String {
+    let mut out = String::new();
+    if out.try_reserve(1 + s.len()).is_err() {
+        return fallback_literal.to_string();
+    }
+    out.push('_');
+    out.push_str(s);
+    out
+}
+
+/// Sanitizes a single local filesystem path segment so it is safe across POSIX, macOS,
+/// mobile, and Windows/NTFS/FAT32/exFAT filesystems: strips ANSI/ECMA-48 escape sequences,
+/// C0/C1/DEL controls, Unicode bidi overrides/isolates/marks, and zero-width/Tag/Cf spoofing
+/// characters, replaces `< > : " / \ | ? *` with `_`, strips trailing dots/spaces, and
+/// prefixes `_` onto Windows DOS device names (`29.63`, `36.2`).
+pub fn sanitize_local_path_segment(segment: &str, fallback: &str) -> String {
+    let clean_fallback_raw = strip_escapes_bidi_zw_controls(fallback);
+    let clean_fallback_trimmed = clean_fallback_raw.trim_matches(is_ws_or_bom);
+    let clean_fallback_replaced = replace_unsafe_filename_chars_fallible(clean_fallback_trimmed);
+    let eff_fallback_slice = clean_fallback_replaced
+        .trim_end_matches(['.', ' '])
+        .trim_start_matches(is_ws_or_bom);
+    let eff_fallback =
+        if eff_fallback_slice.is_empty() || eff_fallback_slice == "." || eff_fallback_slice == ".."
+        {
+            "downloaded_object".to_string()
+        } else {
+            let stem = eff_fallback_slice.split('.').next().unwrap_or("");
+            if is_windows_reserved_device_stem(stem) {
+                prefix_underscore_fallible(eff_fallback_slice, "downloaded_object")
             } else {
-                c
+                eff_fallback_slice.to_string()
             }
-        })
-        .collect();
+        };
+
+    let stripped = strip_escapes_bidi_zw_controls(segment);
+    let trimmed = stripped.trim_matches(is_ws_or_bom);
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return eff_fallback;
+    }
+    let replaced = replace_unsafe_filename_chars_fallible(trimmed);
     let cleaned = replaced
         .trim_end_matches(['.', ' '])
         .trim_start_matches(is_ws_or_bom);
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        return eff_fallback.to_string();
+        return eff_fallback;
     }
     let stem = cleaned.split('.').next().unwrap_or("");
     if is_windows_reserved_device_stem(stem) {
-        format!("_{cleaned}")
+        prefix_underscore_fallible(cleaned, &eff_fallback)
     } else {
         cleaned.to_string()
     }
 }
 
-/// Sanitizes a relative download path for `os_name` (normalizing `\` to `/`, stripping `.`/`..`
-/// segments, and applying Win32 filename sanitization on `"windows"` while preserving valid
-/// POSIX segments on Linux/macOS/iOS/Android).
+/// Sanitizes a relative download path for `os_name` (stripping 7-bit ANSI/ECMA-48 & 8-bit C1
+/// escape sequences, normalizing `\` to `/`, stripping C0/C1 controls, Unicode bidi overrides,
+/// and zero-width/Tag/Cf spoofing chars on ALL OSes, stripping `.`/`..` segments, and applying
+/// Win32 filename sanitization on `"windows"` while preserving valid POSIX segments/whitespace on
+/// Linux/macOS/iOS/Android) (`36.2`).
 pub fn sanitize_download_relative_path(rel_path: &str, os_name: &str) -> String {
     let is_win = os_name.trim().eq_ignore_ascii_case("windows");
-    let normalized = rel_path.replace('\\', "/");
-    let mut out_segments = Vec::new();
+    let escape_stripped =
+        sanitize_untrusted_text_impl(rel_path, ControlSanitizeMode::EscapesOnly, None);
+    let normalized = escape_stripped.replace('\\', "/");
+    let mut out = String::new();
     for raw_seg in normalized.split('/') {
-        if raw_seg.is_empty() || raw_seg == "." || raw_seg == ".." {
+        let seg_clean = strip_escapes_bidi_zw_controls(raw_seg);
+        if seg_clean.is_empty() || seg_clean == "." || seg_clean == ".." {
             continue;
         }
-        if is_win {
-            out_segments.push(sanitize_local_path_segment(raw_seg, "unnamed"));
+        let next_seg = if is_win {
+            sanitize_local_path_segment(&seg_clean, "unnamed")
         } else {
-            let safe_posix: String = raw_seg
-                .chars()
-                .map(|c| if c.is_control() { '_' } else { c })
-                .collect();
-            if !safe_posix.is_empty() && safe_posix != "." && safe_posix != ".." {
-                out_segments.push(safe_posix);
-            }
+            seg_clean
+        };
+        let extra = usize::from(!out.is_empty()) + next_seg.len();
+        if out.try_reserve(extra).is_err() {
+            return out;
         }
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(&next_seg);
     }
-    out_segments.join("/")
+    out
 }
 
 /// Extracts and sanitizes a safe local download filename from an S3 object key across
 /// Linux, Windows (`Path::join("D:...")` drive prefixes, NTFS `:` Alternate Data Streams,
-/// `< > " | ? *`, trailing dots/spaces, and DOS device names), macOS, mobile, and Web.
+/// `< > " | ? *`, trailing dots/spaces, and DOS device names), macOS, mobile, and Web,
+/// stripping ANSI/C1 escape sequences, C0/C1 controls, Unicode bidi overrides, and
+/// zero-width/Tag/Cf spoofing chars BEFORE splitting on `'/'` while leaving canonical
+/// remote `s3_key` addressing unaltered (`36.2`).
 pub fn sanitize_download_filename(key: &str) -> String {
-    let trimmed_key = normalize_object_key(key.trim());
+    let clean = strip_escapes_bidi_zw_controls(key);
+    let trimmed_key = normalize_object_key(clean.trim());
     let leaf = trimmed_key
         .trim_end_matches('/')
-        .rsplit('/')
-        .next()
+        .split('/')
+        .rfind(|s| !s.is_empty() && *s != "." && *s != "..")
         .unwrap_or("");
     sanitize_local_path_segment(leaf, "downloaded_object")
 }
 
 /// Sanitizes a suggested local download filename or host path (`/` or `\`) for native
 /// mobile/browser export bridges (`AndroidSafBridge`, `AppleStorageBridge`, `platform_io_web`),
-/// stripping `.` and `..` segments, neutralizing Win32/POSIX hazardous characters and DOS
-/// device stems, and returning `fallback` (defaulting to `"download.bin"`) when empty.
+/// stripping ANSI/C1 escapes, C0/C1 controls, bidi/zero-width/Tag/Cf spoofing chars BEFORE
+/// splitting on `'/'`/`'\\'`, skipping `.` and `..` segments, neutralizing Win32/POSIX
+/// hazardous characters and DOS device stems, and returning `fallback` (defaulting to
+/// `"download.bin"`) when empty.
 pub fn sanitize_bridge_download_filename(path_or_name: &str, fallback: &str) -> String {
-    let eff_fallback = if fallback.trim_matches(is_ws_or_bom).is_empty() {
+    let eff_fallback = if strip_escapes_bidi_zw_controls(fallback)
+        .trim_matches(is_ws_or_bom)
+        .is_empty()
+    {
         "download.bin"
     } else {
-        fallback.trim_start_matches('\u{FEFF}')
+        fallback
     };
-    let leaf = path_or_name
+    let clean = strip_escapes_bidi_zw_controls(path_or_name);
+    let leaf = clean
         .split(['/', '\\'])
         .rfind(|s| !s.is_empty() && *s != "." && *s != "..")
         .unwrap_or("");
@@ -1140,6 +1503,216 @@ mod tests {
                 S3nomiErrorCode::InvalidEndpoint,
                 "{forbidden}"
             );
+        }
+    }
+
+    #[test]
+    fn test_bidi_ansi_control_and_zero_width_filename_and_wire_sanitizers() {
+        // 1. Bidi RLO / isolate / mark spoofing in local download filenames while remote key stays exact
+        let rlo_key = "docs/invoice_\u{202e}fdp.exe";
+        assert_eq!(sanitize_download_filename(rlo_key), "invoice_fdp.exe");
+        assert_eq!(normalize_object_key(rlo_key), rlo_key);
+        assert_eq!(
+            object_path("b", rlo_key),
+            "/b/docs/invoice_%E2%80%AEfdp.exe"
+        );
+
+        let isolate_key = "reports/\u{2067}annual\u{2069}_\u{2068}2026\u{200e}\u{200f}\u{061c}.pdf";
+        assert_eq!(sanitize_download_filename(isolate_key), "annual_2026.pdf");
+
+        // 2. Zero-width and ANSI/C1 escape sequences stripped; DOS-device evasion caught
+        assert_eq!(
+            sanitize_download_filename(
+                "docs/report\u{200b}\u{200c}\u{200d}\u{2060}\u{feff}\u{00ad}\u{034f}\u{180e}\u{2061}\u{fff9}\u{e0041}.pdf"
+            ),
+            "report.pdf"
+        );
+        assert_eq!(
+            sanitize_download_filename("docs/COM\u{200b}1.txt"),
+            "_COM1.txt"
+        );
+        assert_eq!(
+            sanitize_download_filename("docs/N\u{202e}UL.txt"),
+            "_NUL.txt"
+        );
+        assert_eq!(
+            sanitize_download_filename("docs/\x1b[31mred\x1b[0m\u{009b}2J.txt"),
+            "red.txt"
+        );
+        assert_eq!(
+            sanitize_download_filename("docs/\x1b]52;c;c2VjcmV0\x07safe.txt"),
+            "safe.txt"
+        );
+        assert_eq!(
+            sanitize_download_filename("docs/\x1b]52;c;c2VjcmV0\x1b\\safe.txt"),
+            "safe.txt"
+        );
+        // Escape / bidi / zero-width stripping runs BEFORE path splitting on `/` and `\`
+        assert_eq!(
+            sanitize_download_filename("docs/invoice.pdf/\x1b[31m"),
+            "invoice.pdf"
+        );
+        assert_eq!(
+            sanitize_download_filename("docs/a\x1b]0;hdr/evil.exe\x07"),
+            "a"
+        );
+        assert_eq!(sanitize_download_filename("docs/.\x1b[0m."), "docs");
+        assert_eq!(
+            sanitize_bridge_download_filename("docs/invoice.pdf/\x1b[31m", "download.bin"),
+            "invoice.pdf"
+        );
+        assert_eq!(
+            sanitize_bridge_download_filename("docs\\a\x1b]0;hdr\\evil.exe\x07", "download.bin"),
+            "a"
+        );
+        assert_eq!(
+            sanitize_bridge_download_filename("docs/a\x1b]0;hdr/evil.exe\x07", "download.bin"),
+            "a"
+        );
+        assert_eq!(
+            sanitize_bridge_download_filename("docs/.\x1b[0m.", "download.bin"),
+            "docs"
+        );
+        // 8-bit C1 sequences stripped under EscapesOnly in relative paths too
+        assert_eq!(
+            sanitize_download_relative_path(
+                "docs/\u{009d}0;hdr/evil.exe\u{009c}\u{009b}31msub/report.pdf",
+                "linux"
+            ),
+            "docs/sub/report.pdf"
+        );
+
+        // 3. Fallbacks when stripped filename becomes empty or traversal dots
+        for empty_or_dots in [
+            "\u{202e}",
+            "\u{202e}..",
+            "\u{200b}.\u{202c}.",
+            "\u{e0041}\u{e0042}\u{00ad}\u{2062}",
+            "\x1b[31m",
+            "\x1b]52;c;AAAA\x07",
+            "\u{009b}31m",
+            "\x07\x08\x7f",
+        ] {
+            assert_eq!(
+                sanitize_download_filename(empty_or_dots),
+                "downloaded_object",
+                "failed for {empty_or_dots:?}"
+            );
+            assert_eq!(
+                sanitize_bridge_download_filename(empty_or_dots, "download.bin"),
+                "download.bin",
+                "bridge failed for {empty_or_dots:?}"
+            );
+        }
+
+        // 4. Relative folder download paths strip bidi/ANSI/ZW on BOTH Windows and POSIX,
+        //    preserving valid §25.2 POSIX spaces while dropping disguised `..` segments.
+        assert_eq!(
+            sanitize_download_relative_path(
+                "docs/\u{202e}../sub/\x1b]52;c;a/b\x1b\\invoice_\u{202e}fdp.exe",
+                "linux"
+            ),
+            "docs/sub/invoice_fdp.exe"
+        );
+        assert_eq!(
+            sanitize_download_relative_path("docs/\u{202e}../sub/COM\u{200b}1.txt", "windows"),
+            "docs/sub/_COM1.txt"
+        );
+        assert_eq!(
+            sanitize_download_relative_path(" sub / spaced file.txt ", "linux"),
+            " sub / spaced file.txt "
+        );
+
+        // 5. Wire error & diagnostic text sanitizers neutralize CSI/OSC/DCS/PM/APC/SS2/SS3,
+        //    C1 CSI, \r overwrite, BEL/BS, bidi, and zero-width chars while respecting UTF-8 bounds.
+        let hostile_wire = concat!(
+            "Prefix\x1b[2J\x1b]52;c;c2VjcmV0\x07\x1b]0;st\x1b\\\x1b]1;c1\u{009c}",
+            "\x1bPdcs\x1b\\\x1b^pm\x1b\\\x1b_apc\x1b\\\x1bN\x1bO",
+            "\u{009b}31m\r\nNext\rOverwrite\x07\x08\u{202e}RLO\u{200b}ZW"
+        );
+        assert_eq!(
+            sanitize_wire_error_text(hostile_wire, 512),
+            "Prefix Next OverwriteRLOZW"
+        );
+        assert_eq!(
+            sanitize_diagnostic_multiline_text(hostile_wire),
+            "Prefix\nNext OverwriteRLOZW"
+        );
+
+        // Char-boundary-safe UTF-8 truncation <= 512 bytes
+        let huge_emoji = "🔒".repeat(200);
+        let bounded = sanitize_wire_error_text(&huge_emoji, MAX_WIRE_ERROR_TEXT_BYTES);
+        assert!(bounded.len() <= MAX_WIRE_ERROR_TEXT_BYTES);
+        assert!(bounded.ends_with("..."));
+        assert_eq!(bounded.len(), 508 + 3); // 127 * 4 = 508 + 3 = 511 <= 512
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod s3_utils_proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn has_forbidden_local_char(s: &str) -> bool {
+            s.chars().any(|c| {
+                c.is_control() || is_unicode_bidi_control(c) || is_zero_width_spoof_char(c)
+            })
+        }
+
+        fn arb_poisoned_string() -> impl Strategy<Value = String> {
+            prop_oneof![
+                any::<String>(),
+                (any::<String>(), any::<String>(), any::<String>()).prop_map(|(a, b, c)| {
+                    format!(
+                        "{a}\x1b[31m\x1b]52;c;{b}\x07\u{009b}2J\u{202e}\u{2067}\u{200b}\u{feff}\u{00ad}\u{2061}\u{e0041}\r\n\x07\x08{c}"
+                    )
+                }),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 256,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_local_filename_and_wire_sanitizers_never_panic_or_leak_bidi_ansi_controls(
+                raw in arb_poisoned_string(),
+                fallback in any::<String>(),
+                os_name in prop_oneof![Just("windows"), Just("linux"), Just("macos")],
+            ) {
+                let dl_name = sanitize_download_filename(&raw);
+                prop_assert!(!dl_name.is_empty());
+                prop_assert!(dl_name != "." && dl_name != "..");
+                prop_assert!(!has_forbidden_local_char(&dl_name));
+
+                let seg = sanitize_local_path_segment(&raw, &fallback);
+                prop_assert!(!seg.is_empty());
+                prop_assert!(seg != "." && seg != "..");
+                prop_assert!(!has_forbidden_local_char(&seg));
+
+                let bridge = sanitize_bridge_download_filename(&raw, &fallback);
+                prop_assert!(!bridge.is_empty());
+                prop_assert!(bridge != "." && bridge != "..");
+                prop_assert!(!has_forbidden_local_char(&bridge));
+
+                let rel = sanitize_download_relative_path(&raw, os_name);
+                prop_assert!(!has_forbidden_local_char(&rel));
+                prop_assert!(!rel.split('/').any(|s| s == "." || s == ".."));
+
+                let wire = sanitize_wire_error_text(&raw, MAX_WIRE_ERROR_TEXT_BYTES);
+                prop_assert!(wire.len() <= MAX_WIRE_ERROR_TEXT_BYTES);
+                prop_assert!(!has_forbidden_local_char(&wire));
+
+                let multi = sanitize_diagnostic_multiline_text(&raw);
+                let has_bad_multi = multi.chars().any(|c| {
+                    is_unicode_bidi_control(c)
+                        || is_zero_width_spoof_char(c)
+                        || (c.is_control() && c != '\n' && c != '\t')
+                });
+                prop_assert!(!has_bad_multi);
+            }
         }
     }
 }

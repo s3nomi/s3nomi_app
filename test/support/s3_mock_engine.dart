@@ -83,6 +83,7 @@ class S3MockStoredShare {
   final int? expiresAtMs;
   final int? maxOpens;
   int openCount;
+  bool adminDisabledLegal;
 
   S3MockStoredShare({
     required this.shareId,
@@ -93,6 +94,7 @@ class S3MockStoredShare {
     this.expiresAtMs,
     this.maxOpens,
     this.openCount = 0,
+    this.adminDisabledLegal = false,
   });
 
   Map<String, Object?> toJsonRecord() => <String, Object?>{
@@ -786,6 +788,21 @@ class S3MockEngine {
         }
         return const <String, Object?>{'ok': true};
 
+      case 'disable_share_legal':
+        final shareId = (payload['shareId'] ?? payload['share_id'] ?? '')
+            .toString()
+            .trim();
+        final disabled = payload['disabled'] as bool? ?? true;
+        final share = shares[shareId];
+        if (share != null) {
+          share.adminDisabledLegal = disabled;
+        }
+        return <String, Object?>{
+          'ok': share != null,
+          'shareId': shareId,
+          'disabled': disabled,
+        };
+
       default:
         return <String, Object?>{
           'ok': false,
@@ -849,11 +866,13 @@ class S3MockEngine {
       );
 
       // Decode bucket and object key upfront so fault rules can inspect object keys.
+      // `req.uri.pathSegments` is already percent-decoded once by `dart:io` `Uri`,
+      // so do not call `Uri.decodeComponent` a second time (which throws on non-ASCII UTF-8).
       String? decodedBucket;
       String? decodedObjectKey;
       if (segments.isNotEmpty && segments.first != '_s3nomi') {
-        decodedBucket = Uri.decodeComponent(segments.first);
-        final rawKey = segments.skip(1).map(Uri.decodeComponent).join('/');
+        decodedBucket = segments.first;
+        final rawKey = segments.skip(1).join('/');
         decodedObjectKey = (rawKey.isNotEmpty && path.endsWith('/'))
             ? '$rawKey/'
             : rawKey;
@@ -917,7 +936,7 @@ class S3MockEngine {
           segments.length == 3 &&
           segments[0] == '_s3nomi' &&
           segments[1] == 'shares') {
-        final shareId = Uri.decodeComponent(segments[2]);
+        final shareId = segments[2];
         await _handlePublicGetShare(req, shareId);
         return;
       }
@@ -959,7 +978,7 @@ class S3MockEngine {
           segments.length >= 3 &&
           segments[0] == '_s3nomi' &&
           segments[1] == 'manifest') {
-        final targetBucket = Uri.decodeComponent(segments[2]);
+        final targetBucket = segments[2];
         await _handleManifest(req, targetBucket);
         return;
       }
@@ -1341,6 +1360,189 @@ class S3MockEngine {
     return out;
   }
 
+  static final Uint32List _blake3Iv = Uint32List.fromList(<int>[
+    0x6A09E667,
+    0xBB67AE85,
+    0x3C6EF372,
+    0xA54FF53A,
+    0x510E527F,
+    0x9B05688C,
+    0x1F83D9AB,
+    0x5BE0CD19,
+  ]);
+
+  static const List<int> _blake3MsgPerm = <int>[
+    2,
+    6,
+    3,
+    10,
+    7,
+    0,
+    4,
+    13,
+    1,
+    11,
+    12,
+    5,
+    9,
+    14,
+    15,
+    8,
+  ];
+
+  static const int _blake3ChunkStart = 1;
+  static const int _blake3ChunkEnd = 2;
+  static const int _blake3Root = 8;
+  static const int _blake3DeriveKeyContext = 32;
+  static const int _blake3DeriveKeyMaterial = 64;
+
+  static int _rotr32(int x, int n) {
+    final u = x & 0xFFFFFFFF;
+    return (((u >>> n) | (u << (32 - n))) & 0xFFFFFFFF);
+  }
+
+  static void _blake3G(
+    Uint32List v,
+    int a,
+    int b,
+    int c,
+    int d,
+    int mx,
+    int my,
+  ) {
+    v[a] = (v[a] + v[b] + mx) & 0xFFFFFFFF;
+    v[d] = _rotr32(v[d] ^ v[a], 16);
+    v[c] = (v[c] + v[d]) & 0xFFFFFFFF;
+    v[b] = _rotr32(v[b] ^ v[c], 12);
+    v[a] = (v[a] + v[b] + my) & 0xFFFFFFFF;
+    v[d] = _rotr32(v[d] ^ v[a], 8);
+    v[c] = (v[c] + v[d]) & 0xFFFFFFFF;
+    v[b] = _rotr32(v[b] ^ v[c], 7);
+  }
+
+  static Uint32List _blake3Compress(
+    Uint32List cv,
+    Uint32List m,
+    int counter,
+    int blockLen,
+    int flags,
+  ) {
+    final s = Uint32List(16);
+    for (var i = 0; i < 8; i++) {
+      s[i] = cv[i];
+    }
+    for (var i = 0; i < 4; i++) {
+      s[8 + i] = _blake3Iv[i];
+    }
+    s[12] = counter & 0xFFFFFFFF;
+    s[13] = (counter >>> 32) & 0xFFFFFFFF;
+    s[14] = blockLen & 0xFFFFFFFF;
+    s[15] = flags & 0xFFFFFFFF;
+
+    final msg = Uint32List.fromList(m);
+    for (var r = 0; r < 7; r++) {
+      _blake3G(s, 0, 4, 8, 12, msg[0], msg[1]);
+      _blake3G(s, 1, 5, 9, 13, msg[2], msg[3]);
+      _blake3G(s, 2, 6, 10, 14, msg[4], msg[5]);
+      _blake3G(s, 3, 7, 11, 15, msg[6], msg[7]);
+      _blake3G(s, 0, 5, 10, 15, msg[8], msg[9]);
+      _blake3G(s, 1, 6, 11, 12, msg[10], msg[11]);
+      _blake3G(s, 2, 7, 8, 13, msg[12], msg[13]);
+      _blake3G(s, 3, 4, 9, 14, msg[14], msg[15]);
+      if (r < 6) {
+        final permuted = Uint32List(16);
+        for (var i = 0; i < 16; i++) {
+          permuted[i] = msg[_blake3MsgPerm[i]];
+        }
+        msg.setAll(0, permuted);
+      }
+    }
+
+    final out = Uint32List(8);
+    for (var i = 0; i < 8; i++) {
+      out[i] = (s[i] ^ s[i + 8]) & 0xFFFFFFFF;
+    }
+    return out;
+  }
+
+  static Uint32List _blake3HashShortChunk(
+    List<int> input,
+    Uint32List initCv,
+    int baseFlags,
+  ) {
+    if (input.length > 1024) {
+      throw ArgumentError.value(
+        input.length,
+        'input.length',
+        'Compact BLAKE3 helper supports inputs <= 1024 bytes',
+      );
+    }
+    var cv = Uint32List.fromList(initCv);
+    final blockCount = input.isEmpty ? 1 : (input.length + 63) ~/ 64;
+    for (var b = 0; b < blockCount; b++) {
+      final start = b * 64;
+      final end = math.min(start + 64, input.length);
+      final blockBytes = Uint8List(64);
+      for (var i = start; i < end; i++) {
+        blockBytes[i - start] = input[i] & 0xFF;
+      }
+      final m = Uint32List(16);
+      for (var w = 0; w < 16; w++) {
+        final o = w * 4;
+        m[w] =
+            blockBytes[o] |
+            (blockBytes[o + 1] << 8) |
+            (blockBytes[o + 2] << 16) |
+            (blockBytes[o + 3] << 24);
+      }
+      var flags = baseFlags;
+      if (b == 0) flags |= _blake3ChunkStart;
+      if (b == blockCount - 1) flags |= _blake3ChunkEnd | _blake3Root;
+      cv = _blake3Compress(cv, m, 0, end - start, flags);
+    }
+    return cv;
+  }
+
+  /// Pure-Dart byte-for-byte match of `blake3::derive_key(context, keyMaterial)` (`35.2`).
+  static Uint8List blake3DeriveKey(String context, List<int> keyMaterial) {
+    final contextKey = _blake3HashShortChunk(
+      utf8.encode(context),
+      _blake3Iv,
+      _blake3DeriveKeyContext,
+    );
+    final derivedWords = _blake3HashShortChunk(
+      keyMaterial,
+      contextKey,
+      _blake3DeriveKeyMaterial,
+    );
+    final out = Uint8List(32);
+    for (var i = 0; i < 8; i++) {
+      final w = derivedWords[i];
+      out[i * 4] = w & 0xFF;
+      out[i * 4 + 1] = (w >>> 8) & 0xFF;
+      out[i * 4 + 2] = (w >>> 16) & 0xFF;
+      out[i * 4 + 3] = (w >>> 24) & 0xFF;
+    }
+    return out;
+  }
+
+  /// Computes deterministic `sh_<32-char-base64url>` from 24-byte `capsule_id_token` (`35.2`).
+  static String deriveShareIdFromToken(Uint8List token24) {
+    if (token24.length != 24) {
+      throw ArgumentError.value(token24.length, 'token24', 'Must be 24 bytes');
+    }
+    final digest = blake3DeriveKey('s3nomi-v3-share-id-v1', token24);
+    final suffix = base64Url.encode(digest.sublist(0, 24)).replaceAll('=', '');
+    return 'sh_$suffix';
+  }
+
+  void disableShareLegal(String shareId, {bool disabled = true}) {
+    final share = shares[shareId];
+    if (share != null) {
+      share.adminDisabledLegal = disabled;
+    }
+  }
+
   static bool _isValidSealedShareCapsuleEnvelope(Uint8List bytes) {
     return bytes.length >= 48 &&
         bytes.length <= 4096 &&
@@ -1363,6 +1565,19 @@ class S3MockEngine {
           jsonEncode(<String, Object?>{
             'code': 'ShareLinkExpiredOrRevoked',
             'message': 'Share link not found or revoked',
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+    if (share.adminDisabledLegal) {
+      req.response
+        ..statusCode = 451
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'code': 'ShareLinkDisabledLegal',
+            'message': 'Share link unavailable for legal reasons',
           }),
         );
       await req.response.close();
@@ -1530,7 +1745,72 @@ class S3MockEngine {
         return;
       }
 
-      final shareId = 'sh_mock_${++_shareCounter}';
+      late final String shareId;
+      if (parsed.containsKey('capsule_id_token_b64') &&
+          parsed['capsule_id_token_b64'] != null) {
+        final rawTok = parsed['capsule_id_token_b64'];
+        if (rawTok is! String) {
+          req.response
+            ..statusCode = 400
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'error': 'capsule_id_token_b64 must be a string',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        final decodedTok = _decodeCanonicalBase64UrlNoPad(rawTok, maxBytes: 24);
+        if (decodedTok == null || decodedTok.length != 24) {
+          req.response
+            ..statusCode = 400
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'error': 'Malformed 24-byte capsule_id_token_b64',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        var nonZero = false;
+        for (final b in decodedTok) {
+          if (b != 0) {
+            nonZero = true;
+            break;
+          }
+        }
+        if (!nonZero) {
+          req.response
+            ..statusCode = 400
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'error': 'Invalid all-zero capsule_id_token_b64',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        final derived = deriveShareIdFromToken(decodedTok);
+        if (shares.containsKey(derived)) {
+          req.response
+            ..statusCode = 409
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'code': 'ShareAlreadyExists',
+                'message': 'Share ID collision',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        shareId = derived;
+      } else {
+        shareId = 'sh_mock_${++_shareCounter}';
+      }
       final expiresAtMs = ttlSecs != null ? nowMs + ttlSecs * 1000 : null;
       final rec = S3MockStoredShare(
         shareId: shareId,

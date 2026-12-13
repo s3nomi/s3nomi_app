@@ -17,8 +17,9 @@ use crate::crypto_v3::{
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::fs_security::{
-    prepare_canonical_parent_and_leaf, validate_and_prepare_download_target,
-    validate_downloads_dir_path, verify_path_no_symlinks, AtomicPartFile,
+    prepare_canonical_parent_and_leaf, resolve_download_target_in_dir,
+    validate_and_prepare_download_target, validate_downloads_dir_path, verify_path_no_symlinks,
+    AtomicPartFile,
 };
 use crate::s3_client::ResolvedObjectCoordinates;
 use crate::s3_utils::{is_committed_datamap, sanitize_download_filename};
@@ -478,7 +479,12 @@ pub fn stream_oob_object_to_downloads_dir(
 ) -> Result<OobReadOutcome, S3nomiError> {
     let validated_key = validate_single_file_download_key(clean_key)?;
     let validated_dl_dir = validate_downloads_dir_path(dl_dir)?;
-    let sanitized = sanitize_download_filename(&validated_key);
+    let probe_candidate = resolve_download_target_in_dir(&validated_dl_dir, &validated_key)?;
+    let sanitized = probe_candidate
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| sanitize_download_filename(&validated_key));
     let dir = Path::new(&validated_dl_dir);
     let base = Path::new(&sanitized);
     let stem = base
@@ -487,7 +493,6 @@ pub fn stream_oob_object_to_downloads_dir(
         .unwrap_or(&sanitized);
     let ext = base.extension().and_then(|e| e.to_str());
 
-    let probe_candidate = dir.join(&sanitized);
     verify_path_no_symlinks(&probe_candidate, true)?;
     let canonical_probe = prepare_canonical_parent_and_leaf(&probe_candidate, true)?;
     let canonical_dir = canonical_probe

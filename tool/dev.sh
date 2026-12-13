@@ -47,7 +47,7 @@ REQUIRED_CORE_WASM_EXPORTS = {
 }
 
 MAX_WASM_BINARY_BYTES = 3_670_016  # 3.5 MiB strict WASM binary size ceiling (29.10d)
-MAX_OOB_WASM_BINARY_BYTES = 1_258_291  # 1.2 MiB strict sidecar WASM binary size ceiling (34.3)
+MAX_OOB_WASM_BINARY_BYTES = 1_468_006  # 1.4 MiB strict sidecar WASM binary size ceiling (34.3, 35.2)
 
 REQUIRED_OOB_WASM_EXPORTS = {
     "openOobRangeReader",
@@ -56,6 +56,10 @@ REQUIRED_OOB_WASM_EXPORTS = {
     "closeOobRangeReader",
     "scrubOobWebrtcCaches",
     "s3nomi_oob_get_rust_content_hash",
+    "openSealedShareCapsule",
+    "streamSharedObject",
+    "closeShareCapsule",
+    "validateShareSdpAndIce",
 }
 
 OOB_HASH_SOURCE_PATHS = (
@@ -65,6 +69,7 @@ OOB_HASH_SOURCE_PATHS = (
     "rust/s3nomi_oob_wasm/src/error.rs",
     "rust/s3nomi_oob_wasm/src/reader.rs",
     "rust/s3nomi_oob_wasm/src/seeds.rs",
+    "rust/s3nomi_oob_wasm/src/share_capsule.rs",
     "rust/s3nomi_oob_wasm/src/wasm_api.rs",
     "rust/patches/ant-core/Cargo.toml",
     "rust/patches/ant-core/src/browser.rs",
@@ -486,7 +491,7 @@ def verify_oob_web_pkg(repo_root: Path) -> dict:
     wasm_raw_bytes = wasm_path.read_bytes()
     if len(wasm_raw_bytes) > MAX_OOB_WASM_BINARY_BYTES:
         raise RuntimeError(
-            f"{wasm_path} is {len(wasm_raw_bytes)} bytes, exceeding the 1.2 MiB "
+            f"{wasm_path} is {len(wasm_raw_bytes)} bytes, exceeding the 1.4 MiB "
             f"({MAX_OOB_WASM_BINARY_BYTES} bytes) sidecar WASM size ceiling (34.3)"
         )
     if b"s3nomiIt" in wasm_raw_bytes:
@@ -2160,7 +2165,7 @@ def run_self_tests(repo_root: Path) -> None:
             except RuntimeError as exc:
                 assert "Failed to parse `external` declaration" in str(exc)
 
-    # 2h. Verify `verify_oob_web_pkg` positive & negative checks (< 1.2 MiB, Section 5 unshared memory,
+    # 2h. Verify `verify_oob_web_pkg` positive & negative checks (< 1.4 MiB, Section 5 unshared memory,
     #     Section 2 `__wbg_*` JS import parity, `s3nomi_oob_get_rust_content_hash` source-freshness, no test hooks).
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3211,7 +3216,7 @@ cmd_ci() {
   if [[ "${skip_wasm}" -eq 1 ]]; then
     echo "==> [CI 5/7] Skipping full WASM compilation (--skip-wasm / S3NOMI_SKIP_WASM=1); ABI parity already verified."
   else
-    echo "==> [CI 5/7] Building & verifying 256 MiB threaded WASM + <1.2 MiB WebRTC OOB sidecar bundles..."
+    echo "==> [CI 5/7] Building & verifying 256 MiB threaded WASM + <1.4 MiB WebRTC OOB sidecar bundles..."
     cmd_wasm --check
     # Rebuild the test-only `--cfg s3nomi_it_hooks` artifacts fresh from source so the
     # real-artifact Node integration tests in step 7 exercise current code (`32.1`, `34.3`).

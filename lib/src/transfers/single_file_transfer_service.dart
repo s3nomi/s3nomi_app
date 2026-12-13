@@ -126,9 +126,8 @@ class SingleFileTransferService {
     return rel.isNotEmpty && !rel.contains('/');
   }
 
-  static String extractLeafFileName(String cleanKey) => cleanKey.contains('/')
-      ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
-      : cleanKey;
+  static String extractLeafFileName(String cleanKey) =>
+      s3SanitizeDownloadFilename(cleanKey);
 
   static void scrubPickedMobileTempFileIfApplicable(String filePath) {
     final norm = filePath.replaceAll('\\', '/');

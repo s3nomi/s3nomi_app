@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 's3nomi_ffi_validators.dart';
+
 /// Table-driven IEEE 802.3 CRC-32 accumulator (`0xEDB88320` reflected polynomial)
 /// operating incrementally on streamed byte slices without retaining payload buffers.
 class Crc32Accumulator {
@@ -59,11 +61,16 @@ class _ZipCentralDirEntry {
   });
 }
 
-/// Normalizes and validates a relative path inside a ZIP archive, rejecting traversal
-/// segments (`.` / `..`) and ASCII control characters while preserving UTF-8 names
-/// and nested `/` directory structure.
+/// Normalizes and validates a relative path inside a ZIP archive, stripping
+/// ANSI CSI/OSC/C1 sequences, C0/C1 controls, Unicode bidi overrides/isolates,
+/// zero-width spoofing, invisible `Cf`, and Unicode Tag characters BEFORE
+/// normalizing slashes and rejecting traversal segments (`.` / `..`).
 String sanitizeZipEntryPath(String rawPath, {required bool isDirectory}) {
-  var norm = rawPath.replaceAll(r'\', '/');
+  final stripped = s3SanitizeUntrustedControlText(
+    rawPath,
+    mode: DartControlSanitizeMode.stripAllControls,
+  );
+  var norm = stripped.replaceAll(r'\', '/');
   while (norm.startsWith('/')) {
     norm = norm.substring(1);
   }
@@ -74,31 +81,54 @@ String sanitizeZipEntryPath(String rawPath, {required bool isDirectory}) {
     norm = norm.substring(0, norm.length - 1);
   }
   if (norm.isEmpty) {
-    throw ArgumentError.value(rawPath, 'rawPath', 'ZIP entry path cannot be empty');
+    throw ArgumentError.value(
+      rawPath,
+      'rawPath',
+      'ZIP entry path cannot be empty',
+    );
   }
   final segments = norm.split('/');
   final cleanedSegments = <String>[];
   for (final seg in segments) {
-    if (seg.isEmpty || seg == '.' || seg == '..') {
+    final trimmedSeg = seg.trim();
+    if (trimmedSeg.isEmpty || trimmedSeg == '.' || trimmedSeg == '..') {
       throw ArgumentError.value(
         rawPath,
         'rawPath',
         'Unsafe path segment "$seg" in ZIP entry path',
       );
     }
-    final sanitizedSeg =
-        seg.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '_');
-    if (sanitizedSeg.trim().isEmpty) {
-      throw ArgumentError.value(
-        rawPath,
-        'rawPath',
-        'Blank path segment in ZIP entry path',
-      );
-    }
-    cleanedSegments.add(sanitizedSeg);
+    cleanedSegments.add(seg);
   }
   final joined = cleanedSegments.join('/');
   return isDirectory ? '$joined/' : joined;
+}
+
+/// Deduplicates sanitized relative download paths within a folder download batch
+/// (`stem (1).ext`, `stem (2).ext`) so distinct remote S3 keys whose sanitized
+/// local paths collapse (such as `docs/invoice_fdp.exe` and
+/// `docs/invoice_\u{202e}fdp.exe`) never clobber one another or trigger spurious
+/// `AlreadyExists` errors (`36.2`).
+///
+/// Uses case-insensitive tracking on Windows, macOS, iOS, Android, and Web,
+/// and exact comparison on native Linux.
+String deduplicateCleanRelativeDownloadPath(
+  String cleanRelPath,
+  Set<String> usedKeys, {
+  required bool caseInsensitive,
+}) {
+  var cand = cleanRelPath;
+  String lookupKey(String path) => caseInsensitive ? path.toLowerCase() : path;
+  for (int n = 1; !usedKeys.add(lookupKey(cand)); n++) {
+    final slash = cleanRelPath.lastIndexOf('/');
+    final dir = slash >= 0 ? cleanRelPath.substring(0, slash + 1) : '';
+    final leaf = slash >= 0 ? cleanRelPath.substring(slash + 1) : cleanRelPath;
+    final dot = leaf.lastIndexOf('.');
+    cand = dot > 0
+        ? '$dir${leaf.substring(0, dot)} ($n)${leaf.substring(dot)}'
+        : '$dir$leaf ($n)';
+  }
+  return cand;
 }
 
 /// Streaming PKWARE APPNOTE 6.3.10 `STORE` (`method = 0`) ZIP / ZIP64 archive writer.
@@ -125,9 +155,7 @@ class ZipStreamWriter {
   int _offset = 0;
   bool _finished = false;
 
-  ZipStreamWriter({
-    required this.onChunk,
-  });
+  ZipStreamWriter({required this.onChunk});
 
   int get bytesWritten => _offset;
   int get entryCount => _entries.length;
@@ -141,10 +169,12 @@ class ZipStreamWriter {
   static (int dosTime, int dosDate) _encodeDosDateTime(DateTime dt) {
     final local = dt.toLocal();
     final year = local.year.clamp(1980, 2107);
-    final dosTime = ((local.hour & 0x1F) << 11) |
+    final dosTime =
+        ((local.hour & 0x1F) << 11) |
         ((local.minute & 0x3F) << 5) |
         ((local.second ~/ 2) & 0x1F);
-    final dosDate = (((year - 1980) & 0x7F) << 9) |
+    final dosDate =
+        (((year - 1980) & 0x7F) << 9) |
         ((local.month & 0x0F) << 5) |
         (local.day & 0x1F);
     return (dosTime, dosDate);
@@ -226,7 +256,10 @@ class ZipStreamWriter {
       );
     }
 
-    final cleanPath = sanitizeZipEntryPath(relativeFilePath, isDirectory: false);
+    final cleanPath = sanitizeZipEntryPath(
+      relativeFilePath,
+      isDirectory: false,
+    );
     // Ensure parent directories exist as explicit directory entries for clean extraction.
     int slashIdx = cleanPath.indexOf('/');
     while (slashIdx != -1) {
@@ -251,7 +284,11 @@ class ZipStreamWriter {
     bd.setUint16(8, 0, Endian.little); // STORE
     bd.setUint16(10, dosTime, Endian.little);
     bd.setUint16(12, dosDate, Endian.little);
-    bd.setUint32(14, 0, Endian.little); // crc32 written in Data Descriptor + Central Dir
+    bd.setUint32(
+      14,
+      0,
+      Endian.little,
+    ); // crc32 written in Data Descriptor + Central Dir
     bd.setUint32(18, useZip64Local ? _zip32Max : 0, Endian.little);
     bd.setUint32(22, useZip64Local ? _zip32Max : 0, Endian.little);
     bd.setUint16(26, nameBytes.length, Endian.little);
@@ -328,11 +365,11 @@ class ZipStreamWriter {
     for (final entry in _entries) {
       final needs64Size = entry.uncompressedSize >= _zip32Max;
       final needs64Offset = entry.localHeaderOffset >= _zip32Max;
-      final extraPayloadLen =
-          (needs64Size ? 16 : 0) + (needs64Offset ? 8 : 0);
+      final extraPayloadLen = (needs64Size ? 16 : 0) + (needs64Offset ? 8 : 0);
       final cdExtraLen = extraPayloadLen > 0 ? (4 + extraPayloadLen) : 0;
-      final versionNeeded =
-          (entry.localUsedZip64 || extraPayloadLen > 0) ? 45 : 20;
+      final versionNeeded = (entry.localUsedZip64 || extraPayloadLen > 0)
+          ? 45
+          : 20;
       final versionMadeBy = (3 << 8) | versionNeeded; // 3 = Unix
       final flags = entry.isDirectory
           ? _flagUtf8
@@ -392,7 +429,8 @@ class ZipStreamWriter {
 
     final cdSize = _offset - cdStartOffset;
     final totalEntries = _entries.length;
-    final needsZip64Eocd = totalEntries >= _zip16Max ||
+    final needsZip64Eocd =
+        totalEntries >= _zip16Max ||
         cdSize >= _zip32Max ||
         cdStartOffset >= _zip32Max;
 

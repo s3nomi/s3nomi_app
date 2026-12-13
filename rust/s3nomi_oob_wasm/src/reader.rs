@@ -39,6 +39,15 @@ pub const MAX_DATAMAP_CHILD_DEPTH: usize = 8;
 /// Maximum serialized parent `DataMap` plaintext size (`64 MiB`) (`34.2`, `34.3`).
 pub const MAX_SERIALIZED_DATAMAP_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Stricter maximum recursion depth when unwrapping shrunk `DataMap`s from share capsules (`35.2`).
+pub const MAX_SHARE_DATAMAP_CHILD_DEPTH: usize = 4;
+
+/// Stricter maximum serialized parent `DataMap` plaintext size (`16 MiB`) for share capsules (`35.2`).
+pub const MAX_SHARE_SERIALIZED_DATAMAP_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum allowed chunk entries inside an untrusted share-capsule `DataMap` (`1,048,576`, `35.2`).
+pub const MAX_SHARE_CHUNK_COUNT: usize = 1_048_576;
+
 /// Default maximum retry attempts per Autonomi chunk fetch (`3` attempts) (`34.2`, `34.3`).
 pub const OOB_WASM_CHUNK_MAX_ATTEMPTS: usize = 3;
 
@@ -112,7 +121,7 @@ impl Default for OobWasmRetryPolicy {
 }
 
 #[inline]
-fn check_cancelled(cancel: &dyn CancelSignal) -> Result<(), OobWasmError> {
+pub fn check_cancelled(cancel: &dyn CancelSignal) -> Result<(), OobWasmError> {
     if cancel.is_cancelled() {
         return Err(OobWasmError::cancelled());
     }
@@ -207,6 +216,41 @@ async fn sleep_cancellable(
 /// Parses a committed `autonomi://...` `DataMap` URI (JSON or hex-encoded bincode) into a
 /// validated [`DataMap`] without echoing secret bearer `DataMap` contents into error strings (`34.3`).
 pub fn parse_autonomi_datamap_uri(raw: &str) -> Result<DataMap, OobWasmError> {
+    parse_autonomi_datamap_uri_with_limits(raw, MAX_SERIALIZED_DATAMAP_BYTES, usize::MAX)
+}
+
+/// Validates chunk count and checked total chunk size prior to constructing `DataMapIndex` (`35.2`).
+pub fn validate_datamap_chunk_bounds(
+    data_map: &DataMap,
+    max_chunks: usize,
+) -> Result<(), OobWasmError> {
+    let infos = data_map.infos();
+    if infos.is_empty() {
+        return Err(OobWasmError::coordinate_invalid(
+            "self_encryption DataMap contains zero chunk entries",
+        ));
+    }
+    if infos.len() > max_chunks {
+        return Err(OobWasmError::too_large(format!(
+            "DataMap chunk count ({}) exceeds safety limit ({max_chunks})",
+            infos.len()
+        )));
+    }
+    infos
+        .iter()
+        .try_fold(0u64, |acc, info| acc.checked_add(info.src_size as u64))
+        .ok_or_else(|| {
+            OobWasmError::coordinate_invalid("DataMap total chunk size arithmetic overflow")
+        })?;
+    Ok(())
+}
+
+/// Parses a committed `autonomi://...` `DataMap` URI with caller-specified size and chunk limits (`35.2`).
+pub fn parse_autonomi_datamap_uri_with_limits(
+    raw: &str,
+    max_serialized_bytes: u64,
+    max_chunks: usize,
+) -> Result<DataMap, OobWasmError> {
     let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("spooled") {
         return Err(OobWasmError::not_committed(
@@ -247,11 +291,11 @@ pub fn parse_autonomi_datamap_uri(raw: &str) -> Result<DataMap, OobWasmError> {
             "DataMap URI payload is empty",
         ));
     }
-    if (body.len() as u64) > MAX_SERIALIZED_DATAMAP_BYTES {
+    if (body.len() as u64) > max_serialized_bytes {
         return Err(OobWasmError::coordinate_invalid(format!(
             "Serialized DataMap URI ({} bytes) exceeds {} MiB safety limit",
             body.len(),
-            MAX_SERIALIZED_DATAMAP_BYTES / (1024 * 1024)
+            max_serialized_bytes / (1024 * 1024)
         )));
     }
 
@@ -259,7 +303,7 @@ pub fn parse_autonomi_datamap_uri(raw: &str) -> Result<DataMap, OobWasmError> {
         serde_json::from_str::<DataMap>(body).map_err(|_| {
             OobWasmError::coordinate_invalid("Malformed JSON in autonomi:// DataMap coordinate")
         })?
-    } else if body.len() % 2 == 0 && body.bytes().all(|b| b.is_ascii_hexdigit()) {
+    } else if body.len().is_multiple_of(2) && body.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut decoded = Zeroizing::new(Vec::new());
         if decoded.try_reserve_exact(body.len() / 2).is_err() {
             return Err(OobWasmError::too_large(
@@ -283,6 +327,7 @@ pub fn parse_autonomi_datamap_uri(raw: &str) -> Result<DataMap, OobWasmError> {
         ));
     };
 
+    validate_datamap_chunk_bounds(&data_map, max_chunks)?;
     let _ = DataMapIndex::new(&data_map).map_err(|e| {
         OobWasmError::coordinate_invalid(format!(
             "Invalid self_encryption DataMap chunk table: {e}"
@@ -387,15 +432,47 @@ fn append_and_zeroize_parent_chunk(
 /// `DataMap`, enforcing [`MAX_DATAMAP_CHILD_DEPTH`] (`8`) and [`MAX_SERIALIZED_DATAMAP_BYTES`]
 /// (`64 MiB`) with pre-reserved non-reallocating `Zeroizing` parent buffers (`34.3`).
 pub async fn resolve_root_datamap(
+    current: DataMap,
+    fetcher: &dyn WasmChunkFetcher,
+    policy: &OobWasmRetryPolicy,
+    cancel: &dyn CancelSignal,
+) -> Result<DataMap, OobWasmError> {
+    resolve_root_datamap_with_limits(
+        current,
+        MAX_DATAMAP_CHILD_DEPTH,
+        MAX_SERIALIZED_DATAMAP_BYTES,
+        usize::MAX,
+        fetcher,
+        policy,
+        cancel,
+    )
+    .await
+}
+
+/// Asynchronously unwraps a shrunk (`is_child()`) [`DataMap`] with explicit depth, serialized
+/// byte, and chunk-count ceilings (`35.2`).
+pub async fn resolve_root_datamap_with_limits(
     mut current: DataMap,
+    max_depth: usize,
+    max_serialized_bytes: u64,
+    max_chunks: usize,
     fetcher: &dyn WasmChunkFetcher,
     policy: &OobWasmRetryPolicy,
     cancel: &dyn CancelSignal,
 ) -> Result<DataMap, OobWasmError> {
     let prefetch_limit = policy.prefetch_chunks.max(1);
 
-    for _depth in 0..MAX_DATAMAP_CHILD_DEPTH {
+    if let Some(level) = current.child() {
+        if level > max_depth {
+            return Err(OobWasmError::coordinate_invalid(format!(
+                "DataMap child nesting level ({level}) exceeds maximum depth ({max_depth})"
+            )));
+        }
+    }
+
+    for _depth in 0..max_depth {
         check_cancelled(cancel)?;
+        validate_datamap_chunk_bounds(&current, max_chunks)?;
         if !current.is_child() {
             return Ok(current);
         }
@@ -404,10 +481,10 @@ pub async fn resolve_root_datamap(
             OobWasmError::coordinate_invalid(format!("Invalid child DataMap index: {e}"))
         })?;
         let map_bytes_len = map_index.file_size();
-        if map_bytes_len == 0 || map_bytes_len > MAX_SERIALIZED_DATAMAP_BYTES {
+        if map_bytes_len == 0 || map_bytes_len > max_serialized_bytes {
             return Err(OobWasmError::coordinate_invalid(format!(
                 "Invalid serialized parent DataMap size: {map_bytes_len} bytes (limit {} MiB)",
-                MAX_SERIALIZED_DATAMAP_BYTES / (1024 * 1024)
+                max_serialized_bytes / (1024 * 1024)
             )));
         }
 
@@ -479,11 +556,12 @@ pub async fn resolve_root_datamap(
             })?;
     }
 
+    validate_datamap_chunk_bounds(&current, max_chunks)?;
     if !current.is_child() {
         Ok(current)
     } else {
         Err(OobWasmError::coordinate_invalid(format!(
-            "DataMap child nesting exceeds maximum depth ({MAX_DATAMAP_CHILD_DEPTH})"
+            "DataMap child nesting exceeds maximum depth ({max_depth})"
         )))
     }
 }

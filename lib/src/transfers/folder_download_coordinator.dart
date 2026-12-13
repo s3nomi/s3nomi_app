@@ -12,6 +12,7 @@ import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
+import '../utils/zip_stream_writer.dart';
 import 'explorer_transfer_controller.dart';
 import 'worker_batch_runner.dart';
 
@@ -371,20 +372,18 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
         return null;
       }
 
-      final isWin = defaultTargetPlatform == TargetPlatform.windows;
-      final segs = normalizedPrefix
+      final caseInsensitiveFs =
+          kIsWeb || defaultTargetPlatform != TargetPlatform.linux;
+      final cleanPrefixForName = s3SanitizeDownloadPathForOs(
+        relPath: normalizedPrefix,
+        osName: defaultTargetPlatform.name,
+      );
+      final dirSegs = cleanPrefixForName
           .split('/')
           .where((s) => s.trim().isNotEmpty)
           .toList();
-      final rawName = segs.isNotEmpty ? segs.last.trim() : 'downloaded_folder';
-      final cleanDir = isWin
-          ? sanitizeDownloadPathForOs(
-              relPath: rawName,
-              osName: defaultTargetPlatform.name,
-            )
-          : rawName;
-      final folderDirName = cleanDir.isNotEmpty
-          ? cleanDir
+      final folderDirName = dirSegs.isNotEmpty
+          ? dirSegs.last.trim()
           : 'downloaded_folder';
       final ownerKey = '${ctx.bucket}::$normalizedPrefix';
       final targetDir = ctx.controller.reserveDownloadTargetDirectory(
@@ -400,32 +399,21 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
       }
 
       final relByKey = <String, String>{};
-      final usedWinLower = <String>{};
+      final usedLocalPaths = <String>{};
       for (final obj in discovered.filesToDownload) {
-        final rawRel = obj.key
-            .substring(normalizedPrefix.length)
-            .replaceAll('\\', '/');
-        var cleanRel = isWin
-            ? sanitizeDownloadPathForOs(
-                relPath: rawRel,
-                osName: defaultTargetPlatform.name,
-              )
-            : rawRel;
-        if (cleanRel.isEmpty) cleanRel = 'downloaded_object';
-        if (isWin) {
-          var cand = cleanRel;
-          for (var n = 1; !usedWinLower.add(cand.toLowerCase()); n++) {
-            final slash = cleanRel.lastIndexOf('/');
-            final dir = slash >= 0 ? cleanRel.substring(0, slash + 1) : '';
-            final leaf = slash >= 0 ? cleanRel.substring(slash + 1) : cleanRel;
-            final dot = leaf.lastIndexOf('.');
-            cand = dot > 0
-                ? '$dir${leaf.substring(0, dot)} ($n)${leaf.substring(dot)}'
-                : '$dir$leaf ($n)';
-          }
-          cleanRel = cand;
+        final rawRel = obj.key.substring(normalizedPrefix.length);
+        var cleanRel = s3SanitizeDownloadPathForOs(
+          relPath: rawRel,
+          osName: defaultTargetPlatform.name,
+        );
+        if (cleanRel.isEmpty) {
+          cleanRel = s3SanitizeDownloadFilename(obj.key);
         }
-        relByKey[obj.key] = cleanRel;
+        relByKey[obj.key] = deduplicateCleanRelativeDownloadPath(
+          cleanRel,
+          usedLocalPaths,
+          caseInsensitive: caseInsensitiveFs,
+        );
       }
 
       final conflicts = discovered.filesToDownload
@@ -445,12 +433,10 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
       ctx.controller.recordDownloadedTargetDirOwner(targetDir, ownerKey);
       createLocalDirectorySync(targetDir);
       for (final rel in discovered.emptySubdirs) {
-        final sub = isWin
-            ? sanitizeDownloadPathForOs(
-                relPath: rel,
-                osName: defaultTargetPlatform.name,
-              )
-            : rel.replaceAll('\\', '/');
+        final sub = s3SanitizeDownloadPathForOs(
+          relPath: rel,
+          osName: defaultTargetPlatform.name,
+        );
         if (sub.isNotEmpty) createLocalDirectorySync('$targetDir/$sub');
       }
 
@@ -519,11 +505,43 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
     final discovered = await ctx.discoverObjects();
     if (discovered == null || !ctx.isMounted || !ctx.isSameBucket) return null;
 
-    final folderDirName = discovered.rawFolderDirName;
+    final folderDirName = s3SanitizeLocalSegment(
+      discovered.rawFolderDirName,
+      fallback: 'downloaded_folder',
+    );
+    List<String> sanitizeSafSegs(String rawRel) {
+      final escClean = s3SanitizeDownloadPathForOs(
+        relPath: rawRel,
+        osName: 'android',
+      );
+      if (escClean.isEmpty) return const [];
+      return escClean
+          .split('/')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty && s != '.' && s != '..')
+          .toList();
+    }
+
+    final relByKey = <String, String>{};
+    final usedSafPaths = <String>{};
+    for (final o in discovered.filesToDownload) {
+      final rawRel = o.key.substring(normalizedPrefix.length);
+      final cleanSegs = sanitizeSafSegs(rawRel);
+      final cleanRel = cleanSegs.isNotEmpty
+          ? cleanSegs.join('/')
+          : s3SanitizeDownloadFilename(o.key);
+      relByKey[o.key] = deduplicateCleanRelativeDownloadPath(
+        cleanRel,
+        usedSafPaths,
+        caseInsensitive: true,
+      );
+    }
     final relPaths = [
-      for (final o in discovered.filesToDownload)
-        o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'),
+      for (final o in discovered.filesToDownload) relByKey[o.key]!,
     ];
+    final cleanSubdirs = [
+      for (final sub in discovered.emptySubdirs) sanitizeSafSegs(sub).join('/'),
+    ].where((s) => s.isNotEmpty).toList();
     var overwrite = false;
     if (relPaths.isNotEmpty) {
       final check = await AndroidSafBridge.checkTreeConflicts(
@@ -548,7 +566,7 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
     final targetDir = await AndroidSafBridge.ensureTreeSubdirectories(
       treeUri: pickedTree.treeUri,
       folderDirName: folderDirName,
-      subdirs: discovered.emptySubdirs,
+      subdirs: cleanSubdirs,
     );
     if (!ctx.isMounted || !ctx.isSameBucket) return null;
 
@@ -559,9 +577,7 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
       filesToDownload: discovered.filesToDownload,
       ctx: ctx,
       fileNameOf: (obj) {
-        final rel = obj.key
-            .substring(normalizedPrefix.length)
-            .replaceAll('\\', '/');
+        final rel = relByKey[obj.key]!;
         return rel.substring(rel.lastIndexOf('/') + 1);
       },
       downloadSingleFile: (session, obj, {required rawCiphertext}) async {
@@ -569,9 +585,7 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
           session: session,
           treeUri: pickedTree.treeUri,
           folderDirName: folderDirName,
-          relPath: obj.key
-              .substring(normalizedPrefix.length)
-              .replaceAll('\\', '/'),
+          relPath: relByKey[obj.key]!,
           key: obj.key,
           overwrite: overwrite,
           bucket: ctx.bucket,
@@ -621,19 +635,40 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
       if (discovered == null || !ctx.isMounted || !ctx.isSameBucket) {
         return null;
       }
-      final folderDirName = discovered.rawFolderDirName;
-      final webFiles = [
-        for (final o in discovered.filesToDownload)
+      final folderDirName = s3SanitizeLocalSegment(
+        discovered.rawFolderDirName,
+        fallback: 'downloaded_folder',
+      );
+      final webFiles = <WebFolderFileEntry>[];
+      final usedWebPaths = <String>{};
+      for (final o in discovered.filesToDownload) {
+        final rawRel = o.key.substring(normalizedPrefix.length);
+        var cleanRel = s3SanitizeDownloadPathForOs(
+          relPath: rawRel,
+          osName: 'windows',
+        );
+        if (cleanRel.isEmpty) {
+          cleanRel = s3SanitizeDownloadFilename(o.key);
+        }
+        final dedupedRel = deduplicateCleanRelativeDownloadPath(
+          cleanRel,
+          usedWebPaths,
+          caseInsensitive: true,
+        );
+        webFiles.add(
           WebFolderFileEntry(
             key: o.key,
-            relPath: o.key
-                .substring(normalizedPrefix.length)
-                .replaceAll('\\', '/'),
+            relPath: dedupedRel,
             expectedSizeBytes: o.fileLength > BigInt.zero
                 ? o.fileLength.toInt()
                 : o.sizeBytes.toInt(),
           ),
-      ];
+        );
+      }
+      final cleanEmptySubdirs = [
+        for (final sub in discovered.emptySubdirs)
+          s3SanitizeDownloadPathForOs(relPath: sub, osName: 'windows'),
+      ].where((s) => s.isNotEmpty).toList();
 
       final throttleWatch = Stopwatch()..start();
       int? lastUiMs;
@@ -660,7 +695,7 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
         session: opSession,
         folderDirName: folderDirName,
         files: webFiles,
-        emptySubdirs: discovered.emptySubdirs,
+        emptySubdirs: cleanEmptySubdirs,
         maxWorkers: ctx.host.maxWorkers,
         bucket: ctx.bucket,
         rawCiphertext: ctx.rawCiphertext,

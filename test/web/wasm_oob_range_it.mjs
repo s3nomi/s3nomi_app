@@ -2,7 +2,7 @@
 // Real-artifact Node integration test for TODO 34.3 (`s3nomi_oob_wasm` -> `web/pkg-oob/`).
 //
 // Exercises TWO compiled artifacts in Node 20+:
-//   1. The SHIPPED production bundle `web/pkg-oob/` — release-surface hygiene (`< 1.2 MiB` raw
+//   1. The SHIPPED production bundle `web/pkg-oob/` — release-surface hygiene (`< 1.4 MiB` raw
 //      `.wasm` ceiling, zero `shared: true` memory, zero `s3nomiIt*` test-hook exports, zero
 //      forbidden server/DRM markers) AND real `RTCPeerConnection` WebRTC Direct execution on
 //      `globalThis`:
@@ -35,7 +35,7 @@ const prodWasmPath = path.join(repoRoot, 'web', 'pkg-oob', 's3nomi_oob_wasm_bg.w
 const itGluePath = path.join(repoRoot, 'test', 'web', 'pkg-oob-it', 's3nomi_oob_wasm.js');
 const itWasmPath = path.join(repoRoot, 'test', 'web', 'pkg-oob-it', 's3nomi_oob_wasm_bg.wasm');
 
-const MAX_OOB_WASM_BINARY_BYTES = 1258291; // < 1.2 MiB strict ceiling (34.3)
+const MAX_OOB_WASM_BINARY_BYTES = 1468006; // < 1.4 MiB strict ceiling (34.3, 35.2)
 
 function makePatternBytes(len, seed = 7) {
   const u = new Uint8Array(len);
@@ -56,7 +56,7 @@ const prodWasmBytes = fs.readFileSync(prodWasmPath);
 
 assert.ok(
   prodWasmBytes.length <= MAX_OOB_WASM_BINARY_BYTES,
-  `web/pkg-oob/s3nomi_oob_wasm_bg.wasm (${prodWasmBytes.length} B) exceeds < 1.2 MiB (${MAX_OOB_WASM_BINARY_BYTES} B)`,
+  `web/pkg-oob/s3nomi_oob_wasm_bg.wasm (${prodWasmBytes.length} B) exceeds < 1.4 MiB (${MAX_OOB_WASM_BINARY_BYTES} B)`,
 );
 assert.ok(
   !/shared:\s*true/.test(prodGlueSrc),
@@ -360,6 +360,7 @@ prodMod.scrubOobWebrtcCaches();
   assert.equal(itMod.closeOobRangeReader(h2), true);
   assert.deepEqual(itMod.s3nomiItRegistryStats(), {
     openReaders: 0,
+    openShareCapsules: 0,
     cachedChunks: 0,
     pooledClients: 0,
   });
@@ -442,6 +443,186 @@ prodMod.scrubOobWebrtcCaches();
   itMod.scrubOobWebrtcCaches();
   assert.deepEqual(itMod.s3nomiItRegistryStats(), {
     openReaders: 0,
+    openShareCapsules: 0,
+    cachedChunks: 0,
+    pooledClients: 0,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 3. TODO 35.2: Self-Attested S3S\x01 Share Capsules, Multi-Chunk S3N\x03 &
+//    RawCiphertext Streaming, Child Depth Cap, & WebRTC LAN-SSRF Filtering
+// ---------------------------------------------------------------------------
+{
+  // Public-unicast ICE/SDP SSRF filter checks on shipped production bundle `prodMod`.
+  for (const badIce of [
+    'candidate:1 1 UDP 2122252543 10.0.0.8 54321 typ host',
+    'candidate:1 1 UDP 2122252543 172.16.4.5 54321 typ host',
+    'candidate:1 1 UDP 2122252543 192.168.1.99 54321 typ host',
+    'candidate:1 1 UDP 2122252543 127.0.0.1 54321 typ host',
+    'candidate:1 1 UDP 2122252543 169.254.169.254 54321 typ host',
+    'candidate:1 1 UDP 2122252543 ::1 54321 typ host',
+    'candidate:1 1 UDP 2122252543 fc00::1234 54321 typ host',
+    'candidate:1 1 UDP 2122252543 fd00:ec2::254 54321 typ host',
+    'candidate:1 1 UDP 2122252543 64:ff9b::192.168.1.1 54321 typ host',
+    'candidate:1 1 UDP 2122252543 mDNS9975.local 54321 typ host',
+  ]) {
+    assert.throws(
+      () => prodMod.validateShareSdpAndIce(badIce),
+      /\[s3nomi:invalidEndpoint\]/,
+      `Expected LAN-SSRF rejection for ICE: ${badIce}`,
+    );
+  }
+  prodMod.validateShareSdpAndIce('candidate:1 1 UDP 2122252543 1.1.1.1 443 typ srflx');
+  prodMod.validateShareSdpAndIce('candidate:1 1 UDP 2122252543 2606:4700:4700::1111 443 typ srflx');
+
+  // Seed multi-chunk S3N\x03 V3Subkey fixture (`140 KiB`, chunk_shift=16 => 3 frames) via itMod.
+  itMod.s3nomiItResetMockStore(true, 0, 120000);
+  const v3Plain = makePatternBytes(140000, 19);
+  const v3Fixture = itMod.s3nomiItSeedSealedShareFixture(
+    v3Plain,
+    'sh_itTestShareV3Alpha1234',
+    'v3Subkey',
+    16,
+    '../../\u202Eaudit.pdf',
+    Date.now() + 3600000,
+    false,
+    0,
+  );
+  const sealedV3 = new Uint8Array(v3Fixture.sealedBytes);
+
+  // Wrong share_id AAD fails authentication.
+  assert.throws(
+    () => itMod.openSealedShareCapsule(sealedV3, 'sh_wrongShareId9999', v3Fixture.fragmentToken, Date.now()),
+    /\[s3nomi:aeadDecryptionFailed\]/,
+  );
+
+  // Client-enforced expiry rejects once nowUnixMs >= expires_at_unix_ms.
+  assert.throws(
+    () => itMod.openSealedShareCapsule(sealedV3, v3Fixture.shareId, v3Fixture.fragmentToken, Date.now() + 7200000),
+    /\[s3nomi:shareLinkExpiredOrRevoked\]/,
+  );
+
+  // Valid unseal + multi-chunk S3N\x03 streaming via `itMod`.
+  const openedV3 = itMod.openSealedShareCapsule(sealedV3, v3Fixture.shareId, v3Fixture.fragmentToken, Date.now());
+  assert.equal(openedV3.mode, 'v3Subkey');
+  assert.equal(openedV3.displayFilename, 'audit.pdf');
+  assert.equal(openedV3.plaintextSize, v3Plain.length);
+
+  const v3Chunks = [];
+  const v3Total = await itMod.streamSharedObject(openedV3.handle, (u8) => {
+    v3Chunks.push(new Uint8Array(u8));
+  });
+  assert.equal(v3Total, v3Plain.length);
+  assert.deepEqual(Buffer.concat(v3Chunks), Buffer.from(v3Plain));
+  assert.equal(itMod.closeShareCapsule(openedV3.handle), true);
+
+  // Also test UDP-blocked failure on `prodMod` (`[s3nomi:outOfBandUdpBlocked]`) with real capsule!
+  rtcMode = 'udp-blocked';
+  const prodOpened = prodMod.openSealedShareCapsule(
+    sealedV3,
+    v3Fixture.shareId,
+    v3Fixture.fragmentToken,
+    Date.now(),
+  );
+  await assert.rejects(
+    () => prodMod.streamSharedObject(prodOpened.handle, () => {}),
+    /\[s3nomi:outOfBandUdpBlocked\]/,
+  );
+  assert.equal(prodMod.closeShareCapsule(prodOpened.handle), true);
+  prodMod.scrubOobWebrtcCaches();
+
+  // Real 13 MiB shrunk child DataMap V3Subkey share unwrap + digest verification + streaming!
+  itMod.s3nomiItResetMockStore(true, 0, 120000);
+  const childPlain = makePatternBytes(13 * 1024 * 1024, 53);
+  const childFix = itMod.s3nomiItSeedSealedShareFixture(
+    childPlain,
+    'sh_itChildShareV3Omega9876',
+    'v3Subkey',
+    22,
+    'backup.tar.gz',
+    null,
+    false,
+    0,
+  );
+  assert.equal(childFix.isChild, true);
+  const openedChild = itMod.openSealedShareCapsule(
+    new Uint8Array(childFix.sealedBytes),
+    childFix.shareId,
+    childFix.fragmentToken,
+    Date.now(),
+  );
+  assert.equal(openedChild.isChildDatamap, true);
+  const childParts = [];
+  const childStreamed = await itMod.streamSharedObject(openedChild.handle, (u8) => {
+    childParts.push(new Uint8Array(u8));
+  });
+  assert.equal(childStreamed, childPlain.length);
+  assert.deepEqual(Buffer.concat(childParts), Buffer.from(childPlain));
+  assert.equal(itMod.closeShareCapsule(openedChild.handle), true);
+
+  // Tampered datamap_root_blake3 & excessive child depth (> 4) rejection.
+  const badDigestFix = itMod.s3nomiItSeedSealedShareFixture(
+    makePatternBytes(4096, 31),
+    'sh_itTamperedDigest1111',
+    'rawCiphertext',
+    0,
+    'bad.bin',
+    null,
+    true,
+    0,
+  );
+  assert.throws(
+    () => itMod.openSealedShareCapsule(new Uint8Array(badDigestFix.sealedBytes), badDigestFix.shareId, badDigestFix.fragmentToken, Date.now()),
+    /\[s3nomi:shareCapsuleInvalid\]/,
+  );
+
+  const deepChildFix = itMod.s3nomiItSeedSealedShareFixture(
+    makePatternBytes(4096, 37),
+    'sh_itDeepChildLevel5',
+    'rawCiphertext',
+    0,
+    'deep.bin',
+    null,
+    false,
+    5,
+  );
+  assert.throws(
+    () => itMod.openSealedShareCapsule(new Uint8Array(deepChildFix.sealedBytes), deepChildFix.shareId, deepChildFix.fragmentToken, Date.now()),
+    /\[s3nomi:outOfBandCoordinateInvalid\]/,
+  );
+
+  // RawCiphertext with BLAKE3 ETag verification.
+  itMod.s3nomiItResetMockStore(true, 0, 120000);
+  const rawCipher = makePatternBytes(8192, 61);
+  const rawFix = itMod.s3nomiItSeedSealedShareFixture(
+    rawCipher,
+    'sh_itRawCipherEtag5555',
+    'rawCiphertextWithEtag',
+    0,
+    'cipher.s3nomi-enc',
+    null,
+    false,
+    0,
+  );
+  const openedRaw = itMod.openSealedShareCapsule(
+    new Uint8Array(rawFix.sealedBytes),
+    rawFix.shareId,
+    rawFix.fragmentToken,
+    Date.now(),
+  );
+  assert.equal(openedRaw.mode, 'rawCiphertext');
+  assert.equal(openedRaw.hasExpectedBlake3Etag, true);
+  const rawChunks = [];
+  const rawTotal = await itMod.streamSharedObject(openedRaw.handle, (u8) => {
+    rawChunks.push(new Uint8Array(u8));
+  });
+  assert.equal(rawTotal, rawCipher.length);
+  assert.deepEqual(Buffer.concat(rawChunks), Buffer.from(rawCipher));
+  itMod.scrubOobWebrtcCaches();
+  assert.deepEqual(itMod.s3nomiItRegistryStats(), {
+    openReaders: 0,
+    openShareCapsules: 0,
     cachedChunks: 0,
     pooledClients: 0,
   });

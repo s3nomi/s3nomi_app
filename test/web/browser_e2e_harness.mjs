@@ -73,6 +73,8 @@ const ALLOWED_CORS_ALLOW_HEADERS =
 const COI_ENTRYPOINTS = new Set([
   '/',
   '/index.html',
+  '/share.html',
+  '/share.js',
   '/flutter_bootstrap.js',
   '/flutter.js',
   '/mini-coi.js',
@@ -719,10 +721,13 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
     miniCoiSwHits: 0,
     usesStubBootstrap,
     requests: [],
+    shareRawRequests: [],
+    mockShares: new Map(),
   };
 
   const server = http.createServer((req, res) => {
-    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const rawUrl = req.url || '/';
+    const parsedUrl = new URL(rawUrl, 'http://127.0.0.1');
     let reqPath;
     try {
       reqPath = decodeURIComponent(parsedUrl.pathname);
@@ -737,6 +742,12 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
       path: reqPath,
       swHeader: req.headers['service-worker'] || '',
       secDest: req.headers['sec-fetch-dest'] || '',
+    });
+    stats.shareRawRequests.push({
+      method: req.method,
+      rawUrl,
+      path: reqPath,
+      referer: String(req.headers['referer'] || ''),
     });
 
     const applyBaseHeaders = (extra = {}) => {
@@ -816,6 +827,55 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
         res.end('window.__s3nomiStubBootstrapped = (window.__s3nomiStubBootstrapped || 0) + 1;\n');
         return;
       }
+    }
+
+    if (reqPath.startsWith('/_s3nomi/shares/')) {
+      const shareId = reqPath.slice('/_s3nomi/shares/'.length).replace(/^\/+|\/+$/g, '');
+      const mockEntry = stats.mockShares.get(shareId);
+      if (!mockEntry) {
+        const body = JSON.stringify({
+          code: 'ShareLinkExpiredOrRevoked',
+          message: 'Share link not found or revoked',
+        });
+        res.writeHead(
+          404,
+          applyBaseHeaders({
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'private, no-store',
+          }),
+        );
+        res.end(body);
+        return;
+      }
+      const bodyBuf = Buffer.isBuffer(mockEntry.body)
+        ? mockEntry.body
+        : Buffer.from(String(mockEntry.body), 'utf8');
+      res.writeHead(
+        mockEntry.status,
+        applyBaseHeaders({
+          'Content-Type': mockEntry.contentType || 'application/octet-stream',
+          'Content-Length': String(bodyBuf.length),
+          'Cache-Control': 'private, no-store',
+        }),
+      );
+      res.end(bodyBuf);
+      return;
+    }
+
+    if (reqPath.startsWith('/s/')) {
+      const shareHtmlPath = path.join(webRoot, 'share.html');
+      const body = fs.readFileSync(shareHtmlPath);
+      res.writeHead(
+        200,
+        applyBaseHeaders({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': String(body.length),
+          'Cache-Control': 'no-cache, must-revalidate',
+          'Referrer-Policy': 'no-referrer',
+        }),
+      );
+      res.end(body);
+      return;
     }
 
     if (reqPath === '/') {
@@ -1463,6 +1523,10 @@ class FirefoxMarionetteDriver {
     await this._cmd('WebDriver:ElementSendKeys', { id: elId, text: '\uE007' });
   }
 
+  async setViewport(width, height) {
+    await this._cmd('WebDriver:SetWindowRect', { width, height });
+  }
+
   async close() {
     try {
       if (this.sock && !this.sock.destroyed) {
@@ -1743,6 +1807,15 @@ class ChromiumCdpDriver {
       code: 'Enter',
       windowsVirtualKeyCode: 13,
       nativeVirtualKeyCode: 13,
+    });
+  }
+
+  async setViewport(width, height) {
+    await this._cdp('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 2,
+      mobile: true,
     });
   }
 
@@ -2680,6 +2753,587 @@ async function runSuiteC({ driver, webRoot, contract }) {
   return result;
 }
 
+const BLAKE3_IV_U32 = new Uint32Array([
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+]);
+const BLAKE3_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+
+function blake3Rotr(x, n) {
+  return ((x >>> n) | (x << (32 - n))) >>> 0;
+}
+
+function blake3G(s, a, b, c, d, mx, my) {
+  s[a] = (s[a] + s[b] + mx) >>> 0;
+  s[d] = blake3Rotr(s[d] ^ s[a], 16);
+  s[c] = (s[c] + s[d]) >>> 0;
+  s[b] = blake3Rotr(s[b] ^ s[c], 12);
+  s[a] = (s[a] + s[b] + my) >>> 0;
+  s[d] = blake3Rotr(s[d] ^ s[a], 8);
+  s[c] = (s[c] + s[d]) >>> 0;
+  s[b] = blake3Rotr(s[b] ^ s[c], 7);
+}
+
+function blake3CompressNode(cv, msgWords, blockLen, flags) {
+  const s = new Uint32Array(16);
+  s.set(cv, 0);
+  s.set(BLAKE3_IV_U32.subarray(0, 4), 8);
+  s[12] = 0;
+  s[13] = 0;
+  s[14] = blockLen >>> 0;
+  s[15] = flags >>> 0;
+
+  const m = new Uint32Array(msgWords);
+  for (let r = 0; r < 7; r += 1) {
+    blake3G(s, 0, 4, 8, 12, m[0], m[1]);
+    blake3G(s, 1, 5, 9, 13, m[2], m[3]);
+    blake3G(s, 2, 6, 10, 14, m[4], m[5]);
+    blake3G(s, 3, 7, 11, 15, m[6], m[7]);
+    blake3G(s, 0, 5, 10, 15, m[8], m[9]);
+    blake3G(s, 1, 6, 11, 12, m[10], m[11]);
+    blake3G(s, 2, 7, 8, 13, m[12], m[13]);
+    blake3G(s, 3, 4, 9, 14, m[14], m[15]);
+    if (r < 6) {
+      const next = new Uint32Array(16);
+      for (let i = 0; i < 16; i += 1) next[i] = m[BLAKE3_PERM[i]];
+      m.set(next);
+    }
+  }
+  const out = new Uint32Array(8);
+  for (let i = 0; i < 8; i += 1) out[i] = (s[i] ^ s[i + 8]) >>> 0;
+  return out;
+}
+
+function blake3ShortChunkNode(buf, initCv, baseFlags) {
+  assert.ok(buf.length <= 1024);
+  let cv = new Uint32Array(initCv);
+  const blockCount = buf.length === 0 ? 1 : Math.ceil(buf.length / 64);
+  for (let b = 0; b < blockCount; b += 1) {
+    const start = b * 64;
+    const end = Math.min(start + 64, buf.length);
+    const block = Buffer.alloc(64);
+    buf.copy(block, 0, start, end);
+    const m = new Uint32Array(16);
+    for (let w = 0; w < 16; w += 1) m[w] = block.readUInt32LE(w * 4);
+    let flags = baseFlags;
+    if (b === 0) flags |= 1; // CHUNK_START
+    if (b === blockCount - 1) flags |= 2 | 8; // CHUNK_END | ROOT
+    cv = blake3CompressNode(cv, m, end - start, flags);
+  }
+  const out = Buffer.alloc(32);
+  for (let i = 0; i < 8; i += 1) out.writeUInt32LE(cv[i], i * 4);
+  return { words: cv, bytes: out };
+}
+
+function blake3HashNode(buf) {
+  return blake3ShortChunkNode(Buffer.from(buf), BLAKE3_IV_U32, 0).bytes;
+}
+
+function blake3DeriveKeyNode(contextStr, material) {
+  const ctx = blake3ShortChunkNode(Buffer.from(contextStr, 'utf8'), BLAKE3_IV_U32, 32).words;
+  return blake3ShortChunkNode(Buffer.from(material), ctx, 64).bytes;
+}
+
+function encodeBase64UrlNoPad(buf) {
+  return Buffer.from(buf).toString('base64').replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
+
+function computeSampleDatamapRootDigest(datamapUri, fileLength) {
+  const parsed = JSON.parse(datamapUri.replace(/^autonomi:\/\//, ''));
+  const chunks = [...parsed.chunk_identifiers].sort((a, b) => a.index - b.index);
+  const parts = [Buffer.from('s3nomi-v3-share-datamap-root-v1:', 'utf8')];
+  const cnt = Buffer.alloc(8);
+  cnt.writeBigUInt64BE(BigInt(chunks.length));
+  parts.push(cnt);
+  for (const c of chunks) {
+    const idxBuf = Buffer.alloc(8);
+    idxBuf.writeBigUInt64BE(BigInt(c.index));
+    const szBuf = Buffer.alloc(8);
+    szBuf.writeBigUInt64BE(BigInt(c.src_size));
+    parts.push(
+      idxBuf,
+      Buffer.from(c.dst_hash, 'hex'),
+      Buffer.from(c.src_hash, 'hex'),
+      szBuf,
+    );
+  }
+  const flenBuf = Buffer.alloc(8);
+  flenBuf.writeBigUInt64BE(BigInt(fileLength));
+  parts.push(flenBuf);
+  return blake3HashNode(Buffer.concat(parts));
+}
+
+function sealShareCapsuleV1Node({
+  shareId,
+  capsuleKey,
+  nonce,
+  mode, // 'v3Subkey' | 'rawCiphertext'
+  fileLength,
+  plaintextSize,
+  etagBytes,
+  expiresAtUnixMs,
+  displayFilename,
+  datamapUri,
+}) {
+  const rootDigest = computeSampleDatamapRootDigest(datamapUri, fileLength);
+  const parts = [Buffer.from([0x01])];
+  if (mode === 'v3Subkey') {
+    const payloadKey = crypto.createHash('sha256').update(`subkey:${shareId}`).digest();
+    const pSz = Buffer.alloc(8);
+    pSz.writeBigUInt64BE(BigInt(plaintextSize));
+    parts.push(Buffer.from([0x01]), payloadKey, pSz);
+  } else {
+    if (etagBytes) {
+      parts.push(Buffer.from([0x02, 0x01]), Buffer.from(etagBytes));
+    } else {
+      parts.push(Buffer.from([0x02, 0x00]));
+    }
+  }
+  const fBuf = Buffer.alloc(8);
+  fBuf.writeBigUInt64BE(BigInt(fileLength));
+  parts.push(fBuf);
+  if (expiresAtUnixMs != null) {
+    const eBuf = Buffer.alloc(8);
+    eBuf.writeBigUInt64BE(BigInt(expiresAtUnixMs));
+    parts.push(Buffer.from([0x01]), eBuf);
+  } else {
+    parts.push(Buffer.from([0x00]));
+  }
+  parts.push(rootDigest);
+  if (displayFilename) {
+    const nb = Buffer.from(displayFilename, 'utf8');
+    parts.push(Buffer.from([0x01, nb.length]), nb);
+  } else {
+    parts.push(Buffer.from([0x00]));
+  }
+  const dmB = Buffer.from(datamapUri, 'utf8');
+  const dmLen = Buffer.alloc(2);
+  dmLen.writeUInt16BE(dmB.length);
+  parts.push(dmLen, dmB);
+
+  const plain = Buffer.concat(parts);
+  const aeadKey = blake3DeriveKeyNode('s3nomi-v3-share-capsule-key-v1', capsuleKey);
+  const aad = Buffer.concat([Buffer.from('S3S\x01:', 'utf8'), Buffer.from(shareId, 'utf8')]);
+  const cipher = crypto.createCipheriv('chacha20-poly1305', aeadKey, nonce, { authTagLength: 16 });
+  cipher.setAAD(aad);
+  const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([Buffer.from('S3S\x01', 'utf8'), nonce, ct, tag]);
+}
+
+async function runSuiteD({ driver, originA }) {
+  const tokenBytes = crypto.randomBytes(24);
+  const idDigest = blake3DeriveKeyNode('s3nomi-v3-share-id-v1', tokenBytes).subarray(0, 24);
+  const validShareId = `sh_${encodeBase64UrlNoPad(idDigest)}`;
+  const capsuleKey = crypto.randomBytes(32);
+  const fragmentToken = encodeBase64UrlNoPad(capsuleKey);
+
+  // Sample root DataMap sums to 21845+21845+21846 = 65536 wire bytes (65488 plaintext + 48 v3 framing).
+  const validSealed = sealShareCapsuleV1Node({
+    shareId: validShareId,
+    capsuleKey,
+    nonce: crypto.randomBytes(12),
+    mode: 'v3Subkey',
+    fileLength: 65536,
+    plaintextSize: 65488,
+    expiresAtUnixMs: Date.now() + 3600_000,
+    displayFilename: 'audit-report.pdf',
+    datamapUri: SAMPLE_VALID_DATAMAP_URI,
+  });
+
+  const rawShareId = `sh_raw_${encodeBase64UrlNoPad(crypto.randomBytes(12))}`;
+  const rawEtag = crypto.createHash('sha256').update('sample-raw-etag').digest();
+  const rawSealed = sealShareCapsuleV1Node({
+    shareId: rawShareId,
+    capsuleKey,
+    nonce: crypto.randomBytes(12),
+    mode: 'rawCiphertext',
+    fileLength: 65536,
+    etagBytes: rawEtag,
+    expiresAtUnixMs: null,
+    displayFilename: 'archive.s3nomi-enc',
+    datamapUri: SAMPLE_VALID_DATAMAP_URI,
+  });
+
+  const clientExpId = `sh_cexp_${encodeBase64UrlNoPad(crypto.randomBytes(12))}`;
+  const clientExpSealed = sealShareCapsuleV1Node({
+    shareId: clientExpId,
+    capsuleKey,
+    nonce: crypto.randomBytes(12),
+    mode: 'v3Subkey',
+    fileLength: 65536,
+    plaintextSize: 65488,
+    expiresAtUnixMs: Date.now() - 60_000,
+    displayFilename: 'stale.bin',
+    datamapUri: SAMPLE_VALID_DATAMAP_URI,
+  });
+
+  const legalShareId = `sh_legal_${encodeBase64UrlNoPad(crypto.randomBytes(12))}`;
+  const expiredShareId = `sh_exp410_${encodeBase64UrlNoPad(crypto.randomBytes(12))}`;
+  const err500ShareId = `sh_err500_${encodeBase64UrlNoPad(crypto.randomBytes(12))}`;
+  const jsonShareId = `sh_json_${encodeBase64UrlNoPad(crypto.randomBytes(12))}`;
+  const jsonSealed = sealShareCapsuleV1Node({
+    shareId: jsonShareId,
+    capsuleKey,
+    nonce: crypto.randomBytes(12),
+    mode: 'v3Subkey',
+    fileLength: 65536,
+    plaintextSize: 65488,
+    expiresAtUnixMs: Date.now() + 3600_000,
+    displayFilename: 'json-wrapped.bin',
+    datamapUri: SAMPLE_VALID_DATAMAP_URI,
+  });
+
+  originA.stats.mockShares.set(validShareId, {
+    status: 200,
+    contentType: 'application/octet-stream',
+    body: validSealed,
+  });
+  originA.stats.mockShares.set(jsonShareId, {
+    status: 200,
+    contentType: 'application/json; charset=utf-8',
+    body: JSON.stringify({
+      capsule_b64: encodeBase64UrlNoPad(jsonSealed),
+    }),
+  });
+  originA.stats.mockShares.set(rawShareId, {
+    status: 200,
+    contentType: 'application/octet-stream',
+    body: rawSealed,
+  });
+  originA.stats.mockShares.set(clientExpId, {
+    status: 200,
+    contentType: 'application/octet-stream',
+    body: clientExpSealed,
+  });
+  originA.stats.mockShares.set(legalShareId, {
+    status: 451,
+    contentType: 'application/json; charset=utf-8',
+    body: JSON.stringify({
+      code: 'ShareLinkDisabledLegal',
+      message: 'Share link unavailable for legal reasons',
+    }),
+  });
+  originA.stats.mockShares.set(expiredShareId, {
+    status: 410,
+    contentType: 'application/json; charset=utf-8',
+    body: JSON.stringify({
+      code: 'ShareLinkExpiredOrRevoked',
+      message: 'Share link expired',
+    }),
+  });
+  originA.stats.mockShares.set(err500ShareId, {
+    status: 500,
+    contentType: 'application/json; charset=utf-8',
+    body: JSON.stringify({
+      code: 'InternalError',
+      message: 'Backend unavailable',
+    }),
+  });
+
+  // 1. Mobile 375px viewport check on valid V3Subkey drop-page `/s/<share_id>#<capsule_key>`.
+  await driver.setViewport(375, 812);
+  const reqBaseline = originA.stats.shareRawRequests.length;
+
+  await driver.navigate(`${originA.origin}/s/${validShareId}#${fragmentToken}`);
+  const finalState = await waitForPageState(
+    driver,
+    `(() => {
+      const s = document.getElementById('share-main')?.dataset?.shareState;
+      return s && s !== 'loading' ? s : null;
+    })()`,
+    15000,
+    'share drop-page settled state',
+  );
+  if (finalState !== 'ready') {
+    const diag = await driver.evalSync(`({
+      state: document.getElementById('share-main')?.dataset?.shareState,
+      statusTitle: document.getElementById('status-title')?.textContent,
+      statusBody: document.getElementById('status-body')?.textContent,
+      errorTitle: document.getElementById('error-title')?.textContent,
+      errorBody: document.getElementById('error-body')?.textContent,
+    })`);
+    throw new Error(`Expected shareState 'ready', got: ${JSON.stringify(diag)}`);
+  }
+  await assertNoBrowserErrors(driver, 'SuiteD-ValidV3DropPage');
+
+  const readyCheck = await driver.evalSync(`(() => {
+    const main = document.getElementById('share-main');
+    const fname = document.getElementById('meta-filename-val')?.textContent || '';
+    const opsec = document.getElementById('opsec-body')?.textContent || '';
+    const deepHref = document.getElementById('deep-link-btn')?.getAttribute('href') || '';
+    const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+    const controls = [...document.querySelectorAll('button, select, a.btn')]
+      .filter((el) => !el.hidden && el.offsetParent !== null)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { id: el.id, width: r.width, height: r.height };
+      });
+    return {
+      state: main?.dataset?.shareState,
+      fname,
+      hasOpsec: opsec.includes('VPN') && opsec.includes('Tor'),
+      deepHref,
+      overflow,
+      controls,
+    };
+  })()`);
+
+  assert.equal(readyCheck.state, 'ready');
+  assert.equal(readyCheck.fname, 'audit-report.pdf');
+  assert.equal(readyCheck.hasOpsec, true, 'P2P OpSec & Tor/VPN callout must render');
+  assert.equal(readyCheck.deepHref, `s3nomi://share/${validShareId}#${fragmentToken}`);
+  assert.equal(readyCheck.overflow, false, 'Zero horizontal overflow required at 375px width');
+  for (const ctl of readyCheck.controls) {
+    assert.ok(
+      ctl.width >= 48 && ctl.height >= 48,
+      `Control #${ctl.id} touch target ${ctl.width}x${ctl.height} < 48x48`,
+    );
+  }
+
+  // Test WebRTC LAN-SSRF guard on RTCPeerConnection.prototype in live browser (must reject
+  // asynchronously via Promise.reject, never synchronous throw across WASM FFI frames).
+  const ssrfGuardResult = await driver.evalAsync(`async () => {
+    if (typeof RTCPeerConnection !== 'function') return { supported: false };
+    const pc = new RTCPeerConnection();
+    const rejected = [];
+    for (const bad of [
+      'candidate:1 1 UDP 2122252543 192.168.1.50 54321 typ host',
+      'candidate:1 1 UDP 2122252543 169.254.169.254 54321 typ host',
+      'candidate:1 1 UDP 2122252543 10.0.0.1 54321 typ host',
+      'candidate:1 1 UDP 2122252543 ::1 54321 typ host',
+      'candidate:1 1 UDP 2122252543 fc00::1 54321 typ host',
+      'candidate:1 1 UDP 2122252543 64:ff9b::192.168.1.1 54321 typ host',
+      'candidate:1 1 UDP 2122252543 host99.local 54321 typ host',
+    ]) {
+      let threwSync = false;
+      let p;
+      try {
+        p = pc.addIceCandidate({ candidate: bad, sdpMid: '0', sdpMLineIndex: 0 });
+      } catch (_) {
+        threwSync = true;
+      }
+      if (threwSync || !p || typeof p.then !== 'function') {
+        rejected.push({ bad, ok: false });
+      } else {
+        try {
+          await p;
+          rejected.push({ bad, ok: false });
+        } catch (e) {
+          rejected.push({ bad, ok: String(e?.message || e).includes('[s3nomi:invalidEndpoint]') });
+        }
+      }
+    }
+    let sdpThrewSync = false;
+    let sdpPromise;
+    try {
+      sdpPromise = pc.setRemoteDescription({
+        type: 'answer',
+        sdp: 'v=0\\r\\nc=IN IP4 192.168.1.50\\r\\n',
+      });
+    } catch (_) {
+      sdpThrewSync = true;
+    }
+    let sdpRejectedAsync = false;
+    if (!sdpThrewSync && sdpPromise && typeof sdpPromise.then === 'function') {
+      try {
+        await sdpPromise;
+      } catch (e) {
+        sdpRejectedAsync = String(e?.message || e).includes('[s3nomi:invalidEndpoint]');
+      }
+    }
+    pc.close();
+    return { supported: true, rejected, sdpRejectedAsync };
+  }`);
+  if (ssrfGuardResult.supported) {
+    assert.equal(
+      ssrfGuardResult.sdpRejectedAsync,
+      true,
+      'setRemoteDescription must reject LAN SDP asynchronously via Promise.reject',
+    );
+    for (const item of ssrfGuardResult.rejected) {
+      assert.equal(item.ok, true, `Browser RTCPeerConnection failed to async-block LAN ICE: ${item.bad}`);
+    }
+  }
+
+  // Switch to Arabic (`ar`) and verify `dir="rtl"` + zero overflow at 375px!
+  const rtlState = await driver.evalSync(`(() => {
+    const sel = document.getElementById('lang-select');
+    sel.value = 'ar';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return {
+      lang: document.documentElement.lang,
+      dir: document.documentElement.dir,
+      opsecTitle: document.getElementById('opsec-title')?.textContent || '',
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    };
+  })()`);
+  assert.equal(rtlState.lang, 'ar');
+  assert.equal(rtlState.dir, 'rtl');
+  assert.ok(rtlState.opsecTitle.length > 5);
+  assert.equal(rtlState.overflow, false, 'Zero overflow in Arabic RTL at 375px');
+
+  // Verify zero Flutter/CanvasKit/main-WASM requests and zero #fragment HTTP leakage!
+  const dropPageReqs = originA.stats.shareRawRequests.slice(reqBaseline);
+  for (const r of dropPageReqs) {
+    for (const forbiddenPath of [
+      '/index.html',
+      '/main.dart.js',
+      '/main.dart.wasm',
+      '/main.dart.mjs',
+      '/flutter.js',
+      '/flutter_bootstrap.js',
+      '/mini-coi.js',
+      '/pkg/rust_lib_s3nomi_app.js',
+      '/pkg/rust_lib_s3nomi_app_bg.wasm',
+    ]) {
+      assert.notEqual(r.path, forbiddenPath, `Drop-page must never load Flutter asset ${r.path}`);
+    }
+    assert.ok(!r.path.includes('canvaskit'), `Drop-page must never load CanvasKit: ${r.path}`);
+    assert.ok(!r.rawUrl.includes(fragmentToken), `Fragment key leaked in HTTP URL: ${r.rawUrl}`);
+    assert.ok(!r.referer.includes(fragmentToken), `Fragment key leaked in HTTP Referer: ${r.referer}`);
+  }
+  assert.ok(
+    dropPageReqs.some((r) => r.path === '/pkg-oob/s3nomi_oob_wasm_bg.wasm'),
+    'Drop-page must load standalone /pkg-oob/s3nomi_oob_wasm_bg.wasm',
+  );
+
+  // 2. RawCiphertext mode shows external-decryption guidance + BLAKE3 ETag!
+  await driver.navigate(`${originA.origin}/s/${rawShareId}#${fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(rawShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready' && document.getElementById('meta-filename-val')?.textContent === 'archive.s3nomi-enc'`,
+    15000,
+    'rawCiphertext ready state',
+  );
+  const rawCheck = await driver.evalSync(`(() => ({
+    href: location.href,
+    fname: document.getElementById('meta-filename-val')?.textContent || '',
+    modeVal: document.getElementById('meta-mode-val')?.textContent || '',
+    hiddenWarn: document.getElementById('raw-warning')?.hidden,
+    etagText: document.getElementById('raw-etag-val')?.textContent || '',
+  }))()`);
+  assert.equal(rawCheck.hiddenWarn, false, `Expected #raw-warning visible, got ${JSON.stringify(rawCheck)}`);
+  assert.ok(rawCheck.etagText.includes(rawEtag.toString('hex')), `Missing etag in ${JSON.stringify(rawCheck)}`);
+
+  // 3. Client-enforced TTL expiry renders `expired-or-revoked` even when gateway returns HTTP 200!
+  await driver.navigate(`${originA.origin}/s/${clientExpId}#${fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(clientExpId)}) && document.getElementById('share-main')?.dataset?.shareState === 'expired-or-revoked'`,
+    15000,
+    'client TTL expiry rejection',
+  );
+
+  // 4. Wrong URL fragment key fails AEAD self-attestation (`invalid`)!
+  const wrongFrag = encodeBase64UrlNoPad(Buffer.alloc(32, 0xaa));
+  await driver.navigate(`${originA.origin}/s/${validShareId}#${wrongFrag}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(validShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'invalid'`,
+    15000,
+    'tampered/wrong fragment key rejection',
+  );
+
+  // 5. HTTP 451 Unavailable For Legal Reasons renders distinct legal-takedown state!
+  await driver.navigate(`${originA.origin}/s/${legalShareId}#${fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(legalShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'legal-takedown'`,
+    15000,
+    'HTTP 451 legal takedown state',
+  );
+  const legalTitle = await driver.evalSync(`document.getElementById('error-title')?.textContent || ''`);
+  assert.ok(legalTitle.includes('451'));
+
+  // 6. HTTP 410 renders expired-or-revoked state!
+  await driver.navigate(`${originA.origin}/s/${expiredShareId}#${fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(expiredShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'expired-or-revoked'`,
+    15000,
+    'HTTP 410 expired state',
+  );
+  await assertNoBrowserErrors(driver, 'SuiteD-Http451And410', { allowNetworkConsoleErrors: true });
+
+  // 7. JSON-wrapped `{"capsule_b64": "..."}` public share response unwraps cleanly (35.2 Finding 1)!
+  await driver.navigate(`${originA.origin}/s/${jsonShareId}#${fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(jsonShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready' && document.getElementById('meta-filename-val')?.textContent === 'json-wrapped.bin'`,
+    15000,
+    'JSON capsule_b64 share unwrapping',
+  );
+  await assertNoBrowserErrors(driver, 'SuiteD-JsonCapsuleWrapper');
+
+  // 8. Missing/malformed `#capsule_key` MUST fail locally with ZERO `/_s3nomi/shares/` HTTP requests
+  //    (never burning max_opens=1), and lang switch on invalid share_id keeps invalidShareIdBody!
+  const beforeMissingKeyHits = originA.stats.shareRawRequests.filter(
+    (r) => r.path.startsWith('/_s3nomi/shares/'),
+  ).length;
+  await driver.navigate(`${originA.origin}/s/${validShareId}#bad`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(validShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'invalid'`,
+    15000,
+    'missing/malformed fragment key zero-fetch rejection',
+  );
+  const afterMissingKeyHits = originA.stats.shareRawRequests.filter(
+    (r) => r.path.startsWith('/_s3nomi/shares/'),
+  ).length;
+  assert.equal(
+    afterMissingKeyHits,
+    beforeMissingKeyHits,
+    'Missing or malformed #capsule_key must make zero GET /_s3nomi/shares/ requests',
+  );
+
+  await driver.navigate(`${originA.origin}/s/not_a_share_id#${fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes('not_a_share_id') && document.getElementById('share-main')?.dataset?.shareState === 'invalid'`,
+    15000,
+    'invalid share_id local rejection',
+  );
+  const invalidIdBodies = await driver.evalSync(`(() => {
+    const enBody = document.getElementById('error-body')?.textContent || '';
+    const sel = document.getElementById('lang-select');
+    sel.value = 'es';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const esBody = document.getElementById('error-body')?.textContent || '';
+    return { enBody, esBody };
+  })()`);
+  assert.ok(invalidIdBodies.enBody.includes('share identifier'));
+  assert.ok(invalidIdBodies.esBody.includes('share_id'), `Expected invalidShareIdBody in ES, got ${invalidIdBodies.esBody}`);
+
+  // 9. Switching #lang-select during `error` state preserves localized errorTitle + HTTP detail.
+  await driver.navigate(`${originA.origin}/s/${err500ShareId}#${fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(err500ShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'error'`,
+    15000,
+    'HTTP 500 error state',
+  );
+  const errSwitch = await driver.evalSync(`(() => {
+    const sel = document.getElementById('lang-select');
+    sel.value = 'ru';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return {
+      title: document.getElementById('error-title')?.textContent || '',
+      body: document.getElementById('error-body')?.textContent || '',
+    };
+  })()`);
+  assert.equal(errSwitch.title, 'Ошибка');
+  assert.ok(errSwitch.body.includes('HTTP 500'), `Expected HTTP 500 preserved after lang switch, got ${errSwitch.body}`);
+
+  await driver.setViewport(1280, 800);
+  return {
+    validShareId,
+    rawShareId,
+    legalTitle,
+    httpReqsTested: originA.stats.shareRawRequests.length - reqBaseline,
+  };
+}
+
 async function main() {
   const t0 = Date.now();
   const { browser, webRoot, verbose } = parseArgs(process.argv.slice(2));
@@ -2754,6 +3408,10 @@ async function main() {
     const suiteCRes = await runSuiteC({ driver, webRoot, contract });
     const suiteCMs = Date.now() - tc;
 
+    const td = Date.now();
+    const suiteDRes = await runSuiteD({ driver, originA });
+    const suiteDMs = Date.now() - td;
+
     const totalMs = Date.now() - t0;
     console.log(
       JSON.stringify({
@@ -2766,6 +3424,8 @@ async function main() {
         suiteB: suiteBRes,
         suiteC_ms: suiteCMs,
         suiteC: suiteCRes,
+        suiteD_ms: suiteDMs,
+        suiteD: suiteDRes,
         total_ms: totalMs,
       }),
     );

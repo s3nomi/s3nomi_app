@@ -94,7 +94,7 @@ The application is engineered around a strict **Dual-Language Separation of Conc
 2. **Compile-Time Server-Identical Payload Inspection (`rust/s3nomi_inspection/`):**
    Rather than re-implementing MIME or Shannon entropy heuristics on the client, `rust/s3nomi_inspection/build.rs` directly compiles `s3nomi/src/gateway/inspection.rs` and `s3nomi/patches/mimetype/src` when present alongside the repository, or falls back to a byte-identical snapshot verified by `test_fallback_sources_match_s3nomi_gateway_inspection`. Every pre-flight check in the Payload Studio matches the S3nomi gateway's admission control down to the last floating-point bit.
 3. **Dual-Target Pure-Rust SigV4 Transport & Default Out-of-Band Autonomi P2P Reads (`rust/src/oob_read/`, `rust/s3nomi_oob_wasm/`, `rust/src/transfer_engine/oob_router.rs`, `rust/src/s3_client/`):**
-   All committed object reads across all 6 platforms stream **Out-of-Band directly from the decentralized Autonomi P2P network by default** (multi-peer QUIC via `ant-core` `0.14.0` `native` in `rust/src/oob_read/` on desktop/mobile; certificate-pinned WebRTC Direct via the isolated single-threaded `< 1.2 MiB` `rust/s3nomi_oob_wasm/` sidecar `web/pkg-oob/` on Web), falling back to `S3HttpClient` HTTP `Range` + `If-Match` `GetObject` strictly and exclusively when an object is still `"spooled"` (`gateway_spooled_fallbacks`) or when 100% of outbound UDP handshakes fail (`OutOfBandUdpBlocked` / `gateway_udp_blocked_fallbacks`). Default downloads enforce strict `S3N\x03` AEAD (`NonV3BespokeCiphertext` on missing `b"S3N\x03"`), paired with an explicit **`Download Raw Ciphertext`** action/prompt (verifying single-part 64-hex BLAKE3 `ETag` when available) and **Read-Only Gateway-Offline Sovereign Manifest Recovery** (`.s3nomi-manifest.v3` / `.ndjson`). A single pure-Rust AWS Signature Version 4 (`AWS4-HMAC-SHA256`) state machine drives S3 uploads, control-plane requests, and authorized HTTP fallbacks on both native OS builds (`reqwest::blocking::Client`) and WebAssembly builds (synchronous `XMLHttpRequest` inside Web Workers paired with `web/mini-coi.js` Cross-Origin-Isolation and zero-CPU `Atomics.wait` cancellable backoff).
+   All committed object reads across all 6 platforms stream **Out-of-Band directly from the decentralized Autonomi P2P network by default** (multi-peer QUIC via `ant-core` `0.14.0` `native` in `rust/src/oob_read/` on desktop/mobile; certificate-pinned WebRTC Direct via the isolated single-threaded `< 1.4 MiB` `rust/s3nomi_oob_wasm/` sidecar `web/pkg-oob/` on Web, which also powers the standalone Flutter-free `/s/<share_id>#<capsule_key>` drop-page `web/share.html`), falling back to `S3HttpClient` HTTP `Range` + `If-Match` `GetObject` strictly and exclusively when an object is still `"spooled"` (`gateway_spooled_fallbacks`) or when 100% of outbound UDP handshakes fail (`OutOfBandUdpBlocked` / `gateway_udp_blocked_fallbacks`). Default downloads enforce strict `S3N\x03` AEAD (`NonV3BespokeCiphertext` on missing `b"S3N\x03"`), paired with an explicit **`Download Raw Ciphertext`** action/prompt (verifying single-part 64-hex BLAKE3 `ETag` when available) and **Read-Only Gateway-Offline Sovereign Manifest Recovery** (`.s3nomi-manifest.v3` / `.ndjson`). A single pure-Rust AWS Signature Version 4 (`AWS4-HMAC-SHA256`) state machine drives S3 uploads, control-plane requests, and authorized HTTP fallbacks on both native OS builds (`reqwest::blocking::Client`) and WebAssembly builds (synchronous `XMLHttpRequest` inside Web Workers paired with `web/mini-coi.js` Cross-Origin-Isolation and zero-CPU `Atomics.wait` cancellable backoff).
 4. **Adaptive Tri-Shell UI, Exception-Free Accessibility & Multi-Isolate Transfer Engine (`lib/src/`):**
    The user can switch instantaneously at runtime between Light/Dark/System theme modes, 6 WCAG-verified color presets (`AdaptiveShellStyle`, `ThemeColors`), responsive layout modes, and 6 locales (`en`, `es`, `ar` RTL, `zh`, `ru`, `hi`, with `AppLanguagePreference.system` first-start resolution) without losing active transfer state (`IndexedStack`), and can switch between **Material 3**, **Cupertino**, and **Fluent** shells (using decoupled `package:material_ui` and `package:cupertino_ui` packages) while preserving `S3NomiSession` and cleanly aborting in-flight explorer transfers on shell unmount. Directory uploads and downloads are coordinated by `lib/src/transfers/` (with mobile `BackgroundTransferKeepalive` across `TransferForegroundService.kt` and iOS `beginBackgroundTransferTask`) and bounded by a global 4-slot semaphore (`TransferWorkerPoolLimiter`) dispatching work across native `Isolate.spawn` workers (with pre-derived 32-byte master keys so Argon2id runs only once per folder) or asynchronous Web Worker / `Blob.slice` streams, with automatic `SlowDown`/`503`/`429` exponential rate-limit backoff.
 
@@ -980,6 +980,51 @@ pub fn parse_envelope_v3_frame(buf: &[u8]) -> Result<ParsedEnvelopeV3<'_>, &'sta
 }
 ```
 
+### 11.2 Self-Attested `S3S\x01` Sealed Share Capsule Wire Codec (`rust/src/share_links/capsule.rs`, `rust/s3nomi_oob_wasm/src/share_capsule.rs`)
+
+Outer AEAD envelope (`48..=4096` bytes):
+`[4B magic b"S3S\x01" || 12B CSPRNG nonce || ciphertext || 16B Poly1305 tag]`
+sealed under `blake3::derive_key("s3nomi-v3-share-capsule-key-v1", &capsule_key)` with self-attesting Associated Data `aad = b"S3S\x01:" || share_id.as_bytes()`, where `share_id = format!("sh_{}", encode_base64url_nopad(&blake3::derive_key("s3nomi-v3-share-id-v1", &capsule_id_token_24b)[..24]))`.
+
+```rust
+pub const SHARE_CAPSULE_MAGIC_V1: [u8; 4] = *b"S3S\x01";
+pub const SHARE_CAPSULE_OVERHEAD_BYTES: usize = 32; // 4B magic + 12B nonce + 16B tag
+pub const SHARE_CAPSULE_MIN_WIRE_BYTES: usize = 48;
+pub const SHARE_CAPSULE_MAX_WIRE_BYTES: usize = 4096;
+
+/// Pure structural outer-envelope & inner binary plaintext view (`batch_offset` strictly `0`).
+/// Inner plaintext v0x01:
+///   [1B ver=0x01][1B mode_tag: 0x01 V3Subkey(32B subkey || 8B plaintext_size_be)
+///                             | 0x02 RawCiphertext(1B has_etag || opt 32B etag)]
+///   [8B file_length_be][1B has_expiry || opt 8B expires_at_unix_ms_be]
+///   [32B datamap_root_blake3][1B has_name || opt (1B name_len || utf8)]
+///   [2B dm_len_be || utf8 normalized DataMap URI]
+pub struct ParsedShareCapsuleFrameV1<'a> {
+    pub nonce: &'a [u8; 12],
+    pub ciphertext: &'a [u8],
+    pub tag: &'a [u8; 16],
+}
+
+pub fn parse_share_capsule_outer_frame_v1(
+    buf: &[u8],
+) -> Result<ParsedShareCapsuleFrameV1<'_>, &'static str> {
+    if buf.len() < SHARE_CAPSULE_MIN_WIRE_BYTES || buf.len() > SHARE_CAPSULE_MAX_WIRE_BYTES {
+        return Err("Sealed share capsule size outside 48..=4096 byte envelope bounds");
+    }
+    if &buf[0..4] != &SHARE_CAPSULE_MAGIC_V1 {
+        return Err("Invalid share capsule magic header (expected S3S\\x01)");
+    }
+    let ct_len = buf.len() - SHARE_CAPSULE_OVERHEAD_BYTES;
+    if ct_len == 0 {
+        return Err("Empty share capsule ciphertext");
+    }
+    let nonce: &[u8; 12] = buf[4..16].try_into().map_err(|_| "slice")?;
+    let ciphertext: &[u8] = &buf[16..16 + ct_len];
+    let tag: &[u8; 16] = buf[16 + ct_len..32 + ct_len].try_into().map_err(|_| "slice")?;
+    Ok(ParsedShareCapsuleFrameV1 { nonce, ciphertext, tag })
+}
+```
+
 ---
 
 # Part IV: Reference Formal Verification Model (Verus)
@@ -1142,6 +1187,78 @@ pub proof fn theorem_stream_nonce_counter_injective(
             idx2 <= 0x7FFF_FFFFu32,
             fin1 == 0u32 || fin1 == 1u32,
             fin2 == 0u32 || fin2 == 1u32;
+}
+
+} // verus!
+```
+
+### 13.2 Formal `S3S\x01` Self-Attested Share Capsule Specification (`SpecShareCapsuleV1`) & Bijection Proof
+
+```rust
+verus! {
+
+pub struct SpecShareCapsuleV1 {
+    pub nonce: Seq<u8>,               // len == 12
+    pub ciphertext: Seq<u8>,          // 16 <= len <= 4064 (outer wire 48..=4096)
+    pub tag: Seq<u8>,                 // len == 16
+    pub share_id: Seq<u8>,            // starts with b"sh_", 4..=128 ASCII [A-Za-z0-9_-]
+    pub expires_at_unix_ms: Option<u64>,
+    pub datamap_root_blake3: Seq<u8>, // len == 32
+}
+
+pub open spec fn spec_encode_share_capsule_outer_v1(c: SpecShareCapsuleV1) -> Seq<u8> {
+    seq![0x53u8, 0x33u8, 0x53u8, 0x01u8] + c.nonce + c.ciphertext + c.tag
+}
+
+pub open spec fn spec_share_capsule_aad_v1(share_id: Seq<u8>) -> Seq<u8> {
+    seq![0x53u8, 0x33u8, 0x53u8, 0x01u8, 0x3au8] + share_id
+}
+
+pub open spec fn spec_valid_share_capsule_outer_v1(buf: Seq<u8>) -> bool {
+    48 <= buf.len() && buf.len() <= 4096
+        && buf[0] == 0x53u8 && buf[1] == 0x33u8 && buf[2] == 0x53u8 && buf[3] == 0x01u8
+}
+
+pub open spec fn spec_parse_share_capsule_outer_v1(buf: Seq<u8>) -> SpecShareCapsuleV1 {
+    let ct_len = (buf.len() - 32) as int;
+    SpecShareCapsuleV1 {
+        nonce: buf.subrange(4, 16),
+        ciphertext: buf.subrange(16, 16 + ct_len),
+        tag: buf.subrange(16 + ct_len, 32 + ct_len),
+        share_id: Seq::empty(),
+        expires_at_unix_ms: Option::None,
+        datamap_root_blake3: Seq::empty(),
+    }
+}
+
+pub proof fn theorem_share_capsule_outer_roundtrip_bijection(c: SpecShareCapsuleV1)
+    requires
+        c.nonce.len() == 12,
+        16 <= c.ciphertext.len() && c.ciphertext.len() <= 4064,
+        c.tag.len() == 16,
+    ensures
+        spec_valid_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)),
+        spec_parse_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)).nonce =~= c.nonce,
+        spec_parse_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)).ciphertext =~= c.ciphertext,
+        spec_parse_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)).tag =~= c.tag,
+{
+    let enc = spec_encode_share_capsule_outer_v1(c);
+    assert(enc.len() == 32 + c.ciphertext.len());
+    assert(enc.subrange(4, 16) =~= c.nonce);
+    assert(enc.subrange(16, 16 + c.ciphertext.len() as int) =~= c.ciphertext);
+    assert(enc.subrange(16 + c.ciphertext.len() as int, 32 + c.ciphertext.len() as int) =~= c.tag);
+}
+
+pub proof fn theorem_share_capsule_aad_injective(id1: Seq<u8>, id2: Seq<u8>)
+    requires
+        id1 != id2,
+    ensures
+        spec_share_capsule_aad_v1(id1) != spec_share_capsule_aad_v1(id2),
+{
+    let a1 = spec_share_capsule_aad_v1(id1);
+    let a2 = spec_share_capsule_aad_v1(id2);
+    assert(a1.subrange(5, a1.len() as int) =~= id1);
+    assert(a2.subrange(5, a2.len() as int) =~= id2);
 }
 
 } // verus!

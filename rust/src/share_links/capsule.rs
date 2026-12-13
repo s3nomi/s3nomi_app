@@ -1,7 +1,9 @@
-//! `S3S\x01` ChaCha20-Poly1305 sealed share capsule wire codec (`35.1`).
+//! `S3S\x01` ChaCha20-Poly1305 self-attested sealed share capsule wire codec (`35.1`, `35.2`).
 //!
 //! Wire envelope (`48..=4096` bytes):
 //! `[4B magic b"S3S\x01" || 12B CSPRNG nonce || ciphertext || 16B Poly1305 tag]`
+//!
+//! Associated Data (`AAD`): `b"S3S\x01:" || share_id.as_bytes()` (`share_id` starting with `"sh_"`).
 //!
 //! Inner binary plaintext schema (version `0x01`, `batch_offset` strictly `0`):
 //! - `inner_version: u8` (`0x01`)
@@ -9,9 +11,12 @@
 //!   - `0x01` (`V3Subkey`): `[32B payload_key || 8B plaintext_size_be]`
 //!   - `0x02` (`RawCiphertext`): `[1B has_etag (0x00 | 0x01) || optional 32B expected_blake3_etag]`
 //! - `file_length_be: [u8; 8]` (`u64` Autonomi wire object length; `>= 48` and `> plaintext_size` for `V3Subkey`)
+//! - `has_expiry: u8` (`0x00` | `0x01`):
+//!   - when `0x01`: `expires_at_unix_ms_be: [u8; 8]` (`u64` BE UTC milliseconds)
+//! - `datamap_root_blake3: [u8; 32]` (`BLAKE3` over canonical unwrapped root `DataMap` + `file_length_be`)
 //! - `has_display_filename: u8` (`0x00` | `0x01`):
 //!   - when `0x01`: `[1B name_len (1..=255) || UTF-8 sanitized basename bytes]`
-//! - `datamap_len_be: [u8; 2]` (`u16` byte length) + `UTF-8 normalized "autonomi://..." DataMap URI`
+//! - `datamap_len_be: [u8; 2]` (`u16` byte length > 0) + `UTF-8 normalized "autonomi://..." DataMap URI`
 
 use crate::crypto_v3::{
     ct_eq_bytes, EnvelopeHeaderV3, V3WireLayout, KDF_PROFILE_ARGON2ID_64MIB,
@@ -46,8 +51,29 @@ pub const SHARE_CAPSULE_MAX_WIRE_BYTES: usize = 4096;
 /// Domain-separated BLAKE3 KDF context deriving the 256-bit ChaCha20-Poly1305 capsule key (`35.1`).
 pub const SHARE_CAPSULE_KEY_KDF_CONTEXT: &str = "s3nomi-v3-share-capsule-key-v1";
 
-/// Domain-separated Poly1305 Associated Data (`AAD`) authenticating the `S3S\x01` capsule (`35.1`).
-pub const SHARE_CAPSULE_AEAD_AAD: &[u8] = b"s3nomi-v3-share-capsule-aad-v1";
+/// Prefix of the self-attested Poly1305 Associated Data (`AAD = b"S3S\x01:" || share_id.as_bytes()`) (`35.2`).
+pub const SHARE_CAPSULE_AEAD_AAD_PREFIX: &[u8] = b"S3S\x01:";
+
+/// Domain-separated BLAKE3 KDF context deriving client-attested `share_id` from `capsule_id_token` (`35.2`).
+pub const SHARE_ID_KDF_CONTEXT: &str = "s3nomi-v3-share-id-v1";
+
+/// Byte length (`24` bytes -> `32`-char `base64url_nopad`) of the CSPRNG `capsule_id_token` (`35.2`).
+pub const SHARE_ID_TOKEN_LEN: usize = 24;
+
+/// Canonical `share_id` prefix (`"sh_"`) enforced on seal, unseal, and `POST /_s3nomi/shares` (`35.2`).
+pub const SHARE_ID_PREFIX: &str = "sh_";
+
+/// Maximum `share_id` length (`128` ASCII `[A-Za-z0-9_-]` characters) (`35.2`).
+pub const MAX_SHARE_ID_LEN: usize = 128;
+
+/// Domain-separated BLAKE3 context committing `datamap_root_blake3` to unwrapped root `DataMap` chunks + `file_length` (`35.2`).
+pub const SHARE_DATAMAP_ROOT_KDF_CONTEXT: &[u8] = b"s3nomi-v3-share-datamap-root-v1:";
+
+/// Domain-separated BLAKE3 context for non-`DataMap` synthetic test URIs (`35.2`).
+pub const SHARE_DATAMAP_URI_FALLBACK_KDF_CONTEXT: &[u8] = b"s3nomi-v3-share-datamap-uri-v1:";
+
+/// Maximum child `DataMap` unwrap depth permitted for share capsules (`<= 4`) (`35.2`).
+pub const MAX_SHARE_DATAMAP_CHILD_DEPTH: usize = 4;
 
 /// Exact length (`43` characters) of a `base64url_nopad`-encoded 32-byte `capsule_key` (`35.1`).
 pub const SHARE_CAPSULE_FRAGMENT_TOKEN_LEN: usize = 43;
@@ -266,21 +292,369 @@ pub fn derive_share_capsule_aead_key(
     )))
 }
 
-#[inline]
-fn is_forbidden_filename_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{200E}'
-                | '\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-        )
+/// Generates a fresh 24-byte CSPRNG `capsule_id_token` wrapped in `Zeroizing` (`35.2`).
+pub fn generate_share_capsule_id_token() -> Result<Zeroizing<[u8; SHARE_ID_TOKEN_LEN]>, S3nomiError>
+{
+    let mut token = Zeroizing::new([0u8; SHARE_ID_TOKEN_LEN]);
+    getrandom::getrandom(&mut token[..]).map_err(|e| {
+        S3nomiError::internal(format!("CSPRNG failure generating capsule_id_token: {e}"))
+    })?;
+    if ct_eq_bytes(&token, &[0u8; SHARE_ID_TOKEN_LEN]) {
+        return Err(S3nomiError::internal(
+            "CSPRNG returned all-zero capsule_id_token",
+        ));
+    }
+    Ok(token)
 }
 
-fn truncate_utf8_preserving_ext(name: &str, max_bytes: usize) -> String {
+/// Deterministically derives `share_id = "sh_" + base64url_nopad(blake3::derive_key("s3nomi-v3-share-id-v1", token)[..24])` (`35.2`).
+pub fn derive_share_id_from_token(token: &[u8; SHARE_ID_TOKEN_LEN]) -> Result<String, S3nomiError> {
+    if ct_eq_bytes(token, &[0u8; SHARE_ID_TOKEN_LEN]) {
+        return Err(S3nomiError::share_capsule_invalid(
+            "capsule_id_token cannot be all zeros",
+        ));
+    }
+    let derived = Zeroizing::new(blake3::derive_key(SHARE_ID_KDF_CONTEXT, token));
+    let encoded = encode_base64url_nopad(&derived[..SHARE_ID_TOKEN_LEN])?;
+    Ok(format!("{SHARE_ID_PREFIX}{}", *encoded))
+}
+
+/// Strictly validates a canonical `share_id` bound into `S3S\x01` Poly1305 AAD (`"sh_..."`,
+/// `4..=128` ASCII `[A-Za-z0-9_-]` characters, never echoing raw input into errors) (`35.2`).
+pub fn validate_capsule_share_id(share_id: &str) -> Result<&str, S3nomiError> {
+    if !share_id.starts_with(SHARE_ID_PREFIX)
+        || share_id.len() <= SHARE_ID_PREFIX.len()
+        || share_id.len() > MAX_SHARE_ID_LEN
+        || !share_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Share link ID must start with 'sh_' and contain 4..=128 ASCII [A-Za-z0-9_-] characters",
+        ));
+    }
+    Ok(share_id)
+}
+
+/// Builds the self-attested `S3S\x01` Poly1305 Associated Data (`b"S3S\x01:" || share_id.as_bytes()`) (`35.2`).
+pub fn build_share_capsule_aad(share_id: &str) -> Result<Vec<u8>, S3nomiError> {
+    let valid_id = validate_capsule_share_id(share_id)?;
+    let total = SHARE_CAPSULE_AEAD_AAD_PREFIX.len() + valid_id.len();
+    let mut aad = Vec::new();
+    if aad.try_reserve_exact(total).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(
+            "Unable to reserve share capsule AAD buffer",
+        ));
+    }
+    aad.extend_from_slice(SHARE_CAPSULE_AEAD_AAD_PREFIX);
+    aad.extend_from_slice(valid_id.as_bytes());
+    Ok(aad)
+}
+
+/// Computes canonical `datamap_root_blake3` over sorted root `DataMap` chunk descriptors and `file_length` (`35.2`).
+pub fn compute_datamap_root_blake3_from_chunk_tuples<'a>(
+    chunks: impl Iterator<Item = (u64, &'a [u8; 32], &'a [u8; 32], u64)>,
+    chunk_count: u64,
+    file_length: u64,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SHARE_DATAMAP_ROOT_KDF_CONTEXT);
+    hasher.update(&chunk_count.to_be_bytes());
+    for (index, dst_hash, src_hash, src_size) in chunks {
+        hasher.update(&index.to_be_bytes());
+        hasher.update(dst_hash);
+        hasher.update(src_hash);
+        hasher.update(&src_size.to_be_bytes());
+    }
+    hasher.update(&file_length.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// Computes canonical `datamap_root_blake3` from an unwrapped root `self_encryption::DataMap` and
+/// `file_length` (`35.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn compute_datamap_root_blake3(
+    root_datamap: &self_encryption::DataMap,
+    file_length: u64,
+) -> Result<[u8; 32], S3nomiError> {
+    if root_datamap.is_child() {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Cannot compute root DataMap digest from an un-unwrapped child DataMap",
+        ));
+    }
+    let index = self_encryption::DataMapIndex::new(root_datamap).map_err(|e| {
+        S3nomiError::share_capsule_invalid(format!("Invalid root DataMap chunk index: {e}"))
+    })?;
+    let infos = index.infos();
+    Ok(compute_datamap_root_blake3_from_chunk_tuples(
+        infos.iter().map(|c| {
+            (
+                c.index as u64,
+                &c.dst_hash.0,
+                &c.src_hash.0,
+                c.src_size as u64,
+            )
+        }),
+        infos.len() as u64,
+        file_length,
+    ))
+}
+
+/// Verifies an unwrapped root `self_encryption::DataMap` + `file_length` against a sealed capsule's
+/// `datamap_root_blake3` in constant time (`35.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_unwrapped_root_datamap_digest(
+    capsule: &ShareCapsuleV1,
+    root_datamap: &self_encryption::DataMap,
+) -> Result<(), S3nomiError> {
+    let expected = compute_datamap_root_blake3(root_datamap, capsule.file_length)?;
+    if !ct_eq_bytes(&expected, &capsule.datamap_root_blake3) {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Share capsule datamap_root_blake3 mismatch against unwrapped root DataMap",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParsedCapsuleDataMapDigest {
+    Root([u8; 32]),
+    Child,
+    OpaqueUri([u8; 32]),
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Deserialize)]
+struct JsonChunkInfoView {
+    index: u64,
+    dst_hash: String,
+    src_hash: String,
+    src_size: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Deserialize)]
+struct JsonDataMapView {
+    chunk_identifiers: Vec<JsonChunkInfoView>,
+    #[serde(default)]
+    child: Option<usize>,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn decode_hex_32(raw: &str) -> Option<[u8; 32]> {
+    let clean = raw.strip_prefix("0x").unwrap_or(raw);
+    if clean.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    hex::decode_to_slice(clean, &mut out).ok()?;
+    Some(out)
+}
+
+fn compute_uri_fallback_digest(normalized_dm: &str, file_length: u64) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SHARE_DATAMAP_URI_FALLBACK_KDF_CONTEXT);
+    hasher.update(normalized_dm.as_bytes());
+    hasher.update(&file_length.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(test)]
+pub(crate) fn parse_bincode_v1_datamap_digest_raw(
+    bytes: &[u8],
+    file_length: u64,
+) -> Option<[u8; 32]> {
+    match parse_bincode_v1_datamap_digest(bytes, file_length)? {
+        ParsedCapsuleDataMapDigest::Root(d) => Some(d),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn parse_bincode_v1_datamap_digest(
+    bytes: &[u8],
+    file_length: u64,
+) -> Option<ParsedCapsuleDataMapDigest> {
+    // `self_encryption` binary DataMap v1 layout:
+    // [1B version=1][8B LE chunk_count][chunk_count * (8B index + 32B dst + 32B src + 8B src_size)][1B child_tag (+ 8B LE child_depth)]
+    let mut cur = 0usize;
+    let ver = *bytes.get(cur)?;
+    cur += 1;
+    if ver != 1 {
+        return None;
+    }
+    let count_raw = bytes.get(cur..cur + 8)?;
+    cur += 8;
+    let count_u64 = u64::from_le_bytes(count_raw.try_into().ok()?);
+    let count = usize::try_from(count_u64).ok()?;
+    if count == 0 || count > 64 {
+        return None;
+    }
+    let mut chunks: Vec<(u64, [u8; 32], [u8; 32], u64)> = Vec::new();
+    if chunks.try_reserve_exact(count).is_err() {
+        return None;
+    }
+    for _ in 0..count {
+        let entry = bytes.get(cur..cur + 80)?;
+        cur += 80;
+        let idx = u64::from_le_bytes(entry[0..8].try_into().ok()?);
+        let mut dst = [0u8; 32];
+        dst.copy_from_slice(&entry[8..40]);
+        let mut src = [0u8; 32];
+        src.copy_from_slice(&entry[40..72]);
+        let sz = u64::from_le_bytes(entry[72..80].try_into().ok()?);
+        chunks.push((idx, dst, src, sz));
+    }
+    let child_tag = *bytes.get(cur)?;
+    cur += 1;
+    let is_child = match child_tag {
+        0 => {
+            if cur != bytes.len() {
+                return None;
+            }
+            false
+        }
+        1 => {
+            let _depth = bytes.get(cur..cur + 8)?;
+            cur += 8;
+            if cur != bytes.len() {
+                return None;
+            }
+            true
+        }
+        _ => return None,
+    };
+    if is_child {
+        return Some(ParsedCapsuleDataMapDigest::Child);
+    }
+    chunks.sort_by_key(|c| c.0);
+    Some(ParsedCapsuleDataMapDigest::Root(
+        compute_datamap_root_blake3_from_chunk_tuples(
+            chunks.iter().map(|c| (c.0, &c.1, &c.2, c.3)),
+            chunks.len() as u64,
+            file_length,
+        ),
+    ))
+}
+
+fn inspect_capsule_datamap_digest(
+    normalized_dm: &str,
+    file_length: u64,
+) -> Result<ParsedCapsuleDataMapDigest, S3nomiError> {
+    let body = normalized_dm
+        .strip_prefix("autonomi://")
+        .unwrap_or(normalized_dm)
+        .trim();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let parsed_opt = if body.starts_with('{') {
+            serde_json::from_str::<self_encryption::DataMap>(body).ok()
+        } else if body.len().is_multiple_of(2) && body.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let mut decoded = Zeroizing::new(Vec::new());
+            if decoded.try_reserve_exact(body.len() / 2).is_err() {
+                return Err(S3nomiError::object_too_large_for_buffer(
+                    "Unable to reserve decode buffer for hex DataMap",
+                ));
+            }
+            decoded.resize(body.len() / 2, 0);
+            if hex::decode_to_slice(body, &mut decoded).is_ok() {
+                self_encryption::DataMap::from_bytes(&decoded)
+                    .or_else(|_| serde_json::from_slice::<self_encryption::DataMap>(&decoded))
+                    .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(dm) = parsed_opt {
+            if dm.is_child() {
+                return Ok(ParsedCapsuleDataMapDigest::Child);
+            }
+            return Ok(ParsedCapsuleDataMapDigest::Root(
+                compute_datamap_root_blake3(&dm, file_length)?,
+            ));
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        if body.starts_with('{') {
+            if let Ok(view) = serde_json::from_str::<JsonDataMapView>(body) {
+                if view.child.is_some() {
+                    return Ok(ParsedCapsuleDataMapDigest::Child);
+                }
+                if !view.chunk_identifiers.is_empty() {
+                    let mut chunks = Vec::with_capacity(view.chunk_identifiers.len());
+                    let mut all_ok = true;
+                    for c in &view.chunk_identifiers {
+                        if let (Some(dst), Some(src)) =
+                            (decode_hex_32(&c.dst_hash), decode_hex_32(&c.src_hash))
+                        {
+                            chunks.push((c.index, dst, src, c.src_size));
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if all_ok {
+                        chunks.sort_by_key(|c| c.0);
+                        return Ok(ParsedCapsuleDataMapDigest::Root(
+                            compute_datamap_root_blake3_from_chunk_tuples(
+                                chunks.iter().map(|c| (c.0, &c.1, &c.2, c.3)),
+                                chunks.len() as u64,
+                                file_length,
+                            ),
+                        ));
+                    }
+                }
+            }
+        } else if body.len().is_multiple_of(2) && body.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let mut decoded = Zeroizing::new(Vec::new());
+            if decoded.try_reserve_exact(body.len() / 2).is_err() {
+                return Err(S3nomiError::object_too_large_for_buffer(
+                    "Unable to reserve decode buffer for hex DataMap",
+                ));
+            }
+            decoded.resize(body.len() / 2, 0);
+            if hex::decode_to_slice(body, &mut decoded).is_ok() {
+                if let Some(res) = parse_bincode_v1_datamap_digest(&decoded, file_length) {
+                    return Ok(res);
+                }
+            }
+        }
+    }
+
+    Ok(ParsedCapsuleDataMapDigest::OpaqueUri(
+        compute_uri_fallback_digest(normalized_dm, file_length),
+    ))
+}
+
+/// Computes `datamap_root_blake3` for a non-child `DataMap` URI (`autonomi://...`) and `file_length` (`35.2`).
+///
+/// Rejects child `DataMap` URIs (`is_child() == true`), which require unwrapping via
+/// [`compute_datamap_root_blake3`] after `resolve_root_datamap`.
+pub fn compute_datamap_root_blake3_for_uri(
+    raw_datamap: &str,
+    file_length: u64,
+) -> Result<[u8; 32], S3nomiError> {
+    let normalized = validate_capsule_datamap_uri(raw_datamap)?;
+    match inspect_capsule_datamap_digest(&normalized, file_length)? {
+        ParsedCapsuleDataMapDigest::Root(digest)
+        | ParsedCapsuleDataMapDigest::OpaqueUri(digest) => Ok(digest),
+        ParsedCapsuleDataMapDigest::Child => Err(S3nomiError::share_capsule_invalid(
+            "Child DataMap must be unwrapped to root DataMap before computing datamap_root_blake3",
+        )),
+    }
+}
+
+fn try_truncate_utf8_preserving_ext(name: &str, max_bytes: usize) -> Option<String> {
     if name.len() <= max_bytes {
-        return name.to_string();
+        let mut out = String::new();
+        out.try_reserve(name.len()).ok()?;
+        out.push_str(name);
+        return Some(out);
     }
     if let Some(last_dot) = name.rfind('.') {
         let dot_idx = if last_dot >= 4 && name[..last_dot].to_ascii_lowercase().ends_with(".tar") {
@@ -298,7 +672,11 @@ fn truncate_utf8_preserving_ext(name: &str, max_bytes: usize) -> String {
             }
             let stem = name[..end].trim_end_matches(|c: char| c.is_whitespace() || c == '.');
             if !stem.is_empty() {
-                return format!("{stem}{ext}");
+                let mut out = String::new();
+                out.try_reserve(stem.len() + ext.len()).ok()?;
+                out.push_str(stem);
+                out.push_str(ext);
+                return Some(out);
             }
         }
     }
@@ -306,17 +684,21 @@ fn truncate_utf8_preserving_ext(name: &str, max_bytes: usize) -> String {
     while end > 0 && !name.is_char_boundary(end) {
         end -= 1;
     }
-    name[..end]
-        .trim_end_matches(|c: char| c.is_whitespace() || c == '.')
-        .to_string()
+    let prefix = name[..end].trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+    let mut out = String::new();
+    out.try_reserve(prefix.len()).ok()?;
+    out.push_str(prefix);
+    Some(out)
 }
 
-/// Sanitizes an optional share `display_filename` to a single control-free, bidi-safe basename
-/// (`<= 255` UTF-8 bytes), stripping leading directory components and rejecting traversal leaves
-/// (`"."`, `".."`, trailing-slash directory paths, or control-only strings) (`35.1`).
+/// Sanitizes an optional share `display_filename` to a single control-free, bidi-safe,
+/// tag/zero-width-free basename (`<= 255` UTF-8 bytes), stripping ANSI/C1 escapes,
+/// `U+061C`/bidi controls, zero-width/`Cf` chars, Unicode Tags, and C0/C1 controls BEFORE
+/// `/` and `\` directory splitting, using fallible `try_reserve` allocation (`35.1`, `36.2`).
 pub fn sanitize_share_display_filename(raw: Option<&str>) -> Option<String> {
     let input = raw?;
-    let trimmed_outer = input.trim();
+    let clean_all = Zeroizing::new(crate::s3_utils::strip_escapes_bidi_zw_controls(input));
+    let trimmed_outer = clean_all.trim();
     if trimmed_outer.is_empty() || trimmed_outer.ends_with(['/', '\\']) {
         return None;
     }
@@ -326,19 +708,13 @@ pub fn sanitize_share_display_filename(raw: Option<&str>) -> Option<String> {
         return None;
     }
 
-    let mut cleaned = Zeroizing::new(String::with_capacity(leaf_trimmed.len()));
-    for ch in leaf_trimmed.chars() {
-        if !is_forbidden_filename_char(ch) {
-            cleaned.push(ch);
-        }
-    }
-    let normalized = cleaned
+    let normalized = leaf_trimmed
         .trim_start_matches(|c: char| c.is_whitespace())
         .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
     if normalized.is_empty() || normalized == "." || normalized == ".." {
         return None;
     }
-    let bounded = truncate_utf8_preserving_ext(normalized, MAX_SHARE_DISPLAY_FILENAME_BYTES);
+    let bounded = try_truncate_utf8_preserving_ext(normalized, MAX_SHARE_DISPLAY_FILENAME_BYTES)?;
     if bounded.is_empty() || bounded == "." || bounded == ".." {
         None
     } else {
@@ -507,11 +883,13 @@ impl fmt::Debug for SharePayloadMode {
     }
 }
 
-/// Unsealed contents of a zero-knowledge `S3S\x01` share capsule (`batch_offset` strictly `0`) (`35.1`).
+/// Unsealed contents of a zero-knowledge `S3S\x01` share capsule (`batch_offset` strictly `0`) (`35.1`, `35.2`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ShareCapsuleV1 {
     pub data_map: String,
     pub file_length: u64,
+    pub expires_at_unix_ms: Option<u64>,
+    pub datamap_root_blake3: [u8; 32],
     pub display_filename: Option<String>,
     pub payload_mode: SharePayloadMode,
 }
@@ -529,6 +907,8 @@ impl fmt::Debug for ShareCapsuleV1 {
         f.debug_struct("ShareCapsuleV1")
             .field("data_map", &"***REDACTED***")
             .field("file_length", &self.file_length)
+            .field("has_expiry", &self.expires_at_unix_ms.is_some())
+            .field("datamap_root_blake3", &"***REDACTED***")
             .field("has_display_filename", &self.display_filename.is_some())
             .field("payload_mode", &self.payload_mode)
             .finish()
@@ -539,6 +919,8 @@ impl Drop for ShareCapsuleV1 {
     fn drop(&mut self) {
         self.data_map.zeroize();
         self.file_length = 0;
+        self.expires_at_unix_ms = None;
+        self.datamap_root_blake3.zeroize();
         if let Some(ref mut name) = self.display_filename {
             name.zeroize();
         }
@@ -552,12 +934,41 @@ impl Drop for ShareCapsuleV1 {
     }
 }
 
+fn verify_capsule_datamap_digest(
+    normalized_dm: &str,
+    file_length: u64,
+    claimed_digest: &[u8; 32],
+) -> Result<(), S3nomiError> {
+    if ct_eq_bytes(claimed_digest, &[0u8; 32]) {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Share capsule datamap_root_blake3 cannot be all zeros",
+        ));
+    }
+    match inspect_capsule_datamap_digest(normalized_dm, file_length)? {
+        ParsedCapsuleDataMapDigest::Root(expected)
+        | ParsedCapsuleDataMapDigest::OpaqueUri(expected) => {
+            if !ct_eq_bytes(&expected, claimed_digest) {
+                return Err(S3nomiError::share_capsule_invalid(
+                    "Share capsule datamap_root_blake3 mismatch",
+                ));
+            }
+        }
+        ParsedCapsuleDataMapDigest::Child => {
+            // Child DataMap (`is_child() == true`) must additionally be verified after
+            // `resolve_root_datamap` unwraps its parent chunks (`verify_unwrapped_root_datamap_digest`).
+        }
+    }
+    Ok(())
+}
+
 /// Seals a [`ShareCapsuleV1`] into its `[4B b"S3S\x01" || 12B nonce || ciphertext || 16B tag]`
-/// wire envelope (`48..=4096 B`) under `capsule_key` (`35.1`).
+/// wire envelope (`48..=4096 B`) under `capsule_key` bound to `aad = b"S3S\x01:" || share_id.as_bytes()` (`35.1`, `35.2`).
 pub fn seal_share_capsule_v1(
     capsule: &ShareCapsuleV1,
     capsule_key: &[u8; 32],
+    share_id: &str,
 ) -> Result<Vec<u8>, S3nomiError> {
+    let aad = build_share_capsule_aad(share_id)?;
     let aead_key = derive_share_capsule_aead_key(capsule_key)?;
     let normalized_dm = validate_capsule_datamap_uri(&capsule.data_map)?;
     let dm_bytes = normalized_dm.as_bytes();
@@ -566,6 +977,16 @@ pub fn seal_share_capsule_v1(
             "Share capsule DataMap length out of bounds",
         ));
     }
+    if capsule.expires_at_unix_ms == Some(0) {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Share capsule expires_at_unix_ms cannot be 0",
+        ));
+    }
+    verify_capsule_datamap_digest(
+        &normalized_dm,
+        capsule.file_length,
+        &capsule.datamap_root_blake3,
+    )?;
 
     match &capsule.payload_mode {
         SharePayloadMode::V3Subkey {
@@ -599,11 +1020,17 @@ pub fn seal_share_capsule_v1(
             }
         }
     };
+    let expiry_wire_len = if capsule.expires_at_unix_ms.is_some() {
+        1 + 8
+    } else {
+        1
+    };
     let name_wire_len = match clean_filename.as_ref() {
         Some(name) => 1 + 1 + name.len(),
         None => 1,
     };
-    let inner_len = 1 + 1 + mode_len + 8 + name_wire_len + 2 + dm_bytes.len();
+    let inner_len =
+        1 + 1 + mode_len + 8 + expiry_wire_len + 32 + name_wire_len + 2 + dm_bytes.len();
     let total_wire_len = SHARE_CAPSULE_OVERHEAD_BYTES
         .checked_add(inner_len)
         .ok_or_else(|| S3nomiError::share_capsule_invalid("Share capsule wire size overflow"))?;
@@ -646,6 +1073,16 @@ pub fn seal_share_capsule_v1(
         }
     }
     inner.extend_from_slice(&capsule.file_length.to_be_bytes());
+    match capsule.expires_at_unix_ms {
+        Some(exp_ms) => {
+            inner.push(0x01);
+            inner.extend_from_slice(&exp_ms.to_be_bytes());
+        }
+        None => {
+            inner.push(0x00);
+        }
+    }
+    inner.extend_from_slice(&capsule.datamap_root_blake3);
     match clean_filename.as_ref() {
         Some(name) => {
             inner.push(0x01);
@@ -670,7 +1107,7 @@ pub fn seal_share_capsule_v1(
     let cipher = ChaCha20Poly1305::new((&*aead_key).into());
     let nonce = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
     let tag = cipher
-        .encrypt_in_place_detached(nonce, SHARE_CAPSULE_AEAD_AAD, &mut inner)
+        .encrypt_in_place_detached(nonce, &aad, &mut inner)
         .map_err(|e| S3nomiError::internal(format!("Share capsule AEAD seal failure: {e}")))?;
 
     let mut wire = Vec::new();
@@ -688,12 +1125,17 @@ pub fn seal_share_capsule_v1(
     Ok(wire)
 }
 
-/// Authenticates and unseals an `S3S\x01` share capsule (`48..=4096 B`) using `capsule_key` (`35.1`).
+/// Authenticates and unseals an `S3S\x01` share capsule (`48..=4096 B`) using `capsule_key`,
+/// verifying `aad = b"S3S\x01:" || share_id.as_bytes()`, enforcing client-side `expires_at_unix_ms`
+/// against `now_unix_ms`, and verifying `datamap_root_blake3` in $O(1)$ (`35.1`, `35.2`).
 pub fn unseal_share_capsule_v1(
     wire_bytes: &[u8],
     capsule_key: &[u8; 32],
+    share_id: &str,
+    now_unix_ms: u64,
 ) -> Result<ShareCapsuleV1, S3nomiError> {
     validate_sealed_share_capsule_envelope(wire_bytes)?;
+    let aad = build_share_capsule_aad(share_id)?;
     let aead_key = derive_share_capsule_aead_key(capsule_key)?;
 
     let magic_len = SHARE_CAPSULE_MAGIC_V1.len();
@@ -708,27 +1150,29 @@ pub fn unseal_share_capsule_v1(
 
     let cipher = ChaCha20Poly1305::new((&*aead_key).into());
     cipher
-        .decrypt_in_place_detached(nonce, SHARE_CAPSULE_AEAD_AAD, &mut plain, tag)
+        .decrypt_in_place_detached(nonce, &aad, &mut plain, tag)
         .map_err(|_| {
             S3nomiError::share_capsule_invalid(
-                "Share capsule AEAD authentication failed (wrong #fragment key or tampered capsule)",
+                "Share capsule AEAD authentication failed (wrong #fragment key, share_id mismatch, or tampered capsule)",
             )
         })?;
 
-    parse_inner_capsule_v1(&plain)
+    parse_inner_capsule_v1(&plain, now_unix_ms)
 }
 
 /// Convenience wrapper decoding a `43`-char `base64url_nopad` URL `#fragment` token and unsealing
-/// `wire_bytes` in `Zeroizing` memory (`35.1`).
+/// `wire_bytes` in `Zeroizing` memory with `share_id` AAD and `now_unix_ms` expiry check (`35.1`, `35.2`).
 pub fn unseal_share_capsule_from_fragment(
     wire_bytes: &[u8],
+    share_id: &str,
     fragment_token: &str,
+    now_unix_ms: u64,
 ) -> Result<ShareCapsuleV1, S3nomiError> {
     let capsule_key = decode_capsule_fragment_token(fragment_token)?;
-    unseal_share_capsule_v1(wire_bytes, &capsule_key)
+    unseal_share_capsule_v1(wire_bytes, &capsule_key, share_id, now_unix_ms)
 }
 
-fn parse_inner_capsule_v1(plain: &[u8]) -> Result<ShareCapsuleV1, S3nomiError> {
+fn parse_inner_capsule_v1(plain: &[u8], now_unix_ms: u64) -> Result<ShareCapsuleV1, S3nomiError> {
     let mut cur = 0usize;
     let read_u8 = |cur: &mut usize| -> Result<u8, S3nomiError> {
         if *cur >= plain.len() {
@@ -821,6 +1265,32 @@ fn parse_inner_capsule_v1(plain: &[u8]) -> Result<ShareCapsuleV1, S3nomiError> {
         }
     }
 
+    let has_expiry = read_u8(&mut cur)?;
+    let expires_at_unix_ms = match has_expiry {
+        0x00 => None,
+        0x01 => {
+            let exp_slice = read_slice(&mut cur, 8)?;
+            let mut exp_arr = [0u8; 8];
+            exp_arr.copy_from_slice(exp_slice);
+            let exp_ms = u64::from_be_bytes(exp_arr);
+            if exp_ms == 0 {
+                return Err(S3nomiError::share_capsule_invalid(
+                    "Invalid zero expires_at_unix_ms in share capsule",
+                ));
+            }
+            Some(exp_ms)
+        }
+        _ => {
+            return Err(S3nomiError::share_capsule_invalid(
+                "Invalid expiry presence flag in share capsule",
+            ))
+        }
+    };
+
+    let dm_digest_slice = read_slice(&mut cur, 32)?;
+    let mut datamap_root_blake3 = [0u8; 32];
+    datamap_root_blake3.copy_from_slice(dm_digest_slice);
+
     let has_name = read_u8(&mut cur)?;
     let display_filename = match has_name {
         0x00 => None,
@@ -874,9 +1344,21 @@ fn parse_inner_capsule_v1(plain: &[u8]) -> Result<ShareCapsuleV1, S3nomiError> {
     })?;
     let data_map = validate_capsule_datamap_uri(dm_str)?;
 
+    if let Some(exp_ms) = expires_at_unix_ms {
+        if now_unix_ms >= exp_ms {
+            return Err(S3nomiError::share_link_expired_or_revoked(
+                "Share link has expired (enforced by sealed capsule TTL)",
+            ));
+        }
+    }
+
+    verify_capsule_datamap_digest(&data_map, file_length, &datamap_root_blake3)?;
+
     Ok(ShareCapsuleV1 {
         data_map,
         file_length,
+        expires_at_unix_ms,
+        datamap_root_blake3,
         display_filename,
         payload_mode,
     })

@@ -20,6 +20,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(s3nomi_it_hooks)'] }
 ant-core = { version = "0.14.0", default-features = false, features = ["browser-wasm"] }
 blake3 = "1"
 bytes = "1"
+chacha20poly1305 = "0.10.1"
 futures-channel = "0.3"
 futures-util = "0.3"
 gloo-timers = { version = "0.3", features = ["futures"] }
@@ -37,6 +38,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 
 [dev-dependencies]
 futures = "0.3"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [patch.crates-io]
 ant-core = { path = "../patches/ant-core" }

@@ -2370,11 +2370,157 @@ fn test_parse_s3_error_xml_structured_codes_and_root_depth_guards() {
     .expect_err("HTTP 200 in-body Error XML with BOM must fail");
     assert_eq!(bom_mpu_err.code, S3nomiErrorCode::RateLimited);
 
-    // 5. Negative cases: non-Error XML, empty Code, malformed XML must return None
+    // 5. Negative cases: non-Error XML, empty Code, control-only Code, malformed XML must return None
     assert!(parse_s3_error_xml("<ListBucketResult><Name>b1</Name></ListBucketResult>").is_none());
     assert!(parse_s3_error_xml("<Error><Message>missing code</Message></Error>").is_none());
+    assert!(parse_s3_error_xml(
+        "<Error><Code>\x1b[31m\u{202e}\u{200b}</Code><Message>x</Message></Error>"
+    )
+    .is_none());
     assert!(parse_s3_error_xml("Gateway timeout upstream HTML 404").is_none());
     assert!(parse_s3_error_xml("<Error><Code>NoSuchKey").is_none());
+}
+
+#[test]
+fn test_s3_error_xml_and_http_responses_sanitize_ansi_bidi_and_bound_multi_kib_bodies() {
+    use crate::errors::{S3nomiErrorCode, MAX_S3NOMI_ERROR_MESSAGE_BYTES};
+    use crate::s3_client::xml::{
+        classify_s3_xml_error_code, parse_complete_multipart_upload_xml, parse_s3_error_xml,
+    };
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    // 1. Poisoned S3 XML <Code>/<Message> with OSC-52, CSI, C1 CSI, DCS/PM/APC, \r overwrite,
+    //    BEL/BS, bidi RLO/RLI, and zero-width chars.
+    let poisoned_xml = "<Error>\
+           <Code>\x1b[31mSlow\u{200b}Down\u{202e}</Code>\
+           <Message>Throttle\x1b]52;c;c2VjcmV0\x07 \x1b]0;st\x1b\\\x1b[2J\u{009b}31m\
+             \x1bPdcs\x1b\\\x1b^pm\x1b\\\x1b_apc\x1b\\\rFAKE_LINE\x07\x08 \
+             invoice_\u{202e}fdp.exe\u{2067}</Message>\
+         </Error>";
+    let parsed = parse_s3_error_xml(poisoned_xml).expect("sanitized Error XML must parse");
+    assert_eq!(parsed.code, "SlowDown");
+    assert_eq!(
+        classify_s3_xml_error_code(503, &parsed.code),
+        S3nomiErrorCode::RateLimited
+    );
+    assert!(!parsed.message.contains('\x1b'));
+    assert!(!parsed.message.contains('\u{009b}'));
+    assert!(!parsed.message.contains('\u{202e}'));
+    assert!(!parsed.message.contains('\u{2067}'));
+    assert!(!parsed.message.contains('\r'));
+    assert!(!parsed.message.contains('\x07'));
+    assert!(!parsed.message.contains('\x08'));
+    assert!(parsed.message.contains("FAKE_LINE"));
+    assert!(parsed.message.contains("invoice_fdp.exe"));
+
+    // 2. Multi-KiB (> 16 KiB) multi-byte UTF-8 XML & CompleteMultipartUpload error bodies
+    //    are bounded cleanly to <= 512 UTF-8 bytes without char-boundary panics.
+    let huge_code = "NoSuchKey".to_string() + &"🔒".repeat(5_000);
+    let huge_msg = "Prefix ".to_string() + &"🔒".repeat(5_000);
+    let huge_xml = format!("<Error><Code>{huge_code}</Code><Message>{huge_msg}</Message></Error>");
+    assert!(huge_xml.len() > 16 * 1024);
+
+    let parsed_huge = parse_s3_error_xml(&huge_xml).expect("oversized Error XML must parse");
+    assert!(parsed_huge.code.len() <= MAX_S3NOMI_ERROR_MESSAGE_BYTES);
+    assert!(parsed_huge.message.len() <= MAX_S3NOMI_ERROR_MESSAGE_BYTES);
+    assert!(parsed_huge.code.ends_with("..."));
+    assert!(parsed_huge.message.ends_with("..."));
+
+    // 2b. Invisible `\u{200b}` / `\u{e0041}` / `\x1b[31m` padding > 4 KiB BEFORE real text in
+    //     `<Code>` / `<Message>` is stripped during streaming so the real error survives intact.
+    let padded_xml = format!(
+        "<Error><Code>{}\x1b[31mAccessDenied</Code><Message>{}\x1b[31mReal upstream mismatch</Message></Error>",
+        "\u{200b}".repeat(1500),
+        "\u{200b}".repeat(1500) + &"\u{e0041}".repeat(500)
+    );
+    assert!(padded_xml.len() > 8 * 1024);
+    let parsed_padded =
+        parse_s3_error_xml(&padded_xml).expect("padded Error XML must retain real text");
+    assert_eq!(parsed_padded.code, "AccessDenied");
+    assert_eq!(parsed_padded.message, "Real upstream mismatch");
+
+    let mpu_err = parse_complete_multipart_upload_xml(&huge_xml)
+        .expect_err("oversized in-body Error XML must fail cleanly");
+    assert!(mpu_err.message.len() <= MAX_S3NOMI_ERROR_MESSAGE_BYTES);
+
+    // 3. End-to-end Mock HTTP 403 with > 16 KiB ANSI/bidi/UTF-8 error body is sanitized and bounded.
+    let huge_html_ansi = format!(
+        "<html><body>\x1b]52;c;c2VjcmV0\x07\x1b[2J\u{009b}31m\u{202e}Denied\rOVERWRITE {}</body></html>",
+        "🦀".repeat(5_000)
+    );
+    assert!(huge_html_ansi.len() > 16 * 1024);
+    let srv = TestS3Server::from_responses([
+        MockHttpResponse::status(403).with_body(huge_html_ansi.into_bytes())
+    ]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    let http_err = client
+        .list_objects("b1", "")
+        .expect_err("403 must fail with sanitized bounded error");
+    assert_eq!(http_err.code, S3nomiErrorCode::AuthFailed);
+    assert!(http_err.message.len() <= MAX_S3NOMI_ERROR_MESSAGE_BYTES);
+    assert!(!http_err.message.contains('\x1b'));
+    assert!(!http_err.message.contains('\u{009b}'));
+    assert!(!http_err.message.contains('\u{202e}'));
+    assert!(!http_err.message.contains('\r'));
+
+    // 4. Remote ListObjectsV2 keys with Unicode bidi remain addressable/deletable by exact `s3_key`
+    //    while local download basename derivation strips the RLO spoofing codepoint end-to-end
+    //    when streaming into `downloads_dir`.
+    let rlo_key = "docs/invoice_\u{202e}fdp.exe";
+    let list_xml = format!(
+        "<ListBucketResult><Contents><Key>{rlo_key}</Key><Size>42</Size></Contents></ListBucketResult>"
+    );
+    let recs = parse_list_objects_xml(&list_xml, "b1").unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].key, rlo_key);
+    assert_eq!(
+        crate::s3_utils::sanitize_download_filename(&recs[0].key),
+        "invoice_fdp.exe"
+    );
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use crate::crypto_v3::seal_v3_slice;
+        use crate::transfer_engine::context::PreparedDownloadTarget;
+        use crate::transfer_engine::single_transfer::stream_download_to_downloads_dir;
+
+        let test_key = [0x42u8; 32];
+        let plaintext = b"Confidential invoice bytes";
+        let sealed = seal_v3_slice(plaintext, test_key).unwrap();
+        let dl_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+            .with_declared_content_length(sealed.len() as u64)
+            .with_body(sealed.to_vec())]);
+        let dl_client = S3HttpClient::new(dl_srv.endpoint(), "ak".into(), "sk".into());
+        let dl_dir = std::env::temp_dir().join(format!("s3nomi_36_2_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dl_dir);
+        std::fs::create_dir_all(&dl_dir).unwrap();
+
+        let target = PreparedDownloadTarget {
+            http_client: dl_client,
+            target_bucket: "b1".to_string(),
+            clean_key: recs[0].key.clone(),
+            expected_size: sealed.len() as u64,
+        };
+        let committed = stream_download_to_downloads_dir(
+            &target,
+            "tenant-1",
+            test_key,
+            &dl_dir.to_string_lossy(),
+        )
+        .expect("RLO-keyed remote object must download and commit safely");
+        assert!(
+            committed.ends_with("invoice_fdp.exe"),
+            "committed path must sanitize RLO basename: {committed}"
+        );
+        assert!(!committed.contains('\u{202e}'));
+        assert_eq!(std::fs::read(&committed).unwrap(), plaintext);
+
+        let wire_reqs = dl_srv.recorded_requests();
+        assert_eq!(wire_reqs.len(), 1);
+        assert_eq!(wire_reqs[0].path, "/b1/docs/invoice_%E2%80%AEfdp.exe");
+
+        let _ = std::fs::remove_dir_all(&dl_dir);
+    }
 }
 
 #[test]
@@ -4654,6 +4800,43 @@ mod s3_client_proptests {
             let lossy = String::from_utf8_lossy(&raw_bytes);
             let _ = parse_list_objects_xml(&lossy, "prop-bucket");
             let _ = parse_list_buckets_xml(&lossy);
+        }
+
+        #[test]
+        fn prop_s3_error_xml_and_http_error_sanitized_and_bounded_512b(
+            code_raw in any::<String>(),
+            msg_raw in any::<String>(),
+            repeat_mult in 1usize..=64,
+        ) {
+            use crate::errors::{S3nomiError, S3nomiErrorCode, MAX_S3NOMI_ERROR_MESSAGE_BYTES};
+            use crate::s3_client::xml::{parse_complete_multipart_upload_xml, parse_s3_error_xml};
+            use crate::s3_utils::{is_unicode_bidi_control, is_zero_width_spoof_char};
+
+            let poisoned_code = format!("\x1b[31m\u{202e}{code_raw}\u{200b}");
+            let poisoned_msg = format!(
+                "\x1b]52;c;AAAA\x07\u{009b}2J\r\n{}\u{2067}",
+                msg_raw.repeat(repeat_mult.min(8))
+            );
+            let xml = format!("<Error><Code>{poisoned_code}</Code><Message>{poisoned_msg}</Message></Error>");
+
+            let check_clean = |s: &str| -> Result<(), TestCaseError> {
+                prop_assert!(s.len() <= MAX_S3NOMI_ERROR_MESSAGE_BYTES);
+                let has_bad = s.chars().any(|c| {
+                    c.is_control() || is_unicode_bidi_control(c) || is_zero_width_spoof_char(c)
+                });
+                prop_assert!(!has_bad);
+                Ok(())
+            };
+
+            if let Some(parsed) = parse_s3_error_xml(&xml) {
+                check_clean(&parsed.code)?;
+                check_clean(&parsed.message)?;
+            }
+            if let Err(err) = parse_complete_multipart_upload_xml(&xml) {
+                check_clean(&err.message)?;
+            }
+            let direct = S3nomiError::new(S3nomiErrorCode::Internal, &poisoned_msg);
+            check_clean(&direct.message)?;
         }
     }
 }

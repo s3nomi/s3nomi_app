@@ -1,5 +1,6 @@
 import '../l10n/app_localizations.dart';
 import '../rust/errors.dart';
+import 's3nomi_ffi_validators.dart';
 
 /// Typed Dart-side cancellation exception replacing stringly-typed
 /// `StateError('Transfer cancelled')` across Web FSA/ZIP and Android SAF streams (`30.6`).
@@ -200,12 +201,20 @@ abstract final class S3nomiErrorFormatter {
   /// without corrupting balanced inner parentheses.
   static String cleanMessage(Object? error) {
     if (error == null) return '';
-    if (error is S3nomiError) return _unwrapDecorations(error.message).message;
-    if (error is TransferCancelledException) return error.message.trim();
-    if (error is FormatException) {
-      return _unwrapDecorations(error.message).message;
+    final String raw;
+    if (error is S3nomiError) {
+      raw = _unwrapDecorations(error.message).message;
+    } else if (error is TransferCancelledException) {
+      raw = error.message.trim();
+    } else if (error is FormatException) {
+      raw = _unwrapDecorations(error.message).message;
+    } else {
+      raw = _unwrapDecorations(error.toString()).message;
     }
-    return _unwrapDecorations(error.toString()).message;
+    return s3SanitizeUntrustedControlText(
+      raw,
+      mode: DartControlSanitizeMode.multilinePreserveNewlineTab,
+    );
   }
 
   /// Formats [error] for user-facing snackbars, banners, and screen-reader announcements.
@@ -222,8 +231,14 @@ abstract final class S3nomiErrorFormatter {
   }) {
     final code = codeOf(error) ?? errorCode;
     var detail = cleanMessage(error);
-    if (singleLine && detail.contains('\n')) {
-      detail = detail.split('\n').first.trim();
+    if (singleLine) {
+      if (detail.contains('\n')) {
+        detail = detail.split('\n').first.trim();
+      }
+      detail = s3SanitizeUntrustedControlText(
+        detail,
+        mode: DartControlSanitizeMode.singleLineSpace,
+      );
     }
     if (code == null) {
       return detail;

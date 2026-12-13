@@ -1,6 +1,6 @@
 use super::retry::{
-    read_bounded_body_checked, read_bounded_utf8_lossy_checked, RetryDecision,
-    BUFFERED_OBJECT_LIMIT,
+    read_bounded_body_checked, read_bounded_error_text, read_bounded_utf8_lossy_checked,
+    RetryDecision, BUFFERED_OBJECT_LIMIT,
 };
 use super::types::{
     parse_s3nomi_commit_headers, resolve_206_total_object_size, validate_non_empty_bucket,
@@ -18,6 +18,8 @@ use crate::s3_utils::{normalize_etag, normalize_object_key, object_path, sha256_
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use zeroize::Zeroizing;
+
+const MAX_S3_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 impl S3HttpClient {
     pub fn put_object(
@@ -112,7 +114,7 @@ impl S3HttpClient {
                 }
 
                 let resp_headers = resp.headers().clone();
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if let Some(spooled) = Self::try_downgrade_sync_commit_timeout(
                     effective_sync,
                     effective_standalone,
@@ -187,7 +189,7 @@ impl S3HttpClient {
                         "Failed reading CreateMultipartUpload response",
                     );
                 }
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -273,7 +275,7 @@ impl S3HttpClient {
                     }
                     return RetryDecision::Done(etag);
                 }
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -423,7 +425,7 @@ impl S3HttpClient {
                 }
 
                 let resp_headers = resp.headers().clone();
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if let Some(spooled) = Self::try_downgrade_sync_commit_timeout(
                     effective_sync,
                     effective_standalone,
@@ -535,7 +537,7 @@ impl S3HttpClient {
                 Ok(resp) => {
                     let status_code = resp.status();
                     let status = status_code.as_u16();
-                    let err_text = resp.text().unwrap_or_default();
+                    let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     if (200..300).contains(&status) || status == 404 {
                         return Ok(());
                     }
@@ -621,7 +623,7 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if status.as_u16() == 412 {
-                    let err_text = resp.text().unwrap_or_default();
+                    let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     return RetryDecision::Fail(S3nomiError::internal(format!(
                         "Object '{clean_key}' changed concurrently during streaming download (412 Precondition Failed): {err_text}"
                     )));
@@ -723,7 +725,7 @@ impl S3HttpClient {
                     });
                 }
 
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -804,7 +806,7 @@ impl S3HttpClient {
                     };
                 }
 
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -939,7 +941,7 @@ impl S3HttpClient {
                     return RetryDecision::Done(total_written);
                 }
 
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -982,7 +984,7 @@ impl S3HttpClient {
                     );
                 }
 
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -1106,7 +1108,7 @@ impl S3HttpClient {
                     };
                 }
 
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if parse_s3_error_xml(&err_text).is_some_and(|x| {
                     matches!(x.code.as_str(), "NoSuchBucket" | "NoSuchKey" | "NotFound")
                 }) {
@@ -1188,7 +1190,7 @@ impl S3HttpClient {
                     };
                 }
 
-                let err_text = resp.text().unwrap_or_default();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;

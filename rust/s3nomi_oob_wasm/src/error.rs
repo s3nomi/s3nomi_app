@@ -7,10 +7,15 @@ use std::fmt;
 /// round-trip 1:1 through `S3nomiErrorFormatter.tryParseCodeName` in Dart (`34.2`, `34.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OobWasmErrorCode {
+    StreamInterrupted,
+    AeadDecryptionFailed,
     OutOfBandNotCommitted,
     OutOfBandUdpBlocked,
     OutOfBandP2pFailed,
     OutOfBandCoordinateInvalid,
+    NonV3BespokeCiphertext,
+    ShareLinkExpiredOrRevoked,
+    ShareCapsuleInvalid,
     InvalidEndpoint,
     ObjectTooLargeForBuffer,
     Cancelled,
@@ -23,10 +28,15 @@ impl OobWasmErrorCode {
     #[inline]
     pub const fn as_wire_tag(self) -> &'static str {
         match self {
+            Self::StreamInterrupted => "streamInterrupted",
+            Self::AeadDecryptionFailed => "aeadDecryptionFailed",
             Self::OutOfBandNotCommitted => "outOfBandNotCommitted",
             Self::OutOfBandUdpBlocked => "outOfBandUdpBlocked",
             Self::OutOfBandP2pFailed => "outOfBandP2PFailed",
             Self::OutOfBandCoordinateInvalid => "outOfBandCoordinateInvalid",
+            Self::NonV3BespokeCiphertext => "nonV3BespokeCiphertext",
+            Self::ShareLinkExpiredOrRevoked => "shareLinkExpiredOrRevoked",
+            Self::ShareCapsuleInvalid => "shareCapsuleInvalid",
             Self::InvalidEndpoint => "invalidEndpoint",
             Self::ObjectTooLargeForBuffer => "objectTooLargeForBuffer",
             Self::Cancelled => "cancelled",
@@ -78,6 +88,31 @@ impl OobWasmError {
     #[inline]
     pub fn too_large(message: impl Into<String>) -> Self {
         Self::new(OobWasmErrorCode::ObjectTooLargeForBuffer, message)
+    }
+
+    #[inline]
+    pub fn stream_interrupted(message: impl Into<String>) -> Self {
+        Self::new(OobWasmErrorCode::StreamInterrupted, message)
+    }
+
+    #[inline]
+    pub fn aead_decryption_failed(message: impl Into<String>) -> Self {
+        Self::new(OobWasmErrorCode::AeadDecryptionFailed, message)
+    }
+
+    #[inline]
+    pub fn non_v3_bespoke_ciphertext(message: impl Into<String>) -> Self {
+        Self::new(OobWasmErrorCode::NonV3BespokeCiphertext, message)
+    }
+
+    #[inline]
+    pub fn share_link_expired_or_revoked(message: impl Into<String>) -> Self {
+        Self::new(OobWasmErrorCode::ShareLinkExpiredOrRevoked, message)
+    }
+
+    #[inline]
+    pub fn share_capsule_invalid(message: impl Into<String>) -> Self {
+        Self::new(OobWasmErrorCode::ShareCapsuleInvalid, message)
     }
 
     #[inline]
@@ -536,11 +571,59 @@ fn redact_standalone_tokens(input: &str) -> String {
     out
 }
 
+fn redact_share_url_fragments(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+    let is_uri_delim = |b: u8| {
+        matches!(
+            b,
+            b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b'>' | b',' | b';'
+        )
+    };
+    let is_b64url_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            let frag_start = i + 1;
+            let mut frag_end = frag_start;
+            while frag_end < bytes.len() && !is_uri_delim(bytes[frag_end]) {
+                frag_end += 1;
+            }
+            let frag = &input[frag_start..frag_end];
+            if !frag.is_empty() && frag != "[REDACTED]" {
+                let mut tok_start = i;
+                while tok_start > 0 && !is_uri_delim(bytes[tok_start - 1]) {
+                    tok_start -= 1;
+                }
+                let prefix = &input[tok_start..i];
+                let is_share_url = prefix.contains("://")
+                    || prefix.contains("/s/")
+                    || prefix.starts_with("s/")
+                    || prefix.contains("/_s3nomi/shares/")
+                    || prefix.ends_with("share.html");
+                let is_high_entropy = frag.len() >= 22 && frag.bytes().all(is_b64url_char);
+                if is_share_url || is_high_entropy {
+                    out.push_str(&input[last_copied..frag_start]);
+                    out.push_str("[REDACTED]");
+                    last_copied = frag_end;
+                    i = frag_end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&input[last_copied..]);
+    out
+}
+
 /// Scrubs bearer `autonomi://...` URIs (both hex and balanced/malformed JSON, case-insensitively),
 /// `enc:`/`raw:` tokens, bare `DataMap` JSON fields (`"infos"`, `"src_hash"`, `"dst_hash"`,
-/// `"pre_hash"`), URL userinfo credentials (`scheme://user:pass@host`), `Authorization:` headers,
-/// sensitive `key=value` / `key: value` secret fields, standalone `Bearer` / `AKIA` / `ASIA`
-/// credentials, and bare 64-hex secret keys from diagnostic strings (`34.3`).
+/// `"pre_hash"`), share URL `#fragment` keys, URL userinfo credentials (`scheme://user:pass@host`),
+/// `Authorization:` headers, sensitive `key=value` / `key: value` secret fields, standalone `Bearer`
+/// / `AKIA` / `ASIA` credentials, and bare 64-hex secret keys from diagnostic strings (`34.3`, `35.2`).
 pub fn redact_oob_diagnostic(input: &str) -> String {
     let mut scrubbed = String::with_capacity(input.len().min(320));
     let mut rest = input;
@@ -593,6 +676,7 @@ pub fn redact_oob_diagnostic(input: &str) -> String {
         scrubbed.push_str(rest);
     }
 
+    let scrubbed = redact_share_url_fragments(&scrubbed);
     let scrubbed = redact_url_userinfo(&scrubbed);
     let scrubbed = redact_authorization_headers(&scrubbed);
     let scrubbed = redact_sensitive_key_values(&scrubbed);

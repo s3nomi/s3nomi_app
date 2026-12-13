@@ -4,7 +4,7 @@
 # Intentionally compiled WITHOUT `+atomics` / `--shared-memory` and outside FRB's `256 MiB`
 # threaded `web/pkg/` bundle so:
 #   1. `web/pkg/rust_lib_s3nomi_app_bg.wasm` remains untouched within its `< 3.5 MiB` budget,
-#   2. `web/pkg-oob/s3nomi_oob_wasm_bg.wasm` stays strictly `< 1.2 MiB` (`1,258,291` bytes), and
+#   2. `web/pkg-oob/s3nomi_oob_wasm_bg.wasm` stays strictly `< 1.4 MiB` (`1,468,006` bytes), and
 #   3. `web/pkg-oob/s3nomi_oob_wasm.js` lazy-loads cleanly on the browser's unblocked `Window`
 #      event loop (`RTCPeerConnection` + `RTCDataChannel` + page-global `ICE_GATHERING_TURN`).
 set -euo pipefail
@@ -24,11 +24,11 @@ unset S3NOMI_EMBED_SERVER_VAULT
 unset RUSTFLAGS
 unset CARGO_ENCODED_RUSTFLAGS
 
-# Strict < 1.2 MiB = floor(1.2 * 1024 * 1024) = 1,258,291 bytes ceiling (34.3).
-MAX_OOB_WASM_BINARY_BYTES=1258291
+# Strict < 1.4 MiB = floor(1.4 * 1024 * 1024) = 1,468,006 bytes ceiling (34.3, 35.2).
+MAX_OOB_WASM_BINARY_BYTES=1468006
 OUT_DIR="${REPO_ROOT}/web/pkg-oob"
 
-echo "Building standalone single-threaded WebRTC Direct WASM sidecar in web/pkg-oob/ (< 1.2 MiB budget)..."
+echo "Building standalone single-threaded WebRTC Direct WASM sidecar in web/pkg-oob/ (< 1.4 MiB budget)..."
 wasm-pack build "${REPO_ROOT}/rust/s3nomi_oob_wasm" \
   --target web \
   --release \
@@ -55,7 +55,7 @@ if grep -Eq "shared:[[:space:]]*true" "${OUT_DIR}/s3nomi_oob_wasm.js"; then
   exit 1
 fi
 
-for required_export in openOobRangeReader readOobWireRange oobReaderFileLength closeOobRangeReader scrubOobWebrtcCaches s3nomi_oob_get_rust_content_hash; do
+for required_export in openOobRangeReader readOobWireRange oobReaderFileLength closeOobRangeReader scrubOobWebrtcCaches s3nomi_oob_get_rust_content_hash openSealedShareCapsule streamSharedObject closeShareCapsule validateShareSdpAndIce; do
   if ! grep -Eq "export[[:space:]]+function[[:space:]]+${required_export}\b" "${OUT_DIR}/s3nomi_oob_wasm.js"; then
     echo "Error: web/pkg-oob/s3nomi_oob_wasm.js is missing required export '${required_export}'." >&2
     exit 1
@@ -64,8 +64,8 @@ done
 
 WASM_SIZE_BYTES="$(wc -c < "${OUT_DIR}/s3nomi_oob_wasm_bg.wasm" | tr -d '[:space:]')"
 if (( WASM_SIZE_BYTES > MAX_OOB_WASM_BINARY_BYTES )); then
-  echo "Error: web/pkg-oob/s3nomi_oob_wasm_bg.wasm (${WASM_SIZE_BYTES} bytes) exceeds 1.2 MiB (${MAX_OOB_WASM_BINARY_BYTES} bytes) budget (34.3)." >&2
+  echo "Error: web/pkg-oob/s3nomi_oob_wasm_bg.wasm (${WASM_SIZE_BYTES} bytes) exceeds 1.4 MiB (${MAX_OOB_WASM_BINARY_BYTES} bytes) budget (35.2)." >&2
   exit 1
 fi
 
-echo "Verified web/pkg-oob/s3nomi_oob_wasm_bg.wasm single-threaded isolation and WASM size=${WASM_SIZE_BYTES} bytes (< 1.2 MiB)."
+echo "Verified web/pkg-oob/s3nomi_oob_wasm_bg.wasm single-threaded isolation and WASM size=${WASM_SIZE_BYTES} bytes (< 1.4 MiB)."

@@ -1,7 +1,15 @@
 use super::types::{MultipartUploadPage, MultipartUploadRecord, S3ObjectPage, S3ObjectRecord};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
-use crate::s3_utils::{normalize_etag, normalize_object_key, validate_object_key, SPOOLED_DATAMAP};
+use crate::s3_utils::{
+    is_unicode_bidi_control, is_zero_width_spoof_char, normalize_etag, normalize_object_key,
+    sanitize_wire_error_text, truncate_utf8_safe_with_suffix, validate_object_key,
+    MAX_WIRE_ERROR_TEXT_BYTES, SPOOLED_DATAMAP,
+};
 use crate::utc_time::{parse_rfc3339_to_epoch_millis, UtcDateTime};
+
+const MAX_ERROR_XML_CODE_ACCUM_BYTES: usize = 2048;
+const MAX_ERROR_XML_MSG_ACCUM_BYTES: usize = 4096;
+const MAX_RAW_ERROR_XML_FIELD_BYTES: usize = 64 * 1024;
 use quick_xml::events::{BytesRef, Event};
 use quick_xml::Reader;
 
@@ -50,15 +58,16 @@ pub(crate) fn classify_s3_xml_error_code(status: u16, s3_code: &str) -> S3nomiEr
     }
 }
 
-fn append_xml_general_ref(buf: &mut String, r: &BytesRef<'_>) {
+fn resolve_xml_general_ref_to_string(r: &BytesRef<'_>, scratch: &mut String) {
+    scratch.clear();
     if let Ok(Some(ch)) = r.resolve_char_ref() {
-        buf.push(ch);
+        scratch.push(ch);
     } else if let Some(entity) = quick_xml::escape::resolve_xml_entity(r.as_ref()) {
-        buf.push_str(entity);
+        scratch.push_str(entity);
     } else {
-        buf.push('&');
-        buf.push_str(r.as_ref());
-        buf.push(';');
+        scratch.push('&');
+        scratch.push_str(r.as_ref());
+        scratch.push(';');
     }
 }
 
@@ -83,6 +92,13 @@ trait RootScopedXmlVisitor {
     fn on_empty(&mut self, _path: &[String]) {}
     fn target_text_buf(&mut self, _path: &[String]) -> Option<&mut String> {
         None
+    }
+    fn append_text(&mut self, path: &[String], text: &str) {
+        if let Some(buf) = self.target_text_buf(path) {
+            if buf.try_reserve(text.len()).is_ok() {
+                buf.push_str(text);
+            }
+        }
     }
     fn on_end(&mut self, _path: &[String]) -> Result<(), S3nomiError> {
         Ok(())
@@ -174,9 +190,7 @@ fn walk_root_scoped_xml<V: RootScopedXmlVisitor>(
                         )));
                     }
                 } else if active_depth > 0 {
-                    if let Some(buf) = visitor.target_text_buf(&stack[..active_depth]) {
-                        buf.push_str(&t.xml10_content());
-                    }
+                    visitor.append_text(&stack[..active_depth], &t.xml10_content());
                 }
             }
             Ok(Event::CData(c)) => {
@@ -185,9 +199,7 @@ fn walk_root_scoped_xml<V: RootScopedXmlVisitor>(
                         "Invalid {op_name} XML: unexpected CDATA outside <{expected_root}>"
                     )));
                 } else if active_depth > 0 {
-                    if let Some(buf) = visitor.target_text_buf(&stack[..active_depth]) {
-                        buf.push_str(&c);
-                    }
+                    visitor.append_text(&stack[..active_depth], &c);
                 }
             }
             Ok(Event::GeneralRef(r)) => {
@@ -196,9 +208,9 @@ fn walk_root_scoped_xml<V: RootScopedXmlVisitor>(
                         "Invalid {op_name} XML: unexpected entity reference outside <{expected_root}>"
                     )));
                 } else if active_depth > 0 {
-                    if let Some(buf) = visitor.target_text_buf(&stack[..active_depth]) {
-                        append_xml_general_ref(buf, &r);
-                    }
+                    let mut ref_buf = String::new();
+                    resolve_xml_general_ref_to_string(&r, &mut ref_buf);
+                    visitor.append_text(&stack[..active_depth], &ref_buf);
                 }
             }
             Ok(Event::End(_)) => {
@@ -235,9 +247,152 @@ pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
         return None;
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum XmlEscState {
+        Normal,
+        Esc,
+        EscIntermediate,
+        Csi,
+        StringEsc,
+        StringEscGot1B,
+    }
+
+    fn append_sanitized_streaming(
+        buf: &mut String,
+        raw_seen: &mut usize,
+        esc_state: &mut XmlEscState,
+        max_visible_bytes: usize,
+        chunk: &str,
+    ) {
+        if *raw_seen >= MAX_RAW_ERROR_XML_FIELD_BYTES || buf.len() >= max_visible_bytes {
+            return;
+        }
+        for ch in chunk.chars() {
+            let next_raw = raw_seen.saturating_add(ch.len_utf8());
+            *raw_seen = next_raw;
+            if next_raw > MAX_RAW_ERROR_XML_FIELD_BYTES || buf.len() >= max_visible_bytes {
+                break;
+            }
+            let mut reprocess = false;
+            match *esc_state {
+                XmlEscState::Normal => {}
+                XmlEscState::Esc => {
+                    match ch {
+                        '[' => *esc_state = XmlEscState::Csi,
+                        ']' | 'P' | 'X' | '^' | '_' => *esc_state = XmlEscState::StringEsc,
+                        ' '..='/' => *esc_state = XmlEscState::EscIntermediate,
+                        '0'..='~' => *esc_state = XmlEscState::Normal,
+                        _ => {
+                            *esc_state = XmlEscState::Normal;
+                            reprocess = true;
+                        }
+                    }
+                    if !reprocess {
+                        continue;
+                    }
+                }
+                XmlEscState::EscIntermediate => {
+                    if matches!(ch, ' '..='/') {
+                        continue;
+                    }
+                    *esc_state = XmlEscState::Normal;
+                    if matches!(ch, '0'..='~') {
+                        continue;
+                    }
+                }
+                XmlEscState::Csi => {
+                    if matches!(ch, '\u{0020}'..='\u{003F}') {
+                        continue;
+                    }
+                    *esc_state = XmlEscState::Normal;
+                    if matches!(ch, '\u{0040}'..='\u{007E}') {
+                        continue;
+                    }
+                }
+                XmlEscState::StringEsc => {
+                    match ch {
+                        '\x07' | '\x18' | '\x1A' | '\u{009C}' => *esc_state = XmlEscState::Normal,
+                        '\r' | '\n' => {
+                            *esc_state = XmlEscState::Normal;
+                            if buf.as_bytes().last() != Some(&b' ')
+                                && buf.len() < max_visible_bytes
+                                && buf.try_reserve(1).is_ok()
+                            {
+                                buf.push(' ');
+                            }
+                        }
+                        '\x1B' => *esc_state = XmlEscState::StringEscGot1B,
+                        _ => {}
+                    }
+                    continue;
+                }
+                XmlEscState::StringEscGot1B => {
+                    if ch == '\\' {
+                        *esc_state = XmlEscState::Normal;
+                        continue;
+                    }
+                    match ch {
+                        '[' => {
+                            *esc_state = XmlEscState::Csi;
+                            continue;
+                        }
+                        ']' | 'P' | 'X' | '^' | '_' => {
+                            *esc_state = XmlEscState::StringEsc;
+                            continue;
+                        }
+                        ' '..='/' => {
+                            *esc_state = XmlEscState::EscIntermediate;
+                            continue;
+                        }
+                        '0'..='~' => {
+                            *esc_state = XmlEscState::Normal;
+                            continue;
+                        }
+                        '\x1B' => {
+                            *esc_state = XmlEscState::Esc;
+                            continue;
+                        }
+                        _ => *esc_state = XmlEscState::Normal,
+                    }
+                }
+            }
+
+            match ch {
+                '\x1B' => *esc_state = XmlEscState::Esc,
+                '\u{009B}' => *esc_state = XmlEscState::Csi,
+                '\u{009D}' | '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                    *esc_state = XmlEscState::StringEsc;
+                }
+                '\r' | '\n' | '\t' => {
+                    if buf.as_bytes().last() != Some(&b' ')
+                        && buf.len() < max_visible_bytes
+                        && buf.try_reserve(1).is_ok()
+                    {
+                        buf.push(' ');
+                    }
+                }
+                _ if ch.is_control()
+                    || is_unicode_bidi_control(ch)
+                    || is_zero_width_spoof_char(ch) => {}
+                _ => {
+                    let need = ch.len_utf8();
+                    if buf.len() + need <= max_visible_bytes && buf.try_reserve(need).is_ok() {
+                        buf.push(ch);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     struct ErrorXmlVisitor {
         code: String,
         message: String,
+        code_raw_bytes: usize,
+        message_raw_bytes: usize,
+        code_esc_state: XmlEscState,
+        message_esc_state: XmlEscState,
         has_code: bool,
         has_message: bool,
     }
@@ -250,8 +405,12 @@ pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
         fn on_start(&mut self, path: &[String]) {
             if path_eq(path, &["Code"]) && !self.has_code {
                 self.code.clear();
+                self.code_raw_bytes = 0;
+                self.code_esc_state = XmlEscState::Normal;
             } else if path_eq(path, &["Message"]) && !self.has_message {
                 self.message.clear();
+                self.message_raw_bytes = 0;
+                self.message_esc_state = XmlEscState::Normal;
             }
         }
 
@@ -259,22 +418,39 @@ pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
             self.on_start(path);
         }
 
-        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+        fn append_text(&mut self, path: &[String], text: &str) {
             if path_eq(path, &["Code"]) && !self.has_code {
-                Some(&mut self.code)
+                append_sanitized_streaming(
+                    &mut self.code,
+                    &mut self.code_raw_bytes,
+                    &mut self.code_esc_state,
+                    MAX_ERROR_XML_CODE_ACCUM_BYTES,
+                    text,
+                );
             } else if path_eq(path, &["Message"]) && !self.has_message {
-                Some(&mut self.message)
-            } else {
-                None
+                append_sanitized_streaming(
+                    &mut self.message,
+                    &mut self.message_raw_bytes,
+                    &mut self.message_esc_state,
+                    MAX_ERROR_XML_MSG_ACCUM_BYTES,
+                    text,
+                );
             }
         }
 
         fn on_end(&mut self, path: &[String]) -> Result<(), S3nomiError> {
-            if path_eq(path, &["Code"]) && !self.has_code && !self.code.trim().is_empty() {
+            if path_eq(path, &["Code"])
+                && !self.has_code
+                && !sanitize_wire_error_text(self.code.trim(), MAX_ERROR_XML_CODE_ACCUM_BYTES)
+                    .trim()
+                    .is_empty()
+            {
                 self.has_code = true;
             } else if path_eq(path, &["Message"])
                 && !self.has_message
-                && !self.message.trim().is_empty()
+                && !sanitize_wire_error_text(self.message.trim(), MAX_ERROR_XML_MSG_ACCUM_BYTES)
+                    .trim()
+                    .is_empty()
             {
                 self.has_message = true;
             }
@@ -285,17 +461,28 @@ pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
     let mut visitor = ErrorXmlVisitor {
         code: String::new(),
         message: String::new(),
+        code_raw_bytes: 0,
+        message_raw_bytes: 0,
+        code_esc_state: XmlEscState::Normal,
+        message_esc_state: XmlEscState::Normal,
         has_code: false,
         has_message: false,
     };
     walk_root_scoped_xml(trimmed, "Error", "Error", false, &mut visitor).ok()?;
-    let clean_code = visitor.code.trim();
+    let sanitized_code =
+        sanitize_wire_error_text(visitor.code.trim(), MAX_ERROR_XML_CODE_ACCUM_BYTES);
+    let clean_code =
+        truncate_utf8_safe_with_suffix(sanitized_code.trim(), MAX_WIRE_ERROR_TEXT_BYTES, "...");
     if clean_code.is_empty() {
         return None;
     }
+    let sanitized_msg =
+        sanitize_wire_error_text(visitor.message.trim(), MAX_ERROR_XML_MSG_ACCUM_BYTES);
+    let clean_message =
+        truncate_utf8_safe_with_suffix(sanitized_msg.trim(), MAX_WIRE_ERROR_TEXT_BYTES, "...");
     Some(S3XmlError {
-        code: clean_code.to_string(),
-        message: visitor.message.trim().to_string(),
+        code: clean_code,
+        message: clean_message,
     })
 }
 
@@ -773,15 +960,23 @@ pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, S3nomiEr
     impl RootScopedXmlVisitor for CompleteMpuVisitor<'_> {
         fn on_unexpected_root(&mut self, found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
             if found == "Error" {
-                let code = parse_s3_error_xml(self.raw_xml)
+                let parsed = parse_s3_error_xml(self.raw_xml);
+                let code = parsed
+                    .as_ref()
                     .map(|err| classify_s3_xml_error_code(200, &err.code))
                     .unwrap_or(S3nomiErrorCode::Internal);
+                let detail = match parsed {
+                    Some(err) if !err.message.is_empty() => {
+                        format!("{}: {}", err.code, err.message)
+                    }
+                    Some(err) => err.code,
+                    None => {
+                        sanitize_wire_error_text(self.raw_xml.trim(), MAX_WIRE_ERROR_TEXT_BYTES)
+                    }
+                };
                 return Err(S3nomiError::new(
                     code,
-                    format!(
-                        "S3 CompleteMultipartUpload returned in-body error: {}",
-                        self.raw_xml.trim()
-                    ),
+                    format!("S3 CompleteMultipartUpload returned in-body error: {detail}"),
                 ));
             }
             Ok(())

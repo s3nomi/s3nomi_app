@@ -21,7 +21,7 @@ unset CARGO_ENCODED_RUSTFLAGS
 
 # Test-only `--cfg s3nomi_it_hooks` artifact additionally links `self_encryption::encrypt`'s
 # ~800 KiB Brotli compressor dictionary inside `s3nomiItSeedSelfEncryptedContainer` (never present
-# in the read-only production `web/pkg-oob/` bundle, which enforces the strict `< 1.2 MiB` ceiling).
+# in the read-only production `web/pkg-oob/` bundle, which enforces the strict `< 1.4 MiB` ceiling).
 MAX_OOB_IT_WASM_BINARY_BYTES=2621440
 IT_OUT_DIR="${REPO_ROOT}/test/web/pkg-oob-it"
 
@@ -37,7 +37,7 @@ RUSTFLAGS="--cfg s3nomi_it_hooks" \
 
 rm -f "${IT_OUT_DIR}/.gitignore" "${IT_OUT_DIR}/README.md"
 
-for hook in s3nomiItResetMockStore s3nomiItSeedSelfEncryptedContainer s3nomiItInjectTransientFault s3nomiItSeedPrebootstrappedReadonlyClient s3nomiItDrainFetchLog s3nomiItRegistryStats; do
+for hook in s3nomiItResetMockStore s3nomiItSeedSelfEncryptedContainer s3nomiItInjectTransientFault s3nomiItSeedPrebootstrappedReadonlyClient s3nomiItDrainFetchLog s3nomiItRegistryStats s3nomiItSeedSealedShareFixture s3nomiItSeedPrebootstrappedShareClient; do
   if ! grep -q "${hook}" "${IT_OUT_DIR}/s3nomi_oob_wasm.js"; then
     echo "Error: test/web/pkg-oob-it/s3nomi_oob_wasm.js is missing integration hook ${hook}." >&2
     exit 1

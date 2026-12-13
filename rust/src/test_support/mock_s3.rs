@@ -366,6 +366,7 @@ pub struct StoredMockShare {
     pub expires_at_ms: Option<u64>,
     pub max_opens: Option<u64>,
     pub open_count: u64,
+    pub admin_disabled_legal: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -519,6 +520,15 @@ impl MockS3Store {
 
     pub fn get_object_mut(&mut self, bucket: &str, key: &str) -> Option<&mut StoredMockObject> {
         self.objects.get_mut(&(bucket.to_string(), key.to_string()))
+    }
+
+    pub fn disable_share_legal(&mut self, share_id: &str, disabled: bool) -> bool {
+        if let Some(share) = self.shares.get_mut(share_id) {
+            share.admin_disabled_legal = disabled;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn seed_multipart_upload(
@@ -795,6 +805,11 @@ impl MockS3Store {
                             r#"{"code":"ShareLinkExpiredOrRevoked","message":"Share link not found or revoked"}"#,
                         );
                     };
+                    if share.admin_disabled_legal {
+                        return MockHttpResponse::status(451).with_json(
+                            r#"{"code":"ShareLinkDisabledLegal","message":"Share link unavailable for legal reasons"}"#,
+                        );
+                    }
                     let expired = share.expires_at_ms.is_some_and(|exp| now_ms >= exp);
                     let exhausted = share.max_opens.is_some_and(|max| share.open_count >= max);
                     if expired || exhausted {
@@ -883,8 +898,40 @@ impl MockS3Store {
                     );
                 }
 
-                let share_id = format!("sh_mock_{}", self.next_share_seq);
-                self.next_share_seq += 1;
+                let share_id = if let Some(raw_tok) = json_val.get("capsule_id_token_b64") {
+                    let Some(tok_b64) = raw_tok.as_str() else {
+                        return MockHttpResponse::status(400)
+                            .with_json(r#"{"error":"capsule_id_token_b64 must be a string"}"#);
+                    };
+                    let Ok(decoded_tok) = crate::share_links::decode_base64url_nopad_bounded(
+                        tok_b64,
+                        crate::share_links::SHARE_ID_TOKEN_LEN,
+                    ) else {
+                        return MockHttpResponse::status(400)
+                            .with_json(r#"{"error":"Malformed capsule_id_token_b64"}"#);
+                    };
+                    if decoded_tok.len() != crate::share_links::SHARE_ID_TOKEN_LEN {
+                        return MockHttpResponse::status(400).with_json(
+                            r#"{"error":"capsule_id_token_b64 must decode to 24 bytes"}"#,
+                        );
+                    }
+                    let mut tok_arr = [0u8; crate::share_links::SHARE_ID_TOKEN_LEN];
+                    tok_arr.copy_from_slice(&decoded_tok);
+                    let Ok(derived_id) = crate::share_links::derive_share_id_from_token(&tok_arr)
+                    else {
+                        return MockHttpResponse::status(400)
+                            .with_json(r#"{"error":"Invalid all-zero capsule_id_token_b64"}"#);
+                    };
+                    if self.shares.contains_key(&derived_id) {
+                        return MockHttpResponse::status(409)
+                            .with_json(r#"{"code":"ShareAlreadyExists","message":"Share ID collision"}"#);
+                    }
+                    derived_id
+                } else {
+                    let id = format!("sh_mock_{}", self.next_share_seq);
+                    self.next_share_seq += 1;
+                    id
+                };
                 let expires_at_ms = ttl_secs.map(|s| now_ms.saturating_add(s.saturating_mul(1000)));
                 let rec = StoredMockShare {
                     share_id: share_id.clone(),
@@ -895,6 +942,7 @@ impl MockS3Store {
                     expires_at_ms,
                     max_opens,
                     open_count: 0,
+                    admin_disabled_legal: false,
                 };
                 self.shares.insert(share_id.clone(), rec);
                 let resp_json = serde_json::json!({

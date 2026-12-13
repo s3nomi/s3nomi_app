@@ -151,91 +151,210 @@ fn s3s_v1_capsule_codec_bounds_aead_fragment_canonicality_redaction_and_filename
     let token = encode_capsule_fragment_token(&capsule_key).expect("encode 43-char token");
     assert_eq!(token.len(), SHARE_CAPSULE_FRAGMENT_TOKEN_LEN);
 
-    let sample_dm = "autonomi://{\"V0\":[{\"index\":0,\"src_size\":1024}]}";
+    let id_token = generate_share_capsule_id_token().expect("CSPRNG id token");
+    let share_id = derive_share_id_from_token(&id_token).expect("derive sh_ id");
+    assert!(share_id.starts_with(SHARE_ID_PREFIX));
+    assert_eq!(share_id.len(), 3 + 32);
+
+    let sample_dm = "autonomi://{\"chunk_identifiers\":[{\"index\":0,\"dst_hash\":\"d435542ee0d5f4d541e2865ab86ad6e0cb5da3283c7faf14fc252852f9195805\",\"src_hash\":\"1cf89359ee04dc2ea83c7c16035b0d9630593e85117ea7786d9f48a8d9cf774e\",\"src_size\":512},{\"index\":1,\"dst_hash\":\"66551552ba25cbc7e1c9a0fa298a967c1322f73dd3ae42644fe81d00a0f5e6cc\",\"src_hash\":\"1cf89359ee04dc2ea83c7c16035b0d9630593e85117ea7786d9f48a8d9cf774e\",\"src_size\":512},{\"index\":2,\"dst_hash\":\"3b5a4da6d79520135f2560b77a4cf4e5f27109466bdd63eee64c1102c712eb67\",\"src_hash\":\"7c907938203f53ebee9d306bc07e39e7c75e51bb0fb10928bf1aefb560be5846\",\"src_size\":48}],\"child\":null}";
+    let v3_wire_len = 1024 + 48;
+    let v3_root_digest = compute_datamap_root_blake3_for_uri(sample_dm, v3_wire_len).unwrap();
     let v3_capsule = ShareCapsuleV1 {
         data_map: sample_dm.to_string(),
-        file_length: 1024 + 48,
+        file_length: v3_wire_len,
+        expires_at_unix_ms: Some(1_800_000_000_000),
+        datamap_root_blake3: v3_root_digest,
         display_filename: Some("../../nested/dir/quarterly\x00\u{202E}_report.pdf".to_string()),
         payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x77u8; 32], 1024),
     };
 
     // Debug impls must redact secrets and DataMaps.
     let dbg_capsule = format!("{v3_capsule:?}");
-    assert!(!dbg_capsule.contains("V0"));
+    assert!(!dbg_capsule.contains("chunk_identifiers"));
     assert!(dbg_capsule.contains("***REDACTED***"));
 
-    let sealed = seal_share_capsule_v1(&v3_capsule, &capsule_key).expect("seal V3Subkey capsule");
+    let sealed =
+        seal_share_capsule_v1(&v3_capsule, &capsule_key, &share_id).expect("seal V3Subkey capsule");
     assert!((SHARE_CAPSULE_MIN_WIRE_BYTES..=SHARE_CAPSULE_MAX_WIRE_BYTES).contains(&sealed.len()));
     assert_eq!(&sealed[..4], &SHARE_CAPSULE_MAGIC_V1);
 
-    let unsealed =
-        unseal_share_capsule_from_fragment(&sealed, &format!("#{}", *token)).expect("unseal #tok");
+    let now_before_exp = 1_799_999_999_999;
+    let unsealed = unseal_share_capsule_from_fragment(
+        &sealed,
+        &share_id,
+        &format!("#{}", *token),
+        now_before_exp,
+    )
+    .expect("unseal #tok");
     assert_eq!(unsealed.batch_offset(), 0);
     assert_eq!(unsealed.data_map, sample_dm);
-    assert_eq!(unsealed.file_length, 1024 + 48);
+    assert_eq!(unsealed.file_length, v3_wire_len);
+    assert_eq!(unsealed.expires_at_unix_ms, Some(1_800_000_000_000));
+    assert_eq!(unsealed.datamap_root_blake3, v3_root_digest);
     assert_eq!(
         unsealed.display_filename.as_deref(),
         Some("quarterly_report.pdf")
     );
     assert_eq!(unsealed.payload_mode, v3_capsule.payload_mode);
 
+    // Client-enforced expiry: even if gateway replays capsule past `expires_at_unix_ms`, client
+    // rejects with `ShareLinkExpiredOrRevoked`.
+    let expired_err =
+        unseal_share_capsule_from_fragment(&sealed, &share_id, &token, 1_800_000_000_000)
+            .unwrap_err();
+    assert_eq!(expired_err.code, S3nomiErrorCode::ShareLinkExpiredOrRevoked);
+
+    // Cross-share AAD binding: unsealing under a different `share_id` (or invalid non-`sh_` id) fails!
+    let other_id_token = generate_share_capsule_id_token().unwrap();
+    let other_share_id = derive_share_id_from_token(&other_id_token).unwrap();
+    let aad_err = unseal_share_capsule_v1(&sealed, &capsule_key, &other_share_id, now_before_exp)
+        .unwrap_err();
+    assert_eq!(aad_err.code, S3nomiErrorCode::ShareCapsuleInvalid);
+    assert_eq!(
+        unseal_share_capsule_v1(&sealed, &capsule_key, "not_sh_prefix", now_before_exp)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ShareCapsuleInvalid
+    );
+    assert_eq!(
+        seal_share_capsule_v1(&v3_capsule, &capsule_key, "bad_prefix")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ShareCapsuleInvalid
+    );
+
     // RawCiphertext mode round-trip (with 32-byte BLAKE3 ETag).
+    let raw_len = 8192;
+    let raw_root_digest = compute_datamap_root_blake3_for_uri(sample_dm, raw_len).unwrap();
     let raw_capsule = ShareCapsuleV1 {
         data_map: sample_dm.to_string(),
-        file_length: 8192,
+        file_length: raw_len,
+        expires_at_unix_ms: None,
+        datamap_root_blake3: raw_root_digest,
         display_filename: None,
         payload_mode: SharePayloadMode::RawCiphertext {
             expected_blake3_etag: Some([0xAB; 32]),
         },
     };
-    let sealed_raw = seal_share_capsule_v1(&raw_capsule, &capsule_key).unwrap();
-    let unsealed_raw = unseal_share_capsule_from_fragment(&sealed_raw, &token).unwrap();
+    let sealed_raw = seal_share_capsule_v1(&raw_capsule, &capsule_key, &share_id).unwrap();
+    let unsealed_raw =
+        unseal_share_capsule_from_fragment(&sealed_raw, &share_id, &token, now_before_exp).unwrap();
     assert_eq!(unsealed_raw, raw_capsule);
 
     // Tampered Poly1305 tag, wrong key, bad magic, truncated (< 48B), oversized (> 4096B) all fail closed.
     let mut flipped = sealed.clone();
     let last = flipped.len() - 1;
     flipped[last] ^= 0x01;
-    let err_tag = unseal_share_capsule_from_fragment(&flipped, &token).unwrap_err();
+    let err_tag = unseal_share_capsule_from_fragment(&flipped, &share_id, &token, now_before_exp)
+        .unwrap_err();
     assert_eq!(err_tag.code, S3nomiErrorCode::ShareCapsuleInvalid);
 
     let wrong_key = generate_share_capsule_key().unwrap();
-    let err_key = unseal_share_capsule_v1(&sealed, &wrong_key).unwrap_err();
+    let err_key =
+        unseal_share_capsule_v1(&sealed, &wrong_key, &share_id, now_before_exp).unwrap_err();
     assert_eq!(err_key.code, S3nomiErrorCode::ShareCapsuleInvalid);
 
     let mut bad_magic = sealed.clone();
     bad_magic[3] = 0x02;
     assert_eq!(
-        unseal_share_capsule_v1(&bad_magic, &capsule_key)
+        unseal_share_capsule_v1(&bad_magic, &capsule_key, &share_id, now_before_exp)
             .unwrap_err()
             .code,
         S3nomiErrorCode::ShareCapsuleInvalid
     );
     assert_eq!(
-        unseal_share_capsule_v1(&sealed[..47], &capsule_key)
+        unseal_share_capsule_v1(&sealed[..47], &capsule_key, &share_id, now_before_exp)
             .unwrap_err()
             .code,
         S3nomiErrorCode::ShareCapsuleInvalid
     );
     let oversized = vec![0u8; SHARE_CAPSULE_MAX_WIRE_BYTES + 1];
     assert_eq!(
-        unseal_share_capsule_v1(&oversized, &capsule_key)
+        unseal_share_capsule_v1(&oversized, &capsule_key, &share_id, now_before_exp)
             .unwrap_err()
             .code,
         S3nomiErrorCode::ShareCapsuleInvalid
     );
 
+    // Tampered `datamap_root_blake3` fails on seal and on unseal!
+    let mut bad_digest = v3_root_digest;
+    bad_digest[0] ^= 0x01;
+    let mut tampered_digest_capsule = v3_capsule.clone();
+    tampered_digest_capsule.datamap_root_blake3 = bad_digest;
+    assert_eq!(
+        seal_share_capsule_v1(&tampered_digest_capsule, &capsule_key, &share_id)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ShareCapsuleInvalid
+    );
+
+    // Cross-target bincode v1 DataMap root digest matches native self_encryption DataMap digest.
+    let parsed_sample_dm =
+        crate::oob_read::parse_autonomi_datamap_uri(sample_dm).expect("parse sample DataMap");
+    let bincode_bytes = parsed_sample_dm.to_bytes().expect("bincode DataMap");
+    assert_eq!(
+        capsule::parse_bincode_v1_datamap_digest_raw(&bincode_bytes, v3_wire_len),
+        Some(v3_root_digest)
+    );
+    let hex_dm_uri = format!("autonomi://{}", hex::encode(&bincode_bytes));
+    assert_eq!(
+        compute_datamap_root_blake3_for_uri(&hex_dm_uri, v3_wire_len).unwrap(),
+        v3_root_digest
+    );
+
+    // Forged/tampered `datamap_root_blake3` sealed inside valid AEAD ciphertext is STILL caught
+    // in O(1) on unseal (`unseal_share_capsule_v1`)!
+    {
+        use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+        use chacha20poly1305::ChaCha20Poly1305;
+        let aead_key = derive_share_capsule_aead_key(&capsule_key).unwrap();
+        let aad = build_share_capsule_aad(&share_id).unwrap();
+        let mut plain_inner = Vec::new();
+        plain_inner.push(0x01u8); // inner_version
+        plain_inner.push(0x02u8); // RawCiphertext
+        plain_inner.push(0x00u8); // has_etag = 0
+        plain_inner.extend_from_slice(&raw_len.to_be_bytes());
+        plain_inner.push(0x00u8); // has_expiry = 0
+        plain_inner.extend_from_slice(&bad_digest); // tampered digest!
+        plain_inner.push(0x00u8); // has_name = 0
+        plain_inner.extend_from_slice(&(sample_dm.len() as u16).to_be_bytes());
+        plain_inner.extend_from_slice(sample_dm.as_bytes());
+        let nonce_bytes = [0x42u8; 12];
+        let cipher = ChaCha20Poly1305::new((&*aead_key).into());
+        let tag = cipher
+            .encrypt_in_place_detached(
+                chacha20poly1305::Nonce::from_slice(&nonce_bytes),
+                &aad,
+                &mut plain_inner,
+            )
+            .unwrap();
+        let mut forged_wire = Vec::new();
+        forged_wire.extend_from_slice(&SHARE_CAPSULE_MAGIC_V1);
+        forged_wire.extend_from_slice(&nonce_bytes);
+        forged_wire.extend_from_slice(&plain_inner);
+        forged_wire.extend_from_slice(tag.as_slice());
+        assert_eq!(
+            unseal_share_capsule_v1(&forged_wire, &capsule_key, &share_id, now_before_exp)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ShareCapsuleInvalid
+        );
+    }
+
     // Oversized inner DataMap rejected on seal (> 4096 B).
+    let huge_dm = format!("autonomi://{{\"pad\":\"{}\"}}", "x".repeat(4100));
     let huge_dm_capsule = ShareCapsuleV1 {
-        data_map: format!("autonomi://{{\"pad\":\"{}\"}}", "x".repeat(4100)),
+        data_map: huge_dm.clone(),
         file_length: 128,
+        expires_at_unix_ms: None,
+        datamap_root_blake3: compute_datamap_root_blake3_for_uri(&huge_dm, 128).unwrap(),
         display_filename: None,
         payload_mode: SharePayloadMode::RawCiphertext {
             expected_blake3_etag: None,
         },
     };
     assert_eq!(
-        seal_share_capsule_v1(&huge_dm_capsule, &capsule_key)
+        seal_share_capsule_v1(&huge_dm_capsule, &capsule_key, &share_id)
             .unwrap_err()
             .code,
         S3nomiErrorCode::ShareCapsuleInvalid
@@ -268,11 +387,13 @@ fn s3s_v1_capsule_codec_bounds_aead_fragment_canonicality_redaction_and_filename
         let bad_pair_capsule = ShareCapsuleV1 {
             data_map: sample_dm.to_string(),
             file_length: bad_wire,
+            expires_at_unix_ms: None,
+            datamap_root_blake3: compute_datamap_root_blake3_for_uri(sample_dm, bad_wire).unwrap(),
             display_filename: None,
             payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x77u8; 32], bad_plain),
         };
         assert_eq!(
-            seal_share_capsule_v1(&bad_pair_capsule, &capsule_key)
+            seal_share_capsule_v1(&bad_pair_capsule, &capsule_key, &share_id)
                 .unwrap_err()
                 .code,
             S3nomiErrorCode::ShareCapsuleInvalid,
@@ -293,6 +414,19 @@ fn s3s_v1_capsule_codec_bounds_aead_fragment_canonicality_redaction_and_filename
     assert_eq!(sanitize_share_display_filename(Some("..")), None);
     assert_eq!(sanitize_share_display_filename(Some("dir/..")), None);
     assert_eq!(sanitize_share_display_filename(Some("dir/")), None);
+    assert_eq!(sanitize_share_display_filename(Some("dir/\x1b[31m")), None);
+    assert_eq!(
+        sanitize_share_display_filename(Some("dir/..\u{e0041}")),
+        None
+    );
+    assert_eq!(
+        sanitize_share_display_filename(Some("dir/a\x1b]0;hdr/evil.exe\x07")),
+        Some("a".to_string())
+    );
+    assert_eq!(
+        sanitize_share_display_filename(Some("docs/\u{061c}rep\u{200b}ort\u{e0041}\u{00ad}.pdf")),
+        Some("report.pdf".to_string())
+    );
     assert_eq!(
         sanitize_share_display_filename(Some("\x00\x07\u{202E}")),
         None
@@ -327,6 +461,7 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         Some(&master_key),
         false,
         None,
+        None,
         OobRangeRetryPolicy::default(),
         None,
     )
@@ -346,6 +481,7 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         &private_coords,
         Some(&master_key),
         false,
+        None,
         None,
         OobRangeRetryPolicy::default(),
         None,
@@ -369,6 +505,7 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         &mismatch_coords,
         Some(&master_key),
         false,
+        None,
         None,
         OobRangeRetryPolicy::default(),
         None,
@@ -394,11 +531,19 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         Some(&master_key),
         false,
         Some("nested/archive/evidence.bin"),
+        Some(600),
         OobRangeRetryPolicy::default(),
         None,
     )
     .expect("mint V3Subkey capsule");
     assert!(!minted.is_raw_ciphertext);
+    assert!(minted.share_id.starts_with(SHARE_ID_PREFIX));
+    assert_eq!(minted.share_id.len(), 35);
+    assert_eq!(
+        derive_share_id_from_token(&minted.capsule_id_token).unwrap(),
+        minted.share_id
+    );
+    assert!(minted.expires_at_unix_ms.is_some());
     assert_eq!(minted.output_size_bytes, orig_plain.len() as u64);
     assert_eq!(minted.wire_size_bytes, wire_v3.len() as u64);
     assert_eq!(minted.display_filename.as_deref(), Some("evidence.bin"));
@@ -409,9 +554,14 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         "32B header probe must fetch only the first overlapping chunk"
     );
 
-    let unsealed =
-        unseal_share_capsule_from_fragment(&minted.sealed_capsule, &minted.fragment_token)
-            .expect("unseal minted capsule");
+    let now_ms = crate::utc_time::now_unix_millis().max(0) as u64;
+    let unsealed = unseal_share_capsule_from_fragment(
+        &minted.sealed_capsule,
+        &minted.share_id,
+        &minted.fragment_token,
+        now_ms,
+    )
+    .expect("unseal minted capsule");
     let SharePayloadMode::V3Subkey {
         payload_key,
         plaintext_size,
@@ -447,6 +597,7 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         None,
         false,
         Some("backup.age"),
+        None,
         OobRangeRetryPolicy::default(),
         None,
     )
@@ -459,15 +610,20 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         None,
         true,
         Some("backup.age"),
+        None,
         OobRangeRetryPolicy::default(),
         None,
     )
     .expect("mint RawCiphertext capsule on explicit confirmation");
     assert!(minted_raw.is_raw_ciphertext);
     assert!(minted_raw.has_verified_blake3_etag);
-    let unsealed_raw =
-        unseal_share_capsule_from_fragment(&minted_raw.sealed_capsule, &minted_raw.fragment_token)
-            .unwrap();
+    let unsealed_raw = unseal_share_capsule_from_fragment(
+        &minted_raw.sealed_capsule,
+        &minted_raw.share_id,
+        &minted_raw.fragment_token,
+        now_ms,
+    )
+    .unwrap();
     assert_eq!(
         unsealed_raw.payload_mode,
         SharePayloadMode::RawCiphertext {
@@ -484,9 +640,11 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
     let err_bad_hdr = mint_share_capsule_from_header_probe(
         &valid_coords,
         valid_coords.file_length,
+        None,
         &corrupt_hdr,
         Some(&master_key),
         false,
+        None,
         None,
     )
     .unwrap_err();
@@ -510,14 +668,103 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
     let err_bad_layout = mint_share_capsule_from_header_probe(
         &bad_layout_coords,
         bad_trailing_len,
+        None,
         &min_shift_hdr,
         Some(&master_key),
         false,
+        None,
         None,
     )
     .unwrap_err();
     min_shift_hdr.fill(0);
     assert_eq!(err_bad_layout.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+    // 7. Large (> 12.6 MiB) shrunk child DataMap `RawCiphertext` share mints in O(1) (fetching ONLY
+    //    the 3 child DataMap wrapper chunks + Chunk 0 prefix, NOT all data chunks!) and embeds
+    //    `datamap_root_blake3` matching the unwrapped `root_dm`!
+    let large_raw_len = 3 * self_encryption::MAX_CHUNK_SIZE + 500_000;
+    let large_raw: Vec<u8> = (0..large_raw_len)
+        .map(|i| ((i.wrapping_mul(31).wrapping_add(7)) & 0xFF) as u8)
+        .collect();
+    let (large_child_uri, large_fetcher) = InMemorySelfEncFetcher::from_payload(&large_raw);
+    let parsed_child = crate::oob_read::parse_autonomi_datamap_uri(&large_child_uri).unwrap();
+    assert!(parsed_child.is_child(), "expected shrunk child DataMap");
+    let large_coords = ShareMintCoordinates {
+        data_map: large_child_uri,
+        is_standalone: true,
+        batch_offset: 0,
+        file_length: large_raw_len as u64,
+        etag: None,
+    };
+    let minted_large = mint_share_capsule_oob_with_fetcher(
+        &large_fetcher,
+        &large_coords,
+        None,
+        true,
+        Some("archive.age"),
+        None,
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .expect("mint > 12.6 MiB RawCiphertext child-DataMap share");
+    assert!(
+        large_fetcher.calls() <= 4,
+        "must unwrap in O(1) without reading all payload chunks"
+    );
+    let unsealed_large = unseal_share_capsule_from_fragment(
+        &minted_large.sealed_capsule,
+        &minted_large.share_id,
+        &minted_large.fragment_token,
+        now_ms,
+    )
+    .unwrap();
+    let unwrapped_root = crate::oob_read::block_on_oob(crate::oob_read::resolve_root_datamap(
+        parsed_child,
+        &large_fetcher,
+        &OobRangeRetryPolicy::default(),
+        None,
+    ))
+    .unwrap();
+    verify_unwrapped_root_datamap_digest(&unsealed_large, &unwrapped_root)
+        .expect("datamap_root_blake3 must verify against unwrapped root DataMap");
+    let mut wrong_len_capsule = unsealed_large.clone();
+    wrong_len_capsule.file_length = wrong_len_capsule.file_length.saturating_sub(1);
+    assert_eq!(
+        verify_unwrapped_root_datamap_digest(&wrong_len_capsule, &unwrapped_root)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ShareCapsuleInvalid
+    );
+
+    // Child DataMap exceeding MAX_SHARE_DATAMAP_CHILD_DEPTH (4) must be rejected when minting.
+    let mut deep_val: serde_json::Value =
+        serde_json::from_str(large_coords.data_map.strip_prefix("autonomi://").unwrap()).unwrap();
+    deep_val
+        .as_object_mut()
+        .unwrap()
+        .insert("child".to_string(), serde_json::json!(5));
+    let deep_coords = ShareMintCoordinates {
+        data_map: format!("autonomi://{}", serde_json::to_string(&deep_val).unwrap()),
+        is_standalone: true,
+        batch_offset: 0,
+        file_length: large_raw_len as u64,
+        etag: None,
+    };
+    assert_eq!(
+        mint_share_capsule_oob_with_fetcher(
+            &large_fetcher,
+            &deep_coords,
+            None,
+            true,
+            Some("too-deep.bin"),
+            None,
+            OobRangeRetryPolicy::default(),
+            None,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::ShareCapsuleInvalid
+    );
 }
 
 #[test]
@@ -665,17 +912,26 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
     assert!(imported.objects[0].is_standalone);
     assert!(imported.coordinates_by_key["shared/doc.txt"].is_standalone);
 
-    // 4. `/_s3nomi/shares` create -> list -> public unauthenticated fetch (`max_opens = 2`) ->
-    //    `410 Gone` exhaustion -> revoke -> auto-cascade on `DELETE /{bucket}/{key}`.
+    // 4. `/_s3nomi/shares` create (with `capsule_id_token_b64` -> exact `sh_...` attestation) ->
+    //    list -> public unauthenticated fetch (`max_opens = 2`) -> `410 Gone` -> `451 Legal` ->
+    //    revoke -> auto-cascade on `DELETE /{bucket}/{key}`.
     let capsule_key = generate_share_capsule_key().unwrap();
+    let id_token = generate_share_capsule_id_token().unwrap();
+    let derived_share_id = derive_share_id_from_token(&id_token).unwrap();
+    let root_digest =
+        compute_datamap_root_blake3_for_uri(&standalone_meta.data_map, standalone_meta.file_length)
+            .unwrap();
     let sealed_capsule = seal_share_capsule_v1(
         &ShareCapsuleV1 {
             data_map: standalone_meta.data_map.clone(),
             file_length: standalone_meta.file_length,
+            expires_at_unix_ms: None,
+            datamap_root_blake3: root_digest,
             display_filename: Some("doc.txt".to_string()),
             payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x99u8; 32], 30),
         },
         &capsule_key,
+        &derived_share_id,
     )
     .unwrap();
 
@@ -723,17 +979,43 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         S3nomiErrorCode::OutOfBandNotCommitted
     );
 
-    // Create valid share with `max_opens: Some(2)`.
+    // Create valid self-attested share with `capsule_id_token_b64` and `max_opens: Some(2)`.
     let created = client
-        .create_share_capsule(&CreateShareCapsuleRequest {
-            bucket: bucket.to_string(),
-            key: "shared/doc.txt".to_string(),
-            sealed_capsule: sealed_capsule.clone(),
-            ttl_secs: Some(3600),
-            max_opens: Some(2),
-        })
-        .expect("create share capsule");
-    assert!(!created.share_id.is_empty());
+        .create_share_capsule_with_id_token(
+            &CreateShareCapsuleRequest {
+                bucket: bucket.to_string(),
+                key: "shared/doc.txt".to_string(),
+                sealed_capsule: sealed_capsule.clone(),
+                ttl_secs: Some(3600),
+                max_opens: Some(2),
+            },
+            &id_token,
+        )
+        .expect("create self-attested share capsule");
+    assert_eq!(created.share_id, derived_share_id);
+
+    // Gateway attempting to return a swapped `share_id` for `capsule_id_token_b64` is rejected!
+    let bad_gw_token = generate_share_capsule_id_token().unwrap();
+    server.with_store(|store: &mut MockS3Store| {
+        store.queued_responses.push_back(
+            MockHttpResponse::status(201).with_json(
+                r#"{"share_id":"sh_attacker_swapped_id","bucket":"share-bucket","key":"shared/doc.txt","created_at_ms":1,"open_count":0}"#,
+            ),
+        );
+    });
+    let swap_err = client
+        .create_share_capsule_with_id_token(
+            &CreateShareCapsuleRequest {
+                bucket: bucket.to_string(),
+                key: "shared/doc.txt".to_string(),
+                sealed_capsule: sealed_capsule.clone(),
+                ttl_secs: None,
+                max_opens: None,
+            },
+            &bad_gw_token,
+        )
+        .unwrap_err();
+    assert_eq!(swap_err.code, S3nomiErrorCode::ShareCapsuleInvalid);
 
     let listed = client
         .list_share_capsules(bucket, Some("shared/doc.txt"))
@@ -757,6 +1039,21 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         pub_reqs[0].header("authorization").is_none(),
         "public share fetch must never attach SigV4 credentials"
     );
+
+    // Legal takedown (HTTP 451 ShareLinkDisabledLegal) maps cleanly to ShareLinkExpiredOrRevoked
+    // while retaining the legal takedown indicator.
+    server.with_store(|store: &mut MockS3Store| {
+        assert!(store.disable_share_legal(&created.share_id, true));
+    });
+    let legal_err = client
+        .fetch_public_share_capsule(&created.share_id)
+        .unwrap_err();
+    assert_eq!(legal_err.code, S3nomiErrorCode::ShareLinkExpiredOrRevoked);
+    assert!(legal_err.message.contains("451"));
+    assert!(legal_err.message.contains("ShareLinkDisabledLegal"));
+    server.with_store(|store: &mut MockS3Store| {
+        assert!(store.disable_share_legal(&created.share_id, false));
+    });
 
     let fetched_2 = client
         .fetch_public_share_capsule(&created.share_id)
@@ -957,16 +1254,59 @@ mod share_links_proptests {
         })
     }
 
+    fn non_zero_token_24() -> impl Strategy<Value = [u8; SHARE_ID_TOKEN_LEN]> {
+        any::<[u8; SHARE_ID_TOKEN_LEN]>().prop_map(|mut t| {
+            if t == [0u8; SHARE_ID_TOKEN_LEN] {
+                t[0] = 0x01;
+            }
+            t
+        })
+    }
+
     fn arb_committed_datamap() -> impl Strategy<Value = String> {
-        "[a-f0-9]{16,128}".prop_map(|hex_body| format!("autonomi://{hex_body}"))
+        (
+            any::<[u8; 32]>(),
+            any::<[u8; 32]>(),
+            any::<[u8; 32]>(),
+            1024usize..=65536,
+        )
+            .prop_map(|(h0, h1, h2, sz)| {
+                let mut c0 = self_encryption::ChunkInfo {
+                    index: 0,
+                    src_size: sz,
+                    ..Default::default()
+                };
+                c0.dst_hash.0 = h0;
+                c0.src_hash.0 = h1;
+                let mut c1 = self_encryption::ChunkInfo {
+                    index: 1,
+                    src_size: sz,
+                    ..Default::default()
+                };
+                c1.dst_hash.0 = h1;
+                c1.src_hash.0 = h2;
+                let mut c2 = self_encryption::ChunkInfo {
+                    index: 2,
+                    src_size: sz,
+                    ..Default::default()
+                };
+                c2.dst_hash.0 = h2;
+                c2.src_hash.0 = h0;
+                let dm = self_encryption::DataMap::new(vec![c0, c1, c2]);
+                format!(
+                    "autonomi://{}",
+                    serde_json::to_string(&dm).expect("serialize DataMap")
+                )
+            })
     }
 
     fn arb_hostile_display_filename() -> impl Strategy<Value = String> {
         prop_oneof![
             any::<String>(),
-            "[\\x00-\\x1f/\\\\. \u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{00a0}\u{3000}a-zA-Z0-9é🦀]{0,360}",
+            "[\\x00-\\x1f/\\\\. \u{061c}\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{00ad}\u{feff}\u{e0041}\u{00a0}\u{3000}a-zA-Z0-9é🦀]{0,360}",
             "(\\.\\.|\\.)(\u{00a0}| )*[a-z]{0,10}(\\.tar\\.gz|\\.txt)?",
             "[a-zé🦀]{240,300}\\.(tar\\.gz|bin|txt)",
+            any::<String>().prop_map(|s| format!("dir/a\x1b]0;hdr/evil\x07\x1b[31m\u{009b}2J{s}\u{e0041}")),
         ]
     }
 
@@ -980,6 +1320,8 @@ mod share_links_proptests {
         #[test]
         fn prop_share_capsule_v3_subkey_and_raw_ciphertext_roundtrip_and_tamper_rejection(
             capsule_key in non_zero_key_32(),
+            id_token in non_zero_token_24(),
+            other_id_token in non_zero_token_24(),
             payload_key in non_zero_key_32(),
             chunk_shift in MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT,
             extra_chunks in 0u64..=3,
@@ -988,9 +1330,11 @@ mod share_links_proptests {
             raw_etag in any::<Option<[u8; 32]>>(),
             raw_file_len in 0u64..=u64::MAX,
             datamap in arb_committed_datamap(),
+            exp_offset_ms in prop::option::of(1u64..=86_400_000),
             display_filename in prop::option::of(arb_hostile_display_filename()),
             wire_bit in any::<usize>(),
             key_bit in 0usize..256,
+            digest_bit in 0usize..256,
         ) {
             let chunk_plain = 1u64 << (chunk_shift as u64);
             let plaintext_size = if extra_chunks == 0 {
@@ -1031,14 +1375,22 @@ mod share_links_proptests {
                 )
             };
 
+            let share_id = derive_share_id_from_token(&id_token).unwrap();
+            let base_now_ms = 1_760_000_000_000u64;
+            let expires_at_unix_ms = exp_offset_ms.map(|d| base_now_ms + d);
+            let datamap_root_blake3 =
+                compute_datamap_root_blake3_for_uri(&datamap, file_length).unwrap();
+
             let capsule = ShareCapsuleV1 {
                 data_map: datamap.clone(),
                 file_length,
+                expires_at_unix_ms,
+                datamap_root_blake3,
                 display_filename: display_filename.clone(),
                 payload_mode: payload_mode.clone(),
             };
 
-            let sealed = seal_share_capsule_v1(&capsule, &capsule_key)
+            let sealed = seal_share_capsule_v1(&capsule, &capsule_key, &share_id)
                 .expect("valid ShareCapsuleV1 must seal");
             prop_assert!((SHARE_CAPSULE_MIN_WIRE_BYTES..=SHARE_CAPSULE_MAX_WIRE_BYTES).contains(&sealed.len()));
             prop_assert_eq!(&sealed[..4], &SHARE_CAPSULE_MAGIC_V1);
@@ -1046,21 +1398,61 @@ mod share_links_proptests {
             let fragment_token = encode_capsule_fragment_token(&capsule_key).unwrap();
             prop_assert_eq!(fragment_token.len(), SHARE_CAPSULE_FRAGMENT_TOKEN_LEN);
 
-            let unsealed = unseal_share_capsule_from_fragment(&sealed, &fragment_token)
-                .expect("valid fragment must unseal ShareCapsuleV1");
+            let unsealed = unseal_share_capsule_from_fragment(
+                &sealed,
+                &share_id,
+                &fragment_token,
+                base_now_ms,
+            )
+            .expect("valid fragment must unseal ShareCapsuleV1");
             prop_assert_eq!(unsealed.data_map.as_str(), datamap.as_str());
             prop_assert_eq!(unsealed.file_length, file_length);
+            prop_assert_eq!(unsealed.expires_at_unix_ms, expires_at_unix_ms);
+            prop_assert_eq!(unsealed.datamap_root_blake3, datamap_root_blake3);
             prop_assert_eq!(unsealed.batch_offset(), 0);
             let expected_display = sanitize_share_display_filename(display_filename.as_deref());
             prop_assert_eq!(unsealed.display_filename.as_deref(), expected_display.as_deref());
             prop_assert_eq!(&unsealed.payload_mode, &payload_mode);
+
+            // Client expiry enforcement: unsealing at `now_unix_ms >= exp_ms` rejects with ShareLinkExpiredOrRevoked.
+            if let Some(exp_ms) = expires_at_unix_ms {
+                prop_assert_eq!(
+                    unseal_share_capsule_from_fragment(&sealed, &share_id, &fragment_token, exp_ms)
+                        .unwrap_err()
+                        .code,
+                    S3nomiErrorCode::ShareLinkExpiredOrRevoked
+                );
+            }
+
+            // share_id AAD mismatch rejection (whenever `other_id_token != id_token`).
+            let other_share_id = derive_share_id_from_token(&other_id_token).unwrap();
+            if other_share_id != share_id {
+                prop_assert_eq!(
+                    unseal_share_capsule_v1(&sealed, &capsule_key, &other_share_id, base_now_ms)
+                        .unwrap_err()
+                        .code,
+                    S3nomiErrorCode::ShareCapsuleInvalid
+                );
+            }
+
+            // 1-bit mutation in `datamap_root_blake3` fails validation on seal.
+            let mut bad_digest = datamap_root_blake3;
+            bad_digest[digest_bit / 8] ^= 1u8 << (digest_bit % 8);
+            let mut bad_digest_capsule = capsule.clone();
+            bad_digest_capsule.datamap_root_blake3 = bad_digest;
+            prop_assert_eq!(
+                seal_share_capsule_v1(&bad_digest_capsule, &capsule_key, &share_id)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::ShareCapsuleInvalid
+            );
 
             // 1-bit mutation anywhere in wire envelope fails AEAD authentication or envelope check.
             let mut tampered = sealed.clone();
             let bit = wire_bit % (tampered.len() * 8);
             tampered[bit / 8] ^= 1u8 << (bit % 8);
             prop_assert_eq!(
-                unseal_share_capsule_v1(&tampered, &capsule_key)
+                unseal_share_capsule_v1(&tampered, &capsule_key, &share_id, base_now_ms)
                     .unwrap_err()
                     .code,
                 S3nomiErrorCode::ShareCapsuleInvalid
@@ -1070,7 +1462,7 @@ mod share_links_proptests {
             let mut wrong_key = capsule_key;
             wrong_key[key_bit / 8] ^= 1u8 << (key_bit % 8);
             prop_assert_eq!(
-                unseal_share_capsule_v1(&sealed, &wrong_key)
+                unseal_share_capsule_v1(&sealed, &wrong_key, &share_id, base_now_ms)
                     .unwrap_err()
                     .code,
                 S3nomiErrorCode::ShareCapsuleInvalid
@@ -1080,17 +1472,20 @@ mod share_links_proptests {
         #[test]
         fn prop_share_capsule_wire_size_ceiling_enforced(oversize in 4060usize..=4300) {
             let capsule_key = [0x11u8; 32];
+            let share_id = "sh_oversize_test_000000000000000000";
             let dm = format!("autonomi://{}", "a".repeat(oversize));
             let oversized_capsule = ShareCapsuleV1 {
-                data_map: dm,
+                data_map: dm.clone(),
                 file_length: 48,
+                expires_at_unix_ms: None,
+                datamap_root_blake3: compute_datamap_root_blake3_for_uri(&dm, 48).unwrap(),
                 display_filename: Some("test.bin".to_string()),
                 payload_mode: SharePayloadMode::RawCiphertext {
                     expected_blake3_etag: None,
                 },
             };
             prop_assert_eq!(
-                seal_share_capsule_v1(&oversized_capsule, &capsule_key)
+                seal_share_capsule_v1(&oversized_capsule, &capsule_key, share_id)
                     .unwrap_err()
                     .code,
                 S3nomiErrorCode::ShareCapsuleInvalid
@@ -1111,13 +1506,8 @@ mod share_links_proptests {
                 prop_assert!(!clean.ends_with('.'));
                 let has_forbidden = clean.chars().any(|c| {
                     c.is_control()
-                        || matches!(
-                            c,
-                            '\u{200E}'
-                                | '\u{200F}'
-                                | '\u{202A}'..='\u{202E}'
-                                | '\u{2066}'..='\u{2069}'
-                        )
+                        || crate::s3_utils::is_unicode_bidi_control(c)
+                        || crate::s3_utils::is_zero_width_spoof_char(c)
                 });
                 prop_assert!(!has_forbidden);
                 prop_assert!(!clean.ends_with(|c: char| c.is_whitespace()));

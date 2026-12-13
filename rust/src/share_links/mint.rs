@@ -12,9 +12,13 @@
 //!     any single-part 64-hex BLAKE3 `ETag`.
 
 use super::capsule::{
-    encode_capsule_fragment_token, generate_share_capsule_key, sanitize_share_display_filename,
-    seal_share_capsule_v1, ShareCapsuleV1, SharePayloadMode,
+    compute_datamap_root_blake3_for_uri, derive_share_id_from_token,
+    encode_capsule_fragment_token, generate_share_capsule_id_token, generate_share_capsule_key,
+    sanitize_share_display_filename, seal_share_capsule_v1, ShareCapsuleV1, SharePayloadMode,
+    SHARE_ID_TOKEN_LEN,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::capsule::MAX_SHARE_DATAMAP_CHILD_DEPTH;
 use crate::crypto_v3::{
     derive_payload_key_v3, EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3,
     ENVELOPE_OVERHEAD_LEN,
@@ -60,14 +64,23 @@ impl Drop for ShareMintCoordinates {
     }
 }
 
-/// Newly minted sealed `S3S\x01` capsule + URL `#fragment` key ready for `POST /_s3nomi/shares` (`35.1`).
+/// Newly minted self-attested `S3S\x01` capsule + URL `#fragment` key + `capsule_id_token`
+/// ready for `POST /_s3nomi/shares` (`35.1`, `35.2`).
 pub struct MintedShareCapsule {
+    /// Client-derived canonical `share_id` (`"sh_<32-char-base64url>"`) bound into `S3S\x01` AAD.
+    pub share_id: String,
+    /// Fresh 24-byte CSPRNG `capsule_id_token` sent as `capsule_id_token_b64` in `POST /_s3nomi/shares`.
+    pub capsule_id_token: Zeroizing<[u8; SHARE_ID_TOKEN_LEN]>,
     /// Opaque `S3S\x01` ChaCha20-Poly1305 sealed capsule (`48..=4096 B`) uploaded to `/_s3nomi/shares`.
     pub sealed_capsule: Vec<u8>,
     /// 32-byte CSPRNG `capsule_key` (never sent to the gateway).
     pub capsule_key: Zeroizing<[u8; 32]>,
     /// Canonical `43`-char `base64url_nopad` `#fragment` token encoding `capsule_key`.
     pub fragment_token: Zeroizing<String>,
+    /// Optional client-enforced UTC expiration timestamp in Unix milliseconds.
+    pub expires_at_unix_ms: Option<u64>,
+    /// BLAKE3 commitment over canonical unwrapped root `DataMap` chunks + `file_length`.
+    pub datamap_root_blake3: [u8; 32],
     /// `true` when minted in `RawCiphertext` mode; `false` when minted in `V3Subkey` mode.
     pub is_raw_ciphertext: bool,
     /// Recipient output size (`plaintext_size` for `V3Subkey`, `file_length` for `RawCiphertext`).
@@ -83,9 +96,13 @@ pub struct MintedShareCapsule {
 impl fmt::Debug for MintedShareCapsule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MintedShareCapsule")
+            .field("share_id", &self.share_id)
+            .field("capsule_id_token", &"***REDACTED***")
             .field("sealed_capsule_len", &self.sealed_capsule.len())
             .field("capsule_key", &"***REDACTED***")
             .field("fragment_token", &"***REDACTED***")
+            .field("has_expiry", &self.expires_at_unix_ms.is_some())
+            .field("datamap_root_blake3", &"***REDACTED***")
             .field("is_raw_ciphertext", &self.is_raw_ciphertext)
             .field("output_size_bytes", &self.output_size_bytes)
             .field("wire_size_bytes", &self.wire_size_bytes)
@@ -148,16 +165,41 @@ pub fn validate_standalone_share_eligibility(
 ///
 /// Borrows `master_key` by reference (`Option<&[u8; 32]>`) so caller-owned `Zeroizing<[u8; 32]>`
 /// vault keys are never copied by value onto intermediate stack or async future frames.
+#[allow(clippy::too_many_arguments)]
 pub fn mint_share_capsule_from_header_probe(
     coords: &ShareMintCoordinates,
     unwrapped_root_file_size: u64,
+    datamap_root_blake3: Option<[u8; 32]>,
     leading_wire_bytes: &[u8],
     master_key: Option<&[u8; 32]>,
     allow_raw_ciphertext: bool,
     display_filename: Option<&str>,
+    ttl_secs: Option<u64>,
 ) -> Result<MintedShareCapsule, S3nomiError> {
     let normalized_dm =
         validate_standalone_share_eligibility(coords, Some(unwrapped_root_file_size))?;
+    if ttl_secs == Some(0) {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Share link ttl_secs must be strictly positive when specified",
+        ));
+    }
+    let expires_at_unix_ms = match ttl_secs {
+        Some(secs) => {
+            let now_ms = crate::utc_time::now_unix_millis().max(0) as u64;
+            let ttl_ms = secs.checked_mul(1000).ok_or_else(|| {
+                S3nomiError::share_capsule_invalid("Share link ttl_secs overflow")
+            })?;
+            let exp_ms = now_ms.checked_add(ttl_ms).ok_or_else(|| {
+                S3nomiError::share_capsule_invalid("Share link expiration timestamp overflow")
+            })?;
+            Some(exp_ms)
+        }
+        None => None,
+    };
+    let resolved_root_digest = match datamap_root_blake3 {
+        Some(d) => d,
+        None => compute_datamap_root_blake3_for_uri(&normalized_dm, coords.file_length)?,
+    };
     let expected_prefix_len = coords.file_length.min(ENVELOPE_HEADER_LEN as u64) as usize;
     if leading_wire_bytes.len() < expected_prefix_len {
         return Err(S3nomiError::out_of_band_p2p_failed(format!(
@@ -234,21 +276,29 @@ pub fn mint_share_capsule_from_header_probe(
         };
 
     let clean_filename = sanitize_share_display_filename(display_filename);
+    let capsule_id_token = generate_share_capsule_id_token()?;
+    let share_id = derive_share_id_from_token(&capsule_id_token)?;
     let capsule = ShareCapsuleV1 {
         data_map: normalized_dm,
         file_length: coords.file_length,
+        expires_at_unix_ms,
+        datamap_root_blake3: resolved_root_digest,
         display_filename: clean_filename.clone(),
         payload_mode,
     };
 
     let capsule_key = generate_share_capsule_key()?;
     let fragment_token = encode_capsule_fragment_token(&capsule_key)?;
-    let sealed_capsule = seal_share_capsule_v1(&capsule, &capsule_key)?;
+    let sealed_capsule = seal_share_capsule_v1(&capsule, &capsule_key, &share_id)?;
 
     Ok(MintedShareCapsule {
+        share_id,
+        capsule_id_token,
         sealed_capsule,
         capsule_key,
         fragment_token,
+        expires_at_unix_ms,
+        datamap_root_blake3: resolved_root_digest,
         is_raw_ciphertext,
         output_size_bytes,
         wire_size_bytes: coords.file_length,
@@ -258,34 +308,107 @@ pub fn mint_share_capsule_from_header_probe(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+use super::capsule::compute_datamap_root_blake3;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::oob_read::{
-    block_on_oob, parse_autonomi_datamap_uri, resolve_root_datamap,
-    stream_indexed_root_subrange_async, ChunkFetcher, IndexedSubrangeSpec, OobRangeRetryPolicy,
+    block_on_oob, parse_autonomi_datamap_uri, stream_indexed_root_subrange_async, ChunkFetcher,
+    IndexedSubrangeSpec, OobRangeRetryPolicy,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use self_encryption::DataMapIndex;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicBool;
 
-/// Native async out-of-band share capsule minter (`35.1`):
+/// Native async out-of-band share capsule minter (`35.1`, `35.2`):
 /// 1. Validates standalone eligibility (`is_committed_datamap && is_standalone && batch_offset == 0`).
-/// 2. Unwraps any hierarchical `Child` `DataMap` via `fetcher` and verifies
-///    `root_index.file_size() == coords.file_length` (`ShareRequiresStandaloneCommit` on mismatch).
+/// 2. Unwraps any hierarchical `Child` `DataMap` (`depth <= 4`) via `fetcher`, verifies
+///    `root_index.file_size() == coords.file_length` (`ShareRequiresStandaloneCommit` on mismatch),
+///    and computes `datamap_root_blake3` over the canonical root chunk table + `file_length`.
 /// 3. Fetches only the leading `<= 32 B` (`0..min(32, file_length)`) out-of-band into a `Zeroizing`
 ///    buffer and delegates to [`mint_share_capsule_from_header_probe`].
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
 pub async fn mint_share_capsule_oob_async<'a>(
     fetcher: &'a dyn ChunkFetcher,
     coords: &'a ShareMintCoordinates,
     master_key: Option<&'a [u8; 32]>,
     allow_raw_ciphertext: bool,
     display_filename: Option<&'a str>,
+    ttl_secs: Option<u64>,
     policy: OobRangeRetryPolicy,
     cancel_flag: Option<&'a AtomicBool>,
 ) -> Result<MintedShareCapsule, S3nomiError> {
+    const MAX_SHARE_SERIALIZED_DATAMAP_BYTES: u64 = 16 * 1024 * 1024;
     let normalized_dm = validate_standalone_share_eligibility(coords, None)?;
-    let parsed_dm = parse_autonomi_datamap_uri(&normalized_dm)?;
-    let root_dm = resolve_root_datamap(parsed_dm, fetcher, &policy, cancel_flag).await?;
+    let mut current_dm = parse_autonomi_datamap_uri(&normalized_dm)?;
+    for _depth in 0..MAX_SHARE_DATAMAP_CHILD_DEPTH {
+        if let Some(level) = current_dm.child() {
+            if level > MAX_SHARE_DATAMAP_CHILD_DEPTH {
+                return Err(S3nomiError::share_capsule_invalid(format!(
+                    "Share DataMap child depth exceeds maximum ({MAX_SHARE_DATAMAP_CHILD_DEPTH})"
+                )));
+            }
+        }
+        if !current_dm.is_child() {
+            break;
+        }
+        let map_index = DataMapIndex::new(&current_dm).map_err(|e| {
+            S3nomiError::out_of_band_coordinate_invalid(format!(
+                "Invalid child DataMap index while minting share capsule: {e}"
+            ))
+        })?;
+        let map_len = map_index.file_size();
+        if map_len == 0 || map_len > MAX_SHARE_SERIALIZED_DATAMAP_BYTES {
+            return Err(S3nomiError::out_of_band_coordinate_invalid(format!(
+                "Invalid serialized parent DataMap size ({map_len} bytes, limit {} MiB)",
+                MAX_SHARE_SERIALIZED_DATAMAP_BYTES / (1024 * 1024)
+            )));
+        }
+        let cap = usize::try_from(map_len).map_err(|_| {
+            S3nomiError::object_too_large_for_buffer("Serialized parent DataMap exceeds usize")
+        })?;
+        let mut serialized = Zeroizing::new(Vec::new());
+        if serialized.try_reserve_exact(cap).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {cap} bytes for parent DataMap unwrap"
+            )));
+        }
+        stream_indexed_root_subrange_async(
+            IndexedSubrangeSpec {
+                index: &map_index,
+                batch_offset: 0,
+                file_length: map_len,
+                rel_range: 0..map_len,
+            },
+            fetcher,
+            &policy,
+            cancel_flag,
+            |slice| {
+                serialized.extend_from_slice(slice);
+                Ok(())
+            },
+        )
+        .await?;
+        if (serialized.len() as u64) != map_len {
+            return Err(S3nomiError::out_of_band_p2p_failed(format!(
+                "Truncated parent DataMap unwrap: expected {map_len} bytes, got {}",
+                serialized.len()
+            )));
+        }
+        current_dm = self_encryption::DataMap::from_bytes(&serialized)
+            .or_else(|_| serde_json::from_slice::<self_encryption::DataMap>(&serialized))
+            .map_err(|_| {
+                S3nomiError::out_of_band_coordinate_invalid(
+                    "Failed to deserialize unwrapped parent DataMap",
+                )
+            })?;
+    }
+    if current_dm.is_child() {
+        return Err(S3nomiError::share_capsule_invalid(format!(
+            "Share DataMap child depth exceeds maximum ({MAX_SHARE_DATAMAP_CHILD_DEPTH})"
+        )));
+    }
+    let root_dm = current_dm;
     let root_index = DataMapIndex::new(&root_dm).map_err(|e| {
         S3nomiError::out_of_band_coordinate_invalid(format!(
             "Invalid root DataMap index while minting share capsule: {e}"
@@ -298,6 +421,7 @@ pub async fn mint_share_capsule_oob_async<'a>(
             coords.file_length
         )));
     }
+    let root_digest = compute_datamap_root_blake3(&root_dm, coords.file_length)?;
 
     let probe_len = coords.file_length.min(ENVELOPE_HEADER_LEN as u64);
     let mut leading = Zeroizing::new(Vec::with_capacity(probe_len as usize));
@@ -323,21 +447,25 @@ pub async fn mint_share_capsule_oob_async<'a>(
     mint_share_capsule_from_header_probe(
         coords,
         root_file_size,
+        Some(root_digest),
         &leading,
         master_key,
         allow_raw_ciphertext,
         display_filename,
+        ttl_secs,
     )
 }
 
-/// Synchronous wrapper executing [`mint_share_capsule_oob_async`] on the shared OOB Tokio runtime (`35.1`).
+/// Synchronous wrapper executing [`mint_share_capsule_oob_async`] on the shared OOB Tokio runtime (`35.1`, `35.2`).
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
 pub fn mint_share_capsule_oob_with_fetcher(
     fetcher: &dyn ChunkFetcher,
     coords: &ShareMintCoordinates,
     master_key: Option<&[u8; 32]>,
     allow_raw_ciphertext: bool,
     display_filename: Option<&str>,
+    ttl_secs: Option<u64>,
     policy: OobRangeRetryPolicy,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<MintedShareCapsule, S3nomiError> {
@@ -347,6 +475,7 @@ pub fn mint_share_capsule_oob_with_fetcher(
         master_key,
         allow_raw_ciphertext,
         display_filename,
+        ttl_secs,
         policy,
         cancel_flag,
     ))

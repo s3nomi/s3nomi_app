@@ -1351,5 +1351,68 @@ void main() {
         expect(keys, contains('empty_project/nested_a/nested_b/'));
       },
     );
+
+    testWidgets(
+      'Folder download deduplicates colliding sanitized RLO filenames (invoice_fdp.exe and invoice_\\u202efdp.exe) without clobbering (36.2)',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'rlo-dedup-folder-bucket');
+        final session = S3NomiSession(config: cfg);
+
+        await tester.runAsync(() async {
+          await session.createFolder(folderPath: 'docs/');
+          await session.uploadObject(
+            key: 'docs/invoice_fdp.exe',
+            rawBytes: utf8.encode('Plain clean payload'),
+          );
+          await session.uploadObject(
+            key: 'docs/invoice_\u{202e}fdp.exe',
+            rawBytes: utf8.encode('RLO spoofed payload'),
+          );
+        });
+
+        final tempDestDir = Directory.systemTemp.createTempSync(
+          's3nomi_rlo_dedup_',
+        );
+        addTearDown(() {
+          if (tempDestDir.existsSync()) {
+            tempDestDir.deleteSync(recursive: true);
+          }
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+                onPickDirectory: () async => tempDestDir.path,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(
+          find.byKey(AppKeys.folderTile(0)),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
+        await tester.pumpAndSettleAsync();
+
+        final docsDir = Directory('${tempDestDir.path}/docs');
+        expect(docsDir.existsSync(), isTrue);
+        final fileClean = File('${docsDir.path}/invoice_fdp.exe');
+        final fileDedup = File('${docsDir.path}/invoice_fdp (1).exe');
+        expect(fileClean.existsSync(), isTrue);
+        expect(fileDedup.existsSync(), isTrue);
+        expect(fileClean.readAsStringSync(), equals('Plain clean payload'));
+        expect(fileDedup.readAsStringSync(), equals('RLO spoofed payload'));
+        expect(
+          docsDir.listSync().where((e) => e.path.contains('\u202e')).toList(),
+          isEmpty,
+        );
+      },
+    );
   });
 }

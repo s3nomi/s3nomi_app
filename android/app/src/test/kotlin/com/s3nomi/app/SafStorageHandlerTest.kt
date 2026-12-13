@@ -75,6 +75,32 @@ class SafStorageHandlerTest {
         assertEquals("download.bin", handler.sanitizeFileName("."))
         assertEquals("download.bin", handler.sanitizeFileName("   "))
         assertEquals("a_b_c_d.bin", handler.sanitizeFileName("a/b\\c\u0000d.bin"))
+
+        // Defense-in-depth stripping of C0/C1, ANSI CSI/OSC, bidi, zero-width, and Unicode Tags
+        assertEquals(
+            "invoice_fdp.exe",
+            handler.sanitizeFileName("invoice_\u202efdp.exe"),
+        )
+        assertEquals(
+            "a",
+            handler.sanitizeFileName("a\u001b]0;hdr/evil.exe\u0007"),
+        )
+        assertEquals(
+            "report.pdf",
+            handler.sanitizeFileName("\u009b31m\u200breport\uDB40\uDC41\u00AD.pdf"),
+        )
+        assertEquals("download.bin", handler.sanitizeFileName("\u202e\u200b\u001b[31m"))
+
+        assertNull(handler.parseSafeRelativeSegments("docs/\u202e../escape.txt"))
+        assertNull(handler.parseSafeRelativeSegments("docs/.\u200b./escape.txt"))
+        assertEquals(
+            listOf("docs", "invoice_fdp.exe"),
+            handler.parseSafeRelativeSegments("docs/invoice_\u202efdp.exe"),
+        )
+        assertEquals(
+            listOf("docs", "safe.txt"),
+            handler.parseSafeRelativeSegments("docs/\u001b[31m\uDB40\uDC41safe\u2066.txt"),
+        )
     }
 
     @Test

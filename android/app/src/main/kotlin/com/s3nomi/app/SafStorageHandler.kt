@@ -982,11 +982,108 @@ internal class SafStorageHandler internal constructor(
         }
     }
 
+    private fun isUnsafeBidiOrInvisibleRune(cp: Int): Boolean {
+        return cp == 0x061C ||
+            cp == 0x200E ||
+            cp == 0x200F ||
+            (cp in 0x202A..0x202E) ||
+            (cp in 0x2066..0x2069) ||
+            cp == 0x00AD ||
+            cp == 0x034F ||
+            cp == 0x180E ||
+            (cp in 0x200B..0x200D) ||
+            (cp in 0x2060..0x2064) ||
+            (cp in 0x206A..0x206F) ||
+            cp == 0xFEFF ||
+            (cp in 0xFFF9..0xFFFB) ||
+            (cp in 0xE0000..0xE007F)
+    }
+
+    private fun skipAnsiOrC1StringSequence(raw: String, startIdx: Int): Int {
+        var i = startIdx
+        while (i < raw.length) {
+            val ch = raw[i]
+            val code = ch.code
+            if (code == 0x07 || code == 0x18 || code == 0x1A || code == 0x009C) {
+                return i + 1
+            }
+            if (code == 0x0A || code == 0x0D) {
+                return i
+            }
+            if (code == 0x1B) {
+                if (i + 1 < raw.length && raw[i + 1] == '\\') {
+                    return i + 2
+                }
+                return i
+            }
+            i++
+        }
+        return i
+    }
+
+    private fun skipAnsiCsiSequence(raw: String, startIdx: Int): Int {
+        var i = startIdx
+        while (i < raw.length && raw[i].code in 0x20..0x3F) {
+            i++
+        }
+        if (i < raw.length && raw[i].code in 0x40..0x7E) {
+            i++
+        }
+        return i
+    }
+
+    private fun stripUnsafeControlsAndBidi(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val cp = Character.codePointAt(raw, i)
+            val charLen = Character.charCount(cp)
+            if (cp == 0x1B) {
+                val nextIdx = i + 1
+                if (nextIdx >= raw.length) {
+                    i = nextIdx
+                    continue
+                }
+                val next = raw[nextIdx].code
+                i = when {
+                    next == 0x5B -> skipAnsiCsiSequence(raw, nextIdx + 1)
+                    next == 0x5D || next == 0x50 || next == 0x58 || next == 0x5E || next == 0x5F ->
+                        skipAnsiOrC1StringSequence(raw, nextIdx + 1)
+                    next in 0x20..0x2F -> {
+                        var j = nextIdx
+                        while (j < raw.length && raw[j].code in 0x20..0x2F) j++
+                        if (j < raw.length && raw[j].code in 0x30..0x7E) j++
+                        j
+                    }
+                    next in 0x30..0x7E -> nextIdx + 1
+                    else -> nextIdx
+                }
+                continue
+            }
+            if (cp == 0x009B) {
+                i = skipAnsiCsiSequence(raw, i + charLen)
+                continue
+            }
+            if (cp == 0x009D || cp == 0x0090 || cp == 0x0098 || cp == 0x009E || cp == 0x009F) {
+                i = skipAnsiOrC1StringSequence(raw, i + charLen)
+                continue
+            }
+            if (cp <= 0x1F || (cp in 0x7F..0x9F) || isUnsafeBidiOrInvisibleRune(cp)) {
+                i += charLen
+                continue
+            }
+            sb.appendCodePoint(cp)
+            i += charLen
+        }
+        return sb.toString()
+    }
+
     internal fun sanitizeSingleSegment(raw: String): String {
-        val cleaned = raw.trim()
+        val stripped = stripUnsafeControlsAndBidi(raw.replace('\u0000', '_'))
+        val cleaned = stripped.trim()
             .replace('\\', '_')
             .replace('/', '_')
-            .replace('\u0000', '_')
         if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
             return ""
         }
@@ -994,8 +1091,12 @@ internal class SafStorageHandler internal constructor(
     }
 
     internal fun parseSafeRelativeSegments(rawRelPath: String): List<String>? {
-        val normalized = rawRelPath.replace('\\', '/').trim()
-        if (normalized.isEmpty() || normalized.contains('\u0000')) {
+        if (rawRelPath.contains('\u0000')) {
+            return null
+        }
+        val stripped = stripUnsafeControlsAndBidi(rawRelPath)
+        val normalized = stripped.replace('\\', '/').trim()
+        if (normalized.isEmpty()) {
             return null
         }
         val parts = normalized.split('/').filter { it.isNotEmpty() }

@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 
+import 's3_mock_engine.dart';
+
 /// Connection and hook descriptor allowing [runSharedS3nomiWireContractSuite]
 /// to execute identically against `MockS3Server` (`S3MockEngine`) and live
 /// `s3nomi --devnet` (`S3nomiTestFixture`).
@@ -1446,6 +1448,81 @@ void runSharedS3nomiWireContractSuite(
         signSigV4: false,
       );
       _expectShareExpiredOrRevoked(getCascade);
+
+      // 4. Deterministic client-derived share_id via `capsule_id_token_b64` + HTTP 451 handling (35.2).
+      if (!target.isLiveDaemon) {
+        final token = Uint8List.fromList(List<int>.generate(24, (i) => i + 17));
+        final tokenB64 = base64UrlEncode(token).replaceAll('=', '');
+        final expectedShareId = S3MockEngine.deriveShareIdFromToken(token);
+        expect(expectedShareId, startsWith('sh_'));
+        expect(expectedShareId.length, equals(35));
+
+        await _putStandaloneOrAwaitCommit(
+          wire: wire,
+          target: target,
+          bucket: workBucket,
+          key: 'shared/attested_doc.bin',
+          body: sealed,
+        );
+
+        final mintAttested = await wire.send(
+          method: 'POST',
+          path: '/_s3nomi/shares',
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'bucket': workBucket,
+              'key': 'shared/attested_doc.bin',
+              'capsule_b64': capsuleB64,
+              'capsule_id_token_b64': tokenB64,
+              'ttl_secs': 3600,
+            }),
+          ),
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+        expect(mintAttested.status, equals(201), reason: mintAttested.bodyText);
+        final mintedId =
+            '${(jsonDecode(mintAttested.bodyText) as Map<String, dynamic>)['share_id']}';
+        expect(mintedId, equals(expectedShareId));
+
+        // Duplicate `capsule_id_token_b64` fails with 409 ShareAlreadyExists.
+        final dupMint = await wire.send(
+          method: 'POST',
+          path: '/_s3nomi/shares',
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'bucket': workBucket,
+              'key': 'shared/attested_doc.bin',
+              'capsule_b64': capsuleB64,
+              'capsule_id_token_b64': tokenB64,
+            }),
+          ),
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+        expect(dupMint.status, equals(409));
+
+        // Legal takedown returns HTTP 451 ShareLinkDisabledLegal.
+        final disableReq = await wire.send(
+          method: 'POST',
+          path: '/__test_control/disable_share_legal',
+          signSigV4: false,
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'shareId': expectedShareId,
+              'disabled': true,
+            }),
+          ),
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+        expect(disableReq.status, equals(200), reason: disableReq.bodyText);
+
+        final getLegal = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/shares/$expectedShareId',
+          signSigV4: false,
+        );
+        expect(getLegal.status, equals(451));
+        expect(getLegal.bodyText, contains('ShareLinkDisabledLegal'));
+      }
     });
   });
 }

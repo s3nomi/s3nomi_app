@@ -811,8 +811,15 @@ pub fn stream_raw_gateway_to_downloads_dir(
     expected_etag: Option<&str>,
     dl_dir: &str,
 ) -> Result<String, S3nomiError> {
-    let sanitized = sanitize_download_filename(&target.clean_key);
-    let dir = std::path::Path::new(dl_dir);
+    let valid_dl_dir = crate::fs_security::validate_downloads_dir_path(dl_dir)?;
+    let probe_candidate =
+        crate::fs_security::resolve_download_target_in_dir(&valid_dl_dir, &target.clean_key)?;
+    let sanitized = probe_candidate
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| sanitize_download_filename(&target.clean_key));
+    let dir = std::path::Path::new(&valid_dl_dir);
     let base = std::path::Path::new(&sanitized);
     let stem = base
         .file_stem()
@@ -820,7 +827,6 @@ pub fn stream_raw_gateway_to_downloads_dir(
         .unwrap_or(&sanitized);
     let ext = base.extension().and_then(|e| e.to_str());
 
-    let probe_candidate = dir.join(&sanitized);
     crate::fs_security::verify_path_no_symlinks(&probe_candidate, true)?;
     let canonical_probe =
         crate::fs_security::prepare_canonical_parent_and_leaf(&probe_candidate, true)?;

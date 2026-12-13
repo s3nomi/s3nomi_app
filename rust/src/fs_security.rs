@@ -8,9 +8,25 @@ use crate::errors::S3nomiErrorCode;
 #[cfg(all(not(target_arch = "wasm32"), windows))]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
+/// Returns `true` if `s` contains any C0/C1 control character (`0x00..=0x1F`, `0x7F`,
+/// `U+0080..=U+009F`), Unicode bidirectional override/isolate/mark formatting codepoint
+/// (`U+061C`, `U+200E`, `U+200F`, `U+202A..=U+202E`, `U+2066..=U+2069`), or zero-width,
+/// invisible `Cf` format, or Unicode Tag codepoint (`U+00AD`, `U+034F`, `U+180E`,
+/// `U+200B..=U+200D`, `U+2060..=U+2064`, `U+206A..=U+206F`, `U+FEFF`, `U+FFF9..=U+FFFB`,
+/// `U+E0000..=U+E007F`) (`36.2`).
+#[inline]
+pub fn contains_unsafe_path_control_or_bidi(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || crate::s3_utils::is_unicode_bidi_control(c)
+            || crate::s3_utils::is_zero_width_spoof_char(c)
+    })
+}
+
 /// Validates a single normal path component against Windows/NTFS/Win32 hazards:
 /// - NTFS Alternate Data Streams or drive colons (`:`)
-/// - Control characters and Win32 wildcard/reserved characters (`< > " | ? *`)
+/// - Control characters, Unicode bidi overrides/isolates, zero-width spoofing chars, and
+///   Win32 wildcard/reserved characters (`< > " | ? *`)
 /// - Trailing dots or trailing spaces (silently stripped by Win32 normalization)
 /// - Reserved DOS device stems (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, superscripts)
 pub fn validate_windows_normal_component(part: &str) -> Result<(), S3nomiError> {
@@ -19,9 +35,10 @@ pub fn validate_windows_normal_component(part: &str) -> Result<(), S3nomiError> 
             "Path traversal error: NTFS Alternate Data Stream or colon is forbidden in Windows path component '{part}'"
         )));
     }
-    if part
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    if contains_unsafe_path_control_or_bidi(part)
+        || part
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
     {
         return Err(S3nomiError::filesystem_security(format!(
             "Invalid characters in Windows target path component '{part}'"
@@ -476,6 +493,11 @@ pub fn validate_downloads_dir_path(raw: &str) -> Result<String, S3nomiError> {
                 "Downloads directory override cannot contain null bytes",
             ));
         }
+        if contains_unsafe_path_control_or_bidi(trimmed) {
+            return Err(S3nomiError::filesystem_security(
+                "Downloads directory override cannot contain control, bidirectional, or zero-width characters",
+            ));
+        }
         if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
             return Err(S3nomiError::filesystem_security(
                 "Path traversal error: downloads directory override cannot contain '..' segments",
@@ -525,6 +547,11 @@ fn validate_downloads_dir_path_with_mode(
     if trimmed.contains('\0') {
         return Err(S3nomiError::filesystem_security(
             "Downloads directory override cannot contain null bytes",
+        ));
+    }
+    if contains_unsafe_path_control_or_bidi(trimmed) {
+        return Err(S3nomiError::filesystem_security(
+            "Downloads directory override cannot contain control, bidirectional, or zero-width characters",
         ));
     }
     if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
@@ -634,6 +661,11 @@ fn verify_path_no_symlinks_with_mode(
         if raw_s.contains('\0') {
             return Err(S3nomiError::filesystem_security(
                 "Path traversal error: target path cannot contain null bytes",
+            ));
+        }
+        if contains_unsafe_path_control_or_bidi(raw_s) {
+            return Err(S3nomiError::filesystem_security(
+                "Path security error: target path cannot contain control, bidirectional, or zero-width characters",
             ));
         }
         if raw_s.split(['/', '\\']).any(|seg| seg == "..") {
@@ -763,6 +795,11 @@ fn prepare_canonical_parent_and_leaf_with_mode(
         if raw_s.contains('\0') {
             return Err(S3nomiError::filesystem_security(
                 "Path traversal error: target path cannot contain null bytes",
+            ));
+        }
+        if contains_unsafe_path_control_or_bidi(raw_s) {
+            return Err(S3nomiError::filesystem_security(
+                "Path security error: target path cannot contain control, bidirectional, or zero-width characters",
             ));
         }
         if raw_s.split(['/', '\\']).any(|seg| seg == "..") {
@@ -929,6 +966,11 @@ fn validate_and_prepare_download_target_with_mode(
     if target_path.contains('\0') {
         return Err(S3nomiError::filesystem_security(
             "Path traversal error: target path cannot contain null bytes",
+        ));
+    }
+    if contains_unsafe_path_control_or_bidi(target_path) {
+        return Err(S3nomiError::filesystem_security(
+            "Path security error: target path cannot contain control, bidirectional, or zero-width characters",
         ));
     }
     if target_path.ends_with(['/', '\\']) {
@@ -2808,6 +2850,10 @@ mod tests {
             "pipe|cmd.txt",
             "quote\"name.txt",
             "ctrl\x07bell.txt",
+            "invoice_\u{202e}fdp.exe",
+            "report\u{2067}isolate.pdf",
+            "hidden\u{200b}zw.txt",
+            "bom\u{feff}name.txt",
             "trailing_dot.",
             "trailing_space ",
             "NUL",
@@ -2823,6 +2869,39 @@ mod tests {
                 .expect_err(&format!("expected '{bad}' to be rejected"));
             assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn test_download_target_and_downloads_dir_reject_bidi_ansi_and_control_paths() {
+        let sandbox = unique_test_sandbox("bidi_target_guard");
+        for poisoned in [
+            sandbox.join("invoice_\u{202e}fdp.exe"),
+            sandbox.join("report_\u{2067}rlm.pdf"),
+            sandbox.join("ansi_\x1b[31mred.txt"),
+            sandbox.join("c1_\u{009b}31m.txt"),
+            sandbox.join("zw_\u{200b}split.txt"),
+            sandbox.join("bell_\x07.txt"),
+        ] {
+            let p_str = poisoned.to_string_lossy();
+            let target_err = validate_and_prepare_download_target(&p_str, false)
+                .expect_err("poisoned download target path must be rejected");
+            assert_eq!(target_err.code, S3nomiErrorCode::FilesystemSecurity);
+            assert!(!target_err.message.contains('\x1b'));
+            assert!(!target_err.message.contains('\u{202e}'));
+
+            let dl_err = validate_downloads_dir_path(&p_str)
+                .expect_err("poisoned downloads dir override must be rejected");
+            assert_eq!(dl_err.code, S3nomiErrorCode::FilesystemSecurity);
+        }
+
+        // Valid POSIX whitespace and valid UTF-8 characters remain allowed (§25.2)
+        for clean in [sandbox.join("downloaded .txt "), sandbox.join("résumé.pdf")] {
+            let resolved = validate_and_prepare_download_target(&clean.to_string_lossy(), false)
+                .expect("clean target path must succeed");
+            assert!(resolved.ends_with(clean.file_name().unwrap()));
+        }
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3700,6 +3779,26 @@ mod tests {
 
         let _ = std::fs::set_permissions(&perm_target, std::fs::Permissions::from_mode(0o755));
         let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn test_contains_unsafe_path_control_bidi_zw_and_unicode_tags() {
+        assert!(contains_unsafe_path_control_or_bidi(
+            "invoice_\u{202e}fdp.exe"
+        ));
+        assert!(contains_unsafe_path_control_or_bidi("dir/\u{e0041}tag"));
+        assert!(contains_unsafe_path_control_or_bidi("dir/\u{00ad}soft"));
+        assert!(contains_unsafe_path_control_or_bidi("dir/\u{2061}fn"));
+        assert!(contains_unsafe_path_control_or_bidi("dir/\u{fff9}inter"));
+        assert!(!contains_unsafe_path_control_or_bidi(
+            "safe/rapport_été 2026.pdf"
+        ));
+        assert_eq!(
+            validate_downloads_dir_path("/tmp/downloads\u{e0041}")
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
     }
 }
 
