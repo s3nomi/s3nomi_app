@@ -50,22 +50,29 @@ class S3nomiTestFixture {
   }
 
   static String? findBinary(String name) {
-    final envOverride = Platform.environment['${name.toUpperCase()}_BIN'];
-    if (envOverride != null &&
-        envOverride.isNotEmpty &&
-        File(envOverride).existsSync()) {
-      return File(envOverride).absolute.path;
+    final candidateNames = <String>[
+      name,
+      if (name == 'onboard') 's3nomi-onboard',
+    ];
+    for (final binName in candidateNames) {
+      final envOverride = Platform
+          .environment['${binName.toUpperCase().replaceAll('-', '_')}_BIN'];
+      if (envOverride != null &&
+          envOverride.isNotEmpty &&
+          File(envOverride).existsSync()) {
+        return File(envOverride).absolute.path;
+      }
     }
-    final s3nomiDir = Platform.environment['S3NOMI_DIR'];
-    final paths = [
-      if (s3nomiDir != null && s3nomiDir.isNotEmpty) ...[
-        '$s3nomiDir/target/release/$name',
-        '$s3nomiDir/target/debug/$name',
-      ],
-      '../s3nomi/target/release/$name',
-      '../s3nomi/target/debug/$name',
-      '../../s3nomi/target/release/$name',
-      '../../s3nomi/target/debug/$name',
+    final s3nomiDir = Platform.environment['S3NOMI_DIR']?.trim();
+    final baseDirs = (s3nomiDir != null && s3nomiDir.isNotEmpty)
+        ? <String>[s3nomiDir]
+        : const <String>['../s3nomi', '../../s3nomi'];
+    final paths = <String>[
+      for (final base in baseDirs)
+        for (final binName in candidateNames) ...[
+          '$base/target/release/$binName',
+          '$base/target/debug/$binName',
+        ],
     ];
     for (final p in paths) {
       if (File(p).existsSync()) {

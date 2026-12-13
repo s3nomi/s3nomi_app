@@ -256,7 +256,7 @@ jobs:
             build_cmd: "flutter build macos --release"
           - target: ios
             os: macos-latest
-            rust_targets: "aarch64-apple-ios"
+            rust_targets: "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
             build_cmd: "flutter build ios --release --no-codesign"
           - target: web
             os: ubuntu-latest
@@ -315,9 +315,65 @@ jobs:
           name: web-oob-wasm-pkg
           path: web/pkg-oob
 
+      - name: Set up Node.js for built web E2E smoke test
+        if: matrix.target == 'web'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Execute release smoke build (${{ matrix.target }})
         shell: bash
         run: ${{ matrix.build_cmd }}
+
+      - name: Verify Linux release self-test & headless bundle smoke suite
+        if: matrix.target == 'linux'
+        shell: bash
+        run: |
+          env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND ./build/linux/x64/release/bundle/s3nomi_app --s3nomi-self-test
+          ./tool/dev.sh linux-smoke
+
+      - name: Verify Android Gradle unit tests
+        if: matrix.target == 'apk'
+        shell: bash
+        run: (cd android && ./gradlew testDebugUnitTest)
+
+      - name: Verify macOS XCTest suite
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          flutter build macos --debug --config-only
+          xcodebuild test -workspace macos/Runner.xcworkspace -scheme Runner -configuration Debug CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify iOS Simulator XCTest suite
+        if: matrix.target == 'ios'
+        shell: bash
+        run: |
+          flutter build ios --simulator --debug --config-only
+          SIM_UDID="$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
+          devices = data.get("devices", {})
+          ios_runtimes = sorted([r for r in devices if "iOS" in r], reverse=True)
+          for rt in ios_runtimes:
+              for d in devices[rt]:
+                  if d.get("isAvailable", True) and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      raise SystemExit(0)
+          for rt in ios_runtimes:
+              for d in devices[rt]:
+                  if d.get("isAvailable", True):
+                      print(d["udid"])
+                      raise SystemExit(0)
+          raise SystemExit("No available iOS Simulator device found")
+          PY
+          )"
+          echo "Using iOS Simulator UDID: ${SIM_UDID}"
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "id=${SIM_UDID}" CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify Windows headless --s3nomi-self-test
+        if: matrix.target == 'windows'
+        shell: bash
+        run: ./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test
 
       - name: Verify Web COI Service Worker & WASM cap on Web release
         if: matrix.target == 'web'
@@ -329,3 +385,8 @@ jobs:
           grep -Eq "maximum:[[:space:]]*4096[^0-9]" build/web/pkg/rust_lib_s3nomi_app.js
           cmp -s web/pkg/rust_lib_s3nomi_app_bg.wasm build/web/pkg/rust_lib_s3nomi_app_bg.wasm
           cmp -s web/pkg-oob/s3nomi_oob_wasm_bg.wasm build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
+
+      - name: Execute real headless browser WASM E2E verification against build/web
+        if: matrix.target == 'web'
+        shell: bash
+        run: node test/web/browser_e2e_harness.mjs --root=build/web

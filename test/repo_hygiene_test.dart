@@ -1821,6 +1821,21 @@ void main() {
         isTrue,
         reason: 'release-smoke-builds (web) must download verified web-wasm-pkg artifact',
       );
+      expect(raw, contains('./tool/dev.sh linux-smoke'));
+      expect(raw, contains('./gradlew testDebugUnitTest'));
+      expect(
+        raw,
+        contains('xcodebuild test -workspace macos/Runner.xcworkspace'),
+      );
+      expect(
+        raw,
+        contains('xcodebuild test -workspace ios/Runner.xcworkspace'),
+      );
+      expect(raw, contains('s3nomi_app.exe --s3nomi-self-test'));
+      expect(
+        raw,
+        contains('node test/web/browser_e2e_harness.mjs --root=build/web'),
+      );
 
       final devScript = File('tool/dev.sh');
       expect(devScript.existsSync(), isTrue);
@@ -1830,6 +1845,12 @@ void main() {
         contains('from __future__ import annotations'),
         reason: 'tool/dev.sh Python helper must support macOS Python 3.9+',
       );
+      expect(devScriptRaw, contains('scan_rust_ignored_tests'));
+      expect(devScriptRaw, contains('scan_dart_skips'));
+      expect(devScriptRaw, contains('_is_allowed_dart_skip_expr'));
+      expect(devScriptRaw, contains('resolve_rust_test_floor'));
+      expect(devScriptRaw, contains('S3NOMI_APP_MIN_RUST_TESTS'));
+      expect(devScriptRaw, contains('S3NOMI_APP_MIN_DART_TESTS'));
       if (!Platform.isWindows) {
         expect(
           devScript.statSync().mode & 0x49,
@@ -1843,6 +1864,9 @@ void main() {
         for (final subcmd in const <String>[
           'quick',
           'rust',
+          'linux-smoke',
+          'web-e2e',
+          'live-daemon',
           'codegen',
           'wasm',
           'verify-web-pkg',
@@ -1852,6 +1876,22 @@ void main() {
         ]) {
           expect(helpOut, contains(subcmd));
         }
+
+        final failClosedLiveRes = await Process.run(
+          './tool/dev.sh',
+          const <String>['live-daemon'],
+          environment: <String, String>{
+            ...Platform.environment,
+            'S3NOMI_DIR': '/nonexistent/s3nomi',
+            'S3NOMI_BIN': '/nonexistent/s3nomi/bin/s3nomi',
+            'ONBOARD_BIN': '/nonexistent/s3nomi/bin/onboard',
+          },
+        );
+        expect(
+          failClosedLiveRes.exitCode,
+          isNot(equals(0)),
+          reason: 'tool/dev.sh live-daemon must fail closed when binaries are missing',
+        );
 
         final noArgRes = await Process.run('./tool/dev.sh', const <String>[]);
         expect(noArgRes.exitCode, equals(2));
@@ -3020,6 +3060,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         'lib/src/utils/web/web_staging_fs.dart',
         'test/support/s3_mock_engine.dart',
         'test/support/s3_mock_server.dart',
+        'test/support/s3_wire_contract_suite.dart',
         'test/support/async_pump.dart',
         'test/support/s3nomi_fixture.dart',
         'test/support/web_fsa_mock_verifier.dart',

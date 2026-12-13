@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 
+import 'support/s3_wire_contract_suite.dart';
 import 'test_helpers/s3nomi_fixture.dart';
 import 'test_helpers/test_rust_lib.dart';
 
@@ -1196,5 +1197,19 @@ void main() {
       );
       expect(File(recoveredPath).readAsBytesSync(), equals(expectedPlain));
     });
+
+    runSharedS3nomiWireContractSuite(
+      () async => S3WireContractTarget(
+        endpoint: fixture.credentials.endpoint,
+        accessKey: fixture.credentials.accessKey,
+        secretKey: fixture.credentials.secretKey,
+        tenant: fixture.credentials.tenant,
+        bucket: fixture.credentials.bucket,
+        metricsToken: _kLiveMetricsToken,
+        isLiveDaemon: true,
+        triggerImmediateBatchFlush: fixture.triggerImmediateBatchFlush,
+      ),
+      suiteLabel: 'Dual-Target Wire Contract Differential Audit (Live s3nomi)',
+    );
   });
 }

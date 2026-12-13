@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -17,6 +18,7 @@ class S3MockStoredObject {
   final int fileLength;
   final bool standalone;
   final String? etagOverride;
+  final String lastModifiedIso8601;
 
   const S3MockStoredObject({
     required this.key,
@@ -27,6 +29,7 @@ class S3MockStoredObject {
     int? fileLength,
     this.standalone = false,
     this.etagOverride,
+    this.lastModifiedIso8601 = '2026-10-11T00:00:00.000Z',
   }) : fileLength = fileLength ?? size;
 
   String get etag => etagOverride ?? 'etag-${key.hashCode.abs()}';
@@ -39,6 +42,7 @@ class S3MockStoredObject {
     int? fileLength,
     bool? standalone,
     String? etagOverride,
+    String? lastModifiedIso8601,
   }) {
     return S3MockStoredObject(
       key: key,
@@ -49,6 +53,7 @@ class S3MockStoredObject {
       fileLength: fileLength ?? this.fileLength,
       standalone: standalone ?? this.standalone,
       etagOverride: etagOverride ?? this.etagOverride,
+      lastModifiedIso8601: lastModifiedIso8601 ?? this.lastModifiedIso8601,
     );
   }
 }
@@ -109,6 +114,7 @@ class S3MockEngine {
   bool _initialAutoCommitSpooledOnManifest;
   bool _initialSyncCommitTimeoutMode;
   bool _initialTimeoutPresetServer;
+  bool _initialEnforceZeroKnowledge;
 
   final Map<String, Map<String, S3MockStoredObject>> buckets =
       <String, Map<String, S3MockStoredObject>>{};
@@ -137,6 +143,7 @@ class S3MockEngine {
   bool autoCommitSpooledOnManifest;
   bool syncCommitTimeoutMode;
   bool timeoutPresetServer;
+  bool enforceZeroKnowledgeInspection;
   int putDelayMs = 0;
   int defaultPutBatchOffset = 0;
   int? listPageSize;
@@ -159,15 +166,18 @@ class S3MockEngine {
     bool autoCommitSpooledOnManifest = false,
     bool syncCommitTimeoutMode = false,
     bool timeoutPresetServer = false,
+    bool enforceZeroKnowledgeInspection = false,
   }) : defaultEnvelopeBytes = defaultEnvelopeBytes ?? Uint8List(0),
        _initialVerifySigV4 = verifySigV4,
        _initialAutoCommitSpooledOnManifest = autoCommitSpooledOnManifest,
        _initialSyncCommitTimeoutMode = syncCommitTimeoutMode,
        _initialTimeoutPresetServer = timeoutPresetServer,
+       _initialEnforceZeroKnowledge = enforceZeroKnowledgeInspection,
        verifySigV4 = verifySigV4,
        autoCommitSpooledOnManifest = autoCommitSpooledOnManifest,
        syncCommitTimeoutMode = syncCommitTimeoutMode,
-       timeoutPresetServer = timeoutPresetServer {
+       timeoutPresetServer = timeoutPresetServer,
+       enforceZeroKnowledgeInspection = enforceZeroKnowledgeInspection {
     _initialPersistentBuckets.addAll(initialPersistentBuckets);
     _initialExtraListedBuckets.addAll(initialExtraListedBuckets);
     reset();
@@ -202,6 +212,7 @@ class S3MockEngine {
     autoCommitSpooledOnManifest = _initialAutoCommitSpooledOnManifest;
     syncCommitTimeoutMode = _initialSyncCommitTimeoutMode;
     timeoutPresetServer = _initialTimeoutPresetServer;
+    enforceZeroKnowledgeInspection = _initialEnforceZeroKnowledge;
     putDelayMs = 0;
     defaultPutBatchOffset = 0;
     listPageSize = null;
@@ -247,11 +258,14 @@ class S3MockEngine {
     final allowHeaders = (reqHeaders != null && reqHeaders.isNotEmpty)
         ? '$reqHeaders, authorization, cache-control, pragma, x-amz-date, '
               'x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, '
-              'x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, range, if-match, if-none-match, '
-              'if-range, content-type'
+              'x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, x-amz-meta-standalone, '
+              'x-amz-copy-source, x-amz-metadata-directive, x-amz-copy-source-if-match, '
+              'range, if-match, if-none-match, if-range, content-type'
         : 'authorization, cache-control, pragma, x-amz-date, x-amz-content-sha256, '
               'x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-s3nomi-sync, '
-              'x-amz-meta-sync, x-s3nomi-standalone, range, if-match, if-none-match, if-range, content-type';
+              'x-amz-meta-sync, x-s3nomi-standalone, x-amz-meta-standalone, '
+              'x-amz-copy-source, x-amz-metadata-directive, x-amz-copy-source-if-match, '
+              'range, if-match, if-none-match, if-range, content-type';
     req.response.headers
       ..set('Access-Control-Allow-Origin', '*')
       ..set(
@@ -277,19 +291,20 @@ class S3MockEngine {
 
   static String canonicalizeQuery(String rawQuery) {
     if (rawQuery.isEmpty) return '';
-    final parts = rawQuery.split('&').where((p) => p.isNotEmpty).toList();
-    parts.sort((a, b) {
+    final normalized = <String>[
+      for (final p in rawQuery.split('&'))
+        if (p.isNotEmpty) p.contains('=') ? p : '$p=',
+    ];
+    normalized.sort((a, b) {
       final eqA = a.indexOf('=');
       final eqB = b.indexOf('=');
-      final kA = eqA >= 0 ? a.substring(0, eqA) : a;
-      final kB = eqB >= 0 ? b.substring(0, eqB) : b;
+      final kA = a.substring(0, eqA);
+      final kB = b.substring(0, eqB);
       final cmp = kA.compareTo(kB);
       if (cmp != 0) return cmp;
-      final vA = eqA >= 0 ? a.substring(eqA + 1) : '';
-      final vB = eqB >= 0 ? b.substring(eqB + 1) : '';
-      return vA.compareTo(vB);
+      return a.substring(eqA + 1).compareTo(b.substring(eqB + 1));
     });
-    return parts.join('&');
+    return normalized.join('&');
   }
 
   static S3SigV4AuthStatus verifyRequestSigV4({
@@ -330,7 +345,8 @@ class S3MockEngine {
     final signedHeaderNames = signedHeadersRaw.split(';');
     final canonicalHeadersBuf = StringBuffer();
     for (final hName in signedHeaderNames) {
-      final val = (req.headers.value(hName) ?? '').trim();
+      final vals = req.headers[hName];
+      final val = vals == null ? '' : vals.map((v) => v.trim()).join(',');
       canonicalHeadersBuf.write('$hName:$val\n');
     }
 
@@ -417,7 +433,17 @@ class S3MockEngine {
           _initialTimeoutPresetServer =
               payload['timeoutPresetServer'] as bool? ?? false;
         }
+        if (payload.containsKey('enforceZeroKnowledgeInspection')) {
+          _initialEnforceZeroKnowledge =
+              payload['enforceZeroKnowledgeInspection'] as bool? ?? false;
+        }
         reset();
+        return const <String, Object?>{'ok': true};
+
+      case 'set_enforce_zero_knowledge':
+        final enabled = payload['enabled'] as bool? ?? false;
+        _initialEnforceZeroKnowledge = enabled;
+        enforceZeroKnowledgeInspection = enabled;
         return const <String, Object?>{'ok': true};
 
       case 'register_key':
@@ -593,6 +619,27 @@ class S3MockEngine {
           }
         }
         return const <String, Object?>{'ok': true};
+
+      case 'commit_spooled':
+        final targetBucket = (payload['bucket'] as String?)?.trim();
+        var committedCount = 0;
+        for (final bucketEntry in buckets.entries) {
+          if (targetBucket != null &&
+              targetBucket.isNotEmpty &&
+              bucketEntry.key != targetBucket) {
+            continue;
+          }
+          for (final objEntry in bucketEntry.value.entries.toList()) {
+            final obj = objEntry.value;
+            if (obj.dataMap.isEmpty || obj.dataMap == 'spooled') {
+              bucketEntry.value[objEntry.key] = obj.copyWith(
+                dataMap: _buildCommittedDatamap(bucketEntry.key, obj.key),
+              );
+              committedCount++;
+            }
+          }
+        }
+        return <String, Object?>{'ok': true, 'committed': committedCount};
 
       case 'set_persistent_buckets':
         final rawBuckets = payload['buckets'];
@@ -945,6 +992,18 @@ class S3MockEngine {
         return;
       }
 
+      if (req.method == 'POST' &&
+          key.isEmpty &&
+          req.uri.queryParameters.containsKey('delete')) {
+        await _sendS3ErrorXml(
+          req,
+          501,
+          'NotImplemented',
+          'Batch DeleteObjects is not implemented; delete objects individually via DELETE /{bucket}/{key}',
+        );
+        return;
+      }
+
       if (req.method == 'GET' && key.isEmpty) {
         if (req.uri.queryParameters.containsKey('uploads')) {
           await _handleListMultipartUploads(req, bucket);
@@ -987,12 +1046,31 @@ class S3MockEngine {
           await Future<void>.delayed(Duration(milliseconds: putDelayMs));
         }
         final uploadId = req.uri.queryParameters['uploadId']!;
+        final parts = multipartUploads[uploadId];
+        if (parts == null) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
+        }
         final partNum =
             int.tryParse(req.uri.queryParameters['partNumber'] ?? '0') ?? 0;
-        multipartUploads.putIfAbsent(
-          uploadId,
-          () => <int, Uint8List>{},
-        )[partNum] = bodyBytes;
+        if (enforceZeroKnowledgeInspection &&
+            !key.endsWith('/') &&
+            partNum == 1 &&
+            !_isZeroKnowledgePayloadValid(bodyBytes)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Zero-knowledge enforcement: unencrypted or low-entropy upload part rejected',
+          );
+          return;
+        }
+        parts[partNum] = bodyBytes;
         req.response.statusCode = 200;
         req.response.headers.set('etag', '"part-etag-$partNum"');
         await req.response.close();
@@ -1003,15 +1081,96 @@ class S3MockEngine {
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploadId')) {
         final uploadId = req.uri.queryParameters['uploadId']!;
-        final removedMeta = multipartUploadMeta.remove(uploadId);
-        final partsMap =
-            multipartUploads.remove(uploadId) ?? const <int, Uint8List>{};
-        final sortedNums = partsMap.keys.toList()..sort();
+        if (!multipartUploads.containsKey(uploadId)) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
+        }
+        final partsMap = multipartUploads[uploadId]!;
+        final reqXml = utf8.decode(bodyBytes, allowMalformed: true);
+        final partBlocks = RegExp(r'<Part>([\s\S]*?)</Part>')
+            .allMatches(reqXml)
+            .toList();
+        final requestedParts = <int>[];
+        if (partBlocks.isNotEmpty) {
+          for (final blockMatch in partBlocks) {
+            final block = blockMatch.group(1)!;
+            final pnMatch = RegExp(r'<PartNumber>\s*(\d+)\s*</PartNumber>')
+                .firstMatch(block);
+            final etagMatch = RegExp(r'<ETag>([\s\S]*?)</ETag>')
+                .firstMatch(block);
+            if (pnMatch == null || etagMatch == null) {
+              await _sendS3ErrorXml(
+                req,
+                400,
+                'MalformedXML',
+                'The XML you provided was not well-formed or did not validate against our published schema.',
+              );
+              return;
+            }
+            final pn = int.parse(pnMatch.group(1)!);
+            var submittedEtag = _xmlUnescape(etagMatch.group(1)!).trim();
+            if (submittedEtag.startsWith('"') &&
+                submittedEtag.endsWith('"') &&
+                submittedEtag.length >= 2) {
+              submittedEtag = submittedEtag.substring(
+                1,
+                submittedEtag.length - 1,
+              );
+            }
+            if (!partsMap.containsKey(pn) || submittedEtag != 'part-etag-$pn') {
+              await _sendS3ErrorXml(
+                req,
+                400,
+                'InvalidPart',
+                'One or more of the specified parts could not be found, or the specified entity tag might not have matched.',
+              );
+              return;
+            }
+            requestedParts.add(pn);
+          }
+        } else {
+          for (final m in RegExp(
+            r'<PartNumber>\s*(\d+)\s*</PartNumber>',
+          ).allMatches(reqXml)) {
+            requestedParts.add(int.parse(m.group(1)!));
+          }
+        }
+        final partNumsToAssemble = requestedParts.isNotEmpty
+            ? requestedParts
+            : (partsMap.keys.toList()..sort());
         final assembledBuilder = BytesBuilder(copy: false);
-        for (final pn in sortedNums) {
-          assembledBuilder.add(partsMap[pn]!);
+        for (final pn in partNumsToAssemble) {
+          final chunk = partsMap[pn];
+          if (chunk == null) {
+            await _sendS3ErrorXml(
+              req,
+              400,
+              'InvalidPart',
+              'One or more of the specified parts could not be found.',
+            );
+            return;
+          }
+          assembledBuilder.add(chunk);
         }
         final assembled = assembledBuilder.takeBytes();
+        if (enforceZeroKnowledgeInspection &&
+            !key.endsWith('/') &&
+            !_isZeroKnowledgePayloadValid(assembled)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Zero-knowledge enforcement: assembled multipart payload appears unencrypted or low-entropy',
+          );
+          return;
+        }
+        final removedMeta = multipartUploadMeta.remove(uploadId);
+        multipartUploads.remove(uploadId);
         final isStandalone =
             !key.endsWith('/') &&
             ((removedMeta?.standalone ?? false) ||
@@ -1028,6 +1187,7 @@ class S3MockEngine {
           batchOffset: isStandalone ? 0 : defaultPutBatchOffset,
           fileLength: assembled.length,
           standalone: isStandalone,
+          lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
         );
         buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
             stored;
@@ -1392,7 +1552,8 @@ class S3MockEngine {
 
     if (req.method == 'GET' && segments.length == 2) {
       final filterBucket = (req.uri.queryParameters['bucket'] ?? '').trim();
-      final filterKey = req.uri.queryParameters['key'];
+      final rawFilterKey = req.uri.queryParameters['key'];
+      final filterKey = rawFilterKey?.replaceAll(RegExp(r'^/+'), '');
       final active = shares.values
           .where((s) {
             final expired = s.expiresAtMs != null && nowMs >= s.expiresAtMs!;
@@ -1801,22 +1962,200 @@ class S3MockEngine {
     await req.response.close();
   }
 
+  Future<void> _sendS3ErrorXml(
+    HttpRequest req,
+    int statusCode,
+    String code,
+    String message,
+  ) async {
+    req.response.statusCode = statusCode;
+    req.response.headers.contentType = ContentType('application', 'xml');
+    req.response.write(
+      '<Error>'
+      '<Code>${xmlEscape(code)}</Code>'
+      '<Message>${xmlEscape(message)}</Message>'
+      '</Error>',
+    );
+    await req.response.close();
+  }
+
+  static double _shannonEntropy(List<int> bytes) {
+    if (bytes.isEmpty) return 0.0;
+    final counts = List<int>.filled(256, 0);
+    for (final b in bytes) {
+      counts[b & 0xFF]++;
+    }
+    var entropy = 0.0;
+    final inv = 1.0 / bytes.length;
+    final ln2 = math.ln2;
+    for (final c in counts) {
+      if (c > 0) {
+        final p = c * inv;
+        entropy -= p * (math.log(p) / ln2);
+      }
+    }
+    return entropy;
+  }
+
+  static bool _startsWithAsciiBytes(Uint8List bytes, String ascii) {
+    if (bytes.length < ascii.length) return false;
+    for (var i = 0; i < ascii.length; i++) {
+      if (bytes[i] != ascii.codeUnitAt(i)) return false;
+    }
+    return true;
+  }
+
+  static bool _startsWithBytes(Uint8List bytes, List<int> prefix) {
+    if (bytes.length < prefix.length) return false;
+    for (var i = 0; i < prefix.length; i++) {
+      if (bytes[i] != prefix[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _hasWhatwgBinaryBytes(List<int> slice) {
+    final limit = slice.length < 3072 ? slice.length : 3072;
+    final start =
+        _startsWithBytes(
+          slice is Uint8List ? slice : Uint8List.fromList(slice),
+          const <int>[0xEF, 0xBB, 0xBF],
+        )
+        ? 3
+        : 0;
+    for (var i = start; i < limit; i++) {
+      final b = slice[i];
+      if (b <= 0x08 ||
+          b == 0x0B ||
+          (b >= 0x0E && b <= 0x1A) ||
+          (b >= 0x1C && b <= 0x1F)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static String _xmlUnescape(String input) {
+    return input
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&amp;', '&');
+  }
+
+  static const int _kMaxInspectionBytes = 262144;
+
+  static bool _isZeroKnowledgePayloadValid(Uint8List rawBytes) {
+    final bytes = rawBytes.length > _kMaxInspectionBytes
+        ? Uint8List.sublistView(rawBytes, 0, _kMaxInspectionBytes)
+        : rawBytes;
+    if (bytes.length < 10) return false;
+    // Reject known unencrypted container, archive, executable, image, and markup headers.
+    const asciiPrefixes = <String>[
+      '%PDF-',
+      'PK\x03\x04',
+      'PK\x05\x06',
+      'SQLite format 3\x00',
+      'GIF87a',
+      'GIF89a',
+      'RIFF',
+      'OggS',
+      'fLaC',
+      'BZh',
+      'Rar!',
+      '<?xml',
+      '<!DOCTYPE',
+      '<!doctype',
+      '<html',
+      '<HTML',
+      '-----BEGIN ',
+      '{"',
+      '[{"',
+    ];
+    for (final p in asciiPrefixes) {
+      if (_startsWithAsciiBytes(bytes, p)) return false;
+    }
+    const binaryPrefixes = <List<int>>[
+      <int>[0x7F, 0x45, 0x4C, 0x46], // ELF
+      <int>[0x00, 0x61, 0x73, 0x6D], // WASM
+      <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], // PNG
+      <int>[0xFF, 0xD8, 0xFF], // JPEG
+      <int>[0x1F, 0x8B, 0x08], // gzip
+      <int>[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], // 7z
+    ];
+    for (final p in binaryPrefixes) {
+      if (_startsWithBytes(bytes, p)) return false;
+    }
+
+    // Small (< 256 B) printable ASCII buffers are plaintext.
+    if (bytes.length < 256) {
+      final allAsciiText = bytes.every(
+        (b) => (b >= 0x20 && b <= 0x7E) || b == 0x09 || b == 0x0A || b == 0x0D,
+      );
+      if (allAsciiText) return false;
+    }
+
+    // Guard 512-byte skipped header (>= 768 B) against plaintext header stuffing.
+    if (bytes.length >= 768) {
+      final prefix = bytes.sublist(0, 512);
+      var validUtf8Prefix = false;
+      try {
+        utf8.decode(prefix, allowMalformed: false);
+        validUtf8Prefix = true;
+      } on FormatException {
+        validUtf8Prefix = false;
+      }
+      final prefixIsText =
+          !_startsWithAsciiBytes(bytes, 'Salted__') &&
+          !_hasWhatwgBinaryBytes(prefix) &&
+          validUtf8Prefix;
+      final prefixLowEntropy =
+          bytes.length < 2048 && _shannonEntropy(prefix) < 5.0;
+      if (prefixIsText || prefixLowEntropy) return false;
+    }
+
+    final evalSlice = bytes.length < 768 ? bytes : bytes.sublist(512);
+    final evalLen = evalSlice.length;
+    const baseThreshold = 7.9;
+    final double effectiveThreshold;
+    if (evalLen < 256) {
+      final scaled = (math.log(evalLen) / math.ln2) * 0.82;
+      effectiveThreshold = scaled < baseThreshold ? scaled : baseThreshold;
+    } else if (evalLen < 512) {
+      effectiveThreshold = 6.6;
+    } else if (evalLen < 1024) {
+      effectiveThreshold = 7.1;
+    } else if (evalLen < 2048) {
+      effectiveThreshold = 7.5;
+    } else if (evalLen < 4096) {
+      effectiveThreshold = 7.75;
+    } else if (evalLen < 8192) {
+      effectiveThreshold = 7.85;
+    } else {
+      effectiveThreshold = baseThreshold;
+    }
+    return _shannonEntropy(evalSlice) >= effectiveThreshold;
+  }
+
   Future<void> _handleListObjectsV2(HttpRequest req, String bucket) async {
     final bucketMap = buckets[bucket];
     final timeoutSpooled = spooledSyncKeysByBucket[bucket];
     if (bucketMap == null &&
         (timeoutSpooled == null || timeoutSpooled.isEmpty)) {
-      req.response.statusCode = 404;
-      req.response.headers.contentType = ContentType('application', 'xml');
-      req.response.write(
-        '<Error><Code>NoSuchBucket</Code>'
-        '<Message>The specified bucket does not exist</Message></Error>',
+      await _sendS3ErrorXml(
+        req,
+        404,
+        'NoSuchBucket',
+        'The specified bucket does not exist',
       );
-      await req.response.close();
       return;
     }
 
     final prefix = req.uri.queryParameters['prefix'] ?? '';
+    final delimiter = req.uri.queryParameters['delimiter'] ?? '';
+    final maxKeysParam = int.tryParse(
+      req.uri.queryParameters['max-keys'] ?? '',
+    );
     final matching = <S3MockStoredObject>[
       if (bucketMap != null)
         for (final o in bucketMap.values)
@@ -1832,34 +2171,85 @@ class S3MockEngine {
               dataMap: 'spooled',
               etagOverride: 'spooled-etag',
             ),
-    ];
+    ]..sort((a, b) => a.key.compareTo(b.key));
+
+    // Partition into Contents and CommonPrefixes when delimiter is requested, preserving lexicographic order.
+    final contentsList = <S3MockStoredObject>[];
+    final commonPrefixes = <String>[];
+    final seenCommonPrefixes = <String>{};
+    if (delimiter.isEmpty) {
+      contentsList.addAll(matching);
+    } else {
+      for (final o in matching) {
+        final rest = o.key.substring(prefix.length);
+        final idx = rest.indexOf(delimiter);
+        if (idx >= 0) {
+          final cp = prefix + rest.substring(0, idx + delimiter.length);
+          if (seenCommonPrefixes.add(cp)) {
+            commonPrefixes.add(cp);
+          }
+        } else {
+          contentsList.add(o);
+        }
+      }
+      commonPrefixes.sort();
+    }
+
+    // Interleave Contents and CommonPrefixes in unified lexicographic cursor space.
+    final entries = <({String sortKey, S3MockStoredObject? obj, String? cp})>[
+      for (final o in contentsList) (sortKey: o.key, obj: o, cp: null),
+      for (final cp in commonPrefixes) (sortKey: cp, obj: null, cp: cp),
+    ]..sort((a, b) => a.sortKey.compareTo(b.sortKey));
 
     int startIndex = 0;
     final token = req.uri.queryParameters['continuation-token'];
     if (token != null && token.startsWith('tok-offset-')) {
       startIndex = int.tryParse(token.substring('tok-offset-'.length)) ?? 0;
     }
-    final maxPerPage = listPageSize ?? matching.length;
-    final endIndex = (startIndex + maxPerPage).clamp(0, matching.length);
-    final isTruncated = endIndex < matching.length;
+    final requestedMax = (maxKeysParam != null && maxKeysParam > 0)
+        ? maxKeysParam
+        : (listPageSize ?? (entries.isEmpty ? 1000 : entries.length));
+    final safeStart = startIndex.clamp(0, entries.length);
+    final endIndex = (safeStart + requestedMax).clamp(0, entries.length);
+    final isTruncated = endIndex < entries.length;
+    final pageSlice = entries.sublist(safeStart, endIndex);
 
     final sb = StringBuffer('<ListBucketResult>');
     sb.write('<Name>${xmlEscape(bucket)}</Name>');
+    sb.write('<Prefix>${xmlEscape(prefix)}</Prefix>');
+    if (delimiter.isNotEmpty) {
+      sb.write('<Delimiter>${xmlEscape(delimiter)}</Delimiter>');
+    }
+    sb.write('<KeyCount>${pageSlice.length}</KeyCount>');
+    sb.write('<MaxKeys>$requestedMax</MaxKeys>');
     sb.write('<IsTruncated>$isTruncated</IsTruncated>');
     if (isTruncated) {
       sb.write(
         '<NextContinuationToken>tok-offset-$endIndex</NextContinuationToken>',
       );
     }
-    for (int i = startIndex; i < endIndex; i++) {
-      final o = matching[i];
-      sb.write(
-        '<Contents>'
-        '<Key>${xmlEscape(o.key)}</Key>'
-        '<Size>${o.size}</Size>'
-        '<ETag>"${o.etag}"</ETag>'
-        '</Contents>',
-      );
+    for (final entry in pageSlice) {
+      final o = entry.obj;
+      if (o != null) {
+        sb.write(
+          '<Contents>'
+          '<Key>${xmlEscape(o.key)}</Key>'
+          '<LastModified>${xmlEscape(o.lastModifiedIso8601)}</LastModified>'
+          '<Size>${o.size}</Size>'
+          '<ETag>"${o.etag}"</ETag>'
+          '</Contents>',
+        );
+      }
+    }
+    for (final entry in pageSlice) {
+      final cp = entry.cp;
+      if (cp != null) {
+        sb.write(
+          '<CommonPrefixes>'
+          '<Prefix>${xmlEscape(cp)}</Prefix>'
+          '</CommonPrefixes>',
+        );
+      }
     }
     sb.write('</ListBucketResult>');
     req.response.statusCode = 200;
@@ -1877,6 +2267,134 @@ class S3MockEngine {
     if (putDelayMs > 0) {
       await Future<void>.delayed(Duration(milliseconds: putDelayMs));
     }
+
+    final rawCopySource = req.headers.value('x-amz-copy-source');
+    if (rawCopySource != null && rawCopySource.trim().isNotEmpty) {
+      var trimmedSource = rawCopySource.trim();
+      final qIdx = trimmedSource.indexOf('?');
+      if (qIdx >= 0) {
+        trimmedSource = trimmedSource.substring(0, qIdx);
+      }
+      if (trimmedSource.startsWith('/')) {
+        trimmedSource = trimmedSource.substring(1);
+      }
+      final slashIdx = trimmedSource.indexOf('/');
+      if (slashIdx <= 0 || slashIdx == trimmedSource.length - 1) {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'InvalidArgument',
+          'Invalid x-amz-copy-source header',
+        );
+        return;
+      }
+      final String srcBucket;
+      final String srcKey;
+      try {
+        srcBucket = Uri.decodeComponent(trimmedSource.substring(0, slashIdx));
+        srcKey = trimmedSource
+            .substring(slashIdx + 1)
+            .split('/')
+            .map(Uri.decodeComponent)
+            .join('/');
+      } on FormatException {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'InvalidArgument',
+          'Invalid percent-encoding in x-amz-copy-source header',
+        );
+        return;
+      }
+      final srcBucketMap = buckets[srcBucket];
+      if (srcBucketMap == null) {
+        await _sendS3ErrorXml(
+          req,
+          404,
+          'NoSuchBucket',
+          'The specified source bucket does not exist',
+        );
+        return;
+      }
+      final srcObj = srcBucketMap[srcKey];
+      if (srcObj == null) {
+        await _sendS3ErrorXml(
+          req,
+          404,
+          'NoSuchKey',
+          'The specified source key does not exist',
+        );
+        return;
+      }
+      final copyIfMatch = req.headers
+          .value('x-amz-copy-source-if-match')
+          ?.trim()
+          .replaceAll('"', '');
+      if (copyIfMatch != null &&
+          copyIfMatch.isNotEmpty &&
+          copyIfMatch != '*' &&
+          copyIfMatch != srcObj.etag) {
+        await _sendS3ErrorXml(
+          req,
+          412,
+          'PreconditionFailed',
+          'At least one of the pre-conditions you specified did not hold',
+        );
+        return;
+      }
+      final directive =
+          (req.headers.value('x-amz-metadata-directive') ?? 'COPY')
+              .toUpperCase();
+      final isStandalone =
+          !key.endsWith('/') &&
+          (directive == 'REPLACE'
+              ? _isStandaloneCommitRequested(req)
+              : (_isStandaloneCommitRequested(req) || srcObj.standalone));
+      final isSync = isStandalone || _isSyncCommitRequested(req);
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final copied = S3MockStoredObject(
+        key: key,
+        bytes: Uint8List.fromList(srcObj.bytes),
+        size: srcObj.size,
+        dataMap: isSync
+            ? _buildCommittedDatamap(bucket, key)
+            : (srcObj.dataMap == 'spooled' || directive == 'REPLACE'
+                  ? 'spooled'
+                  : srcObj.dataMap),
+        batchOffset: isStandalone ? 0 : srcObj.batchOffset,
+        fileLength: srcObj.fileLength,
+        standalone: isStandalone,
+        etagOverride: 'etag-copy-${++_reqCounter}',
+        lastModifiedIso8601: nowIso,
+      );
+      buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
+          copied;
+      req.response.statusCode = 200;
+      req.response.headers.contentType = ContentType('application', 'xml');
+      req.response.headers.set('etag', '"${copied.etag}"');
+      req.response.write(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<CopyObjectResult>'
+        '<LastModified>${xmlEscape(copied.lastModifiedIso8601)}</LastModified>'
+        '<ETag>"${copied.etag}"</ETag>'
+        '</CopyObjectResult>',
+      );
+      await req.response.close();
+      return;
+    }
+
+    if (enforceZeroKnowledgeInspection &&
+        !key.endsWith('/') &&
+        !_isZeroKnowledgePayloadValid(bodyBytes)) {
+      await _sendS3ErrorXml(
+        req,
+        403,
+        'AccessDenied',
+        'Zero-knowledge enforcement: unencrypted or low-entropy payload rejected',
+      );
+      return;
+    }
+
     final isVaultCanary = key == '.s3nomi-vault-canary.v3';
     final isStandalone =
         !isVaultCanary &&
@@ -1922,6 +2440,7 @@ class S3MockEngine {
         fileLength: 1024,
         standalone: isStandalone,
         etagOverride: 'mock-etag-hash-$_reqCounter',
+        lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
       );
       buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
           stored;
@@ -1947,6 +2466,7 @@ class S3MockEngine {
       batchOffset: isStandalone ? 0 : defaultPutBatchOffset,
       fileLength: bodyBytes.length,
       standalone: isStandalone,
+      lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
     );
     buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
         stored;
@@ -1992,14 +2512,31 @@ class S3MockEngine {
       return;
     }
 
-    final obj = buckets[bucket]?[key];
+    final bucketMap = buckets[bucket];
+    if (bucketMap == null) {
+      req.response.statusCode = 404;
+      await req.response.close();
+      return;
+    }
+    final obj = bucketMap[key];
     if (obj == null) {
       req.response.statusCode = 404;
       await req.response.close();
       return;
     }
+    final ifMatch = req.headers.value('if-match')?.trim().replaceAll('"', '');
+    if (ifMatch != null &&
+        ifMatch.isNotEmpty &&
+        ifMatch != '*' &&
+        ifMatch != obj.etag) {
+      req.response.statusCode = 412;
+      await req.response.close();
+      return;
+    }
+    final declaredLen = obj.bytes.isNotEmpty ? obj.bytes.length : obj.size;
     req.response.statusCode = 200;
     req.response.headers.set('etag', '"${obj.etag}"');
+    req.response.headers.set(HttpHeaders.contentLengthHeader, '$declaredLen');
     req.response.headers.set('accept-ranges', 'bytes');
     if (obj.dataMap.isNotEmpty && obj.dataMap != 'spooled') {
       req.response.headers.set('x-amz-meta-datamap', obj.dataMap);
@@ -2019,12 +2556,24 @@ class S3MockEngine {
     String key,
     S3MockFaultRule? truncationFault,
   ) async {
-    final obj = buckets[bucket]?[key];
+    final bucketMap = buckets[bucket];
+    if (bucketMap == null) {
+      await _sendS3ErrorXml(
+        req,
+        404,
+        'NoSuchBucket',
+        'The specified bucket does not exist',
+      );
+      return;
+    }
+    final obj = bucketMap[key];
     if (obj == null) {
-      req.response.statusCode = 404;
-      req.response.headers.contentType = ContentType('application', 'xml');
-      req.response.write('<Error><Code>NoSuchKey</Code></Error>');
-      await req.response.close();
+      await _sendS3ErrorXml(
+        req,
+        404,
+        'NoSuchKey',
+        'The specified key does not exist',
+      );
       return;
     }
 
@@ -2057,9 +2606,16 @@ class S3MockEngine {
 
     final objEtag = obj.etag;
     final ifMatch = req.headers.value('if-match')?.trim().replaceAll('"', '');
-    if (ifMatch != null && ifMatch.isNotEmpty && ifMatch != objEtag) {
-      req.response.statusCode = 412;
-      await req.response.close();
+    if (ifMatch != null &&
+        ifMatch.isNotEmpty &&
+        ifMatch != '*' &&
+        ifMatch != objEtag) {
+      await _sendS3ErrorXml(
+        req,
+        412,
+        'PreconditionFailed',
+        'At least one of the pre-conditions you specified did not hold',
+      );
       return;
     }
 
@@ -2092,9 +2648,13 @@ class S3MockEngine {
       final spec = rangeHdr.substring('bytes='.length);
       final dash = spec.indexOf('-');
       if (dash > 0) {
-        final start = int.tryParse(spec.substring(0, dash)) ?? 0;
-        final endRaw = int.tryParse(spec.substring(dash + 1));
-        if (payloadBytes.isEmpty || start >= payloadBytes.length) {
+        final start = int.tryParse(spec.substring(0, dash));
+        final endRawStr = spec.substring(dash + 1).trim();
+        final endRaw = endRawStr.isEmpty ? null : int.tryParse(endRawStr);
+        if (start == null ||
+            payloadBytes.isEmpty ||
+            start >= payloadBytes.length ||
+            (endRawStr.isNotEmpty && (endRaw == null || endRaw < start))) {
           req.response.statusCode = 416;
           req.response.headers.set(
             'content-range',

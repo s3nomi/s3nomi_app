@@ -1134,6 +1134,835 @@ def build_synthetic_wasm(
     )
 
 
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def strip_rust_comments_and_literals(src: str) -> str:
+    """Replaces Rust comments and string/char literals with spaces while preserving newlines and lifetimes."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+
+    def emit_masked(start: int, end: int) -> None:
+        for idx in range(start, end):
+            out.append("\n" if src[idx] == "\n" else " ")
+
+    while i < n:
+        ch = src[i]
+        # Line comment.
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            end = src.find("\n", i + 2)
+            end = n if end == -1 else end
+            emit_masked(i, end)
+            i = end
+            continue
+        # Nested block comment.
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if src[j] == "/" and j + 1 < n and src[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif src[j] == "*" and j + 1 < n and src[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            emit_masked(i, j)
+            i = j
+            continue
+
+        # Raw / byte-raw / c-raw string literals: r#"..."#, br#"..."#, cr#"..."#.
+        raw_prefix_len = 0
+        if (
+            ch in ("r", "b", "c")
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+        ):
+            if ch == "r":
+                raw_prefix_len = 1
+            elif i + 1 < n and src[i + 1] == "r":
+                raw_prefix_len = 2
+        if raw_prefix_len > 0:
+            j = i + raw_prefix_len
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                close = '"' + ("#" * hashes)
+                end_idx = src.find(close, j + 1)
+                end_pos = n if end_idx == -1 else end_idx + len(close)
+                emit_masked(i, end_pos)
+                i = end_pos
+                continue
+
+        # Byte or C string literal (`b"..."`, `c"..."`) or regular string literal (`"..."`).
+        str_start = -1
+        if (
+            ch in ("b", "c")
+            and i + 1 < n
+            and src[i + 1] == '"'
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+        ):
+            str_start = i + 1
+        elif ch == '"':
+            str_start = i
+        if str_start != -1:
+            j = str_start + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            emit_masked(i, j)
+            i = j
+            continue
+
+        # Byte char literal (`b'a'`, `b'\x..'`) or char literal (`'a'`, `'\u{...}'`), avoiding lifetimes like `'a`.
+        char_tick = -1
+        if (
+            ch == "b"
+            and i + 1 < n
+            and src[i + 1] == "'"
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+        ):
+            char_tick = i + 1
+        elif ch == "'":
+            char_tick = i
+        if char_tick != -1:
+            if char_tick + 1 < n and src[char_tick + 1] == "\\":
+                j = char_tick + 3
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    j += 1
+                emit_masked(i, j)
+                i = j
+                continue
+            if (
+                char_tick + 2 < n
+                and src[char_tick + 1] != "'"
+                and src[char_tick + 1] != "\n"
+                and src[char_tick + 2] == "'"
+            ):
+                emit_masked(i, char_tick + 3)
+                i = char_tick + 3
+                continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def scan_rust_ignored_tests(repo_root: Path) -> list[str]:
+    """Scans hand-written Rust sources under `rust/` for forbidden `#[ignore]` test attributes."""
+    rust_root = repo_root / "rust"
+    if not rust_root.is_dir():
+        return []
+    excluded_prefixes = (
+        "rust/patches/",
+        "rust/s3nomi_inspection/fallback/",
+    )
+    excluded_exact = {
+        "rust/src/frb_generated.rs",
+    }
+    target_dir_env = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    custom_target_rel = ""
+    if target_dir_env:
+        cand = Path(target_dir_env)
+        if not cand.is_absolute():
+            cand = (rust_root / cand).resolve()
+        try:
+            custom_target_rel = cand.relative_to(repo_root).as_posix().rstrip("/") + "/"
+        except ValueError:
+            custom_target_rel = ""
+
+    violations: list[str] = []
+    for rs_path in sorted(rust_root.rglob("*.rs")):
+        rel = normalize_rel_posix(rs_path.relative_to(repo_root).as_posix())
+        if rel in excluded_exact or any(rel.startswith(p) for p in excluded_prefixes):
+            continue
+        rel_parts = Path(rel).parts
+        if "target" in rel_parts or (custom_target_rel and rel.startswith(custom_target_rel)):
+            continue
+        src = rs_path.read_text(encoding="utf-8", errors="replace")
+        cleaned = strip_rust_comments_and_literals(src)
+        n = len(cleaned)
+        i = 0
+        while i < n:
+            if cleaned[i] == "#":
+                j = i + 1
+                while j < n and cleaned[j].isspace():
+                    j += 1
+                if j < n and cleaned[j] == "[":
+                    depth = 1
+                    k = j + 1
+                    while k < n and depth > 0:
+                        if cleaned[k] == "[":
+                            depth += 1
+                        elif cleaned[k] == "]":
+                            depth -= 1
+                        k += 1
+                    body = cleaned[j + 1 : k - 1].strip() if depth == 0 else ""
+                    if not (
+                        body.startswith("frb(")
+                        or body.startswith("frb ")
+                        or body.startswith("flutter_rust_bridge::frb(")
+                    ):
+                        is_direct_ignore = bool(
+                            re.match(r"^(?:[A-Za-z_][A-Za-z0-9_:]*::)?ignore(?:\s*=|\s*$|\s*\()", body)
+                        )
+                        is_cfg_attr_ignore = bool(
+                            body.startswith("cfg_attr")
+                            and re.search(r"(?:^|[,\(\s:])ignore\b", body)
+                        )
+                        if is_direct_ignore or is_cfg_attr_ignore:
+                            line_no = cleaned.count("\n", 0, i) + 1
+                            violations.append(
+                                f"{rel}:{line_no}: forbidden Rust `#[{body}]` attribute"
+                            )
+                    i = k
+                    continue
+            i += 1
+    return violations
+
+
+def _consume_dart_string_literal(src: str, start: int) -> int:
+    """If a Dart string literal starts at `start`, returns index after closing quote; else -1."""
+    n = len(src)
+    if start >= n:
+        return -1
+    is_raw = False
+    quote_start = start
+    if (
+        src[start] == "r"
+        and start + 1 < n
+        and src[start + 1] in ("'", '"')
+        and (start == 0 or not (src[start - 1].isalnum() or src[start - 1] in "_$"))
+    ):
+        is_raw = True
+        quote_start = start + 1
+    if quote_start >= n or src[quote_start] not in ("'", '"'):
+        return -1
+    quote = (
+        src[quote_start : quote_start + 3]
+        if src[quote_start : quote_start + 3] in ("'''", '"""')
+        else src[quote_start]
+    )
+    i = quote_start + len(quote)
+    while i < n:
+        if not is_raw and src[i] == "\\":
+            i += 2
+            continue
+        if src.startswith(quote, i):
+            return i + len(quote)
+        i += 1
+    return n
+
+
+def _strip_dart_comments_preserving_strings(src: str) -> str:
+    """Strips Dart `//` and nested `/* ... */` comments outside raw and non-raw strings."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if src[j] == "/" and j + 1 < n and src[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif src[j] == "*" and j + 1 < n and src[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    if src[j] == "\n":
+                        out.append("\n")
+                    j += 1
+            out.append(" ")
+            i = j
+            continue
+        end_str = _consume_dart_string_literal(src, i)
+        if end_str != -1:
+            out.append(src[i:end_str])
+            i = end_str
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _unwrap_matching_outer_parens(expr: str) -> str:
+    s = expr.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        matched_end = -1
+        i = 0
+        n = len(s)
+        while i < n:
+            end_str = _consume_dart_string_literal(s, i)
+            if end_str != -1:
+                i = end_str
+                continue
+            if s[i] == "(":
+                depth += 1
+            elif s[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    matched_end = i
+                    break
+            i += 1
+        if matched_end == n - 1:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _mask_dart_strings_for_skip_check(expr: str) -> str:
+    """Replaces Dart string literals in `expr` with `"__STR__"` while preserving structure."""
+    out: list[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        end_str = _consume_dart_string_literal(expr, i)
+        if end_str != -1:
+            out.append('"__STR__"')
+            i = end_str
+            continue
+        out.append(expr[i])
+        i += 1
+    return "".join(out)
+
+
+def _split_top_level_dart_ternary(masked_expr: str) -> tuple[str, str, str] | None:
+    """Splits `cond ? branch_a : branch_b` at nesting depth 0, ignoring `??`."""
+    n = len(masked_expr)
+    p_depth = 0
+    b_depth = 0
+    c_depth = 0
+    q_idx = -1
+    i = 0
+    while i < n:
+        ch = masked_expr[i]
+        if ch == '"':
+            end_q = masked_expr.find('"', i + 1)
+            i = n if end_q == -1 else end_q + 1
+            continue
+        if ch == "(":
+            p_depth += 1
+        elif ch == ")":
+            p_depth = max(0, p_depth - 1)
+        elif ch == "[":
+            b_depth += 1
+        elif ch == "]":
+            b_depth = max(0, b_depth - 1)
+        elif ch == "{":
+            c_depth += 1
+        elif ch == "}":
+            c_depth = max(0, c_depth - 1)
+        elif ch == "?" and p_depth == 0 and b_depth == 0 and c_depth == 0:
+            if (i + 1 < n and masked_expr[i + 1] == "?") or (i > 0 and masked_expr[i - 1] == "?"):
+                i += 1
+                continue
+            q_idx = i
+            break
+        i += 1
+    if q_idx == -1:
+        return None
+
+    q_nesting = 0
+    p_depth = 0
+    b_depth = 0
+    c_depth = 0
+    i = q_idx + 1
+    while i < n:
+        ch = masked_expr[i]
+        if ch == '"':
+            end_q = masked_expr.find('"', i + 1)
+            i = n if end_q == -1 else end_q + 1
+            continue
+        if ch == "(":
+            p_depth += 1
+        elif ch == ")":
+            p_depth = max(0, p_depth - 1)
+        elif ch == "[":
+            b_depth += 1
+        elif ch == "]":
+            b_depth = max(0, b_depth - 1)
+        elif ch == "{":
+            c_depth += 1
+        elif ch == "}":
+            c_depth = max(0, c_depth - 1)
+        elif p_depth == 0 and b_depth == 0 and c_depth == 0:
+            if ch == "?":
+                if not ((i + 1 < n and masked_expr[i + 1] == "?") or (i > 0 and masked_expr[i - 1] == "?")):
+                    q_nesting += 1
+            elif ch == ":":
+                if q_nesting == 0:
+                    return (
+                        masked_expr[:q_idx].strip(),
+                        masked_expr[q_idx + 1 : i].strip(),
+                        masked_expr[i + 1 :].strip(),
+                    )
+                q_nesting -= 1
+        i += 1
+    return None
+
+
+def _split_top_level_logical_clauses(masked_expr: str) -> list[str]:
+    """Splits a boolean condition on top-level `&&` / `||` operators."""
+    clauses: list[str] = []
+    n = len(masked_expr)
+    p_depth = 0
+    b_depth = 0
+    c_depth = 0
+    start = 0
+    i = 0
+    while i < n:
+        ch = masked_expr[i]
+        if ch == '"':
+            end_q = masked_expr.find('"', i + 1)
+            i = n if end_q == -1 else end_q + 1
+            continue
+        if ch == "(":
+            p_depth += 1
+        elif ch == ")":
+            p_depth = max(0, p_depth - 1)
+        elif ch == "[":
+            b_depth += 1
+        elif ch == "]":
+            b_depth = max(0, b_depth - 1)
+        elif ch == "{":
+            c_depth += 1
+        elif ch == "}":
+            c_depth = max(0, c_depth - 1)
+        elif (
+            p_depth == 0
+            and b_depth == 0
+            and c_depth == 0
+            and i + 1 < n
+            and masked_expr[i : i + 2] in ("&&", "||")
+        ):
+            clauses.append(masked_expr[start:i].strip())
+            i += 2
+            start = i
+            continue
+        i += 1
+    clauses.append(masked_expr[start:].strip())
+    return [c for c in clauses if c]
+
+
+ENV_GATE_SYMBOL_RE = re.compile(
+    r"\b(?:Platform\.(?:is[A-Z][A-Za-z0-9_]*|environment|operatingSystem|localeName|version)"
+    r"|S3nomiTestFixture\.liveDaemonSkipReason"
+    r"|liveSkip"
+    r"|kIsWeb"
+    r"|defaultTargetPlatform"
+    r"|TargetPlatform\.[A-Za-z0-9_]+"
+    r"|(?:bool|String|int)\.fromEnvironment)\b"
+)
+
+ALLOWED_DART_SKIP_ROOT_IDENTS = {
+    "Platform",
+    "S3nomiTestFixture",
+    "liveSkip",
+    "kIsWeb",
+    "defaultTargetPlatform",
+    "TargetPlatform",
+    "bool",
+    "String",
+    "int",
+    "null",
+    "const",
+    "__STR__",
+}
+
+
+def _is_valid_env_gate_condition(masked_cond: str) -> bool:
+    """Returns True strictly when `masked_cond` is composed solely of allowlisted env/platform gates."""
+    cond = _unwrap_matching_outer_parens(masked_cond)
+    if not cond:
+        return False
+    # Never allow literal `true` or `false` boolean constants in skip gate conditions
+    # (defeats `!false`, `true && true`, `true || Platform.isLinux`, `false ? ... : ...`).
+    if re.search(r"\b(?:true|false)\b", cond):
+        return False
+
+    clauses = _split_top_level_logical_clauses(cond)
+    if not clauses:
+        return False
+
+    for raw_clause in clauses:
+        clause = _unwrap_matching_outer_parens(raw_clause)
+        while clause.startswith("!"):
+            clause = _unwrap_matching_outer_parens(clause[1:].strip())
+        # Reject static numeric-only or non-env clauses such as `1 == 1` or arbitrary variables.
+        if not ENV_GATE_SYMBOL_RE.search(clause):
+            return False
+        # Inspect every root identifier (not preceded by `.`) and disallow unknown identifiers/numbers
+        # outside `[]` subscript keys and safe `== null` / `== "__STR__"` comparisons.
+        scrubbed = re.sub(r'"__STR__"', "", clause)
+        # Disallow bare numeric literals outside `==` / `>` / `<` comparisons against env calls unless comparing `.length` or `int.fromEnvironment`
+        if re.search(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?\s*(?:==|!=|<=|>=|<|>)\s*\d+", scrubbed):
+            return False
+        for m in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_][A-Za-z0-9_]*)", scrubbed):
+            ident = m.group(1)
+            if ident not in ALLOWED_DART_SKIP_ROOT_IDENTS:
+                return False
+    return True
+
+
+def _is_allowed_dart_skip_expr(raw_rhs: str) -> bool:
+    """Fail-closed allowlist for Dart `skip:` expressions in `test/**/*.dart`."""
+    cleaned = _strip_dart_comments_preserving_strings(raw_rhs)
+    expr = _unwrap_matching_outer_parens(cleaned)
+    if expr in ("false", "null"):
+        return True
+    masked = _unwrap_matching_outer_parens(_mask_dart_strings_for_skip_check(expr))
+    if not masked:
+        return False
+    if masked == '"__STR__"' or re.fullmatch(r'"__STR__"(?:\s*\+?\s*"__STR__")*', masked):
+        return False
+
+    ternary = _split_top_level_dart_ternary(masked)
+    if ternary is not None:
+        cond, branch_a, branch_b = ternary
+        if not _is_valid_env_gate_condition(cond):
+            return False
+
+        def _valid_branch(b: str) -> bool:
+            ub = _unwrap_matching_outer_parens(b)
+            if ub in ("false", "null", '"__STR__"'):
+                return True
+            if _split_top_level_dart_ternary(ub) is not None:
+                return _is_allowed_dart_skip_expr(ub)
+            return _is_valid_env_gate_condition(ub)
+
+        if not (_valid_branch(branch_a) and _valid_branch(branch_b)):
+            return False
+        # At least one branch must be capable of evaluating to non-skip (`false` or `null` or dynamic).
+        ub_a = _unwrap_matching_outer_parens(branch_a)
+        ub_b = _unwrap_matching_outer_parens(branch_b)
+        if ub_a in ('"__STR__"', "true") and ub_b in ('"__STR__"', "true"):
+            return False
+        return True
+
+    return _is_valid_env_gate_condition(masked)
+
+
+def scan_dart_skips(repo_root: Path) -> list[str]:
+    """Fail-closed scanner for `test/**/*.dart` rejecting all `skip:` bypasses outside allowlisted env/platform gates."""
+    test_root = repo_root / "test"
+    if not test_root.is_dir():
+        return []
+    violations: list[str] = []
+    for dart_path in sorted(test_root.rglob("*.dart")):
+        rel = normalize_rel_posix(dart_path.relative_to(repo_root).as_posix())
+        src = dart_path.read_text(encoding="utf-8", errors="replace")
+        # Strip comments while preserving exact line counts and string literals.
+        code = _strip_dart_comments_preserving_strings(src)
+        n = len(code)
+        i = 0
+        while i < n:
+            end_str = _consume_dart_string_literal(code, i)
+            if end_str != -1:
+                i = end_str
+                continue
+            if (
+                code.startswith("skip", i)
+                and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_$"))
+            ):
+                j = i + 4
+                while j < n and code[j].isspace():
+                    j += 1
+                if j < n and code[j] == ":":
+                    # Extract RHS expression up to top-level comma, closing paren/bracket/brace, or semicolon.
+                    rhs_start = j + 1
+                    k = rhs_start
+                    p_depth = 0
+                    b_depth = 0
+                    c_depth = 0
+                    while k < n:
+                        end_rhs_str = _consume_dart_string_literal(code, k)
+                        if end_rhs_str != -1:
+                            k = end_rhs_str
+                            continue
+                        ch = code[k]
+                        if ch == "(":
+                            p_depth += 1
+                        elif ch == ")":
+                            if p_depth == 0 and b_depth == 0 and c_depth == 0:
+                                break
+                            p_depth = max(0, p_depth - 1)
+                        elif ch == "[":
+                            b_depth += 1
+                        elif ch == "]":
+                            if p_depth == 0 and b_depth == 0 and c_depth == 0:
+                                break
+                            b_depth = max(0, b_depth - 1)
+                        elif ch == "{":
+                            c_depth += 1
+                        elif ch == "}":
+                            if p_depth == 0 and b_depth == 0 and c_depth == 0:
+                                break
+                            c_depth = max(0, c_depth - 1)
+                        elif ch in (",", ";") and p_depth == 0 and b_depth == 0 and c_depth == 0:
+                            break
+                        k += 1
+
+                    rhs = code[rhs_start:k].strip()
+                    line_no = code.count("\n", 0, i) + 1
+                    if not _is_allowed_dart_skip_expr(rhs):
+                        violations.append(
+                            f"{rel}:{line_no}: forbidden unallowlisted `skip:` expression ({_unwrap_matching_outer_parens(rhs)})"
+                        )
+                    i = j + 1
+                    continue
+            i += 1
+    return violations
+
+
+def parse_rust_test_summaries(output: str) -> tuple[int, int, int, int]:
+    """Parses `cargo test` summary lines, returning `(suite_count, passed, failed, ignored)`."""
+    clean = ANSI_ESCAPE_RE.sub("", output)
+    pattern = re.compile(
+        r"test result:\s+(?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
+    )
+    suites = 0
+    passed = 0
+    failed = 0
+    ignored = 0
+    for m in pattern.finditer(clean):
+        suites += 1
+        passed += int(m.group(1))
+        failed += int(m.group(2))
+        ignored += int(m.group(3))
+    return suites, passed, failed, ignored
+
+
+def parse_flutter_test_summary(output: str) -> tuple[int, int, int, str]:
+    """Parses the terminal summary line from `flutter test`, failing on vacuous/skipped/missing summaries."""
+    clean = ANSI_ESCAPE_RE.sub("", output).replace("\r", "\n")
+    summary_re = re.compile(
+        r"^\s*\d+:\d+\s+\+(\d+)(?:\s+~(\d+))?(?:\s+-(\d+))?:\s*(All tests passed!|All tests skipped\.|Some tests failed\.)\s*$"
+    )
+    for line in reversed(clean.splitlines()):
+        m = summary_re.match(line)
+        if m:
+            passed = int(m.group(1))
+            skipped = int(m.group(2) or 0)
+            failed = int(m.group(3) or 0)
+            status = m.group(4)
+            return passed, skipped, failed, status
+    if "No tests ran." in clean:
+        raise RuntimeError("`flutter test` reported `No tests ran.` (0 executed tests).")
+    raise RuntimeError(
+        "Failed to locate final `flutter test` summary line (`All tests passed!` / `+N`); refusing unverified pass."
+    )
+
+
+def stream_command_capture(cmd: list[str], cwd: Path) -> tuple[int, str]:
+    """Executes `cmd` streaming combined stdout/stderr live while capturing full output."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        bufsize=1,
+    )
+    chunks: list[str] = []
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            chunks.append(line)
+        rc = proc.wait()
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        raise
+    return rc, "".join(chunks)
+
+
+def run_anti_dilution_scan(repo_root: Path) -> None:
+    rust_violations = scan_rust_ignored_tests(repo_root)
+    dart_violations = scan_dart_skips(repo_root)
+    all_violations = rust_violations + dart_violations
+    if all_violations:
+        for v in all_violations:
+            print(f"ANTI-DILUTION VIOLATION: {v}", file=sys.stderr)
+        raise RuntimeError(
+            f"Anti-test-dilution scan rejected {len(all_violations)} forbidden `#[ignore]` / `skip:` bypass(es)."
+        )
+
+
+def resolve_rust_test_floor(extra_args: list[str], default_floor: int) -> tuple[int, bool]:
+    """Determines effective Rust test floor and whether the run is filtered by crate/target or test name."""
+    if not extra_args:
+        return default_floor, False
+
+    cargo_scope_flags = {
+        "-p",
+        "--package",
+        "--bin",
+        "--test",
+        "--example",
+        "--bench",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--examples",
+        "--benches",
+        "--doc",
+    }
+    cargo_value_flags = {
+        "-j",
+        "--jobs",
+        "--features",
+        "--manifest-path",
+        "--target",
+        "--target-dir",
+        "--color",
+        "--message-format",
+        "-Z",
+    }
+    libtest_value_flags = {
+        "--test-threads",
+        "--format",
+        "--color",
+        "--logfile",
+        "--skip",
+    }
+
+    in_libtest_args = False
+    expect_value = False
+    for arg in extra_args:
+        if expect_value:
+            expect_value = False
+            continue
+        if not in_libtest_args:
+            if arg == "--":
+                in_libtest_args = True
+                continue
+            base = arg.split("=", 1)[0]
+            if base in cargo_scope_flags:
+                return 1, True
+            if base in cargo_value_flags:
+                if "=" not in arg:
+                    expect_value = True
+                continue
+            if arg.startswith("-"):
+                continue
+            return 1, True
+        else:
+            base = arg.split("=", 1)[0]
+            if base in libtest_value_flags:
+                if "=" not in arg:
+                    expect_value = True
+                continue
+            if arg.startswith("-"):
+                continue
+            return 1, True
+
+    return default_floor, False
+
+
+def run_rust_tests_with_floor(repo_root: Path, default_floor: int, extra_args: list[str]) -> int:
+    rust_violations = scan_rust_ignored_tests(repo_root)
+    if rust_violations:
+        for v in rust_violations:
+            print(f"ANTI-DILUTION VIOLATION: {v}", file=sys.stderr)
+        return 1
+
+    min_tests, is_filtered = resolve_rust_test_floor(extra_args, default_floor)
+
+    print("==> [1/2] Running Rust workspace unit tests (cargo test --workspace --locked)...", flush=True)
+    rc_ws, out_ws = stream_command_capture(
+        ["cargo", "test", "--workspace", "--locked", *extra_args],
+        repo_root / "rust",
+    )
+    combined_out = out_ws
+    if rc_ws != 0:
+        return rc_ws
+
+    if not is_filtered:
+        print("==> [1b/2] Running standalone s3nomi_oob_wasm unit tests...", flush=True)
+        rc_oob, out_oob = stream_command_capture(
+            ["cargo", "test", "--locked", *extra_args],
+            repo_root / "rust/s3nomi_oob_wasm",
+        )
+        combined_out += "\n" + out_oob
+        if rc_oob != 0:
+            return rc_oob
+
+    suites, passed, failed, ignored = parse_rust_test_summaries(combined_out)
+    if suites == 0:
+        raise RuntimeError("No `test result:` summary lines found in `cargo test` output.")
+    if failed > 0:
+        raise RuntimeError(f"Rust test run reported {failed} failed test(s).")
+    if ignored > 0:
+        raise RuntimeError(
+            f"Rust test run reported {ignored} ignored test(s); zero `#[ignore]` tests permitted."
+        )
+    if passed < min_tests:
+        raise RuntimeError(
+            f"Rust executed test count {passed} is below minimum floor {min_tests} (`S3NOMI_APP_MIN_RUST_TESTS`)."
+        )
+    print(
+        f"==> [anti-dilution] Rust verified: {passed} passed, {ignored} ignored across {suites} suite(s) (floor >= {min_tests}).",
+        flush=True,
+    )
+    return 0
+
+
+def run_flutter_tests_with_floor(
+    repo_root: Path,
+    min_tests: int,
+    forbid_skipped: bool,
+    flutter_args: list[str],
+) -> int:
+    run_anti_dilution_scan(repo_root)
+    rc, output = stream_command_capture(["flutter", "test", *flutter_args], repo_root)
+    if rc != 0:
+        return rc
+    passed, skipped, failed, status = parse_flutter_test_summary(output)
+    if status != "All tests passed!":
+        raise RuntimeError(f"Unexpected flutter test status `{status}` (passed={passed}, skipped={skipped}, failed={failed}).")
+    if failed > 0:
+        raise RuntimeError(f"`flutter test` reported {failed} failure(s).")
+    if forbid_skipped and skipped > 0:
+        raise RuntimeError(f"`flutter test` skipped {skipped} test(s), which is forbidden in this gate.")
+    if passed < min_tests:
+        raise RuntimeError(
+            f"Dart executed test count {passed} is below minimum floor {min_tests} (`S3NOMI_APP_MIN_DART_TESTS`)."
+        )
+    print(
+        f"==> [anti-dilution] Dart verified: {passed} passed, {skipped} skipped (floor >= {min_tests}).",
+        flush=True,
+    )
+    return 0
+
+
 def run_self_tests(repo_root: Path) -> None:
     # 0. Verify PEP 563 deferred annotations (`from __future__ import annotations`) for Python 3.9 compatibility.
     assert isinstance(
@@ -1523,7 +2352,113 @@ def run_self_tests(repo_root: Path) -> None:
                 else:
                     os.environ["CARGO_TARGET_DIR"] = prev_target_env
 
-    # 5. End-to-end `SIGINT` (130) & `SIGTERM` (143) process-group termination + temp-dir cleanup probe on `tool/dev.sh`.
+    # 5. Anti-test-dilution scanner + test-count floor parser tests (positive & negative).
+    with tempfile.TemporaryDirectory() as tmp:
+        probe_repo = Path(tmp)
+        (probe_repo / "rust/src").mkdir(parents=True)
+        (probe_repo / "rust/s3nomi_inspection/src").mkdir(parents=True)
+        (probe_repo / "rust/patches/upstream").mkdir(parents=True)
+        (probe_repo / "rust/s3nomi_inspection/fallback").mkdir(parents=True)
+        (probe_repo / "rust/target/debug").mkdir(parents=True)
+        (probe_repo / "test/support").mkdir(parents=True)
+
+        # Legitimate Rust & Dart patterns must pass cleanly.
+        (probe_repo / "rust/src/frb_generated.rs").write_text("#[ignore]\nfn gen() {}\n", encoding="utf-8")
+        (probe_repo / "rust/patches/upstream/lib.rs").write_text("#[ignore]\nfn upstream() {}\n", encoding="utf-8")
+        (probe_repo / "rust/s3nomi_inspection/fallback/lib.rs").write_text("#[ignore]\nfn fb() {}\n", encoding="utf-8")
+        (probe_repo / "rust/target/debug/out.rs").write_text("#[ignore]\nfn built() {}\n", encoding="utf-8")
+        (probe_repo / "rust/src/ok.rs").write_text(
+            "use std::marker::PhantomData;\n"
+            "pub struct Lifetimed<'a>(PhantomData<&'a str>);\n"
+            "#[frb(ignore)]\npub fn frb_helper() {}\n"
+            "#[flutter_rust_bridge::frb(ignore)]\npub fn frb_helper2() {}\n"
+            "// #[ignore]\n"
+            "/* nested /* #[ignore] */ comment */\n"
+            "const S: &str = r#\"#[ignore]\"#;\n"
+            "const C: char = '\"';\n",
+            encoding="utf-8",
+        )
+        (probe_repo / "test/ok_test.dart").write_text(
+            "import 'dart:io';\n"
+            "// skip: true\n"
+            "/* skip: 'commented' /* nested */ */\n"
+            "const msg = 'skip: true';\n"
+            "final liveSkip = Platform.environment['X'] == '1' ? null : 'gate';\n"
+            "void run(dynamic group, dynamic test, dynamic kIsWeb) {\n"
+            "  group('live', skip: liveSkip, () {});\n"
+            "  test('off', () {}, skip: false);\n"
+            "  test('null', () {}, skip: null);\n"
+            "  test('win', () {}, skip: !Platform.isWindows);\n"
+            "  test('linux', () {}, skip: Platform.isLinux ? null : 'Linux only');\n"
+            "  test('ternary', () {}, skip: (Platform.isMacOS) ? 'mac skip' : null);\n"
+            "  test('env', () {}, skip: Platform.environment['CI'] == 'true' && !kIsWeb);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        assert scan_rust_ignored_tests(probe_repo) == []
+        assert scan_dart_skips(probe_repo) == []
+
+        # Forbidden Rust `#[ignore]` and `#[cfg_attr(..., ignore)]` must fail closed.
+        bad_rust = probe_repo / "rust/s3nomi_inspection/src/bad.rs"
+        for bad_attr in (
+            "#[test]\n#[ignore]\nfn disabled() {}\n",
+            '#[test]\n#[ignore = "slow"]\nfn disabled2() {}\n',
+            "#[cfg_attr(not(miri), ignore)]\nfn disabled3() {}\n",
+        ):
+            bad_rust.write_text(bad_attr, encoding="utf-8")
+            hits = scan_rust_ignored_tests(probe_repo)
+            assert len(hits) == 1, f"Expected violation for {bad_attr!r}, got {hits!r}"
+        bad_rust.unlink()
+
+        # Forbidden Dart `skip:` bypasses (boolean/tautology/string/non-env ternaries) must fail closed.
+        bad_dart = probe_repo / "test/bad_test.dart"
+        for bad_skip in (
+            "void f(dynamic t) { t('x', () {}, skip: true); }\n",
+            "void f(dynamic t) { t('x', () {}, skip: (true)); }\n",
+            "void f(dynamic t) { t('x', () {}, skip: !false); }\n",
+            "void f(dynamic t) { t('x', () {}, skip: true && true); }\n",
+            "void f(dynamic t) { t('x', () {}, skip: 1 == 1); }\n",
+            "void f(dynamic t) { t('x', () {}, skip: false ? null : 'todo'); }\n",
+            "void f(dynamic t, dynamic Platform) { t('x', () {}, skip: true || Platform.isLinux); }\n",
+            "void f(dynamic t, dynamic Platform) { t('x', () {}, skip: Platform.isLinux ? 'a' : 'b'); }\n",
+            "void f(dynamic t, bool custom) { t('x', () {}, skip: custom); }\n",
+            "void f(dynamic t) { t('x', () {}, skip: 'todo'); }\n",
+            'void f(dynamic t) { t("x", () {}, skip: "temporarily disabled"); }\n',
+            "void f(dynamic t) { t('x', () {}, skip: r'raw todo'); }\n",
+        ):
+            bad_dart.write_text(bad_skip, encoding="utf-8")
+            hits = scan_dart_skips(probe_repo)
+            assert len(hits) == 1, f"Expected Dart skip violation for {bad_skip!r}, got {hits!r}"
+        bad_dart.unlink()
+
+    assert resolve_rust_test_floor(["--", "--nocapture"], 395) == (395, False)
+    assert resolve_rust_test_floor(["--quiet", "--", "--show-output"], 395) == (395, False)
+    assert resolve_rust_test_floor(["crypto_v3"], 395) == (1, True)
+    assert resolve_rust_test_floor(["-p", "s3nomi_inspection"], 395) == (1, True)
+    assert resolve_rust_test_floor(["--", "test_canary"], 395) == (1, True)
+
+    # Verify Rust & Flutter output summary parsers catch ignored/skipped/vacuous counts.
+    suites, passed, failed, ignored = parse_rust_test_summaries(
+        "\x1b[32mtest result: ok.\x1b[0m 376 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n"
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured;\n"
+        "test result: ok. 15 passed; 0 failed; 1 ignored; 0 measured;\n"
+    )
+    assert (suites, passed, failed, ignored) == (3, 391, 0, 1)
+
+    p, s, f, status = parse_flutter_test_summary(
+        "\x1b[32m00:04 +285: All tests passed!\x1b[0m\n"
+    )
+    assert (p, s, f, status) == (285, 0, 0, "All tests passed!")
+    p2, s2, f2, status2 = parse_flutter_test_summary("00:01 +0 ~3: All tests skipped.\r\n")
+    assert (p2, s2, f2, status2) == (0, 3, 0, "All tests skipped.")
+    for vacuous in ("00:00 +0: loading ...\nNo tests ran.\n", "unrelated output"):
+        try:
+            parse_flutter_test_summary(vacuous)
+            raise AssertionError(f"Expected failure for vacuous flutter output: {vacuous!r}")
+        except RuntimeError:
+            pass
+
+    # 6. End-to-end `SIGINT` (130) & `SIGTERM` (143) process-group termination + temp-dir cleanup probe on `tool/dev.sh`.
     if os.name == "posix":
         dev_sh = repo_root / "tool/dev.sh"
 
@@ -1564,13 +2499,32 @@ def run_self_tests(repo_root: Path) -> None:
                             pass
                         proc.wait(timeout=2)
 
-    print("dev.sh --self-test passed all WASM ABI, Section-2 import, fmt-stdin, snapshot, and signal invariants.")
+    print("dev.sh --self-test passed all WASM ABI, Section-2 import, fmt-stdin, anti-dilution, snapshot, and signal invariants.")
 
 
 mode = sys.argv[1]
 try:
     if mode == "--self-test":
         run_self_tests(Path(sys.argv[2]))
+    elif mode == "scan-anti-dilution":
+        run_anti_dilution_scan(Path(sys.argv[2]).resolve())
+    elif mode == "run-rust-tests":
+        sys.exit(
+            run_rust_tests_with_floor(
+                Path(sys.argv[2]).resolve(),
+                int(sys.argv[3]),
+                sys.argv[4:],
+            )
+        )
+    elif mode == "run-flutter-tests":
+        sys.exit(
+            run_flutter_tests_with_floor(
+                Path(sys.argv[2]).resolve(),
+                int(sys.argv[3]),
+                sys.argv[4] == "1",
+                sys.argv[5:],
+            )
+        )
     elif mode == "verify-web-pkg":
         repo_root = Path(sys.argv[2])
         save_p: Path | None = None
@@ -1675,8 +2629,24 @@ Fast Inner-Loop & Cone-Scoped Subcommands:
         ./tool/dev.sh quick test/payload_crypto_test.dart
 
   rust [cargo-test-args...]
-      Runs `cargo test --workspace --locked` (optionally filtered by args)
-      followed by `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+      Scans hand-written Rust sources for forbidden `#[ignore]` attributes,
+      runs `cargo test --workspace --locked` (and `s3nomi_oob_wasm`), enforces
+      `S3NOMI_APP_MIN_RUST_TESTS` (default `395`; `1` when filtered) and `0`
+      ignored tests, then runs `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+
+  linux-smoke [flutter-test-args...]
+      Linux-only headless bundle & `--s3nomi-self-test` verification via
+      `flutter test --tags=build-smoke test/linux_and_windows_packaging_test.dart`.
+
+  web-e2e [harness-args...]
+      Runs Playwright/Node browser WASM E2E checks via
+      `node test/web/browser_e2e_harness.mjs`.
+
+  live-daemon [flutter-test-args...]
+      Fail-closed live `s3nomi --devnet` integration suite against sibling
+      `${S3NOMI_DIR:-../s3nomi}` (`s3nomi`, `onboard`/`s3nomi-onboard`, and `anvil`).
+      Exits non-zero immediately if any required binary is missing, and enforces
+      `0` skipped / `>= 1` executed tests on `test/s3nomi_backend_test.dart`.
 
   fmt [--check] [--all | paths...]
       Formats (or checks with `--check`) hand-written Rust & Dart files in
@@ -1730,11 +2700,13 @@ Codegen, WASM & Full Pre-PR Gate Subcommands:
       Prints this usage guide.
 
 Environment Knobs:
-  S3NOMI_DIR=<path>           Override sibling `s3nomi` checkout (defaults to `/nonexistent/s3nomi` in `quick`, `codegen`, `wasm`, and `ci`)
-  S3NOMI_SKIP_CARGO_BUILD=1   Reuse prebuilt `rust/target/{dev-ffi,release}/` in `flutter test`
-  S3NOMI_TEST_CONCURRENCY=<N> Override hardware-paced `flutter test --concurrency` (default: min(4, cpus/2))
-  S3NOMI_SKIP_WASM=1          Skip strict WASM checks in `quick` / WASM build in `ci`
-  S3NOMI_OFFLINE=1            Run `cargo audit --no-fetch --stale` in `./tool/dev.sh ci`
+  S3NOMI_DIR=<path>              Override sibling `s3nomi` checkout (defaults to `/nonexistent/s3nomi` in `quick`, `codegen`, `wasm`, `ci`, and `linux-smoke`; defaults to `../s3nomi` in `live-daemon`)
+  S3NOMI_SKIP_CARGO_BUILD=1      Reuse prebuilt `rust/target/{dev-ffi,release}/` in `flutter test`
+  S3NOMI_TEST_CONCURRENCY=<N>    Override hardware-paced `flutter test --concurrency` (default: min(4, cpus/2))
+  S3NOMI_APP_MIN_RUST_TESTS=<N>  Minimum executed Rust test floor in unfiltered `./tool/dev.sh rust`/`ci` (default: 395)
+  S3NOMI_APP_MIN_DART_TESTS=<N>  Minimum executed Dart test floor in unfiltered `./tool/dev.sh quick`/`ci` (default: 285)
+  S3NOMI_SKIP_WASM=1             Skip strict WASM checks in `quick` / WASM build in `ci`
+  S3NOMI_OFFLINE=1               Run `cargo audit --no-fetch --stale` in `./tool/dev.sh ci`
 EOF
 }
 
@@ -1774,39 +2746,202 @@ cmd_quick() {
   local test_jobs
   test_jobs="$(run_py_helper "resolve-test-concurrency")"
   local has_explicit_concurrency=0
+  local has_filter_arg=0
+  local expect_flag_value=0
   local arg
   for arg in "$@"; do
+    if [[ "${expect_flag_value}" -eq 1 ]]; then
+      expect_flag_value=0
+      continue
+    fi
     case "${arg}" in
       --concurrency|--concurrency=*|-j|-j*)
         has_explicit_concurrency=1
+        if [[ "${arg}" == "--concurrency" || "${arg}" == "-j" ]]; then
+          expect_flag_value=1
+        fi
+        ;;
+      -n|--name|-N|--plain-name|-t|--tags|-x|--exclude-tags)
+        if [[ "${arg}" == "-n" || "${arg}" == "--name" || "${arg}" == "-N" || "${arg}" == "--plain-name" || "${arg}" == "-t" || "${arg}" == "--tags" ]]; then
+          has_filter_arg=1
+        fi
+        expect_flag_value=1
+        ;;
+      --name=*|--plain-name=*|--tags=*)
+        has_filter_arg=1
+        ;;
+      -r|--reporter|-P|--preset|--timeout|--test-randomize-ordering-seed)
+        expect_flag_value=1
+        ;;
+      -*)
+        ;;
+      *)
+        has_filter_arg=1
         ;;
     esac
   done
 
-  echo "==> [5/5] Running fast parallel Dart & widget tests (--exclude-tags=live-daemon,build-smoke)..."
-  if [[ $# -eq 0 ]]; then
-    flutter test --concurrency="${test_jobs}" --exclude-tags=live-daemon,build-smoke test/
-  elif [[ "${has_explicit_concurrency}" -eq 1 ]]; then
-    flutter test --exclude-tags=live-daemon,build-smoke "$@"
-  else
-    flutter test --concurrency="${test_jobs}" --exclude-tags=live-daemon,build-smoke "$@"
+  local min_dart_tests="${S3NOMI_APP_MIN_DART_TESTS:-285}"
+  local test_args=(--exclude-tags=live-daemon,build-smoke)
+  if [[ "${has_explicit_concurrency}" -eq 0 ]]; then
+    test_args+=(--concurrency="${test_jobs}")
   fi
+  if [[ "${has_filter_arg}" -eq 1 ]]; then
+    min_dart_tests=1
+    test_args+=("$@")
+  elif [[ $# -gt 0 ]]; then
+    test_args+=("$@" test/)
+  else
+    test_args+=(test/)
+  fi
+
+  echo "==> [5/5] Running fast parallel Dart & widget tests (--exclude-tags=live-daemon,build-smoke, floor >= ${min_dart_tests})..."
+  run_py_helper "run-flutter-tests" "${REPO_ROOT}" "${min_dart_tests}" "0" "${test_args[@]}"
 }
 
 cmd_rust() {
-  echo "==> [1/2] Running Rust workspace unit tests (cargo test --workspace --locked)..."
-  (cd "${REPO_ROOT}/rust" && cargo test --workspace --locked "$@")
-  if [[ $# -eq 0 ]]; then
-    echo "==> [1b/2] Running standalone s3nomi_oob_wasm unit tests..."
-    (cd "${REPO_ROOT}/rust/s3nomi_oob_wasm" && cargo test --locked)
-  fi
+  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
+  local default_rust_floor="${S3NOMI_APP_MIN_RUST_TESTS:-395}"
+  run_py_helper "run-rust-tests" "${REPO_ROOT}" "${default_rust_floor}" "$@"
+
+  local is_filtered=0
+  local arg
+  local expect_flag_value=0
+  local in_libtest_args=0
+  for arg in "$@"; do
+    if [[ "${expect_flag_value}" -eq 1 ]]; then
+      expect_flag_value=0
+      continue
+    fi
+    if [[ "${in_libtest_args}" -eq 0 ]]; then
+      if [[ "${arg}" == "--" ]]; then
+        in_libtest_args=1
+        continue
+      fi
+      case "${arg%%=*}" in
+        -p|--package|--bin|--test|--example|--bench|--lib|--bins|--tests|--examples|--benches|--doc)
+          is_filtered=1
+          break
+          ;;
+        -j|--jobs|--features|--manifest-path|--target|--target-dir|--color|--message-format|-Z)
+          [[ "${arg}" == *=* ]] || expect_flag_value=1
+          ;;
+        -*)
+          ;;
+        *)
+          is_filtered=1
+          break
+          ;;
+      esac
+    else
+      case "${arg%%=*}" in
+        --test-threads|--format|--color|--logfile|--skip)
+          [[ "${arg}" == *=* ]] || expect_flag_value=1
+          ;;
+        -*)
+          ;;
+        *)
+          is_filtered=1
+          break
+          ;;
+      esac
+    fi
+  done
 
   echo "==> [2/2] Running Rust workspace clippy (cargo clippy --workspace --all-targets --locked -- -D warnings)..."
   (cd "${REPO_ROOT}/rust" && cargo clippy --workspace --all-targets --locked -- -D warnings)
-  if [[ $# -eq 0 ]]; then
+  if [[ "${is_filtered}" -eq 0 ]]; then
     echo "==> [2b/2] Running standalone s3nomi_oob_wasm clippy..."
     (cd "${REPO_ROOT}/rust/s3nomi_oob_wasm" && cargo clippy --all-targets --locked -- -D warnings)
   fi
+}
+
+cmd_linux_smoke() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "Error: ./tool/dev.sh linux-smoke requires a Linux host (found $(uname -s))." >&2
+    return 1
+  fi
+  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
+  echo "==> Running Linux bundle & headless --s3nomi-self-test smoke suite..."
+  run_py_helper "run-flutter-tests" "${REPO_ROOT}" "1" "1" \
+    --tags=build-smoke test/linux_and_windows_packaging_test.dart "$@"
+}
+
+cmd_web_e2e() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo "Error: Node.js ('node') is required for ./tool/dev.sh web-e2e." >&2
+    return 1
+  fi
+  echo "==> Running Playwright/Node web browser WASM E2E suite..."
+  node test/web/browser_e2e_harness.mjs "$@"
+}
+
+cmd_live_daemon() {
+  local default_s3nomi_dir="${REPO_ROOT}/../s3nomi"
+  export S3NOMI_DIR="${S3NOMI_DIR:-${default_s3nomi_dir}}"
+  local s3nomi_bin="${S3NOMI_BIN:-}"
+  local onboard_bin="${ONBOARD_BIN:-}"
+  local anvil_bin="${ANVIL_BIN:-}"
+
+  if [[ -z "${s3nomi_bin}" || ! -x "${s3nomi_bin}" ]]; then
+    if [[ -x "${S3NOMI_DIR}/target/release/s3nomi" ]]; then
+      s3nomi_bin="${S3NOMI_DIR}/target/release/s3nomi"
+    elif [[ -x "${S3NOMI_DIR}/target/debug/s3nomi" ]]; then
+      s3nomi_bin="${S3NOMI_DIR}/target/debug/s3nomi"
+    else
+      s3nomi_bin=""
+    fi
+  fi
+
+  if [[ -z "${onboard_bin}" || ! -x "${onboard_bin}" ]]; then
+    onboard_bin=""
+    local candidate
+    for candidate in \
+      "${S3NOMI_DIR}/target/release/onboard" \
+      "${S3NOMI_DIR}/target/release/s3nomi-onboard" \
+      "${S3NOMI_DIR}/target/debug/onboard" \
+      "${S3NOMI_DIR}/target/debug/s3nomi-onboard"; do
+      if [[ -x "${candidate}" ]]; then
+        onboard_bin="${candidate}"
+        break
+      fi
+    done
+  fi
+
+  if [[ -z "${anvil_bin}" || ! -x "${anvil_bin}" ]]; then
+    if command -v anvil >/dev/null 2>&1; then
+      anvil_bin="$(command -v anvil)"
+    elif [[ -x "${HOME:-}/.foundry/bin/anvil" ]]; then
+      anvil_bin="${HOME}/.foundry/bin/anvil"
+    else
+      anvil_bin=""
+    fi
+  fi
+
+  if [[ -z "${s3nomi_bin}" || -z "${onboard_bin}" || -z "${anvil_bin}" ]]; then
+    echo "Error: ./tool/dev.sh live-daemon refused to run (fail-closed preflight)." >&2
+    echo "Resolved S3NOMI_DIR=${S3NOMI_DIR}" >&2
+    [[ -n "${s3nomi_bin}" ]] || echo "  Missing executable: s3nomi (expected in \${S3NOMI_DIR}/target/{release,debug}/s3nomi or S3NOMI_BIN)" >&2
+    [[ -n "${onboard_bin}" ]] || echo "  Missing executable: onboard / s3nomi-onboard (expected in \${S3NOMI_DIR}/target/{release,debug}/ or ONBOARD_BIN)" >&2
+    [[ -n "${anvil_bin}" ]] || echo "  Missing executable: anvil (expected in PATH or ~/.foundry/bin/anvil or ANVIL_BIN)" >&2
+    echo "Build ../s3nomi release binaries and install Foundry anvil, then re-run ./tool/dev.sh live-daemon." >&2
+    return 1
+  fi
+
+  local anvil_dir
+  anvil_dir="$(dirname "${anvil_bin}")"
+  echo "==> Running fail-closed live s3nomi --devnet integration tests..."
+  echo "    S3NOMI_DIR=${S3NOMI_DIR}"
+  echo "    s3nomi=${s3nomi_bin}"
+  echo "    onboard=${onboard_bin}"
+  echo "    anvil=${anvil_bin}"
+  PATH="${anvil_dir}:${PATH}" \
+  S3NOMI_DIR="${S3NOMI_DIR}" \
+  S3NOMI_BIN="${s3nomi_bin}" \
+  ONBOARD_BIN="${onboard_bin}" \
+  S3NOMI_REQUIRE_LIVE_DAEMON=1 \
+    run_py_helper "run-flutter-tests" "${REPO_ROOT}" "1" "1" \
+      --tags=live-daemon --concurrency=1 test/s3nomi_backend_test.dart "$@"
 }
 
 cmd_codegen() {
@@ -2028,6 +3163,9 @@ cmd_ci() {
     esac
   done
 
+  echo "==> [CI 0/7] Running zero-trust anti-test-dilution scan (Rust #[ignore] + Dart skip:)..."
+  run_py_helper "scan-anti-dilution" "${REPO_ROOT}"
+
   echo "==> [CI 1/7] Verifying FRB bindings, l10n, and web/pkg freshness..."
   cmd_codegen --check
 
@@ -2089,10 +3227,12 @@ cmd_ci() {
 
   local test_jobs
   test_jobs="$(run_py_helper "resolve-test-concurrency")"
-  echo "==> [CI 7/7] Running parallel Dart & widget test suite (concurrency=${test_jobs}, pinned to ${dev_ffi_dylib})..."
+  local min_dart_tests="${S3NOMI_APP_MIN_DART_TESTS:-285}"
+  echo "==> [CI 7/7] Running parallel Dart & widget test suite (concurrency=${test_jobs}, floor >= ${min_dart_tests}, pinned to ${dev_ffi_dylib})..."
   S3NOMI_SKIP_CARGO_BUILD=1 \
   S3NOMI_TEST_FFI_LIB_PATH="${dev_ffi_dylib}" \
-    flutter test --concurrency="${test_jobs}" --exclude-tags=live-daemon,build-smoke test/
+    run_py_helper "run-flutter-tests" "${REPO_ROOT}" "${min_dart_tests}" "0" \
+      --concurrency="${test_jobs}" --exclude-tags=live-daemon,build-smoke test/
 
   echo "==> All pre-PR CI gates passed!"
 }
@@ -2126,6 +3266,15 @@ case "${SUBCMD}" in
     ;;
   rust)
     cmd_rust "$@"
+    ;;
+  linux-smoke)
+    cmd_linux_smoke "$@"
+    ;;
+  web-e2e)
+    cmd_web_e2e "$@"
+    ;;
+  live-daemon)
+    cmd_live_daemon "$@"
     ;;
   codegen)
     cmd_codegen "$@"
