@@ -14,9 +14,10 @@
 //          `instanceof String`),
 //        * `std::io::Read::read` streaming through bounded `Uint8Array::subarray(..).copy_to(..)`
 //          windows with observable WASM linear-memory headroom (no full-body materialization),
-//        * `Response::bytes()` / `Response::text()` wasm32 ceilings (32 MiB control-plane /
-//          64 MiB buffered object) returning clean `objectTooLargeForBuffer` errors instead of
-//          `panic = "abort"` allocator traps.
+//        * `Response::bytes()` / `Response::text()` wasm32 ceilings (64 MiB control-plane /
+//          64 MiB buffered object, matching the 64 MiB post-expiry manifest rescue allowance)
+//          returning clean `objectTooLargeForBuffer` errors instead of `panic = "abort"`
+//          allocator traps.
 //
 // Exits 0 and prints `OK_WASM_XHR_STREAM_IT` on success.
 import fs from 'node:fs';
@@ -30,7 +31,7 @@ const prodWasmPath = path.join(repoRoot, 'web', 'pkg', 'rust_lib_s3nomi_app_bg.w
 const itGluePath = path.join(repoRoot, 'test', 'web', 'pkg-it', 'rust_lib_s3nomi_app.js');
 const itWasmPath = path.join(repoRoot, 'test', 'web', 'pkg-it', 'rust_lib_s3nomi_app_bg.wasm');
 
-const MAX_WASM_CONTROL_PLANE_BODY_BYTES = 32 * 1024 * 1024;
+const MAX_WASM_CONTROL_PLANE_BODY_BYTES = 64 * 1024 * 1024;
 const MAX_WASM_BUFFERED_OBJECT_BYTES = 64 * 1024 * 1024;
 const MIB = 1024 * 1024;
 
@@ -97,8 +98,11 @@ assert.ok(
 const itWasmBytes = fs.readFileSync(itWasmPath);
 const wb = new Function(`${itGlueSrc}\nreturn wasm_bindgen;`)();
 
-// Own the shared WebAssembly.Memory so linear-memory growth is observable.
-const memory = new WebAssembly.Memory({ initial: 21, maximum: 4096, shared: true });
+// Own the shared WebAssembly.Memory (matching the glue's declared initial pages) so
+// linear-memory growth is observable.
+const initialPagesMatch = itGlueSrc.match(/new WebAssembly\.Memory\(\{\s*initial:\s*(\d+)/);
+const initialPages = initialPagesMatch ? Number(initialPagesMatch[1]) : 32;
+const memory = new WebAssembly.Memory({ initial: initialPages, maximum: 4096, shared: true });
 await wb({ module_or_path: itWasmBytes, memory });
 
 // ---------------------------------------------------------------------------
@@ -146,7 +150,7 @@ class MockXHR {
 globalThis.XMLHttpRequest = MockXHR;
 
 // ---------------------------------------------------------------------------
-// 4. Compiled-in wasm32 ceilings must be 32 MiB / 64 MiB (not 256 MiB / 1 GiB).
+// 4. Compiled-in wasm32 ceilings must be 64 MiB / 64 MiB (not 256 MiB / 1 GiB).
 // ---------------------------------------------------------------------------
 const limits = wb.s3nomiItLimits();
 assert.equal(
@@ -214,14 +218,14 @@ try {
       '(instanceof String would yield an empty body)',
   );
 
-  // 40 MiB primitive string > 32 MiB control-plane ceiling -> clean ceiling error.
-  const cpLen = 40 * MIB;
-  const cpUrl = 'https://gateway.invalid/it/text-40mib';
+  // 65 MiB primitive string > 64 MiB control-plane ceiling -> clean ceiling error.
+  const cpLen = 65 * MIB;
+  const cpUrl = 'https://gateway.invalid/it/text-65mib';
   routes.set(cpUrl, { kind: 'text', text: bytesToLatin1String(makeBytes(cpLen, 13)) });
   const cpRes = wb.s3nomiItBufferXhr(cpUrl, true);
   assert.ok(
     cpRes.startsWith('err:objectTooLargeForBuffer:'),
-    `40 MiB text() above the 32 MiB wasm32 ceiling must fail with objectTooLargeForBuffer, got: ${cpRes}`,
+    `65 MiB text() above the 64 MiB wasm32 ceiling must fail with objectTooLargeForBuffer, got: ${cpRes}`,
   );
 } finally {
   delete globalThis.document;

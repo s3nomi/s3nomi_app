@@ -3662,6 +3662,156 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Post-Quantum Margin: >= {pqBits}-bit Grover (Quantum-Safe 128-bit+ security)'**
   String pqMarginQuantumSafeLabel(int pqBits);
+
+  /// Error message shown when x-amz-meta-s3n-bind key-to-header verification detects a server ciphertext swap.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: Server object-swap detected ({details}). The gateway returned ciphertext bound to a different bucket or object key. Download aborted.'**
+  String errorServerObjectSwapDetected(String details);
+
+  /// Error message shown when the 1-chunk out-of-band Autonomi Verify-on-Commit spot-check detects a fake or mismatched DataMap.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: Unverified or fabricated Autonomi commit detected ({details}). Out-of-band P2P chunk verification failed.'**
+  String errorServerFakeCommitDetected(String details);
+
+  /// Error message shown when .s3nomi-vault-epoch.v3 detects a regressed or stripped monotonic device vector clock.
+  ///
+  /// In en, this message translates to:
+  /// **'Security alert: Server state rollback detected ({details}). The bucket epoch regressed below your last verified state.'**
+  String errorServerRollbackDetected(String details);
+
+  /// Error message shown when the gateway returns HTTP 403 with x-s3nomi-deactivation-reason: lapsed_natural_expiry.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscription expired ({details}). Writes and gateway reads are paused, but your 64 MiB Sovereign Manifest Rescue allowance remains available for free Autonomi P2P recovery.'**
+  String errorSubscriptionLapsedNaturalExpiry(String details);
+
+  /// Settings section heading for opt-in Privacy Proxy Read routing via gateway HTTPS.
+  ///
+  /// In en, this message translates to:
+  /// **'Download Routing & IP Privacy'**
+  String get privacyProxyReadSectionTitle;
+
+  /// Toggle title for routing authenticated vault downloads through gateway HTTPS instead of direct Autonomi P2P.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy Proxy Read (Route My Downloads via Gateway HTTPS Instead of Direct P2P)'**
+  String get privacyProxyReadToggleTitle;
+
+  /// Explanatory subtitle for the opt-in Privacy Proxy Read toggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default OFF (0-egress direct Autonomi P2P). Enable to hide your client IP from P2P storage peers; gateway HTTPS downloads count toward your 10x annual egress allowance and never apply to public /s/ links.'**
+  String get privacyProxyReadToggleSubtitle;
+
+  /// Badge text displayed when Privacy Proxy Read is active and direct P2P Verify-on-Commit spot-checks are skipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Committed (P2P Spot-Check Skipped — Privacy Proxy Active)'**
+  String get privacyProxyReadActiveBadge;
+
+  /// Screen-reader announcement spoken when Privacy Proxy Read is turned on.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy Proxy Read enabled. Downloads route via gateway HTTPS.'**
+  String get privacyProxyReadEnabledAnnouncement;
+
+  /// Screen-reader announcement spoken when Privacy Proxy Read is turned off.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct Autonomi P2P reads restored.'**
+  String get privacyProxyReadDisabledAnnouncement;
+
+  /// Status label shown when an upload commits while direct P2P Verify-on-Commit UDP probing is unavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Committed (Unverified — Outbound UDP P2P Unavailable)'**
+  String get commitUnverifiedNoUdpLabel;
+
+  /// Settings section heading for configuring Unversioned, EconomicCoalesced, or StrictS3 bucket versioning.
+  ///
+  /// In en, this message translates to:
+  /// **'Bucket Versioning & Ransomware Protection'**
+  String get bucketVersioningSectionTitle;
+
+  /// Option label for disabling bucket object versioning.
+  ///
+  /// In en, this message translates to:
+  /// **'Unversioned'**
+  String get versioningModeUnversionedTitle;
+
+  /// Option label for EconomicCoalesced post-commit bucket versioning.
+  ///
+  /// In en, this message translates to:
+  /// **'Post-Commit Versioning (EconomicCoalesced — coalesces rapid overwrites during the 15m–6h spool window to save quota)'**
+  String get versioningModeEconomicCoalescedTitle;
+
+  /// Option label for ransomware-safe StrictS3 immediate bucket versioning.
+  ///
+  /// In en, this message translates to:
+  /// **'Ransomware-Safe Immediate Versioning (StrictS3 — preserves every spooled & committed overwrite immediately)'**
+  String get versioningModeStrictS3Title;
+
+  /// Screen-reader announcement spoken after updating bucket versioning mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Bucket versioning mode updated to {mode}.'**
+  String bucketVersioningUpdatedAnnouncement(String mode);
+
+  /// In-band zero-email banner text notifying the subscriber of unread account or statutory DMCA notices.
+  ///
+  /// In en, this message translates to:
+  /// **'You have {count} unread statutory or account notice(s).'**
+  String pendingAccountNoticesBannerText(int count);
+
+  /// Action button caption opening the zero-email statutory/account notices dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Review Notices'**
+  String get viewAccountNoticesButton;
+
+  /// Title of the in-band account and statutory DMCA takedown notices dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Zero-Email Account & Statutory Notices'**
+  String get accountNoticesDialogTitle;
+
+  /// High-contrast OpSec self-doxing warning displayed alongside statutory DMCA share takedown notices.
+  ///
+  /// In en, this message translates to:
+  /// **'OpSec Warning: Filing a 17 U.S.C. § 512(g)(3) counter-notice legally requires disclosing your real legal name, physical address, and consenting to federal court jurisdiction. Do not file a counter-notice if anonymity is critical to your safety.'**
+  String get dmcaCounterNoticeOpsecWarning;
+
+  /// Button caption sending POST /_s3nomi/notices/{id}/ack to acknowledge an account notice.
+  ///
+  /// In en, this message translates to:
+  /// **'Acknowledge Notice'**
+  String get acknowledgeNoticeButton;
+
+  /// Screen-reader announcement spoken after acknowledging an account notice.
+  ///
+  /// In en, this message translates to:
+  /// **'Notice {noticeId} acknowledged.'**
+  String noticeAcknowledgedAnnouncement(String noticeId);
+
+  /// Banner message explaining post-expiry 64 MiB manifest rescue and free Read-Only Autonomi P2P recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscription Lapsed — Your data remains intact on Autonomi P2P. Export your sovereign coordinate manifest within your 64 MiB rescue allowance to mount free Read-Only P2P recovery.'**
+  String get subscriptionLapsedRescueBannerText;
+
+  /// 1-click rescue button pulling GET /_s3nomi/manifest/{bucket} and mounting Read-Only Out-of-Band P2P recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscription Lapsed — Export Your Sovereign .s3nomi-manifest.v3 & Mount Free P2P Read-Only Recovery'**
+  String get subscriptionLapsedRescueActionButton;
+
+  /// Tooltip and accessibility label on close buttons that dismiss inline error or notice banners.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get dismissErrorTooltip;
 }
 
 class _AppLocalizationsDelegate

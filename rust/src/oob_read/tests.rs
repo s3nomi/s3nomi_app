@@ -1353,7 +1353,14 @@ fn test_r2_off_thread_retire_endpoint_validation_and_downloads_dir_key_guards() 
     let dl_dir_str = dl_dir.to_str().unwrap();
     store.total_fetches.store(0, Ordering::SeqCst);
 
-    for bad_key in ["", "   ", "/", ".s3nomi-vault-canary.v3", "nested/folder/"] {
+    for bad_key in [
+        "",
+        "   ",
+        "/",
+        ".s3nomi-vault-canary.v3",
+        ".s3nomi-vault-epoch.v3",
+        "nested/folder/",
+    ] {
         let key_err = stream_oob_object_to_downloads_dir(
             bad_key,
             &coords,
@@ -1748,4 +1755,133 @@ fn test_strict_v3_payload_key_mode_single_and_multi_chunk_and_redaction() {
     .expect("StrictV3PayloadKey multi-chunk decrypt");
     assert_eq!(out_multi, multi_plain);
     assert_eq!(multi_outcome.output_bytes_written, multi_plain.len() as u64);
+}
+
+#[test]
+fn test_verify_committed_datamap_spot_check_valid_fake_tampered_and_udp_blocked() {
+    let store = InMemoryChunkStore::new();
+    let payload = vec![0x5Au8; 64 * 1024];
+    let mut batch = vec![0xAAu8; 256];
+    let batch_offset = batch.len() as u64;
+    batch.extend_from_slice(&payload);
+    batch.extend_from_slice(&[0xBBu8; 128]);
+    let (root_dm, dm_uri) = store.encrypt_and_store(&batch);
+    let file_length = payload.len() as u64;
+    let policy = fast_test_policy();
+
+    // 1. Valid multi-chunk batched DataMap spot-checks 1 overlapping chunk and succeeds.
+    store.total_fetches.store(0, Ordering::SeqCst);
+    let checked_addr = crate::oob_read::client_pool::run_on_oob_runtime(
+        verify_committed_datamap_spot_check_async(
+            &dm_uri,
+            batch_offset,
+            file_length,
+            &store,
+            &policy,
+            None,
+        ),
+    )
+    .expect("valid spot-check should succeed");
+    assert!(root_dm.infos().iter().any(|i| i.dst_hash.0 == checked_addr));
+    assert_eq!(
+        store.total_fetches.load(Ordering::SeqCst),
+        1,
+        "spot-check must fetch exactly 1 overlapping chunk"
+    );
+
+    // 2. Spooled / uncommitted returns OutOfBandNotCommitted; fabricated URIs return ServerFakeCommitDetected.
+    let spooled_err = crate::oob_read::client_pool::run_on_oob_runtime(
+        verify_committed_datamap_spot_check_async("spooled", 0, 100, &store, &policy, None),
+    )
+    .unwrap_err();
+    assert_eq!(spooled_err.code, S3nomiErrorCode::OutOfBandNotCommitted);
+
+    for fake_dm in [
+        "autonomi://bogus-non-json",
+        "autonomi://{\"infos\":[]}",
+        "autonomi://datamap/synthetic",
+    ] {
+        let fake_err = crate::oob_read::client_pool::run_on_oob_runtime(
+            verify_committed_datamap_spot_check_async(
+                fake_dm,
+                batch_offset,
+                file_length,
+                &store,
+                &policy,
+                None,
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(fake_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
+    }
+
+    // 3. Window exceeding DataMap container size fails with ServerFakeCommitDetected.
+    let oob_window_err = crate::oob_read::client_pool::run_on_oob_runtime(
+        verify_committed_datamap_spot_check_async(
+            &dm_uri,
+            batch_offset,
+            batch.len() as u64 + 1024,
+            &store,
+            &policy,
+            None,
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        oob_window_err.code,
+        S3nomiErrorCode::ServerFakeCommitDetected
+    );
+
+    // 4. OutOfBandUdpBlocked is preserved cleanly for offline graceful degradation.
+    *store.forced_error.lock().unwrap() = Some(S3nomiError::out_of_band_udp_blocked("udp blocked"));
+    let udp_err = crate::oob_read::client_pool::run_on_oob_runtime(
+        verify_committed_datamap_spot_check_async(
+            &dm_uri,
+            batch_offset,
+            file_length,
+            &store,
+            &policy,
+            None,
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(udp_err.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+    *store.forced_error.lock().unwrap() = None;
+
+    // 5. Corrupt chunk payload on peer fails XorName content-hash check with ServerFakeCommitDetected.
+    {
+        let mut map = store.chunks.lock().unwrap();
+        for entry in map.values_mut() {
+            let mut bad = entry.to_vec();
+            bad[0] ^= 0xFF;
+            *entry = Bytes::from(bad);
+        }
+    }
+    let corrupt_err = crate::oob_read::client_pool::run_on_oob_runtime(
+        verify_committed_datamap_spot_check_async(
+            &dm_uri,
+            batch_offset,
+            file_length,
+            &store,
+            &policy,
+            None,
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(corrupt_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
+
+    // 6. Missing chunk across all overlapping chunks while peers are reachable -> ServerFakeCommitDetected.
+    store.chunks.lock().unwrap().clear();
+    let missing_err = crate::oob_read::client_pool::run_on_oob_runtime(
+        verify_committed_datamap_spot_check_async(
+            &dm_uri,
+            batch_offset,
+            file_length,
+            &store,
+            &policy,
+            None,
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(missing_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
 }

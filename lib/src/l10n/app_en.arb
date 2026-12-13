@@ -3422,5 +3422,140 @@
         "type": "int"
       }
     }
+  },
+  "errorServerObjectSwapDetected": "Security alert: Server object-swap detected ({details}). The gateway returned ciphertext bound to a different bucket or object key. Download aborted.",
+  "@errorServerObjectSwapDetected": {
+    "description": "Error message shown when x-amz-meta-s3n-bind key-to-header verification detects a server ciphertext swap.",
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "errorServerFakeCommitDetected": "Security alert: Unverified or fabricated Autonomi commit detected ({details}). Out-of-band P2P chunk verification failed.",
+  "@errorServerFakeCommitDetected": {
+    "description": "Error message shown when the 1-chunk out-of-band Autonomi Verify-on-Commit spot-check detects a fake or mismatched DataMap.",
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "errorServerRollbackDetected": "Security alert: Server state rollback detected ({details}). The bucket epoch regressed below your last verified state.",
+  "@errorServerRollbackDetected": {
+    "description": "Error message shown when .s3nomi-vault-epoch.v3 detects a regressed or stripped monotonic device vector clock.",
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "errorSubscriptionLapsedNaturalExpiry": "Subscription expired ({details}). Writes and gateway reads are paused, but your 64 MiB Sovereign Manifest Rescue allowance remains available for free Autonomi P2P recovery.",
+  "@errorSubscriptionLapsedNaturalExpiry": {
+    "description": "Error message shown when the gateway returns HTTP 403 with x-s3nomi-deactivation-reason: lapsed_natural_expiry.",
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "privacyProxyReadSectionTitle": "Download Routing & IP Privacy",
+  "@privacyProxyReadSectionTitle": {
+    "description": "Settings section heading for opt-in Privacy Proxy Read routing via gateway HTTPS."
+  },
+  "privacyProxyReadToggleTitle": "Privacy Proxy Read (Route My Downloads via Gateway HTTPS Instead of Direct P2P)",
+  "@privacyProxyReadToggleTitle": {
+    "description": "Toggle title for routing authenticated vault downloads through gateway HTTPS instead of direct Autonomi P2P."
+  },
+  "privacyProxyReadToggleSubtitle": "Default OFF (0-egress direct Autonomi P2P). Enable to hide your client IP from P2P storage peers; gateway HTTPS downloads count toward your 10x annual egress allowance and never apply to public /s/ links.",
+  "@privacyProxyReadToggleSubtitle": {
+    "description": "Explanatory subtitle for the opt-in Privacy Proxy Read toggle."
+  },
+  "privacyProxyReadActiveBadge": "Committed (P2P Spot-Check Skipped — Privacy Proxy Active)",
+  "@privacyProxyReadActiveBadge": {
+    "description": "Badge text displayed when Privacy Proxy Read is active and direct P2P Verify-on-Commit spot-checks are skipped."
+  },
+  "privacyProxyReadEnabledAnnouncement": "Privacy Proxy Read enabled. Downloads route via gateway HTTPS.",
+  "@privacyProxyReadEnabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when Privacy Proxy Read is turned on."
+  },
+  "privacyProxyReadDisabledAnnouncement": "Direct Autonomi P2P reads restored.",
+  "@privacyProxyReadDisabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when Privacy Proxy Read is turned off."
+  },
+  "commitUnverifiedNoUdpLabel": "Committed (Unverified — Outbound UDP P2P Unavailable)",
+  "@commitUnverifiedNoUdpLabel": {
+    "description": "Status label shown when an upload commits while direct P2P Verify-on-Commit UDP probing is unavailable."
+  },
+  "bucketVersioningSectionTitle": "Bucket Versioning & Ransomware Protection",
+  "@bucketVersioningSectionTitle": {
+    "description": "Settings section heading for configuring Unversioned, EconomicCoalesced, or StrictS3 bucket versioning."
+  },
+  "versioningModeUnversionedTitle": "Unversioned",
+  "@versioningModeUnversionedTitle": {
+    "description": "Option label for disabling bucket object versioning."
+  },
+  "versioningModeEconomicCoalescedTitle": "Post-Commit Versioning (EconomicCoalesced — coalesces rapid overwrites during the 15m–6h spool window to save quota)",
+  "@versioningModeEconomicCoalescedTitle": {
+    "description": "Option label for EconomicCoalesced post-commit bucket versioning."
+  },
+  "versioningModeStrictS3Title": "Ransomware-Safe Immediate Versioning (StrictS3 — preserves every spooled & committed overwrite immediately)",
+  "@versioningModeStrictS3Title": {
+    "description": "Option label for ransomware-safe StrictS3 immediate bucket versioning."
+  },
+  "bucketVersioningUpdatedAnnouncement": "Bucket versioning mode updated to {mode}.",
+  "@bucketVersioningUpdatedAnnouncement": {
+    "description": "Screen-reader announcement spoken after updating bucket versioning mode.",
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "pendingAccountNoticesBannerText": "You have {count} unread statutory or account notice(s).",
+  "@pendingAccountNoticesBannerText": {
+    "description": "In-band zero-email banner text notifying the subscriber of unread account or statutory DMCA notices.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "viewAccountNoticesButton": "Review Notices",
+  "@viewAccountNoticesButton": {
+    "description": "Action button caption opening the zero-email statutory/account notices dialog."
+  },
+  "accountNoticesDialogTitle": "Zero-Email Account & Statutory Notices",
+  "@accountNoticesDialogTitle": {
+    "description": "Title of the in-band account and statutory DMCA takedown notices dialog."
+  },
+  "dmcaCounterNoticeOpsecWarning": "OpSec Warning: Filing a 17 U.S.C. § 512(g)(3) counter-notice legally requires disclosing your real legal name, physical address, and consenting to federal court jurisdiction. Do not file a counter-notice if anonymity is critical to your safety.",
+  "@dmcaCounterNoticeOpsecWarning": {
+    "description": "High-contrast OpSec self-doxing warning displayed alongside statutory DMCA share takedown notices."
+  },
+  "acknowledgeNoticeButton": "Acknowledge Notice",
+  "@acknowledgeNoticeButton": {
+    "description": "Button caption sending POST /_s3nomi/notices/{id}/ack to acknowledge an account notice."
+  },
+  "noticeAcknowledgedAnnouncement": "Notice {noticeId} acknowledged.",
+  "@noticeAcknowledgedAnnouncement": {
+    "description": "Screen-reader announcement spoken after acknowledging an account notice.",
+    "placeholders": {
+      "noticeId": {
+        "type": "String"
+      }
+    }
+  },
+  "subscriptionLapsedRescueBannerText": "Subscription Lapsed — Your data remains intact on Autonomi P2P. Export your sovereign coordinate manifest within your 64 MiB rescue allowance to mount free Read-Only P2P recovery.",
+  "@subscriptionLapsedRescueBannerText": {
+    "description": "Banner message explaining post-expiry 64 MiB manifest rescue and free Read-Only Autonomi P2P recovery."
+  },
+  "subscriptionLapsedRescueActionButton": "Subscription Lapsed — Export Your Sovereign .s3nomi-manifest.v3 & Mount Free P2P Read-Only Recovery",
+  "@subscriptionLapsedRescueActionButton": {
+    "description": "1-click rescue button pulling GET /_s3nomi/manifest/{bucket} and mounting Read-Only Out-of-Band P2P recovery."
+  },
+  "dismissErrorTooltip": "Dismiss",
+  "@dismissErrorTooltip": {
+    "description": "Tooltip and accessibility label on close buttons that dismiss inline error or notice banners."
   }
 }

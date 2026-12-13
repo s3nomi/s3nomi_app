@@ -86,5 +86,17 @@ enum S3nomiErrorCode {
 
   /// Strict WebPKI + TLS 1.3 `X25519MLKEM768` post-quantum verification failed (`37.1`).
   tlsPostQuantumDowngraded,
+
+  /// Authenticated `x-amz-meta-s3n-bind` key-to-header tag mismatch detected on `S3N\x03` read (`38.1`).
+  serverObjectSwapDetected,
+
+  /// Out-of-band 1-chunk Autonomi `Verify-on-Commit` spot-check detected a fabricated or mismatched `DataMap` (`38.1`).
+  serverFakeCommitDetected,
+
+  /// `.s3nomi-vault-epoch.v3` per-device vector clock regressed or was stripped after initialization (`38.1`).
+  serverRollbackDetected,
+
+  /// Gateway returned HTTP 403 with `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
+  subscriptionLapsedNaturalExpiry,
   internal,
 }

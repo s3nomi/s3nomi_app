@@ -14,6 +14,7 @@ import '../web_runtime_config.dart';
 import '../zip_stream_writer.dart';
 import 'fsa_dom_types.dart';
 import 'web_oob_stream_pump.dart';
+import 'web_oob_webrtc_client.dart';
 
 WebDownloadObserver? _debugWebDownloadObserver;
 
@@ -1261,6 +1262,14 @@ Future<ObjectMetadata> streamUploadSlicesOnWeb({
       if (meta == null) {
         throw StateError('Empty streaming upload did not return metadata');
       }
+      if (s3IsCommittedDatamap(meta.dataMap)) {
+        await verifyCommittedDatamapSpotCheckOnWeb(
+          session: session,
+          datamapJson: meta.dataMap,
+          batchOffset: meta.batchOffset.toInt(),
+          fileLength: meta.fileLength.toInt(),
+        );
+      }
       return meta;
     }
 
@@ -1292,6 +1301,14 @@ Future<ObjectMetadata> streamUploadSlicesOnWeb({
           if (meta == null) {
             throw StateError(
               'Final streaming upload chunk returned null metadata',
+            );
+          }
+          if (s3IsCommittedDatamap(meta.dataMap)) {
+            await verifyCommittedDatamapSpotCheckOnWeb(
+              session: session,
+              datamapJson: meta.dataMap,
+              batchOffset: meta.batchOffset.toInt(),
+              fileLength: meta.fileLength.toInt(),
             );
           }
           return meta;

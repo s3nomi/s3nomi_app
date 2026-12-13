@@ -57,6 +57,7 @@ fn test_session_state_and_bucket_management() {
         batch_offset: 0,
         file_length: 1024,
         is_standalone: false,
+        s3n_bind: None,
     };
     session.add_object(new_item);
     assert_eq!(session.list_objects().len(), initial_count + 1);
@@ -161,6 +162,7 @@ fn test_session_s3_network_operations() {
         batch_offset: 0,
         file_length: 100,
         is_standalone: false,
+        s3n_bind: None,
     };
     session.add_object(folder_item);
     let del_cnt = session.delete_folder("net_folder".to_string()).unwrap();
@@ -177,6 +179,7 @@ fn test_cross_bucket_object_state_isolation() {
         batch_offset: 0,
         file_length: size,
         is_standalone: false,
+        s3n_bind: None,
     };
 
     let (_srv, mut alpha_cfg) = sample_connected_server_and_config();
@@ -293,6 +296,7 @@ fn test_lazy_bucket_provisioning_no_such_bucket_listing_and_delete_bucket_purges
         batch_offset: 0,
         file_length: 10,
         is_standalone: false,
+        s3n_bind: None,
     });
     assert_eq!(session.sync_from_gateway().unwrap(), 0);
     assert!(session.list_objects().is_empty());
@@ -315,6 +319,7 @@ fn test_lazy_bucket_provisioning_no_such_bucket_listing_and_delete_bucket_purges
         batch_offset: 0,
         file_length: 64,
         is_standalone: false,
+        s3n_bind: None,
     });
     fail_delete.store(true, AtomicOrdering::SeqCst);
     assert!(session.delete_bucket("lazy-bucket".into()).is_err());
@@ -698,6 +703,7 @@ fn test_verify_and_connect_auth_lazy_bucket_and_restricted_metrics() {
         batch_offset: 0,
         file_length: 1_048_576,
         is_standalone: false,
+        s3n_bind: None,
     });
     let q_after_add = quota_session.get_quota_info();
     assert_eq!(q_after_add.used_bytes, 6_291_456);
@@ -755,6 +761,7 @@ fn test_gateway_error_propagation_and_state_consistency() {
         batch_offset: 0,
         file_length: 256,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.add_object(ObjectMetadata {
         key: "folder1/nested.bin".into(),
@@ -764,6 +771,7 @@ fn test_gateway_error_propagation_and_state_consistency() {
         batch_offset: 0,
         file_length: 512,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.apply_gateway_snapshot(GatewaySnapshot {
         pending_uploads: Some(2),
@@ -901,6 +909,7 @@ fn test_empty_passphrase_and_onboard_credentials_enforcement() {
         batch_offset: 0,
         file_length: 16,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.update_config(ConnectionConfig {
         endpoint: "http://127.0.0.1:9".into(),
@@ -1010,6 +1019,7 @@ fn test_unconfigured_session_rejects_all_remote_s3_operations() {
         batch_offset: 0,
         file_length: 128,
         is_standalone: false,
+        s3n_bind: None,
     });
 
     let payload = crate::api::payload::S3nomiPayload::new(b"test-bytes".to_vec());
@@ -1162,7 +1172,7 @@ fn test_unconfigured_session_rejects_all_remote_s3_operations() {
         .upload_object("new.bin".into(), vec![1, 2, 3])
         .unwrap_err()
         .contains("not secure"));
-    assert!(session.fetch_pending_datamaps().is_empty());
+    assert!(session.fetch_pending_datamaps().unwrap().is_empty());
 }
 
 #[test]
@@ -1525,6 +1535,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         batch_offset: 0,
         file_length: 100,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.add_object(ObjectMetadata {
         key: "alpha_batch.bin".into(),
@@ -1534,6 +1545,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         batch_offset: 0,
         file_length: 200,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.add_object(ObjectMetadata {
         key: "alpha_old_dir/nested.bin".into(),
@@ -1543,6 +1555,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         batch_offset: 0,
         file_length: 300,
         is_standalone: false,
+        s3n_bind: None,
     });
 
     // Create and switch to bucket-b, and seed bucket-b with objects of the same keys
@@ -1556,6 +1569,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         batch_offset: 0,
         file_length: 555,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.add_object(ObjectMetadata {
         key: "alpha_old_dir/nested.bin".into(),
@@ -1565,6 +1579,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
         batch_offset: 0,
         file_length: 777,
         is_standalone: false,
+        s3n_bind: None,
     });
 
     // While bucket-b is active, run in-flight uploads, folder creation, and deletions
@@ -1602,6 +1617,7 @@ fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
             batch_offset: 0,
             file_length: 128,
             is_standalone: false,
+            s3n_bind: None,
         },
         Some("bucket-a".into()),
     );
@@ -1699,6 +1715,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         batch_offset: 0,
         file_length: 4_096,
         is_standalone: false,
+        s3n_bind: None,
     });
     assert!(session.add_bucket("alpha-bucket-2".into()).unwrap());
     session.add_object(ObjectMetadata {
@@ -1709,6 +1726,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         batch_offset: 0,
         file_length: 8_192,
         is_standalone: false,
+        s3n_bind: None,
     });
     assert!(session.add_bucket("shared-deleted-bucket".into()).unwrap());
     assert!(session
@@ -1737,6 +1755,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         batch_offset: 0,
         file_length: 512,
         is_standalone: false,
+        s3n_bind: None,
     }]);
 
     let quota_alpha = session.get_quota_info();
@@ -1786,6 +1805,7 @@ fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_
         batch_offset: 0,
         file_length: 256,
         is_standalone: false,
+        s3n_bind: None,
     });
     assert_eq!(session.finish_object_sync(true, false), 1);
     assert_eq!(session.list_objects().len(), 1);
@@ -2004,6 +2024,7 @@ fn test_delete_bucket_poisons_active_sync_and_apply_snapshot_switches_bucket() {
         batch_offset: 0,
         file_length: 100,
         is_standalone: false,
+        s3n_bind: None,
     }]);
     assert!(
         session.list_objects().is_empty(),
@@ -2037,6 +2058,7 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
             batch_offset: 0,
             file_length: 500,
             is_standalone: false,
+            s3n_bind: None,
         }],
         objects_listed: true,
         datamap_updates: Vec::new(),
@@ -2071,6 +2093,7 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
             batch_offset: 0,
             file_length: 999,
             is_standalone: false,
+            s3n_bind: None,
         }],
         Some("auto-bucket".into()),
     );
@@ -2083,6 +2106,7 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
             batch_offset: 0,
             file_length: 999,
             is_standalone: false,
+            s3n_bind: None,
         }],
         Some("__batch__".into()),
     );
@@ -2127,6 +2151,7 @@ fn test_vault_lock_forget_credentials_hex_key_import_export_and_active_flag() {
         batch_offset: 0,
         file_length: 128,
         is_standalone: false,
+        s3n_bind: None,
     });
     assert_eq!(session.list_objects().len(), 1);
 
@@ -3061,4 +3086,782 @@ fn test_s3nomi_error_codes_and_probe_vault_non_404_regression() {
         .expect_err("HTTP 500 containing '404' must NEVER be swallowed as NotFound");
     assert!(probe_err.contains("404"));
     assert_eq!(probe_err.code, S3nomiErrorCode::Internal);
+}
+
+#[test]
+fn test_bucket_versioning_get_and_set_roundtrip() {
+    use std::sync::{Arc, Mutex};
+    let ver_state = Arc::new(Mutex::new((
+        "Suspended".to_string(),
+        "economic".to_string(),
+    )));
+    let ver_hook = Arc::clone(&ver_state);
+    let mut store = MockS3Store::default();
+    store.buckets.insert("ver-bucket".to_string());
+
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(Arc::new(move |req, _s| {
+            let is_ver = req.path == "/ver-bucket" && req.query.contains("versioning");
+            if !is_ver {
+                return HookAction::Delegate;
+            }
+            if req.method == "GET" {
+                let (st, mode) = ver_hook.lock().unwrap().clone();
+                let xml = format!(
+                    "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>{st}</Status></VersioningConfiguration>"
+                );
+                let mut resp = MockHttpResponse::status(200).with_xml(xml);
+                if st == "Enabled" {
+                    resp = resp.with_header("x-s3nomi-versioning-mode", mode);
+                }
+                return HookAction::Respond(resp);
+            }
+            if req.method == "PUT" {
+                let body = String::from_utf8_lossy(&req.body);
+                let new_status = if body.contains("<Status>Enabled</Status>") {
+                    "Enabled".to_string()
+                } else if body.contains("<Status>Suspended</Status>") {
+                    "Suspended".to_string()
+                } else {
+                    return HookAction::Respond(MockHttpResponse::s3_error(
+                        400,
+                        "MalformedXML",
+                        "Missing <Status>",
+                    ));
+                };
+                let hdr_mode = req
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("x-s3nomi-versioning-mode"))
+                    .map(|(_, v)| v.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| "economic".to_string());
+                let stored_mode = if hdr_mode.contains("strict") {
+                    "strict".to_string()
+                } else {
+                    "economic".to_string()
+                };
+                *ver_hook.lock().unwrap() = (new_status, stored_mode);
+                return HookAction::Respond(MockHttpResponse::status(200));
+            }
+            HookAction::Delegate
+        })),
+    );
+
+    let session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "t1".into(),
+            bucket: "ver-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x55u8; 32],
+    );
+
+    assert_eq!(
+        session.get_active_bucket_versioning().unwrap(),
+        BucketVersioningMode::Unversioned
+    );
+    assert_eq!(
+        session
+            .set_active_bucket_versioning(BucketVersioningMode::EconomicCoalesced)
+            .unwrap(),
+        BucketVersioningMode::EconomicCoalesced
+    );
+    assert_eq!(
+        session.get_active_bucket_versioning().unwrap(),
+        BucketVersioningMode::EconomicCoalesced
+    );
+    assert_eq!(
+        session
+            .set_active_bucket_versioning(BucketVersioningMode::StrictS3)
+            .unwrap(),
+        BucketVersioningMode::StrictS3
+    );
+    assert_eq!(
+        session.get_active_bucket_versioning().unwrap(),
+        BucketVersioningMode::StrictS3
+    );
+    assert_eq!(
+        session
+            .set_active_bucket_versioning(BucketVersioningMode::Unversioned)
+            .unwrap(),
+        BucketVersioningMode::Unversioned
+    );
+    assert_eq!(
+        session.get_active_bucket_versioning().unwrap(),
+        BucketVersioningMode::Unversioned
+    );
+}
+
+#[test]
+fn test_advisory_headers_notice_inbox_ack_sanitization_and_traversal_guard() {
+    use std::sync::{Arc, Mutex};
+    let acked = Arc::new(Mutex::new(false));
+    let acked_hook = Arc::clone(&acked);
+
+    let mut store = MockS3Store::default();
+    store.buckets.insert("notice-bkt".to_string());
+
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(Arc::new(move |req, _s| {
+            let is_acked = *acked_hook.lock().unwrap();
+            let pending_str = if is_acked { "1" } else { "2" };
+            if req.method == "GET" && req.path == "/_s3nomi/notices" {
+                let body = r#"[
+                    {
+                        "notice_id": "ntc-1",
+                        "created_at_ms": 1776000000000,
+                        "kind": "dmca_takedown\r\n\u001b[31mINJECT",
+                        "share_id": "sh_1",
+                        "bucket": "notice-bkt",
+                        "reason_code": "dmca_512c",
+                        "restore_eligible_after_ms": 1776864000000,
+                        "acknowledged": false
+                    },
+                    {
+                        "notice_id": "ntc-2",
+                        "created_at_ms": 1776000005000,
+                        "kind": "quota_warning",
+                        "acknowledged": false
+                    }
+                ]"#;
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_json(body)
+                        .with_header("x-s3nomi-pending-notices", pending_str),
+                );
+            }
+            if req.method == "POST" && req.path == "/_s3nomi/notices/ntc-1/ack" {
+                *acked_hook.lock().unwrap() = true;
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_json("{\"ok\":true}")
+                        .with_header("x-s3nomi-pending-notices", "1"),
+                );
+            }
+            if req.method == "GET" && req.path == "/notice-bkt" && req.query.contains("list-type=2")
+            {
+                let xml = "<ListBucketResult><Name>notice-bkt</Name><KeyCount>0</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>";
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_xml(xml)
+                        .with_header("x-s3nomi-pending-notices", pending_str),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+
+    let session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "t1".into(),
+            bucket: "notice-bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x66u8; 32],
+    );
+
+    session.write_inner().vault_auth.set_worker_session(false);
+
+    session.sync_from_gateway().unwrap();
+    assert_eq!(session.pending_account_notices_count(), 2);
+
+    let notices = session.fetch_account_notices().unwrap();
+    assert_eq!(notices.len(), 2);
+    assert_eq!(notices[0].notice_id, "ntc-1");
+    assert!(
+        !notices[0].kind.contains('\r')
+            && !notices[0].kind.contains('\n')
+            && !notices[0].kind.contains('\x1b'),
+        "notice text must be sanitized against ANSI/CRLF injection: {:?}",
+        notices[0].kind
+    );
+
+    // Path traversal / invalid notice ID must fail locally before network I/O.
+    let traversal_err = session
+        .acknowledge_account_notice("../admin".to_string())
+        .expect_err("path traversal notice_id must be rejected locally");
+    assert_eq!(traversal_err.code, S3nomiErrorCode::InvalidObjectKey);
+
+    session
+        .acknowledge_account_notice("ntc-1".to_string())
+        .unwrap();
+    assert_eq!(session.pending_account_notices_count(), 1);
+
+    // Locking or forgetting credentials must scrub cached advisory notice state.
+    session.lock_vault();
+    assert_eq!(session.pending_account_notices_count(), 0);
+}
+
+#[test]
+fn test_lapsed_natural_expiry_403_and_sovereign_manifest_rescue_mounts_oob_recovery() {
+    use std::sync::Arc;
+    let mut store = MockS3Store::default();
+    store.buckets.insert("lapsed-bkt".to_string());
+
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(Arc::new(|req, _s| {
+            if req.method == "GET" && req.path == "/_s3nomi/manifest/lapsed-bkt" {
+                let body = r#"[
+                    {
+                        "key": "rescue/doc.bin",
+                        "size": 256,
+                        "etag": "\"e-rescue-1\"",
+                        "datamap": "{\"chunks\":[\"8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7\"]}",
+                        "batch_offset": 0,
+                        "file_length": 256,
+                        "standalone": true,
+                        "s3n_bind": "bind-rescue-v3"
+                    }
+                ]"#;
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_json(body)
+                        .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry"),
+                );
+            }
+            if req.method == "GET" && req.path == "/lapsed-bkt" && req.query.contains("list-type=2")
+            {
+                return HookAction::Respond(
+                    MockHttpResponse::s3_error(403, "AccessDenied", "Subscription lapsed cleanly")
+                        .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry"),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+
+    let session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "t1".into(),
+            bucket: "lapsed-bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x77u8; 32],
+    );
+
+    let err = session
+        .sync_from_gateway()
+        .expect_err("lapsed natural expiry 403 must surface distinct rescue error");
+    assert_eq!(err.code, S3nomiErrorCode::SubscriptionLapsedNaturalExpiry);
+    assert!(session.is_subscription_lapsed_natural_expiry());
+    assert_eq!(
+        session.gateway_deactivation_reason().as_deref(),
+        Some("lapsed_natural_expiry")
+    );
+
+    let sealed_manifest = session
+        .export_lapsed_manifest_and_mount_oob_recovery()
+        .expect("lapsed rescue must export sealed manifest and mount P2P recovery");
+    assert!(!sealed_manifest.is_empty());
+    assert!(session.is_oob_recovery_only());
+    assert!(!session.is_subscription_lapsed_natural_expiry());
+
+    let objs = session.list_objects();
+    assert_eq!(objs.len(), 1);
+    assert_eq!(objs[0].key, "rescue/doc.bin");
+    assert_eq!(objs[0].s3n_bind.as_deref(), Some("bind-rescue-v3"));
+}
+
+#[test]
+fn test_38_1_worker_scoped_coalesced_epoch_verify_and_disposition_session_apis() {
+    use crate::api::client::config::CommitVerificationDisposition;
+    use crate::s3_utils::VAULT_EPOCH_OBJECT_KEY;
+    use crate::transfer_engine::vault_epoch::{
+        clear_bucket_vault_epoch_state, persisted_bucket_vault_epoch_clock,
+    };
+
+    let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+    let srv = TestS3Server::start_permissive();
+    let tenant = "tenant-ws-38-1";
+    let bucket = "ws-epoch-bkt";
+    srv.with_store(|st| {
+        st.buckets.insert(bucket.to_string());
+    });
+    clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+
+    let cfg = ConnectionConfig {
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_TEST".to_string(),
+        secret_key: "SK_TEST".to_string(),
+        passphrase: String::new(),
+    };
+    let derived_key = [0x44u8; 32];
+
+    // 1. Coordinator session initializes epoch >= 1 on initial verify + upload.
+    let coordinator = S3nomiSession::with_derived_key(cfg.clone(), derived_key);
+    coordinator
+        .verify_and_connect()
+        .expect("coordinator verify_and_connect");
+    assert_eq!(coordinator.latest_commit_verification_disposition(), None);
+    let uploaded_coord = coordinator
+        .upload_object("coord/init.bin".to_string(), b"coord-hello".to_vec())
+        .expect("coordinator upload");
+    assert!(uploaded_coord.s3n_bind.is_some());
+    assert_eq!(
+        coordinator.latest_commit_verification_disposition(),
+        Some(CommitVerificationDisposition::SpooledPendingCommit)
+    );
+    let clock_after_coord = persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket);
+    assert_eq!(clock_after_coord, 1);
+
+    // 2. Worker-scoped sessions (`with_derived_key_scoped` AND `derive_scoped_worker_session`)
+    //    must NOT advance `.s3nomi-vault-epoch.v3` per file/chunk upload.
+    let scoped_a =
+        S3nomiSession::with_derived_key_scoped(cfg.clone(), derived_key, "tg-a".to_string());
+    let scoped_b = coordinator
+        .derive_scoped_worker_session("tg-b".to_string(), None)
+        .expect("derive_scoped_worker_session");
+
+    scoped_a
+        .upload_object("worker/a1.bin".to_string(), b"worker-a1".to_vec())
+        .expect("worker a1 upload");
+    scoped_b
+        .upload_object("worker/b1.bin".to_string(), b"worker-b1".to_vec())
+        .expect("worker b1 upload");
+
+    let tmp_dir = crate::test_support::TempTestDir::new("stream_spooled_disp");
+    let stream_file = tmp_dir.join("stream.bin");
+    std::fs::write(&stream_file, vec![0x5Au8; 64 * 1024]).unwrap();
+    let streamed_meta = scoped_a
+        .upload_file_from_path(
+            "worker/streamed.bin".to_string(),
+            stream_file.to_string_lossy().to_string(),
+        )
+        .expect("streaming worker upload");
+    assert!(streamed_meta.s3n_bind.is_some());
+    assert_eq!(
+        scoped_a.latest_commit_verification_disposition(),
+        Some(CommitVerificationDisposition::SpooledPendingCommit)
+    );
+
+    // Epoch clock did NOT increment per worker upload!
+    assert_eq!(
+        persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+        clock_after_coord
+    );
+
+    // 3. Explicit coordinator coalesced bump increments epoch exactly once!
+    coordinator
+        .advance_active_bucket_vault_epoch(None)
+        .expect("coalesced coordinator epoch bump");
+    assert_eq!(
+        persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+        clock_after_coord + 1
+    );
+
+    // 4. `get_object_metadata_in_bucket` propagates `s3n_bind` cleanly.
+    let meta_fetched = coordinator
+        .get_object_metadata_in_bucket("coord/init.bin".to_string(), None)
+        .expect("get_object_metadata_in_bucket");
+    assert!(
+        meta_fetched
+            .s3n_bind
+            .as_deref()
+            .is_some_and(|b| b.len() == 64),
+        "get_object_metadata_in_bucket must propagate s3n_bind"
+    );
+
+    // 5. `export_persisted_vault_epoch_state_json` / `restore_persisted_vault_epoch_state_json` round-trip.
+    let exported = S3nomiSession::export_persisted_vault_epoch_state_json();
+    clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    assert_eq!(
+        persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+        0
+    );
+    S3nomiSession::restore_persisted_vault_epoch_state_json(exported)
+        .expect("restore_persisted_vault_epoch_state_json");
+    assert_eq!(
+        persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+        clock_after_coord + 1
+    );
+
+    // 6. Fast Mode `fetch_pending_datamaps` spot-checks committed datamap & records disposition.
+    let h0 = "11".repeat(32);
+    let h1 = "22".repeat(32);
+    let valid_dm = format!(
+        "autonomi://{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{h0}\",\"src_hash\":\"{h1}\",\"src_size\":64}}],\"child\":null}}"
+    );
+    srv.with_store(|st| {
+        if let Some(obj) = st
+            .objects
+            .get_mut(&(bucket.to_string(), "coord/init.bin".to_string()))
+        {
+            obj.datamap = valid_dm.clone();
+        }
+    });
+    let updated_objs = coordinator.fetch_pending_datamaps().unwrap();
+    assert_eq!(updated_objs.len(), 1);
+    assert_eq!(updated_objs[0].data_map, valid_dm);
+    assert_eq!(
+        coordinator.latest_commit_verification_disposition(),
+        Some(CommitVerificationDisposition::CommittedUnverifiedNoUdp)
+    );
+
+    // Web commit disposition bridge updates & `lock_vault` scrubs disposition.
+    coordinator.record_web_commit_verification_disposition(
+        CommitVerificationDisposition::CommittedVerifiedP2p,
+    );
+    assert_eq!(
+        coordinator.latest_commit_verification_disposition(),
+        Some(CommitVerificationDisposition::CommittedVerifiedP2p)
+    );
+
+    // 7. `verify_active_bucket_vault_epoch`, `verify_bucket_vault`, and `fetch_pending_datamaps`
+    //    all detect `.s3nomi-vault-epoch.v3` rollback/deletion (`ServerRollbackDetected`).
+    srv.with_store(|st| {
+        st.objects
+            .remove(&(bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()));
+    });
+    assert_eq!(
+        coordinator
+            .verify_active_bucket_vault_epoch(None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ServerRollbackDetected
+    );
+    assert_eq!(
+        coordinator
+            .verify_bucket_vault(None, false)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ServerRollbackDetected
+    );
+    srv.with_store(|st| {
+        if let Some(obj) = st
+            .objects
+            .get_mut(&(bucket.to_string(), "worker/a1.bin".to_string()))
+        {
+            obj.datamap = valid_dm.clone();
+        }
+    });
+    let rollback_poll_err = coordinator.fetch_pending_datamaps().unwrap_err();
+    assert_eq!(
+        rollback_poll_err.code,
+        S3nomiErrorCode::ServerRollbackDetected,
+        "rolled-back epoch must propagate ServerRollbackDetected out of Fast Mode polling"
+    );
+
+    // Deleting via non-worker session (or restoring epoch) then deleting bumps epoch.
+    coordinator.lock_vault();
+    assert_eq!(coordinator.latest_commit_verification_disposition(), None);
+
+    clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+}
+
+#[test]
+fn test_38_2_export_lapsed_manifest_to_path_security_and_blank_tenant_guard() {
+    use std::sync::Arc;
+
+    let mut store = MockS3Store::default();
+    store.buckets.insert("rescue-path-bkt".to_string());
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(Arc::new(|req, _s| {
+            if req.method == "GET" && req.path == "/_s3nomi/manifest/rescue-path-bkt" {
+                let body = r#"[
+                    {
+                        "key": "vault/secret.txt",
+                        "size": 128,
+                        "etag": "\"e-path-1\"",
+                        "datamap": "{\"chunk_identifiers\":[{\"index\":0,\"dst_hash\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"src_hash\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"src_size\":128}],\"child\":null}",
+                        "batch_offset": 0,
+                        "file_length": 128,
+                        "standalone": true,
+                        "s3n_bind": "bind-path-v3"
+                    }
+                ]"#;
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_json(body)
+                        .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry"),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+
+    let tmp_dir = crate::test_support::TempTestDir::new("lapsed_export_path");
+    let target_file = tmp_dir.join("backup.s3nomi-manifest.v3");
+    let target_str = target_file.to_string_lossy().to_string();
+
+    // 1. Blank tenant with no gateway-resolved tenant must fail closed instead of sealing under "".
+    let blank_session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "   ".into(),
+            bucket: "rescue-path-bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x88u8; 32],
+    );
+    let blank_err = blank_session
+        .export_lapsed_manifest_to_path_and_mount_oob_recovery(target_str.clone(), false)
+        .unwrap_err();
+    assert_eq!(blank_err.code, S3nomiErrorCode::InvalidTenantName);
+    assert!(!target_file.exists());
+
+    // 2. Valid tenant exports sealed manifest to path (0600 on Unix) & mounts OOB recovery.
+    let session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "t-rescue".into(),
+            bucket: "rescue-path-bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x88u8; 32],
+    );
+    let res = session
+        .export_lapsed_manifest_to_path_and_mount_oob_recovery(target_str.clone(), false)
+        .expect("export_lapsed_manifest_to_path_and_mount_oob_recovery");
+    assert_eq!(res.saved_path, target_str);
+    assert_eq!(res.exported_entries, 1);
+    assert!(res.archive_bytes_written > 0);
+    assert!(res.sealed_v3);
+    assert!(session.is_oob_recovery_only());
+    assert!(!session.is_subscription_lapsed_natural_expiry());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::symlink_metadata(&target_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // 3. Re-exporting when target exists fails closed when overwrite=false, succeeds when overwrite=true.
+    let fresh_session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "t-rescue".into(),
+            bucket: "rescue-path-bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x88u8; 32],
+    );
+    assert!(fresh_session
+        .export_lapsed_manifest_to_path_and_mount_oob_recovery(target_str.clone(), false)
+        .is_err());
+    assert!(fresh_session
+        .export_lapsed_manifest_to_path_and_mount_oob_recovery(target_str.clone(), true)
+        .is_ok());
+
+    // 4. Symlink target must be rejected (`O_NOFOLLOW`) even when overwrite=true!
+    #[cfg(unix)]
+    {
+        let real_victim = tmp_dir.join("victim.txt");
+        std::fs::write(&real_victim, b"untouched").unwrap();
+        let sym_path = tmp_dir.join("symlink.s3nomi-manifest.v3");
+        std::os::unix::fs::symlink(&real_victim, &sym_path).unwrap();
+        let sym_session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: "t-rescue".into(),
+                bucket: "rescue-path-bkt".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            [0x88u8; 32],
+        );
+        assert!(sym_session
+            .export_lapsed_manifest_to_path_and_mount_oob_recovery(
+                sym_path.to_string_lossy().to_string(),
+                true,
+            )
+            .is_err());
+        assert_eq!(std::fs::read(&real_victim).unwrap(), b"untouched");
+    }
+}
+
+#[test]
+fn test_38_1_cross_device_same_size_overwrite_and_delete_bucket_clears_epoch() {
+    use crate::transfer_engine::vault_epoch::{
+        clear_bucket_vault_epoch_state, persisted_bucket_vault_epoch_clock,
+    };
+
+    let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+    let srv = TestS3Server::start_permissive();
+    let tenant = "tenant-overwrite-del";
+    let bucket_a = "bkt-overwrite-a";
+    let bucket_b = "bkt-fallback-b";
+    srv.with_store(|st| {
+        st.buckets.insert(bucket_a.to_string());
+        st.buckets.insert(bucket_b.to_string());
+    });
+    clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket_a);
+    clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket_b);
+
+    let derived_key = [0x66u8; 32];
+    let make_cfg = |bkt: &str| ConnectionConfig {
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bkt.to_string(),
+        access_key: "AKIA_TEST".to_string(),
+        secret_key: "SK_TEST".to_string(),
+        passphrase: String::new(),
+    };
+
+    // Device 1 connects, uploads v1 (`16` bytes), and reads it (caching v1's `s3n_bind` in catalog + registry).
+    let dev1 = S3nomiSession::with_derived_key(make_cfg(bucket_a), derived_key);
+    dev1.verify_and_connect().expect("dev1 verify_and_connect");
+    dev1.add_bucket(bucket_b.to_string()).expect("add_bucket");
+    let meta_v1 = dev1
+        .upload_object("shared/doc.bin".to_string(), b"version-1-bytes!".to_vec())
+        .expect("dev1 upload v1");
+    assert!(meta_v1.s3n_bind.is_some());
+    assert_eq!(
+        dev1.download_object_to_payload("shared/doc.bin".to_string())
+            .expect("dev1 read v1")
+            .get_data(),
+        b"version-1-bytes!"
+    );
+
+    // Device 2 overwrites `shared/doc.bin` with SAME-SIZE v2 (`16` bytes) + fresh `EnvelopeHeaderV3` & `s3n_bind`.
+    let dev2 = S3nomiSession::with_derived_key(make_cfg(bucket_a), derived_key);
+    dev2.verify_and_connect().expect("dev2 verify_and_connect");
+    let meta_v2 = dev2
+        .upload_object("shared/doc.bin".to_string(), b"version-2-bytes!".to_vec())
+        .expect("dev2 upload same-size v2");
+    assert_ne!(meta_v1.s3n_bind, meta_v2.s3n_bind);
+
+    // Device 1 still holds stale `meta_v1.s3n_bind` in its local catalog, yet live download
+    // authenticates `meta_v2.s3n_bind` under `derived_key` without false `ServerObjectSwapDetected`!
+    assert_eq!(
+        dev1.download_object_to_payload("shared/doc.bin".to_string())
+            .expect("dev1 must accept legitimate cross-device overwrite")
+            .get_data(),
+        b"version-2-bytes!"
+    );
+
+    // Deleting `bucket_a` clears local persisted vault epoch clock so recreating `bucket_a`
+    // does not trigger false `ServerRollbackDetected`.
+    assert!(persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket_a) >= 1);
+    assert!(dev1
+        .delete_bucket(bucket_a.to_string())
+        .expect("delete_bucket"));
+    assert_eq!(
+        persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket_a),
+        0
+    );
+
+    // Recreate `bucket_a` fresh on server and verify zero `ServerRollbackDetected`.
+    srv.with_store(|st| {
+        st.buckets.insert(bucket_a.to_string());
+    });
+    let dev_recreated = S3nomiSession::with_derived_key(make_cfg(bucket_a), derived_key);
+    dev_recreated
+        .verify_and_connect()
+        .expect("recreated bucket verify_and_connect must not trigger ServerRollbackDetected");
+    dev_recreated
+        .verify_active_bucket_vault_epoch(None)
+        .expect("recreated bucket epoch verify ok");
+
+    // Plain-text HTTP 501 / 405 on `.s3nomi-vault-epoch.v3` PUT when `local_clock == 0`
+    // degrades gracefully (`Ok(0)`) instead of aborting initial uploads on custom/legacy servers.
+    for status_code in [501u16, 405u16] {
+        let legacy_bucket = format!("legacy-bkt-{status_code}");
+        let legacy_srv = TestS3Server::with_hook(move |req, _st| {
+            if req.method == "PUT" && req.path.ends_with("/.s3nomi-vault-epoch.v3") {
+                return HookAction::Respond(
+                    MockHttpResponse::status(status_code).with_text("plain-text not implemented"),
+                );
+            }
+            HookAction::Delegate
+        });
+        legacy_srv.with_store(|st| {
+            st.buckets.insert(legacy_bucket.clone());
+        });
+        clear_bucket_vault_epoch_state(&legacy_srv.endpoint(), tenant, &legacy_bucket);
+        let legacy_sess = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: legacy_srv.endpoint(),
+                tenant: tenant.to_string(),
+                bucket: legacy_bucket.clone(),
+                access_key: "AKIA_TEST".to_string(),
+                secret_key: "SK_TEST".to_string(),
+                passphrase: String::new(),
+            },
+            derived_key,
+        );
+        legacy_sess
+            .verify_and_connect()
+            .expect("legacy verify_and_connect");
+        legacy_sess
+            .upload_object("legacy/ok.bin".to_string(), b"legacy-payload".to_vec())
+            .expect("upload on plain-text 501/405 legacy server must succeed when clock == 0");
+        assert_eq!(
+            persisted_bucket_vault_epoch_clock(&legacy_srv.endpoint(), tenant, &legacy_bucket),
+            0
+        );
+    }
+
+    // Native Fast-Mode `fetch_pending_datamaps_in_bucket` propagates `ServerFakeCommitDetected`
+    // out to callers when P2P peers (`TestOobFetcherGuard`) are active and a fake datamap arrives.
+    {
+        struct EmptyTestFetcher;
+        impl crate::oob_read::ChunkFetcher for EmptyTestFetcher {
+            fn fetch_chunk<'a>(
+                &'a self,
+                _addr: ant_core::data::XorName,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<Option<bytes::Bytes>, crate::errors::S3nomiError>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async { Ok(None) })
+            }
+        }
+        let _oob_guard = crate::transfer_engine::oob_router::TestOobFetcherGuard::install(
+            std::sync::Arc::new(EmptyTestFetcher),
+        );
+        let fake_bkt = "fake-commit-poll-bkt";
+        srv.with_store(|st| {
+            st.buckets.insert(fake_bkt.to_string());
+        });
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, fake_bkt);
+        let poll_sess = S3nomiSession::with_derived_key(make_cfg(fake_bkt), derived_key);
+        poll_sess.verify_and_connect().expect("poll_sess connect");
+        poll_sess
+            .upload_object("poll/victim.bin".to_string(), b"fast-mode-bytes".to_vec())
+            .expect("spooled upload");
+        srv.with_store(|st| {
+            if let Some(obj) = st
+                .objects
+                .get_mut(&(fake_bkt.to_string(), "poll/victim.bin".to_string()))
+            {
+                obj.datamap = "autonomi://{\"bogus\":\"not_a_datamap\"}".to_string();
+            }
+        });
+        let fake_err = poll_sess
+            .fetch_pending_datamaps_in_bucket(Some(fake_bkt.to_string()))
+            .unwrap_err();
+        assert_eq!(fake_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, fake_bkt);
+    }
 }

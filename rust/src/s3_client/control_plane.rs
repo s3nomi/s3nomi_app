@@ -1,27 +1,32 @@
 use super::cancel::{cancellable_sleep, run_cancellable_work_queue};
 use super::retry::{
-    extract_transport_security_error_for_endpoint, read_bounded_body_checked,
-    read_bounded_error_text, read_bounded_utf8_lossy_checked, stream_bounded_reader_checked,
+    clear_gateway_advisory_for_client, decrement_pending_notices_for_client,
+    extract_transport_security_error_for_endpoint, get_gateway_advisory_for_client,
+    is_lapsed_natural_expiry_header, read_bounded_body_checked, read_bounded_error_text,
+    read_bounded_utf8_lossy_checked, set_pending_notices_for_client, stream_bounded_reader_checked,
     RetryDecision, DEFAULT_CONTROL_PLANE_TIMEOUT, DEFAULT_METRICS_TIMEOUT,
 };
 use super::types::{
     deserialize_non_negative_u64, parse_tenant_quota_headers, validate_non_empty_bucket,
-    validate_share_id, zeroize_manifest_entry, CreateShareCapsuleRequest, ManifestEntry,
-    ManifestQueryOptions, MultipartUploadPage, MultipartUploadRecord, RemoteManifestStreamOutcome,
-    S3ObjectPage, S3ObjectRecord, ShareCapsuleRecord, TenantQuotaHeaders, ZeroizingManifestPage,
-    MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES,
+    validate_share_id, zeroize_manifest_entry, CreateShareCapsuleRequest, GatewayAdvisoryHeaders,
+    ManifestEntry, ManifestQueryOptions, MultipartUploadPage, MultipartUploadRecord,
+    RemoteManifestStreamOutcome, S3ObjectPage, S3ObjectRecord, ShareCapsuleRecord,
+    TenantQuotaHeaders, ZeroizingManifestPage, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES,
 };
 use super::xml::{
+    format_put_bucket_versioning_xml, parse_bucket_versioning_status_xml,
     parse_list_buckets_xml_with_owner, parse_list_multipart_uploads_page_xml,
     parse_list_objects_page_xml, parse_s3_error_xml,
 };
 use super::{select_shared_client_with_strict_pq_for_endpoint, ReqwestClient, S3HttpClient};
+use crate::api::client::config::{AccountNoticeItem, BucketVersioningMode};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{
     bucket_list_path, bucket_manifest_path, ensure_endpoint_secure_transport, is_committed_datamap,
-    is_empty_or_slash_only_key, is_vault_canary_key, normalize_bucket_name, normalize_etag,
-    normalize_manifest_datamap, normalize_object_key, object_path, reject_reserved_canary_key,
-    sha256_hex, uri_encode, validate_bucket_name, validate_object_key, validate_tenant_name,
+    is_empty_or_slash_only_key, is_reserved_vault_sentinel_key, normalize_bucket_name,
+    normalize_etag, normalize_manifest_datamap, normalize_object_key, object_path,
+    reject_reserved_vault_sentinel_key, sanitize_wire_error_text, sha256_hex, uri_encode,
+    validate_bucket_name, validate_object_key, validate_tenant_name,
 };
 use crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS;
 use crate::share_links::{
@@ -62,13 +67,19 @@ impl S3HttpClient {
                     return RetryDecision::Done(());
                 }
 
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
 
-                RetryDecision::Fail(Self::classify_s3_http_error("S3 DELETE", status, &err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 DELETE",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
             },
         )
     }
@@ -138,6 +149,7 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if !status.is_success() {
+                    let resp_headers = resp.headers().clone();
                     let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let parsed_xml = parse_s3_error_xml(&err_text);
                     let is_lazy_missing_bucket = match parsed_xml.as_ref() {
@@ -159,9 +171,10 @@ impl S3HttpClient {
                     {
                         return RetryDecision::Retry;
                     }
-                    return RetryDecision::Fail(Self::classify_s3_http_error(
+                    return RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                         "S3 ListObjectsV2",
                         status,
+                        &resp_headers,
                         &err_text,
                     ));
                 }
@@ -236,7 +249,7 @@ impl S3HttpClient {
             let mut records = page.objects;
             let visible_in_page = records
                 .iter()
-                .filter(|rec| !is_vault_canary_key(&rec.key))
+                .filter(|rec| !is_reserved_vault_sentinel_key(&rec.key))
                 .count();
             let capped = match max_records {
                 Some(limit) if total_records + visible_in_page > limit => {
@@ -244,7 +257,7 @@ impl S3HttpClient {
                     let mut seen_visible = 0usize;
                     let mut cut_idx = records.len();
                     for (idx, rec) in records.iter().enumerate() {
-                        if !is_vault_canary_key(&rec.key) {
+                        if !is_reserved_vault_sentinel_key(&rec.key) {
                             if seen_visible == keep_visible {
                                 cut_idx = idx;
                                 break;
@@ -259,7 +272,7 @@ impl S3HttpClient {
             };
             let kept_visible = records
                 .iter()
-                .filter(|rec| !is_vault_canary_key(&rec.key))
+                .filter(|rec| !is_reserved_vault_sentinel_key(&rec.key))
                 .count();
             total_records = total_records.saturating_add(kept_visible);
             on_page(records)?;
@@ -337,6 +350,7 @@ impl S3HttpClient {
                 let status = resp.status();
                 if !status.is_success() {
                     let code = status.as_u16();
+                    let resp_headers = resp.headers().clone();
                     let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let parsed_xml = parse_s3_error_xml(&err_text);
                     if code == 501
@@ -366,9 +380,10 @@ impl S3HttpClient {
                     if Self::is_slow_down_response(code, &err_text) && attempt < max_attempts {
                         return RetryDecision::Retry;
                     }
-                    return RetryDecision::Fail(Self::classify_s3_http_error(
+                    return RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                         "S3 ListMultipartUploads",
                         status,
+                        &resp_headers,
                         &err_text,
                     ));
                 }
@@ -533,14 +548,16 @@ impl S3HttpClient {
                         RetryDecision::Fail(err) => RetryDecision::Fail(err),
                     };
                 }
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error(
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                     "S3 ListBuckets",
                     status,
+                    &resp_headers,
                     &err_text,
                 ))
             },
@@ -790,6 +807,7 @@ impl S3HttpClient {
                             RetryDecision::Fail(err) => RetryDecision::Fail(err),
                         };
                     }
+                    let resp_headers = resp.headers().clone();
                     let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let is_lazy_missing_bucket = is_first_page
                         && status.as_u16() == 404
@@ -804,9 +822,10 @@ impl S3HttpClient {
                     {
                         return RetryDecision::Retry;
                     }
-                    RetryDecision::Fail(Self::classify_s3_http_error(
+                    RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                         "S3 GET manifest",
                         status,
+                        &resp_headers,
                         &err_text,
                     ))
                 },
@@ -966,6 +985,8 @@ impl S3HttpClient {
             is_latest: Option<bool>,
             #[serde(default)]
             standalone: bool,
+            #[serde(default)]
+            s3n_bind: Option<String>,
         }
 
         enum PageAcc<S> {
@@ -1218,6 +1239,7 @@ impl S3HttpClient {
                                             version_id: rec.version_id,
                                             is_latest: rec.is_latest,
                                             standalone: rec.standalone,
+                                            s3n_bind: rec.s3n_bind,
                                         };
                                         push_entry(&mut attempt_page, entry)?;
                                         accepted += 1;
@@ -1241,6 +1263,7 @@ impl S3HttpClient {
                             RetryDecision::Fail(err) => RetryDecision::Fail(err),
                         };
                     }
+                    let resp_headers = resp.headers().clone();
                     let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let is_lazy_missing_bucket = is_first_page
                         && status.as_u16() == 404
@@ -1255,9 +1278,10 @@ impl S3HttpClient {
                     {
                         return RetryDecision::Retry;
                     }
-                    RetryDecision::Fail(Self::classify_s3_http_error(
+                    RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                         "S3 GET manifest (NDJSON)",
                         status,
+                        &resp_headers,
                         &err_text,
                     ))
                 },
@@ -1351,6 +1375,8 @@ impl S3HttpClient {
             is_latest: Option<bool>,
             #[serde(default)]
             standalone: bool,
+            #[serde(default)]
+            s3n_bind: Option<String>,
         }
 
         enum PageStep {
@@ -1486,7 +1512,7 @@ impl S3HttpClient {
                                         }
                                         let clean_key = normalize_object_key(&entry.key);
                                         if is_empty_or_slash_only_key(clean_key)
-                                            || is_vault_canary_key(clean_key)
+                                            || is_reserved_vault_sentinel_key(clean_key)
                                         {
                                             zeroize_manifest_entry(&mut entry);
                                             return Ok(());
@@ -1600,6 +1626,7 @@ impl S3HttpClient {
                                         version_id: rec.version_id,
                                         is_latest: rec.is_latest,
                                         standalone: rec.standalone,
+                                        s3n_bind: rec.s3n_bind,
                                     })?;
                                 }
                                 Ok(())
@@ -1621,6 +1648,7 @@ impl S3HttpClient {
                         };
                     }
 
+                    let resp_headers = resp.headers().clone();
                     let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     let is_lazy_missing_bucket = is_first_page
                         && status.as_u16() == 404
@@ -1638,7 +1666,12 @@ impl S3HttpClient {
                     if is_first_page && format_ndjson && matches!(status.as_u16(), 400 | 501) {
                         return RetryDecision::Done(PageStep::UnsupportedNdjson(status.as_u16()));
                     }
-                    RetryDecision::Fail(Self::classify_s3_http_error(op_label, status, &err_text))
+                    RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                        op_label,
+                        status,
+                        &resp_headers,
+                        &err_text,
+                    ))
                 },
             )?;
 
@@ -1774,7 +1807,7 @@ impl S3HttpClient {
             |total_map, page_map, mut entry| {
                 if entry.is_latest == Some(false)
                     || is_empty_or_slash_only_key(&entry.key)
-                    || is_vault_canary_key(&entry.key)
+                    || is_reserved_vault_sentinel_key(&entry.key)
                 {
                     return Ok(false);
                 }
@@ -1936,6 +1969,24 @@ impl S3HttpClient {
         base
     }
 
+    fn classify_share_http_error_with_headers(
+        op_prefix: &str,
+        status: http::StatusCode,
+        headers: &http::header::HeaderMap,
+        err_text: &str,
+        treat_not_found_as_expired: bool,
+    ) -> S3nomiError {
+        if status.as_u16() == 403 && is_lapsed_natural_expiry_header(headers) {
+            let clean_err = crate::api::client::diagnostics::redact_diagnostic_text(
+                err_text.trim().to_string(),
+            );
+            return S3nomiError::subscription_lapsed_natural_expiry(format!(
+                "{op_prefix} returned status {status} (lapsed_natural_expiry): {clean_err}"
+            ));
+        }
+        Self::classify_share_http_error(op_prefix, status, err_text, treat_not_found_as_expired)
+    }
+
     /// Registers a sealed `S3S\x01` share capsule (`48..=4096 B`) on the S3nomi gateway via
     /// SigV4-authenticated `POST /_s3nomi/shares` (`35.1`).
     pub fn create_share_capsule(
@@ -1974,7 +2025,7 @@ impl S3HttpClient {
                 "Cannot create a share link for an empty key or folder marker",
             ));
         }
-        reject_reserved_canary_key(clean_key)?;
+        reject_reserved_vault_sentinel_key(clean_key)?;
         validate_sealed_share_capsule_envelope(&req.sealed_capsule)?;
         if req.ttl_secs == Some(0) {
             return Err(S3nomiError::share_capsule_invalid(
@@ -2080,15 +2131,17 @@ impl S3HttpClient {
                         RetryDecision::Fail(e) => RetryDecision::Fail(e),
                     };
                 }
+                let resp_headers = resp.headers().clone();
                 let err_text =
                     read_bounded_error_text(resp, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES as usize);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_share_http_error(
+                RetryDecision::Fail(Self::classify_share_http_error_with_headers(
                     "S3 POST /_s3nomi/shares",
                     status,
+                    &resp_headers,
                     &err_text,
                     false,
                 ))
@@ -2176,6 +2229,7 @@ impl S3HttpClient {
                         RetryDecision::Fail(e) => RetryDecision::Fail(e),
                     };
                 }
+                let resp_headers = resp.headers().clone();
                 let err_text =
                     read_bounded_error_text(resp, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES as usize);
                 let is_lazy_missing_bucket = status.as_u16() == 404
@@ -2188,9 +2242,10 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_share_http_error(
+                RetryDecision::Fail(Self::classify_share_http_error_with_headers(
                     "S3 GET /_s3nomi/shares",
                     status,
+                    &resp_headers,
                     &err_text,
                     false,
                 ))
@@ -2253,15 +2308,17 @@ impl S3HttpClient {
                     drop(resp);
                     return RetryDecision::Done(());
                 }
+                let resp_headers = resp.headers().clone();
                 let err_text =
                     read_bounded_error_text(resp, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES as usize);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_share_http_error(
+                RetryDecision::Fail(Self::classify_share_http_error_with_headers(
                     "S3 DELETE /_s3nomi/shares",
                     status,
+                    &resp_headers,
                     &err_text,
                     true,
                 ))
@@ -2279,6 +2336,424 @@ impl S3HttpClient {
             self.control_plane_timeout,
             Some(&self.cancel_flag),
         )
+    }
+
+    /// Returns the most recently observed in-band `x-s3nomi-pending-notices` and
+    /// `x-s3nomi-deactivation-reason` advisory state for this `(endpoint, access_key)` (`38.2`).
+    pub fn advisory_headers(&self) -> GatewayAdvisoryHeaders {
+        get_gateway_advisory_for_client(&self.endpoint, &self.access_key)
+    }
+
+    /// Clears cached in-band advisory state for this `(endpoint, access_key)` (`38.2`).
+    pub fn clear_advisory_headers(&self) {
+        clear_gateway_advisory_for_client(&self.endpoint, &self.access_key);
+    }
+
+    fn parse_versioning_mode_header(
+        headers: &http::header::HeaderMap,
+    ) -> Result<BucketVersioningMode, S3nomiError> {
+        let Some(raw_val) = headers.get("x-s3nomi-versioning-mode") else {
+            return Ok(BucketVersioningMode::EconomicCoalesced);
+        };
+        let raw = raw_val
+            .to_str()
+            .map_err(|_| {
+                S3nomiError::internal("Invalid non-UTF-8 x-s3nomi-versioning-mode response header")
+            })?
+            .trim();
+        if raw.is_empty() {
+            return Ok(BucketVersioningMode::EconomicCoalesced);
+        }
+        if raw.eq_ignore_ascii_case("economic")
+            || raw.eq_ignore_ascii_case("economic_coalesced")
+            || raw.eq_ignore_ascii_case("economic-coalesced")
+            || raw.eq_ignore_ascii_case("economiccoalesced")
+        {
+            Ok(BucketVersioningMode::EconomicCoalesced)
+        } else if raw.eq_ignore_ascii_case("strict")
+            || raw.eq_ignore_ascii_case("strict_s3")
+            || raw.eq_ignore_ascii_case("strict-s3")
+            || raw.eq_ignore_ascii_case("stricts3")
+        {
+            Ok(BucketVersioningMode::StrictS3)
+        } else {
+            Err(S3nomiError::internal(format!(
+                "Unrecognized x-s3nomi-versioning-mode response header '{raw}'"
+            )))
+        }
+    }
+
+    /// Fetches bucket versioning configuration via SigV4 `GET /{bucket}?versioning=` (`38.2`),
+    /// matching `../s3nomi` `GetBucketVersioning` + `x-s3nomi-versioning-mode` semantics.
+    pub fn get_bucket_versioning(&self, bucket: &str) -> Result<BucketVersioningMode, S3nomiError> {
+        let clean_bucket = validate_non_empty_bucket(bucket)?;
+        if clean_bucket.is_empty() {
+            return Err(S3nomiError::invalid_bucket_name(
+                "Bucket name cannot be empty",
+            ));
+        }
+        let path = bucket_list_path(clean_bucket);
+        let query = "versioning=";
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+        let client = self.http_client()?;
+
+        let (xml, resp_headers) = self.execute_with_retry(
+            "S3 GetBucketVersioning",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, query, &[], &[], None);
+                client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    let headers_copy = resp.headers().clone();
+                    return match read_bounded_utf8_lossy_checked(
+                        resp,
+                        attempt,
+                        max_attempts,
+                        "S3 GetBucketVersioning",
+                        "Failed to read GetBucketVersioning response",
+                    ) {
+                        RetryDecision::Done(body) => RetryDecision::Done((body, headers_copy)),
+                        RetryDecision::Retry => RetryDecision::Retry,
+                        RetryDecision::Fail(err) => RetryDecision::Fail(err),
+                    };
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 GetBucketVersioning",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )?;
+
+        let parsed_status = parse_bucket_versioning_status_xml(&xml)?;
+        let Some(status_str) = parsed_status else {
+            return Ok(BucketVersioningMode::Unversioned);
+        };
+        if status_str.eq_ignore_ascii_case("Suspended") {
+            Ok(BucketVersioningMode::Unversioned)
+        } else if status_str.eq_ignore_ascii_case("Enabled") {
+            Self::parse_versioning_mode_header(&resp_headers)
+        } else {
+            Err(S3nomiError::internal(format!(
+                "Invalid GetBucketVersioning <Status> value '{status_str}'"
+            )))
+        }
+    }
+
+    /// Updates bucket versioning mode via SigV4 `PUT /{bucket}?versioning=` (`38.2`),
+    /// sending explicit `<Status>Enabled|Suspended</Status>` XML plus `x-s3nomi-versioning-mode`
+    /// (`economic-coalesced` or `strict-s3`).
+    pub fn put_bucket_versioning(
+        &self,
+        bucket: &str,
+        mode: BucketVersioningMode,
+    ) -> Result<BucketVersioningMode, S3nomiError> {
+        let clean_bucket = validate_non_empty_bucket(bucket)?;
+        if clean_bucket.is_empty() {
+            return Err(S3nomiError::invalid_bucket_name(
+                "Bucket name cannot be empty",
+            ));
+        }
+        let path = bucket_list_path(clean_bucket);
+        let query = "versioning=";
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+        let xml_body = format_put_bucket_versioning_xml(mode);
+        let payload_bytes = bytes::Bytes::from_static(xml_body.as_bytes());
+        let payload_hash = sha256_hex(&payload_bytes);
+        let mode_header = match mode {
+            BucketVersioningMode::Unversioned => None,
+            BucketVersioningMode::EconomicCoalesced => Some("economic-coalesced"),
+            BucketVersioningMode::StrictS3 => Some("strict-s3"),
+        };
+        let client = self.http_client()?;
+
+        self.execute_with_retry(
+            "S3 PutBucketVersioning",
+            4,
+            |_| {
+                let mut extra: Vec<(&str, &str)> = vec![("content-type", "application/xml")];
+                if let Some(m) = mode_header {
+                    extra.push(("x-s3nomi-versioning-mode", m));
+                }
+                let headers = self.sign_request_with_payload_hash(
+                    "PUT",
+                    &path,
+                    query,
+                    &extra,
+                    &payload_hash,
+                    None,
+                );
+                client
+                    .put(&url)
+                    .headers(headers)
+                    .body(payload_bytes.clone())
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() || status.as_u16() == 204 {
+                    drop(resp);
+                    return RetryDecision::Done(());
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 PutBucketVersioning",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )?;
+
+        Ok(mode)
+    }
+
+    fn validate_notice_id(raw: &str) -> Result<&str, S3nomiError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 128 {
+            return Err(S3nomiError::invalid_object_key(
+                "Account notice ID must be 1..=128 ASCII [A-Za-z0-9_-] characters",
+            ));
+        }
+        if !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(S3nomiError::invalid_object_key(
+                "Account notice ID contains invalid characters (expected ASCII [A-Za-z0-9_-])",
+            ));
+        }
+        Ok(trimmed)
+    }
+
+    /// Fetches zero-email statutory/account notices via SigV4 `GET /_s3nomi/notices` (`<= 256 KiB`),
+    /// accepting either a JSON array or `{"notices": [...]}` and sanitizing all string fields (`38.2`).
+    pub fn list_account_notices(&self) -> Result<Vec<AccountNoticeItem>, S3nomiError> {
+        const MAX_ACCOUNT_NOTICES_BODY_BYTES: u64 = 256 * 1024;
+        let path = "/_s3nomi/notices";
+        let url = format!("{}{}", self.endpoint, path);
+        let client = self.http_client()?;
+
+        let (raw_bytes, has_pending_header) = self.execute_with_retry(
+            "S3 GET /_s3nomi/notices",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", path, "", &[], &[], None);
+                client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if (300..400).contains(&status.as_u16()) {
+                    drop(resp);
+                    return RetryDecision::Fail(S3nomiError::invalid_endpoint(
+                        "Security error: HTTP redirect on /_s3nomi/notices is forbidden",
+                    ));
+                }
+                if status.is_success() {
+                    let has_hdr = resp.headers().contains_key("x-s3nomi-pending-notices");
+                    return match read_bounded_body_checked(
+                        resp,
+                        attempt,
+                        max_attempts,
+                        MAX_ACCOUNT_NOTICES_BODY_BYTES,
+                        MAX_ACCOUNT_NOTICES_BODY_BYTES as usize,
+                        "Failed to read /_s3nomi/notices response",
+                        |declared, cap| match declared {
+                            Some(len) => format!(
+                                "GET /_s3nomi/notices response exceeds size limit ({len} > {cap} bytes)"
+                            ),
+                            None => format!(
+                                "GET /_s3nomi/notices response exceeds size limit ({cap} bytes)"
+                            ),
+                        },
+                    ) {
+                        RetryDecision::Done(raw) => RetryDecision::Done((raw, has_hdr)),
+                        RetryDecision::Retry => RetryDecision::Retry,
+                        RetryDecision::Fail(e) => RetryDecision::Fail(e),
+                    };
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 GET /_s3nomi/notices",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )?;
+
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum NoticesWire {
+            Array(Vec<AccountNoticeItem>),
+            Wrapped { notices: Vec<AccountNoticeItem> },
+        }
+
+        let parsed: NoticesWire = serde_json::from_slice(&raw_bytes).map_err(|e| {
+            S3nomiError::internal(format!("Failed to parse GET /_s3nomi/notices JSON: {e}"))
+        })?;
+        const MAX_SAFE_DART_DATETIME_MS: u64 = 8_640_000_000_000_000;
+        let items = match parsed {
+            NoticesWire::Array(v) => v,
+            NoticesWire::Wrapped { notices } => notices,
+        };
+        let mut validated_items = Vec::with_capacity(items.len());
+        for mut item in items {
+            let trimmed_id = item.notice_id.trim();
+            if Self::validate_notice_id(trimmed_id).is_err() {
+                continue;
+            }
+            let clean_id = sanitize_wire_error_text(trimmed_id, 128);
+            if Self::validate_notice_id(&clean_id).is_err() {
+                continue;
+            }
+            item.notice_id = clean_id;
+            item.created_at_ms = item.created_at_ms.min(MAX_SAFE_DART_DATETIME_MS);
+            item.restore_eligible_after_ms = item
+                .restore_eligible_after_ms
+                .map(|ms| ms.min(MAX_SAFE_DART_DATETIME_MS));
+            item.kind = sanitize_wire_error_text(item.kind.trim(), 128);
+            item.share_id = item
+                .share_id
+                .take()
+                .map(|s| sanitize_wire_error_text(s.trim(), 128))
+                .filter(|s| !s.is_empty());
+            item.bucket = item
+                .bucket
+                .take()
+                .map(|s| sanitize_wire_error_text(s.trim(), 128))
+                .filter(|s| !s.is_empty());
+            item.reason_code = item
+                .reason_code
+                .take()
+                .map(|s| sanitize_wire_error_text(s.trim(), 512))
+                .filter(|s| !s.is_empty());
+            validated_items.push(item);
+        }
+        if !has_pending_header {
+            let unacked = validated_items.iter().filter(|n| !n.acknowledged).count() as u32;
+            set_pending_notices_for_client(&self.endpoint, &self.access_key, unacked);
+        }
+        Ok(validated_items)
+    }
+
+    /// Acknowledges an account/statutory notice via SigV4 `POST /_s3nomi/notices/{notice_id}/ack` (`38.2`).
+    pub fn acknowledge_account_notice(&self, notice_id: &str) -> Result<(), S3nomiError> {
+        let clean_id = Self::validate_notice_id(notice_id)?;
+        let path = format!("/_s3nomi/notices/{clean_id}/ack");
+        let url = format!("{}{}", self.endpoint, path);
+        let client = self.http_client()?;
+
+        let (has_pending_header, body_bytes) = self.execute_with_retry(
+            "S3 POST /_s3nomi/notices/ack",
+            4,
+            |_| {
+                let headers = self.sign_request("POST", &path, "", &[], &[], None);
+                client
+                    .post(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if (300..400).contains(&status.as_u16()) {
+                    drop(resp);
+                    return RetryDecision::Fail(S3nomiError::invalid_endpoint(
+                        "Security error: HTTP redirect on /_s3nomi/notices is forbidden",
+                    ));
+                }
+                if status.is_success() || status.as_u16() == 204 {
+                    let has_hdr = resp.headers().contains_key("x-s3nomi-pending-notices");
+                    if status.as_u16() == 204 {
+                        drop(resp);
+                        return RetryDecision::Done((has_hdr, Vec::new()));
+                    }
+                    return match read_bounded_body_checked(
+                        resp,
+                        attempt,
+                        max_attempts,
+                        64 * 1024,
+                        4096,
+                        "Failed to read /_s3nomi/notices/ack response",
+                        |declared, cap| match declared {
+                            Some(len) => format!(
+                                "POST /_s3nomi/notices/ack response exceeds size limit ({len} > {cap} bytes)"
+                            ),
+                            None => format!(
+                                "POST /_s3nomi/notices/ack response exceeds size limit ({cap} bytes)"
+                            ),
+                        },
+                    ) {
+                        RetryDecision::Done(raw) => RetryDecision::Done((has_hdr, raw)),
+                        RetryDecision::Retry => RetryDecision::Retry,
+                        RetryDecision::Fail(e) => RetryDecision::Fail(e),
+                    };
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 POST /_s3nomi/notices/ack",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )?;
+
+        if !has_pending_header {
+            #[derive(serde::Deserialize)]
+            struct AckResp {
+                #[serde(default)]
+                pending_notices: Option<u32>,
+            }
+            let parsed_pending = if !body_bytes.is_empty() {
+                serde_json::from_slice::<AckResp>(&body_bytes)
+                    .ok()
+                    .and_then(|r| r.pending_notices)
+            } else {
+                None
+            };
+            if let Some(count) = parsed_pending {
+                set_pending_notices_for_client(&self.endpoint, &self.access_key, count);
+            } else {
+                decrement_pending_notices_for_client(&self.endpoint, &self.access_key);
+            }
+        }
+        Ok(())
     }
 }
 

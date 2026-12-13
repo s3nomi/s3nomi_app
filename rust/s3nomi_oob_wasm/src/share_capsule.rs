@@ -663,7 +663,9 @@ impl ShareV3WireLayout {
             Ok((0, end))
         } else {
             let start = (ENVELOPE_HEADER_LEN as u64) + (chunk_index as u64) * full_frame_wire;
-            let end = start.saturating_add(full_frame_wire).min(self.total_wire_len);
+            let end = start
+                .saturating_add(full_frame_wire)
+                .min(self.total_wire_len);
             Ok((start, end))
         }
     }
@@ -1163,9 +1165,8 @@ pub fn unwrap_json_share_capsule(input: &[u8]) -> Result<Zeroizing<Vec<u8>>, Oob
     struct JsonShareCapsule {
         capsule_b64: String,
     }
-    let parsed: JsonShareCapsule = serde_json::from_slice(input).map_err(|_| {
-        OobWasmError::share_capsule_invalid("Malformed JSON share capsule wrapper")
-    })?;
+    let parsed: JsonShareCapsule = serde_json::from_slice(input)
+        .map_err(|_| OobWasmError::share_capsule_invalid("Malformed JSON share capsule wrapper"))?;
     let b64 = Zeroizing::new(parsed.capsule_b64);
     let decoded = decode_base64url_nopad_bounded(&b64, SHARE_CAPSULE_MAX_WIRE_BYTES)?;
     if !(SHARE_CAPSULE_MIN_WIRE_BYTES..=SHARE_CAPSULE_MAX_WIRE_BYTES).contains(&decoded.len())

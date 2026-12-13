@@ -1,5 +1,21 @@
 use crate::errors::S3nomiError;
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Global opt-in toggle routing authenticated vault downloads via Gateway HTTPS
+/// instead of direct Autonomi P2P and skipping direct P2P `Verify-on-Commit` UDP probes (`38.1.3`).
+/// Never applies to public `/s/<share_id>` links.
+static PRIVACY_PROXY_READ_ENABLED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn privacy_proxy_read_global() -> bool {
+    PRIVACY_PROXY_READ_ENABLED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn set_privacy_proxy_read_global(enabled: bool) {
+    PRIVACY_PROXY_READ_ENABLED.store(enabled, Ordering::Release);
+}
 
 /// Canonical datamap sentinel for objects spooled on the S3nomi gateway awaiting
 /// decentralized Autonomi P2P commit.
@@ -10,6 +26,9 @@ pub const AUTONOMI_URI_PREFIX: &str = "autonomi://";
 
 /// Reserved per-bucket v3 zero-knowledge vault canary object key (`29.5`, `29.35`).
 pub const VAULT_CANARY_OBJECT_KEY: &str = ".s3nomi-vault-canary.v3";
+
+/// Reserved per-bucket `S3N\x03`-encrypted multi-device monotonic vector-clock sentinel (`38.1`).
+pub const VAULT_EPOCH_OBJECT_KEY: &str = ".s3nomi-vault-epoch.v3";
 
 /// Canonical default tenant identifier for local S3nomi daemon provisioning (`29.6`).
 pub const DEFAULT_LOCAL_SERVER_TENANT: &str = "dev-tenant";
@@ -555,14 +574,38 @@ pub fn is_vault_canary_key(key: &str) -> bool {
     normalize_object_key(key) == VAULT_CANARY_OBJECT_KEY
 }
 
-/// Rejects direct user upload, download, or deletion of the reserved `.s3nomi-vault-canary.v3` sentinel.
-pub fn reject_reserved_canary_key(key: &str) -> Result<(), S3nomiError> {
-    if is_vault_canary_key(key) {
+/// Returns `true` if `key` matches the reserved per-bucket `.s3nomi-vault-epoch.v3` sentinel (`38.1`).
+pub fn is_vault_epoch_key(key: &str) -> bool {
+    normalize_object_key(key) == VAULT_EPOCH_OBJECT_KEY
+}
+
+/// Returns `true` if `key` matches any reserved internal vault sentinel
+/// (`.s3nomi-vault-canary.v3` or `.s3nomi-vault-epoch.v3`) (`38.1`).
+pub fn is_reserved_vault_sentinel_key(key: &str) -> bool {
+    let clean = normalize_object_key(key);
+    clean == VAULT_CANARY_OBJECT_KEY || clean == VAULT_EPOCH_OBJECT_KEY
+}
+
+/// Rejects direct user upload, download, sharing, or deletion of reserved vault sentinels
+/// (`.s3nomi-vault-canary.v3` and `.s3nomi-vault-epoch.v3`) (`38.1`).
+pub fn reject_reserved_vault_sentinel_key(key: &str) -> Result<(), S3nomiError> {
+    let clean = normalize_object_key(key);
+    if clean == VAULT_CANARY_OBJECT_KEY {
         return Err(S3nomiError::invalid_object_key(format!(
             "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
         )));
     }
+    if clean == VAULT_EPOCH_OBJECT_KEY {
+        return Err(S3nomiError::invalid_object_key(format!(
+            "Object key '{VAULT_EPOCH_OBJECT_KEY}' is reserved for S3nomi vault anti-rollback epoch tracking"
+        )));
+    }
     Ok(())
+}
+
+/// Backward-compatible alias delegating to [`reject_reserved_vault_sentinel_key`] (`38.1`).
+pub fn reject_reserved_canary_key(key: &str) -> Result<(), S3nomiError> {
+    reject_reserved_vault_sentinel_key(key)
 }
 
 /// Encodes arbitrary bytes as a lowercase hexadecimal string.

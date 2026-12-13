@@ -49,11 +49,11 @@ flutter_rust_bridge_codegen build-web \
   --output "${REPO_ROOT}/${IT_OUT_DIR}" \
   --wasm-pack-rustflags "${WASM_RUSTFLAGS}"
 
-# FRB may nest the wasm-pack output one level deeper depending on how the path is
-# resolved; flatten it back into ${IT_OUT_DIR}/ if so.
-if [[ ! -f "${IT_OUT_DIR}/rust_lib_s3nomi_app.js" && -f "${IT_OUT_DIR}/pkg/rust_lib_s3nomi_app.js" ]]; then
-  mv "${IT_OUT_DIR}"/pkg/* "${IT_OUT_DIR}/"
-  mv "${IT_OUT_DIR}"/pkg/.gitignore "${IT_OUT_DIR}/" 2>/dev/null || true
+# FRB nests wasm-pack output under `${IT_OUT_DIR}/pkg/` when `--output` is not named `web`;
+# always flatten any fresh `${IT_OUT_DIR}/pkg/*` output over `${IT_OUT_DIR}/`.
+if [[ -f "${IT_OUT_DIR}/pkg/rust_lib_s3nomi_app.js" ]]; then
+  mv -f "${IT_OUT_DIR}"/pkg/* "${IT_OUT_DIR}/"
+  rm -f "${IT_OUT_DIR}/pkg/.gitignore"
   rmdir "${IT_OUT_DIR}/pkg"
 fi
 

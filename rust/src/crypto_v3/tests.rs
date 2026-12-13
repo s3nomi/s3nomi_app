@@ -579,3 +579,192 @@ fn test_estimate_passphrase_pq_bits_non_trimming_and_repetition_deflation() {
     assert!(huge_margin.grover_pq_bits <= 256);
     assert_eq!(huge_margin.tier, EntropyPqMarginTier::Below80Bits);
 }
+
+#[test]
+fn test_object_path_bind_tag_derivation_and_tamper_rejection() {
+    let master_key = [0x42u8; 32];
+    let other_key = [0x43u8; 32];
+    let wire = seal_single_chunk_v3_slice(b"bind test payload", master_key).unwrap();
+    let mut header_32b = [0u8; ENVELOPE_HEADER_LEN];
+    header_32b.copy_from_slice(&wire[..ENVELOPE_HEADER_LEN]);
+
+    let tag =
+        derive_object_path_bind_tag_hex(&master_key, "vault-a", "docs/report.pdf", &header_32b);
+    assert_eq!(tag.len(), 64);
+    assert!(tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+    assert!(verify_object_path_bind_tag_ct(
+        &master_key,
+        "vault-a",
+        "docs/report.pdf",
+        &header_32b,
+        &tag
+    ));
+    // Reject wrong key, wrong bucket, wrong wire key, swapped header, and malformed tags.
+    assert!(!verify_object_path_bind_tag_ct(
+        &other_key,
+        "vault-a",
+        "docs/report.pdf",
+        &header_32b,
+        &tag
+    ));
+    assert!(!verify_object_path_bind_tag_ct(
+        &master_key,
+        "vault-b",
+        "docs/report.pdf",
+        &header_32b,
+        &tag
+    ));
+    assert!(!verify_object_path_bind_tag_ct(
+        &master_key,
+        "vault-a",
+        "docs/other.pdf",
+        &header_32b,
+        &tag
+    ));
+    let mut bad_hdr = header_32b;
+    bad_hdr[12] ^= 0x01;
+    assert!(!verify_object_path_bind_tag_ct(
+        &master_key,
+        "vault-a",
+        "docs/report.pdf",
+        &bad_hdr,
+        &tag
+    ));
+    assert!(!verify_object_path_bind_tag_ct(
+        &master_key,
+        "vault-a",
+        "docs/report.pdf",
+        &header_32b,
+        &tag[..63]
+    ));
+    assert!(!verify_object_path_bind_tag_ct(
+        &master_key,
+        "vault-a",
+        "docs/report.pdf",
+        &header_32b,
+        &format!("z{}", &tag[1..])
+    ));
+    let mut flipped_hex = tag.clone();
+    let replacement = if flipped_hex.starts_with('0') {
+        "1"
+    } else {
+        "0"
+    };
+    flipped_hex.replace_range(0..1, replacement);
+    assert!(!verify_object_path_bind_tag_ct(
+        &master_key,
+        "vault-a",
+        "docs/report.pdf",
+        &header_32b,
+        &flipped_hex
+    ));
+}
+
+#[test]
+fn test_vault_epoch_v3_roundtrip_multi_device_lru_and_rollback_guards() {
+    use crate::errors::S3nomiErrorCode;
+
+    let master_key = [0x9Au8; 32];
+    let (doc1, clk1) =
+        merge_and_bump_vault_epoch(None, "vault-alpha", "laptop-1", 0).expect("initial epoch");
+    assert_eq!(clk1, 1);
+    assert_eq!(doc1.v, VAULT_EPOCH_PAYLOAD_VERSION_V1);
+    assert_eq!(doc1.bucket, "vault-alpha");
+
+    let wire1 = build_vault_epoch_v3(master_key, &doc1).expect("seal epoch 1");
+    let wire2 = build_vault_epoch_v3(master_key, &doc1).expect("seal epoch 2");
+    assert_ne!(
+        wire1[..ENVELOPE_HEADER_LEN],
+        wire2[..ENVELOPE_HEADER_LEN],
+        "each epoch seal must use fresh salt/nonce"
+    );
+
+    let unsealed =
+        open_vault_epoch_v3(&wire1, master_key, "vault-alpha").expect("open valid epoch");
+    assert_eq!(unsealed.clocks.get("laptop-1").copied(), Some(1));
+
+    // Cross-bucket replay fails closed with ServerRollbackDetected at AEAD authentication BEFORE JSON parsing.
+    let cross_bucket = open_vault_epoch_v3(&wire1, master_key, "vault-beta")
+        .expect_err("wrong bucket inside epoch must fail closed");
+    assert_eq!(cross_bucket.code, S3nomiErrorCode::ServerRollbackDetected);
+    assert!(
+        cross_bucket
+            .message
+            .contains("Failed to authenticate .s3nomi-vault-epoch.v3 sentinel"),
+        "cross-bucket transplant must fail at Poly1305 AEAD verification before JSON parsing, got: {}",
+        cross_bucket.message
+    );
+    let raw_aead_err = crate::crypto_v3::stream_aead::open_single_chunk_v3_with_aad_suffix(
+        &wire1,
+        master_key,
+        b":s3nomi-vault-epoch-v3:vault-beta",
+    )
+    .expect_err("Poly1305 AAD mismatch must fail decryption");
+    assert_eq!(raw_aead_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+    // Canonical bucket normalization accepts surrounding slashes and trims cleanly across seal/open.
+    let unsealed_padded = open_vault_epoch_v3(&wire1, master_key, "/vault-alpha/")
+        .expect("canonical bucket normalization must accept surrounding slashes");
+    assert_eq!(unsealed_padded.bucket, "vault-alpha");
+
+    // Tampered payload fails closed with ServerRollbackDetected.
+    let mut tampered = wire1.clone();
+    let last_idx = tampered.len() - 1;
+    tampered[last_idx] ^= 0x80;
+    let tamper_err =
+        open_vault_epoch_v3(&tampered, master_key, "vault-alpha").expect_err("tampered epoch");
+    assert_eq!(tamper_err.code, S3nomiErrorCode::ServerRollbackDetected);
+
+    // Multi-device monotonic merge without false positives + 64-entry LRU eviction keeping active device.
+    let mut multi = unsealed;
+    for i in 0..63usize {
+        let dev = format!("peer-device-{i:02}");
+        let (next, dev_clk) =
+            merge_and_bump_vault_epoch(Some(&multi), "vault-alpha", &dev, 0).expect("peer bump");
+        assert_eq!(dev_clk, 1);
+        multi = next;
+        assert!(multi.clocks.len() <= MAX_VAULT_EPOCH_DEVICES);
+        assert!(multi.lru.len() <= MAX_VAULT_EPOCH_DEVICES);
+    }
+    assert_eq!(multi.clocks.len(), MAX_VAULT_EPOCH_DEVICES);
+    let (after_laptop, clk2) =
+        merge_and_bump_vault_epoch(Some(&multi), "vault-alpha", "laptop-1", 1)
+            .expect("laptop-1 stays within 64-entry LRU");
+    assert_eq!(clk2, 2);
+    assert_eq!(
+        after_laptop.lru.last().map(String::as_str),
+        Some("laptop-1")
+    );
+
+    // Overflowing past 64 devices evicts oldest idle peers (`peer-device-00..05`), not MRU `laptop-1`.
+    let mut overflow = after_laptop;
+    for i in 63..69usize {
+        let dev = format!("peer-device-{i:02}");
+        let (next, dev_clk) = merge_and_bump_vault_epoch(Some(&overflow), "vault-alpha", &dev, 0)
+            .expect("overflow peer");
+        assert_eq!(dev_clk, 1);
+        overflow = next;
+        assert_eq!(overflow.clocks.len(), MAX_VAULT_EPOCH_DEVICES);
+        assert_eq!(overflow.lru.len(), MAX_VAULT_EPOCH_DEVICES);
+    }
+    assert!(!overflow.clocks.contains_key("peer-device-00"));
+    assert_eq!(overflow.clocks.get("laptop-1").copied(), Some(2));
+    let (after_overflow_laptop, clk3) =
+        merge_and_bump_vault_epoch(Some(&overflow), "vault-alpha", "laptop-1", clk2)
+            .expect("active laptop-1 survives >64 lifetime devices");
+    assert_eq!(clk3, 3);
+    assert_eq!(
+        after_overflow_laptop.lru.last().map(String::as_str),
+        Some("laptop-1")
+    );
+
+    // Regression / missing sentinel after local initialization >= 1 fails with ServerRollbackDetected.
+    let missing_err =
+        verify_vault_epoch_not_regressed(None, "vault-alpha", "laptop-1", 1).unwrap_err();
+    assert_eq!(missing_err.code, S3nomiErrorCode::ServerRollbackDetected);
+
+    let regressed_err =
+        verify_vault_epoch_not_regressed(Some(&doc1), "vault-alpha", "laptop-1", 2).unwrap_err();
+    assert_eq!(regressed_err.code, S3nomiErrorCode::ServerRollbackDetected);
+}

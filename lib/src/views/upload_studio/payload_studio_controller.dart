@@ -9,6 +9,7 @@ import '../../rust/api/payload.dart';
 import '../../rust/frb_generated.dart';
 import '../../transfers/worker_batch_runner.dart';
 import '../../utils/android_saf_bridge.dart';
+import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/background_transfer_keepalive.dart';
 import '../../utils/platform_io.dart';
@@ -1060,6 +1061,29 @@ class PayloadStudioController extends ChangeNotifier {
             );
       if (derived.ownsSession && !targetSession.isDisposed) {
         targetSession.addObject(item: item, bucket: targetBucket);
+        if (!uploadSession.isDisposed) {
+          final disp = uploadSession.latestCommitVerificationDisposition();
+          if (disp != null) {
+            targetSession.recordWebCommitVerificationDisposition(
+              disposition: disp,
+            );
+          }
+        }
+      }
+      if (_isWeb && s3IsCommittedDatamap(item.dataMap)) {
+        await verifyCommittedDatamapSpotCheckOnWeb(
+          session: targetSession,
+          datamapJson: item.dataMap,
+          batchOffset: item.batchOffset.toInt(),
+          fileLength: item.fileLength.toInt(),
+        );
+      }
+      if (!targetSession.isDisposed &&
+          targetSession.isGatewaySessionActive() &&
+          !targetSession.isOobRecoveryOnly() &&
+          targetBucket.trim().isNotEmpty) {
+        await targetSession.advanceActiveBucketVaultEpoch(bucket: targetBucket);
+        unawaited(AppPersistenceService.instance.persistVaultEpochState());
       }
       if (_isDisposed ||
           _sessionEpoch != opEpoch ||

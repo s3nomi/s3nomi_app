@@ -672,3 +672,138 @@ pub async fn fetch_oob_wire_range_async(
     .await?;
     Ok(out)
 }
+
+fn csprng_uniform_index(len: usize) -> Result<usize, S3nomiError> {
+    if len <= 1 {
+        return Ok(0);
+    }
+    let range = len as u64;
+    let zone = u64::MAX - (u64::MAX % range);
+    let mut buf = [0u8; 8];
+    loop {
+        getrandom::getrandom(&mut buf)
+            .map_err(|e| S3nomiError::internal(format!("CSPRNG entropy generation failed: {e}")))?;
+        let candidate = u64::from_le_bytes(buf);
+        if candidate < zone {
+            return Ok((candidate % range) as usize);
+        }
+    }
+}
+
+/// Out-of-Band 1-chunk Autonomi `Verify-on-Commit` cryptographic spot-check (`38.1`).
+///
+/// Unwraps nested child `DataMap`s, verifies `batch_offset + file_length <= index.file_size()`,
+/// selects `1` overlapping chunk uniformly at random via `getrandom`, fetches that single chunk
+/// via `fetcher`, and verifies both `self_encryption::hash::content_hash(&encrypted).0 ==
+/// info.dst_hash.0` and `index.decrypt_chunk(...)`.
+///
+/// Preserves [`S3nomiErrorCode::OutOfBandNotCommitted`], [`S3nomiErrorCode::OutOfBandUdpBlocked`],
+/// and [`S3nomiErrorCode::Cancelled`] so callers can degrade offline/privacy/spooled paths cleanly,
+/// while raising [`S3nomiErrorCode::ServerFakeCommitDetected`] on fabricated coordinates or
+/// missing/corrupt chunk data when peers are reachable.
+pub async fn verify_committed_datamap_spot_check_async(
+    datamap_uri: &str,
+    batch_offset: u64,
+    file_length: u64,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<[u8; 32], S3nomiError> {
+    check_cancelled(cancel_flag)?;
+    let initial_dm = match parse_autonomi_datamap_uri(datamap_uri) {
+        Ok(dm) => dm,
+        Err(e) if e.code == S3nomiErrorCode::OutOfBandNotCommitted => return Err(e),
+        Err(e) => {
+            return Err(S3nomiError::server_fake_commit_detected(format!(
+                "Committed object returned malformed or fabricated Autonomi DataMap: {}",
+                e.message
+            )));
+        }
+    };
+
+    let root = match resolve_root_datamap(initial_dm, fetcher, policy, cancel_flag).await {
+        Ok(dm) => dm,
+        Err(e)
+            if e.code == S3nomiErrorCode::OutOfBandUdpBlocked
+                || e.code == S3nomiErrorCode::Cancelled =>
+        {
+            return Err(e);
+        }
+        Err(e) => {
+            return Err(S3nomiError::server_fake_commit_detected(format!(
+                "Committed object failed root DataMap P2P verification: {}",
+                e.message
+            )));
+        }
+    };
+
+    let index = DataMapIndex::new(&root).map_err(|e| {
+        S3nomiError::server_fake_commit_detected(format!(
+            "Committed object has invalid self_encryption DataMap table: {e}"
+        ))
+    })?;
+    let _ = validate_container_window(&index, batch_offset, file_length).map_err(|e| {
+        S3nomiError::server_fake_commit_detected(format!(
+            "Committed object range exceeds Autonomi DataMap container size: {}",
+            e.message
+        ))
+    })?;
+
+    let infos = index.infos();
+    let overlapping: std::ops::Range<usize> = if file_length > 0 {
+        index.chunks_overlapping(batch_offset..batch_offset + file_length)
+    } else if !infos.is_empty() {
+        0..1
+    } else {
+        0..0
+    };
+    if overlapping.is_empty() {
+        return Err(S3nomiError::server_fake_commit_detected(
+            "Committed Autonomi DataMap covers zero chunks for declared object range",
+        ));
+    }
+
+    let pick_slot = csprng_uniform_index(overlapping.len())?;
+    let chunk_idx = overlapping.start + pick_slot;
+    let info = infos.get(chunk_idx).ok_or_else(|| {
+        S3nomiError::server_fake_commit_detected("Selected chunk index out of DataMap bounds")
+    })?;
+    let addr: XorName = info.dst_hash.0;
+
+    let encrypted = match fetch_chunk_with_retries(addr, fetcher, policy, cancel_flag).await {
+        Ok(bytes) => bytes,
+        Err(e)
+            if e.code == S3nomiErrorCode::OutOfBandUdpBlocked
+                || e.code == S3nomiErrorCode::Cancelled =>
+        {
+            return Err(e);
+        }
+        Err(e) => {
+            return Err(S3nomiError::server_fake_commit_detected(format!(
+                "Autonomi spot-check chunk {} was missing or unretrievable on P2P network: {}",
+                hex::encode(addr),
+                e.message
+            )));
+        }
+    };
+
+    let actual_addr = self_encryption::hash::content_hash(&encrypted).0;
+    if !crate::crypto_v3::ct_eq_bytes::<32>(&actual_addr, &addr) {
+        zeroize_owned_bytes(encrypted);
+        return Err(S3nomiError::server_fake_commit_detected(format!(
+            "Autonomi spot-check chunk {} failed XorName content-hash verification",
+            hex::encode(addr)
+        )));
+    }
+    let dec_res = index.decrypt_chunk(chunk_idx, &encrypted);
+    zeroize_owned_bytes(encrypted);
+    match dec_res {
+        Ok(decrypted) => {
+            zeroize_owned_bytes(decrypted);
+            Ok(addr)
+        }
+        Err(e) => Err(S3nomiError::server_fake_commit_detected(format!(
+            "Autonomi spot-check chunk {chunk_idx} failed self_encryption verification: {e}"
+        ))),
+    }
+}

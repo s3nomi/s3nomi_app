@@ -1,6 +1,7 @@
 use super::context::{diagnose_object_decryption_error, PreparedDownloadTarget};
 #[cfg(not(target_arch = "wasm32"))]
 use super::oob_router::{ObjectReadRoutePlan, RoutedOobCoordinates};
+use super::vault_epoch::{verify_object_s3n_bind_header, ObjectBindCheckContext};
 use crate::api::client::session::S3nomiSession;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::crypto_v3::ENVELOPE_OVERHEAD_LEN;
@@ -219,20 +220,21 @@ impl StreamingDownloadCore {
     ) -> Result<Self, S3nomiError> {
         let key_guard = Zeroizing::new(derived_key);
         derived_key.zeroize();
-        Self::begin_http_range_strict_v3(target, effective_tenant, *key_guard)
+        Self::begin_http_range_strict_v3(target, effective_tenant, *key_guard, None)
     }
 
     fn begin_http_range_strict_v3(
         target: PreparedDownloadTarget,
         effective_tenant: &str,
         mut derived_key: [u8; 32],
+        catalog_s3n_bind: Option<&str>,
     ) -> Result<Self, S3nomiError> {
         let key_guard = Zeroizing::new(derived_key);
         derived_key.zeroize();
 
         let trimmed_key = target.clean_key.as_str();
         let chunk0_max_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-        let first_range = target.http_client.get_object_range(
+        let (first_range, resp_s3n_bind) = target.http_client.get_object_range_with_bind(
             &target.target_bucket,
             trimmed_key,
             0,
@@ -256,6 +258,22 @@ impl StreamingDownloadCore {
 
         let header = EnvelopeHeaderV3::decode(&raw_chunk0[..ENVELOPE_HEADER_LEN])
             .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
+        let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+        hdr32.copy_from_slice(&raw_chunk0[..ENVELOPE_HEADER_LEN]);
+        verify_object_s3n_bind_header(
+            &ObjectBindCheckContext {
+                http_client: Some(&target.http_client),
+                endpoint: &target.http_client.endpoint,
+                tenant: effective_tenant,
+                target_bucket: &target.target_bucket,
+                clean_key: trimmed_key,
+                master_key: &key_guard,
+                is_recovery_only: false,
+                catalog_s3n_bind,
+                inline_s3n_bind: resp_s3n_bind.as_deref(),
+            },
+            &hdr32,
+        )?;
         let layout = V3WireLayout::compute(header, first_range.total_object_size)
             .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
         let (_, expected_end0) = layout.chunk_wire_range(0)?;
@@ -532,6 +550,7 @@ impl StreamingDownloadCore {
         telemetry: Arc<OobReadTelemetry>,
         raw_ciphertext: bool,
         derived_key: Option<Zeroizing<[u8; 32]>>,
+        is_recovery_only: bool,
     ) -> Result<Self, S3nomiError> {
         let fetcher = super::oob_router::connect_native_oob_fetcher(endpoint_hint, custom_seeds)?;
         let policy = crate::oob_read::OobRangeRetryPolicy::default();
@@ -666,6 +685,22 @@ impl StreamingDownloadCore {
 
         let header = EnvelopeHeaderV3::decode(&raw_chunk0[..ENVELOPE_HEADER_LEN])
             .map_err(|e| e.with_prefix(format!("Failed to decrypt '{clean_key}'")))?;
+        let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+        hdr32.copy_from_slice(&raw_chunk0[..ENVELOPE_HEADER_LEN]);
+        verify_object_s3n_bind_header(
+            &ObjectBindCheckContext {
+                http_client: http_client_for_diag,
+                endpoint: endpoint_hint.unwrap_or(""),
+                tenant: effective_tenant,
+                target_bucket,
+                clean_key,
+                master_key: &key_guard,
+                is_recovery_only,
+                catalog_s3n_bind: coords.s3n_bind.as_deref(),
+                inline_s3n_bind: None,
+            },
+            &hdr32,
+        )?;
         let layout = V3WireLayout::compute(header, coords.file_length)
             .map_err(|e| e.with_prefix(format!("Failed to decrypt '{clean_key}'")))?;
         let (_, expected_end0) = layout.chunk_wire_range(0)?;
@@ -907,15 +942,24 @@ pub fn session_begin_streaming_download_mode(
             return StreamingDownloadCore::begin_http_range_raw_ciphertext(target, expected_etag);
         }
         let key_guard = Zeroizing::new(session.derive_vault_key()?);
+        let catalog_bind = {
+            let inner = session.read_inner();
+            inner
+                .catalog
+                .get_visible_object_in_bucket(&target.target_bucket, &target.clean_key)
+                .and_then(|o| o.s3n_bind)
+        };
         return StreamingDownloadCore::begin_http_range_strict_v3(
             target,
             &effective_tenant,
             *key_guard,
+            catalog_bind.as_deref(),
         );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
         let route = super::oob_router::resolve_read_route_for_session(
             session,
             key,
@@ -944,10 +988,18 @@ pub fn session_begin_streaming_download_mode(
                             "Vault passphrase is required for zero-knowledge encryption/decryption",
                         )
                     })?;
+                    let catalog_bind = {
+                        let inner = session.read_inner();
+                        inner
+                            .catalog
+                            .get_visible_object_in_bucket(&target.target_bucket, &target.clean_key)
+                            .and_then(|o| o.s3n_bind)
+                    };
                     StreamingDownloadCore::begin_http_range_strict_v3(
                         target,
                         &effective_tenant,
                         *key_guard,
+                        catalog_bind.as_deref(),
                     )
                 }
             }
@@ -977,6 +1029,7 @@ pub fn session_begin_streaming_download_mode(
                     Arc::clone(&telemetry),
                     raw_ciphertext,
                     derived_key.clone(),
+                    is_recovery_only,
                 ) {
                     Ok(core) => Ok(core),
                     Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
@@ -997,6 +1050,7 @@ pub fn session_begin_streaming_download_mode(
                                     target,
                                     &effective_tenant,
                                     *key_guard,
+                                    coords.s3n_bind.as_deref(),
                                 )
                             }
                         } else {

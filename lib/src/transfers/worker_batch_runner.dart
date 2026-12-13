@@ -355,6 +355,8 @@ Future<void> runUploadWorkerBatchSlice({
   Set<String>? skipKeys,
   bool immediateFlush = false,
   bool yieldBeforeUpload = false,
+  bool privacyProxyRead = false,
+  bool allowEnterpriseTlsRoots = false,
   String workerLogLabel = 'Directory upload worker',
 }) async {
   Timer? flushTimer;
@@ -406,6 +408,12 @@ Future<void> runUploadWorkerBatchSlice({
       }
       ownedSession.selectBucket(name: bucket);
       ownedSession.setFastMode(enabled: isFastMode);
+      if (privacyProxyRead) {
+        ownedSession.setPrivacyProxyRead(enabled: true);
+      }
+      if (allowEnterpriseTlsRoots) {
+        ownedSession.setAllowEnterpriseOsRoots(allow: true);
+      }
       activeSession = ownedSession;
     }
 
@@ -501,6 +509,11 @@ Future<void> runUploadWorkerBatchSlice({
           'batchOffset': meta.batchOffset.toInt(),
           'fileLength': meta.fileLength.toInt(),
           'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
+          'isStandalone': meta.isStandalone,
+          's3NBind': meta.s3NBind,
+          'commitDisposition': activeSession
+              .latestCommitVerificationDisposition()
+              ?.name,
           'index': i,
         });
         final doneNowMs = throttleWatch.elapsedMilliseconds;
@@ -598,6 +611,8 @@ Future<void> runUploadWorkerBatchSlice({
                 'batchOffset': marker.batchOffset.toInt(),
                 'fileLength': marker.fileLength.toInt(),
                 'lastModifiedEpochMs': marker.lastModifiedEpochMs.toInt(),
+                'isStandalone': marker.isStandalone,
+                's3NBind': marker.s3NBind,
               });
             }
           }
@@ -630,6 +645,9 @@ Future<void> runUploadWorkerBatchSlice({
           : null,
       'lastErrorCode': S3nomiErrorFormatter.codeOf(lastError)?.name,
       'createdEmptyFolders': createdEmptyFolders,
+      'commitDisposition': !activeSession.isDisposed
+          ? activeSession.latestCommitVerificationDisposition()?.name
+          : null,
     });
   } catch (e, st) {
     debugPrint('$workerLogLabel $workerId fatal error: $e\n$st');

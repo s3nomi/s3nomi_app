@@ -157,7 +157,23 @@ String s3ValidateUploadFileKey(String key) {
       message: "Object key '.s3nomi-vault-canary.v3' is reserved for S3nomi vault key verification",
     );
   }
+  if (clean == '.s3nomi-vault-epoch.v3') {
+    throw const S3nomiError(
+      code: S3nomiErrorCode.invalidObjectKey,
+      message: "Object key '.s3nomi-vault-epoch.v3' is reserved for S3nomi vault anti-rollback epoch tracking",
+    );
+  }
   return clean;
+}
+
+/// Returns `true` when [key] normalizes to a reserved internal vault sentinel
+/// (`.s3nomi-vault-canary.v3` or `.s3nomi-vault-epoch.v3`) (`38.1`).
+bool s3IsReservedVaultSentinelKey(String key) {
+  final clean = _toValidUtf8String(key).trim().replaceFirst(
+    RegExp(r'^[/\uFEFF]+'),
+    '',
+  );
+  return clean == '.s3nomi-vault-canary.v3' || clean == '.s3nomi-vault-epoch.v3';
 }
 
 bool _isWindowsReservedDeviceStem(String stem) {

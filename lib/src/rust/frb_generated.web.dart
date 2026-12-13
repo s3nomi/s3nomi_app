@@ -206,6 +206,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  AccountNoticeItem dco_decode_account_notice_item(dynamic raw);
+
+  @protected
   AppColorPreset dco_decode_app_color_preset(dynamic raw);
 
   @protected
@@ -224,6 +227,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  CommitVerificationDisposition
+  dco_decode_box_autoadd_commit_verification_disposition(dynamic raw);
 
   @protected
   ConnectionConfig dco_decode_box_autoadd_connection_config(dynamic raw);
@@ -247,7 +254,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BucketVaultStatus dco_decode_bucket_vault_status(dynamic raw);
 
   @protected
+  BucketVersioningMode dco_decode_bucket_versioning_mode(dynamic raw);
+
+  @protected
   ColorPresetDetails dco_decode_color_preset_details(dynamic raw);
+
+  @protected
+  CommitVerificationDisposition dco_decode_commit_verification_disposition(
+    dynamic raw,
+  );
 
   @protected
   ConnectionConfig dco_decode_connection_config(dynamic raw);
@@ -275,6 +290,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<AccountNoticeItem> dco_decode_list_account_notice_item(dynamic raw);
 
   @protected
   List<ColorPresetDetails> dco_decode_list_color_preset_details(dynamic raw);
@@ -319,6 +337,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  CommitVerificationDisposition?
+  dco_decode_opt_box_autoadd_commit_verification_disposition(dynamic raw);
 
   @protected
   LocalServerInfo? dco_decode_opt_box_autoadd_local_server_info(dynamic raw);
@@ -563,6 +585,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  AccountNoticeItem sse_decode_account_notice_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   AppColorPreset sse_decode_app_color_preset(SseDeserializer deserializer);
 
   @protected
@@ -581,6 +608,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  CommitVerificationDisposition
+  sse_decode_box_autoadd_commit_verification_disposition(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ConnectionConfig sse_decode_box_autoadd_connection_config(
@@ -616,7 +649,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BucketVersioningMode sse_decode_bucket_versioning_mode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ColorPresetDetails sse_decode_color_preset_details(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommitVerificationDisposition sse_decode_commit_verification_disposition(
     SseDeserializer deserializer,
   );
 
@@ -648,6 +691,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<AccountNoticeItem> sse_decode_list_account_notice_item(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ColorPresetDetails> sse_decode_list_color_preset_details(
@@ -708,6 +756,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  CommitVerificationDisposition?
+  sse_decode_opt_box_autoadd_commit_verification_disposition(
+    SseDeserializer deserializer,
+  );
 
   @protected
   LocalServerInfo? sse_decode_opt_box_autoadd_local_server_info(
@@ -1003,6 +1057,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_account_notice_item(
+    AccountNoticeItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_app_color_preset(
     AppColorPreset self,
     SseSerializer serializer,
@@ -1028,6 +1088,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_commit_verification_disposition(
+    CommitVerificationDisposition self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_connection_config(
@@ -1069,8 +1135,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bucket_versioning_mode(
+    BucketVersioningMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_color_preset_details(
     ColorPresetDetails self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_commit_verification_disposition(
+    CommitVerificationDisposition self,
     SseSerializer serializer,
   );
 
@@ -1115,6 +1193,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_account_notice_item(
+    List<AccountNoticeItem> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_color_preset_details(
@@ -1193,6 +1277,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_commit_verification_disposition(
+    CommitVerificationDisposition? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_local_server_info(

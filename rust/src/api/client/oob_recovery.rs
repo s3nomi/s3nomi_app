@@ -254,6 +254,7 @@ impl S3nomiSession {
     /// `passphrase` cleared) (`34.4`).
     #[flutter_rust_bridge::frb(sync)]
     pub fn exit_offline_manifest_recovery(&self) {
+        self.set_latest_commit_verification_disposition_internal(None);
         let mut inner = self.write_inner();
         inner.exit_recovery_and_restore_profile(true);
     }

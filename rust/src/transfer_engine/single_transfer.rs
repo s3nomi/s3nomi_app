@@ -9,21 +9,88 @@ use super::oob_router::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::oob_router::{stream_raw_gateway_to_downloads_dir, stream_raw_gateway_to_resolved_path};
+use super::vault_epoch::{
+    maybe_advance_session_bucket_vault_epoch, record_session_commit_verification_disposition,
+    verify_committed_datamap_spot_check, verify_object_s3n_bind_header, ObjectBindCheckContext,
+    VaultCommitDisposition,
+};
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::api::payload::{S3nomiPayload, MAX_PAYLOAD_BUFFER_BYTES};
 use crate::crypto_v3::{
-    seal_single_chunk_v3_in_place, seal_v3_in_place, EnvelopeHeaderV3, V3WireLayout,
-    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN,
-    STREAM_FRAME_WIRE_LEN,
+    derive_object_path_bind_tag_hex, seal_single_chunk_v3_in_place, seal_v3_in_place,
+    EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN,
+    STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::S3nomiError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::errors::S3nomiErrorCode;
 use crate::oob_read::ensure_leading_v3_magic;
 use crate::s3_client::{PutObjectResult, S3HttpClient};
-use crate::s3_utils::{is_vault_canary_key, normalize_object_key, sanitize_download_filename};
+use crate::s3_utils::{
+    is_committed_datamap, is_reserved_vault_sentinel_key, normalize_bucket_name,
+    normalize_object_key, sanitize_download_filename,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
+
+fn derive_v3_bind_tag_if_applicable(
+    derived_key: &[u8; 32],
+    target_bucket: &str,
+    clean_key: &str,
+    encrypted_bytes: &[u8],
+) -> Option<String> {
+    let norm_key = normalize_object_key(clean_key);
+    let norm_bucket = normalize_bucket_name(target_bucket);
+    if norm_bucket.is_empty()
+        || norm_key.is_empty()
+        || norm_key.ends_with('/')
+        || is_reserved_vault_sentinel_key(norm_key)
+        || encrypted_bytes.len() < ENVELOPE_HEADER_LEN
+        || !encrypted_bytes.starts_with(&ENVELOPE_MAGIC_V3)
+    {
+        return None;
+    }
+    let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+    hdr32.copy_from_slice(&encrypted_bytes[..ENVELOPE_HEADER_LEN]);
+    Some(derive_object_path_bind_tag_hex(
+        derived_key,
+        norm_bucket,
+        norm_key,
+        &hdr32,
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn make_oob_header_bind_verifier(
+    http_client: Option<S3HttpClient>,
+    endpoint: String,
+    tenant: String,
+    target_bucket: String,
+    clean_key: String,
+    master_key: Zeroizing<[u8; 32]>,
+    is_recovery_only: bool,
+    catalog_s3n_bind: Option<String>,
+) -> crate::oob_read::OobHeaderBindVerifier {
+    Arc::new(move |hdr32: &[u8; ENVELOPE_HEADER_LEN]| {
+        verify_object_s3n_bind_header(
+            &ObjectBindCheckContext {
+                http_client: http_client.as_ref(),
+                endpoint: &endpoint,
+                tenant: &tenant,
+                target_bucket: &target_bucket,
+                clean_key: &clean_key,
+                master_key: &master_key,
+                is_recovery_only,
+                catalog_s3n_bind: catalog_s3n_bind.as_deref(),
+                inline_s3n_bind: None,
+            },
+            hdr32,
+        )
+    })
+}
 
 /// Seals an owned plaintext buffer into a v3 envelope (`<= 8 MiB` in-place single-chunk or
 /// multi-chunk stream) while zeroizing both `raw_bytes` and `derived_key` (`30.12`).
@@ -75,6 +142,26 @@ pub fn upload_encrypted_envelope_with_options(
     is_sync: bool,
     standalone: bool,
 ) -> Result<(u64, PutObjectResult), S3nomiError> {
+    upload_encrypted_envelope_with_options_and_bind(
+        http_client,
+        target_bucket,
+        clean_key,
+        encrypted_bytes,
+        is_sync,
+        standalone,
+        None,
+    )
+}
+
+pub fn upload_encrypted_envelope_with_options_and_bind(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    clean_key: &str,
+    encrypted_bytes: bytes::Bytes,
+    is_sync: bool,
+    standalone: bool,
+    s3n_bind_hex: Option<&str>,
+) -> Result<(u64, PutObjectResult), S3nomiError> {
     let payload_len = encrypted_bytes.len() as u64;
     let effective_standalone = standalone && !clean_key.ends_with('/');
     let effective_sync = is_sync || effective_standalone;
@@ -83,10 +170,11 @@ pub fn upload_encrypted_envelope_with_options(
     {
         let header = EnvelopeHeaderV3::decode(&encrypted_bytes[..ENVELOPE_HEADER_LEN])?;
         let layout = V3WireLayout::compute(header, payload_len)?;
-        let upload_id = http_client.create_multipart_upload_with_options(
+        let upload_id = http_client.create_multipart_upload_with_options_and_bind(
             target_bucket,
             clean_key,
             effective_standalone,
+            s3n_bind_hex,
         )?;
         let mut abort_guard =
             MultipartAbortGuard::new(http_client, target_bucket, clean_key, &upload_id);
@@ -128,12 +216,13 @@ pub fn upload_encrypted_envelope_with_options(
         drop(abort_guard);
         complete
     } else {
-        http_client.put_object_with_options(
+        http_client.put_object_with_options_and_bind(
             target_bucket,
             clean_key,
             encrypted_bytes,
             effective_sync,
             effective_standalone,
+            s3n_bind_hex,
         )?
     };
     Ok((payload_len, res))
@@ -145,25 +234,75 @@ fn finish_prepared_upload(
     encrypted_bytes: bytes::Bytes,
     is_sync: bool,
     standalone: bool,
+    s3n_bind_hex: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
-    if !target.clean_key.ends_with('/') && !is_vault_canary_key(&target.clean_key) {
+    if !target.clean_key.ends_with('/') && !is_reserved_vault_sentinel_key(&target.clean_key) {
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
     }
-    let (payload_len, res) = upload_encrypted_envelope_with_options(
+    let (payload_len, mut res) = upload_encrypted_envelope_with_options_and_bind(
         &target.http_client,
         &target.target_bucket,
         &target.clean_key,
         encrypted_bytes,
         is_sync,
         standalone,
+        s3n_bind_hex.as_deref(),
     )?;
-    Ok(commit_uploaded_object_metadata(
+    if res.s3n_bind.is_none() {
+        res.s3n_bind = s3n_bind_hex;
+    }
+    finalize_session_upload_result(session, &target, payload_len, res)
+}
+
+fn finalize_session_upload_result(
+    session: &S3nomiSession,
+    target: &PreparedUploadTarget,
+    payload_len: u64,
+    res: PutObjectResult,
+) -> Result<ObjectMetadata, S3nomiError> {
+    let (tenant, custom_seeds) = {
+        let inner = session.read_inner();
+        (
+            inner.vault_auth.config().tenant.clone(),
+            inner.oob_state.custom_bootstrap_seeds().to_vec(),
+        )
+    };
+    if is_committed_datamap(&res.data_map) && !target.clean_key.ends_with('/') {
+        let disp = verify_committed_datamap_spot_check(
+            &target.http_client.endpoint,
+            &custom_seeds,
+            &res.data_map,
+            res.batch_offset,
+            res.file_length,
+            Some(target.http_client.cancel_flag.as_ref()),
+        )?;
+        record_session_commit_verification_disposition(
+            session,
+            &target.http_client.endpoint,
+            &tenant,
+            &target.target_bucket,
+            &target.clean_key,
+            disp,
+        );
+    } else if !target.clean_key.ends_with('/') {
+        record_session_commit_verification_disposition(
+            session,
+            &target.http_client.endpoint,
+            &tenant,
+            &target.target_bucket,
+            &target.clean_key,
+            VaultCommitDisposition::SpooledPendingCommit,
+        );
+    }
+    let meta = commit_uploaded_object_metadata(
         session,
         &target.target_bucket,
-        target.clean_key,
+        target.clean_key.clone(),
         payload_len,
         res,
-    ))
+    );
+    maybe_advance_session_bucket_vault_epoch(session, &target.target_bucket)?;
+    Ok(meta)
 }
 
 pub fn session_upload_payload(
@@ -196,8 +335,8 @@ pub fn session_upload_payload_with_options(
             false,
         )?
     };
-    let encrypted = if target.clean_key.ends_with('/') {
-        bytes::Bytes::new()
+    let (encrypted, s3n_bind_hex) = if target.clean_key.ends_with('/') {
+        (bytes::Bytes::new(), None)
     } else if payload.is_envelope_encrypted() {
         // Fallible copy (`32.1`): `Bytes::copy_from_slice` performs an infallible allocation of
         // up to `MAX_PAYLOAD_BUFFER_BYTES` (64 MiB); on the shared `wasm32` heap that OOM is a
@@ -212,12 +351,39 @@ pub fn session_upload_payload_with_options(
             )));
         }
         dst.extend_from_slice(src);
-        bytes::Bytes::from(dst)
+        let bytes = bytes::Bytes::from(dst);
+        let bind = session
+            .derive_vault_key()
+            .ok()
+            .map(Zeroizing::new)
+            .and_then(|k| {
+                derive_v3_bind_tag_if_applicable(
+                    &k,
+                    &target.target_bucket,
+                    &target.clean_key,
+                    &bytes,
+                )
+            });
+        (bytes, bind)
     } else {
         let derived_key = Zeroizing::new(session.derive_vault_key()?);
-        payload.to_envelope_bytes_with_key(*derived_key)?
+        let bytes = payload.to_envelope_bytes_with_key(*derived_key)?;
+        let bind = derive_v3_bind_tag_if_applicable(
+            &derived_key,
+            &target.target_bucket,
+            &target.clean_key,
+            &bytes,
+        );
+        (bytes, bind)
     };
-    finish_prepared_upload(session, target, encrypted, is_sync, standalone)
+    finish_prepared_upload(
+        session,
+        target,
+        encrypted,
+        is_sync,
+        standalone,
+        s3n_bind_hex,
+    )
 }
 
 pub fn session_upload_object(
@@ -238,24 +404,38 @@ pub fn session_upload_object_with_options(
     standalone: bool,
     bucket: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
-    let (target, encrypted) = {
+    let (target, encrypted, s3n_bind_hex) = {
         let raw = Zeroizing::new(raw_bytes);
         let target = {
             let inner = session.read_inner();
             inner.oob_state.ensure_not_recovery_only("Object upload")?;
             prepare_upload_target(&inner.vault_auth, &inner.catalog, key, bucket, true, false)?
         };
-        let encrypted = if target.clean_key.ends_with('/') {
+        let (encrypted, bind) = if target.clean_key.ends_with('/') {
             // Explicitly zeroize caller plaintext buffer before issuing any network I/O (`30.9`).
             drop(raw);
-            bytes::Bytes::new()
+            (bytes::Bytes::new(), None)
         } else {
             let derived_key = Zeroizing::new(session.derive_vault_key()?);
-            seal_raw_object_bytes(raw, *derived_key)?
+            let sealed = seal_raw_object_bytes(raw, *derived_key)?;
+            let b = derive_v3_bind_tag_if_applicable(
+                &derived_key,
+                &target.target_bucket,
+                &target.clean_key,
+                &sealed,
+            );
+            (sealed, b)
         };
-        (target, encrypted)
+        (target, encrypted, bind)
     };
-    finish_prepared_upload(session, target, encrypted, is_sync, standalone)
+    finish_prepared_upload(
+        session,
+        target,
+        encrypted,
+        is_sync,
+        standalone,
+        s3n_bind_hex,
+    )
 }
 
 pub fn session_upload_file_from_path(
@@ -283,7 +463,7 @@ pub fn session_upload_file_from_path_with_options(
     };
     if target.clean_key.ends_with('/') {
         let _ = S3nomiPayload::from_file(file_path)?;
-        return finish_prepared_upload(session, target, bytes::Bytes::new(), is_sync, false);
+        return finish_prepared_upload(session, target, bytes::Bytes::new(), is_sync, false, None);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -291,7 +471,13 @@ pub fn session_upload_file_from_path_with_options(
         let payload = S3nomiPayload::from_file(file_path)?;
         let derived_key = Zeroizing::new(session.derive_vault_key()?);
         let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
-        return finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone);
+        let bind = derive_v3_bind_tag_if_applicable(
+            &derived_key,
+            &target.target_bucket,
+            &target.clean_key,
+            &encrypted_bytes,
+        );
+        return finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone, bind);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -306,7 +492,20 @@ pub fn session_upload_file_from_path_with_options(
         if let Some(encrypted_bytes) =
             try_seal_small_file_single_chunk(&mut file, file_path, file_len, *derived_key)?
         {
-            return finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone);
+            let bind = derive_v3_bind_tag_if_applicable(
+                &derived_key,
+                &target.target_bucket,
+                &target.clean_key,
+                &encrypted_bytes,
+            );
+            return finish_prepared_upload(
+                session,
+                target,
+                encrypted_bytes,
+                is_sync,
+                standalone,
+                bind,
+            );
         }
 
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
@@ -320,13 +519,7 @@ pub fn session_upload_file_from_path_with_options(
             is_sync,
             standalone,
         )?;
-        Ok(commit_uploaded_object_metadata(
-            session,
-            &target.target_bucket,
-            target.clean_key,
-            total_wire,
-            res,
-        ))
+        finalize_session_upload_result(session, &target, total_wire, res)
     }
 }
 
@@ -464,14 +657,26 @@ pub fn stream_file_multipart_upload_with_options(
 
     let effective_standalone = standalone && !clean_key.ends_with('/');
     let effective_sync = is_sync || effective_standalone;
-    let upload_id = http_client.create_multipart_upload_with_options(
+    let mut encryptor = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
+    let norm_bucket = normalize_bucket_name(target_bucket);
+    let norm_key = normalize_object_key(clean_key);
+    let s3n_bind_hex = (!norm_key.ends_with('/') && !is_reserved_vault_sentinel_key(norm_key))
+        .then(|| {
+            derive_object_path_bind_tag_hex(
+                &key_guard,
+                norm_bucket,
+                norm_key,
+                encryptor.header_bytes(),
+            )
+        });
+    let upload_id = http_client.create_multipart_upload_with_options_and_bind(
         target_bucket,
         clean_key,
         effective_standalone,
+        s3n_bind_hex.as_deref(),
     )?;
     let mut abort_guard =
         MultipartAbortGuard::new(http_client, target_bucket, clean_key, &upload_id);
-    let mut encryptor = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
     let mut plain_buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
     // Fallible preallocation (`32.1`): infallible `vec![0u8; 8 MiB]` OOM would abort.
     plain_buf
@@ -571,7 +776,10 @@ pub fn stream_file_multipart_upload_with_options(
             abort_guard.suppress_abort_on_drop();
         }
     }
-    let res = res?;
+    let mut res = res?;
+    if res.s3n_bind.is_none() {
+        res.s3n_bind = s3n_bind_hex;
+    }
     abort_guard.defuse();
     drop(abort_guard);
     Ok((total_wire_bytes, res))
@@ -776,16 +984,30 @@ pub fn session_download_object_to_path_mode(
                     .map(|t| t.http_client.endpoint.as_str());
                 let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
                 let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = derived_key.as_ref().map(|k| {
+                    make_oob_header_bind_verifier(
+                        fallback_target.as_ref().map(|t| t.http_client.clone()),
+                        endpoint_hint.unwrap_or("").to_string(),
+                        effective_tenant.clone(),
+                        target_bucket.clone(),
+                        clean_key.clone(),
+                        k.clone(),
+                        is_recovery_only,
+                        coords.s3n_bind.clone(),
+                    )
+                });
 
                 let oob_res =
                     super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
                         .and_then(|fetcher| {
-                            crate::oob_read::stream_oob_object_to_atomic_path(
+                            crate::oob_read::stream_oob_object_with_header_verify_to_atomic_path(
                                 &oob_coords,
                                 oob_mode,
                                 fetcher.as_ref(),
                                 &policy,
                                 Some(cancel_flag.as_ref()),
+                                verifier,
                                 std::path::Path::new(trimmed_target),
                                 overwrite,
                             )
@@ -1018,17 +1240,31 @@ pub fn session_download_object_to_downloads_folder_mode(
                     .map(|t| t.http_client.endpoint.as_str());
                 let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
                 let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = derived_key.as_ref().map(|k| {
+                    make_oob_header_bind_verifier(
+                        fallback_target.as_ref().map(|t| t.http_client.clone()),
+                        endpoint_hint.unwrap_or("").to_string(),
+                        effective_tenant.clone(),
+                        target_bucket.clone(),
+                        clean_key.clone(),
+                        k.clone(),
+                        is_recovery_only,
+                        coords.s3n_bind.clone(),
+                    )
+                });
 
                 let oob_res =
                     super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
                         .and_then(|fetcher| {
-                            crate::oob_read::stream_oob_object_to_downloads_dir(
+                            crate::oob_read::stream_oob_object_with_header_verify_to_downloads_dir(
                                 &clean_key,
                                 &oob_coords,
                                 oob_mode,
                                 fetcher.as_ref(),
                                 &policy,
                                 Some(cancel_flag.as_ref()),
+                                verifier,
                                 &dl_dir,
                             )
                         });
@@ -1152,16 +1388,40 @@ pub fn stream_download_to_resolved_path(
 
     let stream_res = target
         .http_client
-        .stream_v3_object_to_file(
+        .stream_v3_object_to_file_verified(
             &target.target_bucket,
             &target.clean_key,
             target.expected_size,
             *key_guard,
             part_file.file_mut()?,
+            &|resp_bind, hdr32| {
+                verify_object_s3n_bind_header(
+                    &ObjectBindCheckContext {
+                        http_client: Some(&target.http_client),
+                        endpoint: &target.http_client.endpoint,
+                        tenant: effective_tenant,
+                        target_bucket: &target.target_bucket,
+                        clean_key: &target.clean_key,
+                        master_key: &key_guard,
+                        is_recovery_only: false,
+                        catalog_s3n_bind: None,
+                        inline_s3n_bind: resp_bind,
+                    },
+                    hdr32,
+                )
+            },
         )
         .and_then(|_| part_file.sync_and_close());
     if let Err(e) = stream_res {
         drop(part_file);
+        if matches!(
+            e.code,
+            S3nomiErrorCode::ServerObjectSwapDetected
+                | S3nomiErrorCode::VaultTenantMismatch
+                | S3nomiErrorCode::VaultPassphraseMismatch
+        ) {
+            return Err(e);
+        }
         return Err(diagnose_object_decryption_error(
             &target.http_client,
             &target.target_bucket,
@@ -1217,16 +1477,40 @@ pub fn stream_download_to_downloads_dir(
         crate::fs_security::AtomicPartFile::create_sibling(canonical_dir, &probe_candidate)?;
     let stream_res = target
         .http_client
-        .stream_v3_object_to_file(
+        .stream_v3_object_to_file_verified(
             &target.target_bucket,
             &target.clean_key,
             target.expected_size,
             *key_guard,
             part_file.file_mut()?,
+            &|resp_bind, hdr32| {
+                verify_object_s3n_bind_header(
+                    &ObjectBindCheckContext {
+                        http_client: Some(&target.http_client),
+                        endpoint: &target.http_client.endpoint,
+                        tenant: effective_tenant,
+                        target_bucket: &target.target_bucket,
+                        clean_key: &target.clean_key,
+                        master_key: &key_guard,
+                        is_recovery_only: false,
+                        catalog_s3n_bind: None,
+                        inline_s3n_bind: resp_bind,
+                    },
+                    hdr32,
+                )
+            },
         )
         .and_then(|_| part_file.sync_and_close());
     if let Err(e) = stream_res {
         drop(part_file);
+        if matches!(
+            e.code,
+            S3nomiErrorCode::ServerObjectSwapDetected
+                | S3nomiErrorCode::VaultTenantMismatch
+                | S3nomiErrorCode::VaultPassphraseMismatch
+        ) {
+            return Err(e);
+        }
         return Err(diagnose_object_decryption_error(
             &target.http_client,
             &target.target_bucket,
@@ -1290,11 +1574,12 @@ pub fn download_object_to_memory_payload(
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
 
-    let enc_bytes = target.http_client.get_object_with_size_hint(
-        &target.target_bucket,
-        &target.clean_key,
-        target.expected_size,
-    )?;
+    let (enc_bytes, _etag, resp_s3n_bind) =
+        target.http_client.get_object_with_metadata_and_size_hint(
+            &target.target_bucket,
+            &target.clean_key,
+            target.expected_size,
+        )?;
     ensure_download_fits_in_memory(enc_bytes.len() as u64)?;
     if !enc_bytes.is_empty()
         && (enc_bytes.len() < ENVELOPE_MAGIC_V3.len()
@@ -1303,6 +1588,24 @@ pub fn download_object_to_memory_payload(
         return Err(ensure_leading_v3_magic(&enc_bytes)
             .unwrap_err()
             .with_prefix(format!("Failed to decrypt '{}'", target.clean_key)));
+    }
+    if enc_bytes.len() >= ENVELOPE_HEADER_LEN && enc_bytes.starts_with(&ENVELOPE_MAGIC_V3) {
+        let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+        hdr32.copy_from_slice(&enc_bytes[..ENVELOPE_HEADER_LEN]);
+        verify_object_s3n_bind_header(
+            &ObjectBindCheckContext {
+                http_client: Some(&target.http_client),
+                endpoint: &target.http_client.endpoint,
+                tenant: effective_tenant,
+                target_bucket: &target.target_bucket,
+                clean_key: &target.clean_key,
+                master_key: &key_guard,
+                is_recovery_only: false,
+                catalog_s3n_bind: None,
+                inline_s3n_bind: resp_s3n_bind.as_deref(),
+            },
+            &hdr32,
+        )?;
     }
 
     let mut payload = S3nomiPayload::new(enc_bytes);
@@ -1387,16 +1690,30 @@ pub fn session_download_object_to_payload_mode(
                     )));
                 }
                 let mut sink_buf = Zeroizing::new(vec_buf);
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = derived_key.as_ref().map(|k| {
+                    make_oob_header_bind_verifier(
+                        fallback_target.as_ref().map(|t| t.http_client.clone()),
+                        endpoint_hint.unwrap_or("").to_string(),
+                        effective_tenant.clone(),
+                        target_bucket.clone(),
+                        clean_key.clone(),
+                        k.clone(),
+                        is_recovery_only,
+                        coords.s3n_bind.clone(),
+                    )
+                });
 
                 let oob_res =
                     super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
                         .and_then(|fetcher| {
-                            crate::oob_read::stream_oob_object_to_writer(
+                            crate::oob_read::stream_oob_object_with_header_verify_to_writer(
                                 &oob_coords,
                                 oob_mode,
                                 fetcher.as_ref(),
                                 &policy,
                                 Some(cancel_flag.as_ref()),
+                                verifier,
                                 &mut *sink_buf,
                             )
                         });
@@ -1440,7 +1757,13 @@ pub fn session_download_object_to_payload_mode(
                     }
                     Err(e) => {
                         drop(sink_buf);
-                        if !raw_ciphertext {
+                        if !raw_ciphertext
+                            && matches!(
+                                e.code,
+                                S3nomiErrorCode::AeadDecryptionFailed
+                                    | S3nomiErrorCode::NonV3BespokeCiphertext
+                            )
+                        {
                             if let (Some(ref target), Some(ref key_guard)) =
                                 (&fallback_target, &derived_key)
                             {
@@ -1454,15 +1777,7 @@ pub fn session_download_object_to_payload_mode(
                                     false,
                                 ));
                             }
-                            if matches!(
-                                e.code,
-                                S3nomiErrorCode::AeadDecryptionFailed
-                                    | S3nomiErrorCode::NonV3BespokeCiphertext
-                            ) {
-                                return Err(
-                                    e.with_prefix(format!("Failed to decrypt '{clean_key}'"))
-                                );
-                            }
+                            return Err(e.with_prefix(format!("Failed to decrypt '{clean_key}'")));
                         }
                         Err(e)
                     }
@@ -1502,8 +1817,13 @@ pub fn download_first_chunk_preview(
     derived_key.zeroize();
 
     let end_inclusive = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-    let range_res =
-        http_client.get_object_range(target_bucket, trimmed_key, 0, end_inclusive, None)?;
+    let (range_res, resp_s3n_bind) = http_client.get_object_range_with_bind(
+        target_bucket,
+        trimmed_key,
+        0,
+        end_inclusive,
+        None,
+    )?;
     if !range_res.bytes.is_empty()
         && (range_res.bytes.len() < ENVELOPE_MAGIC_V3.len()
             || range_res.bytes[..ENVELOPE_MAGIC_V3.len()] != ENVELOPE_MAGIC_V3)
@@ -1511,6 +1831,26 @@ pub fn download_first_chunk_preview(
         return Err(ensure_leading_v3_magic(&range_res.bytes)
             .unwrap_err()
             .with_prefix(format!("Failed to decrypt '{trimmed_key}'")));
+    }
+    if range_res.bytes.len() >= ENVELOPE_HEADER_LEN
+        && range_res.bytes.starts_with(&ENVELOPE_MAGIC_V3)
+    {
+        let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+        hdr32.copy_from_slice(&range_res.bytes[..ENVELOPE_HEADER_LEN]);
+        verify_object_s3n_bind_header(
+            &ObjectBindCheckContext {
+                http_client: Some(http_client),
+                endpoint: &http_client.endpoint,
+                tenant: effective_tenant,
+                target_bucket,
+                clean_key: trimmed_key,
+                master_key: &key_guard,
+                is_recovery_only: false,
+                catalog_s3n_bind: None,
+                inline_s3n_bind: resp_s3n_bind.as_deref(),
+            },
+            &hdr32,
+        )?;
     }
     S3nomiPayload::decrypt_first_chunk_preview(
         &range_res.bytes,
@@ -1573,15 +1913,27 @@ pub fn session_download_first_chunk_preview(
                     .map(|t| t.http_client.endpoint.as_str());
                 let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
                 let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = Some(make_oob_header_bind_verifier(
+                    fallback_target.as_ref().map(|t| t.http_client.clone()),
+                    endpoint_hint.unwrap_or("").to_string(),
+                    effective_tenant.clone(),
+                    target_bucket.clone(),
+                    clean_key.clone(),
+                    derived_key.clone(),
+                    is_recovery_only,
+                    coords.s3n_bind.clone(),
+                ));
                 let oob_res =
                     super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
                         .and_then(|fetcher| {
-                            crate::oob_read::read_oob_first_v3_chunk_preview(
+                            crate::oob_read::read_oob_first_v3_chunk_preview_with_header_verify(
                                 &oob_coords,
                                 &derived_key,
                                 fetcher.as_ref(),
                                 &policy,
                                 Some(cancel_flag.as_ref()),
+                                verifier,
                             )
                         });
                 match oob_res {

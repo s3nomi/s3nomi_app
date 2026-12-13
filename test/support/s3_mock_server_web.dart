@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/rust/frb_generated.dart';
 
 import 's3_mock_models.dart';
 import 'web_test_control_client.dart';
@@ -384,6 +385,18 @@ class MockS3Server {
 
   void reset() {
     WebTestControlClient.sendPortCommand(port, 'reset');
+    if (RustLib.instance.initialized) {
+      try {
+        S3NomiSession.restorePersistedVaultEpochStateJson(
+          rawJson: jsonEncode(<String, Object?>{
+            'v': 1,
+            'client_instance_id': '',
+            'clocks': const <Object>[],
+            'clear_endpoint': endpoint,
+          }),
+        );
+      } catch (_) {}
+    }
   }
 
   Future<void> stop() async {

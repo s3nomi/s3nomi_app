@@ -75,6 +75,8 @@ class ConnectionAuthController extends ChangeNotifier {
   bool _showConfirmPassphrase = false;
   bool _awaitingNewVaultConfirmation = false;
   String _pendingConfirmationSignature = '';
+  bool _isSubscriptionLapsedRescueAvailable = false;
+  String _lapsedContextSignature = '';
   String _lastSyncedBucket = '';
   bool _rememberCredentials = false;
   bool _rememberVaultKey = false;
@@ -197,6 +199,17 @@ class ConnectionAuthController extends ChangeNotifier {
     }
   }
 
+  bool get isSubscriptionLapsedRescueAvailable =>
+      _isSubscriptionLapsedRescueAvailable;
+
+  void clearSubscriptionLapsedRescueState() {
+    if (_isSubscriptionLapsedRescueAvailable) {
+      _isSubscriptionLapsedRescueAvailable = false;
+      _lapsedContextSignature = '';
+      notifyListeners();
+    }
+  }
+
   String currentVaultContextSignature() {
     final normEndpoint = endpointCtrl.text.trim().replaceAll(
       RegExp(r'/+$'),
@@ -246,6 +259,15 @@ class ConnectionAuthController extends ChangeNotifier {
       }
     }
     _syncDerivedFieldFlags();
+    var stateChanged = false;
+    if (_isSubscriptionLapsedRescueAvailable &&
+        !_isApplyingProgrammaticText &&
+        (currentVaultContextSignature() != _lapsedContextSignature ||
+            _dirtyPassphrase)) {
+      _isSubscriptionLapsedRescueAvailable = false;
+      _lapsedContextSignature = '';
+      stateChanged = true;
+    }
     if (_awaitingNewVaultConfirmation) {
       if (passphraseCtrl.text.trim().isEmpty ||
           currentVaultContextSignature() != _pendingConfirmationSignature) {
@@ -253,8 +275,11 @@ class ConnectionAuthController extends ChangeNotifier {
         _isConfirmPromptBanner = false;
         _pendingConfirmationSignature = '';
         confirmPassphraseCtrl.clear();
-        notifyListeners();
+        stateChanged = true;
       }
+    }
+    if (stateChanged) {
+      notifyListeners();
     }
   }
 
@@ -571,6 +596,8 @@ class ConnectionAuthController extends ChangeNotifier {
         _isApplyingProgrammaticText = false;
       }
       _resetSecretVisibilityAndConfirmation();
+      _isSubscriptionLapsedRescueAvailable = false;
+      _lapsedContextSignature = '';
       _syncDerivedFieldFlags();
       notifyListeners();
       unawaited(syncPersistenceToggles());
@@ -710,6 +737,8 @@ class ConnectionAuthController extends ChangeNotifier {
     );
     _isConnecting = true;
     _isConfirmPromptBanner = false;
+    _isSubscriptionLapsedRescueAvailable = false;
+    _lapsedContextSignature = '';
     _statusMessage = null;
     notifyListeners();
 
@@ -868,6 +897,8 @@ class ConnectionAuthController extends ChangeNotifier {
           tenantCtrl.text = activeTenant;
         }
         _resetSecretVisibilityAndConfirmation();
+        _isSubscriptionLapsedRescueAvailable = false;
+        _lapsedContextSignature = '';
         _syncDerivedFieldFlags();
         final currentL10n = resolveL10n();
         final localizedStatus = localizeGatewayStatusMessage(
@@ -892,12 +923,23 @@ class ConnectionAuthController extends ChangeNotifier {
         final errMsg = currentL10n.gatewayErrorStatus(localizedDetail);
         _isSuccess = false;
         _isConfirmPromptBanner = false;
+        _isSubscriptionLapsedRescueAvailable =
+            !targetSession.isDisposed &&
+            targetSession.isSubscriptionLapsedNaturalExpiry();
+        _lapsedContextSignature = _isSubscriptionLapsedRescueAvailable
+            ? currentVaultContextSignature()
+            : '';
         _statusMessage = errMsg;
         _isConnecting = false;
         notifyListeners();
         announce(errMsg);
       }
     } catch (e) {
+      final bool isLapsed =
+          S3nomiErrorFormatter.codeOf(e) ==
+              S3nomiErrorCode.subscriptionLapsedNaturalExpiry ||
+          (!targetSession.isDisposed &&
+              targetSession.isSubscriptionLapsedNaturalExpiry());
       if (!targetSession.isDisposed && _sessionEpoch == opEpoch) {
         if (!_isDisposed && isMounted()) {
           final resolvedTenant = targetSession.getConfig().tenant.trim();
@@ -921,6 +963,10 @@ class ConnectionAuthController extends ChangeNotifier {
         final errMsg = currentL10n.connectionFailedStatus(cleanErr);
         _isSuccess = false;
         _isConfirmPromptBanner = false;
+        _isSubscriptionLapsedRescueAvailable = isLapsed;
+        _lapsedContextSignature = isLapsed
+            ? currentVaultContextSignature()
+            : '';
         _statusMessage = errMsg;
         _isConnecting = false;
         notifyListeners();
@@ -960,6 +1006,8 @@ class ConnectionAuthController extends ChangeNotifier {
     }
 
     _isStartingServer = true;
+    _isSubscriptionLapsedRescueAvailable = false;
+    _lapsedContextSignature = '';
     _statusMessage = null;
     notifyListeners();
     if (isMounted()) {
@@ -1087,6 +1135,14 @@ class ConnectionAuthController extends ChangeNotifier {
         );
         _isStartingServer = false;
         _isSuccess = false;
+        _isSubscriptionLapsedRescueAvailable =
+            S3nomiErrorFormatter.codeOf(e) ==
+                S3nomiErrorCode.subscriptionLapsedNaturalExpiry ||
+            (!targetSession.isDisposed &&
+                targetSession.isSubscriptionLapsedNaturalExpiry());
+        _lapsedContextSignature = _isSubscriptionLapsedRescueAvailable
+            ? currentVaultContextSignature()
+            : '';
         _statusMessage = err;
         notifyListeners();
         announce(err);
@@ -1167,6 +1223,8 @@ class ConnectionAuthController extends ChangeNotifier {
           _isApplyingProgrammaticText = false;
         }
         _resetSecretVisibilityAndConfirmation();
+        _isSubscriptionLapsedRescueAvailable = false;
+        _lapsedContextSignature = '';
         _rememberVaultKey = false;
         _isSuccess = false;
         _syncDerivedFieldFlags();
@@ -1217,6 +1275,8 @@ class ConnectionAuthController extends ChangeNotifier {
           _isApplyingProgrammaticText = false;
         }
         _resetSecretVisibilityAndConfirmation();
+        _isSubscriptionLapsedRescueAvailable = false;
+        _lapsedContextSignature = '';
         _rememberCredentials = false;
         _rememberVaultKey = false;
         _isSuccess = false;

@@ -145,6 +145,22 @@ abstract final class S3nomiErrorFormatter {
   static bool isTlsPostQuantumDowngraded(Object? error) =>
       codeOf(error) == S3nomiErrorCode.tlsPostQuantumDowngraded;
 
+  /// Returns `true` when [error] indicates an `x-amz-meta-s3n-bind` key-to-header swap attack (`38.1`).
+  static bool isServerObjectSwapDetected(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.serverObjectSwapDetected;
+
+  /// Returns `true` when [error] indicates an out-of-band `Verify-on-Commit` chunk mismatch (`38.1`).
+  static bool isServerFakeCommitDetected(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.serverFakeCommitDetected;
+
+  /// Returns `true` when [error] indicates a `.s3nomi-vault-epoch.v3` vector-clock regression (`38.1`).
+  static bool isServerRollbackDetected(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.serverRollbackDetected;
+
+  /// Returns `true` when [error] indicates HTTP 403 `lapsed_natural_expiry` (`38.2`).
+  static bool isSubscriptionLapsedNaturalExpiry(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.subscriptionLapsedNaturalExpiry;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -198,6 +214,14 @@ abstract final class S3nomiErrorFormatter {
       S3nomiErrorCode.shareCapsuleInvalid => l10n.errorShareCapsuleInvalid,
       S3nomiErrorCode.tlsPostQuantumDowngraded =>
         l10n.errorTlsPostQuantumDowngraded('TLS 1.3'),
+      S3nomiErrorCode.serverObjectSwapDetected =>
+        l10n.errorServerObjectSwapDetected('x-amz-meta-s3n-bind'),
+      S3nomiErrorCode.serverFakeCommitDetected =>
+        l10n.errorServerFakeCommitDetected('Verify-on-Commit'),
+      S3nomiErrorCode.serverRollbackDetected =>
+        l10n.errorServerRollbackDetected('.s3nomi-vault-epoch.v3'),
+      S3nomiErrorCode.subscriptionLapsedNaturalExpiry =>
+        l10n.errorSubscriptionLapsedNaturalExpiry('lapsed_natural_expiry'),
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }
@@ -264,6 +288,18 @@ abstract final class S3nomiErrorFormatter {
     }
     if (code == S3nomiErrorCode.tlsPostQuantumDowngraded) {
       return l10n.errorTlsPostQuantumDowngraded(detail);
+    }
+    if (code == S3nomiErrorCode.serverObjectSwapDetected) {
+      return l10n.errorServerObjectSwapDetected(detail);
+    }
+    if (code == S3nomiErrorCode.serverFakeCommitDetected) {
+      return l10n.errorServerFakeCommitDetected(detail);
+    }
+    if (code == S3nomiErrorCode.serverRollbackDetected) {
+      return l10n.errorServerRollbackDetected(detail);
+    }
+    if (code == S3nomiErrorCode.subscriptionLapsedNaturalExpiry) {
+      return l10n.errorSubscriptionLapsedNaturalExpiry(detail);
     }
     // `32.12`: `clockSkewed` guidance (NTP / valid-credentials) must lead in
     // BOTH `en` and non-`en` locales whenever the detail is distinct text.

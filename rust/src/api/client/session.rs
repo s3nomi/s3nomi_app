@@ -1,6 +1,7 @@
 use super::config::{
-    validate_bucket_name, AppColorPreset, AppDesignSystem, AppScreenLayoutPreference,
-    AppScreenMode, AppThemeMode, BucketVaultStatus, ConnectionConfig,
+    validate_bucket_name, AccountNoticeItem, AppColorPreset, AppDesignSystem,
+    AppScreenLayoutPreference, AppScreenMode, AppThemeMode, BucketVaultStatus,
+    BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig,
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
@@ -10,13 +11,14 @@ use super::metrics::{
     parse_metrics_response_for_tenant, ConnectionStatus, ObjectMetadata, S3FolderListing,
     StorageQuotaInfo,
 };
+use super::oob_recovery::RecoveryManifestExportResult;
 use super::transfers::{for_each_gateway_object_page, GatewayListSource};
 use crate::errors::S3nomiError;
 use crate::fs_security::validate_downloads_dir_path;
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     is_empty_or_slash_only_key, normalize_bucket_name, normalize_object_key,
-    reject_reserved_canary_key,
+    reject_reserved_vault_sentinel_key, validate_tenant_name,
 };
 use crate::session_core::{
     probe_or_init_bucket_vault_remote, BucketCatalogStore, KeyDerivationPrep, QuotaTracker,
@@ -278,10 +280,15 @@ pub struct S3nomiSession {
     /// Dedicated lightweight lock for non-secret UI presentation preferences so synchronous
     /// shell/theme reads never contend behind catalog or vault mutations (`30.11`).
     pub(super) ui_prefs: RwLock<UiPreferences>,
+    /// Lock-free atomic `CommitVerificationDisposition` code (`0 = None`, `1..=4 = Some(...)`)
+    /// so `#[frb(sync)]` UI reads/toggles never contend behind `inner` write locks (`38.1`).
+    pub(super) latest_commit_disposition_code: std::sync::atomic::AtomicU8,
 }
 
 impl Zeroize for S3nomiSession {
     fn zeroize(&mut self) {
+        self.latest_commit_disposition_code
+            .store(0, std::sync::atomic::Ordering::Release);
         self.write_inner().zeroize();
     }
 }
@@ -457,6 +464,7 @@ impl S3nomiSession {
                 downloads_dir_override: None,
             }),
             ui_prefs: RwLock::new(UiPreferences::new()),
+            latest_commit_disposition_code: std::sync::atomic::AtomicU8::new(0),
         }
     }
 
@@ -514,10 +522,11 @@ impl S3nomiSession {
         config.passphrase.zeroize();
         let session = Self::new(config);
         session.set_derived_key(derived_key);
-        session
-            .write_inner()
-            .vault_auth
-            .set_transfer_group_id(transfer_group_id);
+        {
+            let mut inner = session.write_inner();
+            inner.vault_auth.mark_as_worker_scoped_session();
+            inner.vault_auth.set_transfer_group_id(transfer_group_id);
+        }
         derived_key.zeroize();
         session
     }
@@ -564,10 +573,12 @@ impl S3nomiSession {
             }
             dst_inner.fast_mode = fast_mode;
             dst_inner.downloads_dir_override = downloads_dir_override;
+            dst_inner.vault_auth.mark_as_worker_scoped_session();
             dst_inner
                 .vault_auth
                 .set_transfer_group_id(transfer_group_id);
         }
+        *scoped.write_ui_prefs() = *self.read_ui_prefs();
         Ok(scoped)
     }
 
@@ -629,6 +640,7 @@ impl S3nomiSession {
     /// and marks the gateway session inactive while preserving non-secret profile settings.
     #[flutter_rust_bridge::frb(sync)]
     pub fn lock_vault(&self) {
+        self.set_latest_commit_verification_disposition_internal(None);
         let mut inner = self.write_inner();
         if inner.oob_state.is_recovery_only() {
             inner.exit_recovery_and_restore_profile(true);
@@ -644,6 +656,7 @@ impl S3nomiSession {
     /// retaining only non-sensitive endpoint/tenant/bucket & UI preferences.
     #[flutter_rust_bridge::frb(sync)]
     pub fn forget_credentials(&self) {
+        self.set_latest_commit_verification_disposition_internal(None);
         let mut inner = self.write_inner();
         if let Some(srv) = inner.spawned_server.as_mut() {
             srv.access_key.zeroize();
@@ -925,13 +938,18 @@ impl S3nomiSession {
             return Ok(BucketVaultStatus::UninitializedEmptyVault);
         }
         let derived_key = Zeroizing::new(self.derive_vault_key()?);
-        self.verify_or_init_bucket_vault_internal(
+        let status = self.verify_or_init_bucket_vault_internal(
             &http_client,
             &target_bucket,
             &effective_tenant,
             *derived_key,
             create_canary_if_empty,
-        )
+        )?;
+        crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
+            self,
+            &target_bucket,
+        )?;
+        Ok(status)
     }
 
     /// Explicitly writes and binds the per-bucket `.s3nomi-vault-canary.v3` sentinel on initial vault
@@ -1024,6 +1042,10 @@ impl S3nomiSession {
                 &preflight.effective_tenant,
                 *derived_key,
                 is_materialized_remotely,
+            )?;
+            crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
+                self,
+                &active_bucket_for_canary,
             )?;
         }
 
@@ -1222,6 +1244,64 @@ impl S3nomiSession {
         crate::s3_client::set_allow_enterprise_os_roots_global(allow);
     }
 
+    /// Returns whether opt-in Privacy Proxy Read routing via gateway HTTPS is enabled (`38.1.3`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn privacy_proxy_read(&self) -> bool {
+        self.read_ui_prefs().privacy_proxy_read()
+    }
+
+    /// Enables or disables opt-in Privacy Proxy Read routing via gateway HTTPS (`38.1.3`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_privacy_proxy_read(&self, enabled: bool) {
+        self.write_ui_prefs().set_privacy_proxy_read(enabled);
+        crate::s3_utils::set_privacy_proxy_read_global(enabled);
+        if !enabled {
+            let _ = self.latest_commit_disposition_code.compare_exchange(
+                4,
+                0,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Returns the most recently observed `x-s3nomi-pending-notices` count for this session (`38.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn pending_account_notices_count(&self) -> u32 {
+        let inner = self.read_inner();
+        if inner.oob_state.is_recovery_only() {
+            return 0;
+        }
+        inner
+            .vault_auth
+            .clone_http_client()
+            .advisory_headers()
+            .pending_notices
+            .unwrap_or(0)
+    }
+
+    /// Returns the most recently observed `x-s3nomi-deactivation-reason` header for this session (`38.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn gateway_deactivation_reason(&self) -> Option<String> {
+        let inner = self.read_inner();
+        if inner.oob_state.is_recovery_only() {
+            return None;
+        }
+        inner
+            .vault_auth
+            .clone_http_client()
+            .advisory_headers()
+            .deactivation_reason
+    }
+
+    /// Returns `true` when the gateway signalled `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_subscription_lapsed_natural_expiry(&self) -> bool {
+        self.gateway_deactivation_reason()
+            .as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case("lapsed_natural_expiry"))
+    }
+
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_config(&self) -> ConnectionConfig {
         self.read_inner().vault_auth.config().clone()
@@ -1297,7 +1377,7 @@ impl S3nomiSession {
 
     pub fn delete_bucket(&self, name: String) -> Result<bool, S3nomiError> {
         let trimmed = name.trim();
-        let (http_client, local_keys) = {
+        let (http_client, local_keys, clean_tenant) = {
             let inner = self.read_inner();
             inner
                 .oob_state
@@ -1306,9 +1386,15 @@ impl S3nomiSession {
             let Some(local_keys) = inner.catalog.keys_for_deletable_bucket(trimmed) else {
                 return Ok(false);
             };
-            (http_client, local_keys)
+            let clean_tenant = inner.vault_auth.config().tenant.trim().to_string();
+            (http_client, local_keys, clean_tenant)
         };
         http_client.delete_all_objects_in_bucket(trimmed, &local_keys)?;
+        crate::transfer_engine::vault_epoch::clear_bucket_vault_epoch_state(
+            &http_client.endpoint,
+            &clean_tenant,
+            trimmed,
+        );
         let mut inner = self.write_inner();
         let S3nomiSessionInner {
             vault_auth,
@@ -1349,7 +1435,7 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Option<ObjectMetadata> {
         let clean_key = normalize_object_key(&key);
-        if clean_key.is_empty() || crate::s3_utils::is_vault_canary_key(clean_key) {
+        if clean_key.is_empty() || crate::s3_utils::is_reserved_vault_sentinel_key(clean_key) {
             return None;
         }
         let inner = self.read_inner();
@@ -1381,12 +1467,16 @@ impl S3nomiSession {
                     meta.is_standalone = coords.is_standalone
                         && coords.batch_offset == 0
                         && !clean_key.ends_with('/');
-                } else if crate::s3_utils::is_committed_datamap(&meta.data_map)
-                    && coords.is_standalone
-                    && meta.batch_offset == 0
-                    && !clean_key.ends_with('/')
-                {
-                    meta.is_standalone = true;
+                    if meta.s3n_bind.is_none() {
+                        meta.s3n_bind = coords.s3n_bind;
+                    }
+                } else if crate::s3_utils::is_committed_datamap(&meta.data_map) {
+                    if coords.is_standalone && meta.batch_offset == 0 && !clean_key.ends_with('/') {
+                        meta.is_standalone = true;
+                    }
+                    if meta.s3n_bind.is_none() && meta.data_map == coords.data_map {
+                        meta.s3n_bind = coords.s3n_bind;
+                    }
                 }
                 Some(meta)
             }
@@ -1414,6 +1504,7 @@ impl S3nomiSession {
                     is_standalone: coords.is_standalone
                         && coords.batch_offset == 0
                         && !clean_key.ends_with('/'),
+                    s3n_bind: coords.s3n_bind,
                 })
             }
             _ => None,
@@ -1457,7 +1548,7 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<bool, S3nomiError> {
         let clean_key = normalize_object_key(&key).to_string();
-        reject_reserved_canary_key(&clean_key)?;
+        reject_reserved_vault_sentinel_key(&clean_key)?;
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
             inner
@@ -1477,6 +1568,14 @@ impl S3nomiSession {
             (http_client, target_bucket)
         };
         http_client.delete_object(&target_bucket, &clean_key)?;
+        if !is_empty_or_slash_only_key(&clean_key)
+            && !crate::s3_utils::is_reserved_vault_sentinel_key(&clean_key)
+        {
+            crate::transfer_engine::vault_epoch::maybe_advance_session_bucket_vault_epoch(
+                self,
+                &target_bucket,
+            )?;
+        }
         let mut key_set = HashSet::with_capacity(1);
         key_set.insert(clean_key);
         let removed = self.write_inner().remove_keys(&target_bucket, &key_set);
@@ -2043,6 +2142,416 @@ impl S3nomiSession {
                 output_bytes_written: outcome.output_bytes_written,
                 is_raw_ciphertext: handle.is_raw_ciphertext(),
                 verified_blake3_etag: outcome.verified_blake3_etag,
+            })
+        }
+    }
+
+    /// Queries the active bucket's versioning mode via `GET /{bucket}?versioning=` (`38.2`).
+    pub fn get_active_bucket_versioning(&self) -> Result<BucketVersioningMode, S3nomiError> {
+        let (http_client, active_bucket) = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Bucket versioning query")?;
+            let tb = inner.catalog.current_bucket().trim().to_string();
+            let target_bucket = if tb.is_empty() {
+                inner.vault_auth.config().bucket.trim().to_string()
+            } else {
+                tb
+            };
+            if target_bucket.is_empty() {
+                return Err(S3nomiError::invalid_bucket_name(
+                    "Select an active bucket before querying bucket versioning",
+                ));
+            }
+            validate_bucket_name(&target_bucket)?;
+            let client = inner
+                .vault_auth
+                .require_http_client_for_bucket(&target_bucket)?;
+            (client, target_bucket)
+        };
+        http_client.get_bucket_versioning(&active_bucket)
+    }
+
+    /// Updates the active bucket's versioning mode via `PUT /{bucket}?versioning=` (`38.2`).
+    pub fn set_active_bucket_versioning(
+        &self,
+        mode: BucketVersioningMode,
+    ) -> Result<BucketVersioningMode, S3nomiError> {
+        let (http_client, active_bucket) = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Bucket versioning update")?;
+            let tb = inner.catalog.current_bucket().trim().to_string();
+            let target_bucket = if tb.is_empty() {
+                inner.vault_auth.config().bucket.trim().to_string()
+            } else {
+                tb
+            };
+            if target_bucket.is_empty() {
+                return Err(S3nomiError::invalid_bucket_name(
+                    "Select an active bucket before updating bucket versioning",
+                ));
+            }
+            validate_bucket_name(&target_bucket)?;
+            let client = inner
+                .vault_auth
+                .require_http_client_for_bucket(&target_bucket)?;
+            (client, target_bucket)
+        };
+        http_client.put_bucket_versioning(&active_bucket, mode)
+    }
+
+    /// Fetches zero-email statutory and account notices via `GET /_s3nomi/notices` (`38.2`).
+    pub fn fetch_account_notices(&self) -> Result<Vec<AccountNoticeItem>, S3nomiError> {
+        let http_client = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Account notices fetch")?;
+            inner.vault_auth.require_http_client()?
+        };
+        http_client.list_account_notices()
+    }
+
+    /// Acknowledges an account or statutory notice via `POST /_s3nomi/notices/{notice_id}/ack` (`38.2`).
+    pub fn acknowledge_account_notice(&self, notice_id: String) -> Result<(), S3nomiError> {
+        let http_client = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Account notice acknowledgement")?;
+            inner.vault_auth.require_http_client()?
+        };
+        http_client.acknowledge_account_notice(&notice_id)
+    }
+
+    /// Exports persisted multi-device `client_instance_id` and per-`(endpoint, tenant, bucket)`
+    /// `.s3nomi-vault-epoch.v3` clocks into JSON for durable local persistence (`38.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn export_persisted_vault_epoch_state_json() -> String {
+        crate::transfer_engine::vault_epoch::export_persisted_vault_epoch_state_json()
+            .unwrap_or_default()
+    }
+
+    /// Restores persisted `client_instance_id` and monotonic `.s3nomi-vault-epoch.v3` clocks
+    /// from durable local storage JSON (`38.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn restore_persisted_vault_epoch_state_json(raw_json: String) -> Result<(), S3nomiError> {
+        crate::transfer_engine::vault_epoch::set_persisted_vault_epoch_state_json(&raw_json)
+    }
+
+    /// Verifies remote `.s3nomi-vault-epoch.v3` anti-rollback state for `bucket` (defaulting to
+    /// `current_bucket()`) whenever this device has a persisted clock `> 0` (`38.1`).
+    pub fn verify_active_bucket_vault_epoch(
+        &self,
+        bucket: Option<String>,
+    ) -> Result<(), S3nomiError> {
+        let target_bucket = {
+            let inner = self.read_inner();
+            let tb = inner.catalog.resolve_target_bucket(bucket);
+            if tb.trim().is_empty() {
+                inner.vault_auth.config().bucket.trim().to_string()
+            } else {
+                tb
+            }
+        };
+        if target_bucket.trim().is_empty() {
+            return Ok(());
+        }
+        validate_bucket_name(&target_bucket)?;
+        crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
+            self,
+            &target_bucket,
+        )
+    }
+
+    /// Performs a single coalesced coordinator-level `.s3nomi-vault-epoch.v3` bump for `bucket`
+    /// (defaulting to `current_bucket()`) after a completed user upload or delete batch (`38.1`).
+    pub fn advance_active_bucket_vault_epoch(
+        &self,
+        bucket: Option<String>,
+    ) -> Result<(), S3nomiError> {
+        let target_bucket = {
+            let inner = self.read_inner();
+            let tb = inner.catalog.resolve_target_bucket(bucket);
+            if tb.trim().is_empty() {
+                inner.vault_auth.config().bucket.trim().to_string()
+            } else {
+                tb
+            }
+        };
+        if target_bucket.trim().is_empty() {
+            return Ok(());
+        }
+        validate_bucket_name(&target_bucket)?;
+        crate::transfer_engine::vault_epoch::maybe_advance_session_bucket_vault_epoch_coalesced(
+            self,
+            &target_bucket,
+        )
+    }
+
+    /// Returns the most recent `Verify-on-Commit` disposition recorded on this session (`38.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn latest_commit_verification_disposition(&self) -> Option<CommitVerificationDisposition> {
+        match self
+            .latest_commit_disposition_code
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            1 => Some(CommitVerificationDisposition::SpooledPendingCommit),
+            2 => Some(CommitVerificationDisposition::CommittedVerifiedP2p),
+            3 => Some(CommitVerificationDisposition::CommittedUnverifiedNoUdp),
+            4 => Some(CommitVerificationDisposition::CommittedSkippedPrivacyProxy),
+            _ => None,
+        }
+    }
+
+    /// Records the latest Web OOB sidecar `Verify-on-Commit` disposition on this session (`38.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn record_web_commit_verification_disposition(
+        &self,
+        disposition: CommitVerificationDisposition,
+    ) {
+        self.set_latest_commit_verification_disposition_internal(Some(disposition));
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn set_latest_commit_verification_disposition_internal(
+        &self,
+        disposition: Option<CommitVerificationDisposition>,
+    ) {
+        let code = match disposition {
+            None => 0,
+            Some(CommitVerificationDisposition::SpooledPendingCommit) => 1,
+            Some(CommitVerificationDisposition::CommittedVerifiedP2p) => 2,
+            Some(CommitVerificationDisposition::CommittedUnverifiedNoUdp) => 3,
+            Some(CommitVerificationDisposition::CommittedSkippedPrivacyProxy) => 4,
+        };
+        self.latest_commit_disposition_code
+            .store(code, std::sync::atomic::Ordering::Release);
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    #[allow(clippy::type_complexity)]
+    fn fetch_and_import_lapsed_manifest(
+        &self,
+    ) -> Result<
+        (
+            String,
+            String,
+            Zeroizing<[u8; 32]>,
+            Zeroizing<Vec<u8>>,
+            crate::transfer_engine::ManifestExportSummary,
+            crate::transfer_engine::ImportedOfflineManifest,
+        ),
+        S3nomiError,
+    > {
+        let (http_client, target_bucket, mut clean_tenant) = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Lapsed manifest rescue")?;
+            let tb = inner.catalog.current_bucket().trim().to_string();
+            let target_bucket = if tb.is_empty() {
+                inner.vault_auth.config().bucket.trim().to_string()
+            } else {
+                tb
+            };
+            if target_bucket.is_empty() {
+                return Err(S3nomiError::invalid_bucket_name(
+                    "Select an active bucket before rescuing your manifest",
+                ));
+            }
+            validate_bucket_name(&target_bucket)?;
+            if !inner.vault_auth.has_vault_key_configured() {
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase or cached vault key is required to seal and mount .s3nomi-manifest.v3 recovery",
+                ));
+            }
+            let client = inner
+                .vault_auth
+                .require_http_client_for_bucket(&target_bucket)?;
+            let tenant = inner.vault_auth.config().tenant.trim().to_string();
+            (client, target_bucket, tenant)
+        };
+
+        if clean_tenant.is_empty() {
+            if let Ok((_, quota_hdrs)) = http_client.list_buckets_with_quota() {
+                if let Some(tid) = quota_hdrs.tenant_id {
+                    let trimmed = tid.trim().to_string();
+                    if !trimmed.is_empty() {
+                        self.write_inner()
+                            .vault_auth
+                            .apply_resolved_gateway_tenant(&trimmed);
+                        clean_tenant = trimmed;
+                    }
+                }
+            }
+        }
+
+        if clean_tenant.is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required to seal and mount a sovereign .s3nomi-manifest.v3 rescue archive",
+            ));
+        }
+        validate_tenant_name(&clean_tenant)?;
+
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+        let (sealed_bytes_raw, export_summary) =
+            crate::transfer_engine::export_remote_bucket_manifest_to_bytes(
+                &http_client,
+                &target_bucket,
+                &crate::s3_client::ManifestQueryOptions::default(),
+                crate::transfer_engine::ManifestArchiveFormat::SealedV3,
+                Some(*derived_key),
+            )?;
+        let sealed_bytes = Zeroizing::new(sealed_bytes_raw);
+
+        let imported = crate::transfer_engine::import_offline_manifest_from_bytes(
+            &sealed_bytes,
+            Some(*derived_key),
+            None,
+            None,
+        )?;
+        Ok((
+            target_bucket,
+            clean_tenant,
+            derived_key,
+            sealed_bytes,
+            export_summary,
+            imported,
+        ))
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn mount_lapsed_recovery_into_session(
+        &self,
+        target_bucket: &str,
+        clean_tenant: String,
+        derived_key: Zeroizing<[u8; 32]>,
+        imported: crate::transfer_engine::ImportedOfflineManifest,
+    ) {
+        let mut inner = self.write_inner();
+        let mut pre_recovery_cfg = inner
+            .oob_state
+            .take_pre_recovery_config()
+            .unwrap_or_else(|| inner.vault_auth.config().clone());
+        pre_recovery_cfg.passphrase.zeroize();
+        pre_recovery_cfg.passphrase.clear();
+        inner.vault_auth.forget_credentials();
+        inner.catalog.clear_all();
+        inner.quota.reset(false);
+        self.set_latest_commit_verification_disposition_internal(None);
+
+        let recovery_cfg = ConnectionConfig {
+            endpoint: String::new(),
+            bucket: target_bucket.to_string(),
+            access_key: String::new(),
+            secret_key: String::new(),
+            tenant: clean_tenant,
+            passphrase: String::new(),
+        };
+        inner.vault_auth.apply_updated_config(
+            recovery_cfg,
+            crate::session_core::ConfigChangeDiff {
+                context_changed: true,
+                secret_key_changed: true,
+                next_derived_key: Some(derived_key),
+            },
+        );
+
+        inner.catalog.register_and_activate_bucket(target_bucket);
+        inner.upsert_objects(target_bucket, imported.objects);
+        inner
+            .catalog
+            .mark_active_bucket_ingest_capped(imported.ingest_capped);
+        inner.oob_state.enter_recovery_mode(
+            false,
+            "sealed_v3".to_string(),
+            target_bucket,
+            imported.coordinates_by_key,
+            Some(pre_recovery_cfg),
+        );
+    }
+
+    /// Pulls the active bucket's sealed `.s3nomi-manifest.v3` via `GET /_s3nomi/manifest/{bucket}`
+    /// (allowed up to `64 MiB` during `lapsed_natural_expiry`), immediately mounts Read-Only
+    /// Out-of-Band P2P recovery on this session, and returns the sealed manifest bytes (`38.2`).
+    pub fn export_lapsed_manifest_and_mount_oob_recovery(&self) -> Result<Vec<u8>, S3nomiError> {
+        let (target_bucket, clean_tenant, derived_key, mut sealed_bytes, _summary, imported) =
+            self.fetch_and_import_lapsed_manifest()?;
+        self.mount_lapsed_recovery_into_session(
+            &target_bucket,
+            clean_tenant,
+            derived_key,
+            imported,
+        );
+        Ok(std::mem::take(&mut *sealed_bytes))
+    }
+
+    /// Pulls the active bucket's sealed `.s3nomi-manifest.v3` via `GET /_s3nomi/manifest/{bucket}`
+    /// (`64 MiB` post-expiry rescue allowance), writes it atomically to `target_path` via
+    /// `fs_security::AtomicPartFile` (`O_NOFOLLOW`, `0600`, `(dev, ino)` verification, respecting
+    /// `overwrite`), mounts Read-Only OOB P2P recovery into `self`, and returns
+    /// [`RecoveryManifestExportResult`] (`38.2`).
+    pub fn export_lapsed_manifest_to_path_and_mount_oob_recovery(
+        &self,
+        target_path: String,
+        overwrite: bool,
+    ) -> Result<RecoveryManifestExportResult, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (target_path, overwrite);
+            Err(S3nomiError::internal(
+                "Filesystem path manifest rescue is unavailable on Web; use exportLapsedManifestAndMountOobRecovery",
+            ))
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Write;
+
+            let trimmed_target =
+                crate::transfer_engine::validate_download_target_path_syntax(&target_path)?;
+            let file_path = std::path::Path::new(trimmed_target);
+            let resolved_target = crate::fs_security::validate_and_prepare_download_target(
+                trimmed_target,
+                overwrite,
+            )?;
+            let parent_dir = resolved_target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut part_file =
+                crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
+
+            let (target_bucket, clean_tenant, derived_key, sealed_bytes, export_summary, imported) =
+                self.fetch_and_import_lapsed_manifest()?;
+
+            part_file
+                .file_mut()?
+                .write_all(&sealed_bytes)
+                .map_err(|e| {
+                    S3nomiError::internal(format!("Failed writing {}: {e}", file_path.display()))
+                })?;
+            part_file.sync_and_close()?;
+            part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            drop(sealed_bytes);
+
+            self.mount_lapsed_recovery_into_session(
+                &target_bucket,
+                clean_tenant,
+                derived_key,
+                imported,
+            );
+
+            Ok(RecoveryManifestExportResult {
+                saved_path: resolved_target.to_string_lossy().to_string(),
+                exported_entries: export_summary.exported_entries as u64,
+                skipped_uncommitted_entries: export_summary.skipped_uncommitted_entries as u64,
+                archive_bytes_written: export_summary.archive_bytes_written,
+                sealed_v3: true,
             })
         }
     }

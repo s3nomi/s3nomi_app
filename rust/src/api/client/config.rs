@@ -142,12 +142,8 @@ impl From<crate::crypto_v3::EntropyPqMarginTier> for PassphrasePqMarginTier {
     fn from(tier: crate::crypto_v3::EntropyPqMarginTier) -> Self {
         match tier {
             crate::crypto_v3::EntropyPqMarginTier::Below80Bits => Self::Below80Bits,
-            crate::crypto_v3::EntropyPqMarginTier::Moderate80To127Bits => {
-                Self::Moderate80To127Bits
-            }
-            crate::crypto_v3::EntropyPqMarginTier::QuantumSafe128Plus => {
-                Self::QuantumSafe128Plus
-            }
+            crate::crypto_v3::EntropyPqMarginTier::Moderate80To127Bits => Self::Moderate80To127Bits,
+            crate::crypto_v3::EntropyPqMarginTier::QuantumSafe128Plus => Self::QuantumSafe128Plus,
         }
     }
 }
@@ -266,4 +262,84 @@ pub enum AppScreenLayoutPreference {
 #[flutter_rust_bridge::frb(sync)]
 pub fn resolve_screen_mode(width_dp: f64) -> AppScreenMode {
     crate::session_core::resolve_screen_mode_for_width(width_dp)
+}
+
+/// Bucket versioning mode exposed in `SettingsVaultSecuritySection` and `s3nomi-cli` (`38.2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BucketVersioningMode {
+    #[default]
+    Unversioned,
+    EconomicCoalesced,
+    StrictS3,
+}
+
+/// Sanitized zero-email statutory/account notice returned by `GET /_s3nomi/notices` (`38.2`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccountNoticeItem {
+    #[serde(default, alias = "id")]
+    pub notice_id: String,
+    #[serde(default)]
+    pub created_at_ms: u64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub share_id: Option<String>,
+    #[serde(default)]
+    pub bucket: Option<String>,
+    #[serde(default, alias = "reason", alias = "message")]
+    pub reason_code: Option<String>,
+    #[serde(default)]
+    pub restore_eligible_after_ms: Option<u64>,
+    #[serde(default)]
+    pub acknowledged: bool,
+}
+
+/// Out-of-band 1-chunk Autonomi `Verify-on-Commit` disposition (`38.1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommitVerificationDisposition {
+    #[default]
+    SpooledPendingCommit,
+    CommittedVerifiedP2p,
+    CommittedUnverifiedNoUdp,
+    CommittedSkippedPrivacyProxy,
+}
+
+impl From<crate::transfer_engine::vault_epoch::VaultCommitDisposition>
+    for CommitVerificationDisposition
+{
+    #[inline]
+    fn from(d: crate::transfer_engine::vault_epoch::VaultCommitDisposition) -> Self {
+        match d {
+            crate::transfer_engine::vault_epoch::VaultCommitDisposition::SpooledPendingCommit => {
+                Self::SpooledPendingCommit
+            }
+            crate::transfer_engine::vault_epoch::VaultCommitDisposition::VerifiedViaOutOfBandP2p => {
+                Self::CommittedVerifiedP2p
+            }
+            crate::transfer_engine::vault_epoch::VaultCommitDisposition::CommittedUnverifiedNoUdp => {
+                Self::CommittedUnverifiedNoUdp
+            }
+            crate::transfer_engine::vault_epoch::VaultCommitDisposition::SkippedPrivacyProxyActive => {
+                Self::CommittedSkippedPrivacyProxy
+            }
+        }
+    }
+}
+
+impl From<CommitVerificationDisposition>
+    for crate::transfer_engine::vault_epoch::VaultCommitDisposition
+{
+    #[inline]
+    fn from(d: CommitVerificationDisposition) -> Self {
+        match d {
+            CommitVerificationDisposition::SpooledPendingCommit => Self::SpooledPendingCommit,
+            CommitVerificationDisposition::CommittedVerifiedP2p => Self::VerifiedViaOutOfBandP2p,
+            CommitVerificationDisposition::CommittedUnverifiedNoUdp => {
+                Self::CommittedUnverifiedNoUdp
+            }
+            CommitVerificationDisposition::CommittedSkippedPrivacyProxy => {
+                Self::SkippedPrivacyProxyActive
+            }
+        }
+    }
 }

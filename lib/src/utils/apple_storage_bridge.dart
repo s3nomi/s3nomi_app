@@ -349,6 +349,95 @@ abstract final class AppleStorageBridge {
     }
   }
 
+  /// Exports a lapsed-subscription `.s3nomi-manifest.v3` rescue bundle on iOS
+  /// and mounts Read-Only Out-of-Band P2P recovery, routing through
+  /// `UIDocumentPickerViewController` when available (zero-fill scrubbing the
+  /// intermediate bytes in `finally`) or falling back to Rust `fs_security.rs`
+  /// `exportLapsedManifestToPathAndMountOobRecovery` on headless channels (`38.2`).
+  static Future<String?> exportLapsedManifestOnIOS({
+    required S3NomiSession session,
+    required String suggestedFileName,
+  }) async {
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+    int? handleId;
+    Uint8List? manifestBytes;
+    try {
+      final Map<Object?, Object?>? opened;
+      try {
+        opened = await channel.invokeMapMethod<Object?, Object?>(
+          'openExportWriteStream',
+          <String, Object?>{'fileName': safeName},
+        );
+      } on MissingPluginException {
+        final dlDir = session.getDownloadsDir().trim().replaceFirst(
+          RegExp(r'[/\\]+$'),
+          '',
+        );
+        const compoundExt = '.s3nomi-manifest.v3';
+        String stem = safeName;
+        String ext = '';
+        if (safeName.toLowerCase().endsWith(compoundExt) &&
+            safeName.length > compoundExt.length) {
+          stem = safeName.substring(0, safeName.length - compoundExt.length);
+          ext = safeName.substring(safeName.length - compoundExt.length);
+        } else {
+          final dot = safeName.lastIndexOf('.');
+          if (dot > 0) {
+            stem = safeName.substring(0, dot);
+            ext = safeName.substring(dot);
+          }
+        }
+        var candidatePath = dlDir.isEmpty ? safeName : '$dlDir/$safeName';
+        for (var n = 1; localFileExistsSync(candidatePath); n++) {
+          candidatePath = dlDir.isEmpty
+              ? '$stem ($n)$ext'
+              : '$dlDir/$stem ($n)$ext';
+        }
+        final exported = await session
+            .exportLapsedManifestToPathAndMountOobRecovery(
+              targetPath: candidatePath,
+              overwrite: false,
+            );
+        return exported.savedPath;
+      }
+      handleId = opened?['handleId'] as int?;
+      if (handleId == null) {
+        throw StateError(
+          'iOS export bridge did not return a valid write stream handle',
+        );
+      }
+      manifestBytes = await session.exportLapsedManifestAndMountOobRecovery();
+      await channel.invokeMethod<int>(
+        'writeExportStreamChunk',
+        <String, Object?>{'handleId': handleId, 'bytes': manifestBytes},
+      );
+      final completed = handleId;
+      handleId = null;
+      final savedName = await channel.invokeMethod<String>(
+        'finishAndPresentExportStream',
+        <String, Object?>{'handleId': completed},
+      );
+      if (savedName == null || savedName.trim().isEmpty) {
+        return null;
+      }
+      return savedName.trim();
+    } catch (_) {
+      if (handleId != null) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortExportWriteStream',
+            <String, Object?>{'handleId': handleId},
+          );
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      if (manifestBytes != null) {
+        manifestBytes.fillRange(0, manifestBytes.length, 0);
+      }
+    }
+  }
+
   /// Presents an iOS directory picker (`UIDocumentPickerViewController` for `.folder`, `asCopy: false`)
   /// that calls `url.startAccessingSecurityScopedResource()` and keeps the kernel security-scope token
   /// alive until [AppleSecurityScopedDirectory.release] is called.

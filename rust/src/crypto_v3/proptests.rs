@@ -607,6 +607,98 @@ proptest! {
         };
         prop_assert_eq!(m_arb.tier, expected_tier);
     }
+
+    #[test]
+    fn prop_object_path_bind_tag_ct_rejects_bucket_key_header_and_hex_mutations(
+        master_key in any::<[u8; 32]>(),
+        alt_key_xor in 1u8..=255u8,
+        bucket in "[a-z0-9][a-z0-9-]{2,20}",
+        key in "[a-zA-Z0-9/_.-]{1,40}",
+        header in any::<[u8; ENVELOPE_HEADER_LEN]>(),
+        hdr_byte_idx in 0usize..ENVELOPE_HEADER_LEN,
+        hex_nibble_idx in 0usize..64usize,
+    ) {
+        let tag = derive_object_path_bind_tag_hex(&master_key, &bucket, &key, &header);
+        prop_assert_eq!(tag.len(), 64);
+        prop_assert!(verify_object_path_bind_tag_ct(&master_key, &bucket, &key, &header, &tag));
+
+        // Wrong master key fails.
+        let mut wrong_key = master_key;
+        wrong_key[0] ^= alt_key_xor;
+        prop_assert!(!verify_object_path_bind_tag_ct(&wrong_key, &bucket, &key, &header, &tag));
+
+        // Different bucket fails.
+        let other_bucket = format!("{bucket}-other");
+        prop_assert!(!verify_object_path_bind_tag_ct(&master_key, &other_bucket, &key, &header, &tag));
+
+        // Different wire S3 key fails.
+        let other_key = format!("{key}.copy");
+        prop_assert!(!verify_object_path_bind_tag_ct(&master_key, &bucket, &other_key, &header, &tag));
+
+        // Mutated 32B EnvelopeHeaderV3 fails.
+        let mut bad_header = header;
+        bad_header[hdr_byte_idx] ^= 0x01;
+        prop_assert!(!verify_object_path_bind_tag_ct(&master_key, &bucket, &key, &bad_header, &tag));
+
+        // Single hex character mutation fails.
+        let mut mutated = tag.clone().into_bytes();
+        mutated[hex_nibble_idx] = if mutated[hex_nibble_idx] == b'0' { b'1' } else { b'0' };
+        let mutated_str = String::from_utf8(mutated).unwrap();
+        prop_assert!(!verify_object_path_bind_tag_ct(&master_key, &bucket, &key, &header, &mutated_str));
+    }
+
+    #[test]
+    fn prop_vault_epoch_lru_bound_and_monotonic_rollback_invariants(
+        master_key in any::<[u8; 32]>(),
+        pre_peers in 0usize..=80usize,
+        co_peers in 1usize..=63usize,
+        bumps in 1u64..=10u64,
+    ) {
+        let bucket = "prop-epoch-bucket";
+        let mut doc_opt = None;
+        for p in 0..pre_peers {
+            let dev = format!("pre-peer-{p}");
+            let (next, _) =
+                merge_and_bump_vault_epoch(doc_opt.as_ref(), bucket, &dev, 0).expect("pre peer");
+            prop_assert!(next.clocks.len() <= MAX_VAULT_EPOCH_DEVICES);
+            prop_assert!(next.lru.len() <= MAX_VAULT_EPOCH_DEVICES);
+            doc_opt = Some(next);
+        }
+
+        let mut doc = merge_and_bump_vault_epoch(doc_opt.as_ref(), bucket, "primary-dev", 0)
+            .expect("init primary")
+            .0;
+        let mut my_clk = 1u64;
+        prop_assert!(doc.clocks.len() <= MAX_VAULT_EPOCH_DEVICES);
+
+        for p in 0..co_peers {
+            let dev = format!("co-peer-{p}");
+            doc = merge_and_bump_vault_epoch(Some(&doc), bucket, &dev, 0)
+                .expect("co peer merge")
+                .0;
+            prop_assert!(doc.clocks.len() <= MAX_VAULT_EPOCH_DEVICES);
+            prop_assert!(doc.lru.len() <= MAX_VAULT_EPOCH_DEVICES);
+        }
+
+        for _ in 0..bumps {
+            let (next, next_clk) =
+                merge_and_bump_vault_epoch(Some(&doc), bucket, "primary-dev", my_clk)
+                    .expect("monotonic primary bump");
+            prop_assert!(next_clk > my_clk);
+            my_clk = next_clk;
+            doc = next;
+            prop_assert!(doc.clocks.len() <= MAX_VAULT_EPOCH_DEVICES);
+        }
+
+        let sealed = build_vault_epoch_v3(master_key, &doc).expect("seal");
+        let opened = open_vault_epoch_v3(&sealed, master_key, bucket).expect("open");
+        prop_assert_eq!(opened.clocks.get("primary-dev").copied(), Some(my_clk));
+
+        // Any higher local persisted clock triggers ServerRollbackDetected.
+        let err = verify_vault_epoch_not_regressed(Some(&opened), bucket, "primary-dev", my_clk + 1)
+            .unwrap_err();
+        prop_assert_eq!(err.code, S3nomiErrorCode::ServerRollbackDetected);
+    }
 }
 
 #[test]

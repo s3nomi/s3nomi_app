@@ -5,9 +5,9 @@ use crate::s3_client::{
     run_cancellable_work_queue, ManifestEntry, ResolvedObjectCoordinates, S3HttpClient,
 };
 use crate::s3_utils::{
-    is_committed_datamap, is_endpoint_secure, is_vault_canary_key, normalize_bucket_name,
-    normalize_etag, normalize_manifest_datamap, normalize_object_key, reject_reserved_canary_key,
-    validate_bucket_name, validate_object_key,
+    is_committed_datamap, is_endpoint_secure, is_reserved_vault_sentinel_key,
+    normalize_bucket_name, normalize_etag, normalize_manifest_datamap, normalize_object_key,
+    reject_reserved_vault_sentinel_key, validate_bucket_name, validate_object_key,
 };
 use crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -216,6 +216,7 @@ fn reconcile_manifest_datamap_by_key(
                 };
                 updated.is_standalone =
                     entry.standalone && entry.batch_offset == 0 && !updated.key.ends_with('/');
+                updated.s3n_bind = entry.s3n_bind.clone().or_else(|| obj.s3n_bind.clone());
                 resolved_keys.insert(obj.key.clone());
                 updates.push(updated);
             }
@@ -329,6 +330,7 @@ pub fn collect_datamap_updates_via_head_bounded(
                             updated.is_standalone = head_res.is_standalone
                                 && head_res.batch_offset == 0
                                 && !updated.key.ends_with('/');
+                            updated.s3n_bind = head_res.s3n_bind.or_else(|| obj.s3n_bind.clone());
                             let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
                             guard.push(updated);
                         } else {
@@ -386,26 +388,45 @@ pub fn collect_datamap_updates_via_head_with_verified(
     )
 }
 
-pub fn session_fetch_pending_datamaps(
+pub(crate) fn session_fetch_pending_datamaps_checked(
     session: &S3nomiSession,
     bucket: Option<String>,
-) -> Vec<ObjectMetadata> {
-    let (http_client, endpoint, target_bucket, pending, overwritten_datamaps) = {
+) -> Result<Vec<ObjectMetadata>, S3nomiError> {
+    let (
+        http_client,
+        endpoint,
+        tenant,
+        target_bucket,
+        pending,
+        overwritten_datamaps,
+        custom_seeds,
+        cancel_flag,
+    ) = {
         let inner = session.read_inner();
         let target_bucket = inner.catalog.resolve_target_bucket(bucket);
         let pending = inner
             .catalog
             .pending_datamap_objects_in_bucket(&target_bucket);
+        let client = inner
+            .vault_auth
+            .clone_http_client_for_bucket(&target_bucket);
+        let cancel = client.cancel_flag.clone();
+        let cfg = inner.vault_auth.config();
         (
-            inner
-                .vault_auth
-                .clone_http_client_for_bucket(&target_bucket),
-            inner.vault_auth.config().endpoint.clone(),
+            client,
+            cfg.endpoint.clone(),
+            cfg.tenant.clone(),
             target_bucket,
             pending,
             inner.catalog.overwritten_datamaps().clone(),
+            inner.oob_state.custom_bootstrap_seeds().to_vec(),
+            cancel,
         )
     };
+    if target_bucket.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    super::vault_epoch::maybe_verify_session_bucket_vault_epoch(session, &target_bucket)?;
     let outcome = collect_datamap_updates_remote(
         &http_client,
         &endpoint,
@@ -418,7 +439,64 @@ pub fn session_fetch_pending_datamaps(
             .write_inner()
             .mark_verified_uncommitted_keys(&target_bucket, outcome.verified_uncommitted_keys);
     }
-    outcome.updates
+    for upd in &outcome.updates {
+        if let Some(ref tag) = upd.s3n_bind {
+            super::vault_epoch::record_object_s3n_bind(
+                &endpoint,
+                &tenant,
+                &target_bucket,
+                &upd.key,
+                Some(tag),
+            );
+        }
+        if is_committed_datamap(&upd.data_map) && !upd.key.ends_with('/') {
+            let disp = super::vault_epoch::verify_committed_datamap_spot_check(
+                &endpoint,
+                &custom_seeds,
+                &upd.data_map,
+                upd.batch_offset,
+                upd.file_length,
+                Some(cancel_flag.as_ref()),
+            )?;
+            super::vault_epoch::record_session_commit_verification_disposition(
+                session,
+                &endpoint,
+                &tenant,
+                &target_bucket,
+                &upd.key,
+                disp,
+            );
+        }
+    }
+    Ok(outcome.updates)
+}
+
+pub fn session_fetch_pending_datamaps(
+    session: &S3nomiSession,
+    bucket: Option<String>,
+) -> Result<Vec<ObjectMetadata>, S3nomiError> {
+    match session_fetch_pending_datamaps_checked(session, bucket) {
+        Ok(updates) => Ok(updates),
+        Err(err) => {
+            crate::api::client::diagnostics::record_diagnostic_error(
+                "datamap_sync".to_string(),
+                format!(
+                    "Fast-mode datamap poll aborted ({})",
+                    err.code.as_wire_tag()
+                ),
+                err.message.clone(),
+            );
+            if matches!(
+                err.code,
+                crate::errors::S3nomiErrorCode::ServerFakeCommitDetected
+                    | crate::errors::S3nomiErrorCode::ServerRollbackDetected
+                    | crate::errors::S3nomiErrorCode::ServerObjectSwapDetected
+            ) {
+                return Err(err);
+            }
+            Ok(Vec::new())
+        }
+    }
 }
 
 pub fn session_apply_datamap_updates(
@@ -426,9 +504,28 @@ pub fn session_apply_datamap_updates(
     updates: Vec<ObjectMetadata>,
     bucket: Option<String>,
 ) -> usize {
-    let mut inner = session.write_inner();
-    let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-    inner.apply_datamap_updates(&target_bucket, updates)
+    let (target_bucket, applied) = {
+        let mut inner = session.write_inner();
+        let tb = inner.catalog.resolve_target_bucket(bucket);
+        let cfg = inner.vault_auth.config();
+        let endpoint = cfg.endpoint.clone();
+        let tenant = cfg.tenant.clone();
+        for u in &updates {
+            if let Some(ref tag) = u.s3n_bind {
+                super::vault_epoch::record_object_s3n_bind(
+                    &endpoint,
+                    &tenant,
+                    &tb,
+                    &u.key,
+                    Some(tag),
+                );
+            }
+        }
+        let cnt = inner.apply_datamap_updates(&tb, updates);
+        (tb, cnt)
+    };
+    let _ = target_bucket;
+    applied
 }
 
 pub fn session_update_pending_datamaps(
@@ -439,7 +536,7 @@ pub fn session_update_pending_datamaps(
     if target_bucket.trim().is_empty() {
         return Ok(0);
     }
-    let updates = session_fetch_pending_datamaps(session, Some(target_bucket.clone()));
+    let updates = session_fetch_pending_datamaps_checked(session, Some(target_bucket.clone()))?;
     Ok(session_apply_datamap_updates(
         session,
         updates,
@@ -458,6 +555,17 @@ pub fn resolve_coordinates_for_key_remote(
     target_bucket: &str,
     key: &str,
 ) -> Result<Option<ResolvedObjectCoordinates>, S3nomiError> {
+    resolve_coordinates_with_bind_for_key_remote(http_client, target_bucket, key)
+        .map(|opt| opt.map(|(coords, _)| coords))
+}
+
+/// Same as [`resolve_coordinates_for_key_remote`], additionally returning the `HEAD`
+/// `x-amz-meta-s3n-bind` binding tag (`38.1`).
+pub fn resolve_coordinates_with_bind_for_key_remote(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    key: &str,
+) -> Result<Option<(ResolvedObjectCoordinates, Option<String>)>, S3nomiError> {
     let clean_bucket = normalize_bucket_name(target_bucket);
     if clean_bucket.is_empty() {
         return Err(S3nomiError::invalid_bucket_name(
@@ -467,7 +575,7 @@ pub fn resolve_coordinates_for_key_remote(
     validate_bucket_name(clean_bucket)?;
     validate_object_key(key)?;
     let clean_key = normalize_object_key(key);
-    reject_reserved_canary_key(clean_key)?;
+    reject_reserved_vault_sentinel_key(clean_key)?;
 
     let head = http_client.head_object(clean_bucket, clean_key)?;
     if !is_committed_datamap(&head.data_map) {
@@ -486,15 +594,27 @@ pub fn resolve_coordinates_for_key_remote(
     } else {
         size_bytes
     };
-    Ok(Some(ResolvedObjectCoordinates {
-        key: clean_key.to_string(),
-        size_bytes,
-        etag: normalize_etag(&head.etag),
-        data_map: normalized_dm,
-        batch_offset: head.batch_offset,
-        file_length,
-        is_standalone: head.is_standalone && head.batch_offset == 0 && !clean_key.ends_with('/'),
-    }))
+    let clean_bind = head
+        .s3n_bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    Ok(Some((
+        ResolvedObjectCoordinates {
+            key: clean_key.to_string(),
+            size_bytes,
+            etag: normalize_etag(&head.etag),
+            data_map: normalized_dm,
+            batch_offset: head.batch_offset,
+            file_length,
+            is_standalone: head.is_standalone
+                && head.batch_offset == 0
+                && !clean_key.ends_with('/'),
+            s3n_bind: clean_bind,
+        },
+        head.s3n_bind,
+    )))
 }
 
 /// Resolves authoritative committed Autonomi coordinates for all objects under `prefix` via
@@ -508,8 +628,26 @@ pub fn resolve_coordinates_for_prefix_remote(
     prefix: &str,
     max_items: Option<usize>,
 ) -> Result<HashMap<String, ResolvedObjectCoordinates>, S3nomiError> {
+    resolve_coordinates_with_bind_for_prefix_remote(http_client, target_bucket, prefix, max_items)
+        .map(|(coords, _)| coords)
+}
+
+/// Resolved prefix coordinates paired with optional `s3n_bind` tags (`38.1`).
+pub type ResolvedPrefixCoordinatesWithBind = (
+    HashMap<String, ResolvedObjectCoordinates>,
+    HashMap<String, String>,
+);
+
+/// Same as [`resolve_coordinates_for_prefix_remote`], additionally returning each object's
+/// manifest `s3n_bind` tag (`38.1`).
+pub fn resolve_coordinates_with_bind_for_prefix_remote(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    prefix: &str,
+    max_items: Option<usize>,
+) -> Result<ResolvedPrefixCoordinatesWithBind, S3nomiError> {
     if max_items == Some(0) {
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), HashMap::new()));
     }
     let effective_max = max_items
         .unwrap_or(MAX_ACTIVE_BUCKET_OBJECTS)
@@ -517,8 +655,9 @@ pub fn resolve_coordinates_for_prefix_remote(
     let entries =
         http_client.get_bucket_manifest_for_prefix(target_bucket, prefix, Some(effective_max))?;
     let mut resolved = HashMap::with_capacity(entries.len());
+    let mut binds = HashMap::with_capacity(entries.len());
     for (clean_key, entry) in entries {
-        if entry.is_latest == Some(false) || is_vault_canary_key(&clean_key) {
+        if entry.is_latest == Some(false) || is_reserved_vault_sentinel_key(&clean_key) {
             continue;
         }
         let normalized_dm = normalize_manifest_datamap(&entry.datamap);
@@ -535,6 +674,15 @@ pub fn resolve_coordinates_for_prefix_remote(
         } else {
             entry.size
         };
+        let clean_bind = entry
+            .s3n_bind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        if let Some(ref normalized_bind) = clean_bind {
+            binds.insert(clean_key.clone(), normalized_bind.clone());
+        }
         resolved.insert(
             clean_key.clone(),
             ResolvedObjectCoordinates {
@@ -547,8 +695,9 @@ pub fn resolve_coordinates_for_prefix_remote(
                 data_map: normalized_dm,
                 batch_offset: entry.batch_offset,
                 file_length,
+                s3n_bind: clean_bind,
             },
         );
     }
-    Ok(resolved)
+    Ok((resolved, binds))
 }

@@ -86,9 +86,7 @@ pub fn generate_quantum_safe_passphrase() -> Result<Zeroizing<String>, S3nomiErr
 
 /// Losslessly encodes 256 bits (`[u8; 32]`) as 52 grouped Crockford Base32 symbols.
 pub(crate) fn encode_canonical_quantum_safe_passphrase(raw: &[u8; 32]) -> Zeroizing<String> {
-    let mut out = Zeroizing::new(String::with_capacity(
-        QUANTUM_SAFE_PASSPHRASE_FORMATTED_LEN,
-    ));
+    let mut out = Zeroizing::new(String::with_capacity(QUANTUM_SAFE_PASSPHRASE_FORMATTED_LEN));
     for sym_idx in 0..QUANTUM_SAFE_PASSPHRASE_BASE32_CHARS {
         if sym_idx > 0 && sym_idx % QUANTUM_SAFE_PASSPHRASE_GROUP_LEN == 0 {
             out.push('-');
@@ -403,11 +401,7 @@ pub fn estimate_passphrase_pq_bits(passphrase: &str) -> EntropyPqMargin {
             same_run = 1;
             if i >= 2 && d == ((codes[i - 1] as i64) - (codes[i - 2] as i64)) {
                 seq_run += 1;
-                if seq_run == 2
-                    && pool >= 16
-                    && unique_chars >= 6
-                    && pair_repeats < allowed_pairs
-                {
+                if seq_run == 2 && pool >= 16 && unique_chars >= 6 && pair_repeats < allowed_pairs {
                     eff += 0.85;
                 } else {
                     eff += 0.10;
@@ -458,11 +452,7 @@ pub fn estimate_passphrase_pq_bits(passphrase: &str) -> EntropyPqMargin {
     };
 
     let mut bits_per_char = pool_bits_per_char;
-    if !has_upper
-        && !has_digit
-        && unique_ascii_syms <= 1
-        && unique_non_ascii == 0
-        && !all_lower_hex
+    if !has_upper && !has_digit && unique_ascii_syms <= 1 && unique_non_ascii == 0 && !all_lower_hex
     {
         if n >= 20 && ((unique_bigrams as f64) / ((n - 1) as f64)) < 0.85 {
             bits_per_char = bits_per_char.min(2.75);

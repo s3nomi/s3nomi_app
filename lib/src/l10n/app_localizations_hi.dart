@@ -2339,4 +2339,105 @@ class AppLocalizationsHi extends AppLocalizations {
   String pqMarginQuantumSafeLabel(int pqBits) {
     return 'पोस्ट-क्वांटम मार्जिन: >= $pqBits-बिट ग्रोवर (क्वांटम-सुरक्षित 128-बिट+ सुरक्षा)';
   }
+
+  @override
+  String errorServerObjectSwapDetected(String details) {
+    return 'सुरक्षा चेतावनी: सर्वर ऑब्जेक्ट-स्वैप का पता चला ($details)। गेटवे ने अन्य बकेट या कुंजी से बँधा साइफ़रटेक्स्ट लौटाया। डाउनलोड निरस्त किया गया।';
+  }
+
+  @override
+  String errorServerFakeCommitDetected(String details) {
+    return 'सुरक्षा चेतावनी: असत्यापित या नकली Autonomi कमिट का पता चला ($details)। आउट-ऑफ़-बैंड P2P चंक सत्यापन विफल रहा।';
+  }
+
+  @override
+  String errorServerRollbackDetected(String details) {
+    return 'सुरक्षा चेतावनी: सर्वर स्थिति रोलबैक का पता चला ($details)। बकेट युग आपकी पिछली सत्यापित स्थिति से पीछे चला गया।';
+  }
+
+  @override
+  String errorSubscriptionLapsedNaturalExpiry(String details) {
+    return 'सदस्यता समाप्त ($details)। लेखन और गेटवे पठन रुके हुए हैं, पर आपका 64 MiB संप्रभु मैनिफ़ेस्ट बचाव कोटा निःशुल्क Autonomi P2P रिकवरी के लिए उपलब्ध है।';
+  }
+
+  @override
+  String get privacyProxyReadSectionTitle => 'डाउनलोड रूटिंग और IP गोपनीयता';
+
+  @override
+  String get privacyProxyReadToggleTitle =>
+      'प्राइवेसी प्रॉक्सी रीड (सीधे P2P के बजाय गेटवे HTTPS से डाउनलोड रूट करें)';
+
+  @override
+  String get privacyProxyReadToggleSubtitle =>
+      'डिफ़ॉल्ट बंद (0-ईग्रेस सीधा Autonomi P2P)। P2P स्टोरेज नोड्स से अपना IP छिपाने के लिए सक्षम करें; गेटवे HTTPS डाउनलोड आपकी 10x वार्षिक ईग्रेस सीमा में गिने जाते हैं और सार्वजनिक /s/ लिंक पर लागू नहीं होते।';
+
+  @override
+  String get privacyProxyReadActiveBadge =>
+      'कमिटेड (P2P स्पॉट-चेक छोड़ा गया — प्राइवेसी प्रॉक्सी सक्रिय)';
+
+  @override
+  String get privacyProxyReadEnabledAnnouncement =>
+      'प्राइवेसी प्रॉक्सी रीड सक्षम। डाउनलोड गेटवे HTTPS से रूट होंगे।';
+
+  @override
+  String get privacyProxyReadDisabledAnnouncement =>
+      'सीधा Autonomi P2P रीड बहाल किया गया।';
+
+  @override
+  String get commitUnverifiedNoUdpLabel =>
+      'कमिटेड (असत्यापित — आउटबाउंड UDP P2P अनुपलब्ध)';
+
+  @override
+  String get bucketVersioningSectionTitle =>
+      'बकेट वर्ज़निंग और रैनसमवेयर सुरक्षा';
+
+  @override
+  String get versioningModeUnversionedTitle => 'अवर्ज़नित';
+
+  @override
+  String get versioningModeEconomicCoalescedTitle =>
+      'पोस्ट-कमिट वर्ज़निंग (EconomicCoalesced — कोटा बचाने हेतु 15मि–6घं स्पूल विंडो में त्वरित ओवरराइट संयोजित करता है)';
+
+  @override
+  String get versioningModeStrictS3Title =>
+      'रैनसमवेयर-सुरक्षित तत्काल वर्ज़निंग (StrictS3 — प्रत्येक स्पूल व कमिट ओवरराइट को तुरंत सुरक्षित रखता है)';
+
+  @override
+  String bucketVersioningUpdatedAnnouncement(String mode) {
+    return 'बकेट वर्ज़निंग मोड $mode पर अपडेट किया गया।';
+  }
+
+  @override
+  String pendingAccountNoticesBannerText(int count) {
+    return 'आपके पास $count अपठित वैधानिक या खाता सूचना(एँ) हैं।';
+  }
+
+  @override
+  String get viewAccountNoticesButton => 'सूचनाएँ देखें';
+
+  @override
+  String get accountNoticesDialogTitle => 'शून्य-ईमेल खाता और वैधानिक सूचनाएँ';
+
+  @override
+  String get dmcaCounterNoticeOpsecWarning =>
+      'OpSec चेतावनी: 17 U.S.C. § 512(g)(3) के अंतर्गत प्रति-सूचना दायर करने पर कानूनी रूप से आपका वास्तविक कानूनी नाम, भौतिक पता और अमेरिकी संघीय न्यायालय क्षेत्राधिकार की सहमति प्रकट करना अनिवार्य है। यदि आपकी सुरक्षा के लिए गुमनामी आवश्यक है तो प्रति-सूचना दायर न करें।';
+
+  @override
+  String get acknowledgeNoticeButton => 'सूचना स्वीकार करें';
+
+  @override
+  String noticeAcknowledgedAnnouncement(String noticeId) {
+    return 'सूचना $noticeId स्वीकार की गई।';
+  }
+
+  @override
+  String get subscriptionLapsedRescueBannerText =>
+      'सदस्यता समाप्त — आपका डेटा Autonomi P2P पर सुरक्षित है। निःशुल्क रीड-ओनली P2P रिकवरी माउंट करने हेतु अपने 64 MiB बचाव कोटा में संप्रभु मैनिफ़ेस्ट निर्यात करें।';
+
+  @override
+  String get subscriptionLapsedRescueActionButton =>
+      'सदस्यता समाप्त — अपना संप्रभु .s3nomi-manifest.v3 निर्यात करें और निःशुल्क P2P रीड-ओनली रिकवरी माउंट करें';
+
+  @override
+  String get dismissErrorTooltip => 'ख़ारिज करें';
 }

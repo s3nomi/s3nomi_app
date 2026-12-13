@@ -55,7 +55,7 @@ if grep -Eq "shared:[[:space:]]*true" "${OUT_DIR}/s3nomi_oob_wasm.js"; then
   exit 1
 fi
 
-for required_export in openOobRangeReader readOobWireRange oobReaderFileLength closeOobRangeReader scrubOobWebrtcCaches s3nomi_oob_get_rust_content_hash openSealedShareCapsule streamSharedObject closeShareCapsule validateShareSdpAndIce; do
+for required_export in openOobRangeReader readOobWireRange oobReaderFileLength closeOobRangeReader scrubOobWebrtcCaches s3nomi_oob_get_rust_content_hash openSealedShareCapsule streamSharedObject closeShareCapsule validateShareSdpAndIce verifyCommittedDatamapSpotCheck; do
   if ! grep -Eq "export[[:space:]]+function[[:space:]]+${required_export}\b" "${OUT_DIR}/s3nomi_oob_wasm.js"; then
     echo "Error: web/pkg-oob/s3nomi_oob_wasm.js is missing required export '${required_export}'." >&2
     exit 1

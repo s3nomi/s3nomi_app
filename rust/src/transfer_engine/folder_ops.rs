@@ -4,7 +4,7 @@ use crate::api::client::session::S3nomiSession;
 use crate::errors::S3nomiError;
 use crate::s3_client::{run_cancellable_work_queue, S3HttpClient};
 use crate::s3_utils::{
-    committed_or_spooled_datamap, is_empty_or_slash_only_key, is_vault_canary_key,
+    committed_or_spooled_datamap, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
     normalize_folder_prefix, normalize_object_key, validate_and_normalize_folder_key,
     validate_bucket_name,
 };
@@ -33,6 +33,7 @@ pub fn put_folder_marker_remote(
         batch_offset: 0,
         file_length: 0,
         is_standalone: false,
+        s3n_bind: None,
     })
 }
 
@@ -52,7 +53,7 @@ pub fn delete_remote_objects_batch(
 
     run_cancellable_work_queue(keys, MAX_DELETE_WORKERS, &http_client.cancel_flag, |k| {
         let clean_k = normalize_object_key(k);
-        if !is_empty_or_slash_only_key(clean_k) && !is_vault_canary_key(clean_k) {
+        if !is_empty_or_slash_only_key(clean_k) && !is_reserved_vault_sentinel_key(clean_k) {
             http_client.delete_object(current_bucket, clean_k)?;
         }
         Ok(())
@@ -73,12 +74,18 @@ pub fn collect_folder_keys_for_remote_delete(
     clean_prefix: &str,
     local_keys: Vec<String>,
 ) -> Result<Vec<String>, S3nomiError> {
-    let mut key_set: BTreeSet<String> = local_keys.into_iter().collect();
+    let mut key_set: BTreeSet<String> = local_keys
+        .into_iter()
+        .filter(|k| !is_reserved_vault_sentinel_key(normalize_object_key(k)))
+        .collect();
     if !target_bucket.trim().is_empty() {
         http_client.list_objects_paged(target_bucket, clean_prefix, |page| {
             for rec in page {
                 let k = normalize_object_key(&rec.key).to_string();
-                if !is_empty_or_slash_only_key(&k) && k.starts_with(clean_prefix) {
+                if !is_empty_or_slash_only_key(&k)
+                    && !is_reserved_vault_sentinel_key(&k)
+                    && k.starts_with(clean_prefix)
+                {
                     key_set.insert(k);
                 }
             }
@@ -86,7 +93,7 @@ pub fn collect_folder_keys_for_remote_delete(
         })?;
     }
 
-    if key_set.is_empty() {
+    if key_set.is_empty() && !clean_prefix.is_empty() {
         key_set.insert(clean_prefix.to_string());
     }
 
@@ -118,7 +125,8 @@ pub fn session_create_folder(
         (http_client, target_bucket)
     };
     let folder_marker = put_folder_marker_remote(&http_client, &target_bucket, clean)?;
-    session.add_object_in_bucket(folder_marker, Some(target_bucket));
+    session.add_object_in_bucket(folder_marker, Some(target_bucket.clone()));
+    super::vault_epoch::maybe_advance_session_bucket_vault_epoch(session, &target_bucket)?;
     Ok(true)
 }
 
@@ -140,7 +148,15 @@ pub fn session_delete_remote_objects(
             current_bucket,
         )
     };
-    delete_remote_objects_batch(&http_client, &current_bucket, keys)
+    delete_remote_objects_batch(&http_client, &current_bucket, keys)?;
+    let had_deletable = keys.iter().any(|k| {
+        let c = normalize_object_key(k);
+        !is_empty_or_slash_only_key(c) && !is_reserved_vault_sentinel_key(c)
+    });
+    if had_deletable {
+        super::vault_epoch::maybe_advance_session_bucket_vault_epoch(session, &current_bucket)?;
+    }
+    Ok(())
 }
 
 pub fn session_remove_local_objects(
@@ -213,7 +229,15 @@ pub fn session_delete_folder_remote(
     };
     let keys_to_delete =
         collect_folder_keys_for_remote_delete(&http_client, &target_bucket, &clean, local_keys)?;
-    delete_remote_objects_batch(&http_client, &target_bucket, &keys_to_delete)
+    delete_remote_objects_batch(&http_client, &target_bucket, &keys_to_delete)?;
+    let had_deletable = keys_to_delete.iter().any(|k| {
+        let c = normalize_object_key(k);
+        !is_empty_or_slash_only_key(c) && !is_reserved_vault_sentinel_key(c)
+    });
+    if had_deletable {
+        super::vault_epoch::maybe_advance_session_bucket_vault_epoch(session, &target_bucket)?;
+    }
+    Ok(())
 }
 
 pub fn session_remove_local_folder(

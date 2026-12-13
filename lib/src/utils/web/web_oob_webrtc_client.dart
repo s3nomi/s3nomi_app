@@ -1,7 +1,9 @@
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import '../../rust/api/client.dart';
 import '../oob_wasm_error_parser.dart';
+import '../s3nomi_ffi_validators.dart';
 import 'fsa_dom_types.dart';
 
 @JS('AbortSignal')
@@ -54,6 +56,15 @@ extension type S3nomiOobWasmModule._(JSObject _) implements JSObject {
   external JSNumber oobReaderFileLength(JSNumber handle);
 
   external JSBoolean closeOobRangeReader(JSNumber handle);
+
+  external JSPromise<JSString> verifyCommittedDatamapSpotCheck(
+    JSString datamapJson,
+    JSNumber batchOffset,
+    JSNumber fileLength,
+    JSBoolean privacyProxyActive, [
+    JSAny? customWebrtcSeeds,
+    JsOobAbortSignal? abortSignal,
+  ]);
 
   external void scrubOobWebrtcCaches();
 }
@@ -204,6 +215,42 @@ abstract final class WebOobWebrtcClient {
     }
   }
 
+  /// Performs an Out-of-Band 1-chunk Autonomi `Verify-on-Commit` spot-check via
+  /// `web/pkg-oob/s3nomi_oob_wasm` (`38.1`).
+  static Future<CommitVerificationDisposition> verifyCommittedDatamapSpotCheck({
+    required String datamapUri,
+    required int batchOffset,
+    required int fileLength,
+    required bool privacyProxyActive,
+    Iterable<String>? customWebrtcSeeds,
+    JsOobAbortSignal? abortSignal,
+  }) async {
+    final mod = await _ensureLoaded();
+    final normalizedSeeds = OobWasmInteropCodec.normalizeCustomWebrtcSeeds(
+      customWebrtcSeeds,
+    );
+    final JSAny? seedsArg = normalizedSeeds.isEmpty
+        ? null
+        : normalizedSeeds.map((s) => s.toJS).toList().toJS;
+    try {
+      final jsResult = await mod
+          .verifyCommittedDatamapSpotCheck(
+            datamapUri.toJS,
+            batchOffset.toDouble().toJS,
+            fileLength.toDouble().toJS,
+            privacyProxyActive.toJS,
+            seedsArg,
+            abortSignal,
+          )
+          .toDart;
+      return OobWasmInteropCodec.parseCommitVerificationDisposition(
+        jsResult.toDart,
+      );
+    } catch (e) {
+      throw _mapJsError(e);
+    }
+  }
+
   /// Synchronously zeroizes all cached container chunks and closes all pooled WebRTC Direct
   /// `RTCPeerConnection` associations if the sidecar has been loaded in this page session (`34.3`).
   static void scrubCachesIfLoaded() {
@@ -240,5 +287,56 @@ abstract final class WebOobWebrtcClient {
       errorName: name,
       rawMessage: msg,
     );
+  }
+}
+
+/// Invokes the Web OOB WASM sidecar to verify a committed `autonomi://` datamap
+/// on upload commit or `pollDatamapsFromGateway`, records the resulting
+/// [CommitVerificationDisposition] on [session], and rethrows decoded
+/// `[s3nomi:serverFakeCommitDetected]` errors on tamper (`38.1`).
+Future<CommitVerificationDisposition> verifyCommittedDatamapSpotCheckOnWeb({
+  required S3NomiSession session,
+  required String datamapJson,
+  required int batchOffset,
+  required int fileLength,
+}) async {
+  if (session.isDisposed) {
+    return CommitVerificationDisposition.spooledPendingCommit;
+  }
+  if (!s3IsCommittedDatamap(datamapJson)) {
+    session.recordWebCommitVerificationDisposition(
+      disposition: CommitVerificationDisposition.spooledPendingCommit,
+    );
+    return CommitVerificationDisposition.spooledPendingCommit;
+  }
+  if (session.privacyProxyRead()) {
+    session.recordWebCommitVerificationDisposition(
+      disposition: CommitVerificationDisposition.committedSkippedPrivacyProxy,
+    );
+    return CommitVerificationDisposition.committedSkippedPrivacyProxy;
+  }
+  try {
+    final disposition =
+        await WebOobWebrtcClient.verifyCommittedDatamapSpotCheck(
+          datamapUri: datamapJson,
+          batchOffset: batchOffset,
+          fileLength: fileLength,
+          privacyProxyActive: false,
+          customWebrtcSeeds: session.getCustomOobBootstrapSeeds(),
+        );
+    if (!session.isDisposed) {
+      session.recordWebCommitVerificationDisposition(disposition: disposition);
+    }
+    return disposition;
+  } on S3nomiError catch (e) {
+    if (e.code == S3nomiErrorCode.outOfBandUdpBlocked) {
+      if (!session.isDisposed) {
+        session.recordWebCommitVerificationDisposition(
+          disposition: CommitVerificationDisposition.committedUnverifiedNoUdp,
+        );
+      }
+      return CommitVerificationDisposition.committedUnverifiedNoUdp;
+    }
+    rethrow;
   }
 }

@@ -20,6 +20,7 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-s3nomi-stream',
   'x-s3nomi-pending-notices',
   'x-s3nomi-deactivation-reason',
+  'x-s3nomi-versioning-mode',
 ];
 
 class S3MockRecordedRequest {

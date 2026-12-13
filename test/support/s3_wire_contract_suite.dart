@@ -1524,5 +1524,427 @@ void runSharedS3nomiWireContractSuite(
         expect(getLegal.bodyText, contains('ShareLinkDisabledLegal'));
       }
     });
+
+    test('x-amz-meta-s3n-bind round-trip, CopyObject REPLACE, and .s3nomi-vault-epoch.v3 412 preconditions', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final workBucket = nextIsolatedBucket('s3nbind-cond');
+      final sealed = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'WireBindPrecondPass!2026',
+        plaintext: _deterministicPlaintext(320, seed: 113),
+      );
+
+      const bindTagAlpha = 'v3bind-alpha-00112233445566778899';
+      const bindTagOmega = 'v3bind-omega-99887766554433221100';
+
+      final putBound = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/wire/bound.bin',
+        body: sealed,
+        headers: const <String, String>{
+          'x-amz-meta-s3n-bind': bindTagAlpha,
+          'x-amz-meta-client-tag': 'alpha-tag',
+        },
+      );
+      expect(putBound.status, equals(200), reason: putBound.bodyText);
+
+      final headBound = await wire.send(
+        method: 'HEAD',
+        path: '/$workBucket/wire/bound.bin',
+      );
+      expect(headBound.status, equals(200));
+      expect(headBound.headers['x-amz-meta-s3n-bind'], equals(bindTagAlpha));
+      expect(headBound.headers['x-amz-meta-client-tag'], equals('alpha-tag'));
+
+      final getBound = await wire.send(
+        method: 'GET',
+        path: '/$workBucket/wire/bound.bin',
+      );
+      expect(getBound.status, equals(200));
+      expect(getBound.headers['x-amz-meta-s3n-bind'], equals(bindTagAlpha));
+
+      // CopyObject COPY preserves x-amz-meta-s3n-bind; REPLACE overrides it.
+      final copyPreserve = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/wire/bound_copy.bin',
+        headers: <String, String>{
+          'x-amz-copy-source': '/$workBucket/wire/bound.bin',
+          'x-amz-metadata-directive': 'COPY',
+        },
+      );
+      expect(copyPreserve.status, equals(200), reason: copyPreserve.bodyText);
+      final headCopy = await wire.send(
+        method: 'HEAD',
+        path: '/$workBucket/wire/bound_copy.bin',
+      );
+      expect(headCopy.status, equals(200));
+      expect(headCopy.headers['x-amz-meta-s3n-bind'], equals(bindTagAlpha));
+
+      final copyReplace = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/wire/bound_replaced.bin',
+        headers: <String, String>{
+          'x-amz-copy-source': '/$workBucket/wire/bound.bin',
+          'x-amz-metadata-directive': 'REPLACE',
+          'x-amz-meta-s3n-bind': bindTagOmega,
+        },
+      );
+      expect(copyReplace.status, equals(200), reason: copyReplace.bodyText);
+      final headReplaced = await wire.send(
+        method: 'HEAD',
+        path: '/$workBucket/wire/bound_replaced.bin',
+      );
+      expect(headReplaced.status, equals(200));
+      expect(headReplaced.headers['x-amz-meta-s3n-bind'], equals(bindTagOmega));
+
+      // Conditional CAS semantics for `.s3nomi-vault-epoch.v3`.
+      final epochPayloadV1 = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'EpochPrecondPass!2026',
+        plaintext: _deterministicPlaintext(96, seed: 117),
+      );
+      final epochCreate = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/.s3nomi-vault-epoch.v3',
+        body: epochPayloadV1,
+        headers: const <String, String>{'if-none-match': '*'},
+      );
+      expect(epochCreate.status, equals(200), reason: epochCreate.bodyText);
+      final epochEtag1 = (epochCreate.headers['etag'] ?? '').trim();
+      expect(epochEtag1, isNotEmpty);
+
+      // Second create with `If-None-Match: *` MUST fail with 412 PreconditionFailed.
+      final epochDupCreate = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/.s3nomi-vault-epoch.v3',
+        body: epochPayloadV1,
+        headers: const <String, String>{'if-none-match': '*'},
+      );
+      expect(epochDupCreate.status, equals(412));
+
+      // Update with mismatched `If-Match` MUST fail with 412 PreconditionFailed.
+      final epochWrongCas = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/.s3nomi-vault-epoch.v3',
+        body: epochPayloadV1,
+        headers: const <String, String>{'if-match': '"wrong-etag-000"'},
+      );
+      expect(epochWrongCas.status, equals(412));
+
+      // Update with matching `If-Match` succeeds with 200.
+      final epochPayloadV2 = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'EpochPrecondPass!2026',
+        plaintext: _deterministicPlaintext(128, seed: 119),
+      );
+      final epochGoodCas = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/.s3nomi-vault-epoch.v3',
+        body: epochPayloadV2,
+        headers: <String, String>{'if-match': epochEtag1},
+      );
+      expect(epochGoodCas.status, equals(200), reason: epochGoodCas.bodyText);
+    });
+
+    test('GetBucketVersioning and PutBucketVersioning wire contract (Suspended, EconomicCoalesced, StrictS3)', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final workBucket = nextIsolatedBucket('versioning');
+      final seedPayload = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'VersioningSeedPass!2026',
+        plaintext: _deterministicPlaintext(256, seed: 121),
+      );
+      final seedPut = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/wire/ver_seed.bin',
+        body: seedPayload,
+      );
+      expect(seedPut.status, equals(200), reason: seedPut.bodyText);
+
+      // Initial GET /{bucket}?versioning succeeds cleanly.
+      final getInitial = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+      );
+      expect(getInitial.status, equals(200), reason: getInitial.bodyText);
+      expect(getInitial.bodyText, contains('<VersioningConfiguration'));
+
+      // Empty XML body without <Status> is rejected (live & mock consistency).
+      final putMalformed = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+        body: utf8.encode(
+          '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>',
+        ),
+        headers: const <String, String>{'content-type': 'application/xml'},
+      );
+      expect(putMalformed.status, equals(400));
+
+      // Transition to EconomicCoalesced.
+      final putEconomic = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+        body: utf8.encode(
+          '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+          '<Status>Enabled</Status></VersioningConfiguration>',
+        ),
+        headers: const <String, String>{
+          'content-type': 'application/xml',
+          'x-s3nomi-versioning-mode': 'economic-coalesced',
+        },
+      );
+      expect(putEconomic.status, equals(200), reason: putEconomic.bodyText);
+
+      final getEconomic = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+      );
+      expect(getEconomic.status, equals(200));
+      expect(getEconomic.bodyText, contains('<Status>Enabled</Status>'));
+      final ecoHdr = (getEconomic.headers['x-s3nomi-versioning-mode'] ?? '')
+          .trim()
+          .toLowerCase();
+      expect(
+        ecoHdr.isEmpty || ecoHdr.contains('economic') || ecoHdr == 'coalesced',
+        isTrue,
+        reason: 'Unexpected economic mode header: $ecoHdr',
+      );
+
+      // Transition to StrictS3.
+      final putStrict = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+        body: utf8.encode(
+          '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+          '<Status>Enabled</Status></VersioningConfiguration>',
+        ),
+        headers: const <String, String>{
+          'content-type': 'application/xml',
+          'x-s3nomi-versioning-mode': 'strict-s3',
+        },
+      );
+      expect(putStrict.status, equals(200), reason: putStrict.bodyText);
+
+      final getStrict = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+      );
+      expect(getStrict.status, equals(200));
+      expect(getStrict.bodyText, contains('<Status>Enabled</Status>'));
+      expect(
+        (getStrict.headers['x-s3nomi-versioning-mode'] ?? '').toLowerCase(),
+        contains('strict'),
+      );
+
+      // Transition to Unversioned (<Status>Suspended</Status>).
+      final putSuspended = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+        body: utf8.encode(
+          '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+          '<Status>Suspended</Status></VersioningConfiguration>',
+        ),
+        headers: const <String, String>{'content-type': 'application/xml'},
+      );
+      expect(putSuspended.status, equals(200), reason: putSuspended.bodyText);
+
+      final getSuspended = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'versioning': ''},
+      );
+      expect(getSuspended.status, equals(200));
+      expect(getSuspended.bodyText, contains('<Status>Suspended</Status>'));
+    });
+
+    test('In-band /_s3nomi/notices inbox + ack and 403 lapsed_natural_expiry 64 MiB manifest rescue contract', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final workBucket = nextIsolatedBucket('notices-rescue');
+      final sealed = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'NoticeRescuePass!2026',
+        plaintext: _deterministicPlaintext(256, seed: 131),
+      );
+      await _putStandaloneOrAwaitCommit(
+        wire: wire,
+        target: target,
+        bucket: workBucket,
+        key: 'rescue/doc.bin',
+        body: sealed,
+      );
+
+      if (target.isLiveDaemon) {
+        final liveNotices = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/notices',
+        );
+        if (liveNotices.status == 200) {
+          final parsed = jsonDecode(liveNotices.bodyText);
+          expect(parsed, isA<List<dynamic>>());
+          for (final rawItem in (parsed as List<dynamic>)) {
+            expect(rawItem, isA<Map<String, dynamic>>());
+            final item = rawItem as Map<String, dynamic>;
+            expect(item['notice_id'], isA<String>());
+            expect(item['created_at_ms'], isA<int>());
+            expect(item['kind'], isA<String>());
+            expect(item['acknowledged'], isA<bool>());
+          }
+          final missingAck = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/notices/contract-missing-notice/ack',
+          );
+          expect(
+            missingAck.status,
+            anyOf(equals(404), equals(400)),
+            reason: missingAck.bodyText,
+          );
+        } else {
+          expect(liveNotices.status, anyOf(equals(404), equals(501)));
+        }
+
+        final liveManifest = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/manifest/$workBucket',
+        );
+        expect(liveManifest.status, equals(200), reason: liveManifest.bodyText);
+        final manifestEntries =
+            jsonDecode(liveManifest.bodyText) as List<dynamic>;
+        expect(
+          manifestEntries.any(
+            (e) => (e as Map<String, dynamic>)['key'] == 'rescue/doc.bin',
+          ),
+          isTrue,
+        );
+        return;
+      }
+
+      final seedResp = await wire.send(
+        method: 'POST',
+        path: '/__test_control/seed_account_notices',
+        signSigV4: false,
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'notices': <Map<String, Object?>>[
+              <String, Object?>{
+                'notice_id': 'ntc-dmca-414',
+                'created_at_ms': 1776000000000,
+                'kind': 'dmca_takedown',
+                'share_id': 'sh_example_414',
+                'bucket': workBucket,
+                'reason_code': 'dmca_512c',
+                'restore_eligible_after_ms': 1776864000000,
+                'acknowledged': false,
+              },
+            ],
+          }),
+        ),
+      );
+      expect(seedResp.status, equals(200), reason: seedResp.bodyText);
+
+      // Normal S3 ListObjectsV2 emits x-s3nomi-pending-notices: 1.
+      final listWithNotice = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'list-type': '2'},
+      );
+      expect(listWithNotice.status, equals(200));
+      expect(listWithNotice.headers['x-s3nomi-pending-notices'], equals('1'));
+
+      // Fetch /_s3nomi/notices via SigV4.
+      final listNotices = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/notices',
+      );
+      expect(listNotices.status, equals(200), reason: listNotices.bodyText);
+      final decodedNotices = jsonDecode(listNotices.bodyText) as List<dynamic>;
+      expect(decodedNotices.length, equals(1));
+      expect(
+        (decodedNotices.first as Map<String, dynamic>)['notice_id'],
+        equals('ntc-dmca-414'),
+      );
+
+      // Acknowledge notice -> header drops to absent/0.
+      final ackResp = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/notices/ntc-dmca-414/ack',
+      );
+      expect(ackResp.status, equals(200), reason: ackResp.bodyText);
+
+      final listAfterAck = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'list-type': '2'},
+      );
+      expect(listAfterAck.status, equals(200));
+      expect(listAfterAck.headers['x-s3nomi-pending-notices'], isNull);
+
+      // Enable lapsed_natural_expiry mode: S3 ops return 403 + header, manifest rescue stays 200.
+      final lapseResp = await wire.send(
+        method: 'POST',
+        path: '/__test_control/set_lapsed_natural_expiry',
+        signSigV4: false,
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode(jsonEncode(<String, Object?>{'enabled': true})),
+      );
+      expect(lapseResp.status, equals(200));
+      try {
+        final lapsedList = await wire.send(
+          method: 'GET',
+          path: '/$workBucket',
+          query: const <String, String>{'list-type': '2'},
+        );
+        expect(lapsedList.status, equals(403));
+        expect(
+          lapsedList.headers['x-s3nomi-deactivation-reason'],
+          equals('lapsed_natural_expiry'),
+        );
+
+        final rescueManifest = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/manifest/$workBucket',
+        );
+        expect(
+          rescueManifest.status,
+          equals(200),
+          reason: rescueManifest.bodyText,
+        );
+        final manifestEntries =
+            jsonDecode(rescueManifest.bodyText) as List<dynamic>;
+        expect(
+          manifestEntries.any(
+            (e) => (e as Map<String, dynamic>)['key'] == 'rescue/doc.bin',
+          ),
+          isTrue,
+        );
+      } finally {
+        await wire.send(
+          method: 'POST',
+          path: '/__test_control/set_lapsed_natural_expiry',
+          signSigV4: false,
+          headers: const <String, String>{'content-type': 'application/json'},
+          body: utf8.encode(jsonEncode(<String, Object?>{'enabled': false})),
+        );
+      }
+    });
   });
 }

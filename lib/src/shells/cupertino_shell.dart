@@ -198,13 +198,17 @@ class _CupertinoShellState extends State<CupertinoShell>
                                   onShellNavigationSelect(homeContext, index),
                               items: [
                                 BottomNavigationBarItem(
-                                  key: AppKeys.navConnection,
-                                  icon: const Icon(CupertinoIcons.lock),
+                                  icon: const Icon(
+                                    CupertinoIcons.lock,
+                                    key: AppKeys.navConnection,
+                                  ),
                                   label: l10n.navConnectionShort,
                                 ),
                                 BottomNavigationBarItem(
-                                  key: AppKeys.navExplorer,
-                                  icon: const Icon(CupertinoIcons.folder),
+                                  icon: const Icon(
+                                    CupertinoIcons.folder,
+                                    key: AppKeys.navExplorer,
+                                  ),
                                   label: l10n.navStorageShort,
                                 ),
                               ],

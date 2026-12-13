@@ -11,6 +11,7 @@ pub struct UiPreferences {
     color_preset: AppColorPreset,
     screen_layout_pref: AppScreenLayoutPreference,
     allow_enterprise_os_roots: bool,
+    privacy_proxy_read: bool,
 }
 
 impl Default for UiPreferences {
@@ -27,6 +28,7 @@ impl UiPreferences {
             color_preset: AppColorPreset::OceanBlue,
             screen_layout_pref: AppScreenLayoutPreference::Auto,
             allow_enterprise_os_roots: false,
+            privacy_proxy_read: false,
         }
     }
 
@@ -72,6 +74,14 @@ impl UiPreferences {
 
     pub fn set_allow_enterprise_os_roots(&mut self, allow: bool) {
         self.allow_enterprise_os_roots = allow;
+    }
+
+    pub const fn privacy_proxy_read(&self) -> bool {
+        self.privacy_proxy_read
+    }
+
+    pub fn set_privacy_proxy_read(&mut self, enabled: bool) {
+        self.privacy_proxy_read = enabled;
     }
 
     pub fn resolve_screen_layout(&self, width_dp: f64) -> AppScreenMode {

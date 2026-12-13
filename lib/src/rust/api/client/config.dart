@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `zeroize`
 
 void validateEndpoint({required String endpoint}) => RustLib.instance.api
     .crateApiClientConfigValidateEndpoint(endpoint: endpoint);
@@ -100,6 +100,57 @@ AppScreenMode resolveScreenMode({required double widthDp}) => RustLib
     .api
     .crateApiClientConfigResolveScreenMode(widthDp: widthDp);
 
+/// Sanitized zero-email statutory/account notice returned by `GET /_s3nomi/notices` (`38.2`).
+class AccountNoticeItem {
+  final String noticeId;
+  final BigInt createdAtMs;
+  final String kind;
+  final String? shareId;
+  final String? bucket;
+  final String? reasonCode;
+  final BigInt? restoreEligibleAfterMs;
+  final bool acknowledged;
+
+  const AccountNoticeItem({
+    required this.noticeId,
+    required this.createdAtMs,
+    required this.kind,
+    this.shareId,
+    this.bucket,
+    this.reasonCode,
+    this.restoreEligibleAfterMs,
+    required this.acknowledged,
+  });
+
+  static Future<AccountNoticeItem> default_() =>
+      RustLib.instance.api.crateApiClientConfigAccountNoticeItemDefault();
+
+  @override
+  int get hashCode =>
+      noticeId.hashCode ^
+      createdAtMs.hashCode ^
+      kind.hashCode ^
+      shareId.hashCode ^
+      bucket.hashCode ^
+      reasonCode.hashCode ^
+      restoreEligibleAfterMs.hashCode ^
+      acknowledged.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AccountNoticeItem &&
+          runtimeType == other.runtimeType &&
+          noticeId == other.noticeId &&
+          createdAtMs == other.createdAtMs &&
+          kind == other.kind &&
+          shareId == other.shareId &&
+          bucket == other.bucket &&
+          reasonCode == other.reasonCode &&
+          restoreEligibleAfterMs == other.restoreEligibleAfterMs &&
+          acknowledged == other.acknowledged;
+}
+
 enum AppColorPreset {
   oceanBlue,
   forestEmerald,
@@ -118,6 +169,16 @@ enum AppScreenMode { desktopTablet, compactMobile }
 enum AppThemeMode { system, light, dark }
 
 enum BucketVaultStatus { verifiedExistingVault, uninitializedEmptyVault }
+
+/// Bucket versioning mode exposed in `SettingsVaultSecuritySection` and `s3nomi-cli` (`38.2`).
+enum BucketVersioningMode {
+  unversioned,
+  economicCoalesced,
+  strictS3;
+
+  static Future<BucketVersioningMode> default_() =>
+      RustLib.instance.api.crateApiClientConfigBucketVersioningModeDefault();
+}
 
 class ColorPresetDetails {
   final AppColorPreset preset;
@@ -168,6 +229,19 @@ class ColorPresetDetails {
           wcagRating == other.wcagRating &&
           contrastRatioLight == other.contrastRatioLight &&
           contrastRatioDark == other.contrastRatioDark;
+}
+
+/// Out-of-band 1-chunk Autonomi `Verify-on-Commit` disposition (`38.1`).
+enum CommitVerificationDisposition {
+  spooledPendingCommit,
+  committedVerifiedP2P,
+  committedUnverifiedNoUdp,
+  committedSkippedPrivacyProxy;
+
+  static Future<CommitVerificationDisposition> default_() => RustLib
+      .instance
+      .api
+      .crateApiClientConfigCommitVerificationDispositionDefault();
 }
 
 class ConnectionConfig {

@@ -8,7 +8,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
+import '../../rust/frb_generated.dart';
+import '../../transfers/worker_batch_runner.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
@@ -186,130 +189,184 @@ class ExplorerDropHandler {
       final session = getSession();
       final messenger = ScaffoldMessenger.of(context);
       int uploadedCount = 0;
+      int singleFilesUploadedCount = 0;
       int partialErrorCount = 0;
       String? dropError;
+      String? dropWebGroupId;
+      ({S3NomiSession session, bool ownsSession})? dropWebScoped;
 
-      for (int idx = 0; idx < detail.files.length; idx++) {
-        final xfile = detail.files[idx];
-        if (!isSameBucketSession(initialBucket, initialBucketGen)) {
-          break;
-        }
-        Uint8List? macosSecurityBookmark;
-        bool macosBookmarkStarted = false;
-        if (_isMacOS) {
-          final bm = xfile.extraAppleBookmark;
-          if (bm != null && bm.isNotEmpty) {
-            macosSecurityBookmark = bm;
+      try {
+        for (int idx = 0; idx < detail.files.length; idx++) {
+          final xfile = detail.files[idx];
+          if (!isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
           }
-        }
-        try {
-          if (macosSecurityBookmark != null) {
-            try {
-              macosBookmarkStarted = await startAccessingBookmark(
-                macosSecurityBookmark,
-              );
-            } on MissingPluginException {
-              macosBookmarkStarted = false;
-            } catch (e) {
-              debugPrint(
-                'macOS startAccessingSecurityScopedResource warning: $e',
-              );
+          Uint8List? macosSecurityBookmark;
+          bool macosBookmarkStarted = false;
+          if (_isMacOS) {
+            final bm = xfile.extraAppleBookmark;
+            if (bm != null && bm.isNotEmpty) {
+              macosSecurityBookmark = bm;
             }
           }
-
-          if (directoryExistsSync(xfile.path)) {
-            final baseDirName = localDirectoryLeafName(
-              xfile.path,
-              fallback: 'folder',
-            );
-            final result = await uploadDirectoryRecursive(
-              xfile.path,
-              baseDirName,
-              bucket: initialBucket,
-              prefix: initialPrefix,
-              syncGatewayOnComplete: false,
-            );
-            uploadedCount += result.uploadedCount;
-            partialErrorCount += result.errorCount;
-          } else if (isWeb && xfile is DropItemDirectory) {
-            final baseDirName = xfile.name.isNotEmpty
-                ? xfile.name
-                : localDirectoryLeafName(xfile.path, fallback: 'folder');
-            final collected = await collectWebDroppedDirectory(xfile);
-            if (!isSameBucketSession(initialBucket, initialBucketGen)) {
-              break;
-            }
-            final result = await uploadWebSliceEntriesRecursive(
-              picked: WebPickedDirectoryForUpload(
-                folderName: baseDirName,
-                files: collected.files,
-                emptyDirs: collected.emptyDirs,
-              ),
-              bucket: initialBucket,
-              prefix: initialPrefix,
-              emitCompletionSnackbars: false,
-            );
-            uploadedCount += result.uploadedCount;
-            partialErrorCount += result.errorCount;
-          } else {
-            final targetKey = '$initialPrefix${xfile.name}';
-            if (fileExistsSync(xfile.path)) {
-              await uploadFile(
-                targetKey,
-                xfile.path,
-                isSync: !fastMode,
-                bucket: initialBucket,
-              );
-            } else if (isWeb) {
-              await streamWebSlices(
-                session: session,
-                getLength: xfile.length,
-                openRead: xfile.openRead,
-                key: targetKey,
-                isSync: !fastMode,
-                bucket: initialBucket,
-                shouldAbort: () =>
-                    !isMounted() ||
-                    !isSameBucketSession(initialBucket, initialBucketGen),
-              );
-            } else {
-              final bytes = await xfile.readAsBytes();
+          try {
+            if (macosSecurityBookmark != null) {
               try {
-                if (!isSameBucketSession(initialBucket, initialBucketGen)) {
-                  break;
-                }
-                await uploadBytes(
+                macosBookmarkStarted = await startAccessingBookmark(
+                  macosSecurityBookmark,
+                );
+              } on MissingPluginException {
+                macosBookmarkStarted = false;
+              } catch (e) {
+                debugPrint(
+                  'macOS startAccessingSecurityScopedResource warning: $e',
+                );
+              }
+            }
+
+            if (directoryExistsSync(xfile.path)) {
+              final baseDirName = localDirectoryLeafName(
+                xfile.path,
+                fallback: 'folder',
+              );
+              final result = await uploadDirectoryRecursive(
+                xfile.path,
+                baseDirName,
+                bucket: initialBucket,
+                prefix: initialPrefix,
+                syncGatewayOnComplete: false,
+              );
+              uploadedCount += result.uploadedCount;
+              partialErrorCount += result.errorCount;
+            } else if (isWeb && xfile is DropItemDirectory) {
+              final baseDirName = xfile.name.isNotEmpty
+                  ? xfile.name
+                  : localDirectoryLeafName(xfile.path, fallback: 'folder');
+              final collected = await collectWebDroppedDirectory(xfile);
+              if (!isSameBucketSession(initialBucket, initialBucketGen)) {
+                break;
+              }
+              final result = await uploadWebSliceEntriesRecursive(
+                picked: WebPickedDirectoryForUpload(
+                  folderName: baseDirName,
+                  files: collected.files,
+                  emptyDirs: collected.emptyDirs,
+                ),
+                bucket: initialBucket,
+                prefix: initialPrefix,
+                emitCompletionSnackbars: false,
+              );
+              uploadedCount += result.uploadedCount;
+              partialErrorCount += result.errorCount;
+            } else {
+              final targetKey = '$initialPrefix${xfile.name}';
+              if (fileExistsSync(xfile.path)) {
+                await uploadFile(
                   targetKey,
-                  bytes,
+                  xfile.path,
                   isSync: !fastMode,
                   bucket: initialBucket,
                 );
-              } finally {
-                bytes.fillRange(0, bytes.length, 0);
+              } else if (isWeb) {
+                if (dropWebScoped == null) {
+                  dropWebGroupId = nextTransferGroupId('drop_web');
+                  dropWebScoped = deriveScopedSessionOrBorrow(
+                    session,
+                    transferGroupId: dropWebGroupId,
+                    bucket: initialBucket,
+                  );
+                }
+                final opSession = dropWebScoped.session;
+                final meta = await streamWebSlices(
+                  session: opSession,
+                  getLength: xfile.length,
+                  openRead: xfile.openRead,
+                  key: targetKey,
+                  isSync: !fastMode,
+                  bucket: initialBucket,
+                  shouldAbort: () =>
+                      !isMounted() ||
+                      !isSameBucketSession(initialBucket, initialBucketGen),
+                );
+                if (dropWebScoped.ownsSession && !session.isDisposed) {
+                  session.addObject(item: meta, bucket: initialBucket);
+                  if (!opSession.isDisposed) {
+                    final disp = opSession.latestCommitVerificationDisposition();
+                    if (disp != null) {
+                      session.recordWebCommitVerificationDisposition(
+                        disposition: disp,
+                      );
+                    }
+                  }
+                }
+              } else {
+                final bytes = await xfile.readAsBytes();
+                try {
+                  if (!isSameBucketSession(initialBucket, initialBucketGen)) {
+                    break;
+                  }
+                  await uploadBytes(
+                    targetKey,
+                    bytes,
+                    isSync: !fastMode,
+                    bucket: initialBucket,
+                  );
+                } finally {
+                  bytes.fillRange(0, bytes.length, 0);
+                }
               }
+              if (!isSameBucketSession(initialBucket, initialBucketGen)) {
+                break;
+              }
+              uploadedCount++;
+              singleFilesUploadedCount++;
+              refreshLocalState();
             }
-            if (!isSameBucketSession(initialBucket, initialBucketGen)) {
-              break;
+          } catch (e) {
+            dropError = context.mounted
+                ? S3nomiErrorFormatter.format(e, context.l10n)
+                : S3nomiErrorFormatter.cleanMessage(e);
+            debugPrint('Error reading dropped item: $e');
+          } finally {
+            if (macosBookmarkStarted && macosSecurityBookmark != null) {
+              try {
+                await stopAccessingBookmark(macosSecurityBookmark);
+              } catch (_) {}
             }
-            uploadedCount++;
-            refreshLocalState();
+            scrubbedIndices.add(idx);
+            _scrubMacOSPromiseDropIfNeeded(xfile);
           }
-        } catch (e) {
-          dropError = context.mounted
-              ? S3nomiErrorFormatter.format(e, context.l10n)
-              : S3nomiErrorFormatter.cleanMessage(e);
-          debugPrint('Error reading dropped item: $e');
-        } finally {
-          if (macosBookmarkStarted && macosSecurityBookmark != null) {
+        }
+      } finally {
+        if (dropWebScoped != null && dropWebScoped.ownsSession) {
+          if (!dropWebScoped.session.isDisposed) {
+            dropWebScoped.session.dispose();
+          }
+          if (dropWebGroupId != null && RustLib.instance.initialized) {
             try {
-              await stopAccessingBookmark(macosSecurityBookmark);
+              S3NomiSession.releaseTransferGroup(
+                transferGroupId: dropWebGroupId,
+              );
             } catch (_) {}
           }
-          scrubbedIndices.add(idx);
-          _scrubMacOSPromiseDropIfNeeded(xfile);
         }
       }
 
+      if (singleFilesUploadedCount > 0 &&
+          !session.isDisposed &&
+          session.isGatewaySessionActive() &&
+          !session.isOobRecoveryOnly() &&
+          initialBucket.trim().isNotEmpty) {
+        try {
+          await session.advanceActiveBucketVaultEpoch(bucket: initialBucket);
+          unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        } catch (e) {
+          dropError ??= context.mounted
+              ? S3nomiErrorFormatter.format(e, context.l10n)
+              : S3nomiErrorFormatter.cleanMessage(e);
+          debugPrint('Error advancing vault epoch after drop: $e');
+        }
+      }
       if (!context.mounted ||
           !isSameBucketSession(initialBucket, initialBucketGen)) {
         return;

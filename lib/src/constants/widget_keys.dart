@@ -434,9 +434,7 @@ abstract final class AppKeys {
   );
 
   static const Key cardOpenSharedLink = Key('card_open_shared_link');
-  static const Key btnOpenSharedLinkDialog = Key(
-    'btn_open_shared_link_dialog',
-  );
+  static const Key btnOpenSharedLinkDialog = Key('btn_open_shared_link_dialog');
   static const Key dialogOpenSharedLink = Key('dialog_open_shared_link');
   static const Key btnCloseOpenSharedLinkDialog = Key(
     'btn_close_open_shared_link_dialog',
@@ -451,15 +449,15 @@ abstract final class AppKeys {
   static const Key cardOpenedShareDetails = Key('card_opened_share_details');
   static const Key textOpenedShareFilename = Key('text_opened_share_filename');
   static const Key textOpenedShareSize = Key('text_opened_share_size');
-  static const Key badgeOpenedShareRawMode = Key(
-    'badge_opened_share_raw_mode',
-  );
+  static const Key badgeOpenedShareRawMode = Key('badge_opened_share_raw_mode');
   static const Key badgeOpenedShareBlake3Verified = Key(
     'badge_opened_share_blake3_verified',
   );
   static const Key btnDownloadOpenedShare = Key('btn_download_opened_share');
   static const Key btnSaveAsOpenedShare = Key('btn_save_as_opened_share');
-  static const Key bannerOpenedShareSuccess = Key('banner_opened_share_success');
+  static const Key bannerOpenedShareSuccess = Key(
+    'banner_opened_share_success',
+  );
 
   // Post-Quantum Transport & Grover Passphrase Guardrails (`37.1`, `37.2`)
   static const Key settingsAllowEnterpriseOsRootsToggle = Key(
@@ -477,5 +475,46 @@ abstract final class AppKeys {
   static const Key badgePassphrasePqMargin = Key('badge_passphrase_pq_margin');
   static const Key btnCopyGeneratedPassphrase = Key(
     'btn_copy_generated_passphrase',
+  );
+
+  // Tampered-Server Self-Attestation, Versioning & Zero-Email Notices (`38.1`, `38.2`)
+  static const Key settingsPrivacyProxyReadToggle = Key(
+    'settings_privacy_proxy_read_toggle',
+  );
+  static const Key badgePrivacyProxyReadActive = Key(
+    'badge_privacy_proxy_read_active',
+  );
+  static const Key settingsBucketVersioningSelector = Key(
+    'settings_bucket_versioning_selector',
+  );
+  static const Key btnVersioningUnversioned = Key('btn_versioning_unversioned');
+  static const Key btnVersioningEconomicCoalesced = Key(
+    'btn_versioning_economic_coalesced',
+  );
+  static const Key btnVersioningStrictS3 = Key('btn_versioning_strict_s3');
+  static const Key bannerPendingAccountNotices = Key(
+    'banner_pending_account_notices',
+  );
+  static const Key btnDismissPendingNoticesBanner = Key(
+    'btn_dismiss_pending_notices_banner',
+  );
+  static const Key btnOpenAccountNoticesDialog = Key(
+    'btn_open_account_notices_dialog',
+  );
+  static const Key dialogAccountNotices = Key('dialog_account_notices');
+  static const Key bannerNoticeCounterDoxWarning = Key(
+    'banner_notice_counter_dox_warning',
+  );
+  static const Key btnAcknowledgeAccountNotice = Key(
+    'btn_acknowledge_account_notice',
+  );
+  static const Key btnCloseAccountNoticesDialog = Key(
+    'btn_close_account_notices_dialog',
+  );
+  static const Key bannerSubscriptionLapsedRescue = Key(
+    'banner_subscription_lapsed_rescue',
+  );
+  static const Key btnExportAndMountLapsedP2pRescue = Key(
+    'btn_export_and_mount_lapsed_p2p_rescue',
   );
 }

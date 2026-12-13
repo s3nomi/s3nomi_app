@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../rust/api/client.dart';
+import '../../utils/app_persistence.dart';
 import '../../utils/multipart_housekeeping.dart';
+import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 
@@ -53,6 +55,7 @@ class ExplorerCatalogController extends ChangeNotifier {
   bool _syncInProgress = false;
   bool _hasCompletedInitialSync = false;
   String? _gatewaySyncError;
+  S3nomiErrorCode? _gatewaySyncErrorCode;
 
   /// `32.14`: structured partial-catalog diagnostic — `true` when the last
   /// gateway `ListObjectsV2` stream halted at `MAX_ACTIVE_BUCKET_OBJECTS`, so
@@ -123,6 +126,7 @@ class ExplorerCatalogController extends ChangeNotifier {
   bool get datamapPollInProgress => _datamapPollInProgress;
   bool get hasCompletedInitialSync => _hasCompletedInitialSync;
   String? get gatewaySyncError => _gatewaySyncError;
+  S3nomiErrorCode? get gatewaySyncErrorCode => _gatewaySyncErrorCode;
 
   /// `32.14`: `true` while the active bucket's gateway catalog is known to be
   /// only partially ingested (HTTP pagination halted at the ingest cap).
@@ -265,6 +269,25 @@ class ExplorerCatalogController extends ChangeNotifier {
     });
   }
 
+  Future<void> _verifyPendingDatamapsOnWebIfNeeded({
+    required S3NomiSession session,
+    required List<ObjectMetadata> pending,
+    required bool Function() isStillCurrent,
+  }) async {
+    if (!kIsWeb || pending.isEmpty) return;
+    for (final item in pending) {
+      if (!isStillCurrent()) return;
+      if (s3IsCommittedDatamap(item.dataMap)) {
+        await verifyCommittedDatamapSpotCheckOnWeb(
+          session: session,
+          datamapJson: item.dataMap,
+          batchOffset: item.batchOffset.toInt(),
+          fileLength: item.fileLength.toInt(),
+        );
+      }
+    }
+  }
+
   /// Polls `/_s3nomi/manifest/{bucket}` (or `HEAD` fallbacks) for pending
   /// Autonomi datamaps on the current bucket.
   ///
@@ -286,23 +309,34 @@ class ExplorerCatalogController extends ChangeNotifier {
     final bucketGen = _bucketSwitchGeneration;
     final pollGen = ++_datamapPollGeneration;
     _datamapPollInProgress = true;
+    bool isPollCurrent() =>
+        !_isDisposed &&
+        pollGen == _datamapPollGeneration &&
+        identical(capturedSession, _session) &&
+        !capturedSession.isDisposed &&
+        generation == _syncGeneration &&
+        bucketGen == _bucketSwitchGeneration &&
+        capturedSession.currentBucket() == initialBucket;
     try {
       final pending = await capturedSession.fetchPendingDatamaps(
         bucket: initialBucket,
       );
-      if (_isDisposed ||
-          pollGen != _datamapPollGeneration ||
-          !identical(capturedSession, _session) ||
-          capturedSession.isDisposed ||
-          generation != _syncGeneration ||
-          bucketGen != _bucketSwitchGeneration ||
-          capturedSession.currentBucket() != initialBucket) {
+      if (!isPollCurrent()) {
+        return 0;
+      }
+      await _verifyPendingDatamapsOnWebIfNeeded(
+        session: capturedSession,
+        pending: pending,
+        isStillCurrent: isPollCurrent,
+      );
+      if (!isPollCurrent()) {
         return 0;
       }
       final updated = (capturedSession.applyDatamapUpdates(
         updates: pending,
         bucket: initialBucket,
       )).toInt();
+      unawaited(AppPersistenceService.instance.persistVaultEpochState());
       if (updated > 0 && !_isDisposed) {
         refreshLocalStateFromRust();
         onDatamapsConfirmed?.call(updated);
@@ -310,6 +344,14 @@ class ExplorerCatalogController extends ChangeNotifier {
       return updated;
     } catch (e) {
       debugPrint('Datamap polling error: $e');
+      if (isPollCurrent() &&
+          (S3nomiErrorFormatter.isServerFakeCommitDetected(e) ||
+              S3nomiErrorFormatter.isServerObjectSwapDetected(e) ||
+              S3nomiErrorFormatter.isServerRollbackDetected(e))) {
+        _gatewaySyncError = S3nomiErrorFormatter.cleanMessage(e);
+        _gatewaySyncErrorCode = S3nomiErrorFormatter.codeOf(e);
+        notifyListeners();
+      }
       return 0;
     } finally {
       if (pollGen == _datamapPollGeneration) {
@@ -344,8 +386,12 @@ class ExplorerCatalogController extends ChangeNotifier {
 
   /// Dismisses any active gateway sync error banner.
   void dismissGatewaySyncError() {
-    if (_isDisposed || _gatewaySyncError == null) return;
+    if (_isDisposed ||
+        (_gatewaySyncError == null && _gatewaySyncErrorCode == null)) {
+      return;
+    }
     _gatewaySyncError = null;
+    _gatewaySyncErrorCode = null;
     notifyListeners();
   }
 
@@ -473,6 +519,7 @@ class ExplorerCatalogController extends ChangeNotifier {
         final syncUtc = _clock().toUtc();
         _lastObservedUtcMonth = syncUtc.year * 12 + syncUtc.month;
         final syncBucket = capturedSession.currentBucket();
+        final bucketGen = _bucketSwitchGeneration;
         if (syncBucket.trim().isNotEmpty &&
             capturedSession.isVaultCanaryEnforcementActive()) {
           await capturedSession.verifyBucketVault(
@@ -483,9 +530,24 @@ class ExplorerCatalogController extends ChangeNotifier {
               !identical(capturedSession, _session) ||
               capturedSession.isDisposed ||
               generation != _syncGeneration ||
-              capturedSession.currentBucket() != syncBucket) {
+              !isSameBucketGeneration(syncBucket, bucketGen)) {
             return;
           }
+        }
+        if (syncBucket.trim().isNotEmpty &&
+            capturedSession.isGatewaySessionActive() &&
+            !capturedSession.isOobRecoveryOnly()) {
+          await capturedSession.verifyActiveBucketVaultEpoch(
+            bucket: syncBucket,
+          );
+          if (_isDisposed ||
+              !identical(capturedSession, _session) ||
+              capturedSession.isDisposed ||
+              generation != _syncGeneration ||
+              !isSameBucketGeneration(syncBucket, bucketGen)) {
+            return;
+          }
+          unawaited(AppPersistenceService.instance.persistVaultEpochState());
         }
         capturedSession.beginObjectSync();
         var complete = false;
@@ -556,18 +618,28 @@ class ExplorerCatalogController extends ChangeNotifier {
             generation == _syncGeneration &&
             capturedSession.currentBucket() == syncBucket) {
           _hasCompletedInitialSync = true;
-          if (_gatewaySyncError != null) {
+          if (_gatewaySyncError != null || _gatewaySyncErrorCode != null) {
             _gatewaySyncError = null;
+            _gatewaySyncErrorCode = null;
             notifyListeners();
           }
           final pending = await capturedSession.fetchPendingDatamaps(
             bucket: syncBucket,
           );
-          if (!_isDisposed &&
+          bool isSyncStillCurrent() =>
+              !_isDisposed &&
               identical(capturedSession, _session) &&
               !capturedSession.isDisposed &&
               generation == _syncGeneration &&
-              capturedSession.currentBucket() == syncBucket) {
+              isSameBucketGeneration(syncBucket, bucketGen);
+          if (isSyncStillCurrent()) {
+            await _verifyPendingDatamapsOnWebIfNeeded(
+              session: capturedSession,
+              pending: pending,
+              isStillCurrent: isSyncStillCurrent,
+            );
+          }
+          if (isSyncStillCurrent()) {
             capturedSession.applyDatamapUpdates(
               updates: pending,
               bucket: syncBucket,
@@ -593,8 +665,11 @@ class ExplorerCatalogController extends ChangeNotifier {
           final cleanErr = formatSyncError != null
               ? formatSyncError(e)
               : S3nomiErrorFormatter.cleanMessage(e);
-          final changed = _gatewaySyncError != cleanErr;
+          final errCode = S3nomiErrorFormatter.codeOf(e);
+          final changed =
+              _gatewaySyncError != cleanErr || _gatewaySyncErrorCode != errCode;
           _gatewaySyncError = cleanErr;
+          _gatewaySyncErrorCode = errCode;
           notifyListeners();
           onSyncError?.call(
             cleanErr,
@@ -750,6 +825,7 @@ class ExplorerCatalogController extends ChangeNotifier {
     _syncInProgress = false;
     _hasCompletedInitialSync = false;
     _gatewaySyncError = null;
+    _gatewaySyncErrorCode = null;
     // `32.14`: the new session/bucket has no observed cap state yet.
     _activeBucketIngestCapped = false;
     _quotaRefreshGeneration++;

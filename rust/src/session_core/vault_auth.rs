@@ -8,9 +8,9 @@ use crate::crypto_v3::{
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_client::{S3HttpClient, TenantQuotaHeaders};
 use crate::s3_utils::{
-    ensure_endpoint_secure_transport, is_endpoint_secure, is_vault_canary_key,
-    normalize_bucket_name, validate_bucket_name, validate_tenant_name, INSECURE_ENDPOINT_ERROR,
-    VAULT_CANARY_OBJECT_KEY,
+    ensure_endpoint_secure_transport, is_endpoint_secure, is_reserved_vault_sentinel_key,
+    is_vault_canary_key, normalize_bucket_name, validate_bucket_name, validate_tenant_name,
+    INSECURE_ENDPOINT_ERROR, VAULT_CANARY_OBJECT_KEY,
 };
 use std::collections::HashSet;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -61,6 +61,7 @@ pub struct VaultAuthState {
     http_client: S3HttpClient,
     metrics_token: Option<Zeroizing<String>>,
     is_worker_session: bool,
+    is_worker_scoped_session: bool,
     explicitly_cancelled: bool,
     transfer_group_id: Option<String>,
     gateway_session_active: bool,
@@ -122,6 +123,7 @@ impl VaultAuthState {
             http_client,
             metrics_token: None,
             is_worker_session: false,
+            is_worker_scoped_session: false,
             explicitly_cancelled: false,
             transfer_group_id: None,
             gateway_session_active: initially_ready,
@@ -155,13 +157,24 @@ impl VaultAuthState {
         self.is_worker_session
     }
 
+    pub const fn is_worker_scoped_session(&self) -> bool {
+        self.is_worker_scoped_session
+    }
+
     pub fn mark_as_worker_session(&mut self) {
         self.is_worker_session = true;
         self.gateway_session_active = self.is_ready_for_gateway_session();
     }
 
+    pub fn mark_as_worker_scoped_session(&mut self) {
+        self.is_worker_session = true;
+        self.is_worker_scoped_session = true;
+        self.gateway_session_active = self.is_ready_for_gateway_session();
+    }
+
     pub fn set_transfer_group_id(&mut self, group_id: String) {
         self.is_worker_session = true;
+        self.is_worker_scoped_session = true;
         self.gateway_session_active = self.is_ready_for_gateway_session();
         let clean_gid = group_id.trim().to_string();
         if clean_gid.is_empty() {
@@ -556,6 +569,9 @@ impl VaultAuthState {
     pub fn lock_vault(&mut self) {
         self.explicitly_cancelled = false;
         let _ = self.http_client.cancel_and_reset();
+        if !self.is_worker_session {
+            self.http_client.clear_advisory_headers();
+        }
         self.config.passphrase.zeroize();
         self.config.passphrase.clear();
         if let Some(mut key) = self.derived_key.take() {
@@ -573,6 +589,9 @@ impl VaultAuthState {
     pub fn forget_credentials(&mut self) {
         self.explicitly_cancelled = false;
         let _ = self.http_client.cancel_and_reset();
+        if !self.is_worker_session {
+            self.http_client.clear_advisory_headers();
+        }
         self.config.access_key.zeroize();
         self.config.access_key.clear();
         self.config.secret_key.zeroize();
@@ -628,11 +647,17 @@ impl VaultAuthState {
     }
 
     pub fn apply_updated_config(&mut self, config: ConnectionConfig, diff: ConfigChangeDiff) {
+        if diff.context_changed && !self.is_worker_session {
+            self.http_client.clear_advisory_headers();
+        }
         let http_client = S3HttpClient::new(
             config.endpoint.clone(),
             config.access_key.clone(),
             config.secret_key.clone(),
         );
+        if diff.context_changed && !self.is_worker_session {
+            http_client.clear_advisory_headers();
+        }
         if diff.context_changed || diff.secret_key_changed || diff.next_derived_key.is_none() {
             self.clear_verified_vault_cache();
         }
@@ -758,7 +783,7 @@ pub fn probe_or_init_bucket_vault_remote(
         // 2. Pre-canary non-empty bucket fallback (`29.5` Root Cause #2):
         //    Verify Chunk 0 AEAD authentication against an existing encrypted v3 object in the bucket.
         if let Some(sample) = page.objects.iter().find(|o| {
-            !is_vault_canary_key(&o.key)
+            !is_reserved_vault_sentinel_key(&o.key)
                 && !o.key.ends_with('/')
                 && o.size_bytes >= (ENVELOPE_OVERHEAD_LEN as u64)
         }) {

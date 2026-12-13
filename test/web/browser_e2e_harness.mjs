@@ -46,7 +46,7 @@ const REQUIRED_CORS_EXPOSE_HEADERS =
   'x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, ' +
   'x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, ' +
   'x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, ' +
-  'x-s3nomi-pending-notices, x-s3nomi-deactivation-reason';
+  'x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode';
 
 const ALLOWED_CORS_HEADERS_LIST = [
   'authorization',
@@ -65,12 +65,13 @@ const ALLOWED_CORS_HEADERS_LIST = [
   'x-s3nomi-sync',
   'x-amz-meta-sync',
   'x-s3nomi-standalone',
+  'x-s3nomi-versioning-mode',
 ];
 const ALLOWED_CORS_HEADER_SET = new Set(ALLOWED_CORS_HEADERS_LIST);
 const ALLOWED_CORS_ALLOW_HEADERS =
   'Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, ' +
   'If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, ' +
-  'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone';
+  'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode';
 
 const STRICT_HARNESS_CSP =
   "default-src 'self'; " +

@@ -506,12 +506,15 @@ impl S3nomiSession {
     /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
     /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
     #[flutter_rust_bridge::frb(ignore, name = "_rust_fetch_pending_datamaps")]
-    pub fn fetch_pending_datamaps(&self) -> Vec<ObjectMetadata> {
+    pub fn fetch_pending_datamaps(&self) -> Result<Vec<ObjectMetadata>, S3nomiError> {
         self.fetch_pending_datamaps_in_bucket(None)
     }
 
     #[flutter_rust_bridge::frb(name = "fetch_pending_datamaps")]
-    pub fn fetch_pending_datamaps_in_bucket(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
+    pub fn fetch_pending_datamaps_in_bucket(
+        &self,
+        bucket: Option<String>,
+    ) -> Result<Vec<ObjectMetadata>, S3nomiError> {
         session_fetch_pending_datamaps(self, bucket)
     }
 

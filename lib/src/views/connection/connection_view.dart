@@ -12,6 +12,7 @@ import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../explorer/explorer_dialogs.dart';
+import '../explorer/explorer_notices_and_rescue.dart';
 import 'connection_auth_controller.dart';
 import 'dev_local_server_sandbox_card.dart';
 import 'keychain_persistence_card.dart';
@@ -121,6 +122,7 @@ class _ConnectionViewState extends State<ConnectionView> {
   final FocusNode _resetLocalDevSandboxFocusNode = FocusNode(
     debugLabel: 'btn_reset_local_dev_sandbox',
   );
+  bool _isRescuingLapsedSubscription = false;
 
   bool get _shouldShowDevLocalServerLauncher {
     return ConnectionView.resolveShowDevLocalServerLauncher(
@@ -209,6 +211,49 @@ class _ConnectionViewState extends State<ConnectionView> {
       onConnected: widget.onConnected,
       onRequestConfirmPassphraseFocus: _confirmPassphraseFocusNode.requestFocus,
     );
+  }
+
+  Future<void> _handlePreLapsedRescue() async {
+    if (_isRescuingLapsedSubscription ||
+        _auth.isBusy ||
+        !mounted ||
+        widget.session.isDisposed) {
+      return;
+    }
+    final capturedSession = widget.session;
+    final existingBucket = capturedSession.currentBucket().trim();
+    final cfg = _auth.buildConfig(
+      persistToSession: false,
+      targetSession: capturedSession,
+    );
+    capturedSession.updateConfig(
+      config: ConnectionConfig(
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket.isNotEmpty ? cfg.bucket : existingBucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        passphrase: cfg.passphrase,
+      ),
+    );
+    setState(() => _isRescuingLapsedSubscription = true);
+    try {
+      final ok = await executeLapsedManifestRescue(
+        context: context,
+        session: capturedSession,
+        shouldCommitUi: () =>
+            mounted && identical(widget.session, capturedSession),
+      );
+      if (!ok || !mounted || !identical(widget.session, capturedSession)) {
+        return;
+      }
+      _auth.clearSubscriptionLapsedRescueState();
+      (widget.onOfflineRecoveryMounted ?? widget.onConnected)();
+    } finally {
+      if (mounted) {
+        setState(() => _isRescuingLapsedSubscription = false);
+      }
+    }
   }
 
   Future<void> _confirmAndResetLocalDevSandbox() async {
@@ -1159,6 +1204,18 @@ class _ConnectionViewState extends State<ConnectionView> {
                     ),
                   ),
                   _buildStatusBanner(context, l10n),
+                  if (_auth.isSubscriptionLapsedRescueAvailable &&
+                      !widget.session.isDisposed &&
+                      !widget.session.isOobRecoveryOnly()) ...[
+                    const SizedBox(height: 12),
+                    ExplorerLapsedSubscriptionRescueBanner(
+                      adaptiveStyle: context.adaptiveStyleFor(
+                        session: widget.session,
+                      ),
+                      isRescuing: _isRescuingLapsedSubscription,
+                      onRescue: () => unawaited(_handlePreLapsedRescue()),
+                    ),
+                  ],
                   if (_shouldShowDevLocalServerLauncher) ...[
                     const SizedBox(height: 20),
                     DevLocalServerSandboxCard(

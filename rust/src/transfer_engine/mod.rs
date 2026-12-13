@@ -19,6 +19,7 @@ pub mod oob_router;
 pub mod single_transfer;
 pub mod streaming_download;
 pub mod streaming_upload;
+pub mod vault_epoch;
 pub mod wasm_dom_download;
 
 pub use active_uploads::*;
@@ -30,6 +31,7 @@ pub use oob_router::*;
 pub use single_transfer::*;
 pub use streaming_download::*;
 pub use streaming_upload::*;
+pub use vault_epoch::*;
 #[cfg(target_arch = "wasm32")]
 pub use wasm_dom_download::*;
 

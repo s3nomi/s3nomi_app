@@ -255,3 +255,9 @@ pub fn ct_eq_bytes<const N: usize>(a: &[u8; N], b: &[u8; N]) -> bool {
 pub fn ct_eq_16(a: &[u8; 16], b: &[u8; 16]) -> bool {
     ct_eq_bytes::<16>(a, b)
 }
+
+/// Constant-time 32-byte tag comparison (`x-amz-meta-s3n-bind` / cryptographic MAC tags).
+#[inline]
+pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    ct_eq_bytes::<32>(a, b)
+}

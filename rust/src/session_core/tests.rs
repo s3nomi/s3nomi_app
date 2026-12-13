@@ -19,6 +19,7 @@ fn make_obj(key: &str, size_bytes: u64, data_map: &str, epoch_ms: i64) -> Object
         batch_offset: 0,
         file_length: size_bytes,
         is_standalone: false,
+        s3n_bind: None,
     }
 }
 
@@ -3092,6 +3093,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
         batch_offset: 4_096,
         file_length: 320,
         is_standalone: false,
+        s3n_bind: None,
     };
     catalog.upsert_objects("b-active", vec![batched_initial.clone()], &mut quota);
     catalog.upsert_objects("b-inactive", vec![batched_initial], &mut quota);
@@ -3108,6 +3110,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         }],
         &mut quota,
     );
@@ -3131,6 +3134,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             batch_offset: 0,
             file_length: 0,
             is_standalone: true,
+            s3n_bind: None,
         }],
         &mut quota,
     );
@@ -3158,6 +3162,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             batch_offset: 8_192,
             file_length: 256,
             is_standalone: false,
+            s3n_bind: None,
         }],
         &mut quota,
     );
@@ -3171,6 +3176,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
             batch_offset: 8_192,
             file_length: 256,
             is_standalone: false,
+            s3n_bind: None,
         }],
         &mut quota,
     );
@@ -3183,6 +3189,7 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
         batch_offset: 0,
         file_length: 0,
         is_standalone: true,
+        s3n_bind: None,
     };
     assert_eq!(
         catalog.apply_datamap_updates("b-active", vec![standalone_update.clone()], &mut quota),
@@ -3223,5 +3230,224 @@ fn test_session_allow_enterprise_os_roots_defaults_false_and_syncs_global_flag()
     session.set_allow_enterprise_os_roots(false);
     assert!(!session.allow_enterprise_os_roots());
     assert!(!crate::s3_client::allow_enterprise_os_roots_global());
+    drop(inner_guard);
+}
+
+#[test]
+fn test_unified_reserved_vault_sentinel_hides_canary_and_epoch_objects() {
+    let mut catalog = BucketCatalogStore::default();
+    let mut quota = QuotaTracker::default();
+    catalog.register_and_activate_bucket("sentinel-bkt");
+
+    catalog.upsert_objects(
+        "sentinel-bkt",
+        vec![
+            ObjectMetadata {
+                key: crate::s3_utils::VAULT_CANARY_OBJECT_KEY.to_string(),
+                size_bytes: 128,
+                last_modified_epoch_ms: 1_000,
+                data_map: "autonomi://canary".to_string(),
+                batch_offset: 0,
+                file_length: 128,
+                is_standalone: true,
+                s3n_bind: None,
+            },
+            ObjectMetadata {
+                key: crate::s3_utils::VAULT_EPOCH_OBJECT_KEY.to_string(),
+                size_bytes: 96,
+                last_modified_epoch_ms: 1_500,
+                data_map: "autonomi://epoch".to_string(),
+                batch_offset: 0,
+                file_length: 96,
+                is_standalone: true,
+                s3n_bind: None,
+            },
+            ObjectMetadata {
+                key: "docs/user_file.txt".to_string(),
+                size_bytes: 2_048,
+                last_modified_epoch_ms: 2_000,
+                data_map: "autonomi://user-dm".to_string(),
+                batch_offset: 0,
+                file_length: 2_048,
+                is_standalone: true,
+                s3n_bind: None,
+            },
+        ],
+        &mut quota,
+    );
+
+    assert!(catalog
+        .get_visible_object_in_bucket("sentinel-bkt", crate::s3_utils::VAULT_CANARY_OBJECT_KEY)
+        .is_none());
+    assert!(catalog
+        .get_visible_object_in_bucket("sentinel-bkt", crate::s3_utils::VAULT_EPOCH_OBJECT_KEY)
+        .is_none());
+    let visible = catalog
+        .get_visible_object_in_bucket("sentinel-bkt", "docs/user_file.txt")
+        .expect("regular object should stay visible");
+    assert_eq!(visible.size_bytes, 2_048);
+
+    let listing = catalog.list_folders_and_files("");
+    assert_eq!(listing.subfolders, vec!["docs/".to_string()]);
+    assert!(listing.files.is_empty());
+    let bucket_objs = catalog
+        .objects_in_bucket("sentinel-bkt")
+        .expect("active bucket objects present");
+    assert_eq!(bucket_objs.len(), 1);
+    assert_eq!(bucket_objs[0].size_bytes, 2_048);
+
+    assert!(crate::s3_utils::reject_reserved_vault_sentinel_key(
+        crate::s3_utils::VAULT_EPOCH_OBJECT_KEY
+    )
+    .is_err());
+    assert!(crate::s3_utils::reject_reserved_vault_sentinel_key(
+        crate::s3_utils::VAULT_CANARY_OBJECT_KEY
+    )
+    .is_err());
+}
+
+#[test]
+fn test_bucket_catalog_preserves_and_updates_s3n_bind_across_active_and_inactive_buckets() {
+    let mut catalog = BucketCatalogStore::default();
+    let mut quota = QuotaTracker::default();
+    catalog.register_and_activate_bucket("b-active");
+    catalog.register_and_activate_bucket("b-inactive");
+    // Switch back to make `b-inactive` inactive while preserving its objects.
+    catalog.register_and_activate_bucket("b-active");
+
+    catalog.upsert_objects(
+        "b-active",
+        vec![ObjectMetadata {
+            key: "alpha.bin".to_string(),
+            size_bytes: 400,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".to_string(),
+            batch_offset: 64,
+            file_length: 400,
+            is_standalone: false,
+            s3n_bind: Some("bind-local-v1".to_string()),
+        }],
+        &mut quota,
+    );
+    catalog.upsert_objects(
+        "b-inactive",
+        vec![ObjectMetadata {
+            key: "beta.bin".to_string(),
+            size_bytes: 500,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".to_string(),
+            batch_offset: 128,
+            file_length: 500,
+            is_standalone: false,
+            s3n_bind: Some("bind-inactive-v1".to_string()),
+        }],
+        &mut quota,
+    );
+
+    // Commit both via `apply_datamap_updates` carrying updated `s3n_bind` tags.
+    assert_eq!(
+        catalog.apply_datamap_updates(
+            "b-active",
+            vec![ObjectMetadata {
+                key: "alpha.bin".to_string(),
+                size_bytes: 400,
+                last_modified_epoch_ms: 2_000,
+                data_map: "autonomi://dm-alpha".to_string(),
+                batch_offset: 0,
+                file_length: 400,
+                is_standalone: true,
+                s3n_bind: Some("bind-committed-v2".to_string()),
+            }],
+            &mut quota,
+        ),
+        1
+    );
+    assert_eq!(
+        catalog.apply_datamap_updates(
+            "b-inactive",
+            vec![ObjectMetadata {
+                key: "beta.bin".to_string(),
+                size_bytes: 500,
+                last_modified_epoch_ms: 2_000,
+                data_map: "autonomi://dm-beta".to_string(),
+                batch_offset: 0,
+                file_length: 500,
+                is_standalone: true,
+                s3n_bind: Some("bind-inactive-v2".to_string()),
+            }],
+            &mut quota,
+        ),
+        1
+    );
+
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b-active", "alpha.bin")
+            .unwrap()
+            .s3n_bind
+            .as_deref(),
+        Some("bind-committed-v2")
+    );
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b-inactive", "beta.bin")
+            .unwrap()
+            .s3n_bind
+            .as_deref(),
+        Some("bind-inactive-v2")
+    );
+
+    // A later partial update with `s3n_bind: None` must preserve existing `s3n_bind`.
+    assert_eq!(
+        catalog.apply_datamap_updates(
+            "b-active",
+            vec![ObjectMetadata {
+                key: "alpha.bin".to_string(),
+                size_bytes: 400,
+                last_modified_epoch_ms: 2_500,
+                data_map: "autonomi://dm-alpha-2".to_string(),
+                batch_offset: 0,
+                file_length: 400,
+                is_standalone: true,
+                s3n_bind: None,
+            }],
+            &mut quota,
+        ),
+        1
+    );
+    assert_eq!(
+        catalog
+            .get_visible_object_in_bucket("b-active", "alpha.bin")
+            .unwrap()
+            .s3n_bind
+            .as_deref(),
+        Some("bind-committed-v2")
+    );
+}
+
+#[test]
+fn test_session_privacy_proxy_read_defaults_false_and_does_not_contend_on_inner_lock() {
+    struct PrivacyProxyGuard(bool);
+    impl Drop for PrivacyProxyGuard {
+        fn drop(&mut self) {
+            crate::s3_utils::set_privacy_proxy_read_global(self.0);
+        }
+    }
+
+    let _restore = PrivacyProxyGuard(crate::s3_utils::privacy_proxy_read_global());
+    crate::s3_utils::set_privacy_proxy_read_global(false);
+
+    let session = Arc::new(S3nomiSession::new(ConnectionConfig::default_config()));
+    assert!(!session.privacy_proxy_read());
+    assert!(!crate::s3_utils::privacy_proxy_read_global());
+
+    // Holding `write_inner()` must not deadlock sync `privacy_proxy_read` mutators.
+    let inner_guard = session.write_inner();
+    session.set_privacy_proxy_read(true);
+    assert!(session.privacy_proxy_read());
+    assert!(crate::s3_utils::privacy_proxy_read_global());
+    session.set_privacy_proxy_read(false);
+    assert!(!session.privacy_proxy_read());
+    assert!(!crate::s3_utils::privacy_proxy_read_global());
     drop(inner_guard);
 }

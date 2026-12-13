@@ -416,6 +416,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         unawaited(
           AppPersistenceService.instance.persistActiveBucket(nextBucket),
         );
+        unawaited(AppPersistenceService.instance.persistVaultEpochState());
         // Opportunistically sweep stale multipart uploads in the fallback
         // bucket the shell switched to after deletion (`32.11`); the shared
         // coordinator's cooldown/in-flight guard dedupes with other triggers.

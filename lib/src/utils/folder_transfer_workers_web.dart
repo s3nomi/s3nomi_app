@@ -7,6 +7,7 @@ import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import '../transfers/worker_batch_runner.dart';
 import 'platform_io.dart';
+import 's3nomi_ffi_validators.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   return buildDirectoryScanResult(
@@ -46,6 +47,8 @@ Future<void> _runWebUploadWorkerSlice({
   required bool isFastMode,
   required int workerId,
   required bool Function() shouldStop,
+  bool privacyProxyRead = false,
+  bool allowEnterpriseTlsRoots = false,
 }) {
   return runUploadWorkerBatchSlice(
     sendMessage: sendMessage,
@@ -61,6 +64,8 @@ Future<void> _runWebUploadWorkerSlice({
     emptyFolderKeys: emptyFolderKeys,
     isFastMode: isFastMode,
     workerId: workerId,
+    privacyProxyRead: privacyProxyRead,
+    allowEnterpriseTlsRoots: allowEnterpriseTlsRoots,
     shouldStop: shouldStop,
     workerLogLabel: 'Directory upload web worker',
     initRustLib: () => RustLib.init(),
@@ -68,12 +73,21 @@ Future<void> _runWebUploadWorkerSlice({
     uploadSingleFile: (session, key, path) async {
       final rawBytes = readLocalFileBytesSync(path);
       try {
-        return await session.uploadObjectMode(
+        final meta = await session.uploadObjectMode(
           key: key,
           rawBytes: rawBytes,
           isSync: !isFastMode,
           bucket: bucket,
         );
+        if (s3IsCommittedDatamap(meta.dataMap)) {
+          await verifyCommittedDatamapSpotCheckOnWeb(
+            session: session,
+            datamapJson: meta.dataMap,
+            batchOffset: meta.batchOffset.toInt(),
+            fileLength: meta.fileLength.toInt(),
+          );
+        }
+        return meta;
       } finally {
         rawBytes.fillRange(0, rawBytes.length, 0);
       }
@@ -104,6 +118,8 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) {
       emptyFolderKeys: args.emptyFolderKeys,
       isFastMode: args.isFastMode,
       workerId: args.workerId,
+      privacyProxyRead: args.privacyProxyRead,
+      allowEnterpriseTlsRoots: args.allowEnterpriseTlsRoots,
       shouldStop: args.shouldStop ?? () => false,
     ),
   );
@@ -127,6 +143,8 @@ Future<bool> runDirectoryUploadIsolatePool({
     bool Function() decrementAndCheckDone,
   )
   onMessage,
+  bool privacyProxyRead = false,
+  bool allowEnterpriseTlsRoots = false,
 }) {
   final controller = StreamController<Map<dynamic, dynamic>>();
   final groupId = nextTransferGroupId('web_upload_grp');
@@ -179,6 +197,8 @@ Future<bool> runDirectoryUploadIsolatePool({
               emptyFolderKeys: emptyFolderKeys,
               isFastMode: isFastMode,
               workerId: workerId,
+              privacyProxyRead: privacyProxyRead,
+              allowEnterpriseTlsRoots: allowEnterpriseTlsRoots,
               shouldStop: () => controller.isClosed || shouldStopWorker(),
             ),
           );

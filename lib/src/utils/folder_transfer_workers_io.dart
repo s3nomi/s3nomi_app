@@ -68,6 +68,8 @@ Future<void> directoryUploadWorkerEntryPoint(
       emptyFolderKeys: args.emptyFolderKeys,
       isFastMode: args.isFastMode,
       workerId: args.workerId,
+      privacyProxyRead: args.privacyProxyRead,
+      allowEnterpriseTlsRoots: args.allowEnterpriseTlsRoots,
       shouldStop: () => stopSignalled || (args.shouldStop?.call() ?? false),
       workerLogLabel: 'Directory upload worker',
       initRustLib: () async {
@@ -115,6 +117,8 @@ Future<bool> runDirectoryUploadIsolatePool({
     bool Function() decrementAndCheckDone,
   )
   onMessage,
+  bool privacyProxyRead = false,
+  bool allowEnterpriseTlsRoots = false,
 }) async {
   final groupId = nextTransferGroupId('upload_grp');
   final receivePort = ReceivePort();
@@ -239,6 +243,8 @@ Future<bool> runDirectoryUploadIsolatePool({
               workerId: workerId,
               transferGroupId: groupId,
               controlAckPort: controlAckPort.sendPort,
+              privacyProxyRead: privacyProxyRead,
+              allowEnterpriseTlsRoots: allowEnterpriseTlsRoots,
             );
             final errPort = RawReceivePort((dynamic err) {
               if (isWorkerCompletedOrShutDown() || channelClosed) return;
@@ -302,6 +308,8 @@ Future<bool> runDirectoryUploadIsolatePool({
                 isFastMode: isFastMode,
                 workerId: workerId,
                 transferGroupId: groupId,
+                privacyProxyRead: privacyProxyRead,
+                allowEnterpriseTlsRoots: allowEnterpriseTlsRoots,
                 shouldStop: () => channelClosed || shouldStopWorker(),
               );
               fallbackKey?.fillRange(0, fallbackKey.length, 0);

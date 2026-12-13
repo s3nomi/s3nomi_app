@@ -9,6 +9,7 @@ import '../l10n/app_language.dart';
 import '../rust/api/client.dart';
 import 'keychain_bridge.dart';
 import 'platform_io.dart';
+import 's3nomi_ffi_validators.dart' show isRustFfiReady;
 
 /// Abstract key-value store for **non-sensitive** UI & connection profile preferences.
 ///
@@ -283,8 +284,10 @@ class PersistedPreferenceSnapshot {
   final AppLanguagePreference languagePreference;
   final bool fastMode;
   final bool allowEnterpriseOsRoots;
+  final bool privacyProxyRead;
   final bool rememberCredentials;
   final bool rememberVaultKey;
+  final String? vaultEpochStateJson;
 
   const PersistedPreferenceSnapshot({
     required this.endpoint,
@@ -297,8 +300,10 @@ class PersistedPreferenceSnapshot {
     this.languagePreference = AppLanguagePreference.system,
     required this.fastMode,
     this.allowEnterpriseOsRoots = false,
+    this.privacyProxyRead = false,
     required this.rememberCredentials,
     required this.rememberVaultKey,
+    this.vaultEpochStateJson,
   });
 }
 
@@ -360,12 +365,14 @@ class AppPersistenceService {
   static const String prefKeyFastMode = 's3nomi.pref.fast_mode';
   static const String prefKeyAllowEnterpriseOsRoots =
       's3nomi.ui.allow_enterprise_os_roots';
+  static const String prefKeyPrivacyProxyRead = 's3nomi.ui.privacy_proxy_read';
   static const String prefKeyRememberCredentials =
       's3nomi.pref.remember_credentials';
   static const String prefKeyRememberVaultKey =
       's3nomi.pref.remember_vault_key';
   static const String prefKeyCustomOobBootstrapSeeds =
       's3nomi.pref.custom_oob_bootstrap_seeds';
+  static const String prefKeyVaultEpochState = 's3nomi_vault_epoch_state_v1';
 
   static const String keychainAccountS3Credentials = 's3_credentials_v1';
   static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
@@ -407,6 +414,7 @@ class AppPersistenceService {
     's3nomiVaultKeyInvalidationEpoch',
   );
   Future<void>? _pendingRememberPrefsWrite;
+  Future<void>? _pendingVaultEpochWrite;
   bool? _knownRememberCredentials;
   bool? _knownRememberVaultKey;
   int _rememberPrefsEpoch = 0;
@@ -419,6 +427,29 @@ class AppPersistenceService {
   int get currentHydrationSequence => _nextHydrationSequence;
   int get credentialsInvalidationEpoch => _credentialsInvalidationEpoch;
   int get vaultKeyInvalidationEpoch => _vaultKeyInvalidationEpoch;
+
+  Future<void> _enqueueVaultEpochWrite(Future<void> Function() writeFn) {
+    final prior = _pendingVaultEpochWrite;
+    late final Future<void> next;
+    Future<void> runWrite() async {
+      if (prior != null) {
+        try {
+          await prior;
+        } catch (_) {}
+      }
+      try {
+        await writeFn();
+      } finally {
+        if (identical(_pendingVaultEpochWrite, next)) {
+          _pendingVaultEpochWrite = null;
+        }
+      }
+    }
+
+    next = runWrite();
+    _pendingVaultEpochWrite = next;
+    return next;
+  }
 
   Future<void> _enqueueRememberPrefsWrite(Future<void> Function() writeFn) {
     final prior = _pendingRememberPrefsWrite;
@@ -518,6 +549,12 @@ class AppPersistenceService {
         await pendingWrite;
       } catch (_) {}
     }
+    final pendingEpochWrite = _pendingVaultEpochWrite;
+    if (pendingEpochWrite != null) {
+      try {
+        await pendingEpochWrite;
+      } catch (_) {}
+    }
     final endpoint = _sanitizePersistedEndpoint(
       await _prefs.getString(prefKeyEndpoint),
     );
@@ -555,6 +592,9 @@ class AppPersistenceService {
     final fastMode = await _prefs.getBool(prefKeyFastMode) ?? true;
     final allowEnterpriseOsRoots =
         await _prefs.getBool(prefKeyAllowEnterpriseOsRoots) ?? false;
+    final privacyProxyRead =
+        await _prefs.getBool(prefKeyPrivacyProxyRead) ?? false;
+    final vaultEpochStateJson = await _prefs.getString(prefKeyVaultEpochState);
 
     final keychainSupported = isOsKeychainSupported();
     final readEpoch = _rememberPrefsEpoch;
@@ -581,8 +621,10 @@ class AppPersistenceService {
       languagePreference: languagePreference,
       fastMode: fastMode,
       allowEnterpriseOsRoots: allowEnterpriseOsRoots,
+      privacyProxyRead: privacyProxyRead,
       rememberCredentials: rememberCreds,
       rememberVaultKey: rememberVault,
+      vaultEpochStateJson: vaultEpochStateJson,
     );
   }
 
@@ -600,6 +642,7 @@ class AppPersistenceService {
     session.setLanguagePreference(preference: snap.languagePreference);
     session.setFastMode(enabled: snap.fastMode);
     session.setAllowEnterpriseOsRoots(allow: snap.allowEnterpriseOsRoots);
+    session.setPrivacyProxyRead(enabled: snap.privacyProxyRead);
     session.updateConfig(
       config: ConnectionConfig(
         endpoint: snap.endpoint,
@@ -634,7 +677,45 @@ class AppPersistenceService {
         } catch (_) {}
       }
     }
+    final rawEpochState = snap.vaultEpochStateJson;
+    if (rawEpochState != null &&
+        rawEpochState.trim().isNotEmpty &&
+        !session.isDisposed &&
+        isRustFfiReady) {
+      try {
+        S3NomiSession.restorePersistedVaultEpochStateJson(
+          rawJson: rawEpochState,
+        );
+      } catch (e) {
+        debugPrint(
+          'AppPersistenceService.restorePreferencesIntoSession vault epoch restore warning: $e',
+        );
+      }
+    }
     return snap;
+  }
+
+  /// Snapshots the monotonic `.s3nomi-vault-epoch.v3` vector clocks and
+  /// `client_instance_id` synchronously before awaiting persistence (`38.1`).
+  Future<void> persistVaultEpochState() {
+    if (!isRustFfiReady) {
+      return Future<void>.value();
+    }
+    final String raw;
+    try {
+      raw = S3NomiSession.exportPersistedVaultEpochStateJson();
+    } catch (e) {
+      debugPrint(
+        'AppPersistenceService.persistVaultEpochState export warning: $e',
+      );
+      return Future<void>.value();
+    }
+    if (raw.trim().isEmpty) {
+      return Future<void>.value();
+    }
+    return _enqueueVaultEpochWrite(
+      () => _prefs.setString(prefKeyVaultEpochState, raw),
+    );
   }
 
   /// Persists validated non-sensitive custom Autonomi bootstrap multiaddrs (`34.4`).
@@ -704,8 +785,10 @@ class AppPersistenceService {
           languagePreference: snap.languagePreference,
           fastMode: snap.fastMode,
           allowEnterpriseOsRoots: snap.allowEnterpriseOsRoots,
+          privacyProxyRead: snap.privacyProxyRead,
           rememberCredentials: effectiveCreds,
           rememberVaultKey: effectiveVault,
+          vaultEpochStateJson: snap.vaultEpochStateJson,
         );
       }
     }
@@ -897,12 +980,14 @@ class AppPersistenceService {
             languagePreference: snap.languagePreference,
             fastMode: snap.fastMode,
             allowEnterpriseOsRoots: snap.allowEnterpriseOsRoots,
+            privacyProxyRead: snap.privacyProxyRead,
             rememberCredentials: finalCredsInvalidated
                 ? false
                 : snap.rememberCredentials,
             rememberVaultKey: (finalCredsInvalidated || finalVaultInvalidated)
                 ? false
                 : snap.rememberVaultKey,
+            vaultEpochStateJson: snap.vaultEpochStateJson,
           )
         : snap;
 
@@ -952,6 +1037,7 @@ class AppPersistenceService {
     final languageName = session.getLanguagePreference().name;
     final fastMode = session.isFastMode();
     final allowEnterpriseOsRoots = session.allowEnterpriseOsRoots();
+    final privacyProxyRead = session.privacyProxyRead();
 
     await _prefs.setString(prefKeyDesignSystem, designSystemName);
     await _prefs.setString(prefKeyThemeMode, themeModeName);
@@ -959,10 +1045,8 @@ class AppPersistenceService {
     await _prefs.setString(prefKeyScreenLayout, screenLayoutName);
     await _prefs.setString(prefKeyLanguage, languageName);
     await _prefs.setBool(prefKeyFastMode, fastMode);
-    await _prefs.setBool(
-      prefKeyAllowEnterpriseOsRoots,
-      allowEnterpriseOsRoots,
-    );
+    await _prefs.setBool(prefKeyAllowEnterpriseOsRoots, allowEnterpriseOsRoots);
+    await _prefs.setBool(prefKeyPrivacyProxyRead, privacyProxyRead);
   }
 
   Future<void> persistActiveBucket(String bucketName) async {
@@ -1022,6 +1106,7 @@ class AppPersistenceService {
       _sanitizePersistedBucket(activeBucket),
     );
     await persistUiPreferencesFromSession(session);
+    await persistVaultEpochState();
 
     final keychainOk = isOsKeychainSupported();
     final effCreds = keychainOk && rememberCredentials;

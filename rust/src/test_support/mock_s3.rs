@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use crate::api::client::config::{AccountNoticeItem, BucketVersioningMode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -324,6 +325,8 @@ pub struct StoredMockObject {
     pub last_modified: String,
     pub version_id: Option<String>,
     pub is_latest: Option<bool>,
+    pub s3n_bind: Option<String>,
+    pub user_metadata: BTreeMap<String, String>,
 }
 
 impl StoredMockObject {
@@ -343,6 +346,8 @@ impl StoredMockObject {
             last_modified: "2026-11-25T00:00:00Z".to_string(),
             version_id: None,
             is_latest: Some(true),
+            s3n_bind: None,
+            user_metadata: BTreeMap::new(),
         }
     }
 }
@@ -353,6 +358,8 @@ pub struct MultipartUploadSession {
     pub key: String,
     pub initiated: String,
     pub standalone: bool,
+    pub s3n_bind: Option<String>,
+    pub user_metadata: BTreeMap<String, String>,
     pub parts: BTreeMap<u32, Vec<u8>>,
 }
 
@@ -431,6 +438,9 @@ pub struct MockS3Store {
     pub quota_headers: TenantQuotaHeadersConfig,
     pub metrics_behavior: MetricsBehavior,
     pub manifest_behavior: ManifestBehavior,
+    pub bucket_versioning: BTreeMap<String, BucketVersioningMode>,
+    pub notices: Vec<AccountNoticeItem>,
+    pub lapsed_natural_expiry: bool,
     pub sync_datamap_uri: String,
     pub queued_responses: VecDeque<MockHttpResponse>,
     /// When `true`, an exhausted `queued_responses` returns `500 Internal Server Error` instead of
@@ -460,6 +470,9 @@ impl Default for MockS3Store {
             quota_headers: TenantQuotaHeadersConfig::default(),
             metrics_behavior: MetricsBehavior::default(),
             manifest_behavior: ManifestBehavior::default(),
+            bucket_versioning: BTreeMap::new(),
+            notices: Vec::new(),
+            lapsed_natural_expiry: false,
             sync_datamap_uri: "autonomi://{\"chunks\":[\"mock\"]}".to_string(),
             queued_responses: VecDeque::new(),
             queue_only: false,
@@ -511,6 +524,8 @@ impl MockS3Store {
         let mut obj = StoredMockObject::new(sess.key.clone(), assembled, datamap);
         obj.etag = composite;
         obj.standalone = sess.standalone;
+        obj.s3n_bind = sess.s3n_bind;
+        obj.user_metadata = sess.user_metadata;
         self.put_object_record(sess.bucket, obj);
     }
 
@@ -531,6 +546,36 @@ impl MockS3Store {
         }
     }
 
+    pub fn set_lapsed_natural_expiry(&mut self, lapsed: bool) {
+        self.lapsed_natural_expiry = lapsed;
+    }
+
+    pub fn add_notice(&mut self, notice: AccountNoticeItem) {
+        self.notices.push(notice);
+    }
+
+    pub fn pending_notices_count(&self) -> usize {
+        self.notices.iter().filter(|n| !n.acknowledged).count()
+    }
+
+    fn apply_pending_notices_header(&self, resp: MockHttpResponse) -> MockHttpResponse {
+        let pending = self.pending_notices_count();
+        if pending > 0 {
+            resp.with_header("x-s3nomi-pending-notices", pending.to_string())
+        } else {
+            resp
+        }
+    }
+
+    fn lapsed_natural_expiry_response() -> MockHttpResponse {
+        MockHttpResponse::s3_error(
+            403,
+            "AccessDenied",
+            "Subscription lapsed cleanly (lapsed_natural_expiry)",
+        )
+        .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry")
+    }
+
     pub fn seed_multipart_upload(
         &mut self,
         bucket: impl Into<String>,
@@ -549,6 +594,8 @@ impl MockS3Store {
                 key: k,
                 initiated: initiated.into(),
                 standalone: false,
+                s3n_bind: None,
+                user_metadata: BTreeMap::new(),
                 parts: BTreeMap::new(),
             },
         );
@@ -654,6 +701,9 @@ impl MockS3Store {
             if let Some(v) = self.quota_headers.monthly_quota_bytes {
                 resp = resp.with_header("x-s3nomi-tenant-monthly-quota-bytes", v.to_string());
             }
+            if self.lapsed_natural_expiry {
+                resp = resp.with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry");
+            }
             return resp;
         }
 
@@ -730,7 +780,7 @@ impl MockS3Store {
                                     .strip_prefix("autonomi://")
                                     .unwrap_or(&obj.datamap)
                             };
-                            serde_json::json!({
+                            let mut item = serde_json::json!({
                                 "key": obj.key,
                                 "size": obj.bytes.len() as u64,
                                 "etag": obj.etag,
@@ -741,7 +791,16 @@ impl MockS3Store {
                                 "created_at": obj.last_modified,
                                 "version_id": obj.version_id,
                                 "is_latest": obj.is_latest,
-                            })
+                            });
+                            if let Some(ref bind_tag) = obj.s3n_bind {
+                                if let Some(map) = item.as_object_mut() {
+                                    map.insert(
+                                        "s3n_bind".to_string(),
+                                        serde_json::Value::String(bind_tag.clone()),
+                                    );
+                                }
+                            }
+                            item
                         })
                         .collect();
 
@@ -781,9 +840,63 @@ impl MockS3Store {
                     if has_more {
                         resp = resp.with_header("x-s3nomi-next-cursor", format!("sn1:{end}"));
                     }
-                    return resp;
+                    if self.lapsed_natural_expiry {
+                        resp = resp
+                            .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry");
+                    }
+                    return self.apply_pending_notices_header(resp);
                 }
             }
+        }
+
+        // 4a. `/_s3nomi/notices` & `/_s3nomi/notices/{notice_id}/ack` (`38.2`)
+        if req.path == "/_s3nomi/notices" || req.path.starts_with("/_s3nomi/notices/") {
+            if req
+                .header("authorization")
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .is_none()
+            {
+                return MockHttpResponse::s3_error(
+                    403,
+                    "AccessDenied",
+                    "SigV4 Authorization header required for /_s3nomi/notices",
+                );
+            }
+            if req.method == "GET" && req.path == "/_s3nomi/notices" {
+                let body = serde_json::json!({ "notices": self.notices }).to_string();
+                let pending = self.pending_notices_count();
+                return MockHttpResponse::status(200)
+                    .with_header("x-s3nomi-pending-notices", pending.to_string())
+                    .with_json(body);
+            }
+            if req.method == "POST" {
+                if let Some(rest) = req.path.strip_prefix("/_s3nomi/notices/") {
+                    if let Some(raw_id) = rest.strip_suffix("/ack") {
+                        let clean_id = percent_decode(raw_id.trim_matches('/'));
+                        if let Some(notice) =
+                            self.notices.iter_mut().find(|n| n.notice_id == clean_id)
+                        {
+                            notice.acknowledged = true;
+                            let pending = self.pending_notices_count();
+                            let body = serde_json::json!({
+                                "acknowledged": true,
+                                "pending_notices": pending,
+                            })
+                            .to_string();
+                            return MockHttpResponse::status(200)
+                                .with_header("x-s3nomi-pending-notices", pending.to_string())
+                                .with_json(body);
+                        }
+                        return MockHttpResponse::s3_error(
+                            404,
+                            "NotFound",
+                            "Account notice ID not found",
+                        );
+                    }
+                }
+            }
+            return MockHttpResponse::status(405);
         }
 
         // 4b. `/_s3nomi/shares` & `/_s3nomi/shares/{share_id}` (`35.1`)
@@ -923,8 +1036,9 @@ impl MockS3Store {
                             .with_json(r#"{"error":"Invalid all-zero capsule_id_token_b64"}"#);
                     };
                     if self.shares.contains_key(&derived_id) {
-                        return MockHttpResponse::status(409)
-                            .with_json(r#"{"code":"ShareAlreadyExists","message":"Share ID collision"}"#);
+                        return MockHttpResponse::status(409).with_json(
+                            r#"{"code":"ShareAlreadyExists","message":"Share ID collision"}"#,
+                        );
                     }
                     derived_id
                 } else {
@@ -989,8 +1103,9 @@ impl MockS3Store {
                         })
                     })
                     .collect();
-                return MockHttpResponse::status(200)
+                let resp = MockHttpResponse::status(200)
                     .with_json(serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()));
+                return self.apply_pending_notices_header(resp);
             }
 
             if req.method == "DELETE" {
@@ -1012,6 +1127,9 @@ impl MockS3Store {
         let trimmed = req.path.strip_prefix('/').unwrap_or(&req.path);
         if trimmed.is_empty() {
             return MockHttpResponse::status(404);
+        }
+        if self.lapsed_natural_expiry {
+            return Self::lapsed_natural_expiry_response();
         }
         let (raw_bucket, raw_key_opt) = match trimmed.split_once('/') {
             Some((b, k)) if !k.is_empty() => (b, Some(k)),
@@ -1157,7 +1275,96 @@ impl MockS3Store {
                     ));
                 }
                 xml.push_str("</ListBucketResult>");
-                return MockHttpResponse::status(200).with_xml(xml);
+                return self
+                    .apply_pending_notices_header(MockHttpResponse::status(200).with_xml(xml));
+            }
+
+            if req.has_query_flag("versioning") {
+                if req.method == "GET" {
+                    if !self.permissive_unmaterialized_buckets && !self.buckets.contains(&bucket) {
+                        return MockHttpResponse::s3_error(
+                            404,
+                            "NoSuchBucket",
+                            "The specified bucket does not exist",
+                        );
+                    }
+                    let mode = self
+                        .bucket_versioning
+                        .get(&bucket)
+                        .copied()
+                        .unwrap_or(BucketVersioningMode::Unversioned);
+                    return match mode {
+                        BucketVersioningMode::Unversioned => MockHttpResponse::status(200)
+                            .with_xml("<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Suspended</Status></VersioningConfiguration>"),
+                        BucketVersioningMode::EconomicCoalesced => MockHttpResponse::status(200)
+                            .with_header("x-s3nomi-versioning-mode", "economic-coalesced")
+                            .with_xml("<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>"),
+                        BucketVersioningMode::StrictS3 => MockHttpResponse::status(200)
+                            .with_header("x-s3nomi-versioning-mode", "strict-s3")
+                            .with_xml("<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>"),
+                    };
+                }
+                if req.method == "PUT" {
+                    self.buckets.insert(bucket.clone());
+                    let body_str = String::from_utf8_lossy(&req.body);
+                    let parsed_status =
+                        crate::s3_client::xml::parse_bucket_versioning_status_xml(&body_str)
+                            .ok()
+                            .flatten();
+                    match parsed_status.as_deref() {
+                        Some(s) if s.eq_ignore_ascii_case("Suspended") => {
+                            self.bucket_versioning
+                                .insert(bucket, BucketVersioningMode::Unversioned);
+                            return MockHttpResponse::status(200);
+                        }
+                        Some(s) if s.eq_ignore_ascii_case("Enabled") => {
+                            let mode = match req
+                                .header("x-s3nomi-versioning-mode")
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                            {
+                                None => BucketVersioningMode::EconomicCoalesced,
+                                Some(m)
+                                    if m.eq_ignore_ascii_case("economic")
+                                        || m.eq_ignore_ascii_case("economic_coalesced")
+                                        || m.eq_ignore_ascii_case("economic-coalesced")
+                                        || m.eq_ignore_ascii_case("economiccoalesced") =>
+                                {
+                                    BucketVersioningMode::EconomicCoalesced
+                                }
+                                Some(m)
+                                    if m.eq_ignore_ascii_case("strict")
+                                        || m.eq_ignore_ascii_case("strict_s3")
+                                        || m.eq_ignore_ascii_case("strict-s3")
+                                        || m.eq_ignore_ascii_case("stricts3") =>
+                                {
+                                    BucketVersioningMode::StrictS3
+                                }
+                                Some(_) => {
+                                    return MockHttpResponse::s3_error(
+                                        400,
+                                        "InvalidArgument",
+                                        "Unrecognized x-s3nomi-versioning-mode header",
+                                    );
+                                }
+                            };
+                            self.bucket_versioning.insert(bucket, mode);
+                            let mode_hdr = match mode {
+                                BucketVersioningMode::StrictS3 => "strict-s3",
+                                _ => "economic-coalesced",
+                            };
+                            return MockHttpResponse::status(200)
+                                .with_header("x-s3nomi-versioning-mode", mode_hdr);
+                        }
+                        _ => {
+                            return MockHttpResponse::s3_error(
+                                400,
+                                "MalformedXML",
+                                "VersioningConfiguration XML missing valid <Status>",
+                            );
+                        }
+                    }
+                }
             }
 
             // `s3nomi` returns 501 NotImplemented on bucket-level PUT/DELETE (`CreateBucket` / `DeleteBucket`)
@@ -1182,6 +1389,27 @@ impl MockS3Store {
                 && req
                     .header("x-s3nomi-standalone")
                     .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            let s3n_bind = req
+                .header("x-amz-meta-s3n-bind")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| v.to_ascii_lowercase());
+            let mut user_metadata = BTreeMap::new();
+            for (hname, hval) in &req.headers {
+                let lower = hname.to_ascii_lowercase();
+                if lower.starts_with("x-amz-meta-")
+                    && !matches!(
+                        lower.as_str(),
+                        "x-amz-meta-datamap"
+                            | "x-amz-meta-batch-offset"
+                            | "x-amz-meta-file-length"
+                            | "x-amz-meta-s3n-bind"
+                            | "x-amz-meta-standalone"
+                    )
+                {
+                    user_metadata.insert(lower, hval.trim().to_string());
+                }
+            }
             self.multipart_uploads.insert(
                 uid.clone(),
                 MultipartUploadSession {
@@ -1189,6 +1417,8 @@ impl MockS3Store {
                     key: key.clone(),
                     initiated: crate::utc_time::UtcDateTime::now().format_rfc3339_millis(),
                     standalone,
+                    s3n_bind,
+                    user_metadata,
                     parts: BTreeMap::new(),
                 },
             );
@@ -1247,6 +1477,8 @@ impl MockS3Store {
                 let final_etag = obj.etag.clone();
                 let flen = obj.file_length;
                 let standalone_str = if obj.standalone { "true" } else { "false" };
+                let s3n_bind_opt = obj.s3n_bind.clone();
+                let user_meta = obj.user_metadata.clone();
 
                 let xml = format!(
                     "<CompleteMultipartUploadResult><ETag>\"{}\"</ETag></CompleteMultipartUploadResult>",
@@ -1257,6 +1489,12 @@ impl MockS3Store {
                     .with_header("x-amz-meta-file-length", flen.to_string())
                     .with_header("x-amz-meta-standalone", standalone_str)
                     .with_xml(xml);
+                if let Some(bind_tag) = s3n_bind_opt {
+                    resp = resp.with_header("x-amz-meta-s3n-bind", bind_tag);
+                }
+                for (k, v) in user_meta {
+                    resp = resp.with_header(k, v);
+                }
                 if dm != "spooled" {
                     resp = resp.with_header("x-amz-meta-datamap", dm);
                 }
@@ -1272,6 +1510,153 @@ impl MockS3Store {
         // 7. Standard Object routes (`PUT`, `GET`, `HEAD`, `DELETE`)
         match req.method.as_str() {
             "PUT" => {
+                // Enforce S3 conditional PUT preconditions (`If-Match` / `If-None-Match`) (`38.1`)
+                let existing_obj = self.get_object(&bucket, &key).cloned();
+                if let Some(raw_if_none) = req.header("if-none-match") {
+                    let trimmed = raw_if_none.trim();
+                    let conflict = match &existing_obj {
+                        Some(_) if trimmed == "*" => true,
+                        Some(obj) => trimmed != "*" && obj.etag == trimmed.trim_matches('"'),
+                        None => false,
+                    };
+                    if conflict {
+                        return MockHttpResponse::s3_error(
+                            412,
+                            "PreconditionFailed",
+                            "At least one of the pre-conditions you specified did not hold",
+                        );
+                    }
+                }
+                if let Some(raw_if_match) = req.header("if-match") {
+                    let trimmed = raw_if_match.trim();
+                    let matched = match &existing_obj {
+                        None => false,
+                        Some(obj) => trimmed == "*" || obj.etag == trimmed.trim_matches('"'),
+                    };
+                    if !matched {
+                        return MockHttpResponse::s3_error(
+                            412,
+                            "PreconditionFailed",
+                            "At least one of the pre-conditions you specified did not hold",
+                        );
+                    }
+                }
+
+                let extract_user_meta = |r: &RecordedRequest| -> BTreeMap<String, String> {
+                    let mut map = BTreeMap::new();
+                    for (hname, hval) in &r.headers {
+                        let lower = hname.to_ascii_lowercase();
+                        if lower.starts_with("x-amz-meta-")
+                            && !matches!(
+                                lower.as_str(),
+                                "x-amz-meta-datamap"
+                                    | "x-amz-meta-batch-offset"
+                                    | "x-amz-meta-file-length"
+                                    | "x-amz-meta-s3n-bind"
+                                    | "x-amz-meta-standalone"
+                            )
+                        {
+                            map.insert(lower, hval.trim().to_string());
+                        }
+                    }
+                    map
+                };
+                let req_s3n_bind = req
+                    .header("x-amz-meta-s3n-bind")
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| v.to_ascii_lowercase());
+
+                if let Some(copy_source) = req.header("x-amz-copy-source") {
+                    let src_trimmed = copy_source
+                        .trim()
+                        .split('?')
+                        .next()
+                        .unwrap_or("")
+                        .trim_start_matches('/');
+                    let Some((raw_sb, raw_sk)) = src_trimmed.split_once('/') else {
+                        return MockHttpResponse::s3_error(
+                            400,
+                            "InvalidArgument",
+                            "Malformed x-amz-copy-source header",
+                        );
+                    };
+                    let src_bucket = percent_decode(raw_sb.trim());
+                    let src_key = percent_decode(raw_sk.trim_start_matches('/'));
+                    let Some(src_obj) = self.get_object(&src_bucket, &src_key).cloned() else {
+                        return MockHttpResponse::s3_error(
+                            404,
+                            "NoSuchKey",
+                            "The specified copy source key does not exist",
+                        );
+                    };
+
+                    let replace_meta = req
+                        .header("x-amz-metadata-directive")
+                        .is_some_and(|v| v.trim().eq_ignore_ascii_case("REPLACE"));
+
+                    let mut obj = src_obj.clone();
+                    obj.key = key.clone();
+                    if replace_meta {
+                        obj.standalone = !key.ends_with('/')
+                            && (req
+                                .header("x-s3nomi-standalone")
+                                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                                || req
+                                    .header("x-amz-meta-standalone")
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("true")));
+                        obj.s3n_bind = req_s3n_bind;
+                        obj.user_metadata = extract_user_meta(req);
+                    } else {
+                        if let Some(bind) = req_s3n_bind {
+                            obj.s3n_bind = Some(bind);
+                        }
+                        if req
+                            .header("x-s3nomi-standalone")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                            || req
+                                .header("x-amz-meta-standalone")
+                                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                        {
+                            obj.standalone = !key.ends_with('/');
+                        }
+                    }
+
+                    let etag = obj.etag.clone();
+                    let flen = obj.file_length;
+                    let batch_offset = obj.batch_offset;
+                    let standalone_str = if obj.standalone && batch_offset == 0 {
+                        "true"
+                    } else {
+                        "false"
+                    };
+                    let dm = obj.datamap.clone();
+                    let s3n_bind_opt = obj.s3n_bind.clone();
+                    let user_meta = obj.user_metadata.clone();
+                    self.put_object_record(bucket, obj);
+
+                    let xml = format!(
+                        "<CopyObjectResult><ETag>\"{}\"</ETag></CopyObjectResult>",
+                        xml_escape(&etag)
+                    );
+                    let mut resp = MockHttpResponse::status(200)
+                        .with_header("ETag", format!("\"{etag}\""))
+                        .with_header("x-amz-meta-batch-offset", batch_offset.to_string())
+                        .with_header("x-amz-meta-file-length", flen.to_string())
+                        .with_header("x-amz-meta-standalone", standalone_str)
+                        .with_xml(xml);
+                    if let Some(bind_tag) = s3n_bind_opt {
+                        resp = resp.with_header("x-amz-meta-s3n-bind", bind_tag);
+                    }
+                    for (k, v) in user_meta {
+                        resp = resp.with_header(k, v);
+                    }
+                    if dm != "spooled" && !dm.is_empty() {
+                        resp = resp.with_header("x-amz-meta-datamap", dm);
+                    }
+                    return resp;
+                }
+
                 let is_folder_marker = key.ends_with('/')
                     || req
                         .header("x-amz-meta-x-amz-key")
@@ -1293,15 +1678,25 @@ impl MockS3Store {
                 };
                 let mut obj = StoredMockObject::new(key, req.body.clone(), dm.clone());
                 obj.standalone = is_standalone;
+                obj.s3n_bind = if is_folder_marker { None } else { req_s3n_bind };
+                obj.user_metadata = extract_user_meta(req);
                 let etag = obj.etag.clone();
                 let flen = obj.file_length;
                 let standalone_str = if is_standalone { "true" } else { "false" };
+                let s3n_bind_opt = obj.s3n_bind.clone();
+                let user_meta = obj.user_metadata.clone();
                 self.put_object_record(bucket, obj);
                 let mut resp = MockHttpResponse::status(200)
                     .with_header("ETag", format!("\"{etag}\""))
                     .with_header("x-amz-meta-batch-offset", "0")
                     .with_header("x-amz-meta-file-length", flen.to_string())
                     .with_header("x-amz-meta-standalone", standalone_str);
+                if let Some(bind_tag) = s3n_bind_opt {
+                    resp = resp.with_header("x-amz-meta-s3n-bind", bind_tag);
+                }
+                for (k, v) in user_meta {
+                    resp = resp.with_header(k, v);
+                }
                 if dm != "spooled" {
                     resp = resp.with_header("x-amz-meta-datamap", dm);
                 }
@@ -1322,10 +1717,16 @@ impl MockS3Store {
                     .with_header("x-amz-meta-file-length", obj.file_length.to_string())
                     .with_header("x-amz-meta-standalone", standalone_str)
                     .with_declared_content_length(obj.bytes.len() as u64);
+                if let Some(ref bind_tag) = obj.s3n_bind {
+                    resp = resp.with_header("x-amz-meta-s3n-bind", bind_tag.clone());
+                }
+                for (k, v) in &obj.user_metadata {
+                    resp = resp.with_header(k.clone(), v.clone());
+                }
                 if obj.datamap != "spooled" && !obj.datamap.is_empty() {
                     resp = resp.with_header("x-amz-meta-datamap", obj.datamap.clone());
                 }
-                resp
+                self.apply_pending_notices_header(resp)
             }
             "GET" => {
                 if !self.permissive_unmaterialized_buckets && !self.buckets.contains(&bucket) {
@@ -1385,6 +1786,10 @@ impl MockS3Store {
                                         format!("bytes {start}-{end_incl}/{}", obj.bytes.len()),
                                     )
                                     .with_body(slice);
+                                if let Some(ref bind_tag) = obj.s3n_bind {
+                                    resp =
+                                        resp.with_header("x-amz-meta-s3n-bind", bind_tag.clone());
+                                }
                                 if obj.datamap != "spooled" && !obj.datamap.is_empty() {
                                     resp =
                                         resp.with_header("x-amz-meta-datamap", obj.datamap.clone());
@@ -1394,12 +1799,24 @@ impl MockS3Store {
                         }
                     }
                 }
+                let standalone_str = if obj.standalone && obj.batch_offset == 0 {
+                    "true"
+                } else {
+                    "false"
+                };
                 let mut resp = MockHttpResponse::status(200)
                     .with_header("ETag", format!("\"{}\"", obj.etag))
                     .with_header("Content-Type", "application/octet-stream")
                     .with_header("x-amz-meta-batch-offset", obj.batch_offset.to_string())
                     .with_header("x-amz-meta-file-length", obj.file_length.to_string())
+                    .with_header("x-amz-meta-standalone", standalone_str)
                     .with_body(obj.bytes);
+                if let Some(ref bind_tag) = obj.s3n_bind {
+                    resp = resp.with_header("x-amz-meta-s3n-bind", bind_tag.clone());
+                }
+                for (k, v) in &obj.user_metadata {
+                    resp = resp.with_header(k.clone(), v.clone());
+                }
                 if obj.datamap != "spooled" && !obj.datamap.is_empty() {
                     resp = resp.with_header("x-amz-meta-datamap", obj.datamap);
                 }
@@ -1669,6 +2086,14 @@ impl TestS3Server {
 
     pub fn aborted_upload_ids(&self) -> Vec<String> {
         self.with_store(|s| s.aborted_upload_ids.clone())
+    }
+
+    pub fn set_lapsed_natural_expiry(&self, lapsed: bool) {
+        self.with_store(|s| s.set_lapsed_natural_expiry(lapsed));
+    }
+
+    pub fn add_notice(&self, notice: AccountNoticeItem) {
+        self.with_store(|s| s.add_notice(notice));
     }
 
     pub fn shutdown(&mut self) {

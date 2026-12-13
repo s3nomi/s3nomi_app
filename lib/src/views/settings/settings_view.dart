@@ -58,6 +58,10 @@ class _SettingsViewState extends State<SettingsView> {
   late AppLanguagePreference _currentLanguagePref;
   late bool _currentFastMode;
   late bool _allowEnterpriseOsRoots;
+  late bool _privacyProxyRead;
+  BucketVersioningMode _bucketVersioningMode = BucketVersioningMode.unversioned;
+  bool _isUpdatingBucketVersioning = false;
+  String _trackedBucket = '';
   final TextEditingController _customOobSeedsController =
       TextEditingController();
   int _sessionEpoch = 0;
@@ -85,6 +89,14 @@ class _SettingsViewState extends State<SettingsView> {
     _allowEnterpriseOsRoots = widget.session.isDisposed
         ? false
         : widget.session.allowEnterpriseOsRoots();
+    _privacyProxyRead = widget.session.isDisposed
+        ? false
+        : widget.session.privacyProxyRead();
+    _bucketVersioningMode = BucketVersioningMode.unversioned;
+    _isUpdatingBucketVersioning = false;
+    _trackedBucket = widget.session.isDisposed
+        ? ''
+        : widget.session.currentBucket().trim();
     try {
       _customOobSeedsController.text = widget.session
           .getCustomOobBootstrapSeeds()
@@ -118,14 +130,32 @@ class _SettingsViewState extends State<SettingsView> {
       if (_allowEnterpriseOsRoots != latestEnterpriseRoots) {
         _allowEnterpriseOsRoots = latestEnterpriseRoots;
       }
+      final latestPrivacyProxy = widget.session.isDisposed
+          ? false
+          : widget.session.privacyProxyRead();
+      if (_privacyProxyRead != latestPrivacyProxy) {
+        _privacyProxyRead = latestPrivacyProxy;
+      }
+      final latestBucket = widget.session.isDisposed
+          ? ''
+          : widget.session.currentBucket().trim();
+      if (_trackedBucket != latestBucket) {
+        _trackedBucket = latestBucket;
+        _sessionEpoch++;
+        _bucketVersioningMode = BucketVersioningMode.unversioned;
+        _isUpdatingBucketVersioning = false;
+        unawaited(_refreshGatewayTelemetry());
+      }
     }
   }
 
   Future<void> _refreshGatewayTelemetry() async {
+    final targetSession = widget.session;
+    final opEpoch = _sessionEpoch;
     try {
-      final targetSession = widget.session;
-      final opEpoch = _sessionEpoch;
-      if (targetSession.isDisposed || !targetSession.isGatewaySessionActive()) {
+      if (targetSession.isDisposed ||
+          !targetSession.isGatewaySessionActive() ||
+          targetSession.isOobRecoveryOnly()) {
         return;
       }
       final cfg = targetSession.getConfig();
@@ -138,7 +168,32 @@ class _SettingsViewState extends State<SettingsView> {
           preSecretKey.trim().isEmpty) {
         return;
       }
-      final snapshot = await targetSession.fetchGatewayMetadata();
+      final activeBucket = targetSession.currentBucket().trim();
+      final snapshotFuture = targetSession.fetchGatewayMetadata();
+      Object? lapsedVersioningErr;
+      final versioningFuture = activeBucket.isNotEmpty
+          ? targetSession
+                .getActiveBucketVersioning()
+                .then<BucketVersioningMode?>(
+                  (m) => m,
+                  onError: (Object err) {
+                    final code = S3nomiErrorFormatter.codeOf(err);
+                    if (code == S3nomiErrorCode.notFound) {
+                      return BucketVersioningMode.unversioned;
+                    }
+                    if (code ==
+                        S3nomiErrorCode.subscriptionLapsedNaturalExpiry) {
+                      lapsedVersioningErr = err;
+                    }
+                    return null;
+                  },
+                )
+          : Future<BucketVersioningMode?>.value(null);
+      final snapshot = await snapshotFuture;
+      final fetchedVersioning = await versioningFuture;
+      if (lapsedVersioningErr != null) {
+        throw lapsedVersioningErr!;
+      }
       if (!mounted ||
           _sessionEpoch != opEpoch ||
           !identical(widget.session, targetSession) ||
@@ -153,13 +208,35 @@ class _SettingsViewState extends State<SettingsView> {
           postCfg.secretKey != preSecretKey) {
         return;
       }
+      final sameBucket = targetSession.currentBucket().trim() == activeBucket;
       targetSession.applyGatewaySnapshot(snapshot: snapshot);
       final nowUtc = DateTime.now().toUtc();
       setState(() {
         _syncedUtcMonthKey = nowUtc.year * 12 + nowUtc.month;
+        if (sameBucket && fetchedVersioning != null) {
+          _bucketVersioningMode = fetchedVersioning;
+        }
       });
-    } catch (_) {
-      // Telemetry refresh in settings is best-effort; retain cached quota on failure.
+    } catch (e) {
+      if (S3nomiErrorFormatter.codeOf(e) ==
+              S3nomiErrorCode.subscriptionLapsedNaturalExpiry &&
+          mounted &&
+          _sessionEpoch == opEpoch &&
+          identical(widget.session, targetSession) &&
+          !targetSession.isDisposed) {
+        final formatted = S3nomiErrorFormatter.format(e, context.l10n);
+        AppAccessibility.announce(context, formatted);
+        ScaffoldMessenger.maybeOf(context)
+          ?..removeCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(formatted),
+              backgroundColor: Colors.red.shade800,
+            ),
+          );
+        setState(() {});
+      }
+      // Other telemetry refresh failures in settings are best-effort; retain cached quota.
     }
   }
 
@@ -338,6 +415,98 @@ class _SettingsViewState extends State<SettingsView> {
           : l10n.enterpriseOsRootsDisabledAnnouncement,
     );
     widget.onThemeChanged?.call();
+  }
+
+  void _togglePrivacyProxyRead(bool enabled) {
+    if (widget.session.isDisposed) return;
+    final l10n = context.l10n;
+    setState(() {
+      _privacyProxyRead = enabled;
+    });
+    widget.session.setPrivacyProxyRead(enabled: enabled);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(
+        widget.session,
+      ),
+    );
+    AppAccessibility.announce(
+      context,
+      enabled
+          ? l10n.privacyProxyReadEnabledAnnouncement
+          : l10n.privacyProxyReadDisabledAnnouncement,
+    );
+    widget.onThemeChanged?.call();
+  }
+
+  static String _localizedVersioningLabel(
+    AppLocalizations l10n,
+    BucketVersioningMode mode,
+  ) {
+    return switch (mode) {
+      BucketVersioningMode.unversioned => l10n.versioningModeUnversionedTitle,
+      BucketVersioningMode.economicCoalesced =>
+        l10n.versioningModeEconomicCoalescedTitle,
+      BucketVersioningMode.strictS3 => l10n.versioningModeStrictS3Title,
+    };
+  }
+
+  Future<void> _selectBucketVersioningMode(BucketVersioningMode mode) async {
+    final targetSession = widget.session;
+    if (!mounted ||
+        _isUpdatingBucketVersioning ||
+        targetSession.isDisposed ||
+        !targetSession.isGatewaySessionActive() ||
+        targetSession.isOobRecoveryOnly()) {
+      return;
+    }
+    final activeBucket = targetSession.currentBucket().trim();
+    if (activeBucket.isEmpty) {
+      return;
+    }
+    final opEpoch = _sessionEpoch;
+    bool isStillValidContext() =>
+        mounted &&
+        _sessionEpoch == opEpoch &&
+        identical(widget.session, targetSession) &&
+        !targetSession.isDisposed &&
+        targetSession.currentBucket().trim() == activeBucket;
+    setState(() {
+      _isUpdatingBucketVersioning = true;
+    });
+    try {
+      final updated = await targetSession.setActiveBucketVersioning(mode: mode);
+      if (!mounted || !isStillValidContext()) {
+        return;
+      }
+      setState(() {
+        _bucketVersioningMode = updated;
+      });
+      final l10n = context.l10n;
+      AppAccessibility.announce(
+        context,
+        l10n.bucketVersioningUpdatedAnnouncement(
+          _localizedVersioningLabel(l10n, updated),
+        ),
+      );
+    } catch (e) {
+      if (!mounted || !isStillValidContext()) return;
+      final formatted = S3nomiErrorFormatter.format(e, context.l10n);
+      AppAccessibility.announce(context, formatted);
+      ScaffoldMessenger.maybeOf(context)
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(formatted),
+            backgroundColor: Colors.red.shade800,
+          ),
+        );
+    } finally {
+      if (mounted && isStillValidContext()) {
+        setState(() {
+          _isUpdatingBucketVersioning = false;
+        });
+      }
+    }
   }
 
   Future<void> _handleSettingsLockVault() async {
@@ -614,6 +783,24 @@ class _SettingsViewState extends State<SettingsView> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final currentBucket = widget.session.isDisposed
+        ? ''
+        : widget.session.currentBucket().trim();
+    if (currentBucket != _trackedBucket) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.session.isDisposed) return;
+        final latestBucket = widget.session.currentBucket().trim();
+        if (_trackedBucket != latestBucket) {
+          setState(() {
+            _trackedBucket = latestBucket;
+            _sessionEpoch++;
+            _bucketVersioningMode = BucketVersioningMode.unversioned;
+            _isUpdatingBucketVersioning = false;
+          });
+          unawaited(_refreshGatewayTelemetry());
+        }
+      });
+    }
     final active = widget.session.activeDesignSystem(
       osName: defaultTargetPlatform.name,
     );
@@ -705,6 +892,17 @@ class _SettingsViewState extends State<SettingsView> {
               SettingsVaultSecuritySection(
                 currentFastMode: _currentFastMode,
                 allowEnterpriseOsRoots: _allowEnterpriseOsRoots,
+                privacyProxyRead: _privacyProxyRead,
+                latestCommitDisposition: widget.session.isDisposed
+                    ? null
+                    : widget.session.latestCommitVerificationDisposition(),
+                bucketVersioningMode: _bucketVersioningMode,
+                isBucketVersioningEnabled:
+                    !widget.session.isDisposed &&
+                    widget.session.isGatewaySessionActive() &&
+                    !widget.session.isOobRecoveryOnly() &&
+                    widget.session.currentBucket().trim().isNotEmpty,
+                isUpdatingBucketVersioning: _isUpdatingBucketVersioning,
                 hasVaultKey:
                     !widget.session.isDisposed && widget.session.hasVaultKey(),
                 canExportSealedManifest:
@@ -720,6 +918,9 @@ class _SettingsViewState extends State<SettingsView> {
                 customBootstrapController: _customOobSeedsController,
                 onFastModeChanged: _toggleFastMode,
                 onAllowEnterpriseOsRootsChanged: _toggleAllowEnterpriseOsRoots,
+                onPrivacyProxyReadChanged: _togglePrivacyProxyRead,
+                onBucketVersioningModeChanged: (mode) =>
+                    unawaited(_selectBucketVersioningMode(mode)),
                 onLockVault: _handleSettingsLockVault,
                 onForgetCredentials: _handleSettingsForgetCredentials,
                 onExportSealedManifest: () => unawaited(

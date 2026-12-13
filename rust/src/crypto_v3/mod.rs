@@ -10,13 +10,17 @@ pub mod canary;
 pub mod entropy;
 pub mod header;
 pub mod kdf;
+pub mod object_bind;
 pub mod stream_aead;
+pub mod vault_epoch;
 
 pub use canary::*;
 pub use entropy::*;
 pub use header::*;
 pub use kdf::*;
+pub use object_bind::*;
 pub use stream_aead::*;
+pub use vault_epoch::*;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod proptests;

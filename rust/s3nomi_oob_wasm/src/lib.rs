@@ -57,9 +57,10 @@ mod tests {
     };
     use crate::reader::{
         open_oob_range_reader_with_fetcher, parse_autonomi_datamap_uri,
-        read_oob_wire_range_with_fetcher, CancelSignal, LocalBoxFuture, NoCancel,
-        OobSidecarRegistry, OobWasmRetryPolicy, OpenOobRangeReaderSpec, WasmChunkFetcher,
-        MAX_WASM_SINGLE_RANGE_READ_BYTES, OOB_WASM_CONTAINER_CACHE_CHUNKS,
+        read_oob_wire_range_with_fetcher, verify_committed_datamap_spot_check_with_fetcher,
+        CancelSignal, LocalBoxFuture, NoCancel, OobSidecarRegistry, OobWasmRetryPolicy,
+        OpenOobRangeReaderSpec, WasmChunkFetcher, MAX_WASM_SINGLE_RANGE_READ_BYTES,
+        OOB_WASM_CONTAINER_CACHE_CHUNKS,
     };
     use crate::seeds::{parse_custom_webrtc_seeds, resolve_effective_webrtc_seeds};
     use bytes::Bytes;
@@ -168,6 +169,10 @@ mod tests {
             "objectTooLargeForBuffer"
         );
         assert_eq!(OobWasmErrorCode::Cancelled.as_wire_tag(), "cancelled");
+        assert_eq!(
+            OobWasmErrorCode::ServerFakeCommitDetected.as_wire_tag(),
+            "serverFakeCommitDetected"
+        );
 
         let scrubbed = redact_oob_diagnostic(
             "bad coord autonomi://{\"infos\":[{\"src_hash\":\"deadbeef\"}]} in open",
@@ -595,7 +600,8 @@ mod tests {
             assert!(child_dm.is_child(), "expected real shrunk child DataMap");
             let root_dm = unwrap_datamap_in_memory(child_dm.clone(), &fetcher);
             let root_index = DataMapIndex::new(&root_dm).expect("root index");
-            let root_digest = compute_datamap_root_blake3_from_index(&root_index, wire.len() as u64);
+            let root_digest =
+                compute_datamap_root_blake3_from_index(&root_index, wire.len() as u64);
 
             let dm_uri = format!("autonomi://{}", serde_json::to_string(&child_dm).unwrap());
             let mut key_z = Zeroizing::new([0u8; 32]);
@@ -908,9 +914,8 @@ mod tests {
             .split_once("/webrtc-direct/")
             .expect("bundled seed must have /webrtc-direct/ suffix")
             .1;
-        let make_maddr = |proto: &str, host: &str| {
-            format!("/{proto}/{host}/udp/443/webrtc-direct/{suffix}")
-        };
+        let make_maddr =
+            |proto: &str, host: &str| format!("/{proto}/{host}/udp/443/webrtc-direct/{suffix}");
 
         for bad_v4 in [
             "10.0.0.1",
@@ -923,8 +928,8 @@ mod tests {
             "0.0.0.0",
             "224.0.0.1",
         ] {
-            let err = validate_share_webrtc_peer_multiaddr(&make_maddr("ip4", bad_v4))
-                .expect_err(bad_v4);
+            let err =
+                validate_share_webrtc_peer_multiaddr(&make_maddr("ip4", bad_v4)).expect_err(bad_v4);
             assert_eq!(err.code, OobWasmErrorCode::InvalidEndpoint, "{bad_v4}");
         }
 
@@ -941,8 +946,8 @@ mod tests {
             "64:ff9b:1::127.0.0.1",
             "2002:0a00:0001::1",
         ] {
-            let err = validate_share_webrtc_peer_multiaddr(&make_maddr("ip6", bad_v6))
-                .expect_err(bad_v6);
+            let err =
+                validate_share_webrtc_peer_multiaddr(&make_maddr("ip6", bad_v6)).expect_err(bad_v6);
             assert_eq!(err.code, OobWasmErrorCode::InvalidEndpoint, "{bad_v6}");
             let ice_err = validate_share_ice_or_sdp(&format!(
                 "candidate:1 1 UDP 2122252543 {bad_v6} 54321 typ host"
@@ -955,14 +960,11 @@ mod tests {
             validate_share_ice_or_sdp("candidate:1 1 UDP 1234 99757c4b.local 54321 typ host")
                 .is_err()
         );
+        assert!(validate_share_webrtc_peer_multiaddr(&make_maddr("ip4", "198.51.100.25")).is_ok());
+        assert!(validate_share_webrtc_peer_multiaddr(&make_maddr("ip4", "1.1.1.1")).is_ok());
         assert!(
-            validate_share_webrtc_peer_multiaddr(&make_maddr("ip4", "198.51.100.25")).is_ok()
-        );
-        assert!(
-            validate_share_webrtc_peer_multiaddr(&make_maddr("ip4", "1.1.1.1")).is_ok()
-        );
-        assert!(
-            validate_share_webrtc_peer_multiaddr(&make_maddr("ip6", "2606:4700:4700::1111")).is_ok()
+            validate_share_webrtc_peer_multiaddr(&make_maddr("ip6", "2606:4700:4700::1111"))
+                .is_ok()
         );
     }
 
@@ -970,8 +972,8 @@ mod tests {
         use super::*;
         use crate::seeds::validate_public_unicast_ip;
         use crate::share_capsule::{
-            compute_datamap_root_blake3_from_index, seal_share_capsule_v1,
-            unseal_share_capsule_v1, SharePayloadMode,
+            compute_datamap_root_blake3_from_index, seal_share_capsule_v1, unseal_share_capsule_v1,
+            SharePayloadMode,
         };
         use proptest::prelude::*;
         use self_encryption::DataMapIndex;
@@ -1093,5 +1095,91 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn verify_committed_datamap_spot_check_wasm_passes_valid_and_rejects_fake_or_corrupt_chunks() {
+        use crate::error::OobWasmErrorCode;
+
+        futures::executor::block_on(async {
+            let raw = make_pattern_bytes(48 * 1024);
+            let (dm, mut base) = InMemoryFetcher::from_payload(&raw);
+            let dm_uri = format!(
+                "autonomi://{}",
+                serde_json::to_string(&dm).expect("serialize datamap")
+            );
+            let policy = OobWasmRetryPolicy::default();
+
+            let addr = verify_committed_datamap_spot_check_with_fetcher(
+                &dm_uri,
+                0,
+                raw.len() as u64,
+                0x1234_5678_9abc_def0,
+                &base,
+                &policy,
+                &NoCancel,
+            )
+            .await
+            .expect("valid wasm spot check");
+            assert!(dm.infos().iter().any(|i| i.dst_hash.0 == addr));
+            assert_eq!(base.fetch_count(), 1);
+
+            let fake_err = verify_committed_datamap_spot_check_with_fetcher(
+                "autonomi://{\"infos\":[]}",
+                0,
+                100,
+                1,
+                &base,
+                &policy,
+                &NoCancel,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(fake_err.code, OobWasmErrorCode::ServerFakeCommitDetected);
+
+            struct UdpBlockedFetcher;
+            impl WasmChunkFetcher for UdpBlockedFetcher {
+                fn fetch_chunk(
+                    &self,
+                    _addr: [u8; 32],
+                ) -> LocalBoxFuture<'_, Result<Option<Bytes>, OobWasmError>> {
+                    async { Err(OobWasmError::udp_blocked("webrtc ice failed")) }.boxed_local()
+                }
+                fn sleep_ms(&self, _ms: u32) -> LocalBoxFuture<'_, ()> {
+                    async {}.boxed_local()
+                }
+                fn evict_raw_chunk(&self, _addr: &[u8; 32]) {}
+            }
+            let udp_err = verify_committed_datamap_spot_check_with_fetcher(
+                &dm_uri,
+                0,
+                raw.len() as u64,
+                1,
+                &UdpBlockedFetcher,
+                &policy,
+                &NoCancel,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(udp_err.code, OobWasmErrorCode::OutOfBandUdpBlocked);
+
+            if let Some(buf) = base.chunks.get_mut(&addr) {
+                let mut tampered = buf.to_vec();
+                tampered[0] ^= 0xAA;
+                *buf = Bytes::from(tampered);
+            }
+            let corrupt_err = verify_committed_datamap_spot_check_with_fetcher(
+                &dm_uri,
+                0,
+                raw.len() as u64,
+                0x1234_5678_9abc_def0,
+                &base,
+                &policy,
+                &NoCancel,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(corrupt_err.code, OobWasmErrorCode::ServerFakeCommitDetected);
+        });
     }
 }

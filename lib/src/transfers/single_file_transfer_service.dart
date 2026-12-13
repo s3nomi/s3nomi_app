@@ -12,6 +12,7 @@ import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
+import '../utils/app_persistence.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
@@ -65,6 +66,14 @@ Future<ObjectMetadata> streamUploadSlicesWithOptions({
         if (meta == null) {
           throw StateError('Empty streaming upload did not return metadata');
         }
+        if (kIsWeb && s3IsCommittedDatamap(meta.dataMap)) {
+          await verifyCommittedDatamapSpotCheckOnWeb(
+            session: session,
+            datamapJson: meta.dataMap,
+            batchOffset: meta.batchOffset.toInt(),
+            fileLength: meta.fileLength.toInt(),
+          );
+        }
         return meta;
       }
 
@@ -96,6 +105,14 @@ Future<ObjectMetadata> streamUploadSlicesWithOptions({
             if (meta == null) {
               throw StateError(
                 'Final streaming upload chunk returned null metadata',
+              );
+            }
+            if (kIsWeb && s3IsCommittedDatamap(meta.dataMap)) {
+              await verifyCommittedDatamapSpotCheckOnWeb(
+                session: session,
+                datamapJson: meta.dataMap,
+                batchOffset: meta.batchOffset.toInt(),
+                fileLength: meta.fileLength.toInt(),
               );
             }
             return meta;
@@ -231,38 +248,129 @@ class SingleFileTransferService {
     }
   }
 
+  Future<void> _advanceAndPersistVaultEpoch(
+    S3NomiSession session,
+    String bucket,
+  ) async {
+    if (session.isDisposed ||
+        !session.isGatewaySessionActive() ||
+        session.isOobRecoveryOnly() ||
+        bucket.trim().isEmpty) {
+      return;
+    }
+    await session.advanceActiveBucketVaultEpoch(bucket: bucket);
+    unawaited(AppPersistenceService.instance.persistVaultEpochState());
+  }
+
+  void _syncWorkerUploadToParentSession({
+    required S3NomiSession parentSession,
+    required S3NomiSession workerSession,
+    required ObjectMetadata item,
+    required String? bucket,
+  }) {
+    if (identical(parentSession, workerSession) || parentSession.isDisposed) {
+      return;
+    }
+    final resolvedBucket = bucket ?? parentSession.currentBucket();
+    parentSession.addObject(item: item, bucket: resolvedBucket);
+    if (!workerSession.isDisposed) {
+      final disp = workerSession.latestCommitVerificationDisposition();
+      if (disp != null) {
+        parentSession.recordWebCommitVerificationDisposition(disposition: disp);
+      }
+    }
+  }
+
+  void _releaseScopedUploadSession(
+    ({S3NomiSession session, bool ownsSession})? scoped,
+    String? groupId,
+  ) {
+    if (scoped == null || !scoped.ownsSession) return;
+    if (!scoped.session.isDisposed) {
+      scoped.session.dispose();
+    }
+    if (groupId != null && RustLib.instance.initialized) {
+      try {
+        S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
+      } catch (_) {}
+    }
+  }
+
   Future<ObjectMetadata> uploadBytes(
     String targetKey,
     Uint8List rawBytes, {
     bool? isSync,
     bool allowLinkSharing = false,
     String? bucket,
-  }) {
+    bool advanceVaultEpoch = true,
+    S3NomiSession? sessionOverride,
+  }) async {
     validateObjectKey(key: targetKey);
-    final session = host.session;
-    return controller.runWithBackgroundKeepalive(() {
-      if (allowLinkSharing) {
-        return session.uploadObjectWithOptions(
-          key: targetKey,
-          rawBytes: rawBytes,
-          isSync: true,
-          standalone: true,
-          bucket: bucket,
+    final parentSession = host.session;
+    final resolvedBucket = bucket ?? parentSession.currentBucket();
+    String? localGroupId;
+    ({S3NomiSession session, bool ownsSession})? localScoped;
+    final S3NomiSession opSession;
+    if (sessionOverride != null) {
+      opSession = sessionOverride;
+    } else {
+      localGroupId = nextTransferGroupId('single_bytes');
+      localScoped = deriveScopedSessionOrBorrow(
+        parentSession,
+        transferGroupId: localGroupId,
+        bucket: resolvedBucket,
+      );
+      opSession = localScoped.session;
+    }
+    try {
+      final meta = await controller.runWithBackgroundKeepalive(() {
+        if (allowLinkSharing) {
+          return opSession.uploadObjectWithOptions(
+            key: targetKey,
+            rawBytes: rawBytes,
+            isSync: true,
+            standalone: true,
+            bucket: bucket,
+          );
+        }
+        return isSync != null
+            ? opSession.uploadObjectMode(
+                key: targetKey,
+                rawBytes: rawBytes,
+                isSync: isSync,
+                bucket: bucket,
+              )
+            : opSession.uploadObject(
+                key: targetKey,
+                rawBytes: rawBytes,
+                bucket: bucket,
+              );
+      }, reason: 'upload_bytes');
+      _syncWorkerUploadToParentSession(
+        parentSession: parentSession,
+        workerSession: opSession,
+        item: meta,
+        bucket: resolvedBucket,
+      );
+      if (kIsWeb && s3IsCommittedDatamap(meta.dataMap)) {
+        await verifyCommittedDatamapSpotCheckOnWeb(
+          session: parentSession,
+          datamapJson: meta.dataMap,
+          batchOffset: meta.batchOffset.toInt(),
+          fileLength: meta.fileLength.toInt(),
         );
       }
-      return isSync != null
-          ? session.uploadObjectMode(
-              key: targetKey,
-              rawBytes: rawBytes,
-              isSync: isSync,
-              bucket: bucket,
-            )
-          : session.uploadObject(
-              key: targetKey,
-              rawBytes: rawBytes,
-              bucket: bucket,
-            );
-    }, reason: 'upload_bytes');
+      if (advanceVaultEpoch) {
+        if (!identical(parentSession, opSession)) {
+          await _advanceAndPersistVaultEpoch(parentSession, resolvedBucket);
+        } else {
+          unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        }
+      }
+      return meta;
+    } finally {
+      _releaseScopedUploadSession(localScoped, localGroupId);
+    }
   }
 
   Future<ObjectMetadata> uploadFile(
@@ -271,6 +379,8 @@ class SingleFileTransferService {
     bool? isSync,
     bool allowLinkSharing = false,
     String? bucket,
+    bool advanceVaultEpoch = true,
+    S3NomiSession? sessionOverride,
   }) async {
     validateObjectKey(key: targetKey);
     if (kIsWeb) {
@@ -282,35 +392,70 @@ class SingleFileTransferService {
           isSync: isSync,
           allowLinkSharing: allowLinkSharing,
           bucket: bucket,
+          advanceVaultEpoch: advanceVaultEpoch,
+          sessionOverride: sessionOverride,
         );
       } finally {
         rawBytes.fillRange(0, rawBytes.length, 0);
       }
     }
-    final session = host.session;
-    return controller.runWithBackgroundKeepalive(() {
-      if (allowLinkSharing) {
-        return session.uploadFileFromPathWithOptions(
-          key: targetKey,
-          filePath: filePath,
-          isSync: true,
-          standalone: true,
-          bucket: bucket,
-        );
+    final parentSession = host.session;
+    final resolvedBucket = bucket ?? parentSession.currentBucket();
+    String? localGroupId;
+    ({S3NomiSession session, bool ownsSession})? localScoped;
+    final S3NomiSession opSession;
+    if (sessionOverride != null) {
+      opSession = sessionOverride;
+    } else {
+      localGroupId = nextTransferGroupId('single_file');
+      localScoped = deriveScopedSessionOrBorrow(
+        parentSession,
+        transferGroupId: localGroupId,
+        bucket: resolvedBucket,
+      );
+      opSession = localScoped.session;
+    }
+    try {
+      final meta = await controller.runWithBackgroundKeepalive(() {
+        if (allowLinkSharing) {
+          return opSession.uploadFileFromPathWithOptions(
+            key: targetKey,
+            filePath: filePath,
+            isSync: true,
+            standalone: true,
+            bucket: bucket,
+          );
+        }
+        return isSync != null
+            ? opSession.uploadFileFromPathMode(
+                key: targetKey,
+                filePath: filePath,
+                isSync: isSync,
+                bucket: bucket,
+              )
+            : opSession.uploadFileFromPath(
+                key: targetKey,
+                filePath: filePath,
+                bucket: bucket,
+              );
+      }, reason: 'upload_file');
+      _syncWorkerUploadToParentSession(
+        parentSession: parentSession,
+        workerSession: opSession,
+        item: meta,
+        bucket: resolvedBucket,
+      );
+      if (advanceVaultEpoch) {
+        if (!identical(parentSession, opSession)) {
+          await _advanceAndPersistVaultEpoch(parentSession, resolvedBucket);
+        } else {
+          unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        }
       }
-      return isSync != null
-          ? session.uploadFileFromPathMode(
-              key: targetKey,
-              filePath: filePath,
-              isSync: isSync,
-              bucket: bucket,
-            )
-          : session.uploadFileFromPath(
-              key: targetKey,
-              filePath: filePath,
-              bucket: bucket,
-            );
-    }, reason: 'upload_file');
+      return meta;
+    } finally {
+      _releaseScopedUploadSession(localScoped, localGroupId);
+    }
   }
 
   void _finishPickedFilesFeedback(
@@ -364,9 +509,21 @@ class SingleFileTransferService {
     List<String?> pickedPaths = const <String?>[];
     bool hadPickedFiles = false;
     bool cancelled = false;
+    String? batchGroupId;
+    ({S3NomiSession session, bool ownsSession})? batchScoped;
     void cancelPickUpload() {
       if (cancelled) return;
       cancelled = true;
+      final activeGroupId = batchGroupId;
+      final activeScoped = batchScoped;
+      if (activeScoped != null &&
+          activeScoped.ownsSession &&
+          activeGroupId != null &&
+          RustLib.instance.initialized) {
+        try {
+          S3NomiSession.cancelTransferGroup(transferGroupId: activeGroupId);
+        } catch (_) {}
+      }
       if (!session.isDisposed) {
         if (initialBucket.trim().isNotEmpty && RustLib.instance.initialized) {
           session.cancelBucketTransfers(bucket: initialBucket);
@@ -385,6 +542,13 @@ class SingleFileTransferService {
             !host.isSameBucketSession(initialBucket, initialBucketGen)) {
           return;
         }
+        batchGroupId = nextTransferGroupId('pick_web');
+        batchScoped = deriveScopedSessionOrBorrow(
+          session,
+          transferGroupId: batchGroupId,
+          bucket: initialBucket,
+        );
+        final opSession = batchScoped.session;
         controller.registerCancel(cancelPickUpload);
         try {
           await controller.runWithBackgroundKeepalive(() async {
@@ -394,9 +558,10 @@ class SingleFileTransferService {
                   !host.isSameBucketSession(initialBucket, initialBucketGen)) {
                 break;
               }
+              final ObjectMetadata meta;
               if (allowLinkSharing) {
-                await streamUploadSlicesWithOptions(
-                  session: session,
+                meta = await streamUploadSlicesWithOptions(
+                  session: opSession,
                   getLength: file.getLength,
                   openRead: file.openRead,
                   key: '$initialPrefix${file.relPath}',
@@ -412,8 +577,8 @@ class SingleFileTransferService {
                       ),
                 );
               } else {
-                await streamUploadSlicesOnWeb(
-                  session: session,
+                meta = await streamUploadSlicesOnWeb(
+                  session: opSession,
                   getLength: file.getLength,
                   openRead: file.openRead,
                   key: '$initialPrefix${file.relPath}',
@@ -428,6 +593,12 @@ class SingleFileTransferService {
                       ),
                 );
               }
+              _syncWorkerUploadToParentSession(
+                parentSession: session,
+                workerSession: opSession,
+                item: meta,
+                bucket: initialBucket,
+              );
               if (cancelled ||
                   !host.isMounted() ||
                   !host.isSameBucketSession(initialBucket, initialBucketGen)) {
@@ -439,6 +610,11 @@ class SingleFileTransferService {
           }, reason: 'pick_upload_files');
         } finally {
           controller.unregisterCancel(cancelPickUpload);
+          _releaseScopedUploadSession(batchScoped, batchGroupId);
+          batchScoped = null;
+          if (count > 0) {
+            await _advanceAndPersistVaultEpoch(session, initialBucket);
+          }
         }
       } else {
         final List<PickedLocalFileEntry> files = pickNativeFilesOverride != null
@@ -452,6 +628,13 @@ class SingleFileTransferService {
         pickedPaths = files.map((f) => f.path).toList(growable: false);
         if (!host.isSameBucketSession(initialBucket, initialBucketGen)) return;
 
+        batchGroupId = nextTransferGroupId('pick_native');
+        batchScoped = deriveScopedSessionOrBorrow(
+          session,
+          transferGroupId: batchGroupId,
+          bucket: initialBucket,
+        );
+        final opSession = batchScoped.session;
         controller.registerCancel(cancelPickUpload);
         try {
           await controller.runWithBackgroundKeepalive(() async {
@@ -471,6 +654,8 @@ class SingleFileTransferService {
                     isSync: allowLinkSharing ? true : !host.fastMode,
                     allowLinkSharing: allowLinkSharing,
                     bucket: initialBucket,
+                    advanceVaultEpoch: false,
+                    sessionOverride: opSession,
                   );
                 } else {
                   final bytes = await file.readBytes();
@@ -489,6 +674,8 @@ class SingleFileTransferService {
                       isSync: allowLinkSharing ? true : !host.fastMode,
                       allowLinkSharing: allowLinkSharing,
                       bucket: initialBucket,
+                      advanceVaultEpoch: false,
+                      sessionOverride: opSession,
                     );
                   } finally {
                     bytes.fillRange(0, bytes.length, 0);
@@ -510,6 +697,11 @@ class SingleFileTransferService {
           }, reason: 'pick_upload_files');
         } finally {
           controller.unregisterCancel(cancelPickUpload);
+          _releaseScopedUploadSession(batchScoped, batchGroupId);
+          batchScoped = null;
+          if (count > 0) {
+            await _advanceAndPersistVaultEpoch(session, initialBucket);
+          }
         }
       }
 
@@ -684,10 +876,23 @@ class SingleFileTransferService {
     final targetBucket = bucket ?? session.currentBucket();
     final initialBucketGen = host.bucketSwitchGeneration;
     try {
+      final prevEpochJson = RustLib.instance.initialized
+          ? S3NomiSession.exportPersistedVaultEpochStateJson()
+          : '';
       final deleted = await session.removeObject(
         key: objectKey,
         bucket: targetBucket,
       );
+      if (deleted) {
+        final nextEpochJson = RustLib.instance.initialized
+            ? S3NomiSession.exportPersistedVaultEpochStateJson()
+            : '';
+        if (RustLib.instance.initialized && nextEpochJson != prevEpochJson) {
+          unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        } else {
+          await _advanceAndPersistVaultEpoch(session, targetBucket);
+        }
+      }
       if (!context.mounted ||
           !host.isSameBucketSession(targetBucket, initialBucketGen)) {
         return;
@@ -814,6 +1019,8 @@ class SingleFileTransferService {
         !cancelled &&
         host.isSameBucketSession(initialBucket, initialBucketGen);
 
+    bool epochAdvanced = false;
+    int totalRemovedForEpoch = 0;
     controller.registerCancel(cancelDelete);
     try {
       await controller.runWithBackgroundKeepalive(() async {
@@ -886,6 +1093,9 @@ class SingleFileTransferService {
                 bucket: initialBucket,
               )
               .toInt();
+          totalRemovedForEpoch = totalRemoved;
+          await _advanceAndPersistVaultEpoch(session, initialBucket);
+          epochAdvanced = true;
           deleteItem
             ..deletedFiles = 1
             ..progress = 1.0
@@ -915,6 +1125,7 @@ class SingleFileTransferService {
             totalRemoved += session
                 .removeLocalObjects(keys: chunk, bucket: initialBucket)
                 .toInt();
+            totalRemovedForEpoch = totalRemoved;
 
             deleteItem
               ..deletedFiles = end
@@ -941,6 +1152,9 @@ class SingleFileTransferService {
                 bucket: initialBucket,
               )
               .toInt();
+          totalRemovedForEpoch = totalRemoved;
+          await _advanceAndPersistVaultEpoch(session, initialBucket);
+          epochAdvanced = true;
         }
 
         if (host.isMounted() &&
@@ -993,6 +1207,11 @@ class SingleFileTransferService {
         }
       }, reason: 'delete_folder');
     } catch (e) {
+      if (!epochAdvanced && totalRemovedForEpoch > 0) {
+        try {
+          await _advanceAndPersistVaultEpoch(session, initialBucket);
+        } catch (_) {}
+      }
       if (context.mounted &&
           !cancelled &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {

@@ -2371,4 +2371,107 @@ class AppLocalizationsEs extends AppLocalizations {
   String pqMarginQuantumSafeLabel(int pqBits) {
     return 'Margen poscuántico: >= $pqBits bits Grover (seguridad poscuántica de 128+ bits)';
   }
+
+  @override
+  String errorServerObjectSwapDetected(String details) {
+    return 'Alerta de seguridad: Intercambio de objetos detectado en el servidor ($details). La pasarela devolvió texto cifrado vinculado a otro bucket o clave. Descarga abortada.';
+  }
+
+  @override
+  String errorServerFakeCommitDetected(String details) {
+    return 'Alerta de seguridad: Confirmación Autonomi no verificada o falsificada ($details). Falló la verificación P2P fuera de banda.';
+  }
+
+  @override
+  String errorServerRollbackDetected(String details) {
+    return 'Alerta de seguridad: Reversión de estado detectada en el servidor ($details). La época del bucket retrocedió respecto al último estado verificado.';
+  }
+
+  @override
+  String errorSubscriptionLapsedNaturalExpiry(String details) {
+    return 'Suscripción vencida ($details). Las escrituras y lecturas por pasarela están en pausa, pero tu reserva de rescate de manifiesto de 64 MiB sigue disponible para recuperación P2P gratuita.';
+  }
+
+  @override
+  String get privacyProxyReadSectionTitle =>
+      'Enrutamiento de descargas y privacidad IP';
+
+  @override
+  String get privacyProxyReadToggleTitle =>
+      'Lectura por proxy de privacidad (enrutar mis descargas por HTTPS de la pasarela en lugar de P2P directo)';
+
+  @override
+  String get privacyProxyReadToggleSubtitle =>
+      'Desactivado por defecto (0 egreso P2P directo Autonomi). Actívalo para ocultar tu IP frente a nodos P2P; las descargas HTTPS cuentan hacia tu límite anual de 10x y nunca aplican a enlaces públicos /s/.';
+
+  @override
+  String get privacyProxyReadActiveBadge =>
+      'Confirmado (verificación P2P omitida — proxy de privacidad activo)';
+
+  @override
+  String get privacyProxyReadEnabledAnnouncement =>
+      'Lectura por proxy de privacidad activada. Las descargas usan HTTPS de la pasarela.';
+
+  @override
+  String get privacyProxyReadDisabledAnnouncement =>
+      'Lecturas directas Autonomi P2P restauradas.';
+
+  @override
+  String get commitUnverifiedNoUdpLabel =>
+      'Confirmado (sin verificar — UDP P2P saliente no disponible)';
+
+  @override
+  String get bucketVersioningSectionTitle =>
+      'Versionado de bucket y protección contra ransomware';
+
+  @override
+  String get versioningModeUnversionedTitle => 'Sin versionado';
+
+  @override
+  String get versioningModeEconomicCoalescedTitle =>
+      'Versionado posconfirmación (EconomicCoalesced — fusiona sobrescrituras rápidas durante la ventana de cola de 15m–6h para ahorrar cuota)';
+
+  @override
+  String get versioningModeStrictS3Title =>
+      'Versionado inmediato contra ransomware (StrictS3 — conserva inmediatamente cada sobrescritura en cola y confirmada)';
+
+  @override
+  String bucketVersioningUpdatedAnnouncement(String mode) {
+    return 'Modo de versionado del bucket actualizado a $mode.';
+  }
+
+  @override
+  String pendingAccountNoticesBannerText(int count) {
+    return 'Tienes $count aviso(s) legal(es) o de cuenta sin leer.';
+  }
+
+  @override
+  String get viewAccountNoticesButton => 'Revisar avisos';
+
+  @override
+  String get accountNoticesDialogTitle =>
+      'Avisos legales y de cuenta sin correo electrónico';
+
+  @override
+  String get dmcaCounterNoticeOpsecWarning =>
+      'Advertencia OpSec: Presentar una contranotificación según 17 U.S.C. § 512(g)(3) exige legalmente revelar tu nombre legal real, dirección física y aceptar jurisdicción judicial federal. No presentes contranotificación si el anonimato es vital para tu seguridad.';
+
+  @override
+  String get acknowledgeNoticeButton => 'Confirmar lectura';
+
+  @override
+  String noticeAcknowledgedAnnouncement(String noticeId) {
+    return 'Aviso $noticeId confirmado.';
+  }
+
+  @override
+  String get subscriptionLapsedRescueBannerText =>
+      'Suscripción vencida — Tus datos siguen intactos en Autonomi P2P. Exporta tu manifiesto soberano dentro de tu reserva de rescate de 64 MiB para montar la recuperación P2P gratuita de solo lectura.';
+
+  @override
+  String get subscriptionLapsedRescueActionButton =>
+      'Suscripción vencida — Exportar tu .s3nomi-manifest.v3 soberano y montar recuperación P2P gratuita de solo lectura';
+
+  @override
+  String get dismissErrorTooltip => 'Descartar';
 }

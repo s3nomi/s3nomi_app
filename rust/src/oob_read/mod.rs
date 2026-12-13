@@ -39,19 +39,23 @@ pub use client_pool::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use datamap_range::{
     fetch_oob_wire_range_async, parse_autonomi_datamap_uri, resolve_root_datamap,
-    stream_container_subrange_async, validate_container_window, ChunkFetcher,
-    OobContainerSubrangeRequest, OobRangeRetryPolicy, MAX_DATAMAP_CHILD_DEPTH,
-    MAX_SERIALIZED_DATAMAP_BYTES, OOB_CHUNK_MAX_ATTEMPTS, OOB_DOWNLOAD_IDLE_TIMEOUT,
+    stream_container_subrange_async, validate_container_window,
+    verify_committed_datamap_spot_check_async, ChunkFetcher, OobContainerSubrangeRequest,
+    OobRangeRetryPolicy, MAX_DATAMAP_CHILD_DEPTH, MAX_SERIALIZED_DATAMAP_BYTES,
+    OOB_CHUNK_MAX_ATTEMPTS, OOB_DOWNLOAD_IDLE_TIMEOUT,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use datamap_range::{stream_indexed_root_subrange_async, IndexedSubrangeSpec};
 #[cfg(not(target_arch = "wasm32"))]
 pub use stream_reader::{
-    read_oob_first_v3_chunk_preview, stream_oob_object_to_atomic_path,
-    stream_oob_object_to_downloads_dir, stream_oob_object_to_writer,
-    stream_oob_object_to_writer_async, stream_oob_object_verified_to_atomic_path,
-    stream_oob_object_verified_to_downloads_dir, stream_oob_object_verified_to_writer_async,
-    OobObjectCoordinates,
+    read_oob_first_v3_chunk_preview, read_oob_first_v3_chunk_preview_with_header_verify,
+    stream_oob_object_to_atomic_path, stream_oob_object_to_downloads_dir,
+    stream_oob_object_to_writer, stream_oob_object_to_writer_async,
+    stream_oob_object_verified_to_atomic_path, stream_oob_object_verified_to_downloads_dir,
+    stream_oob_object_verified_to_writer_async, stream_oob_object_verified_with_header_check_async,
+    stream_oob_object_with_header_verify_to_atomic_path,
+    stream_oob_object_with_header_verify_to_downloads_dir,
+    stream_oob_object_with_header_verify_to_writer, OobHeaderBindVerifier, OobObjectCoordinates,
 };
 
 /// Explicit payload handling mode for Out-of-Band Autonomi object reads (`34.2`, `35.3`).

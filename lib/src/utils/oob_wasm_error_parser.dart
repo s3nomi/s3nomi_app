@@ -1,3 +1,4 @@
+import '../rust/api/client/config.dart';
 import '../rust/errors.dart';
 import 's3nomi_error_formatter.dart';
 
@@ -92,5 +93,31 @@ abstract final class OobWasmInteropCodec {
       code: S3nomiErrorCode.outOfBandP2PFailed,
       message: cleanedMessage.isEmpty ? trimmed : cleanedMessage,
     );
+  }
+
+  /// Maps the JS disposition string returned by `s3nomi_oob_wasm`'s
+  /// `verifyCommittedDatamapSpotCheck` into [CommitVerificationDisposition] (`38.1`).
+  static CommitVerificationDisposition parseCommitVerificationDisposition(
+    String raw,
+  ) {
+    switch (raw.trim()) {
+      case 'spooledPendingCommit':
+        return CommitVerificationDisposition.spooledPendingCommit;
+      case 'verifiedViaOutOfBandP2p':
+      case 'verifiedViaOutOfBandP2P':
+      case 'committedVerifiedP2P':
+        return CommitVerificationDisposition.committedVerifiedP2P;
+      case 'skippedPrivacyProxyActive':
+      case 'committedSkippedPrivacyProxy':
+        return CommitVerificationDisposition.committedSkippedPrivacyProxy;
+      case 'committedUnverifiedNoUdp':
+        return CommitVerificationDisposition.committedUnverifiedNoUdp;
+      default:
+        throw S3nomiError(
+          code: S3nomiErrorCode.serverFakeCommitDetected,
+          message:
+              'Unrecognized Verify-on-Commit disposition from Web OOB sidecar: $raw',
+        );
+    }
   }
 }

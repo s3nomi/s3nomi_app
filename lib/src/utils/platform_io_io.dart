@@ -278,6 +278,15 @@ Future<ObjectMetadata> streamUploadSlicesOnWeb({
   throw UnsupportedError('streamUploadSlicesOnWeb is only used on Web');
 }
 
+Future<CommitVerificationDisposition> verifyCommittedDatamapSpotCheckOnWeb({
+  required S3NomiSession session,
+  required String datamapJson,
+  required int batchOffset,
+  required int fileLength,
+}) async {
+  return CommitVerificationDisposition.spooledPendingCommit;
+}
+
 List<String> listLocalDirectoryFilesSync(String dirPath) {
   if (dirPath.isEmpty) return const <String>[];
   try {

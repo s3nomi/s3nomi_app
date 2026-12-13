@@ -2323,4 +2323,106 @@ class AppLocalizationsAr extends AppLocalizations {
   String pqMarginQuantumSafeLabel(int pqBits) {
     return 'هامش ما بعد الكم: >= $pqBits بت Grover (أمان كمي 128+ بت)';
   }
+
+  @override
+  String errorServerObjectSwapDetected(String details) {
+    return 'تنبيه أمني: تم اكتشاف تبديل كائنات من الخادم ($details). أعادت البوابة نصاً مشفراً مرتبطاً بحاوية أو مفتاح آخر. تم إيقاف التنزيل.';
+  }
+
+  @override
+  String errorServerFakeCommitDetected(String details) {
+    return 'تنبيه أمني: تم اكتشاف تثبيت Autonomi مزيف أو غير موثق ($details). فشل التحقق عبر P2P خارج النطاق.';
+  }
+
+  @override
+  String errorServerRollbackDetected(String details) {
+    return 'تنبيه أمني: تم اكتشاف تراجع في حالة الخادم ($details). تراجعت حقبة الحاوية عن آخر حالة موثقة لديك.';
+  }
+
+  @override
+  String errorSubscriptionLapsedNaturalExpiry(String details) {
+    return 'انتهى الاشتراك ($details). تم إيقاف الكتابة والقراءة عبر البوابة مؤقتاً، لكن حصة إنقاذ البيان السيادي البالغة 64 MiB لا تزال متاحة للاسترداد المجاني عبر Autonomi P2P.';
+  }
+
+  @override
+  String get privacyProxyReadSectionTitle => 'توجيه التنزيلات وخصوصية عنوان IP';
+
+  @override
+  String get privacyProxyReadToggleTitle =>
+      'قراءة عبر وكيل الخصوصية (توجيه تنزيلاتي عبر HTTPS للبوابة بدلاً من P2P المباشر)';
+
+  @override
+  String get privacyProxyReadToggleSubtitle =>
+      'معطل افتراضياً (قراءة Autonomi P2P مباشرة بلا استهلاك نقل). فعّله لإخفاء عنوان IP عن أقران P2P؛ تُحتسب تنزيلات HTTPS ضمن حد النقل السنوي 10x ولا تنطبق أبداً على روابط /s/ العامة.';
+
+  @override
+  String get privacyProxyReadActiveBadge =>
+      'مثبّت (تم تخطي فحص P2P — وكيل الخصوصية نشط)';
+
+  @override
+  String get privacyProxyReadEnabledAnnouncement =>
+      'تم تفعيل القراءة عبر وكيل الخصوصية. تمر التنزيلات عبر HTTPS للبوابة.';
+
+  @override
+  String get privacyProxyReadDisabledAnnouncement =>
+      'تمت استعادة القراءة المباشرة عبر Autonomi P2P.';
+
+  @override
+  String get commitUnverifiedNoUdpLabel =>
+      'مثبّت (غير متحقق منه — اتصال UDP P2P الصادر غير متاح)';
+
+  @override
+  String get bucketVersioningSectionTitle =>
+      'إصدارات الحاوية والحماية من فدية التشفير';
+
+  @override
+  String get versioningModeUnversionedTitle => 'بدون إصدارات';
+
+  @override
+  String get versioningModeEconomicCoalescedTitle =>
+      'إصدارات ما بعد التثبيت (EconomicCoalesced — تدمج الكتابات المتقاربة خلال نافذة الانتظار 15د–6س لتوفير الحصة)';
+
+  @override
+  String get versioningModeStrictS3Title =>
+      'إصدارات فورية مقاومة لبرامج الفدية (StrictS3 — تحفظ كل كتابة مؤقتة ومثبتة فوراً)';
+
+  @override
+  String bucketVersioningUpdatedAnnouncement(String mode) {
+    return 'تم تحديث وضع إصدارات الحاوية إلى $mode.';
+  }
+
+  @override
+  String pendingAccountNoticesBannerText(int count) {
+    return 'لديك $count إشعار(ات) قانونية أو خاصة بالحساب غير مقروءة.';
+  }
+
+  @override
+  String get viewAccountNoticesButton => 'مراجعة الإشعارات';
+
+  @override
+  String get accountNoticesDialogTitle =>
+      'إشعارات الحساب والإشعارات القانونية بدون بريد إلكتروني';
+
+  @override
+  String get dmcaCounterNoticeOpsecWarning =>
+      'تحذير أمني (OpSec): تقديم إشعار مضاد بموجب 17 U.S.C. § 512(g)(3) يتطلب قانونياً الكشف عن اسمك القانوني الحقيقي وعنوانك الفعلي والموافقة على اختصاص المحاكم الفيدرالية. لا تقدّم إشعاراً مضاداً إذا كان إخفاء الهوية ضرورياً لسلامتك.';
+
+  @override
+  String get acknowledgeNoticeButton => 'تأكيد استلام الإشعار';
+
+  @override
+  String noticeAcknowledgedAnnouncement(String noticeId) {
+    return 'تم تأكيد الإشعار $noticeId.';
+  }
+
+  @override
+  String get subscriptionLapsedRescueBannerText =>
+      'انتهت صلاحية الاشتراك — لا تزال بياناتك سليمة على شبكة Autonomi P2P. صدّر بيان الإحداثيات السيادي ضمن حصة الإنقاذ البالغة 64 MiB لتركيب استرداد P2P مجاني للقراءة فقط.';
+
+  @override
+  String get subscriptionLapsedRescueActionButton =>
+      'انتهى الاشتراك — صدّر ملف .s3nomi-manifest.v3 السيادي وركّب استرداد P2P المجاني للقراءة فقط';
+
+  @override
+  String get dismissErrorTooltip => 'تجاهل';
 }

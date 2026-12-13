@@ -5,9 +5,9 @@ use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_client::{PutObjectResult, S3HttpClient};
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_empty_or_slash_only_key, is_endpoint_secure,
-    is_vault_canary_key, normalize_bucket_name, normalize_listing_prefix, normalize_object_key,
-    reject_reserved_canary_key, validate_and_normalize_object_key, validate_bucket_name,
-    INSECURE_ENDPOINT_ERROR, VAULT_CANARY_OBJECT_KEY,
+    is_reserved_vault_sentinel_key, normalize_bucket_name, normalize_listing_prefix,
+    normalize_object_key, reject_reserved_vault_sentinel_key, validate_and_normalize_object_key,
+    validate_bucket_name, INSECURE_ENDPOINT_ERROR, VAULT_CANARY_OBJECT_KEY,
 };
 use crate::session_core::{BucketCatalogStore, VaultAuthState};
 use zeroize::{Zeroize, Zeroizing};
@@ -39,9 +39,21 @@ pub fn commit_uploaded_object_metadata(
     res: PutObjectResult,
 ) -> ObjectMetadata {
     let meta = build_uploaded_object_metadata(clean_key, payload_len, res);
-    session
-        .write_inner()
-        .upsert_objects(target_bucket, vec![meta.clone()]);
+    let (endpoint, tenant) = {
+        let mut inner = session.write_inner();
+        let cfg = inner.vault_auth.config();
+        let ep = cfg.endpoint.clone();
+        let tn = cfg.tenant.clone();
+        inner.upsert_objects(target_bucket, vec![meta.clone()]);
+        (ep, tn)
+    };
+    super::vault_epoch::record_object_s3n_bind(
+        &endpoint,
+        &tenant,
+        target_bucket,
+        &meta.key,
+        meta.s3n_bind.as_deref(),
+    );
     meta
 }
 
@@ -125,7 +137,7 @@ pub fn prepare_upload_auth(
     reject_folder_marker: bool,
 ) -> Result<String, S3nomiError> {
     let clean_key = validate_and_normalize_object_key(key)?;
-    reject_reserved_canary_key(&clean_key)?;
+    reject_reserved_vault_sentinel_key(&clean_key)?;
     if reject_folder_marker && clean_key.ends_with('/') {
         return Err(S3nomiError::invalid_object_key(
             "Folder markers should be created with createFolder",
@@ -191,7 +203,7 @@ pub fn validate_single_file_download_key(key: &str) -> Result<String, S3nomiErro
             "Object key cannot be empty",
         ));
     }
-    reject_reserved_canary_key(trimmed_key)?;
+    reject_reserved_vault_sentinel_key(trimmed_key)?;
     if trimmed_key.ends_with('/') {
         return Err(S3nomiError::invalid_object_key(
             "Cannot download a folder marker as a single file",
@@ -281,6 +293,15 @@ pub fn prepare_download_target_for_mode(
         .map(|o| o.size_bytes.max(o.file_length))
         .unwrap_or(0);
     let http_client = vault_auth.require_http_client_for_bucket(&target_bucket)?;
+    if let Some(tag) = obj_meta.and_then(|o| o.s3n_bind.as_deref()) {
+        super::vault_epoch::record_object_s3n_bind(
+            &http_client.endpoint,
+            &vault_auth.config().tenant,
+            &target_bucket,
+            &clean_key,
+            Some(tag),
+        );
+    }
     if target_bucket.trim().is_empty() {
         return Err(S3nomiError::invalid_bucket_name(
             "Target bucket cannot be empty",
@@ -357,6 +378,7 @@ pub fn build_uploaded_object_metadata(
         batch_offset: res.batch_offset,
         file_length: res.file_length,
         is_standalone,
+        s3n_bind: res.s3n_bind,
     }
 }
 
@@ -406,7 +428,7 @@ where
         |page| {
             let metas: Vec<ObjectMetadata> = page
                 .into_iter()
-                .filter(|rec| !is_vault_canary_key(&rec.key))
+                .filter(|rec| !is_reserved_vault_sentinel_key(&rec.key))
                 .map(|rec| ObjectMetadata {
                     key: rec.key,
                     size_bytes: rec.size_bytes,
@@ -415,6 +437,7 @@ where
                     batch_offset: rec.batch_offset,
                     file_length: rec.file_length,
                     is_standalone: false,
+                    s3n_bind: None,
                 })
                 .collect();
             if metas.is_empty() {

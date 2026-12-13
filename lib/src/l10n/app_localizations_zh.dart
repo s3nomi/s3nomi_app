@@ -2195,4 +2195,101 @@ class AppLocalizationsZh extends AppLocalizations {
   String pqMarginQuantumSafeLabel(int pqBits) {
     return '后量子裕度：>= $pqBits 位 Grover（抗量子 128+ 位安全）';
   }
+
+  @override
+  String errorServerObjectSwapDetected(String details) {
+    return '安全警报：检测到服务器对象替换（$details）。网关返回了绑定到其他存储桶或对象键的密文，下载已中止。';
+  }
+
+  @override
+  String errorServerFakeCommitDetected(String details) {
+    return '安全警报：检测到未验证或伪造的 Autonomi 提交（$details）。带外 P2P 数据块抽检失败。';
+  }
+
+  @override
+  String errorServerRollbackDetected(String details) {
+    return '安全警报：检测到服务器状态回滚（$details）。存储桶纪元低于您上次验证的状态。';
+  }
+
+  @override
+  String errorSubscriptionLapsedNaturalExpiry(String details) {
+    return '订阅已到期（$details）。写入与网关读取已暂停，但您的 64 MiB 主权清单救援额度仍可用于免费 Autonomi P2P 恢复。';
+  }
+
+  @override
+  String get privacyProxyReadSectionTitle => '下载路由与 IP 隐私';
+
+  @override
+  String get privacyProxyReadToggleTitle =>
+      '隐私代理读取（通过网关 HTTPS 而非直连 P2P 路由我的下载）';
+
+  @override
+  String get privacyProxyReadToggleSubtitle =>
+      '默认关闭（0 流量费直连 Autonomi P2P）。开启后可向 P2P 存储节点隐藏客户端 IP；网关 HTTPS 下载计入 10 倍年度流量额度，且绝不适用于公开 /s/ 分享链接。';
+
+  @override
+  String get privacyProxyReadActiveBadge => '已提交（已跳过 P2P 抽检 — 隐私代理已启用）';
+
+  @override
+  String get privacyProxyReadEnabledAnnouncement =>
+      '已启用隐私代理读取，下载将通过网关 HTTPS 路由。';
+
+  @override
+  String get privacyProxyReadDisabledAnnouncement => '已恢复直连 Autonomi P2P 读取。';
+
+  @override
+  String get commitUnverifiedNoUdpLabel => '已提交（未抽检 — 出站 UDP P2P 不可用）';
+
+  @override
+  String get bucketVersioningSectionTitle => '存储桶版本控制与防勒索保护';
+
+  @override
+  String get versioningModeUnversionedTitle => '无版本控制';
+
+  @override
+  String get versioningModeEconomicCoalescedTitle =>
+      '提交后版本控制（EconomicCoalesced — 在 15 分钟至 6 小时暂存窗口内合并高频覆盖以节省配额）';
+
+  @override
+  String get versioningModeStrictS3Title =>
+      '防勒索即时版本控制（StrictS3 — 立即保留每一次暂存与已提交覆盖）';
+
+  @override
+  String bucketVersioningUpdatedAnnouncement(String mode) {
+    return '存储桶版本控制模式已更新为 $mode。';
+  }
+
+  @override
+  String pendingAccountNoticesBannerText(int count) {
+    return '您有 $count 条未读法定或账户通知。';
+  }
+
+  @override
+  String get viewAccountNoticesButton => '查看通知';
+
+  @override
+  String get accountNoticesDialogTitle => '零邮箱账户与法定通知';
+
+  @override
+  String get dmcaCounterNoticeOpsecWarning =>
+      'OpSec 警告：根据 17 U.S.C. § 512(g)(3) 提交反通知在法律上必须披露您的真实法定姓名、实际住址并同意联邦法院管辖。若匿名性关乎您的安全，请勿提交反通知。';
+
+  @override
+  String get acknowledgeNoticeButton => '确认已知悉通知';
+
+  @override
+  String noticeAcknowledgedAnnouncement(String noticeId) {
+    return '已确认通知 $noticeId。';
+  }
+
+  @override
+  String get subscriptionLapsedRescueBannerText =>
+      '订阅已到期 — 您的数据在 Autonomi P2P 网络上完好无损。请在 64 MiB 救援额度内导出主权坐标清单以挂载免费只读 P2P 恢复。';
+
+  @override
+  String get subscriptionLapsedRescueActionButton =>
+      '订阅已到期 — 导出主权 .s3nomi-manifest.v3 并挂载免费只读 P2P 恢复';
+
+  @override
+  String get dismissErrorTooltip => '关闭';
 }

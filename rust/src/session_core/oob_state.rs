@@ -68,6 +68,12 @@ impl OobReadTelemetry {
     }
 }
 
+fn normalize_s3n_bind_opt(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+}
+
 fn zeroize_resolved_coordinates(coords: &mut ResolvedObjectCoordinates) {
     coords.key.zeroize();
     coords.size_bytes = 0;
@@ -76,6 +82,10 @@ fn zeroize_resolved_coordinates(coords: &mut ResolvedObjectCoordinates) {
     coords.batch_offset = 0;
     coords.file_length = 0;
     coords.is_standalone = false;
+    if let Some(bind) = coords.s3n_bind.as_mut() {
+        bind.zeroize();
+    }
+    coords.s3n_bind = None;
 }
 
 fn scrub_coord_map(map: &RwLock<HashMap<(String, String), ResolvedObjectCoordinates>>) {
@@ -303,6 +313,12 @@ impl SessionOobState {
                 .map(|prev| prev.etag.clone())
                 .unwrap_or_default()
         };
+        let preserved_bind = normalize_s3n_bind_opt(coords.s3n_bind.as_deref()).or_else(|| {
+            guard
+                .get(&map_key)
+                .filter(|prev| prev.data_map == normalized_dm)
+                .and_then(|prev| prev.s3n_bind.clone())
+        });
         guard.insert(
             map_key,
             ResolvedObjectCoordinates {
@@ -319,6 +335,7 @@ impl SessionOobState {
                 is_standalone: coords.is_standalone
                     && coords.batch_offset == 0
                     && !clean_key.ends_with('/'),
+                s3n_bind: preserved_bind,
             },
         );
     }
@@ -351,6 +368,13 @@ impl SessionOobState {
                     .filter(|prev| prev.data_map == normalized_dm)
                     .map(|prev| prev.etag.clone())
                     .unwrap_or_default();
+                let preserved_bind =
+                    normalize_s3n_bind_opt(obj.s3n_bind.as_deref()).or_else(|| {
+                        guard
+                            .get(&map_key)
+                            .filter(|prev| prev.data_map == normalized_dm)
+                            .and_then(|prev| prev.s3n_bind.clone())
+                    });
                 let file_len = if obj.file_length > 0 {
                     obj.file_length
                 } else {
@@ -372,6 +396,7 @@ impl SessionOobState {
                         is_standalone: obj.is_standalone
                             && obj.batch_offset == 0
                             && !clean_key.ends_with('/'),
+                        s3n_bind: preserved_bind,
                     },
                 );
             } else if let Some(mut old) = guard.remove(&map_key) {
@@ -498,6 +523,13 @@ impl SessionOobState {
                             .filter(|prev| prev.data_map == normalized_dm)
                             .map(|prev| prev.etag.clone())
                             .unwrap_or_default();
+                        let preserved_bind = normalize_s3n_bind_opt(merged.s3n_bind.as_deref())
+                            .or_else(|| {
+                                guard
+                                    .get(&map_key)
+                                    .filter(|prev| prev.data_map == normalized_dm)
+                                    .and_then(|prev| prev.s3n_bind.clone())
+                            });
                         let file_len = if merged.file_length > 0 {
                             merged.file_length
                         } else {
@@ -519,6 +551,7 @@ impl SessionOobState {
                                 is_standalone: merged.is_standalone
                                     && merged.batch_offset == 0
                                     && !clean_key.ends_with('/'),
+                                s3n_bind: preserved_bind,
                             },
                         );
                     } else if let Some(prev) = guard.get(&map_key) {

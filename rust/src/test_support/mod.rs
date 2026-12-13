@@ -7,6 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_TEMP_SEQ: AtomicUsize = AtomicUsize::new(1);
+static VAULT_EPOCH_GLOBAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serializes unit tests that mutate process-global persisted vault epoch state or client instance IDs.
+pub(crate) fn acquire_vault_epoch_global_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    VAULT_EPOCH_GLOBAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
 
 /// RAII ephemeral test sandbox directory automatically removed on `Drop` (including panic unwinds).
 pub struct TempTestDir(PathBuf);

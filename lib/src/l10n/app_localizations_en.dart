@@ -2331,4 +2331,106 @@ class AppLocalizationsEn extends AppLocalizations {
   String pqMarginQuantumSafeLabel(int pqBits) {
     return 'Post-Quantum Margin: >= $pqBits-bit Grover (Quantum-Safe 128-bit+ security)';
   }
+
+  @override
+  String errorServerObjectSwapDetected(String details) {
+    return 'Security alert: Server object-swap detected ($details). The gateway returned ciphertext bound to a different bucket or object key. Download aborted.';
+  }
+
+  @override
+  String errorServerFakeCommitDetected(String details) {
+    return 'Security alert: Unverified or fabricated Autonomi commit detected ($details). Out-of-band P2P chunk verification failed.';
+  }
+
+  @override
+  String errorServerRollbackDetected(String details) {
+    return 'Security alert: Server state rollback detected ($details). The bucket epoch regressed below your last verified state.';
+  }
+
+  @override
+  String errorSubscriptionLapsedNaturalExpiry(String details) {
+    return 'Subscription expired ($details). Writes and gateway reads are paused, but your 64 MiB Sovereign Manifest Rescue allowance remains available for free Autonomi P2P recovery.';
+  }
+
+  @override
+  String get privacyProxyReadSectionTitle => 'Download Routing & IP Privacy';
+
+  @override
+  String get privacyProxyReadToggleTitle =>
+      'Privacy Proxy Read (Route My Downloads via Gateway HTTPS Instead of Direct P2P)';
+
+  @override
+  String get privacyProxyReadToggleSubtitle =>
+      'Default OFF (0-egress direct Autonomi P2P). Enable to hide your client IP from P2P storage peers; gateway HTTPS downloads count toward your 10x annual egress allowance and never apply to public /s/ links.';
+
+  @override
+  String get privacyProxyReadActiveBadge =>
+      'Committed (P2P Spot-Check Skipped — Privacy Proxy Active)';
+
+  @override
+  String get privacyProxyReadEnabledAnnouncement =>
+      'Privacy Proxy Read enabled. Downloads route via gateway HTTPS.';
+
+  @override
+  String get privacyProxyReadDisabledAnnouncement =>
+      'Direct Autonomi P2P reads restored.';
+
+  @override
+  String get commitUnverifiedNoUdpLabel =>
+      'Committed (Unverified — Outbound UDP P2P Unavailable)';
+
+  @override
+  String get bucketVersioningSectionTitle =>
+      'Bucket Versioning & Ransomware Protection';
+
+  @override
+  String get versioningModeUnversionedTitle => 'Unversioned';
+
+  @override
+  String get versioningModeEconomicCoalescedTitle =>
+      'Post-Commit Versioning (EconomicCoalesced — coalesces rapid overwrites during the 15m–6h spool window to save quota)';
+
+  @override
+  String get versioningModeStrictS3Title =>
+      'Ransomware-Safe Immediate Versioning (StrictS3 — preserves every spooled & committed overwrite immediately)';
+
+  @override
+  String bucketVersioningUpdatedAnnouncement(String mode) {
+    return 'Bucket versioning mode updated to $mode.';
+  }
+
+  @override
+  String pendingAccountNoticesBannerText(int count) {
+    return 'You have $count unread statutory or account notice(s).';
+  }
+
+  @override
+  String get viewAccountNoticesButton => 'Review Notices';
+
+  @override
+  String get accountNoticesDialogTitle =>
+      'Zero-Email Account & Statutory Notices';
+
+  @override
+  String get dmcaCounterNoticeOpsecWarning =>
+      'OpSec Warning: Filing a 17 U.S.C. § 512(g)(3) counter-notice legally requires disclosing your real legal name, physical address, and consenting to federal court jurisdiction. Do not file a counter-notice if anonymity is critical to your safety.';
+
+  @override
+  String get acknowledgeNoticeButton => 'Acknowledge Notice';
+
+  @override
+  String noticeAcknowledgedAnnouncement(String noticeId) {
+    return 'Notice $noticeId acknowledged.';
+  }
+
+  @override
+  String get subscriptionLapsedRescueBannerText =>
+      'Subscription Lapsed — Your data remains intact on Autonomi P2P. Export your sovereign coordinate manifest within your 64 MiB rescue allowance to mount free Read-Only P2P recovery.';
+
+  @override
+  String get subscriptionLapsedRescueActionButton =>
+      'Subscription Lapsed — Export Your Sovereign .s3nomi-manifest.v3 & Mount Free P2P Read-Only Recovery';
+
+  @override
+  String get dismissErrorTooltip => 'Dismiss';
 }

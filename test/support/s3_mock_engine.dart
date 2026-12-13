@@ -19,6 +19,8 @@ class S3MockStoredObject {
   final bool standalone;
   final String? etagOverride;
   final String lastModifiedIso8601;
+  final String? s3nBind;
+  final Map<String, String> customMeta;
 
   const S3MockStoredObject({
     required this.key,
@@ -30,6 +32,8 @@ class S3MockStoredObject {
     this.standalone = false,
     this.etagOverride,
     this.lastModifiedIso8601 = '2026-10-11T00:00:00.000Z',
+    this.s3nBind,
+    this.customMeta = const <String, String>{},
   }) : fileLength = fileLength ?? size;
 
   String get etag => etagOverride ?? 'etag-${key.hashCode.abs()}';
@@ -43,6 +47,9 @@ class S3MockStoredObject {
     bool? standalone,
     String? etagOverride,
     String? lastModifiedIso8601,
+    String? s3nBind,
+    bool clearS3nBind = false,
+    Map<String, String>? customMeta,
   }) {
     return S3MockStoredObject(
       key: key,
@@ -54,6 +61,8 @@ class S3MockStoredObject {
       standalone: standalone ?? this.standalone,
       etagOverride: etagOverride ?? this.etagOverride,
       lastModifiedIso8601: lastModifiedIso8601 ?? this.lastModifiedIso8601,
+      s3nBind: clearS3nBind ? null : (s3nBind ?? this.s3nBind),
+      customMeta: customMeta ?? this.customMeta,
     );
   }
 }
@@ -65,12 +74,16 @@ class S3MockMultipartMeta {
   final String key;
   final String initiatedIso8601;
   final bool standalone;
+  final String? s3nBind;
+  final Map<String, String> customMeta;
 
   const S3MockMultipartMeta({
     required this.bucket,
     required this.key,
     required this.initiatedIso8601,
     this.standalone = false,
+    this.s3nBind,
+    this.customMeta = const <String, String>{},
   });
 }
 
@@ -137,6 +150,9 @@ class S3MockEngine {
   final Map<String, String> manifestOverrides = <String, String>{};
   final Map<String, String> tenantQuotaHeaders = <String, String>{};
   final Set<String> forbiddenMetricsTokens = <String>{};
+  final Map<String, Map<String, String>> bucketVersioning =
+      <String, Map<String, String>>{};
+  final List<Map<String, Object?>> accountNotices = <Map<String, Object?>>[];
   final List<S3MockFaultRule> faultRules = <S3MockFaultRule>[];
   final List<S3MockRecordedRequest> recordedRequests =
       <S3MockRecordedRequest>[];
@@ -146,6 +162,8 @@ class S3MockEngine {
   bool syncCommitTimeoutMode;
   bool timeoutPresetServer;
   bool enforceZeroKnowledgeInspection;
+  bool lapsedNaturalExpiryMode = false;
+  int? pendingNoticesHeaderOverride;
   int putDelayMs = 0;
   int defaultPutBatchOffset = 0;
   int? listPageSize;
@@ -236,6 +254,10 @@ class S3MockEngine {
     manifestOverrides.clear();
     tenantQuotaHeaders.clear();
     forbiddenMetricsTokens.clear();
+    bucketVersioning.clear();
+    accountNotices.clear();
+    pendingNoticesHeaderOverride = null;
+    lapsedNaturalExpiryMode = false;
     faultRules.clear();
     recordedRequests.clear();
     persistentBuckets
@@ -261,15 +283,16 @@ class S3MockEngine {
         ? '$reqHeaders, authorization, cache-control, pragma, x-amz-date, '
               'x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, '
               'x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, '
-              'x-s3nomi-standalone, x-amz-meta-standalone, x-amz-copy-source, '
+              'x-s3nomi-standalone, x-amz-meta-standalone, '
+              'x-s3nomi-versioning-mode, x-amz-copy-source, '
               'x-amz-metadata-directive, x-amz-copy-source-if-match, '
               'range, if-match, if-none-match, if-range, content-type'
         : 'authorization, cache-control, pragma, x-amz-date, x-amz-content-sha256, '
               'x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, '
               'x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, '
-              'x-amz-meta-standalone, x-amz-copy-source, x-amz-metadata-directive, '
-              'x-amz-copy-source-if-match, range, if-match, if-none-match, '
-              'if-range, content-type';
+              'x-amz-meta-standalone, x-s3nomi-versioning-mode, x-amz-copy-source, '
+              'x-amz-metadata-directive, x-amz-copy-source-if-match, '
+              'range, if-match, if-none-match, if-range, content-type';
     req.response.headers
       ..set('Access-Control-Allow-Origin', '*')
       ..set(
@@ -279,7 +302,7 @@ class S3MockEngine {
       ..set('Access-Control-Allow-Headers', allowHeaders)
       ..set(
         'Access-Control-Expose-Headers',
-        kS3MockCorsExposedHeaders.join(', '),
+        '${kS3MockCorsExposedHeaders.join(', ')}, x-s3nomi-versioning-mode',
       )
       ..set('Cross-Origin-Resource-Policy', 'cross-origin');
   }
@@ -458,6 +481,15 @@ class S3MockEngine {
         }
         return const <String, Object?>{'ok': true};
 
+      case 'delete_object':
+        final bucket = (payload['bucket'] as String? ?? '').trim();
+        final key = (payload['key'] as String? ?? '').replaceAll(
+          RegExp(r'^/+'),
+          '',
+        );
+        final removed = buckets[bucket]?.remove(key) != null;
+        return <String, Object?>{'ok': true, 'removed': removed};
+
       case 'seed':
         final bucket = (payload['bucket'] as String? ?? 'test-bucket').trim();
         final rawKey = payload['key'] as String? ?? '';
@@ -469,6 +501,13 @@ class S3MockEngine {
           final fileLength = (payload['fileLength'] as num?)?.toInt();
           final standalone = payload['standalone'] as bool? ?? false;
           final etagOverride = payload['etagOverride'] as String?;
+          final s3nBind = payload['s3nBind'] as String?;
+          final rawCustomMeta = payload['customMeta'];
+          final customMeta = <String, String>{
+            if (rawCustomMeta is Map)
+              for (final e in rawCustomMeta.entries)
+                '${e.key}'.toLowerCase(): '${e.value}',
+          };
           Uint8List bytes;
           final directBytes = payload['bytes'];
           final rawB64 = payload['bytesBase64'] as String?;
@@ -493,6 +532,8 @@ class S3MockEngine {
             fileLength: fileLength,
             standalone: standalone,
             etagOverride: etagOverride,
+            s3nBind: s3nBind,
+            customMeta: customMeta,
           );
         }
         return const <String, Object?>{'ok': true};
@@ -505,12 +546,22 @@ class S3MockEngine {
         );
         final existing = buckets[bucket]?[key];
         if (existing != null) {
+          final rawCustomMeta = payload['customMeta'];
+          final customMeta = rawCustomMeta is Map
+              ? <String, String>{
+                  for (final e in rawCustomMeta.entries)
+                    '${e.key}'.toLowerCase(): '${e.value}',
+                }
+              : null;
           buckets[bucket]![key] = existing.copyWith(
             dataMap: payload['dataMap'] as String?,
             batchOffset: (payload['batchOffset'] as num?)?.toInt(),
             fileLength: (payload['fileLength'] as num?)?.toInt(),
             standalone: payload['standalone'] as bool?,
             etagOverride: payload['etagOverride'] as String?,
+            s3nBind: payload['s3nBind'] as String?,
+            clearS3nBind: payload['clearS3nBind'] == true,
+            customMeta: customMeta,
           );
         }
         return const <String, Object?>{'ok': true};
@@ -531,6 +582,8 @@ class S3MockEngine {
           'batchOffset': obj.batchOffset,
           'fileLength': obj.fileLength,
           'standalone': obj.standalone,
+          if (obj.s3nBind != null) 's3nBind': obj.s3nBind,
+          if (obj.customMeta.isNotEmpty) 'customMeta': obj.customMeta,
           if (encodeBase64)
             'bytesBase64': base64Encode(obj.bytes)
           else
@@ -805,6 +858,52 @@ class S3MockEngine {
           'disabled': disabled,
         };
 
+      case 'seed_account_notices':
+        final rawList = payload['notices'];
+        accountNotices.clear();
+        if (rawList is List) {
+          for (final item in rawList) {
+            if (item is Map) {
+              accountNotices.add(item.map((k, v) => MapEntry('$k', v)));
+            }
+          }
+        }
+        return <String, Object?>{'ok': true, 'count': accountNotices.length};
+
+      case 'set_pending_notices_count':
+        final rawCount = (payload['count'] as num?)?.toInt();
+        pendingNoticesHeaderOverride = rawCount;
+        return <String, Object?>{
+          'ok': true,
+          'count': pendingNoticesHeaderOverride,
+        };
+
+      case 'set_lapsed_natural_expiry':
+        lapsedNaturalExpiryMode = payload['enabled'] == true;
+        return <String, Object?>{
+          'ok': true,
+          'enabled': lapsedNaturalExpiryMode,
+        };
+
+      case 'set_bucket_versioning':
+        final bucket = (payload['bucket'] as String? ?? '').trim();
+        final status = (payload['status'] as String? ?? 'Suspended').trim();
+        final mode = (payload['mode'] as String? ?? 'economic').trim();
+        if (bucket.isNotEmpty) {
+          bucketVersioning[bucket] = <String, String>{
+            'status': status,
+            'mode': mode,
+          };
+        }
+        return <String, Object?>{'ok': true, 'bucket': bucket};
+
+      case 'get_bucket_versioning':
+        final bucket = (payload['bucket'] as String? ?? '').trim();
+        return <String, Object?>{
+          'ok': true,
+          'versioning': bucketVersioning[bucket],
+        };
+
       default:
         return <String, Object?>{
           'ok': false,
@@ -971,6 +1070,8 @@ class S3MockEngine {
         }
       }
 
+      _applyAdvisoryHeaders(req);
+
       if (req.method == 'GET' && segments.isEmpty) {
         await _handleListBuckets(req);
         return;
@@ -992,6 +1093,23 @@ class S3MockEngine {
         return;
       }
 
+      if (segments.length >= 2 &&
+          segments[0] == '_s3nomi' &&
+          segments[1] == 'notices') {
+        await _handleAccountNotices(req, segments);
+        return;
+      }
+
+      if (lapsedNaturalExpiryMode) {
+        await _sendS3ErrorXml(
+          req,
+          403,
+          'SubscriptionLapsedNaturalExpiry',
+          'Subscription has lapsed; read-only manifest rescue up to 64 MiB remains available via /_s3nomi/manifest',
+        );
+        return;
+      }
+
       if (segments.isEmpty || decodedBucket == null) {
         req.response.statusCode = 404;
         await req.response.close();
@@ -1000,6 +1118,11 @@ class S3MockEngine {
 
       final bucket = decodedBucket;
       final key = decodedObjectKey ?? '';
+
+      if (key.isEmpty && req.uri.queryParameters.containsKey('versioning')) {
+        await _handleBucketVersioning(req, bucket, bodyBytes);
+        return;
+      }
 
       // s3nomi provisions buckets lazily on PutObject; bucket-level PUT/DELETE return 501.
       if ((req.method == 'PUT' || req.method == 'DELETE') && key.isEmpty) {
@@ -1040,12 +1163,16 @@ class S3MockEngine {
         final uploadId = 'mpu-${++_mpuCounter}';
         final standalone =
             !key.endsWith('/') && _isStandaloneCommitRequested(req);
+        final s3nBind = _extractS3nBindHeader(req);
+        final customMeta = _extractCustomMeta(req);
         multipartUploads[uploadId] = <int, Uint8List>{};
         multipartUploadMeta[uploadId] = S3MockMultipartMeta(
           bucket: bucket,
           key: key,
           initiatedIso8601: DateTime.now().toUtc().toIso8601String(),
           standalone: standalone,
+          s3nBind: s3nBind,
+          customMeta: customMeta,
         );
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
@@ -1200,6 +1327,12 @@ class S3MockEngine {
         final dataMap = isSync
             ? _buildCommittedDatamap(bucket, key)
             : 'spooled';
+        final finalS3nBind = _extractS3nBindHeader(req) ?? removedMeta?.s3nBind;
+        final completeCustom = _extractCustomMeta(req);
+        final finalCustomMeta = <String, String>{
+          ...?removedMeta?.customMeta,
+          ...completeCustom,
+        };
         final stored = S3MockStoredObject(
           key: key,
           bytes: assembled,
@@ -1209,6 +1342,8 @@ class S3MockEngine {
           fileLength: assembled.length,
           standalone: isStandalone,
           lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
+          s3nBind: finalS3nBind,
+          customMeta: finalCustomMeta,
         );
         buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
             stored;
@@ -1216,6 +1351,9 @@ class S3MockEngine {
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
         req.response.headers.set('etag', '"$etag"');
+        if (stored.s3nBind != null && stored.s3nBind!.isNotEmpty) {
+          req.response.headers.set('x-amz-meta-s3n-bind', stored.s3nBind!);
+        }
         if (isSync) {
           req.response.headers.set('x-amz-meta-datamap', dataMap);
         }
@@ -1892,6 +2030,244 @@ class S3MockEngine {
     })}';
   }
 
+  static const int _kLapsedRescueManifestMaxBytes = 64 * 1024 * 1024;
+
+  static const Set<String> _kInternalMetaHeaders = <String>{
+    'x-amz-meta-datamap',
+    'x-amz-meta-batch-offset',
+    'x-amz-meta-file-length',
+    'x-amz-meta-sync',
+    'x-amz-meta-standalone',
+    'x-amz-meta-s3n-bind',
+  };
+
+  static String? _extractS3nBindHeader(HttpRequest req) {
+    final raw = req.headers.value('x-amz-meta-s3n-bind')?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return raw;
+  }
+
+  static Map<String, String> _extractCustomMeta(HttpRequest req) {
+    final out = <String, String>{};
+    req.headers.forEach((name, values) {
+      final lower = name.toLowerCase();
+      if (lower.startsWith('x-amz-meta-') &&
+          !_kInternalMetaHeaders.contains(lower)) {
+        out[lower] = values.map((v) => v.trim()).join(',');
+      }
+    });
+    return out;
+  }
+
+  static void _emitObjectCustomHeaders(
+    HttpRequest req,
+    S3MockStoredObject obj,
+  ) {
+    if (obj.s3nBind != null && obj.s3nBind!.isNotEmpty) {
+      req.response.headers.set('x-amz-meta-s3n-bind', obj.s3nBind!);
+    }
+    obj.customMeta.forEach((k, v) {
+      req.response.headers.set(k, v);
+    });
+  }
+
+  void _applyAdvisoryHeaders(HttpRequest req) {
+    final unacked = accountNotices
+        .where((n) => n['acknowledged'] != true)
+        .length;
+    final pendingCount = pendingNoticesHeaderOverride ?? unacked;
+    if (pendingCount > 0) {
+      req.response.headers.set('x-s3nomi-pending-notices', '$pendingCount');
+    } else {
+      req.response.headers.removeAll('x-s3nomi-pending-notices');
+    }
+    if (lapsedNaturalExpiryMode) {
+      req.response.headers.set(
+        'x-s3nomi-deactivation-reason',
+        'lapsed_natural_expiry',
+      );
+    }
+  }
+
+  void seedAccountNotices(List<Map<String, Object?>> notices) {
+    accountNotices
+      ..clear()
+      ..addAll(notices.map((m) => Map<String, Object?>.of(m)));
+  }
+
+  void setLapsedNaturalExpiryMode(bool enabled) {
+    lapsedNaturalExpiryMode = enabled;
+  }
+
+  Future<void> _handleAccountNotices(
+    HttpRequest req,
+    List<String> segments,
+  ) async {
+    final authHeader = (req.headers.value('authorization') ?? '').trim();
+    if (verifySigV4 && authHeader.isEmpty) {
+      await _sendS3ErrorXml(
+        req,
+        403,
+        'AccessDenied',
+        'SigV4 Authorization header required for /_s3nomi/notices',
+      );
+      return;
+    }
+
+    if (req.method == 'GET' && segments.length == 2) {
+      _applyAdvisoryHeaders(req);
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode(accountNotices));
+      await req.response.close();
+      return;
+    }
+
+    if (req.method == 'POST' &&
+        segments.length == 4 &&
+        segments[2].isNotEmpty &&
+        segments[3] == 'ack') {
+      final noticeId = Uri.decodeComponent(segments[2]);
+      var found = false;
+      for (final notice in accountNotices) {
+        if ('${notice['notice_id'] ?? ''}' == noticeId) {
+          notice['acknowledged'] = true;
+          found = true;
+        }
+      }
+      if (!found) {
+        req.response
+          ..statusCode = 404
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'code': 'NoticeNotFound',
+              'message': 'Notice not found',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      if (pendingNoticesHeaderOverride != null &&
+          pendingNoticesHeaderOverride! > 0) {
+        pendingNoticesHeaderOverride = pendingNoticesHeaderOverride! - 1;
+      }
+      req.response.headers.removeAll('x-s3nomi-pending-notices');
+      _applyAdvisoryHeaders(req);
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{'ok': true, 'notice_id': noticeId}),
+        );
+      await req.response.close();
+      return;
+    }
+
+    req.response.statusCode = 405;
+    await req.response.close();
+  }
+
+  Future<void> _handleBucketVersioning(
+    HttpRequest req,
+    String bucket,
+    Uint8List bodyBytes,
+  ) async {
+    if (req.method == 'GET') {
+      final exists =
+          buckets.containsKey(bucket) ||
+          persistentBuckets.contains(bucket) ||
+          bucketVersioning.containsKey(bucket);
+      if (!exists) {
+        await _sendS3ErrorXml(
+          req,
+          404,
+          'NoSuchBucket',
+          'The specified bucket does not exist',
+        );
+        return;
+      }
+      final entry = bucketVersioning[bucket];
+      final status = entry?['status'];
+      final mode = entry?['mode'] ?? 'economic';
+      req.response.statusCode = 200;
+      req.response.headers.contentType = ContentType('application', 'xml');
+      if (status == 'Enabled') {
+        req.response.headers.set('x-s3nomi-versioning-mode', mode);
+        req.response.write(
+          '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+          '<Status>Enabled</Status>'
+          '</VersioningConfiguration>',
+        );
+      } else if (status == 'Suspended') {
+        req.response.write(
+          '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+          '<Status>Suspended</Status>'
+          '</VersioningConfiguration>',
+        );
+      } else {
+        req.response.write(
+          '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>',
+        );
+      }
+      await req.response.close();
+      return;
+    }
+
+    if (req.method == 'PUT') {
+      final xmlText = utf8.decode(bodyBytes, allowMalformed: true);
+      final statusMatch = RegExp(
+        r'<(?:\w+:)?Status>\s*(Enabled|Suspended)\s*</(?:\w+:)?Status>',
+      ).firstMatch(xmlText);
+      final rawHeaderMode =
+          (req.headers.value('x-s3nomi-versioning-mode') ?? '')
+              .trim()
+              .toLowerCase();
+      if (statusMatch == null) {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'MalformedXML',
+          'VersioningConfiguration must include <Status>Enabled</Status> or <Status>Suspended</Status>',
+        );
+        return;
+      }
+      final status = statusMatch.group(1)!;
+      final String normalizedMode;
+      if (rawHeaderMode.isEmpty ||
+          rawHeaderMode == 'economic' ||
+          rawHeaderMode == 'economic_coalesced' ||
+          rawHeaderMode == 'economic-coalesced' ||
+          rawHeaderMode == 'economiccoalesced') {
+        normalizedMode = 'economic';
+      } else if (rawHeaderMode == 'strict' ||
+          rawHeaderMode == 'strict_s3' ||
+          rawHeaderMode == 'strict-s3' ||
+          rawHeaderMode == 'stricts3') {
+        normalizedMode = 'strict';
+      } else {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'InvalidArgument',
+          'Unsupported x-s3nomi-versioning-mode: $rawHeaderMode',
+        );
+        return;
+      }
+      bucketVersioning[bucket] = <String, String>{
+        'status': status,
+        'mode': normalizedMode,
+      };
+      req.response.statusCode = 200;
+      await req.response.close();
+      return;
+    }
+
+    req.response.statusCode = 405;
+    await req.response.close();
+  }
+
   Future<void> _handleMetrics(HttpRequest req) async {
     final authHeader = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
     if (authHeader.startsWith('Bearer ')) {
@@ -1924,7 +2300,8 @@ class S3MockEngine {
     int spooledCount = 0;
     for (final bucketMap in buckets.values) {
       for (final obj in bucketMap.values) {
-        if (obj.key == '.s3nomi-vault-canary.v3') {
+        if (obj.key == '.s3nomi-vault-canary.v3' ||
+            obj.key == '.s3nomi-vault-epoch.v3') {
           continue;
         }
         totalUsedBytes += obj.size;
@@ -2121,6 +2498,7 @@ class S3MockEngine {
         'batch_offset': o.batchOffset,
         'file_length': o.fileLength,
         'standalone': o.standalone && o.batchOffset == 0,
+        if (o.s3nBind != null && o.s3nBind!.isNotEmpty) 's3n_bind': o.s3nBind,
         'is_latest': true,
       };
     }).toList();
@@ -2134,14 +2512,7 @@ class S3MockEngine {
     final pageList = allItems.sublist(safeStart, endOffset);
     final hasMore = endOffset < allItems.length;
 
-    req.response.statusCode = 200;
-    req.response.headers.set('x-s3nomi-has-more', hasMore ? 'true' : 'false');
-    if (hasMore) {
-      req.response.headers.set('x-s3nomi-next-cursor', 'sn1:$endOffset');
-    }
     if (wantNdjson) {
-      req.response.headers.contentType = ContentType('application', 'x-ndjson');
-      req.response.headers.set('x-s3nomi-stream', 'ndjson');
       final sb = StringBuffer();
       for (final item in pageList) {
         sb.writeln(jsonEncode(item));
@@ -2149,10 +2520,44 @@ class S3MockEngine {
       if (manifestNdjsonStreamError != null) {
         sb.writeln(jsonEncode(manifestNdjsonStreamError));
       }
-      req.response.write(sb.toString());
+      final payloadText = sb.toString();
+      if (lapsedNaturalExpiryMode &&
+          utf8.encode(payloadText).length > _kLapsedRescueManifestMaxBytes) {
+        await _sendS3ErrorXml(
+          req,
+          403,
+          'RescueQuotaExceeded',
+          'Lapsed natural expiry 64 MiB manifest rescue reserve exceeded',
+        );
+        return;
+      }
+      req.response.statusCode = 200;
+      req.response.headers.set('x-s3nomi-has-more', hasMore ? 'true' : 'false');
+      if (hasMore) {
+        req.response.headers.set('x-s3nomi-next-cursor', 'sn1:$endOffset');
+      }
+      req.response.headers.contentType = ContentType('application', 'x-ndjson');
+      req.response.headers.set('x-s3nomi-stream', 'ndjson');
+      req.response.write(payloadText);
     } else {
+      final payloadText = jsonEncode(pageList);
+      if (lapsedNaturalExpiryMode &&
+          utf8.encode(payloadText).length > _kLapsedRescueManifestMaxBytes) {
+        await _sendS3ErrorXml(
+          req,
+          403,
+          'RescueQuotaExceeded',
+          'Lapsed natural expiry 64 MiB manifest rescue reserve exceeded',
+        );
+        return;
+      }
+      req.response.statusCode = 200;
+      req.response.headers.set('x-s3nomi-has-more', hasMore ? 'true' : 'false');
+      if (hasMore) {
+        req.response.headers.set('x-s3nomi-next-cursor', 'sn1:$endOffset');
+      }
       req.response.headers.contentType = ContentType.json;
-      req.response.write(jsonEncode(pageList));
+      req.response.write(payloadText);
     }
     await req.response.close();
   }
@@ -2252,12 +2657,14 @@ class S3MockEngine {
   ) async {
     req.response.statusCode = statusCode;
     req.response.headers.contentType = ContentType('application', 'xml');
-    req.response.write(
-      '<Error>'
-      '<Code>${xmlEscape(code)}</Code>'
-      '<Message>${xmlEscape(message)}</Message>'
-      '</Error>',
-    );
+    if (req.method.toUpperCase() != 'HEAD') {
+      req.response.write(
+        '<Error>'
+        '<Code>${xmlEscape(code)}</Code>'
+        '<Message>${xmlEscape(message)}</Message>'
+        '</Error>',
+      );
+    }
     await req.response.close();
   }
 
@@ -2633,6 +3040,12 @@ class S3MockEngine {
               ? _isStandaloneCommitRequested(req)
               : (_isStandaloneCommitRequested(req) || srcObj.standalone));
       final isSync = isStandalone || _isSyncCommitRequested(req);
+      final copiedS3nBind = directive == 'REPLACE'
+          ? _extractS3nBindHeader(req)
+          : (_extractS3nBindHeader(req) ?? srcObj.s3nBind);
+      final copiedCustomMeta = directive == 'REPLACE'
+          ? _extractCustomMeta(req)
+          : <String, String>{...srcObj.customMeta, ..._extractCustomMeta(req)};
       final nowIso = DateTime.now().toUtc().toIso8601String();
       final copied = S3MockStoredObject(
         key: key,
@@ -2648,6 +3061,8 @@ class S3MockEngine {
         standalone: isStandalone,
         etagOverride: 'etag-copy-${++_reqCounter}',
         lastModifiedIso8601: nowIso,
+        s3nBind: copiedS3nBind,
+        customMeta: copiedCustomMeta,
       );
       buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
           copied;
@@ -2677,12 +3092,45 @@ class S3MockEngine {
       return;
     }
 
-    final isVaultCanary = key == '.s3nomi-vault-canary.v3';
+    final existingObj = buckets[bucket]?[key];
+    final rawIfNoneMatch = req.headers.value('if-none-match')?.trim();
+    if (rawIfNoneMatch != null && rawIfNoneMatch.isNotEmpty) {
+      final isWildcard = rawIfNoneMatch == '*';
+      final cleanTag = rawIfNoneMatch.replaceAll('"', '');
+      if ((isWildcard && existingObj != null) ||
+          (!isWildcard && existingObj != null && cleanTag == existingObj.etag)) {
+        await _sendS3ErrorXml(
+          req,
+          412,
+          'PreconditionFailed',
+          'At least one pre-condition failed (If-None-Match)',
+        );
+        return;
+      }
+    }
+    final rawIfMatch = req.headers.value('if-match')?.trim();
+    if (rawIfMatch != null && rawIfMatch.isNotEmpty) {
+      final isWildcard = rawIfMatch == '*';
+      final cleanTag = rawIfMatch.replaceAll('"', '');
+      if (existingObj == null ||
+          (!isWildcard && cleanTag != existingObj.etag)) {
+        await _sendS3ErrorXml(
+          req,
+          412,
+          'PreconditionFailed',
+          'At least one pre-condition failed (If-Match)',
+        );
+        return;
+      }
+    }
+
+    final isVaultSentinel =
+        key == '.s3nomi-vault-canary.v3' || key == '.s3nomi-vault-epoch.v3';
     final isStandalone =
-        !isVaultCanary &&
+        !isVaultSentinel &&
         !key.endsWith('/') &&
         _isStandaloneCommitRequested(req);
-    if (syncCommitTimeoutMode && !isVaultCanary) {
+    if (syncCommitTimeoutMode && !isVaultSentinel) {
       if (isStandalone || _isSyncCommitRequested(req)) {
         spooledSyncKeysByBucket.putIfAbsent(bucket, () => <String>{}).add(key);
         if (isStandalone) {
@@ -2740,6 +3188,8 @@ class S3MockEngine {
 
     final isSync = isStandalone || _isSyncCommitRequested(req);
     final dataMap = isSync ? _buildCommittedDatamap(bucket, key) : 'spooled';
+    final s3nBind = _extractS3nBindHeader(req);
+    final customMeta = _extractCustomMeta(req);
     final stored = S3MockStoredObject(
       key: key,
       bytes: bodyBytes,
@@ -2749,6 +3199,8 @@ class S3MockEngine {
       fileLength: bodyBytes.length,
       standalone: isStandalone,
       lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
+      s3nBind: s3nBind,
+      customMeta: customMeta,
     );
     buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
         stored;
@@ -2766,6 +3218,7 @@ class S3MockEngine {
       'x-amz-meta-standalone',
       isStandalone ? 'true' : 'false',
     );
+    _emitObjectCustomHeaders(req, stored);
     await req.response.close();
   }
 
@@ -2829,6 +3282,7 @@ class S3MockEngine {
       'x-amz-meta-standalone',
       (obj.standalone && obj.batchOffset == 0) ? 'true' : 'false',
     );
+    _emitObjectCustomHeaders(req, obj);
     await req.response.close();
   }
 
@@ -2912,6 +3366,7 @@ class S3MockEngine {
       'x-amz-meta-standalone',
       (obj.standalone && obj.batchOffset == 0) ? 'true' : 'false',
     );
+    _emitObjectCustomHeaders(req, obj);
 
     final ifNoneMatch = req.headers
         .value('if-none-match')

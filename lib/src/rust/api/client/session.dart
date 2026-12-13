@@ -17,7 +17,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `exit_recovery_and_restore_profile`, `mark_verified_uncommitted_keys`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -50,6 +50,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Explicitly aborts an in-flight `StreamingUploadSession` and removes gateway `.part` files.
   Future<void> abortStreamingUpload({required StreamingUploadSession upload});
 
+  /// Acknowledges an account or statutory notice via `POST /_s3nomi/notices/{notice_id}/ack` (`38.2`).
+  Future<void> acknowledgeAccountNotice({required String noticeId});
+
   AppDesignSystem activeDesignSystem({required String osName});
 
   Future<bool> addBucket({required String name});
@@ -57,6 +60,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   void addObject({required ObjectMetadata item, String? bucket});
 
   void addObjectsBatch({required List<ObjectMetadata> items, String? bucket});
+
+  /// Performs a single coalesced coordinator-level `.s3nomi-vault-epoch.v3` bump for `bucket`
+  /// (defaulting to `current_bucket()`) after a completed user upload or delete batch (`38.1`).
+  Future<void> advanceActiveBucketVaultEpoch({String? bucket});
 
   /// Returns whether OS enterprise root CAs are opted in for TLS connections (`37.1`).
   ///
@@ -279,6 +286,30 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// for opt-in OS Keychain storage (`None` if not yet derived).
   String? exportCachedVaultKeyHex();
 
+  /// Pulls the active bucket's sealed `.s3nomi-manifest.v3` via `GET /_s3nomi/manifest/{bucket}`
+  /// (allowed up to `64 MiB` during `lapsed_natural_expiry`), immediately mounts Read-Only
+  /// Out-of-Band P2P recovery on this session, and returns the sealed manifest bytes (`38.2`).
+  Future<Uint8List> exportLapsedManifestAndMountOobRecovery();
+
+  /// Pulls the active bucket's sealed `.s3nomi-manifest.v3` via `GET /_s3nomi/manifest/{bucket}`
+  /// (`64 MiB` post-expiry rescue allowance), writes it atomically to `target_path` via
+  /// `fs_security::AtomicPartFile` (`O_NOFOLLOW`, `0600`, `(dev, ino)` verification, respecting
+  /// `overwrite`), mounts Read-Only OOB P2P recovery into `self`, and returns
+  /// [`RecoveryManifestExportResult`] (`38.2`).
+  Future<RecoveryManifestExportResult>
+  exportLapsedManifestToPathAndMountOobRecovery({
+    required String targetPath,
+    required bool overwrite,
+  });
+
+  /// Exports persisted multi-device `client_instance_id` and per-`(endpoint, tenant, bucket)`
+  /// `.s3nomi-vault-epoch.v3` clocks into JSON for durable local persistence (`38.1`).
+  static String exportPersistedVaultEpochStateJson() => RustLib.instance.api
+      .crateApiClientSessionS3NomiSessionExportPersistedVaultEpochStateJson();
+
+  /// Fetches zero-email statutory and account notices via `GET /_s3nomi/notices` (`38.2`).
+  Future<List<AccountNoticeItem>> fetchAccountNotices();
+
   /// Network phase for gateway metadata (`list_buckets` and `/metrics` only).
   /// Pair with `stream_gateway_objects` for paginated object listing and
   /// `fetch_pending_datamaps` for datamap resolution.
@@ -297,6 +328,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// `http_client`, `metrics_token`, and cached bucket/object state in-place (`29.4`, `29.32`),
   /// retaining only non-sensitive endpoint/tenant/bucket & UI preferences.
   void forgetCredentials();
+
+  /// Returns the most recently observed `x-s3nomi-deactivation-reason` header for this session (`38.2`).
+  String? gatewayDeactivationReason();
+
+  /// Queries the active bucket's versioning mode via `GET /{bucket}?versioning=` (`38.2`).
+  Future<BucketVersioningMode> getActiveBucketVersioning();
 
   AppColorPreset getColorPreset();
 
@@ -368,8 +405,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// `true` when this session is mounted in passphrase-free Raw Ciphertext Offline Recovery mode (`34.4`).
   bool isOobRecoveryRawOnly();
 
+  /// Returns `true` when the gateway signalled `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
+  bool isSubscriptionLapsedNaturalExpiry();
+
   /// Returns whether per-bucket vault canary verification is active on this session (`29.5`, `29.34`).
   bool isVaultCanaryEnforcementActive();
+
+  /// Returns the most recent `Verify-on-Commit` disposition recorded on this session (`38.1`).
+  CommitVerificationDisposition? latestCommitVerificationDisposition();
 
   List<String> listBuckets();
 
@@ -430,11 +473,17 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? originOverride,
   });
 
+  /// Returns the most recently observed `x-s3nomi-pending-notices` count for this session (`38.2`).
+  int pendingAccountNoticesCount();
+
   /// Prepares SigV4-signed `DELETE` abort requests for all locally active multipart uploads
   /// matching this session's endpoint (for best-effort Web `pagehide`/`beforeunload` cleanup).
   /// Excludes browser-forbidden Fetch headers (`host`, `content-length`, case-insensitive) and
   /// never exposes `secret_key` (`31.5`).
   List<SignedAbortRequest> prepareActiveMultipartAbortRequests();
+
+  /// Returns whether opt-in Privacy Proxy Read routing via gateway HTTPS is enabled (`38.1.3`).
+  bool privacyProxyRead();
 
   /// Pre-flight check for `ConnectionView` (`29.5`, `29.8`, `29.47`): enforces secure transport
   /// (`HTTPS` or loopback), authenticates S3 credentials (`ListBuckets`), checks bucket access,
@@ -447,6 +496,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// `StreamingDownloadSession`, returning `Ok(None)` after the final authenticated frame.
   Future<Uint8List?> readNextStreamingDownloadChunk({
     required StreamingDownloadSession download,
+  });
+
+  /// Records the latest Web OOB sidecar `Verify-on-Commit` disposition on this session (`38.1`).
+  void recordWebCommitVerificationDisposition({
+    required CommitVerificationDisposition disposition,
   });
 
   /// Increments `gateway_udp_blocked_fallbacks` when `web/pkg-oob/` reports `OutOfBandUdpBlocked`
@@ -480,10 +534,24 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required bool rawCiphertext,
   });
 
+  /// Restores persisted `client_instance_id` and monotonic `.s3nomi-vault-epoch.v3` clocks
+  /// from durable local storage JSON (`38.1`).
+  static void restorePersistedVaultEpochStateJson({
+    required String rawJson,
+  }) => RustLib.instance.api
+      .crateApiClientSessionS3NomiSessionRestorePersistedVaultEpochStateJson(
+        rawJson: rawJson,
+      );
+
   /// Revokes an active share link via `DELETE /_s3nomi/shares/{share_id}` (`35.3`).
   Future<void> revokeObjectShareLink({required String shareId, String? bucket});
 
   bool selectBucket({required String name});
+
+  /// Updates the active bucket's versioning mode via `PUT /{bucket}?versioning=` (`38.2`).
+  Future<BucketVersioningMode> setActiveBucketVersioning({
+    required BucketVersioningMode mode,
+  });
 
   /// Opts in (`true`) or restores strict WebPKI + TLS 1.3 `X25519MLKEM768` (`false`) (`37.1`).
   void setAllowEnterpriseOsRoots({required bool allow});
@@ -512,6 +580,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   void setGatewaySessionActive({required bool active});
 
   void setMetricsToken({String? token});
+
+  /// Enables or disables opt-in Privacy Proxy Read routing via gateway HTTPS (`38.1.3`).
+  void setPrivacyProxyRead({required bool enabled});
 
   void setScreenLayoutPreference({required AppScreenLayoutPreference pref});
 
@@ -623,6 +694,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
         shareUrl: shareUrl,
         originOverride: originOverride,
       );
+
+  /// Verifies remote `.s3nomi-vault-epoch.v3` anti-rollback state for `bucket` (defaulting to
+  /// `current_bucket()`) whenever this device has a persisted clock `> 0` (`38.1`).
+  Future<void> verifyActiveBucketVaultEpoch({String? bucket});
 
   /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
   /// `ListBuckets` (`GET /`) request, verifies access to `config.bucket` if non-empty

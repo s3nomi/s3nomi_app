@@ -28,6 +28,7 @@ import 'explorer/explorer_dialogs.dart';
 import 'explorer/explorer_drop_handler.dart';
 import 'explorer/explorer_focus_registry.dart';
 import 'explorer/explorer_item_tiles_and_menus.dart';
+import 'explorer/explorer_notices_and_rescue.dart';
 import 'explorer/transfer_folder_tiles.dart';
 import 'upload_dialog.dart';
 
@@ -83,6 +84,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   late final FolderUploadCoordinator _folderUploads;
   late final FolderDownloadCoordinator _folderDownloads;
   late final ExplorerDropHandler _dropHandler;
+  bool _isRescuingLapsedSubscription = false;
+  int? _dismissedPendingNoticesAtCount;
 
   int get debugCachedFocusNodeCount => _focusRegistry.cachedNodeCount;
 
@@ -135,13 +138,66 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     widget.onBucketsUpdated?.call();
   }
 
+  Future<void> _handleOpenAccountNotices() async {
+    if (!mounted || widget.session.isDisposed) return;
+    await showAccountNoticesDialog(
+      context: context,
+      session: widget.session,
+      onNoticesChanged: () {
+        if (!mounted) return;
+        setState(() {});
+      },
+      fallbackFocusNode: _explorerFocusNode,
+    );
+    if (!mounted) return;
+    if (!widget.session.isDisposed &&
+        widget.session.pendingAccountNoticesCount() == 0) {
+      _dismissedPendingNoticesAtCount = null;
+    }
+    setState(() {});
+  }
+
+  Future<void> _handleLapsedManifestRescue() async {
+    if (_isRescuingLapsedSubscription ||
+        !mounted ||
+        widget.session.isDisposed) {
+      return;
+    }
+    final capturedSession = widget.session;
+    setState(() => _isRescuingLapsedSubscription = true);
+    try {
+      final ok = await executeLapsedManifestRescue(
+        context: context,
+        session: capturedSession,
+        shouldCommitUi: () =>
+            mounted && identical(widget.session, capturedSession),
+      );
+      if (!ok ||
+          !mounted ||
+          capturedSession.isDisposed ||
+          !identical(widget.session, capturedSession)) {
+        return;
+      }
+      _catalog.dismissGatewaySyncError();
+      _refreshLocalStateFromRust();
+      widget.onBucketsUpdated?.call();
+    } finally {
+      if (mounted) {
+        setState(() => _isRescuingLapsedSubscription = false);
+      }
+    }
+  }
+
   bool _isSameBucketSession(String bucket, int generation) =>
       mounted && _catalog.isSameBucketGeneration(bucket, generation);
 
   void _handleControllerChanged() {
-    if (mounted) {
-      setState(() {});
+    if (!mounted) return;
+    if (!widget.session.isDisposed &&
+        widget.session.pendingAccountNoticesCount() == 0) {
+      _dismissedPendingNoticesAtCount = null;
     }
+    setState(() {});
   }
 
   @override
@@ -259,8 +315,22 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               emitCompletionSnackbars: emitCompletionSnackbars,
             );
           },
-      uploadFile: _singleFileTransfers.uploadFile,
-      uploadBytes: _singleFileTransfers.uploadBytes,
+      uploadFile: (key, filePath, {required isSync, required bucket}) =>
+          _singleFileTransfers.uploadFile(
+            key,
+            filePath,
+            isSync: isSync,
+            bucket: bucket,
+            advanceVaultEpoch: false,
+          ),
+      uploadBytes: (key, bytes, {required isSync, required bucket}) =>
+          _singleFileTransfers.uploadBytes(
+            key,
+            bytes,
+            isSync: isSync,
+            bucket: bucket,
+            advanceVaultEpoch: false,
+          ),
       refreshLocalState: _refreshLocalStateFromRust,
       syncGatewayAfterDrop: () => _loadStateFromRust(syncGateway: true),
     );
@@ -285,6 +355,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
 
     final sessionChanged = !identical(oldWidget.session, widget.session);
+    if (sessionChanged) {
+      _dismissedPendingNoticesAtCount = null;
+    }
     final nextBucket =
         widget.selectedBucket ??
         (widget.session.isDisposed ? '' : widget.session.currentBucket());
@@ -959,6 +1032,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final subfolders = _catalog.subfolders;
     final files = _catalog.files;
     final gatewaySyncError = _catalog.gatewaySyncError;
+    final gatewaySyncErrorCode = _catalog.gatewaySyncErrorCode;
+    final pendingNoticesCount = widget.session.isDisposed
+        ? 0
+        : widget.session.pendingAccountNoticesCount();
+    final showPendingNoticesBanner =
+        pendingNoticesCount > 0 &&
+        (_dismissedPendingNoticesAtCount == null ||
+            pendingNoticesCount > _dismissedPendingNoticesAtCount!);
+    final isSubscriptionLapsed =
+        !widget.session.isDisposed &&
+        (widget.session.isSubscriptionLapsedNaturalExpiry() ||
+            gatewaySyncErrorCode ==
+                S3nomiErrorCode.subscriptionLapsedNaturalExpiry);
 
     final scanningFolders = _transfers.scanningFolders;
     final uploadingFolders = _transfers.uploadingFolders;
@@ -1106,6 +1192,24 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       isCupertino: isCupertino,
                       isFluent: isFluent,
                       onExitRecovery: _handleExitOfflineRecovery,
+                    ),
+                  if (showPendingNoticesBanner)
+                    ExplorerPendingNoticesBanner(
+                      pendingCount: pendingNoticesCount,
+                      adaptiveStyle: adaptiveStyle,
+                      onOpenNotices: () =>
+                          unawaited(_handleOpenAccountNotices()),
+                      onDismiss: () {
+                        setState(() {
+                          _dismissedPendingNoticesAtCount = pendingNoticesCount;
+                        });
+                      },
+                    ),
+                  if (isSubscriptionLapsed && !isReadOnlyOob)
+                    ExplorerLapsedSubscriptionRescueBanner(
+                      adaptiveStyle: adaptiveStyle,
+                      isRescuing: _isRescuingLapsedSubscription,
+                      onRescue: () => unawaited(_handleLapsedManifestRescue()),
                     ),
                   ExplorerHeaderToolbar(
                     selectedBucket: selectedBucket,

@@ -144,6 +144,41 @@ pub(crate) fn init_single_chunk_v3_context(
     })
 }
 
+#[inline]
+pub(crate) fn encrypt_chunk_detached_raw_with_aad_suffix(
+    params: ChunkAeadParams<'_>,
+    aad_suffix: &[u8],
+    in_out: &mut [u8],
+    error_context: &str,
+) -> Result<[u8; ENVELOPE_TAG_LEN], S3nomiError> {
+    let nonce_bytes =
+        derive_stream_chunk_nonce(params.base_nonce, params.chunk_index, params.is_final)?;
+    let base_aad = build_stream_chunk_aad(params.header_bytes, params.chunk_index, params.is_final);
+    let cipher = ChaCha20Poly1305::new(params.payload_key.into());
+    let nonce = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
+    let tag = if aad_suffix.is_empty() {
+        cipher.encrypt_in_place_detached(nonce, &base_aad, in_out)
+    } else {
+        let mut full_aad = Vec::new();
+        let total_aad_len = base_aad
+            .len()
+            .checked_add(aad_suffix.len())
+            .ok_or_else(|| S3nomiError::internal("AAD length overflow"))?;
+        if full_aad.try_reserve_exact(total_aad_len).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(
+                "Unable to allocate AEAD AAD buffer",
+            ));
+        }
+        full_aad.extend_from_slice(&base_aad);
+        full_aad.extend_from_slice(aad_suffix);
+        cipher.encrypt_in_place_detached(nonce, &full_aad, in_out)
+    }
+    .map_err(|e| S3nomiError::internal(format!("{error_context}: {e}")))?;
+    let mut tag_out = [0u8; ENVELOPE_TAG_LEN];
+    tag_out.copy_from_slice(tag.as_slice());
+    Ok(tag_out)
+}
+
 /// Encrypts `in_out` in-place using ChaCha20-Poly1305 with the v3 STREAM chunk nonce and 37-byte
 /// header/sequence/finality AAD, returning the detached 16-byte Poly1305 authentication tag.
 #[inline]
@@ -152,17 +187,44 @@ pub(crate) fn encrypt_chunk_detached_raw(
     in_out: &mut [u8],
     error_context: &str,
 ) -> Result<[u8; ENVELOPE_TAG_LEN], S3nomiError> {
+    encrypt_chunk_detached_raw_with_aad_suffix(params, &[], in_out, error_context)
+}
+
+/// Verifies the detached 16-byte Poly1305 authentication tag over `(header_bytes || chunk_index || is_final || aad_suffix)`
+/// and `ciphertext_in_out` before decrypting `ciphertext_in_out` in-place. Leaves `ciphertext_in_out`
+/// untouched if authentication fails.
+#[inline]
+pub(crate) fn decrypt_chunk_detached_raw_with_aad_suffix(
+    params: ChunkAeadParams<'_>,
+    aad_suffix: &[u8],
+    ciphertext_in_out: &mut [u8],
+    tag_bytes: &[u8; ENVELOPE_TAG_LEN],
+    error_context: &str,
+) -> Result<(), S3nomiError> {
     let nonce_bytes =
         derive_stream_chunk_nonce(params.base_nonce, params.chunk_index, params.is_final)?;
-    let aad = build_stream_chunk_aad(params.header_bytes, params.chunk_index, params.is_final);
+    let base_aad = build_stream_chunk_aad(params.header_bytes, params.chunk_index, params.is_final);
+    let tag = chacha20poly1305::Tag::from_slice(tag_bytes);
     let cipher = ChaCha20Poly1305::new(params.payload_key.into());
     let nonce = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
-    let tag = cipher
-        .encrypt_in_place_detached(nonce, &aad, in_out)
-        .map_err(|e| S3nomiError::internal(format!("{error_context}: {e}")))?;
-    let mut tag_out = [0u8; ENVELOPE_TAG_LEN];
-    tag_out.copy_from_slice(tag.as_slice());
-    Ok(tag_out)
+    if aad_suffix.is_empty() {
+        cipher.decrypt_in_place_detached(nonce, &base_aad, ciphertext_in_out, tag)
+    } else {
+        let mut full_aad = Vec::new();
+        let total_aad_len = base_aad
+            .len()
+            .checked_add(aad_suffix.len())
+            .ok_or_else(|| S3nomiError::internal("AAD length overflow"))?;
+        if full_aad.try_reserve_exact(total_aad_len).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(
+                "Unable to allocate AEAD AAD buffer",
+            ));
+        }
+        full_aad.extend_from_slice(&base_aad);
+        full_aad.extend_from_slice(aad_suffix);
+        cipher.decrypt_in_place_detached(nonce, &full_aad, ciphertext_in_out, tag)
+    }
+    .map_err(|e| S3nomiError::aead_decryption_failed(format!("{error_context}: {e}")))
 }
 
 /// Verifies the detached 16-byte Poly1305 authentication tag over `(header_bytes || chunk_index || is_final)`
@@ -175,15 +237,13 @@ pub(crate) fn decrypt_chunk_detached_raw(
     tag_bytes: &[u8; ENVELOPE_TAG_LEN],
     error_context: &str,
 ) -> Result<(), S3nomiError> {
-    let nonce_bytes =
-        derive_stream_chunk_nonce(params.base_nonce, params.chunk_index, params.is_final)?;
-    let aad = build_stream_chunk_aad(params.header_bytes, params.chunk_index, params.is_final);
-    let tag = chacha20poly1305::Tag::from_slice(tag_bytes);
-    let cipher = ChaCha20Poly1305::new(params.payload_key.into());
-    let nonce = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
-    cipher
-        .decrypt_in_place_detached(nonce, &aad, ciphertext_in_out, tag)
-        .map_err(|e| S3nomiError::aead_decryption_failed(format!("{error_context}: {e}")))
+    decrypt_chunk_detached_raw_with_aad_suffix(
+        params,
+        &[],
+        ciphertext_in_out,
+        tag_bytes,
+        error_context,
+    )
 }
 
 /// Seals a single-chunk (`<= 8 MiB`) plaintext buffer in-place into its `[32B header || ciphertext || 16B tag]`
@@ -240,11 +300,12 @@ pub fn seal_single_chunk_v3_in_place(
     Ok(ctx.header)
 }
 
-/// Seals a single-chunk (`<= 8 MiB`) borrowed plaintext slice into a newly allocated, exact-capacity
-/// (`plaintext.len() + 48`) `Zeroizing<Vec<u8>>` without mutating or cloning the caller's slice.
-pub fn seal_single_chunk_v3_slice(
+/// Seals a single-chunk (`<= 8 MiB`) borrowed plaintext slice with an optional Poly1305 AAD
+/// domain-separation suffix (`aad = header_32b || chunk_index_be_4b || is_final_1b || aad_suffix`).
+pub(crate) fn seal_single_chunk_v3_slice_with_aad_suffix(
     plaintext: &[u8],
     mut master_key: [u8; 32],
+    aad_suffix: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
     let key_guard = Zeroizing::new(master_key);
     master_key.zeroize();
@@ -265,7 +326,7 @@ pub fn seal_single_chunk_v3_slice(
     envelope.extend_from_slice(&ctx.header_bytes);
     envelope.extend_from_slice(plaintext);
 
-    let mut tag = encrypt_chunk_detached_raw(
+    let mut tag = encrypt_chunk_detached_raw_with_aad_suffix(
         ChunkAeadParams {
             payload_key: &ctx.payload_key,
             base_nonce: &ctx.header.base_nonce,
@@ -273,12 +334,22 @@ pub fn seal_single_chunk_v3_slice(
             chunk_index: 0,
             is_final: true,
         },
+        aad_suffix,
         &mut envelope[ENVELOPE_HEADER_LEN..],
         "Encryption failure",
     )?;
     envelope.extend_from_slice(&tag);
     tag.zeroize();
     Ok(envelope)
+}
+
+/// Seals a single-chunk (`<= 8 MiB`) borrowed plaintext slice into a newly allocated, exact-capacity
+/// (`plaintext.len() + 48`) `Zeroizing<Vec<u8>>` without mutating or cloning the caller's slice.
+pub fn seal_single_chunk_v3_slice(
+    plaintext: &[u8],
+    master_key: [u8; 32],
+) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
+    seal_single_chunk_v3_slice_with_aad_suffix(plaintext, master_key, &[])
 }
 
 /// Encrypts an arbitrary plaintext slice into its exact v3 STREAM wire representation using `master_key`.
@@ -480,10 +551,11 @@ pub fn open_single_chunk_v3_in_place(
 }
 
 /// Authenticates and decrypts a borrowed single-chunk (`total_chunks == 1`) v3 STREAM envelope
-/// into a `Zeroizing<Vec<u8>>` of exact plaintext capacity.
-pub fn open_single_chunk_v3(
+/// with an optional Poly1305 AAD domain-separation suffix into a `Zeroizing<Vec<u8>>`.
+pub(crate) fn open_single_chunk_v3_with_aad_suffix(
     wire_bytes: &[u8],
     mut master_key: [u8; 32],
+    aad_suffix: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
     let key_guard = Zeroizing::new(master_key);
     master_key.zeroize();
@@ -520,7 +592,7 @@ pub fn open_single_chunk_v3(
         "single-chunk v3 plaintext",
     )?;
     plain.extend_from_slice(&wire_bytes[ENVELOPE_HEADER_LEN..tag_offset]);
-    decrypt_chunk_detached_raw(
+    decrypt_chunk_detached_raw_with_aad_suffix(
         ChunkAeadParams {
             payload_key: &payload_key,
             base_nonce: &header.base_nonce,
@@ -528,12 +600,22 @@ pub fn open_single_chunk_v3(
             chunk_index: 0,
             is_final: true,
         },
+        aad_suffix,
         &mut plain,
         &tag,
         "Decryption failure",
     )?;
     tag.zeroize();
     Ok(plain)
+}
+
+/// Authenticates and decrypts a borrowed single-chunk (`total_chunks == 1`) v3 STREAM envelope
+/// into a `Zeroizing<Vec<u8>>` of exact plaintext capacity.
+pub fn open_single_chunk_v3(
+    wire_bytes: &[u8],
+    master_key: [u8; 32],
+) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
+    open_single_chunk_v3_with_aad_suffix(wire_bytes, master_key, &[])
 }
 
 /// Authenticates and decrypts any single-chunk or multi-chunk v3 STREAM buffer in `buf`.

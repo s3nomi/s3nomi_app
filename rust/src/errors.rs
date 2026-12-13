@@ -49,6 +49,14 @@ pub enum S3nomiErrorCode {
     ShareCapsuleInvalid,
     /// Strict WebPKI + TLS 1.3 `X25519MLKEM768` post-quantum verification failed (`37.1`).
     TlsPostQuantumDowngraded,
+    /// Authenticated `x-amz-meta-s3n-bind` key-to-header tag mismatch detected on `S3N\x03` read (`38.1`).
+    ServerObjectSwapDetected,
+    /// Out-of-band 1-chunk Autonomi `Verify-on-Commit` spot-check detected a fabricated or mismatched `DataMap` (`38.1`).
+    ServerFakeCommitDetected,
+    /// `.s3nomi-vault-epoch.v3` per-device vector clock regressed or was stripped after initialization (`38.1`).
+    ServerRollbackDetected,
+    /// Gateway returned HTTP 403 with `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
+    SubscriptionLapsedNaturalExpiry,
     Internal,
 }
 
@@ -115,6 +123,10 @@ impl S3nomiErrorCode {
             Self::ShareLinkExpiredOrRevoked => "shareLinkExpiredOrRevoked",
             Self::ShareCapsuleInvalid => "shareCapsuleInvalid",
             Self::TlsPostQuantumDowngraded => "tlsPostQuantumDowngraded",
+            Self::ServerObjectSwapDetected => "serverObjectSwapDetected",
+            Self::ServerFakeCommitDetected => "serverFakeCommitDetected",
+            Self::ServerRollbackDetected => "serverRollbackDetected",
+            Self::SubscriptionLapsedNaturalExpiry => "subscriptionLapsedNaturalExpiry",
             Self::Internal => "internal",
         }
     }
@@ -298,6 +310,30 @@ impl S3nomiError {
     #[inline]
     pub fn tls_post_quantum_downgraded(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::TlsPostQuantumDowngraded, message)
+    }
+
+    /// `x-amz-meta-s3n-bind` key-to-header tag failed constant-time verification (`38.1`).
+    #[inline]
+    pub fn server_object_swap_detected(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ServerObjectSwapDetected, message)
+    }
+
+    /// Out-of-band 1-chunk Autonomi `Verify-on-Commit` spot-check failed (`38.1`).
+    #[inline]
+    pub fn server_fake_commit_detected(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ServerFakeCommitDetected, message)
+    }
+
+    /// `.s3nomi-vault-epoch.v3` monotonic vector clock regressed or was stripped (`38.1`).
+    #[inline]
+    pub fn server_rollback_detected(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ServerRollbackDetected, message)
+    }
+
+    /// Gateway rejected request with `403` `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
+    #[inline]
+    pub fn subscription_lapsed_natural_expiry(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::SubscriptionLapsedNaturalExpiry, message)
     }
 
     #[inline]

@@ -11,14 +11,13 @@
 //!     `allow_raw_ciphertext == true`, in which case a `RawCiphertext` capsule is minted carrying
 //!     any single-part 64-hex BLAKE3 `ETag`.
 
-use super::capsule::{
-    compute_datamap_root_blake3_for_uri, derive_share_id_from_token,
-    encode_capsule_fragment_token, generate_share_capsule_id_token, generate_share_capsule_key,
-    sanitize_share_display_filename, seal_share_capsule_v1, ShareCapsuleV1, SharePayloadMode,
-    SHARE_ID_TOKEN_LEN,
-};
 #[cfg(not(target_arch = "wasm32"))]
 use super::capsule::MAX_SHARE_DATAMAP_CHILD_DEPTH;
+use super::capsule::{
+    compute_datamap_root_blake3_for_uri, derive_share_id_from_token, encode_capsule_fragment_token,
+    generate_share_capsule_id_token, generate_share_capsule_key, sanitize_share_display_filename,
+    seal_share_capsule_v1, ShareCapsuleV1, SharePayloadMode, SHARE_ID_TOKEN_LEN,
+};
 use crate::crypto_v3::{
     derive_payload_key_v3, EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3,
     ENVELOPE_OVERHEAD_LEN,

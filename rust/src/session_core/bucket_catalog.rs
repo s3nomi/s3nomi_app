@@ -1,7 +1,7 @@
 use crate::api::client::metrics::{ObjectMetadata, S3FolderListing};
 use crate::errors::S3nomiError;
 use crate::s3_utils::{
-    is_committed_datamap, is_empty_or_slash_only_key, is_vault_canary_key,
+    is_committed_datamap, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
     normalize_listing_prefix, normalize_manifest_datamap, normalize_object_key,
     validate_and_normalize_object_key, validate_bucket_name, SPOOLED_DATAMAP,
 };
@@ -189,7 +189,7 @@ impl BucketCatalogStore {
         self.objects_in_bucket(target_bucket)
             .map(|objs| {
                 objs.iter()
-                    .filter(|o| !is_vault_canary_key(&o.key))
+                    .filter(|o| !is_reserved_vault_sentinel_key(&o.key))
                     .cloned()
                     .collect()
             })
@@ -216,7 +216,7 @@ impl BucketCatalogStore {
         if self.current_bucket == target_bucket {
             let idx = *self.active_object_index.get(clean_key)?;
             let obj = self.objects.get(idx)?;
-            if is_vault_canary_key(&obj.key) {
+            if is_reserved_vault_sentinel_key(&obj.key) {
                 return None;
             }
             Some(obj.clone())
@@ -224,7 +224,7 @@ impl BucketCatalogStore {
             self.bucket_objects
                 .get(target_bucket)?
                 .iter()
-                .find(|o| o.key == clean_key && !is_vault_canary_key(&o.key))
+                .find(|o| o.key == clean_key && !is_reserved_vault_sentinel_key(&o.key))
                 .cloned()
         }
     }
@@ -233,7 +233,10 @@ impl BucketCatalogStore {
         self.objects_in_bucket(target_bucket)
             .map(|objs| {
                 objs.iter()
-                    .filter(|o| !is_vault_canary_key(&o.key) && !is_committed_datamap(&o.data_map))
+                    .filter(|o| {
+                        !is_reserved_vault_sentinel_key(&o.key)
+                            && !is_committed_datamap(&o.data_map)
+                    })
                     .cloned()
                     .collect()
             })
@@ -265,7 +268,7 @@ impl BucketCatalogStore {
                     // Sorted order: every remaining key is outside the requested prefix.
                     break;
                 }
-                if is_vault_canary_key(key) {
+                if is_reserved_vault_sentinel_key(key) {
                     continue;
                 }
                 let remainder = &key[clean_prefix.len()..];
@@ -1007,7 +1010,9 @@ impl BucketCatalogStore {
             .into_iter()
             .filter_map(|mut item| {
                 item.key = normalize_object_key(&item.key).to_string();
-                if is_empty_or_slash_only_key(&item.key) || is_vault_canary_key(&item.key) {
+                if is_empty_or_slash_only_key(&item.key)
+                    || is_reserved_vault_sentinel_key(&item.key)
+                {
                     None
                 } else {
                     Some(item)
@@ -1602,7 +1607,7 @@ impl BucketCatalogStore {
             .into_iter()
             .filter_map(|mut rec| {
                 rec.key = validate_and_normalize_object_key(&rec.key).ok()?;
-                if is_vault_canary_key(&rec.key) {
+                if is_reserved_vault_sentinel_key(&rec.key) {
                     None
                 } else {
                     Some(rec)
@@ -1929,7 +1934,12 @@ impl BucketCatalogStore {
                     None
                 };
                 let existing = &mut self.objects[idx];
+                let mtime_changed = rec.last_modified_epoch_ms > 0
+                    && existing.last_modified_epoch_ms > 0
+                    && rec.last_modified_epoch_ms != existing.last_modified_epoch_ms;
                 if is_committed_datamap(&rec.data_map) {
+                    let dm_changed =
+                        !existing.data_map.is_empty() && existing.data_map != rec.data_map;
                     existing.data_map = rec.data_map;
                     existing.batch_offset = rec.batch_offset;
                     existing.file_length = if rec.file_length > 0 {
@@ -1939,6 +1949,11 @@ impl BucketCatalogStore {
                     };
                     existing.is_standalone =
                         rec.is_standalone && rec.batch_offset == 0 && !rec_key.ends_with('/');
+                    if let Some(bind) = rec.s3n_bind {
+                        existing.s3n_bind = Some(bind);
+                    } else if dm_changed || mtime_changed || prev_size_bytes != rec.size_bytes {
+                        existing.s3n_bind = None;
+                    }
                 } else if let Some((prev_size, _)) = &prev_committed {
                     if *prev_size != rec.size_bytes {
                         existing.data_map = if rec.data_map.is_empty() {
@@ -1954,6 +1969,7 @@ impl BucketCatalogStore {
                         };
                         existing.is_standalone =
                             rec.is_standalone && rec.batch_offset == 0 && !rec_key.ends_with('/');
+                        existing.s3n_bind = rec.s3n_bind;
                     } else {
                         if rec.batch_offset > 0 {
                             existing.batch_offset = rec.batch_offset;
@@ -1963,6 +1979,11 @@ impl BucketCatalogStore {
                         }
                         if rec.file_length > 0 {
                             existing.file_length = rec.file_length;
+                        }
+                        if let Some(bind) = rec.s3n_bind {
+                            existing.s3n_bind = Some(bind);
+                        } else if mtime_changed {
+                            existing.s3n_bind = None;
                         }
                     }
                 } else {
@@ -1981,6 +2002,11 @@ impl BucketCatalogStore {
                         existing.file_length = rec.file_length;
                     } else if prev_size_bytes != rec.size_bytes {
                         existing.file_length = rec.size_bytes;
+                    }
+                    if let Some(bind) = rec.s3n_bind {
+                        existing.s3n_bind = Some(bind);
+                    } else if prev_size_bytes != rec.size_bytes || mtime_changed {
+                        existing.s3n_bind = None;
                     }
                 }
                 let size_changed = prev_size_bytes != rec.size_bytes;
@@ -2163,6 +2189,9 @@ impl BucketCatalogStore {
                         }
                         let was_committed = is_committed_datamap(&obj.data_map);
                         obj.data_map = candidate_dm;
+                        if let Some(bind) = upd.s3n_bind {
+                            obj.s3n_bind = Some(bind);
+                        }
                         let now_committed = is_committed_datamap(&obj.data_map);
                         if now_committed {
                             obj.batch_offset = upd.batch_offset;
@@ -2227,6 +2256,9 @@ impl BucketCatalogStore {
                     }
                     let was_committed = is_committed_datamap(&obj.data_map);
                     obj.data_map = candidate_dm;
+                    if let Some(bind) = upd.s3n_bind {
+                        obj.s3n_bind = Some(bind);
+                    }
                     let now_committed = is_committed_datamap(&obj.data_map);
                     if now_committed {
                         obj.batch_offset = upd.batch_offset;

@@ -36,6 +36,7 @@ pub struct ObjectMetadata {
     pub file_length: u64,
     #[frb(default = false)]
     pub is_standalone: bool,
+    pub s3n_bind: Option<String>,
 }
 
 impl ObjectMetadata {

@@ -16,9 +16,9 @@ use crate::s3_client::{
     S3HttpClient,
 };
 use crate::s3_utils::{
-    is_committed_datamap, is_empty_or_slash_only_key, is_vault_canary_key, normalize_bucket_name,
-    normalize_etag, normalize_manifest_datamap, normalize_object_key, validate_bucket_name,
-    validate_object_key,
+    is_committed_datamap, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
+    normalize_bucket_name, normalize_etag, normalize_manifest_datamap, normalize_object_key,
+    validate_bucket_name, validate_object_key,
 };
 use crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS;
 use crate::utc_time::UtcDateTime;
@@ -41,18 +41,18 @@ const INITIAL_LINE_SCRATCH_CAP_BYTES: usize = 4 * 1024;
 /// adversarial newline-free inputs.
 const MAX_SINGLE_MANIFEST_RECORD_BYTES: usize = 8 * 1024 * 1024;
 
-/// Maximum offline manifest archive size accepted on `wasm32` (`32 MiB`) to protect the shared
-/// `256 MiB` WebAssembly linear memory.
+/// Maximum offline manifest archive size accepted on `wasm32` (`64 MiB` post-expiry rescue
+/// allowance within the shared `256 MiB` WebAssembly linear memory).
 #[cfg(target_arch = "wasm32")]
-pub const MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum offline manifest archive size accepted on native targets (`512 MiB`).
 #[cfg(not(target_arch = "wasm32"))]
 pub const MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Maximum serialized in-memory export buffer size (`32 MiB` on `wasm32`, `128 MiB` on native).
+/// Maximum serialized in-memory export buffer size (`64 MiB` on `wasm32`, `128 MiB` on native).
 #[cfg(target_arch = "wasm32")]
-const MAX_EXPORT_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXPORT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_EXPORT_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 
@@ -125,7 +125,7 @@ pub fn manifest_entry_from_object_metadata(obj: &ObjectMetadata) -> Option<Manif
         return None;
     }
     let clean_key = normalize_object_key(&obj.key);
-    if is_empty_or_slash_only_key(clean_key) || is_vault_canary_key(clean_key) {
+    if is_empty_or_slash_only_key(clean_key) || is_reserved_vault_sentinel_key(clean_key) {
         return None;
     }
     let normalized_dm = normalize_manifest_datamap(&obj.data_map);
@@ -158,6 +158,12 @@ pub fn manifest_entry_from_object_metadata(obj: &ObjectMetadata) -> Option<Manif
         version_id: None,
         is_latest: Some(true),
         standalone: obj.is_standalone && obj.batch_offset == 0 && !clean_key.ends_with('/'),
+        s3n_bind: obj
+            .s3n_bind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase()),
     })
 }
 
@@ -175,7 +181,7 @@ fn canonicalize_entry_ref_for_export(
     }
     validate_object_key(&entry.key)?;
     let clean_key = normalize_object_key(&entry.key);
-    if is_empty_or_slash_only_key(clean_key) || is_vault_canary_key(clean_key) {
+    if is_empty_or_slash_only_key(clean_key) || is_reserved_vault_sentinel_key(clean_key) {
         return Ok(None);
     }
     let normalized_dm = normalize_manifest_datamap(&entry.datamap);
@@ -210,6 +216,12 @@ fn canonicalize_entry_ref_for_export(
         version_id: entry.version_id.clone(),
         is_latest: Some(true),
         standalone: entry.standalone && entry.batch_offset == 0 && !clean_key.ends_with('/'),
+        s3n_bind: entry
+            .s3n_bind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase()),
     }))
 }
 
@@ -482,7 +494,7 @@ pub fn export_catalog_objects_to_writer<W: Write>(
     let mut skipped_uncommitted = 0usize;
     let iter = objects.iter().filter_map(|obj| {
         let clean_key = normalize_object_key(&obj.key);
-        if is_vault_canary_key(clean_key) || is_empty_or_slash_only_key(clean_key) {
+        if is_reserved_vault_sentinel_key(clean_key) || is_empty_or_slash_only_key(clean_key) {
             return None;
         }
         match manifest_entry_from_object_metadata(obj) {
@@ -733,7 +745,7 @@ pub fn export_catalog_objects_to_bytes(
     let mut skipped_uncommitted = 0usize;
     let iter = objects.iter().filter_map(|obj| {
         let clean_key = normalize_object_key(&obj.key);
-        if is_vault_canary_key(clean_key) || is_empty_or_slash_only_key(clean_key) {
+        if is_reserved_vault_sentinel_key(clean_key) || is_empty_or_slash_only_key(clean_key) {
             return None;
         }
         match manifest_entry_from_object_metadata(obj) {
@@ -1246,6 +1258,8 @@ struct StrictManifestImportWireRecord {
     is_latest: Option<bool>,
     #[serde(default)]
     standalone: bool,
+    #[serde(default)]
+    s3n_bind: Option<String>,
 }
 
 struct StagedImportEntry {
@@ -1294,7 +1308,7 @@ impl ManifestImportAccumulator {
         }
         validate_object_key(&rec.key)?;
         let clean_key = normalize_object_key(&rec.key);
-        if is_empty_or_slash_only_key(clean_key) || is_vault_canary_key(clean_key) {
+        if is_empty_or_slash_only_key(clean_key) || is_reserved_vault_sentinel_key(clean_key) {
             return Ok(());
         }
         if rec.is_latest == Some(false) {
@@ -1349,6 +1363,12 @@ impl ManifestImportAccumulator {
             batch_offset: rec.batch_offset,
             file_length,
             is_standalone,
+            s3n_bind: rec
+                .s3n_bind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase()),
         };
         let coords = ResolvedObjectCoordinates {
             key: clean_key_owned.clone(),
@@ -1358,6 +1378,7 @@ impl ManifestImportAccumulator {
             batch_offset: rec.batch_offset,
             file_length,
             is_standalone,
+            s3n_bind: meta.s3n_bind.clone(),
         };
         self.by_key.insert(
             clean_key_owned,

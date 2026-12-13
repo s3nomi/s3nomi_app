@@ -149,9 +149,8 @@ pub fn parse_share_link_url(
         ));
     }
 
-    let parsed = url::Url::parse(&trimmed_url).map_err(|_| {
-        S3nomiError::share_capsule_invalid("Malformed share link URL syntax")
-    })?;
+    let parsed = url::Url::parse(&trimmed_url)
+        .map_err(|_| S3nomiError::share_capsule_invalid("Malformed share link URL syntax"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(S3nomiError::invalid_endpoint(
             "Share link URL must not contain embedded userinfo credentials",
@@ -532,7 +531,9 @@ pub fn mint_and_register_object_share_link(
 
     let (target_bucket, http_client, has_vault_key, cached_obj, cached_hydrated, custom_seeds) = {
         let inner = session.read_inner();
-        inner.oob_state.ensure_not_recovery_only("Share link creation")?;
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Share link creation")?;
         let tb = inner.catalog.resolve_target_bucket(bucket);
         if tb.trim().is_empty() {
             return Err(S3nomiError::invalid_bucket_name(
@@ -602,8 +603,7 @@ pub fn mint_and_register_object_share_link(
         };
         let clean_head_etag = normalize_etag(&head.etag);
         let dm = normalize_manifest_datamap(&head.data_map);
-        let standalone =
-            head.is_standalone && head.batch_offset == 0 && !clean_key.ends_with('/');
+        let standalone = head.is_standalone && head.batch_offset == 0 && !clean_key.ends_with('/');
         let resolved_coords = ShareMintCoordinates {
             data_map: dm.clone(),
             is_standalone: standalone,
@@ -613,6 +613,12 @@ pub fn mint_and_register_object_share_link(
         };
 
         if is_committed_datamap(&dm) {
+            let clean_bind = head
+                .s3n_bind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase());
             let resolved_rec = ResolvedObjectCoordinates {
                 key: clean_key.clone(),
                 size_bytes: head_size,
@@ -621,6 +627,7 @@ pub fn mint_and_register_object_share_link(
                 batch_offset: head.batch_offset,
                 file_length: head_file_length,
                 is_standalone: standalone,
+                s3n_bind: clean_bind.clone(),
             };
             let meta = ObjectMetadata {
                 key: clean_key.clone(),
@@ -637,6 +644,7 @@ pub fn mint_and_register_object_share_link(
                 batch_offset: head.batch_offset,
                 file_length: head_file_length,
                 is_standalone: standalone,
+                s3n_bind: clean_bind,
             };
             let mut inner = session.write_inner();
             inner
@@ -770,8 +778,7 @@ pub fn mint_and_register_object_share_link(
         ttl_secs,
         max_opens,
     };
-    let record =
-        http_client.create_share_capsule_with_id_token(&req, &minted.capsule_id_token)?;
+    let record = http_client.create_share_capsule_with_id_token(&req, &minted.capsule_id_token)?;
 
     let share_url = format!(
         "{effective_origin}/s/{}#{}",

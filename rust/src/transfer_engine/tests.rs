@@ -234,6 +234,7 @@ fn test_prepare_download_target_unifies_key_vault_offline_catalog_and_size_hint_
             batch_offset: 0,
             file_length: 4096,
             is_standalone: false,
+            s3n_bind: None,
         }],
         &mut quota,
     );
@@ -271,6 +272,7 @@ fn test_reconcile_manifest_datamap_entries_rejects_stale_overwrites_and_marks_un
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "overwritten.bin".to_string(),
@@ -280,6 +282,7 @@ fn test_reconcile_manifest_datamap_entries_rejects_stale_overwrites_and_marks_un
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "still_spooled.bin".to_string(),
@@ -289,6 +292,7 @@ fn test_reconcile_manifest_datamap_entries_rejects_stale_overwrites_and_marks_un
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
     ];
 
@@ -617,6 +621,7 @@ fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_f
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "pending_spooled.bin".to_string(),
@@ -626,6 +631,7 @@ fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_f
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
     ];
     let manifest_ep = manifest_srv.endpoint();
@@ -675,6 +681,7 @@ fn test_datamap_sync_stream_filters_large_manifest_and_bounds_round_robin_head_f
             batch_offset: 0,
             file_length: 64,
             is_standalone: false,
+            s3n_bind: None,
         });
     }
 
@@ -1224,6 +1231,7 @@ fn test_session_create_folder_uses_o1_visible_lookup_and_normalizes_key() {
                 batch_offset: 0,
                 file_length: 0,
                 is_standalone: false,
+                s3n_bind: None,
             }],
             &mut quota,
         );
@@ -1280,6 +1288,7 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
         batch_offset: 16_384,
         file_length: 512,
         is_standalone: false,
+        s3n_bind: None,
     }];
     let outcome = reconcile_manifest_datamap_entries(
         "b-coords",
@@ -1296,6 +1305,7 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
             version_id: None,
             is_latest: Some(true),
             standalone: false,
+            s3n_bind: None,
         }],
     );
     assert_eq!(outcome.updates.len(), 1);
@@ -1322,6 +1332,8 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
                 last_modified: "2026-12-01T00:00:00Z".to_string(),
                 version_id: None,
                 is_latest: Some(true),
+                s3n_bind: None,
+                user_metadata: std::collections::BTreeMap::new(),
             },
         );
         st.objects.insert(
@@ -1337,6 +1349,8 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
                 version_id: None,
                 is_latest: Some(true),
                 standalone: false,
+                s3n_bind: None,
+                user_metadata: std::collections::BTreeMap::new(),
             },
         );
         for idx in 0..4u64 {
@@ -1354,6 +1368,8 @@ fn test_datamap_sync_resets_batch_offset_to_zero_and_resolves_point_and_prefix_c
                     version_id: None,
                     is_latest: Some(true),
                     standalone: false,
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
                 },
             );
         }
@@ -1474,6 +1490,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             version_id: None,
             is_latest: Some(true),
             standalone: false,
+            s3n_bind: None,
         },
         ManifestEntry {
             key: "spooled-pending.bin".to_string(),
@@ -1486,6 +1503,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             version_id: None,
             is_latest: Some(true),
             standalone: false,
+            s3n_bind: None,
         },
         ManifestEntry {
             key: "docs/secret_plan.pdf".to_string(),
@@ -1498,6 +1516,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             version_id: Some("v2".to_string()),
             is_latest: Some(true),
             standalone: false,
+            s3n_bind: None,
         },
         ManifestEntry {
             key: "docs/secret_plan.pdf".to_string(),
@@ -1510,6 +1529,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             version_id: Some("v1".to_string()),
             is_latest: Some(false),
             standalone: false,
+            s3n_bind: None,
         },
     ];
 
@@ -1632,6 +1652,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
             version_id: None,
             is_latest: Some(true),
             standalone: false,
+            s3n_bind: None,
         }),
         ManifestArchiveFormat::SealedV3,
         Some(TEST_KEY),
@@ -1804,6 +1825,8 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                 version_id: None,
                 is_latest: Some(true),
                 standalone: false,
+                s3n_bind: None,
+                user_metadata: std::collections::BTreeMap::new(),
             },
         );
         st.objects.insert(
@@ -1819,6 +1842,8 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                 version_id: None,
                 is_latest: Some(true),
                 standalone: false,
+                s3n_bind: None,
+                user_metadata: std::collections::BTreeMap::new(),
             },
         );
         for i in 0..5usize {
@@ -1836,6 +1861,8 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                     version_id: None,
                     is_latest: Some(true),
                     standalone: false,
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
                 },
             );
         }
@@ -1916,6 +1943,8 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
                         version_id: None,
                         is_latest: Some(true),
                         standalone: false,
+                        s3n_bind: None,
+                        user_metadata: std::collections::BTreeMap::new(),
                     },
                 );
             }
@@ -2008,6 +2037,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
             batch_offset: 0,
             file_length: 64,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "pending.bin".to_string(),
@@ -2017,6 +2047,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
             batch_offset: 0,
             file_length: 50,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "ready/archive.tar".to_string(),
@@ -2026,6 +2057,7 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
             batch_offset: 512,
             file_length: 8_192,
             is_standalone: false,
+            s3n_bind: None,
         },
     ];
     let (cat_sealed_bytes, cat_sealed_sum) = export_catalog_objects_to_bytes(
@@ -2060,4 +2092,1495 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
         imported_cat.objects[0].last_modified_epoch_ms,
         1_700_000_000_000
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
+    use super::*;
+    use crate::api::client::config::ConnectionConfig;
+    use crate::api::client::metrics::ObjectMetadata;
+    use crate::api::client::session::S3nomiSession;
+    use crate::crypto_v3::{
+        build_vault_canary_v3, build_vault_epoch_v3, open_vault_epoch_v3, VaultEpochDocumentV1,
+        STREAM_CHUNK_PLAIN_LEN,
+    };
+    use crate::errors::{S3nomiError, S3nomiErrorCode};
+    use crate::oob_read::ChunkFetcher;
+    use crate::s3_client::{ManifestEntry, S3HttpClient};
+    use crate::s3_utils::{
+        privacy_proxy_read_global, set_privacy_proxy_read_global, VAULT_CANARY_OBJECT_KEY,
+        VAULT_EPOCH_OBJECT_KEY,
+    };
+    use crate::session_core::QuotaTracker;
+    use crate::test_support::mock_s3::{
+        HookAction, MockHttpResponse, StoredMockObject, TestS3Server,
+    };
+    use crate::transfer_engine::datamap_sync::session_update_pending_datamaps;
+    use crate::transfer_engine::folder_ops::{
+        collect_folder_keys_for_remote_delete, delete_remote_objects_batch,
+    };
+    use crate::transfer_engine::manifest_archive::{
+        export_manifest_entries_to_path, import_offline_manifest_from_bytes,
+        import_offline_manifest_from_path, ManifestArchiveFormat,
+    };
+    use crate::transfer_engine::oob_router::{
+        resolve_read_route_for_session, ObjectReadRoutePlan, TestOobFetcherGuard,
+        WebOobStreamProcessorCore,
+    };
+    use crate::transfer_engine::vault_epoch::{
+        advance_bucket_vault_epoch_once, clear_bucket_vault_epoch_state,
+        current_vault_epoch_client_instance_id, export_persisted_vault_epoch_state_json,
+        latest_commit_verification_disposition, persisted_bucket_vault_epoch_clock,
+        record_object_s3n_bind, set_persisted_vault_epoch_state_json,
+        set_vault_epoch_client_instance_id_for_tests, verify_bucket_vault_epoch_not_regressed,
+        verify_committed_datamap_spot_check, VaultCommitDisposition,
+    };
+    use ant_core::data::XorName;
+    use bytes::Bytes;
+    use std::collections::{BTreeMap, HashMap};
+    use std::future::Future;
+    use std::path::{Path, PathBuf};
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use zeroize::Zeroizing;
+
+    struct ScopedTempDir(PathBuf);
+
+    impl ScopedTempDir {
+        fn new(label: &str) -> Self {
+            let mut rnd = [0u8; 8];
+            getrandom::getrandom(&mut rnd).unwrap();
+            let dir = std::env::temp_dir().join(format!(
+                "s3nomi_38_1_{label}_{}_{:016x}",
+                std::process::id(),
+                u64::from_le_bytes(rnd)
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScopedTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct ClientInstanceTestGuard;
+
+    impl Drop for ClientInstanceTestGuard {
+        fn drop(&mut self) {
+            set_vault_epoch_client_instance_id_for_tests(None);
+        }
+    }
+
+    struct PrivacyProxyTestGuard {
+        _lock: MutexGuard<'static, ()>,
+        prev: bool,
+    }
+
+    impl PrivacyProxyTestGuard {
+        fn enable() -> Self {
+            static LOCK: Mutex<()> = Mutex::new(());
+            let lock = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let prev = privacy_proxy_read_global();
+            set_privacy_proxy_read_global(true);
+            Self { _lock: lock, prev }
+        }
+    }
+
+    impl Drop for PrivacyProxyTestGuard {
+        fn drop(&mut self) {
+            set_privacy_proxy_read_global(self.prev);
+        }
+    }
+
+    struct SpotTestChunkFetcher {
+        chunks: Mutex<HashMap<XorName, Bytes>>,
+        calls: AtomicUsize,
+        corrupt_chunks: AtomicBool,
+        forced_error: Mutex<Option<S3nomiError>>,
+    }
+
+    impl SpotTestChunkFetcher {
+        fn new() -> Self {
+            Self {
+                chunks: Mutex::new(HashMap::new()),
+                calls: AtomicUsize::new(0),
+                corrupt_chunks: AtomicBool::new(false),
+                forced_error: Mutex::new(None),
+            }
+        }
+
+        fn store_padded_wire(&self, wire: &[u8]) -> (String, u64) {
+            let prefix_pad = 128usize;
+            let mut container = vec![0xA5u8; prefix_pad + wire.len() + 4096];
+            container[prefix_pad..prefix_pad + wire.len()].copy_from_slice(wire);
+            let (dm, enc_chunks) =
+                self_encryption::encrypt(Bytes::from(container)).expect("self_encryption");
+            {
+                let mut map = self.chunks.lock().unwrap();
+                for c in enc_chunks {
+                    let addr = self_encryption::hash::content_hash(&c.content).0;
+                    map.insert(addr, c.content);
+                }
+            }
+            let uri = format!(
+                "autonomi://{}",
+                serde_json::to_string(&dm).expect("serialize datamap")
+            );
+            (uri, prefix_pad as u64)
+        }
+    }
+
+    impl ChunkFetcher for SpotTestChunkFetcher {
+        fn fetch_chunk<'a>(
+            &'a self,
+            addr: XorName,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Bytes>, S3nomiError>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(err) = self.forced_error.lock().unwrap().clone() {
+                    return Err(err);
+                }
+                let maybe = self.chunks.lock().unwrap().get(&addr).cloned();
+                if let Some(mut raw) = maybe {
+                    if self.corrupt_chunks.load(Ordering::Acquire) && !raw.is_empty() {
+                        let mut v = raw.to_vec();
+                        v[0] ^= 0xFF;
+                        raw = Bytes::from(v);
+                    }
+                    return Ok(Some(raw));
+                }
+                Ok(None)
+            })
+        }
+    }
+
+    fn make_session(endpoint: &str, tenant: &str, bucket: &str, passphrase: &str) -> S3nomiSession {
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: endpoint.to_string(),
+            tenant: tenant.to_string(),
+            bucket: bucket.to_string(),
+            access_key: "AKIA_TEST".to_string(),
+            secret_key: "SK_TEST".to_string(),
+            passphrase: passphrase.to_string(),
+        });
+        session.set_derived_key(TEST_KEY);
+        session
+    }
+
+    #[test]
+    fn test_s3n_bind_roundtrip_single_multipart_streaming_manifest_and_swap_rejection() {
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-bind";
+        let bucket = "b-bind";
+        let legacy_bucket = "b-legacy";
+        let _endpoint_cleanup = srv.endpoint();
+
+        let canary_bytes =
+            build_vault_canary_v3(TEST_KEY, bucket, tenant).expect("build_vault_canary_v3");
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+            st.buckets.insert(legacy_bucket.to_string());
+            st.objects.insert(
+                (bucket.to_string(), VAULT_CANARY_OBJECT_KEY.to_string()),
+                StoredMockObject::new(
+                    VAULT_CANARY_OBJECT_KEY,
+                    canary_bytes.to_vec(),
+                    "autonomi://canary-bind",
+                ),
+            );
+        });
+
+        let session = make_session(&srv.endpoint(), tenant, bucket, "BindPass!2026");
+        session.write_inner().vault_auth.enable_vault_canary_guard();
+
+        // 1. Single-part uploads send `x-amz-meta-s3n-bind`.
+        let alpha_plain = b"alpha bind protected payload 2026".to_vec();
+        let meta_alpha = session
+            .upload_object_mode("alpha.bin".to_string(), alpha_plain.clone(), false)
+            .expect("upload alpha.bin");
+        assert!(
+            persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket) >= 1,
+            "connected coordinator upload must initialize .s3nomi-vault-epoch.v3 >= 1"
+        );
+        let bind_alpha = meta_alpha
+            .s3n_bind
+            .clone()
+            .expect("alpha upload must return 64-hex s3n_bind");
+        assert_eq!(bind_alpha.len(), 64);
+
+        let beta_plain = b"beta distinct ciphertext payload 9999".to_vec();
+        let meta_beta = session
+            .upload_object_mode("beta.bin".to_string(), beta_plain.clone(), false)
+            .expect("upload beta.bin");
+        let bind_beta = meta_beta
+            .s3n_bind
+            .clone()
+            .expect("beta upload must return 64-hex s3n_bind");
+        assert_ne!(bind_alpha, bind_beta);
+
+        assert!(srv.recorded_requests().iter().any(|r| {
+            r.method == "PUT"
+                && r.path == format!("/{bucket}/alpha.bin")
+                && r.header("x-amz-meta-s3n-bind") == Some(bind_alpha.as_str())
+        }));
+
+        // 2. Multipart `upload_file_from_path` sends `x-amz-meta-s3n-bind` upfront on `CreateMultipartUpload`.
+        let tmp = ScopedTempDir::new("s3n_bind");
+        let multi_plain: Vec<u8> = (0..(STREAM_CHUNK_PLAIN_LEN + 2048))
+            .map(|i| ((i.wrapping_mul(17) ^ 0x3D) & 0xFF) as u8)
+            .collect();
+        let multi_src = tmp.path().join("multi_src.bin");
+        std::fs::write(&multi_src, &multi_plain).unwrap();
+        let meta_multi = session
+            .upload_file_from_path_mode(
+                "multi_file.bin".to_string(),
+                multi_src.to_string_lossy().into_owned(),
+                false,
+            )
+            .expect("multipart upload_file_from_path_mode");
+        let bind_multi = meta_multi
+            .s3n_bind
+            .clone()
+            .expect("multipart upload must yield s3n_bind");
+        assert_eq!(bind_multi.len(), 64);
+        assert!(srv.recorded_requests().iter().any(|r| {
+            r.method == "POST"
+                && r.path == format!("/{bucket}/multi_file.bin")
+                && r.has_query_flag("uploads")
+                && r.header("x-amz-meta-s3n-bind") == Some(bind_multi.as_str())
+        }));
+        assert_eq!(
+            session
+                .download_object_to_payload("multi_file.bin".to_string())
+                .expect("roundtrip multipart file")
+                .into_bytes(),
+            multi_plain
+        );
+
+        // 3. `StreamingUploadCore`: known-size multipart, unknown-size single-part, and lazy promotion.
+        let s_part_a = vec![0x41u8; STREAM_CHUNK_PLAIN_LEN];
+        let s_part_b = b"stream_mp trailing bytes".to_vec();
+        let up_mp = session
+            .begin_streaming_upload(
+                "stream_mp.bin".to_string(),
+                (s_part_a.len() + s_part_b.len()) as u64,
+                false,
+                None,
+            )
+            .expect("begin eager multipart stream");
+        assert!(session
+            .upload_streaming_chunk(&up_mp, s_part_a.clone(), false)
+            .unwrap()
+            .is_none());
+        let stream_mp_meta = session
+            .upload_streaming_chunk(&up_mp, s_part_b.clone(), true)
+            .unwrap()
+            .expect("final streaming chunk returns metadata");
+        let stream_mp_bind = stream_mp_meta.s3n_bind.clone().expect("stream_mp bind");
+        assert!(srv.recorded_requests().iter().any(|r| {
+            r.method == "POST"
+                && r.path == format!("/{bucket}/stream_mp.bin")
+                && r.has_query_flag("uploads")
+                && r.header("x-amz-meta-s3n-bind") == Some(stream_mp_bind.as_str())
+        }));
+
+        let up_sp = session
+            .begin_streaming_upload("stream_sp.bin".to_string(), 0, false, None)
+            .expect("begin lazy single-part stream");
+        let stream_sp_meta = session
+            .upload_streaming_chunk(&up_sp, b"tiny lazy sp".to_vec(), true)
+            .unwrap()
+            .expect("single-part lazy final metadata");
+        let stream_sp_bind = stream_sp_meta.s3n_bind.clone().expect("stream_sp bind");
+        assert!(srv.recorded_requests().iter().any(|r| {
+            r.method == "PUT"
+                && r.path == format!("/{bucket}/stream_sp.bin")
+                && r.header("x-amz-meta-s3n-bind") == Some(stream_sp_bind.as_str())
+        }));
+
+        let up_lazy_mp = session
+            .begin_streaming_upload("stream_lazy_mp.bin".to_string(), 0, false, None)
+            .expect("begin lazy promoted multipart stream");
+        assert!(session
+            .upload_streaming_chunk(&up_lazy_mp, s_part_a.clone(), false)
+            .unwrap()
+            .is_none());
+        let lazy_mp_meta = session
+            .upload_streaming_chunk(&up_lazy_mp, s_part_b.clone(), true)
+            .unwrap()
+            .expect("lazy promoted multipart final metadata");
+        let lazy_mp_bind = lazy_mp_meta.s3n_bind.clone().expect("lazy_mp bind");
+        assert!(srv.recorded_requests().iter().any(|r| {
+            r.method == "POST"
+                && r.path == format!("/{bucket}/stream_lazy_mp.bin")
+                && r.has_query_flag("uploads")
+                && r.header("x-amz-meta-s3n-bind") == Some(lazy_mp_bind.as_str())
+        }));
+
+        // 4. `.s3nomi-manifest.v3` and `.ndjson` export/import round-trip preserves `s3n_bind`.
+        let entries = vec![ManifestEntry {
+            key: "alpha.bin".to_string(),
+            size: alpha_plain.len() as u64,
+            etag: "etag-alpha".to_string(),
+            datamap: "autonomi://alpha-dm".to_string(),
+            batch_offset: 0,
+            file_length: meta_alpha.file_length,
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            version_id: None,
+            is_latest: Some(true),
+            standalone: false,
+            s3n_bind: Some(bind_alpha.clone()),
+        }];
+        let sealed_manifest = tmp.path().join("export.s3nomi-manifest.v3");
+        let ndjson_manifest = tmp.path().join("export.ndjson");
+        export_manifest_entries_to_path(
+            entries.clone(),
+            ManifestArchiveFormat::SealedV3,
+            &sealed_manifest.to_string_lossy(),
+            true,
+            None,
+            || Ok(TEST_KEY),
+        )
+        .expect("export sealed manifest");
+        export_manifest_entries_to_path(
+            entries,
+            ManifestArchiveFormat::PlainNdjson,
+            &ndjson_manifest.to_string_lossy(),
+            true,
+            None,
+            || Ok(TEST_KEY),
+        )
+        .expect("export ndjson manifest");
+        let imp_sealed = import_offline_manifest_from_path(
+            &sealed_manifest.to_string_lossy(),
+            Some(TEST_KEY),
+            None,
+            None,
+        )
+        .expect("import sealed manifest");
+        assert_eq!(
+            imp_sealed.objects[0].s3n_bind.as_deref(),
+            Some(bind_alpha.as_str())
+        );
+        let imp_ndjson = import_offline_manifest_from_path(
+            &ndjson_manifest.to_string_lossy(),
+            Some(TEST_KEY),
+            None,
+            None,
+        )
+        .expect("import ndjson manifest");
+        assert_eq!(
+            imp_ndjson.objects[0].s3n_bind.as_deref(),
+            Some(bind_alpha.as_str())
+        );
+
+        // 5. Server ciphertext swap (`beta.bin` ciphertext served under `alpha.bin`) fails closed
+        //    with `ServerObjectSwapDetected` across ALL read paths before AtomicPartFile commit!
+        let (alpha_orig_wire, beta_orig_wire) = srv.with_store(|st| {
+            let a = st
+                .objects
+                .get(&(bucket.to_string(), "alpha.bin".to_string()))
+                .unwrap()
+                .bytes
+                .clone();
+            let b = st
+                .objects
+                .get(&(bucket.to_string(), "beta.bin".to_string()))
+                .unwrap()
+                .bytes
+                .clone();
+            st.objects
+                .get_mut(&(bucket.to_string(), "alpha.bin".to_string()))
+                .unwrap()
+                .bytes = b.clone();
+            (a, b)
+        });
+
+        let swap_out = tmp.path().join("swapped_alpha.bin");
+        let path_err = session
+            .download_object_to_path(
+                "alpha.bin".to_string(),
+                swap_out.to_string_lossy().into_owned(),
+                true,
+            )
+            .expect_err("download_object_to_path must reject swapped ciphertext");
+        assert_eq!(path_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+        assert!(
+            !swap_out.exists(),
+            "swapped target file must NOT be committed"
+        );
+        assert_eq!(
+            std::fs::read_dir(tmp.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().contains(".part"))
+                .count(),
+            0,
+            "AtomicPartFile .part temp file must be cleaned up on swap rejection"
+        );
+
+        let dl_dir = tmp.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        session
+            .set_downloads_dir_override(Some(dl_dir.to_string_lossy().into_owned()))
+            .expect("set downloads dir override");
+
+        let dl_folder_err = session
+            .download_object_to_downloads_folder("alpha.bin".to_string())
+            .expect_err("download_object_to_downloads_folder must reject swap");
+        assert_eq!(
+            dl_folder_err.code,
+            S3nomiErrorCode::ServerObjectSwapDetected
+        );
+
+        let payload_err = session
+            .download_object_to_payload("alpha.bin".to_string())
+            .expect_err("download_object_to_payload must reject swap");
+        assert_eq!(payload_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+
+        let stream_err =
+            match session.begin_streaming_download_mode("alpha.bin".to_string(), None, false) {
+                Ok(dl_stream) => session
+                    .read_next_streaming_download_chunk(&dl_stream)
+                    .expect_err("StreamingDownloadCore must reject swap"),
+                Err(e) => e,
+            };
+        assert_eq!(stream_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+
+        let web_proc = WebOobStreamProcessorCore::begin_for_session(
+            &session,
+            "alpha.bin",
+            None,
+            beta_orig_wire.len() as u64,
+            false,
+            None,
+        )
+        .expect("begin web oob stream processor");
+        let web_err = web_proc
+            .push_wire_chunk(beta_orig_wire.clone())
+            .expect_err("WebOobStreamProcessorCore must reject swap");
+        assert_eq!(web_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+
+        // 6. Stripped `x-amz-meta-s3n-bind` (`None`) on `vault_epoch >= 1` fails closed even if
+        //    ciphertext bytes are valid for `alpha.bin`!
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), "alpha.bin".to_string()))
+                .unwrap();
+            obj.bytes = alpha_orig_wire.clone();
+            obj.s3n_bind = None;
+        });
+        record_object_s3n_bind(&srv.endpoint(), tenant, bucket, "alpha.bin", None);
+        let fresh_session = make_session(&srv.endpoint(), tenant, bucket, "BindPass!2026");
+        fresh_session.write_inner().catalog.upsert_objects(
+            bucket,
+            vec![ObjectMetadata {
+                key: "alpha.bin".to_string(),
+                size_bytes: alpha_orig_wire.len() as u64,
+                last_modified_epoch_ms: 0,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: alpha_orig_wire.len() as u64,
+                is_standalone: false,
+                s3n_bind: None,
+            }],
+            &mut QuotaTracker::new(),
+        );
+        let stripped_err = fresh_session
+            .download_object_to_payload("alpha.bin".to_string())
+            .expect_err("stripped s3n_bind in epoch >= 1 bucket must fail closed");
+        assert_eq!(stripped_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+
+        // 7. Pre-epoch legacy bucket (`vault_epoch == 0`) permits `s3n_bind == None`.
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, legacy_bucket);
+        assert_eq!(
+            persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, legacy_bucket),
+            0
+        );
+        let legacy_plain = b"legacy pre-epoch payload";
+        let legacy_wire = seal_raw_object_bytes(Zeroizing::new(legacy_plain.to_vec()), TEST_KEY)
+            .expect("seal legacy payload");
+        srv.with_store(|st| {
+            st.objects.insert(
+                (legacy_bucket.to_string(), "legacy.bin".to_string()),
+                StoredMockObject::new("legacy.bin", legacy_wire.to_vec(), "spooled"),
+            );
+        });
+        session.write_inner().catalog.upsert_objects(
+            legacy_bucket,
+            vec![ObjectMetadata {
+                key: "legacy.bin".to_string(),
+                size_bytes: legacy_wire.len() as u64,
+                last_modified_epoch_ms: 0,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: legacy_wire.len() as u64,
+                is_standalone: false,
+                s3n_bind: None,
+            }],
+            &mut QuotaTracker::new(),
+        );
+        let legacy_dl = session
+            .download_object_to_payload_in_bucket(
+                "legacy.bin".to_string(),
+                Some(legacy_bucket.to_string()),
+            )
+            .expect("pre-epoch object without s3n_bind must remain readable");
+        assert_eq!(legacy_dl.into_bytes(), legacy_plain);
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, legacy_bucket);
+    }
+
+    #[test]
+    fn test_verify_on_commit_p2p_fake_hermetic_and_privacy_proxy_routing() {
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-voc";
+        let bucket = "b-voc";
+        let plain = b"verify-on-commit genuine payload 2026";
+        let wire =
+            seal_raw_object_bytes(Zeroizing::new(plain.to_vec()), TEST_KEY).expect("seal payload");
+
+        let fetcher = Arc::new(SpotTestChunkFetcher::new());
+        let (dm_uri, batch_offset) = fetcher.store_padded_wire(&wire);
+
+        // 1. Spooled datamap short-circuits cleanly (`0` network I/O).
+        assert_eq!(
+            verify_committed_datamap_spot_check(
+                &srv.endpoint(),
+                &[],
+                "spooled",
+                0,
+                wire.len() as u64,
+                None,
+            )
+            .unwrap(),
+            VaultCommitDisposition::SpooledPendingCommit
+        );
+
+        // 2. Hermetic loopback without `TestOobFetcherGuard` or `--devnet` degrades cleanly.
+        assert_eq!(
+            verify_committed_datamap_spot_check(
+                &srv.endpoint(),
+                &[],
+                &dm_uri,
+                batch_offset,
+                wire.len() as u64,
+                None,
+            )
+            .unwrap(),
+            VaultCommitDisposition::CommittedUnverifiedNoUdp
+        );
+
+        // Seed TestS3Server & session for sync and privacy proxy route checks BEFORE flipping global proxy.
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+            let mut obj = StoredMockObject::new("synced.bin", wire.to_vec(), dm_uri.clone());
+            obj.batch_offset = batch_offset;
+            obj.file_length = wire.len() as u64;
+            st.objects
+                .insert((bucket.to_string(), "synced.bin".to_string()), obj);
+        });
+        let session = make_session(&srv.endpoint(), tenant, bucket, "VocPass!2026");
+        session.write_inner().catalog.upsert_objects(
+            bucket,
+            vec![ObjectMetadata {
+                key: "synced.bin".to_string(),
+                size_bytes: wire.len() as u64,
+                last_modified_epoch_ms: 0,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: wire.len() as u64,
+                is_standalone: false,
+                s3n_bind: None,
+            }],
+            &mut QuotaTracker::new(),
+        );
+        let recovery_session = S3nomiSession::new(ConnectionConfig::default_config());
+        let offline_ndjson = format!(
+            "{{\"key\":\"offline.bin\",\"size\":{},\"datamap\":{},\"batch_offset\":{},\"file_length\":{}}}\n",
+            wire.len(),
+            serde_json::to_string(&dm_uri).unwrap(),
+            batch_offset,
+            wire.len()
+        );
+        recovery_session
+            .mount_offline_manifest_recovery_from_bytes(
+                offline_ndjson.into_bytes(),
+                "rec-b".to_string(),
+                tenant.to_string(),
+                "VocPass!2026".to_string(),
+                false,
+            )
+            .expect("mount offline recovery");
+
+        // 3. With `TestOobFetcherGuard` active: spot-check fetches 1 chunk and detects fakes/corruption.
+        {
+            let _oob_guard = TestOobFetcherGuard::install(fetcher.clone());
+
+            fetcher.calls.store(0, Ordering::SeqCst);
+            assert_eq!(
+                verify_committed_datamap_spot_check(
+                    &srv.endpoint(),
+                    &[],
+                    &dm_uri,
+                    batch_offset,
+                    wire.len() as u64,
+                    None,
+                )
+                .unwrap(),
+                VaultCommitDisposition::VerifiedViaOutOfBandP2p
+            );
+            assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1);
+
+            let fake_err = verify_committed_datamap_spot_check(
+                &srv.endpoint(),
+                &[],
+                "autonomi://{\"fake\":true}",
+                0,
+                128,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(fake_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
+
+            let oob_range_err = verify_committed_datamap_spot_check(
+                &srv.endpoint(),
+                &[],
+                &dm_uri,
+                batch_offset,
+                99_999_999,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(
+                oob_range_err.code,
+                S3nomiErrorCode::ServerFakeCommitDetected
+            );
+
+            fetcher.corrupt_chunks.store(true, Ordering::Release);
+            let corrupt_err = verify_committed_datamap_spot_check(
+                &srv.endpoint(),
+                &[],
+                &dm_uri,
+                batch_offset,
+                wire.len() as u64,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(corrupt_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
+            fetcher.corrupt_chunks.store(false, Ordering::Release);
+
+            *fetcher.forced_error.lock().unwrap() =
+                Some(S3nomiError::out_of_band_udp_blocked("udp filtered"));
+            assert_eq!(
+                verify_committed_datamap_spot_check(
+                    &srv.endpoint(),
+                    &[],
+                    &dm_uri,
+                    batch_offset,
+                    wire.len() as u64,
+                    None,
+                )
+                .unwrap(),
+                VaultCommitDisposition::CommittedUnverifiedNoUdp
+            );
+            *fetcher.forced_error.lock().unwrap() = None;
+
+            // `datamap_sync::session_update_pending_datamaps` spot-checks newly committed entries.
+            assert_eq!(session_update_pending_datamaps(&session, None).unwrap(), 1);
+            assert_eq!(
+                latest_commit_verification_disposition(
+                    &srv.endpoint(),
+                    tenant,
+                    bucket,
+                    "synced.bin",
+                ),
+                Some(VaultCommitDisposition::VerifiedViaOutOfBandP2p)
+            );
+
+            // Newly synced committed object with corrupt chunk causes datamap_sync to fail closed.
+            srv.with_store(|st| {
+                let mut obj =
+                    StoredMockObject::new("synced_fake.bin", wire.to_vec(), dm_uri.clone());
+                obj.batch_offset = batch_offset;
+                obj.file_length = wire.len() as u64;
+                st.objects
+                    .insert((bucket.to_string(), "synced_fake.bin".to_string()), obj);
+            });
+            session.write_inner().catalog.upsert_objects(
+                bucket,
+                vec![ObjectMetadata {
+                    key: "synced_fake.bin".to_string(),
+                    size_bytes: wire.len() as u64,
+                    last_modified_epoch_ms: 0,
+                    data_map: "spooled".to_string(),
+                    batch_offset: 0,
+                    file_length: wire.len() as u64,
+                    is_standalone: false,
+                    s3n_bind: None,
+                }],
+                &mut QuotaTracker::new(),
+            );
+            fetcher.corrupt_chunks.store(true, Ordering::Release);
+            let sync_fake_err = session_update_pending_datamaps(&session, None).unwrap_err();
+            assert_eq!(
+                sync_fake_err.code,
+                S3nomiErrorCode::ServerFakeCommitDetected
+            );
+            fetcher.corrupt_chunks.store(false, Ordering::Release);
+        }
+
+        // 4. `privacy_proxy_read_global() == true` (microseconds-short critical section):
+        //    - skips P2P UDP probes (`SkippedPrivacyProxyActive`, 0 fetcher calls),
+        //    - routes authenticated vault reads via Gateway HTTPS (`HttpGatewayFallback`),
+        //    - leaves Offline Recovery (`is_oob_recovery_only == true`) on `CommittedOob`!
+        let route_with_proxy_on;
+        let rec_route_with_proxy_on;
+        let disp_with_proxy_on;
+        let calls_before = fetcher.calls.load(Ordering::SeqCst);
+        {
+            let _proxy_guard = PrivacyProxyTestGuard::enable();
+            disp_with_proxy_on = verify_committed_datamap_spot_check(
+                &srv.endpoint(),
+                &[],
+                &dm_uri,
+                batch_offset,
+                wire.len() as u64,
+                None,
+            )
+            .unwrap();
+            route_with_proxy_on =
+                resolve_read_route_for_session(&session, "synced.bin", None, false, true).unwrap();
+            rec_route_with_proxy_on =
+                resolve_read_route_for_session(&recovery_session, "offline.bin", None, false, true)
+                    .unwrap();
+        }
+        assert_eq!(
+            disp_with_proxy_on,
+            VaultCommitDisposition::SkippedPrivacyProxyActive
+        );
+        assert_eq!(fetcher.calls.load(Ordering::SeqCst), calls_before);
+        assert!(matches!(
+            route_with_proxy_on,
+            ObjectReadRoutePlan::HttpGatewayFallback { .. }
+        ));
+        assert!(matches!(
+            rec_route_with_proxy_on,
+            ObjectReadRoutePlan::CommittedOob { .. }
+        ));
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn test_vault_epoch_v3_multi_device_412_retry_rollback_persistence_and_sentinels() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let _cid_guard = ClientInstanceTestGuard;
+        let tenant = "tenant-epoch";
+        let bucket = "b-epoch";
+        let inject_412_and_concurrent_tablet_bump = Arc::new(AtomicBool::new(false));
+        let hook_flag = Arc::clone(&inject_412_and_concurrent_tablet_bump);
+
+        let srv = TestS3Server::with_hook(move |req, store| {
+            if req.method == "PUT"
+                && req.path == format!("/{bucket}/{VAULT_EPOCH_OBJECT_KEY}")
+                && hook_flag.swap(false, Ordering::AcqRel)
+            {
+                let mut clocks = BTreeMap::new();
+                clocks.insert("dev-laptop-a".to_string(), 1u64);
+                clocks.insert("dev-tablet-c".to_string(), 1u64);
+                let lru = vec!["dev-laptop-a".to_string(), "dev-tablet-c".to_string()];
+                let doc = VaultEpochDocumentV1 {
+                    v: 1,
+                    bucket: bucket.to_string(),
+                    clocks,
+                    lru,
+                };
+                let concurrent_wire =
+                    build_vault_epoch_v3(TEST_KEY, &doc).expect("tablet epoch wire");
+                let mut concurrent_obj = StoredMockObject::new(
+                    VAULT_EPOCH_OBJECT_KEY,
+                    concurrent_wire.to_vec(),
+                    "spooled",
+                );
+                concurrent_obj.etag = "etag-concurrent-tablet-c".to_string();
+                store.objects.insert(
+                    (bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()),
+                    concurrent_obj,
+                );
+                return HookAction::Respond(MockHttpResponse::s3_error(
+                    412,
+                    "PreconditionFailed",
+                    "If-Match ETag mismatch",
+                ));
+            }
+            HookAction::Delegate
+        });
+        srv.with_store(|st| {
+            st.permissive_unmaterialized_buckets = true;
+            st.buckets.insert(bucket.to_string());
+        });
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AKIA_TEST".to_string(),
+            "SK_TEST".to_string(),
+        );
+
+        // 1. Device A creates `.s3nomi-vault-epoch.v3` (`If-None-Match: *`, no sync/standalone/s3n_bind).
+        set_vault_epoch_client_instance_id_for_tests(Some("dev-laptop-a"));
+        let clk_a1 = advance_bucket_vault_epoch_once(&client, tenant, bucket, TEST_KEY)
+            .expect("initial epoch advance");
+        assert_eq!(clk_a1, 1);
+
+        let put_reqs: Vec<_> = srv
+            .recorded_requests()
+            .into_iter()
+            .filter(|r| {
+                r.method == "PUT" && r.path == format!("/{bucket}/{VAULT_EPOCH_OBJECT_KEY}")
+            })
+            .collect();
+        assert_eq!(put_reqs.len(), 1);
+        assert_eq!(put_reqs[0].header("if-none-match"), Some("*"));
+        assert_eq!(put_reqs[0].header("x-s3nomi-sync"), None);
+        assert_eq!(put_reqs[0].header("x-s3nomi-standalone"), None);
+        assert_eq!(put_reqs[0].header("x-amz-meta-s3n-bind"), None);
+
+        let stale_epoch_snapshot = srv.with_store(|st| {
+            st.objects
+                .get(&(bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()))
+                .unwrap()
+                .clone()
+        });
+
+        // 2. Durable persistence export/import preserves `client_instance_id` & bucket clock.
+        let exported_json =
+            export_persisted_vault_epoch_state_json().expect("export vault epoch JSON");
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+        set_vault_epoch_client_instance_id_for_tests(Some("dev-wiped"));
+        assert_eq!(
+            persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+            0
+        );
+        set_persisted_vault_epoch_state_json(&exported_json).expect("restore vault epoch JSON");
+        assert_eq!(current_vault_epoch_client_instance_id(), "dev-laptop-a");
+        assert_eq!(
+            persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+            1
+        );
+
+        // 3. Device B (separate local storage state) concurrent bump hits 412 + re-fetches tablet-c + merges cleanly.
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+        set_vault_epoch_client_instance_id_for_tests(Some("dev-phone-b"));
+        inject_412_and_concurrent_tablet_bump.store(true, Ordering::Release);
+        let clk_b1 = advance_bucket_vault_epoch_once(&client, tenant, bucket, TEST_KEY)
+            .expect("412 retry merge succeed");
+        assert_eq!(clk_b1, 1);
+
+        let merged_wire = srv.with_store(|st| {
+            st.objects
+                .get(&(bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()))
+                .unwrap()
+                .bytes
+                .clone()
+        });
+        let merged_doc =
+            open_vault_epoch_v3(&merged_wire, TEST_KEY, bucket).expect("open merged epoch");
+        assert_eq!(merged_doc.clocks.get("dev-laptop-a"), Some(&1));
+        assert_eq!(merged_doc.clocks.get("dev-phone-b"), Some(&1));
+        assert_eq!(merged_doc.clocks.get("dev-tablet-c"), Some(&1));
+
+        // 4. Device A restores its own local state, advances to clock 2, and verifies cleanly.
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+        set_persisted_vault_epoch_state_json(&exported_json).expect("restore device A local clock");
+        assert_eq!(current_vault_epoch_client_instance_id(), "dev-laptop-a");
+        let clk_a2 = advance_bucket_vault_epoch_once(&client, tenant, bucket, TEST_KEY)
+            .expect("second advance dev-laptop-a");
+        assert_eq!(clk_a2, 2);
+        assert_eq!(
+            verify_bucket_vault_epoch_not_regressed(&client, tenant, bucket, TEST_KEY).unwrap(),
+            2
+        );
+
+        // 5. Server snapshot rollback (serving stale clk_a=1 while local_clock=2) fails closed!
+        srv.with_store(|st| {
+            st.objects.insert(
+                (bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()),
+                stale_epoch_snapshot.clone(),
+            );
+        });
+        assert_eq!(
+            verify_bucket_vault_epoch_not_regressed(&client, tenant, bucket, TEST_KEY)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerRollbackDetected
+        );
+        assert_eq!(
+            advance_bucket_vault_epoch_once(&client, tenant, bucket, TEST_KEY)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerRollbackDetected
+        );
+        let rollback_session = make_session(&srv.endpoint(), tenant, bucket, "EpochPass!2026");
+        assert_eq!(
+            session_update_pending_datamaps(&rollback_session, None)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerRollbackDetected
+        );
+
+        // 6. Deleted `.s3nomi-vault-epoch.v3` (`404` while local_clock=2) fails closed!
+        srv.with_store(|st| {
+            st.objects
+                .remove(&(bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()));
+        });
+        assert_eq!(
+            verify_bucket_vault_epoch_not_regressed(&client, tenant, bucket, TEST_KEY)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerRollbackDetected
+        );
+
+        // 7. Cross-bucket replay (`other-bucket` epoch placed into `b-epoch`) fails closed!
+        let other_doc = VaultEpochDocumentV1 {
+            v: 1,
+            bucket: "other-bucket".to_string(),
+            clocks: BTreeMap::from([("dev-laptop-a".to_string(), 99u64)]),
+            lru: vec!["dev-laptop-a".to_string()],
+        };
+        let other_wire = build_vault_epoch_v3(TEST_KEY, &other_doc).unwrap();
+        srv.with_store(|st| {
+            st.objects.insert(
+                (bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()),
+                StoredMockObject::new(VAULT_EPOCH_OBJECT_KEY, other_wire.to_vec(), "spooled"),
+            );
+        });
+        assert_eq!(
+            verify_bucket_vault_epoch_not_regressed(&client, tenant, bucket, TEST_KEY)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerRollbackDetected
+        );
+
+        // 8. Unified sentinel guards reject/filter `.s3nomi-vault-epoch.v3` everywhere!
+        assert_eq!(
+            rollback_session
+                .upload_object(VAULT_EPOCH_OBJECT_KEY.to_string(), vec![1, 2, 3])
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::InvalidObjectKey
+        );
+        srv.with_store(|st| {
+            st.objects.insert(
+                (bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()),
+                stale_epoch_snapshot.clone(),
+            );
+            st.objects.insert(
+                (bucket.to_string(), "docs/item.bin".to_string()),
+                StoredMockObject::new("docs/item.bin", b"ok".to_vec(), "spooled"),
+            );
+        });
+        delete_remote_objects_batch(
+            &client,
+            bucket,
+            &[
+                VAULT_EPOCH_OBJECT_KEY.to_string(),
+                VAULT_CANARY_OBJECT_KEY.to_string(),
+                "docs/item.bin".to_string(),
+            ],
+        )
+        .expect("batch delete filters sentinels");
+        srv.with_store(|st| {
+            assert!(st
+                .objects
+                .contains_key(&(bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string())));
+            assert!(!st
+                .objects
+                .contains_key(&(bucket.to_string(), "docs/item.bin".to_string())));
+        });
+        let collected =
+            collect_folder_keys_for_remote_delete(&client, bucket, "", Vec::new()).unwrap();
+        assert!(!collected.contains(&VAULT_EPOCH_OBJECT_KEY.to_string()));
+        assert!(!collected.contains(&VAULT_CANARY_OBJECT_KEY.to_string()));
+
+        let ndjson_with_sentinel = format!(
+            "{{\"key\":\"{VAULT_EPOCH_OBJECT_KEY}\",\"size\":12,\"datamap\":\"autonomi://bad\"}}\n{{\"key\":\"docs/keep.bin\",\"size\":12,\"datamap\":\"autonomi://keep\"}}\n"
+        );
+        let imported =
+            import_offline_manifest_from_bytes(ndjson_with_sentinel.as_bytes(), None, None, None)
+                .expect("import filters epoch sentinel");
+        assert_eq!(imported.objects.len(), 1);
+        assert_eq!(imported.objects[0].key, "docs/keep.bin");
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn test_38_1_copy_object_rejects_stripped_or_forged_s3n_bind_on_epoch_vault() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-copy-bind";
+        let bucket = "b-copy-bind";
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+        });
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+
+        let session = make_session(&srv.endpoint(), tenant, bucket, "");
+        session
+            .verify_and_connect()
+            .expect("verify_and_connect initializes vault canary + active session");
+        let meta_src = session
+            .upload_object_mode(
+                "src/alpha.bin".to_string(),
+                b"secret-copy-payload".to_vec(),
+                false,
+            )
+            .expect("upload src/alpha.bin");
+        assert!(meta_src.s3n_bind.is_some());
+        assert!(persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket) >= 1);
+
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AKIA_TEST".to_string(),
+            "SK_TEST".to_string(),
+        );
+
+        // 1. Happy-path CopyObject with valid `x-amz-meta-s3n-bind` succeeds and mints valid dst tag.
+        client
+            .copy_object(bucket, "src/alpha.bin", bucket, "dst/good.bin", TEST_KEY)
+            .expect("valid s3n_bind source copy must succeed");
+        let dst_head = client.head_object(bucket, "dst/good.bin").unwrap();
+        assert!(
+            dst_head.s3n_bind.as_deref().is_some_and(|s| s.len() == 64),
+            "destination copied object must receive fresh 64-hex s3n_bind"
+        );
+
+        // 2. Stripping `x-amz-meta-s3n-bind` on source ciphertext must FAIL CLOSED before minting dst tag!
+        srv.with_store(|st| {
+            st.objects
+                .get_mut(&(bucket.to_string(), "src/alpha.bin".to_string()))
+                .unwrap()
+                .s3n_bind = None;
+        });
+        let stripped_err = client
+            .copy_object(
+                bucket,
+                "src/alpha.bin",
+                bucket,
+                "dst/laundered.bin",
+                TEST_KEY,
+            )
+            .unwrap_err();
+        assert_eq!(stripped_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+        srv.with_store(|st| {
+            assert!(
+                !st.objects
+                    .contains_key(&(bucket.to_string(), "dst/laundered.bin".to_string())),
+                "stripped source must never be copied/laundered to destination"
+            );
+        });
+
+        // 3. Forged `x-amz-meta-s3n-bind` also fails closed!
+        srv.with_store(|st| {
+            st.objects
+                .get_mut(&(bucket.to_string(), "src/alpha.bin".to_string()))
+                .unwrap()
+                .s3n_bind = Some("0".repeat(64));
+        });
+        let forged_err = client
+            .copy_object(bucket, "src/alpha.bin", bucket, "dst/forged.bin", TEST_KEY)
+            .unwrap_err();
+        assert_eq!(forged_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn test_38_1_validate_autonomi_datamap_uri_pure_checks_structure_and_range() {
+        use crate::transfer_engine::vault_epoch::validate_autonomi_datamap_uri_pure;
+
+        let h0 = "11".repeat(32);
+        let h1 = "22".repeat(32);
+        let h2 = "33".repeat(32);
+        let valid_json_dm = format!(
+            "autonomi://{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{h0}\",\"src_hash\":\"{h1}\",\"src_size\":512}},{{\"index\":1,\"dst_hash\":\"{h1}\",\"src_hash\":\"{h2}\",\"src_size\":512}}],\"child\":null}}"
+        );
+        validate_autonomi_datamap_uri_pure(&valid_json_dm, 0, 1024)
+            .expect("valid JSON datamap covering [0..1024) passes");
+
+        // Out-of-range batch_offset + file_length rejects with ServerFakeCommitDetected.
+        assert_eq!(
+            validate_autonomi_datamap_uri_pure(&valid_json_dm, 512, 600)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerFakeCommitDetected
+        );
+
+        // Synthetic/empty/wrong-schema URIs fail closed.
+        for bad in [
+            "autonomi://",
+            "autonomi://datamap/fake",
+            "autonomi://{}",
+            "autonomi://{\"chunk_identifiers\":[]}",
+            "enc:opaque-server-token",
+            "not-autonomi-scheme",
+        ] {
+            assert_eq!(
+                validate_autonomi_datamap_uri_pure(bad, 0, 128)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::ServerFakeCommitDetected,
+                "expected ServerFakeCommitDetected for bad URI '{bad}'"
+            );
+        }
+
+        // Valid binary v1 hex DataMap encoding passes, truncated/bad version fails closed.
+        let mut bin = Vec::new();
+        bin.push(1u8); // version = 1
+        bin.extend_from_slice(&1u64.to_le_bytes()); // count = 1
+        bin.extend_from_slice(&0u64.to_le_bytes()); // index = 0
+        bin.extend_from_slice(&[0xAAu8; 32]); // dst_hash
+        bin.extend_from_slice(&[0xBBu8; 32]); // src_hash
+        bin.extend_from_slice(&256u64.to_le_bytes()); // src_size = 256
+        bin.push(0u8); // child = None
+        let bin_uri = format!("autonomi://{}", hex::encode(&bin));
+        validate_autonomi_datamap_uri_pure(&bin_uri, 0, 256)
+            .expect("valid binary hex DataMap passes");
+        assert_eq!(
+            validate_autonomi_datamap_uri_pure(&bin_uri, 0, 300)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerFakeCommitDetected
+        );
+    }
+
+    #[test]
+    fn test_38_1_oob_download_reprobes_head_on_stale_cached_s3n_bind_and_copy_handles_zero_head_content_length(
+    ) {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let zero_head_flag = Arc::new(AtomicBool::new(false));
+        let zero_head_hook = Arc::clone(&zero_head_flag);
+        let hostile_zero_head_no_len_flag = Arc::new(AtomicBool::new(false));
+        let hostile_zero_head_no_len_hook = Arc::clone(&hostile_zero_head_no_len_flag);
+        let strip_epoch_etag_flag = Arc::new(AtomicBool::new(false));
+        let strip_epoch_etag_hook = Arc::clone(&strip_epoch_etag_flag);
+        let head_503_flag = Arc::new(AtomicBool::new(false));
+        let head_503_hook = Arc::clone(&head_503_flag);
+        let srv = TestS3Server::with_hook(move |req, store| {
+            if strip_epoch_etag_hook.load(Ordering::SeqCst)
+                && req.method == "GET"
+                && req.path == "/b-oob-reprobe/.s3nomi-vault-epoch.v3"
+            {
+                if let Some(obj) = store.objects.get(&(
+                    "b-oob-reprobe".to_string(),
+                    ".s3nomi-vault-epoch.v3".to_string(),
+                )) {
+                    return HookAction::Respond(
+                        MockHttpResponse::status(200)
+                            .with_header("content-length", obj.bytes.len().to_string())
+                            .with_body(obj.bytes.clone()),
+                    );
+                }
+            }
+            if hostile_zero_head_no_len_hook.load(Ordering::SeqCst)
+                && req.method == "HEAD"
+                && req.path == "/b-oob-reprobe/src/copy_zero.bin"
+            {
+                if let Some(obj) = store
+                    .objects
+                    .get(&("b-oob-reprobe".to_string(), "src/copy_zero.bin".to_string()))
+                {
+                    // Tampered server lies with Content-Length: 1 (inside 0..=31), omits
+                    // x-amz-meta-file-length, AND strips x-amz-meta-s3n-bind while keeping
+                    // S3N\x03 ciphertext on disk!
+                    return HookAction::Respond(
+                        MockHttpResponse::status(200)
+                            .with_header("content-length", "1")
+                            .with_header("etag", &obj.etag)
+                            .with_header("x-amz-meta-datamap", &obj.datamap),
+                    );
+                }
+            }
+            if head_503_hook.load(Ordering::SeqCst)
+                && req.method == "HEAD"
+                && req.path == "/b-oob-reprobe/oob/shared.bin"
+            {
+                return HookAction::Respond(MockHttpResponse::status(503).with_body(
+                    b"<Error><Code>SlowDown</Code><Message>Service Unavailable</Message></Error>"
+                        .to_vec(),
+                ));
+            }
+            if zero_head_hook.load(Ordering::SeqCst)
+                && req.method == "HEAD"
+                && req.path == "/b-oob-reprobe/src/copy_zero.bin"
+            {
+                if let Some(obj) = store
+                    .objects
+                    .get(&("b-oob-reprobe".to_string(), "src/copy_zero.bin".to_string()))
+                {
+                    let mut resp = MockHttpResponse::status(200)
+                        .with_header("content-length", "0")
+                        .with_header("etag", &obj.etag)
+                        .with_header("x-amz-meta-datamap", &obj.datamap)
+                        .with_header("x-amz-meta-file-length", obj.bytes.len().to_string());
+                    if let Some(ref b) = obj.s3n_bind {
+                        resp = resp.with_header("x-amz-meta-s3n-bind", b);
+                    }
+                    return HookAction::Respond(resp);
+                }
+            }
+            HookAction::Delegate
+        });
+        let tenant = "tenant-oob-reprobe";
+        let bucket = "b-oob-reprobe";
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+        });
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+
+        let fetcher = Arc::new(SpotTestChunkFetcher::new());
+        let _oob_guard = TestOobFetcherGuard::install(fetcher.clone());
+
+        let dev1 = make_session(&srv.endpoint(), tenant, bucket, "");
+        dev1.verify_and_connect().expect("dev1 connect");
+        let dev2 = make_session(&srv.endpoint(), tenant, bucket, "");
+        dev2.verify_and_connect().expect("dev2 connect");
+
+        // 1. Device 1 uploads v1, commits to OOB fetcher, and reads via OOB (caching v1 s3n_bind).
+        let meta_v1 = dev1
+            .upload_object_mode(
+                "oob/shared.bin".to_string(),
+                b"oob-v1-plaintext".to_vec(),
+                false,
+            )
+            .expect("upload v1");
+        let v1_wire = srv.with_store(|st| {
+            st.objects
+                .get(&(bucket.to_string(), "oob/shared.bin".to_string()))
+                .unwrap()
+                .bytes
+                .clone()
+        });
+        let (dm_v1, v1_off) = fetcher.store_padded_wire(&v1_wire);
+        let v1_len = v1_wire.len() as u64;
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), "oob/shared.bin".to_string()))
+                .unwrap();
+            obj.datamap = dm_v1.clone();
+            obj.batch_offset = v1_off;
+            obj.file_length = v1_len;
+        });
+        dev1.add_object(ObjectMetadata {
+            key: "oob/shared.bin".to_string(),
+            size_bytes: v1_len,
+            last_modified_epoch_ms: 1000,
+            data_map: dm_v1,
+            batch_offset: v1_off,
+            file_length: v1_len,
+            is_standalone: false,
+            s3n_bind: meta_v1.s3n_bind.clone(),
+        });
+        assert_eq!(
+            dev1.download_object_to_payload("oob/shared.bin".to_string())
+                .expect("dev1 initial OOB download")
+                .get_data(),
+            b"oob-v1-plaintext"
+        );
+
+        // 2. Device 2 overwrites `oob/shared.bin` with v2 (new EnvelopeHeaderV3, DataMap, and s3n_bind).
+        //    Device 1 receives the new DataMap (e.g. from ListObjectsV2/polling without s3n_bind refresh),
+        //    leaving stale `meta_v1.s3n_bind` in Device 1's catalog & local bind cache!
+        let meta_v2 = dev2
+            .upload_object_mode(
+                "oob/shared.bin".to_string(),
+                b"oob-v2-overwrote".to_vec(),
+                false,
+            )
+            .expect("upload v2");
+        assert_ne!(meta_v1.s3n_bind, meta_v2.s3n_bind);
+        let v2_wire = srv.with_store(|st| {
+            st.objects
+                .get(&(bucket.to_string(), "oob/shared.bin".to_string()))
+                .unwrap()
+                .bytes
+                .clone()
+        });
+        let (dm_v2, v2_off) = fetcher.store_padded_wire(&v2_wire);
+        let v2_len = v2_wire.len() as u64;
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), "oob/shared.bin".to_string()))
+                .unwrap();
+            obj.datamap = dm_v2.clone();
+            obj.batch_offset = v2_off;
+            obj.file_length = v2_len;
+        });
+        dev1.add_object(ObjectMetadata {
+            key: "oob/shared.bin".to_string(),
+            size_bytes: v2_len,
+            last_modified_epoch_ms: 1000,
+            data_map: dm_v2,
+            batch_offset: v2_off,
+            file_length: v2_len,
+            is_standalone: false,
+            s3n_bind: meta_v1.s3n_bind.clone(), // Intentionally stale v1 s3n_bind!
+        });
+
+        // Native OOB single-file AND streaming downloads must re-probe live `HeadObject` once and succeed!
+        assert_eq!(
+            dev1.download_object_to_payload("oob/shared.bin".to_string())
+                .expect("OOB payload download must re-probe HeadObject on stale catalog bind")
+                .get_data(),
+            b"oob-v2-overwrote"
+        );
+
+        dev1.add_object(ObjectMetadata {
+            key: "oob/shared.bin".to_string(),
+            size_bytes: v2_len,
+            last_modified_epoch_ms: 1000,
+            data_map: srv.with_store(|st| {
+                st.objects
+                    .get(&(bucket.to_string(), "oob/shared.bin".to_string()))
+                    .unwrap()
+                    .datamap
+                    .clone()
+            }),
+            batch_offset: v2_off,
+            file_length: v2_len,
+            is_standalone: false,
+            s3n_bind: meta_v1.s3n_bind.clone(), // Reset stale bind to test streaming OOB path too!
+        });
+        let tmp_dir = ScopedTempDir::new("oob_reprobe_stream");
+        let dst_path = tmp_dir.path().join("reprobed.bin");
+        dev1.download_object_to_path(
+            "oob/shared.bin".to_string(),
+            dst_path.to_string_lossy().to_string(),
+            false,
+        )
+        .expect("OOB file download must re-probe HeadObject on stale catalog bind");
+        assert_eq!(std::fs::read(&dst_path).unwrap(), b"oob-v2-overwrote");
+
+        // 3. Conversely, if live `HeadObject` ALSO has a mismatched/swapped bind tag, OOB download fails closed!
+        srv.with_store(|st| {
+            st.objects
+                .get_mut(&(bucket.to_string(), "oob/shared.bin".to_string()))
+                .unwrap()
+                .s3n_bind = meta_v1.s3n_bind.clone();
+        });
+        crate::transfer_engine::vault_epoch::record_object_s3n_bind(
+            &srv.endpoint(),
+            tenant,
+            bucket,
+            "oob/shared.bin",
+            meta_v1.s3n_bind.as_deref(),
+        );
+        let swap_err = dev1
+            .download_object_to_payload("oob/shared.bin".to_string())
+            .unwrap_err();
+        assert_eq!(swap_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+        assert!(
+            !swap_err.message.contains("Failed to decrypt"),
+            "ServerObjectSwapDetected must not be prefixed as an AEAD decryption failure: {swap_err:?}"
+        );
+
+        // 3b. Transient `503 Service Unavailable` during live `HeadObject` re-probe must NOT be
+        //     misclassified as `ServerObjectSwapDetected`.
+        head_503_flag.store(true, Ordering::SeqCst);
+        let err_503 = dev1
+            .download_object_to_payload("oob/shared.bin".to_string())
+            .unwrap_err();
+        head_503_flag.store(false, Ordering::SeqCst);
+        assert_ne!(
+            err_503.code,
+            S3nomiErrorCode::ServerObjectSwapDetected,
+            "transient 503 during HeadObject re-probe must propagate transport/server error, got {err_503:?}"
+        );
+
+        // 4. `copy_object` when proxy `HEAD` emits `Content-Length: 0` + positive `x-amz-meta-file-length`
+        //    must still verify source `s3n_bind`, derive destination `s3n_bind`, and preserve non-zero size!
+        let meta_copy_src = dev1
+            .upload_object_mode(
+                "src/copy_zero.bin".to_string(),
+                b"copy-zero-cl-test".to_vec(),
+                false,
+            )
+            .expect("upload copy_zero.bin");
+        zero_head_flag.store(true, Ordering::SeqCst);
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AKIA_TEST".to_string(),
+            "SK_TEST".to_string(),
+        );
+        let copied = client
+            .copy_object(
+                bucket,
+                "src/copy_zero.bin",
+                bucket,
+                "dst/copied_zero.bin",
+                TEST_KEY,
+            )
+            .expect("copy_object with HEAD Content-Length: 0 + x-amz-meta-file-length");
+        assert_eq!(copied.file_length, meta_copy_src.size_bytes);
+        assert!(copied.s3n_bind.as_deref().is_some_and(|b| b.len() == 64));
+        assert_ne!(copied.s3n_bind, meta_copy_src.s3n_bind);
+
+        // 5. Tampered server returning `HEAD` `Content-Length: 0`, omitting `x-amz-meta-file-length`,
+        //    AND stripping `x-amz-meta-s3n-bind` on an `S3N\x03` payload must NOT skip verification:
+        //    `copy_object` probes `Range: bytes=0-31` and fails closed with `ServerObjectSwapDetected`.
+        zero_head_flag.store(false, Ordering::SeqCst);
+        hostile_zero_head_no_len_flag.store(true, Ordering::SeqCst);
+        srv.with_store(|st| {
+            st.objects
+                .get_mut(&(bucket.to_string(), "src/copy_zero.bin".to_string()))
+                .unwrap()
+                .s3n_bind = None;
+        });
+        assert_eq!(
+            client
+                .copy_object(
+                    bucket,
+                    "src/copy_zero.bin",
+                    bucket,
+                    "dst/hostile_unbound_copy.bin",
+                    TEST_KEY,
+                )
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::ServerObjectSwapDetected
+        );
+        hostile_zero_head_no_len_flag.store(false, Ordering::SeqCst);
+
+        // 6. RFC 9110 `If-Match: *` wildcard when `GET .s3nomi-vault-epoch.v3` omits `ETag` must emit
+        //    unquoted `*` (not `"*"`) and advance cleanly against strict RFC 9110 `TestS3Server`.
+        strip_epoch_etag_flag.store(true, Ordering::SeqCst);
+        dev1.advance_active_bucket_vault_epoch(Some(bucket.to_string()))
+            .expect("epoch advance without GET ETag must emit unquoted If-Match: * and succeed");
+        strip_epoch_etag_flag.store(false, Ordering::SeqCst);
+        let saw_unquoted_wildcard = srv.recorded_requests().iter().any(|r| {
+            r.method == "PUT"
+                && r.path == "/b-oob-reprobe/.s3nomi-vault-epoch.v3"
+                && r.header("if-match") == Some("*")
+        });
+        assert!(
+            saw_unquoted_wildcard,
+            "expected unquoted If-Match: * on epoch CAS PUT when GET lacked ETag"
+        );
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
 }

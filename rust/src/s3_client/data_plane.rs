@@ -11,15 +11,87 @@ use super::xml::{
     parse_initiate_multipart_upload_xml, parse_s3_error_xml,
 };
 use super::S3HttpClient;
+use crate::crypto_v3::{
+    derive_object_path_bind_tag_hex, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, HEADER_S3N_BIND,
+};
 use crate::errors::S3nomiError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::errors::S3nomiErrorCode;
-use crate::s3_utils::{normalize_etag, normalize_object_key, object_path, sha256_hex, uri_encode};
+use crate::s3_utils::{
+    is_reserved_vault_sentinel_key, normalize_bucket_name, normalize_etag, normalize_object_key,
+    object_path, reject_reserved_vault_sentinel_key, sha256_hex, uri_encode,
+};
+use std::collections::BTreeMap;
 use std::time::Duration;
-#[cfg(not(target_arch = "wasm32"))]
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_S3_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// Conditional write precondition for atomic S3 sentinel updates (`If-Match` / `If-None-Match`, `38.1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConditionalPutPrecondition<'a> {
+    None,
+    IfNoneMatchAny,
+    IfMatch(&'a str),
+}
+
+/// Outcome of a conditional `PutObject` operation (`38.1`).
+#[derive(Clone, Debug)]
+pub enum ConditionalPutOutcome {
+    Applied(PutObjectResult),
+    PreconditionFailed,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct HeaderVerifyReader<'a, R, F> {
+    inner: R,
+    verify: &'a F,
+    resp_s3n_bind: Option<String>,
+    header_buf: [u8; ENVELOPE_HEADER_LEN],
+    header_filled: usize,
+    header_pos: usize,
+    checked: bool,
+    verify_err: Option<S3nomiError>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a, R: std::io::Read, F> std::io::Read for HeaderVerifyReader<'a, R, F>
+where
+    F: Fn(Option<&str>, &[u8; ENVELOPE_HEADER_LEN]) -> Result<(), S3nomiError>,
+{
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if !self.checked {
+            while self.header_filled < ENVELOPE_HEADER_LEN {
+                match self.inner.read(&mut self.header_buf[self.header_filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => self.header_filled += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            self.checked = true;
+            if self.header_filled == ENVELOPE_HEADER_LEN
+                && self.header_buf.starts_with(&ENVELOPE_MAGIC_V3)
+            {
+                if let Err(err) = (self.verify)(self.resp_s3n_bind.as_deref(), &self.header_buf) {
+                    let msg = err.message.clone();
+                    self.verify_err = Some(err);
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, msg));
+                }
+            }
+        }
+        if self.header_pos < self.header_filled {
+            let n = (self.header_filled - self.header_pos).min(out.len());
+            out[..n].copy_from_slice(&self.header_buf[self.header_pos..self.header_pos + n]);
+            self.header_pos += n;
+            return Ok(n);
+        }
+        self.inner.read(out)
+    }
+}
 
 impl S3HttpClient {
     pub fn put_object(
@@ -52,29 +124,132 @@ impl S3HttpClient {
         is_sync: bool,
         standalone: bool,
     ) -> Result<PutObjectResult, S3nomiError> {
+        self.put_object_with_options_and_bind(bucket, key, payload_bytes, is_sync, standalone, None)
+    }
+
+    /// Uploads a single-part S3 object (`PUT /{bucket}/{key}`) with an optional `x-amz-meta-s3n-bind`
+    /// cryptographic path-binding tag (`38.1`).
+    pub fn put_object_with_options_and_bind(
+        &self,
+        bucket: &str,
+        key: &str,
+        payload_bytes: bytes::Bytes,
+        is_sync: bool,
+        standalone: bool,
+        s3n_bind_hex: Option<&str>,
+    ) -> Result<PutObjectResult, S3nomiError> {
+        match self.put_object_conditional(
+            bucket,
+            key,
+            payload_bytes,
+            is_sync,
+            standalone,
+            s3n_bind_hex,
+            ConditionalPutPrecondition::None,
+        )? {
+            ConditionalPutOutcome::Applied(res) => Ok(res),
+            ConditionalPutOutcome::PreconditionFailed => Err(S3nomiError::internal(
+                "Unexpected 412 PreconditionFailed on unconditional PUT",
+            )),
+        }
+    }
+
+    /// Executes a `PUT /{bucket}/{key}` with optional `If-Match` / `If-None-Match: *` headers
+    /// (`38.1` `.s3nomi-vault-epoch.v3` CAS writes), returning `Ok(None)` on `412 PreconditionFailed`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_object_with_precondition(
+        &self,
+        bucket: &str,
+        key: &str,
+        payload_bytes: bytes::Bytes,
+        is_sync: bool,
+        standalone: bool,
+        s3n_bind_hex: Option<&str>,
+        if_match_etag: Option<&str>,
+        if_none_match_any: bool,
+    ) -> Result<Option<PutObjectResult>, S3nomiError> {
+        let precondition = if if_none_match_any {
+            ConditionalPutPrecondition::IfNoneMatchAny
+        } else if let Some(etag) = if_match_etag {
+            ConditionalPutPrecondition::IfMatch(etag)
+        } else {
+            ConditionalPutPrecondition::None
+        };
+        match self.put_object_conditional(
+            bucket,
+            key,
+            payload_bytes,
+            is_sync,
+            standalone,
+            s3n_bind_hex,
+            precondition,
+        )? {
+            ConditionalPutOutcome::Applied(res) => Ok(Some(res)),
+            ConditionalPutOutcome::PreconditionFailed => Ok(None),
+        }
+    }
+
+    /// Executes a `PUT /{bucket}/{key}` with optional `If-Match` / `If-None-Match` precondition
+    /// headers (`38.1` `.s3nomi-vault-epoch.v3` CAS updates) and `x-amz-meta-s3n-bind`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_object_conditional(
+        &self,
+        bucket: &str,
+        key: &str,
+        payload_bytes: bytes::Bytes,
+        is_sync: bool,
+        standalone: bool,
+        s3n_bind_hex: Option<&str>,
+        precondition: ConditionalPutPrecondition<'_>,
+    ) -> Result<ConditionalPutOutcome, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let payload_len = payload_bytes.len() as u64;
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
         let is_folder_marker = clean_key.ends_with('/');
-        let effective_standalone = standalone && !is_folder_marker;
+        let is_sentinel = is_reserved_vault_sentinel_key(clean_key);
+        let effective_standalone = standalone && !is_folder_marker && !is_sentinel;
         let effective_sync = is_sync || effective_standalone;
 
-        let mut extra_headers = vec![("content-type", "application/octet-stream")];
+        let mut extra_headers: Vec<(&str, String)> =
+            vec![("content-type", "application/octet-stream".to_string())];
         if effective_sync {
-            extra_headers.push(("x-s3nomi-sync", "true"));
+            extra_headers.push(("x-s3nomi-sync", "true".to_string()));
         }
         if effective_standalone {
-            extra_headers.push(("x-s3nomi-standalone", "true"));
+            extra_headers.push(("x-s3nomi-standalone", "true".to_string()));
         }
         if is_folder_marker {
-            extra_headers.push(("x-amz-meta-x-amz-key", "folder-marker"));
-            extra_headers.push(("x-amz-meta-x-amz-key-v2", "folder-marker"));
+            extra_headers.push(("x-amz-meta-x-amz-key", "folder-marker".to_string()));
+            extra_headers.push(("x-amz-meta-x-amz-key-v2", "folder-marker".to_string()));
         } else {
-            extra_headers.push(("x-amz-meta-x-amz-key", "chacha20-poly1305"));
-            extra_headers.push(("x-amz-meta-x-amz-key-v2", "chacha20-poly1305"));
+            extra_headers.push(("x-amz-meta-x-amz-key", "chacha20-poly1305".to_string()));
+            extra_headers.push(("x-amz-meta-x-amz-key-v2", "chacha20-poly1305".to_string()));
         }
+        if !is_folder_marker && !is_sentinel {
+            if let Some(bind_tag) = s3n_bind_hex.map(str::trim).filter(|s| !s.is_empty()) {
+                extra_headers.push((HEADER_S3N_BIND, bind_tag.to_string()));
+            }
+        }
+        match precondition {
+            ConditionalPutPrecondition::None => {}
+            ConditionalPutPrecondition::IfNoneMatchAny => {
+                extra_headers.push(("if-none-match", "*".to_string()));
+            }
+            ConditionalPutPrecondition::IfMatch(etag) => {
+                if etag.trim() == "*" {
+                    extra_headers.push(("if-match", "*".to_string()));
+                } else {
+                    let clean = normalize_etag(etag);
+                    extra_headers.push(("if-match", format!("\"{clean}\"")));
+                }
+            }
+        }
+        let header_refs: Vec<(&str, &str)> = extra_headers
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
 
         let payload_hash = sha256_hex(&payload_bytes);
         let req_timeout = self.upload_timeout_for(payload_len, effective_sync);
@@ -88,7 +263,7 @@ impl S3HttpClient {
                     "PUT",
                     &path,
                     "",
-                    &extra_headers,
+                    &header_refs,
                     &payload_hash,
                     None,
                 );
@@ -104,17 +279,25 @@ impl S3HttpClient {
                 if status.is_success() {
                     let commit_hdrs = parse_s3nomi_commit_headers(resp.headers());
                     let _ = resp.bytes();
-                    return RetryDecision::Done(commit_hdrs.into_put_result(
-                        clean_key,
-                        effective_sync,
-                        effective_standalone,
-                        payload_len,
-                        None,
+                    return RetryDecision::Done(ConditionalPutOutcome::Applied(
+                        commit_hdrs.into_put_result(
+                            clean_key,
+                            effective_sync,
+                            effective_standalone,
+                            payload_len,
+                            None,
+                        ),
                     ));
                 }
 
                 let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
+                if status.as_u16() == 412
+                    || parse_s3_error_xml(&err_text)
+                        .is_some_and(|x| x.code.eq_ignore_ascii_case("PreconditionFailed"))
+                {
+                    return RetryDecision::Done(ConditionalPutOutcome::PreconditionFailed);
+                }
                 if let Some(spooled) = Self::try_downgrade_sync_commit_timeout(
                     effective_sync,
                     effective_standalone,
@@ -124,7 +307,7 @@ impl S3HttpClient {
                     clean_key,
                     payload_len,
                 ) {
-                    return RetryDecision::Done(spooled);
+                    return RetryDecision::Done(ConditionalPutOutcome::Applied(spooled));
                 }
 
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
@@ -132,7 +315,12 @@ impl S3HttpClient {
                     return RetryDecision::Retry;
                 }
 
-                RetryDecision::Fail(Self::classify_s3_http_error("S3 PUT", status, &err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 PUT",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
             },
         )
     }
@@ -150,12 +338,26 @@ impl S3HttpClient {
         key: &str,
         standalone: bool,
     ) -> Result<String, S3nomiError> {
+        self.create_multipart_upload_with_options_and_bind(bucket, key, standalone, None)
+    }
+
+    /// Initiates an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`), attaching
+    /// `x-amz-meta-s3n-bind` upfront from `StreamEncryptorV3::header_bytes()` (`38.1`).
+    pub fn create_multipart_upload_with_options_and_bind(
+        &self,
+        bucket: &str,
+        key: &str,
+        standalone: bool,
+        s3n_bind_hex: Option<&str>,
+    ) -> Result<String, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let query = "uploads=";
         let url = format!("{}{}?{}", self.endpoint, path, query);
-        let effective_standalone = standalone && !clean_key.ends_with('/');
+        let is_folder_marker = clean_key.ends_with('/');
+        let is_sentinel = is_reserved_vault_sentinel_key(clean_key);
+        let effective_standalone = standalone && !is_folder_marker && !is_sentinel;
         let mut extra_headers = vec![
             ("content-type", "application/octet-stream"),
             ("x-amz-meta-x-amz-key", "chacha20-poly1305"),
@@ -164,6 +366,12 @@ impl S3HttpClient {
         if effective_standalone {
             extra_headers.push(("x-s3nomi-sync", "true"));
             extra_headers.push(("x-s3nomi-standalone", "true"));
+        }
+        let clean_bind = (!is_folder_marker && !is_sentinel)
+            .then(|| s3n_bind_hex.map(str::trim).filter(|s| !s.is_empty()))
+            .flatten();
+        if let Some(bind_tag) = clean_bind {
+            extra_headers.push((HEADER_S3N_BIND, bind_tag));
         }
         let client = self.http_client()?;
 
@@ -189,14 +397,16 @@ impl S3HttpClient {
                         "Failed reading CreateMultipartUpload response",
                     );
                 }
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error(
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                     "S3 CreateMultipartUpload",
                     status,
+                    &resp_headers,
                     &err_text,
                 ))
             },
@@ -275,14 +485,16 @@ impl S3HttpClient {
                     }
                     return RetryDecision::Done(etag);
                 }
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error(
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                     &format!("S3 UploadPart (part {})", part_number),
                     status,
+                    &resp_headers,
                     &err_text,
                 ))
             },
@@ -452,9 +664,10 @@ impl S3HttpClient {
                         return RetryDecision::Done(reconciled);
                     }
                     return RetryDecision::Fail(Self::mark_indeterminate_commit_error(
-                        Self::classify_s3_http_error(
+                        Self::classify_s3_http_error_with_headers(
                             "S3 CompleteMultipartUpload",
                             status,
+                            &resp_headers,
                             &err_text,
                         ),
                     ));
@@ -473,9 +686,10 @@ impl S3HttpClient {
                     last_attempt_definitive_reject
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error(
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                     "S3 CompleteMultipartUpload",
                     status,
+                    &resp_headers,
                     &err_text,
                 ))
             },
@@ -537,27 +751,33 @@ impl S3HttpClient {
                 Ok(resp) => {
                     let status_code = resp.status();
                     let status = status_code.as_u16();
+                    self.record_advisory_headers_from_response(
+                        "S3 AbortMultipartUpload",
+                        status_code,
+                        resp.headers(),
+                    );
+                    let resp_headers = resp.headers().clone();
                     let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                     if (200..300).contains(&status) || status == 404 {
                         return Ok(());
                     }
                     if attempt == 2 {
-                        let classified = Self::classify_s3_http_error(
+                        let classified = Self::classify_s3_http_error_with_headers(
                             "S3 AbortMultipartUpload",
                             status_code,
+                            &resp_headers,
                             &err_text,
                         );
-                        return Err(S3nomiError::new(
-                            classified.code,
-                            format!("S3 AbortMultipartUpload returned status {status}"),
-                        ));
+                        return Err(classified);
                     }
                 }
                 Err(e) => {
-                    if let Some(sec_err) = super::retry::extract_transport_security_error_for_endpoint(
-                        &e,
-                        self.is_strict_pq_transport(),
-                    ) {
+                    if let Some(sec_err) =
+                        super::retry::extract_transport_security_error_for_endpoint(
+                            &e,
+                            self.is_strict_pq_transport(),
+                        )
+                    {
                         return Err(sec_err);
                     }
                     if attempt == 2 {
@@ -581,6 +801,18 @@ impl S3HttpClient {
         end_inclusive: u64,
         if_match_etag: Option<&str>,
     ) -> Result<RangeObjectResult, S3nomiError> {
+        self.get_object_range_with_bind(bucket, key, start, end_inclusive, if_match_etag)
+            .map(|(res, _)| res)
+    }
+
+    pub fn get_object_range_with_bind(
+        &self,
+        bucket: &str,
+        key: &str,
+        start: u64,
+        end_inclusive: u64,
+        if_match_etag: Option<&str>,
+    ) -> Result<(RangeObjectResult, Option<String>), S3nomiError> {
         if end_inclusive < start {
             return Err(S3nomiError::internal(format!(
                 "Invalid byte range {start}..={end_inclusive}"
@@ -670,20 +902,26 @@ impl S3HttpClient {
                         Ok(total) => total,
                         Err(cors_err) => return RetryDecision::Fail(cors_err),
                     };
-                    return RetryDecision::Done(RangeObjectResult {
-                        bytes: buf,
-                        total_object_size,
-                        etag,
-                    });
+                    let resp_s3n_bind = parse_s3nomi_commit_headers(&resp_headers).s3n_bind;
+                    return RetryDecision::Done((
+                        RangeObjectResult {
+                            bytes: buf,
+                            total_object_size,
+                            etag,
+                        },
+                        resp_s3n_bind,
+                    ));
                 }
                 if status.as_u16() == 200 {
                     // Fallback if a lightweight test server ignores Range and returns 200 OK full body
+                    let resp_headers = resp.headers().clone();
                     let etag = normalize_etag(
-                        resp.headers()
+                        resp_headers
                             .get("etag")
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or(""),
                     );
+                    let resp_s3n_bind = parse_s3nomi_commit_headers(&resp_headers).s3n_bind;
                     let mut full = match read_bounded_body_checked(
                         resp,
                         attempt,
@@ -723,21 +961,26 @@ impl S3HttpClient {
                     // capacity once `full` is handed out and later dropped.
                     zeroize::Zeroize::zeroize(&mut full[slice_end - start as usize..]);
                     full.truncate(slice_end - start as usize);
-                    return RetryDecision::Done(RangeObjectResult {
-                        bytes: full,
-                        total_object_size: total_len,
-                        etag,
-                    });
+                    return RetryDecision::Done((
+                        RangeObjectResult {
+                            bytes: full,
+                            total_object_size: total_len,
+                            etag,
+                        },
+                        resp_s3n_bind,
+                    ));
                 }
 
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error(
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
                     "S3 GET Range",
                     status,
+                    &resp_headers,
                     &err_text,
                 ))
             },
@@ -756,6 +999,32 @@ impl S3HttpClient {
         master_key: [u8; 32],
         part_file: &mut std::fs::File,
     ) -> Result<u64, S3nomiError> {
+        self.stream_v3_object_to_file_verified(
+            bucket,
+            key,
+            expected_size_bytes,
+            master_key,
+            part_file,
+            &|_, _| Ok(()),
+        )
+    }
+
+    /// Streams and authenticates a v3 encrypted S3 object directly into `part_file` on Native
+    /// targets while invoking `verify_header_bind(resp_s3n_bind, &header_32b)` on the leading
+    /// `32 B` `EnvelopeHeaderV3` **before** writing any plaintext to `part_file` (`38.1`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stream_v3_object_to_file_verified<F>(
+        &self,
+        bucket: &str,
+        key: &str,
+        expected_size_bytes: u64,
+        master_key: [u8; 32],
+        part_file: &mut std::fs::File,
+        verify_header_bind: &F,
+    ) -> Result<u64, S3nomiError>
+    where
+        F: Fn(Option<&str>, &[u8; ENVELOPE_HEADER_LEN]) -> Result<(), S3nomiError> + Sync,
+    {
         use std::io::{Seek, SeekFrom};
 
         validate_non_empty_bucket(bucket)?;
@@ -789,8 +1058,19 @@ impl S3HttpClient {
                         )));
                     }
                     let declared = resp.content_length();
+                    let resp_s3n_bind = parse_s3nomi_commit_headers(resp.headers()).s3n_bind;
+                    let mut wrapped = HeaderVerifyReader {
+                        inner: resp,
+                        verify: verify_header_bind,
+                        resp_s3n_bind,
+                        header_buf: [0u8; ENVELOPE_HEADER_LEN],
+                        header_filled: 0,
+                        header_pos: 0,
+                        checked: false,
+                        verify_err: None,
+                    };
                     return match crate::crypto_v3::decrypt_v3_reader_to_writer(
-                        resp,
+                        &mut wrapped,
                         part_file,
                         *key_guard,
                         declared,
@@ -798,6 +1078,9 @@ impl S3HttpClient {
                     ) {
                         Ok(plain_bytes) => RetryDecision::Done(plain_bytes),
                         Err(e) => {
+                            if let Some(bind_err) = wrapped.verify_err.take() {
+                                return RetryDecision::Fail(bind_err);
+                            }
                             let retryable_io = e.code == S3nomiErrorCode::StreamInterrupted
                                 && !self.is_cancelled();
                             if retryable_io && attempt < max_attempts {
@@ -811,12 +1094,18 @@ impl S3HttpClient {
                     };
                 }
 
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 GET",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
             },
         )
     }
@@ -946,17 +1235,34 @@ impl S3HttpClient {
                     return RetryDecision::Done(total_written);
                 }
 
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 GET",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
             },
         )
     }
 
     pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, S3nomiError> {
+        self.head_object_with_user_metadata(bucket, key)
+            .map(|(head, _)| head)
+    }
+
+    /// Executes `HEAD /{bucket}/{key}` returning parsed commit metadata alongside preserved user
+    /// `x-amz-meta-*` headers for zero-copy `CopyObject` (`38.1`).
+    pub fn head_object_with_user_metadata(
+        &self,
+        bucket: &str,
+        key: &str,
+    ) -> Result<(HeadObjectResult, BTreeMap<String, String>), S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
@@ -983,18 +1289,237 @@ impl S3HttpClient {
                         .get("content-length")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.trim().parse::<u64>().ok());
+                    let mut user_meta = BTreeMap::new();
+                    for (name, val) in resp_headers.iter() {
+                        let lower = name.as_str().to_ascii_lowercase();
+                        if lower.starts_with("x-amz-meta-")
+                            && !matches!(
+                                lower.as_str(),
+                                "x-amz-meta-datamap"
+                                    | "x-amz-meta-batch-offset"
+                                    | "x-amz-meta-file-length"
+                                    | "x-amz-meta-s3n-bind"
+                                    | "x-amz-meta-standalone"
+                            )
+                        {
+                            if let Ok(v) = val.to_str() {
+                                user_meta.insert(lower, v.trim().to_string());
+                            }
+                        }
+                    }
                     let _ = resp.bytes();
-                    return RetryDecision::Done(
+                    return RetryDecision::Done((
                         commit_hdrs.into_head_result(clean_key, content_length),
-                    );
+                        user_meta,
+                    ));
                 }
 
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error("S3 HEAD", status, &err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 HEAD",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )
+    }
+
+    /// Performs zero-copy server-side S3 `CopyObject` (`PUT /{dst_bucket}/{dst_key}` with
+    /// `x-amz-copy-source` and `x-amz-metadata-directive: REPLACE`) (`38.1`).
+    ///
+    /// Fetches source `HeadObject` metadata + `32 B` `EnvelopeHeaderV3` (`Range: bytes=0-31` when
+    /// `S3N\x03`), verifies any existing source `x-amz-meta-s3n-bind` tag, recomputes
+    /// `x-amz-meta-s3n-bind` for `(dst_bucket, dst_key)`, and explicitly re-supplies
+    /// `x-amz-meta-standalone` plus all preserved user `x-amz-meta-*` headers so `REPLACE` never
+    /// strips standalone eligibility or user metadata.
+    pub fn copy_object(
+        &self,
+        src_bucket: &str,
+        src_key: &str,
+        dst_bucket: &str,
+        dst_key: &str,
+        mut derived_key: [u8; 32],
+    ) -> Result<PutObjectResult, S3nomiError> {
+        let key_guard = Zeroizing::new(derived_key);
+        derived_key.zeroize();
+
+        validate_non_empty_bucket(src_bucket)?;
+        validate_non_empty_bucket(dst_bucket)?;
+        let clean_src_bucket = normalize_bucket_name(src_bucket);
+        let clean_dst_bucket = normalize_bucket_name(dst_bucket);
+        let src_clean_key = normalize_object_key(src_key);
+        let dst_clean_key = normalize_object_key(dst_key);
+        reject_reserved_vault_sentinel_key(src_clean_key)?;
+        reject_reserved_vault_sentinel_key(dst_clean_key)?;
+
+        let (src_head, user_meta) =
+            self.head_object_with_user_metadata(clean_src_bucket, src_clean_key)?;
+        let mut src_size = src_head
+            .content_length
+            .filter(|&len| len > 0)
+            .unwrap_or(src_head.file_length);
+        let mut dst_bind: Option<String> = None;
+        let head_has_s3n_bind = src_head
+            .s3n_bind
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+
+        if !src_clean_key.ends_with('/') && !dst_clean_key.ends_with('/') {
+            let expected_etag = (!src_head.etag.is_empty()).then_some(src_head.etag.as_str());
+            match self.get_object_range_with_bind(
+                clean_src_bucket,
+                src_clean_key,
+                0,
+                (ENVELOPE_HEADER_LEN - 1) as u64,
+                expected_etag,
+            ) {
+                Ok((hdr_slice, range_bind)) => {
+                    if hdr_slice.total_object_size > src_size {
+                        src_size = hdr_slice.total_object_size;
+                    }
+                    let range_has_s3n_bind = range_bind
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty());
+                    if hdr_slice.bytes.len() == ENVELOPE_HEADER_LEN
+                        && hdr_slice.bytes.starts_with(&ENVELOPE_MAGIC_V3)
+                    {
+                        let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+                        hdr32.copy_from_slice(&hdr_slice.bytes[..ENVELOPE_HEADER_LEN]);
+                        crate::transfer_engine::vault_epoch::verify_copy_source_s3n_bind_header(
+                            &self.endpoint,
+                            clean_src_bucket,
+                            src_clean_key,
+                            &hdr32,
+                            src_head.s3n_bind.as_deref(),
+                            range_bind.as_deref(),
+                            &key_guard,
+                        )?;
+                        dst_bind = Some(derive_object_path_bind_tag_hex(
+                            &key_guard,
+                            clean_dst_bucket,
+                            dst_clean_key,
+                            &hdr32,
+                        ));
+                    } else if head_has_s3n_bind || range_has_s3n_bind {
+                        return Err(S3nomiError::server_object_swap_detected(format!(
+                            "Source object '{src_clean_key}' in bucket '{clean_src_bucket}' carries x-amz-meta-s3n-bind without a valid S3N\\x03 envelope header"
+                        )));
+                    }
+                }
+                Err(err) => {
+                    let is_empty_range = err.message.contains("416")
+                        || err.message.contains("InvalidRange")
+                        || err.message.contains("Range start 0 exceeds object size 0");
+                    if is_empty_range && !head_has_s3n_bind {
+                        // Genuinely 0-byte non-v3 external object without x-amz-meta-s3n-bind.
+                    } else if is_empty_range && head_has_s3n_bind {
+                        return Err(S3nomiError::server_object_swap_detected(format!(
+                            "Source object '{src_clean_key}' in bucket '{clean_src_bucket}' carries x-amz-meta-s3n-bind on an empty payload"
+                        )));
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        let copy_source = object_path(clean_src_bucket, src_clean_key);
+        let dst_path = object_path(clean_dst_bucket, dst_clean_key);
+        let url = format!("{}{}", self.endpoint, dst_path);
+        let effective_standalone =
+            src_head.is_standalone && src_head.batch_offset == 0 && !dst_clean_key.ends_with('/');
+
+        let mut extra_headers: Vec<(&str, String)> = Vec::new();
+        extra_headers.push(("x-amz-copy-source", copy_source));
+        extra_headers.push(("x-amz-metadata-directive", "REPLACE".to_string()));
+        for (k, v) in &user_meta {
+            extra_headers.push((k.as_str(), v.clone()));
+        }
+        if effective_standalone {
+            extra_headers.push(("x-amz-meta-standalone", "true".to_string()));
+            extra_headers.push(("x-s3nomi-standalone", "true".to_string()));
+        }
+        if let Some(ref bind_tag) = dst_bind {
+            extra_headers.push((HEADER_S3N_BIND, bind_tag.clone()));
+        }
+        let header_refs: Vec<(&str, &str)> = extra_headers
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+
+        let client = self.http_client()?;
+        let empty_hash = sha256_hex(&[]);
+        self.execute_with_retry(
+            "S3 CopyObject",
+            4,
+            |_| {
+                let headers = self.sign_request_with_payload_hash(
+                    "PUT",
+                    &dst_path,
+                    "",
+                    &header_refs,
+                    &empty_hash,
+                    None,
+                );
+                client
+                    .put(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    let commit_hdrs = parse_s3nomi_commit_headers(resp.headers());
+                    let body_str = match read_bounded_utf8_lossy_checked(
+                        resp,
+                        attempt,
+                        max_attempts,
+                        "S3 CopyObject",
+                        "Failed reading CopyObject response",
+                    ) {
+                        RetryDecision::Done(s) => s,
+                        RetryDecision::Retry => return RetryDecision::Retry,
+                        RetryDecision::Fail(e) => return RetryDecision::Fail(e),
+                    };
+                    let xml_etag = extract_xml_etag_tag(&body_str);
+                    let mut out = commit_hdrs.into_put_result(
+                        dst_clean_key,
+                        false,
+                        effective_standalone,
+                        src_size,
+                        xml_etag,
+                    );
+                    if out.s3n_bind.is_none() {
+                        out.s3n_bind = dst_bind.clone();
+                    }
+                    crate::transfer_engine::vault_epoch::invalidate_object_s3n_binds_for_endpoint_key(
+                        &self.endpoint,
+                        dst_bucket,
+                        dst_clean_key,
+                    );
+                    return RetryDecision::Done(out);
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 CopyObject",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
             },
         )
     }
@@ -1022,7 +1547,10 @@ impl S3HttpClient {
         requested_standalone: bool,
     ) -> Option<PutObjectResult> {
         let head = self.head_object(bucket, clean_key).ok()?;
-        let declared_size = head.content_length.unwrap_or(head.file_length);
+        let declared_size = head
+            .content_length
+            .filter(|&len| len > 0)
+            .unwrap_or(head.file_length);
         if declared_size != total_wire_bytes {
             return None;
         }
@@ -1051,6 +1579,7 @@ impl S3HttpClient {
                 total_wire_bytes
             },
             is_standalone,
+            s3n_bind: head.s3n_bind,
         })
     }
 
@@ -1066,6 +1595,18 @@ impl S3HttpClient {
         key: &str,
         max_bytes: u64,
     ) -> Result<Option<Vec<u8>>, S3nomiError> {
+        self.get_object_optional_with_etag(bucket, key, max_bytes)
+            .map(|opt| opt.map(|(bytes, _)| bytes))
+    }
+
+    /// Fetches an S3 object up to `max_bytes` along with its normalized `ETag` (for conditional
+    /// `If-Match` updates such as `.s3nomi-vault-epoch.v3`), returning `Ok(None)` on `404`.
+    pub fn get_object_optional_with_etag(
+        &self,
+        bucket: &str,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<Option<(Vec<u8>, String)>, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
@@ -1091,6 +1632,12 @@ impl S3HttpClient {
                     return RetryDecision::Done(None);
                 }
                 if status.is_success() {
+                    let etag = normalize_etag(
+                        resp.headers()
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
                     return match read_bounded_body_checked(
                         resp,
                         attempt,
@@ -1107,12 +1654,13 @@ impl S3HttpClient {
                             ),
                         },
                     ) {
-                        RetryDecision::Done(buf) => RetryDecision::Done(Some(buf)),
+                        RetryDecision::Done(buf) => RetryDecision::Done(Some((buf, etag))),
                         RetryDecision::Retry => RetryDecision::Retry,
                         RetryDecision::Fail(err) => RetryDecision::Fail(err),
                     };
                 }
 
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if parse_s3_error_xml(&err_text).is_some_and(|x| {
                     matches!(x.code.as_str(), "NoSuchBucket" | "NoSuchKey" | "NotFound")
@@ -1123,7 +1671,12 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 GET",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
             },
         )
     }
@@ -1144,6 +1697,16 @@ impl S3HttpClient {
         key: &str,
         expected_size_bytes: u64,
     ) -> Result<(Vec<u8>, String), S3nomiError> {
+        self.get_object_with_metadata_and_size_hint(bucket, key, expected_size_bytes)
+            .map(|(bytes, etag, _)| (bytes, etag))
+    }
+
+    pub fn get_object_with_metadata_and_size_hint(
+        &self,
+        bucket: &str,
+        key: &str,
+        expected_size_bytes: u64,
+    ) -> Result<(Vec<u8>, String, Option<String>), S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
@@ -1171,6 +1734,7 @@ impl S3HttpClient {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or(""),
                     );
+                    let resp_s3n_bind = parse_s3nomi_commit_headers(resp.headers()).s3n_bind;
                     return match read_bounded_body_checked(
                         resp,
                         attempt,
@@ -1189,19 +1753,34 @@ impl S3HttpClient {
                             }
                         },
                     ) {
-                        RetryDecision::Done(buf) => RetryDecision::Done((buf, etag)),
+                        RetryDecision::Done(buf) => RetryDecision::Done((buf, etag, resp_s3n_bind)),
                         RetryDecision::Retry => RetryDecision::Retry,
                         RetryDecision::Fail(err) => RetryDecision::Fail(err),
                     };
                 }
 
+                let resp_headers = resp.headers().clone();
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error_with_headers(
+                    "S3 GET",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
             },
         )
     }
+}
+
+fn extract_xml_etag_tag(xml: &str) -> Option<String> {
+    let start_tag = "<ETag>";
+    let end_tag = "</ETag>";
+    let start = xml.find(start_tag)? + start_tag.len();
+    let end = xml[start..].find(end_tag)? + start;
+    let normalized = normalize_etag(&xml[start..end]);
+    (!normalized.is_empty()).then_some(normalized)
 }

@@ -11,6 +11,7 @@ import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
+import '../utils/app_persistence.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
@@ -19,6 +20,14 @@ import '../utils/s3nomi_ffi_validators.dart';
 import 'explorer_transfer_controller.dart';
 import 'single_file_transfer_service.dart';
 import 'worker_batch_runner.dart';
+
+CommitVerificationDisposition? _tryParseWorkerCommitDisposition(Object? raw) {
+  if (raw is! String || raw.isEmpty) return null;
+  for (final candidate in CommitVerificationDisposition.values) {
+    if (candidate.name == raw) return candidate;
+  }
+  return null;
+}
 
 typedef WebSliceStreamUploader = Future<ObjectMetadata> Function({
   required S3NomiSession session,
@@ -221,6 +230,14 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
               );
               if (scoped.ownsSession && !ctx.session.isDisposed) {
                 ctx.session.addObject(item: meta, bucket: ctx.bucket);
+                if (!opSession.isDisposed) {
+                  final disp = opSession.latestCommitVerificationDisposition();
+                  if (disp != null) {
+                    ctx.session.recordWebCommitVerificationDisposition(
+                      disposition: disp,
+                    );
+                  }
+                }
               }
               uploadedCount++;
               final dm = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
@@ -497,6 +514,9 @@ class PosixIsolateUploadSource implements UploadFolderSource {
       final fileKey = msg['key'] as String;
       final rawDm = msg['dataMap'] as String?;
       final dm = (rawDm != null && rawDm.isNotEmpty) ? rawDm : 'spooled';
+      final s3NBind =
+          (msg['s3NBind'] as String?) ?? (msg['s3nBind'] as String?);
+      final isStandalone = msg['isStandalone'] as bool? ?? false;
       final meta = ObjectMetadata(
         key: fileKey,
         sizeBytes: BigInt.from(msg['sizeBytes'] as int),
@@ -506,7 +526,15 @@ class PosixIsolateUploadSource implements UploadFolderSource {
         dataMap: dm,
         batchOffset: BigInt.from(msg['batchOffset'] as int),
         fileLength: BigInt.from(msg['fileLength'] as int),
+        isStandalone: isStandalone,
+        s3NBind: s3NBind,
       );
+      if (!ctx.session.isDisposed) {
+        final disp = _tryParseWorkerCommitDisposition(msg['commitDisposition']);
+        if (disp != null) {
+          ctx.session.recordWebCommitVerificationDisposition(disposition: disp);
+        }
+      }
       if (uploadedFileKeys.add(fileKey)) {
         uploadedCount++;
         if (dm == 'spooled') spooledCount++;
@@ -624,6 +652,16 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             ctx.controller.mutate(() {});
           }
         case 'done':
+          if (!ctx.session.isDisposed) {
+            final disp = _tryParseWorkerCommitDisposition(
+              msg['commitDisposition'],
+            );
+            if (disp != null) {
+              ctx.session.recordWebCommitVerificationDisposition(
+                disposition: disp,
+              );
+            }
+          }
           if (msg['cancelled'] == true) {
             anyCancelled = true;
           }
@@ -635,9 +673,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             lastError = c != null ? S3nomiError(code: c, message: s) : s;
           }
           final createdEmpty = msg['createdEmptyFolders'];
-          if (externalWorker &&
-              createdEmpty is List &&
-              createdEmpty.isNotEmpty) {
+          if (createdEmpty is List && createdEmpty.isNotEmpty) {
             // `32.12`: `O(1)` per-key `getObjectMetadata` point lookups
             // replace the `O(N)` full-bucket `listObjects()` clone used to
             // dedupe empty-folder markers against the current catalog.
@@ -664,6 +700,9 @@ class PosixIsolateUploadSource implements UploadFolderSource {
                   dataMap: (e['dataMap'] as String?) ?? 'spooled',
                   batchOffset: BigInt.from((e['batchOffset'] as int?) ?? 0),
                   fileLength: BigInt.from((e['fileLength'] as int?) ?? 0),
+                  isStandalone: e['isStandalone'] as bool? ?? false,
+                  s3NBind:
+                      (e['s3NBind'] as String?) ?? (e['s3nBind'] as String?),
                 ),
               );
             }
@@ -704,10 +743,45 @@ class PosixIsolateUploadSource implements UploadFolderSource {
 
     try {
       bool isolateRan = false;
+      final useDefaultIsolatePool =
+          !ctx.allowLinkSharing &&
+          customPoolRunner == null &&
+          !isFlutterTestEnvironment();
       final poolRunner = ctx.allowLinkSharing
           ? null
           : (customPoolRunner ??
-              (!isFlutterTestEnvironment() ? runDirectoryUploadIsolatePool : null));
+                (useDefaultIsolatePool
+                    ? ({
+                        required config,
+                        required bucket,
+                        required derivedVaultKey,
+                        required filePaths,
+                        required fileKeys,
+                        required emptyFolderKeys,
+                        required isFastMode,
+                        required maxUploadWorkers,
+                        required registerCancel,
+                        required unregisterCancel,
+                        required shouldAbort,
+                        required onMessage,
+                      }) => runDirectoryUploadIsolatePool(
+                        config: config,
+                        bucket: bucket,
+                        derivedVaultKey: derivedVaultKey,
+                        filePaths: filePaths,
+                        fileKeys: fileKeys,
+                        emptyFolderKeys: emptyFolderKeys,
+                        isFastMode: isFastMode,
+                        maxUploadWorkers: maxUploadWorkers,
+                        registerCancel: registerCancel,
+                        unregisterCancel: unregisterCancel,
+                        shouldAbort: shouldAbort,
+                        onMessage: onMessage,
+                        privacyProxyRead: ctx.session.privacyProxyRead(),
+                        allowEnterpriseTlsRoots: ctx.session
+                            .allowEnterpriseOsRoots(),
+                      )
+                    : null));
       if (poolRunner != null) {
         Uint8List? derivedKey;
         if (ctx.session.hasVaultKey()) {
@@ -742,28 +816,51 @@ class PosixIsolateUploadSource implements UploadFolderSource {
         }
       }
       if (!isolateRan) {
-        await runUploadWorkerBatchSlice(
-          sendMessage: (msg) => onWorkerMsg(msg, externalWorker: false),
-          borrowedSession: ctx.session,
-          filePaths: _filePaths,
-          fileKeys: _fileKeys,
-          emptyFolderKeys: _emptyDirs,
+        final inProcGroupId = nextTransferGroupId('posix_inproc');
+        final inProcScoped = deriveScopedSessionOrBorrow(
+          ctx.session,
+          transferGroupId: inProcGroupId,
           bucket: ctx.bucket,
-          isFastMode: ctx.fastMode,
-          workerId: 0,
-          skipKeys: uploadedFileKeys,
-          immediateFlush: true,
-          yieldBeforeUpload: true,
-          shouldStop: () => !ctx.isMounted || !ctx.isSameBucket,
-          readFileSize: localFileLengthSync,
-          uploadSingleFile: (_, key, path) => singleFileService.uploadFile(
-            key,
-            path,
-            isSync: ctx.allowLinkSharing ? true : !ctx.fastMode,
-            allowLinkSharing: ctx.allowLinkSharing,
-            bucket: ctx.bucket,
-          ),
         );
+        try {
+          await runUploadWorkerBatchSlice(
+            sendMessage: (msg) => onWorkerMsg(msg, externalWorker: false),
+            borrowedSession: inProcScoped.session,
+            filePaths: _filePaths,
+            fileKeys: _fileKeys,
+            emptyFolderKeys: _emptyDirs,
+            bucket: ctx.bucket,
+            isFastMode: ctx.fastMode,
+            workerId: 0,
+            skipKeys: uploadedFileKeys,
+            immediateFlush: true,
+            yieldBeforeUpload: true,
+            shouldStop: () => !ctx.isMounted || !ctx.isSameBucket,
+            readFileSize: localFileLengthSync,
+            uploadSingleFile: (_, key, path) => singleFileService.uploadFile(
+              key,
+              path,
+              isSync: ctx.allowLinkSharing ? true : !ctx.fastMode,
+              allowLinkSharing: ctx.allowLinkSharing,
+              bucket: ctx.bucket,
+              advanceVaultEpoch: false,
+              sessionOverride: inProcScoped.session,
+            ),
+          );
+        } finally {
+          if (inProcScoped.ownsSession) {
+            if (!inProcScoped.session.isDisposed) {
+              inProcScoped.session.dispose();
+            }
+            if (RustLib.instance.initialized) {
+              try {
+                S3NomiSession.releaseTransferGroup(
+                  transferGroupId: inProcGroupId,
+                );
+              } catch (_) {}
+            }
+          }
+        }
       }
     } finally {
       uiTimer?.cancel();
@@ -959,6 +1056,20 @@ class FolderUploadCoordinator {
     required this.singleFileService,
   });
 
+  Future<void> _advanceAndPersistVaultEpoch(
+    S3NomiSession session,
+    String bucket,
+  ) async {
+    if (session.isDisposed ||
+        !session.isGatewaySessionActive() ||
+        session.isOobRecoveryOnly() ||
+        bucket.trim().isEmpty) {
+      return;
+    }
+    await session.advanceActiveBucketVaultEpoch(bucket: bucket);
+    unawaited(AppPersistenceService.instance.persistVaultEpochState());
+  }
+
   Future<void> createNewSyncFolder(
     BuildContext context,
     String fullPath,
@@ -1008,6 +1119,9 @@ class FolderUploadCoordinator {
 
     await controller.runWithBackgroundKeepalive(() async {
       try {
+        final prevEpochJson = RustLib.instance.initialized
+            ? S3NomiSession.exportPersistedVaultEpochStateJson()
+            : '';
         final created = await session.createFolder(
           folderPath: cleanNormalized,
           bucket: initialBucket,
@@ -1026,6 +1140,14 @@ class FolderUploadCoordinator {
             SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
           );
           return;
+        }
+        final nextEpochJson = RustLib.instance.initialized
+            ? S3NomiSession.exportPersistedVaultEpochStateJson()
+            : '';
+        if (RustLib.instance.initialized && nextEpochJson != prevEpochJson) {
+          unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        } else {
+          await _advanceAndPersistVaultEpoch(session, initialBucket);
         }
 
         // `32.12`: `O(1)` `getObjectMetadata` point lookup replaces the
@@ -1173,23 +1295,78 @@ class FolderUploadCoordinator {
             rootFolderKey,
             ...plan.emptyFolderKeys,
           }.toList()..sort();
+          final emptyRootItem = UploadingFolderItem(
+            key: rootFolderKey,
+            phase: FolderTransferPhase.synchronizingAutonomi,
+            targetFolderName: source.baseDirName,
+          );
+          if (host.isMounted()) {
+            controller.mutate(
+              () => controller.uploadingFolders.add(emptyRootItem),
+            );
+          }
           int created = 0, errors = 0;
           Object? err;
-          for (final fk in folders) {
-            if (!host.isMounted() ||
-                !host.isSameBucketSession(initialBucket, initialBucketGen)) {
-              break;
-            }
+          final emptyGroupId = nextTransferGroupId('empty_folders');
+          final emptyScoped = deriveScopedSessionOrBorrow(
+            session,
+            transferGroupId: emptyGroupId,
+            bucket: initialBucket,
+          );
+          final opSession = emptyScoped.session;
+          try {
             try {
-              if (await session.createFolder(
-                folderPath: fk,
-                bucket: initialBucket,
-              )) {
-                created++;
+              for (final fk in folders) {
+                if (!host.isMounted() ||
+                    !host.isSameBucketSession(
+                      initialBucket,
+                      initialBucketGen,
+                    )) {
+                  break;
+                }
+                try {
+                  if (await opSession.createFolder(
+                    folderPath: fk,
+                    bucket: initialBucket,
+                  )) {
+                    if (emptyScoped.ownsSession && !session.isDisposed) {
+                      final meta = opSession.getObjectMetadata(
+                        key: fk,
+                        bucket: initialBucket,
+                      );
+                      if (meta != null) {
+                        session.addObject(item: meta, bucket: initialBucket);
+                      }
+                    }
+                    created++;
+                  }
+                } catch (e) {
+                  err = e;
+                  errors++;
+                }
               }
-            } catch (e) {
-              err = e;
-              errors++;
+            } finally {
+              if (emptyScoped.ownsSession) {
+                if (!opSession.isDisposed) {
+                  opSession.dispose();
+                }
+                if (RustLib.instance.initialized) {
+                  try {
+                    S3NomiSession.releaseTransferGroup(
+                      transferGroupId: emptyGroupId,
+                    );
+                  } catch (_) {}
+                }
+              }
+            }
+            if (created > 0) {
+              await _advanceAndPersistVaultEpoch(session, initialBucket);
+            }
+          } finally {
+            if (host.isMounted()) {
+              controller.mutate(
+                () => controller.uploadingFolders.remove(emptyRootItem),
+              );
             }
           }
           if (host.isMounted() &&
@@ -1278,6 +1455,10 @@ class FolderUploadCoordinator {
               folderItemMap: folderItemMap,
             ),
           );
+
+          if (outcome.uploadedCount > 0) {
+            await _advanceAndPersistVaultEpoch(session, initialBucket);
+          }
 
           if (outcome.cancelled ||
               !host.isMounted() ||

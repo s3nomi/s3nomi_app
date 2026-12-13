@@ -2220,8 +2220,9 @@ void main() {
         'x-s3nomi-stream',
         'x-s3nomi-pending-notices',
         'x-s3nomi-deactivation-reason',
+        'x-s3nomi-versioning-mode',
       ];
-      expect(requiredExposedHeaders.length, equals(20));
+      expect(requiredExposedHeaders.length, equals(21));
       final expectedSet = requiredExposedHeaders.toSet();
 
       Set<String> parseHeaderList(String raw) => raw
@@ -2306,18 +2307,21 @@ void main() {
         r'add_header\s+Access-Control-Allow-Headers\s+"([^"]+)"\s+always;',
       ).firstMatch(nginxConf);
       expect(nginxAllowMatch, isNotNull);
-      expect(
-        parseHeaderList(nginxAllowMatch!.group(1)!),
-        contains('x-amz-meta-s3n-bind'),
-      );
+      final nginxAllowSet = parseHeaderList(nginxAllowMatch!.group(1)!);
       final caddyAllowMatch = RegExp(
         r'Access-Control-Allow-Headers\s+"([^"]+)"',
       ).firstMatch(caddyConf);
       expect(caddyAllowMatch, isNotNull);
-      expect(
-        parseHeaderList(caddyAllowMatch!.group(1)!),
-        contains('x-amz-meta-s3n-bind'),
-      );
+      final caddyAllowSet = parseHeaderList(caddyAllowMatch!.group(1)!);
+      for (final requiredHeader in const <String>[
+        'x-amz-meta-s3n-bind',
+        'x-amz-copy-source',
+        'x-amz-metadata-directive',
+        'x-amz-meta-standalone',
+      ]) {
+        expect(nginxAllowSet, contains(requiredHeader));
+        expect(caddyAllowSet, contains(requiredHeader));
+      }
     });
 
     test('Production Nginx and Caddy revalidate un-hashed Dart/WASM entrypoints, enforce strict hash-free CSP, and preserve Nginx per-location security headers', () {

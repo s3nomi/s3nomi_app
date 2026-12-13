@@ -1014,3 +1014,74 @@ pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, S3nomiEr
     )?;
     Ok(normalize_etag(&visitor.etag))
 }
+
+/// Parses `<VersioningConfiguration><Status>Enabled|Suspended</Status></VersioningConfiguration>`
+/// returned by `GET /{bucket}?versioning` (`38.2`), returning `Ok(None)` when `<Status>` is absent
+/// or empty (unversioned bucket) or when the 200 response body is empty.
+pub fn parse_bucket_versioning_status_xml(xml: &str) -> Result<Option<String>, S3nomiError> {
+    let trimmed = xml.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    struct VersioningConfigVisitor {
+        status: String,
+    }
+
+    impl RootScopedXmlVisitor for VersioningConfigVisitor {
+        fn on_unexpected_root(&mut self, _found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
+            Ok(())
+        }
+
+        fn on_start(&mut self, path: &[String]) {
+            if path_eq(path, &["Status"]) {
+                self.status.clear();
+            }
+        }
+
+        fn on_empty(&mut self, path: &[String]) {
+            self.on_start(path);
+        }
+
+        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+            if path_eq(path, &["Status"]) {
+                Some(&mut self.status)
+            } else {
+                None
+            }
+        }
+    }
+
+    let mut visitor = VersioningConfigVisitor {
+        status: String::new(),
+    };
+    walk_root_scoped_xml(
+        trimmed,
+        "GetBucketVersioning",
+        "VersioningConfiguration",
+        true,
+        &mut visitor,
+    )?;
+    let clean = visitor.status.trim();
+    if clean.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(clean.to_string()))
+    }
+}
+
+/// Formats the XML body required by `PUT /{bucket}?versioning` (`../s3nomi` requires an explicit
+/// `<Status>` of `Enabled` or `Suspended`) (`38.2`).
+pub fn format_put_bucket_versioning_xml(
+    mode: crate::api::client::config::BucketVersioningMode,
+) -> &'static str {
+    match mode {
+        crate::api::client::config::BucketVersioningMode::Unversioned => {
+            "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Suspended</Status></VersioningConfiguration>"
+        }
+        crate::api::client::config::BucketVersioningMode::EconomicCoalesced
+        | crate::api::client::config::BucketVersioningMode::StrictS3 => {
+            "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>"
+        }
+    }
+}

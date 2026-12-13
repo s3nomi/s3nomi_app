@@ -27,7 +27,12 @@ use self_encryption::DataMapIndex;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
+
+/// Optional `32 B` `EnvelopeHeaderV3` verification callback invoked before decryption/commit (`38.1`).
+pub type OobHeaderBindVerifier =
+    Arc<dyn Fn(&[u8; ENVELOPE_HEADER_LEN]) -> Result<(), S3nomiError> + Send + Sync>;
 
 /// Validated coordinate tuple required to read an object slice directly from Autonomi (`34.2`).
 #[derive(Clone, PartialEq, Eq)]
@@ -70,6 +75,7 @@ struct StrictV3StreamSink<'a, W: Write> {
     header_buf: [u8; ENVELOPE_HEADER_LEN],
     header_filled: usize,
     magic_checked: bool,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
     decryptor: Option<StreamDecryptorV3>,
     layout: Option<V3WireLayout>,
     frame_buf: Zeroizing<Vec<u8>>,
@@ -90,6 +96,7 @@ impl<'a, W: Write> StrictV3StreamSink<'a, W> {
         key: Zeroizing<[u8; 32]>,
         is_pre_derived_payload_key: bool,
         expected_wire_len: u64,
+        header_bind_verifier: Option<OobHeaderBindVerifier>,
     ) -> Self {
         Self {
             writer,
@@ -99,6 +106,7 @@ impl<'a, W: Write> StrictV3StreamSink<'a, W> {
             header_buf: [0u8; ENVELOPE_HEADER_LEN],
             header_filled: 0,
             magic_checked: false,
+            header_bind_verifier,
             decryptor: None,
             layout: None,
             frame_buf: Zeroizing::new(Vec::new()),
@@ -140,6 +148,9 @@ impl<'a, W: Write> StrictV3StreamSink<'a, W> {
                 e.message
             ))
         })?;
+        if let Some(ref verifier) = self.header_bind_verifier {
+            verifier(&self.header_buf)?;
+        }
         let layout = V3WireLayout::compute(header, self.expected_wire_len).map_err(|e| {
             S3nomiError::aead_decryption_failed(format!(
                 "Invalid S3N\\x03 v3 wire layout for {}-byte object: {}",
@@ -335,6 +346,30 @@ pub async fn stream_oob_object_verified_to_writer_async<W: Write>(
     expected_datamap_root_blake3: Option<[u8; 32]>,
     writer: &mut W,
 ) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_with_header_check_async(
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        expected_datamap_root_blake3,
+        None,
+        writer,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_oob_object_verified_with_header_check_async<W: Write>(
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    expected_datamap_root_blake3: Option<[u8; 32]>,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
+    writer: &mut W,
+) -> Result<OobReadOutcome, S3nomiError> {
     if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
         return Err(S3nomiError::cancelled());
     }
@@ -375,7 +410,13 @@ pub async fn stream_oob_object_verified_to_writer_async<W: Write>(
                 ));
             }
 
-            let mut sink = StrictV3StreamSink::new(writer, master_key, false, coords.file_length);
+            let mut sink = StrictV3StreamSink::new(
+                writer,
+                master_key,
+                false,
+                coords.file_length,
+                header_bind_verifier,
+            );
             stream_indexed_root_subrange_async(
                 IndexedSubrangeSpec {
                     index: &index,
@@ -398,7 +439,8 @@ pub async fn stream_oob_object_verified_to_writer_async<W: Write>(
                 ));
             }
 
-            let mut sink = StrictV3StreamSink::new(writer, payload_key, true, coords.file_length);
+            let mut sink =
+                StrictV3StreamSink::new(writer, payload_key, true, coords.file_length, None);
             stream_indexed_root_subrange_async(
                 IndexedSubrangeSpec {
                     index: &index,
@@ -492,12 +534,34 @@ pub fn stream_oob_object_to_writer<W: Write + Send>(
     cancel_flag: Option<&AtomicBool>,
     writer: &mut W,
 ) -> Result<OobReadOutcome, S3nomiError> {
-    run_on_oob_runtime(stream_oob_object_to_writer_async(
+    stream_oob_object_with_header_verify_to_writer(
         coords,
         mode,
         fetcher,
         policy,
         cancel_flag,
+        None,
+        writer,
+    )
+}
+
+pub fn stream_oob_object_with_header_verify_to_writer<W: Write + Send>(
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
+    writer: &mut W,
+) -> Result<OobReadOutcome, S3nomiError> {
+    run_on_oob_runtime(stream_oob_object_verified_with_header_check_async(
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        None,
+        header_bind_verifier,
         writer,
     ))
 }
@@ -532,7 +596,30 @@ pub fn stream_oob_object_to_atomic_path(
     original_file_path: &Path,
     overwrite: bool,
 ) -> Result<OobReadOutcome, S3nomiError> {
-    stream_oob_object_verified_to_atomic_path(
+    stream_oob_object_with_header_verify_to_atomic_path(
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        None,
+        original_file_path,
+        overwrite,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stream_oob_object_with_header_verify_to_atomic_path(
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
+    original_file_path: &Path,
+    overwrite: bool,
+) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_with_header_check_to_atomic_path(
         coords,
         mode,
         fetcher,
@@ -540,6 +627,7 @@ pub fn stream_oob_object_to_atomic_path(
         cancel_flag,
         None,
         None,
+        header_bind_verifier,
         original_file_path,
         overwrite,
     )
@@ -557,6 +645,33 @@ pub fn stream_oob_object_verified_to_atomic_path(
     original_file_path: &Path,
     overwrite: bool,
 ) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_with_header_check_to_atomic_path(
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        expected_datamap_root_blake3,
+        expected_output_size,
+        None,
+        original_file_path,
+        overwrite,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_oob_object_verified_with_header_check_to_atomic_path(
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    expected_datamap_root_blake3: Option<[u8; 32]>,
+    expected_output_size: Option<u64>,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
+    original_file_path: &Path,
+    overwrite: bool,
+) -> Result<OobReadOutcome, S3nomiError> {
     let target_str = original_file_path.to_str().ok_or_else(|| {
         S3nomiError::filesystem_security("Target download path must be valid UTF-8")
     })?;
@@ -567,13 +682,14 @@ pub fn stream_oob_object_verified_to_atomic_path(
         .unwrap_or_else(|| Path::new("."));
 
     let mut part_file = AtomicPartFile::create_sibling(parent_dir, original_file_path)?;
-    let mut outcome = run_on_oob_runtime(stream_oob_object_verified_to_writer_async(
+    let mut outcome = run_on_oob_runtime(stream_oob_object_verified_with_header_check_async(
         coords,
         mode,
         fetcher,
         policy,
         cancel_flag,
         expected_datamap_root_blake3,
+        header_bind_verifier,
         part_file.file_mut()?,
     ))?;
     // Verify sealed capsule plaintext_size BEFORE committing AtomicPartFile so a
@@ -585,7 +701,8 @@ pub fn stream_oob_object_verified_to_atomic_path(
 }
 
 /// Validates `clean_key` via [`validate_single_file_download_key`] (rejecting empty keys,
-/// `.s3nomi-vault-canary.v3`, and trailing-`'/'` folder markers) and `dl_dir` via
+/// reserved vault sentinels such as `.s3nomi-vault-canary.v3` and `.s3nomi-vault-epoch.v3`,
+/// and trailing-`'/'` folder markers) and `dl_dir` via
 /// [`validate_downloads_dir_path`], streams the Out-of-Band Autonomi object into a `0600` sibling
 /// [`AtomicPartFile`] inside `dl_dir`, and atomically links it into the first non-colliding
 /// `stem (n).ext` filename slot (`34.2`).
@@ -598,7 +715,7 @@ pub fn stream_oob_object_to_downloads_dir(
     cancel_flag: Option<&AtomicBool>,
     dl_dir: &str,
 ) -> Result<OobReadOutcome, S3nomiError> {
-    stream_oob_object_verified_to_downloads_dir(
+    stream_oob_object_verified_with_header_check_to_downloads_dir(
         clean_key,
         coords,
         mode,
@@ -607,6 +724,32 @@ pub fn stream_oob_object_to_downloads_dir(
         cancel_flag,
         None,
         None,
+        None,
+        dl_dir,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stream_oob_object_with_header_verify_to_downloads_dir(
+    clean_key: &str,
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
+    dl_dir: &str,
+) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_with_header_check_to_downloads_dir(
+        clean_key,
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        None,
+        None,
+        header_bind_verifier,
         dl_dir,
     )
 }
@@ -621,6 +764,33 @@ pub fn stream_oob_object_verified_to_downloads_dir(
     cancel_flag: Option<&AtomicBool>,
     expected_datamap_root_blake3: Option<[u8; 32]>,
     expected_output_size: Option<u64>,
+    dl_dir: &str,
+) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_with_header_check_to_downloads_dir(
+        clean_key,
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        expected_datamap_root_blake3,
+        expected_output_size,
+        None,
+        dl_dir,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_oob_object_verified_with_header_check_to_downloads_dir(
+    clean_key: &str,
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    expected_datamap_root_blake3: Option<[u8; 32]>,
+    expected_output_size: Option<u64>,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
     dl_dir: &str,
 ) -> Result<OobReadOutcome, S3nomiError> {
     let validated_key = validate_single_file_download_key(clean_key)?;
@@ -647,13 +817,14 @@ pub fn stream_oob_object_verified_to_downloads_dir(
         .unwrap_or(dir);
 
     let mut part_file = AtomicPartFile::create_sibling(canonical_dir, &probe_candidate)?;
-    let mut outcome = run_on_oob_runtime(stream_oob_object_verified_to_writer_async(
+    let mut outcome = run_on_oob_runtime(stream_oob_object_verified_with_header_check_async(
         coords,
         mode,
         fetcher,
         policy,
         cancel_flag,
         expected_datamap_root_blake3,
+        header_bind_verifier,
         part_file.file_mut()?,
     ))?;
     // Verify sealed capsule plaintext_size BEFORE sync/commit so mismatch leaves zero files.
@@ -698,6 +869,24 @@ pub fn read_oob_first_v3_chunk_preview(
     fetcher: &dyn ChunkFetcher,
     policy: &OobRangeRetryPolicy,
     cancel_flag: Option<&AtomicBool>,
+) -> Result<S3nomiPayload, S3nomiError> {
+    read_oob_first_v3_chunk_preview_with_header_verify(
+        coords,
+        master_key,
+        fetcher,
+        policy,
+        cancel_flag,
+        None,
+    )
+}
+
+pub fn read_oob_first_v3_chunk_preview_with_header_verify(
+    coords: &OobObjectCoordinates,
+    master_key: &[u8; 32],
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    header_bind_verifier: Option<OobHeaderBindVerifier>,
 ) -> Result<S3nomiPayload, S3nomiError> {
     let raw_chunk0 = run_on_oob_runtime(async {
         if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
@@ -758,6 +947,11 @@ pub fn read_oob_first_v3_chunk_preview(
                 e.message
             ))
         })?;
+        if let Some(ref verifier) = header_bind_verifier {
+            let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+            hdr32.copy_from_slice(&buf[..ENVELOPE_HEADER_LEN]);
+            verifier(&hdr32)?;
+        }
         let layout = V3WireLayout::compute(header, coords.file_length).map_err(|e| {
             S3nomiError::aead_decryption_failed(format!(
                 "Invalid S3N\\x03 v3 wire layout for {}-byte object: {}",

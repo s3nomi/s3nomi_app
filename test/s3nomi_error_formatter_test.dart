@@ -139,8 +139,8 @@ void main() {
       );
     });
 
-    test('All 32 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
-      expect(S3nomiErrorCode.values.length, equals(32));
+    test('All 36 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(36));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -177,6 +177,30 @@ void main() {
             formattedEn,
             equals(en.errorTlsPostQuantumDowngraded('detail for ${code.name}')),
           );
+        } else if (code == S3nomiErrorCode.serverObjectSwapDetected) {
+          expect(
+            formattedEn,
+            equals(en.errorServerObjectSwapDetected('detail for ${code.name}')),
+          );
+        } else if (code == S3nomiErrorCode.serverFakeCommitDetected) {
+          expect(
+            formattedEn,
+            equals(en.errorServerFakeCommitDetected('detail for ${code.name}')),
+          );
+        } else if (code == S3nomiErrorCode.serverRollbackDetected) {
+          expect(
+            formattedEn,
+            equals(en.errorServerRollbackDetected('detail for ${code.name}')),
+          );
+        } else if (code == S3nomiErrorCode.subscriptionLapsedNaturalExpiry) {
+          expect(
+            formattedEn,
+            equals(
+              en.errorSubscriptionLapsedNaturalExpiry(
+                'detail for ${code.name}',
+              ),
+            ),
+          );
         } else {
           expect(formattedEn, equals('detail for ${code.name}'));
         }
@@ -205,6 +229,36 @@ void main() {
               formatted,
               equals(
                 l10n.errorTlsPostQuantumDowngraded('detail for ${code.name}'),
+              ),
+            );
+          } else if (code == S3nomiErrorCode.serverObjectSwapDetected) {
+            expect(
+              formatted,
+              equals(
+                l10n.errorServerObjectSwapDetected('detail for ${code.name}'),
+              ),
+            );
+          } else if (code == S3nomiErrorCode.serverFakeCommitDetected) {
+            expect(
+              formatted,
+              equals(
+                l10n.errorServerFakeCommitDetected('detail for ${code.name}'),
+              ),
+            );
+          } else if (code == S3nomiErrorCode.serverRollbackDetected) {
+            expect(
+              formatted,
+              equals(
+                l10n.errorServerRollbackDetected('detail for ${code.name}'),
+              ),
+            );
+          } else if (code == S3nomiErrorCode.subscriptionLapsedNaturalExpiry) {
+            expect(
+              formatted,
+              equals(
+                l10n.errorSubscriptionLapsedNaturalExpiry(
+                  'detail for ${code.name}',
+                ),
               ),
             );
           } else {

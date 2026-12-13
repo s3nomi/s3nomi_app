@@ -314,7 +314,9 @@ pub(crate) fn is_strict_pq_transport_for_endpoint(endpoint_or_url: &str) -> bool
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn build_reqwest_client_with_tls(tls_config: rustls::ClientConfig) -> Result<ReqwestClient, String> {
+fn build_reqwest_client_with_tls(
+    tls_config: rustls::ClientConfig,
+) -> Result<ReqwestClient, String> {
     // Disable automatic 3xx redirect following (`29.48`): S3nomi path-style S3, manifest,
     // and `/metrics` endpoints never issue HTTP redirects, and following unvalidated
     // `Location` targets would bypass SSRF (`169.254.169.254`) and HTTPS-only checks.

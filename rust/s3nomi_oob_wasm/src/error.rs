@@ -19,6 +19,7 @@ pub enum OobWasmErrorCode {
     InvalidEndpoint,
     ObjectTooLargeForBuffer,
     Cancelled,
+    ServerFakeCommitDetected,
 }
 
 impl OobWasmErrorCode {
@@ -40,6 +41,7 @@ impl OobWasmErrorCode {
             Self::InvalidEndpoint => "invalidEndpoint",
             Self::ObjectTooLargeForBuffer => "objectTooLargeForBuffer",
             Self::Cancelled => "cancelled",
+            Self::ServerFakeCommitDetected => "serverFakeCommitDetected",
         }
     }
 }
@@ -113,6 +115,11 @@ impl OobWasmError {
     #[inline]
     pub fn share_capsule_invalid(message: impl Into<String>) -> Self {
         Self::new(OobWasmErrorCode::ShareCapsuleInvalid, message)
+    }
+
+    #[inline]
+    pub fn server_fake_commit_detected(message: impl Into<String>) -> Self {
+        Self::new(OobWasmErrorCode::ServerFakeCommitDetected, message)
     }
 
     #[inline]

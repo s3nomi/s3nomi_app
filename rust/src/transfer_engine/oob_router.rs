@@ -13,15 +13,18 @@ use super::context::{
     diagnose_object_decryption_error, prepare_download_target_for_mode,
     validate_single_file_download_key, PreparedDownloadTarget,
 };
-use super::datamap_sync::resolve_coordinates_for_prefix_remote;
+use super::datamap_sync::resolve_coordinates_with_bind_for_prefix_remote;
 use super::single_transfer::ensure_download_fits_in_memory;
+use super::vault_epoch::{
+    lookup_object_s3n_bind, record_object_s3n_bind, verify_object_s3n_bind_header,
+    ObjectBindCheckContext,
+};
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::api::payload::S3nomiPayload;
 use crate::crypto_v3::{
     try_grow_zeroizing_exact, EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout,
-    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN, STREAM_CHUNK_PLAIN_LEN,
-    STREAM_FRAME_WIRE_LEN,
+    ENVELOPE_HEADER_LEN, ENVELOPE_OVERHEAD_LEN, STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::oob_read::{ensure_leading_v3_magic, verify_raw_ciphertext_blake3_etag};
@@ -43,6 +46,7 @@ pub struct RoutedOobCoordinates {
     pub batch_offset: u64,
     pub file_length: u64,
     pub etag: Option<String>,
+    pub s3n_bind: Option<String>,
 }
 
 impl std::fmt::Debug for RoutedOobCoordinates {
@@ -53,6 +57,7 @@ impl std::fmt::Debug for RoutedOobCoordinates {
             .field("batch_offset", &self.batch_offset)
             .field("file_length", &self.file_length)
             .field("etag", &self.etag)
+            .field("s3n_bind_present", &self.s3n_bind.is_some())
             .finish()
     }
 }
@@ -65,6 +70,12 @@ impl From<&ResolvedObjectCoordinates> for RoutedOobCoordinates {
             batch_offset: c.batch_offset,
             file_length: c.file_length,
             etag: (!clean_etag.is_empty()).then_some(clean_etag),
+            s3n_bind: c
+                .s3n_bind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase()),
         }
     }
 }
@@ -287,6 +298,7 @@ fn resolve_read_route_for_session_inner(
         has_vault_key,
         recovery_bucket,
         recovery_coords,
+        recovery_s3n_bind,
         recovery_cancel_flag,
         custom_seeds,
         telemetry,
@@ -300,12 +312,17 @@ fn resolve_read_route_for_session_inner(
         let is_rec_raw = inner.oob_state.is_recovery_raw_only();
         let has_vk = inner.vault_auth.has_vault_key_configured();
         let target_bucket = inner.catalog.resolve_target_bucket(bucket.clone());
-        let rec_coords = if is_rec {
-            inner
+        let (rec_coords, rec_bind) = if is_rec {
+            let coords = inner
                 .oob_state
-                .lookup_recovery_coordinates(&target_bucket, &clean_key)
+                .lookup_recovery_coordinates(&target_bucket, &clean_key);
+            let bind = inner
+                .catalog
+                .get_visible_object_in_bucket(&target_bucket, &clean_key)
+                .and_then(|o| o.s3n_bind);
+            (coords, bind)
         } else {
-            None
+            (None, None)
         };
         let rec_cancel = inner
             .vault_auth
@@ -323,6 +340,7 @@ fn resolve_read_route_for_session_inner(
                 has_vk,
                 target_bucket,
                 rec_coords,
+                rec_bind,
                 rec_cancel,
                 seeds,
                 telem,
@@ -351,6 +369,7 @@ fn resolve_read_route_for_session_inner(
                 false,
                 has_vk,
                 target.target_bucket.clone(),
+                None,
                 None,
                 target.http_client.cancel_flag.clone(),
                 seeds,
@@ -384,12 +403,14 @@ fn resolve_read_route_for_session_inner(
                 "Object '{clean_key}' not found in offline recovery manifest for bucket '{recovery_bucket}'"
             )));
         };
+        let mut routed = RoutedOobCoordinates::from(&coords);
+        routed.s3n_bind = recovery_s3n_bind;
         return Ok((
             ObjectReadRoutePlan::CommittedOob {
                 target_bucket: recovery_bucket,
                 clean_key,
                 effective_tenant,
-                coords: RoutedOobCoordinates::from(&coords),
+                coords: routed,
                 custom_seeds,
                 fallback_target: None,
                 cancel_flag: recovery_cancel_flag,
@@ -406,6 +427,20 @@ fn resolve_read_route_for_session_inner(
         .as_ref()
         .map(|c| normalize_etag(&c.etag))
         .filter(|e| !e.is_empty());
+
+    // Opt-in Privacy Proxy Read (`38.1`): on authenticated vault sessions (never offline
+    // recovery or public share links), route reads directly via Gateway HTTPS without direct
+    // Autonomi P2P UDP/WebRTC probes that would expose client IP to swarm nodes.
+    if crate::s3_utils::privacy_proxy_read_global() {
+        return Ok((
+            ObjectReadRoutePlan::HttpGatewayFallback {
+                target,
+                effective_tenant,
+                expected_etag: cached_etag,
+            },
+            WebObjectReadRouteKind::GatewayUdpBlocked,
+        ));
+    }
 
     // Pre-check bootstrap eligibility before issuing speculative HEAD probes so pure HTTP mock
     // servers without local devnet UDP peers fall back cleanly with zero extra HEAD requests.
@@ -424,6 +459,17 @@ fn resolve_read_route_for_session_inner(
     }
 
     // Check already-committed coordinates in catalog or shared `hydrated_coordinates`.
+    let cached_or_reg_bind = cached_obj
+        .as_ref()
+        .and_then(|o| o.s3n_bind.clone())
+        .or_else(|| {
+            lookup_object_s3n_bind(
+                &target.http_client.endpoint,
+                &effective_tenant,
+                &target.target_bucket,
+                &target.clean_key,
+            )
+        });
     let existing_committed: Option<RoutedOobCoordinates> = cached_obj
         .as_ref()
         .and_then(|obj| {
@@ -441,13 +487,20 @@ fn resolve_read_route_for_session_inner(
                 batch_offset: obj.batch_offset,
                 file_length: file_len,
                 etag: cached_etag.clone(),
+                s3n_bind: cached_or_reg_bind.clone(),
             })
         })
         .or_else(|| {
             cached_hydrated
                 .as_ref()
                 .filter(|c| is_committed_datamap(&c.data_map))
-                .map(RoutedOobCoordinates::from)
+                .map(|c| {
+                    let mut r = RoutedOobCoordinates::from(c);
+                    if r.s3n_bind.is_none() {
+                        r.s3n_bind = cached_or_reg_bind.clone();
+                    }
+                    r
+                })
         });
 
     if let Some(mut coords) = existing_committed {
@@ -460,7 +513,15 @@ fn resolve_read_route_for_session_inner(
             {
                 let clean_etag = normalize_etag(&head.etag);
                 if !clean_etag.is_empty() {
+                    let head_bind = head
+                        .s3n_bind
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_ascii_lowercase())
+                        .or_else(|| coords.s3n_bind.clone());
                     coords.etag = Some(clean_etag.clone());
+                    coords.s3n_bind = head_bind.clone();
                     session.read_inner().oob_state.record_hydrated_coordinates(
                         &target.target_bucket,
                         ResolvedObjectCoordinates {
@@ -473,6 +534,7 @@ fn resolve_read_route_for_session_inner(
                             is_standalone: head.is_standalone
                                 && coords.batch_offset == 0
                                 && !target.clean_key.ends_with('/'),
+                            s3n_bind: head_bind,
                         },
                     );
                 }
@@ -518,6 +580,12 @@ fn resolve_read_route_for_session_inner(
     let clean_head_etag = normalize_etag(&head.etag);
     let resolved_etag = (!clean_head_etag.is_empty()).then(|| clean_head_etag.clone());
 
+    let head_s3n_bind = head
+        .s3n_bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
     if !is_committed_datamap(&head.data_map) {
         if !clean_head_etag.is_empty() {
             session.read_inner().oob_state.record_hydrated_coordinates(
@@ -532,6 +600,7 @@ fn resolve_read_route_for_session_inner(
                     is_standalone: head.is_standalone
                         && head.batch_offset == 0
                         && !target.clean_key.ends_with('/'),
+                    s3n_bind: head_s3n_bind,
                 },
             );
         }
@@ -548,6 +617,13 @@ fn resolve_read_route_for_session_inner(
         ));
     }
 
+    record_object_s3n_bind(
+        &target.http_client.endpoint,
+        &effective_tenant,
+        &target.target_bucket,
+        &target.clean_key,
+        head_s3n_bind.as_deref(),
+    );
     let resolved = ResolvedObjectCoordinates {
         key: target.clean_key.clone(),
         size_bytes: head_size,
@@ -558,6 +634,7 @@ fn resolve_read_route_for_session_inner(
         is_standalone: head.is_standalone
             && head.batch_offset == 0
             && !target.clean_key.ends_with('/'),
+        s3n_bind: head_s3n_bind.clone(),
     };
 
     // Persist newly committed coordinates into both `oob_state` and `catalog`.
@@ -579,6 +656,7 @@ fn resolve_read_route_for_session_inner(
             batch_offset: resolved.batch_offset,
             file_length: resolved.file_length,
             is_standalone: resolved.is_standalone,
+            s3n_bind: head_s3n_bind.clone(),
         };
         let mut inner = session.write_inner();
         inner
@@ -587,7 +665,8 @@ fn resolve_read_route_for_session_inner(
         inner.apply_datamap_updates(&target.target_bucket, vec![meta]);
     }
 
-    let coords = RoutedOobCoordinates::from(&resolved);
+    let mut coords = RoutedOobCoordinates::from(&resolved);
+    coords.s3n_bind = head_s3n_bind;
     let cancel_flag = target.http_client.cancel_flag.clone();
     Ok((
         ObjectReadRoutePlan::CommittedOob {
@@ -724,7 +803,8 @@ pub fn hydrate_prefix_coordinates_for_session(
     }
 
     let clean_prefix = normalize_listing_prefix(prefix);
-    let resolved_map = match resolve_coordinates_for_prefix_remote(
+    let tenant = session.read_inner().vault_auth.config().tenant.clone();
+    let (resolved_map, binds_map) = match resolve_coordinates_with_bind_for_prefix_remote(
         &http_client,
         &target_bucket,
         &clean_prefix,
@@ -754,6 +834,16 @@ pub fn hydrate_prefix_coordinates_for_session(
             .map(|o| o.size_bytes)
             .filter(|&s| s > 0)
             .unwrap_or(coords.size_bytes.max(coords.file_length));
+        let entry_bind = binds_map.get(&coords.key).cloned();
+        if let Some(ref btag) = entry_bind {
+            record_object_s3n_bind(
+                &http_client.endpoint,
+                &tenant,
+                &target_bucket,
+                &coords.key,
+                Some(btag),
+            );
+        }
         meta_updates.push(ObjectMetadata {
             key: coords.key.clone(),
             size_bytes,
@@ -762,6 +852,7 @@ pub fn hydrate_prefix_coordinates_for_session(
             batch_offset: coords.batch_offset,
             file_length: coords.file_length,
             is_standalone: coords.is_standalone,
+            s3n_bind: entry_bind,
         });
         inner
             .oob_state
@@ -901,19 +992,24 @@ pub fn download_raw_gateway_object_to_payload(
 // Web Out-of-Band Frame Processor (`34.4`)
 // ============================================================================
 
+struct WebOobStrictV3State {
+    master_key: Zeroizing<[u8; 32]>,
+    http_client_for_diag: Option<Box<S3HttpClient>>,
+    endpoint: String,
+    target_bucket: String,
+    clean_key: String,
+    effective_tenant: String,
+    is_recovery_only: bool,
+    catalog_s3n_bind: Option<String>,
+    layout: Option<V3WireLayout>,
+    decryptor: Option<Box<StreamDecryptorV3>>,
+    partial_chunk0: Zeroizing<Vec<u8>>,
+    next_chunk_idx: u32,
+    plain_hasher: Box<blake3::Hasher>,
+}
+
 enum WebOobProcessorMode {
-    StrictV3 {
-        master_key: Zeroizing<[u8; 32]>,
-        http_client_for_diag: Option<Box<S3HttpClient>>,
-        target_bucket: String,
-        clean_key: String,
-        effective_tenant: String,
-        layout: Option<V3WireLayout>,
-        decryptor: Option<Box<StreamDecryptorV3>>,
-        partial_chunk0: Zeroizing<Vec<u8>>,
-        next_chunk_idx: u32,
-        plain_hasher: Box<blake3::Hasher>,
-    },
+    StrictV3(Box<WebOobStrictV3State>),
     RawCiphertext {
         expected_etag: Option<String>,
         wire_hasher: Box<blake3::Hasher>,
@@ -923,13 +1019,9 @@ enum WebOobProcessorMode {
 impl Drop for WebOobProcessorMode {
     fn drop(&mut self) {
         match self {
-            Self::StrictV3 {
-                partial_chunk0,
-                plain_hasher,
-                ..
-            } => {
-                partial_chunk0.zeroize();
-                plain_hasher.zeroize();
+            Self::StrictV3(st) => {
+                st.partial_chunk0.zeroize();
+                st.plain_hasher.zeroize();
             }
             Self::RawCiphertext { wire_hasher, .. } => {
                 wire_hasher.zeroize();
@@ -970,9 +1062,12 @@ impl WebOobStreamProcessorCore {
     ) -> Result<Self, S3nomiError> {
         let clean_key = validate_single_file_download_key(key)?;
         let (
+            is_recovery_only,
             is_recovery_raw_only,
             target_bucket,
             effective_tenant,
+            endpoint,
+            catalog_s3n_bind,
             http_client_for_diag,
             cancel_flag,
             telemetry,
@@ -982,10 +1077,20 @@ impl WebOobStreamProcessorCore {
             let client = inner.vault_auth.clone_http_client_for_bucket(&tb);
             let cancel = client.cancel_flag.clone();
             let diag_client = client.is_configured().then(|| Box::new(client));
+            let ep = inner.vault_auth.config().endpoint.clone();
+            let ten = inner.vault_auth.config().tenant.clone();
+            let cat_bind = inner
+                .catalog
+                .get_visible_object_in_bucket(&tb, &clean_key)
+                .and_then(|o| o.s3n_bind)
+                .or_else(|| lookup_object_s3n_bind(&ep, &ten, &tb, &clean_key));
             (
+                inner.oob_state.is_recovery_only(),
                 inner.oob_state.is_recovery_raw_only(),
                 tb,
-                inner.vault_auth.config().tenant.clone(),
+                ten,
+                ep,
+                cat_bind,
                 diag_client,
                 cancel,
                 Arc::clone(inner.oob_state.telemetry()),
@@ -1012,18 +1117,21 @@ impl WebOobStreamProcessorCore {
                     "Failed to decrypt '{clean_key}': Empty 0-byte wire payload lacks 48-byte S3N\\x03 authenticated vault envelope"
                 )));
             }
-            WebOobProcessorMode::StrictV3 {
+            WebOobProcessorMode::StrictV3(Box::new(WebOobStrictV3State {
                 master_key: derived,
                 http_client_for_diag,
+                endpoint,
                 target_bucket,
                 clean_key,
                 effective_tenant,
+                is_recovery_only,
+                catalog_s3n_bind,
                 layout: None,
                 decryptor: None,
                 partial_chunk0: Zeroizing::new(Vec::new()),
                 next_chunk_idx: 0,
                 plain_hasher: Box::new(blake3::Hasher::new()),
-            }
+            }))
         };
 
         Ok(Self {
@@ -1048,9 +1156,7 @@ impl WebOobStreamProcessorCore {
     pub fn blake3_hex(&self) -> String {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         match &guard.mode {
-            WebOobProcessorMode::StrictV3 { plain_hasher, .. } => {
-                plain_hasher.finalize().to_hex().to_string()
-            }
+            WebOobProcessorMode::StrictV3(st) => st.plain_hasher.finalize().to_hex().to_string(),
             WebOobProcessorMode::RawCiphertext { wire_hasher, .. } => {
                 wire_hasher.finalize().to_hex().to_string()
             }
@@ -1078,12 +1184,13 @@ impl WebOobStreamProcessorCore {
                     length: len,
                 }))
             }
-            WebOobProcessorMode::StrictV3 {
-                layout,
-                partial_chunk0,
-                next_chunk_idx,
-                ..
-            } => {
+            WebOobProcessorMode::StrictV3(st) => {
+                let WebOobStrictV3State {
+                    layout,
+                    partial_chunk0,
+                    next_chunk_idx,
+                    ..
+                } = &**st;
                 let Some(v3_layout) = layout else {
                     let initial_probe_cap = (ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64;
                     let len = guard.total_wire_bytes.min(initial_probe_cap);
@@ -1155,27 +1262,26 @@ impl WebOobStreamProcessorCore {
                 guard.wire_offset_requested = next_processed;
                 return Ok(Some(std::mem::take(&mut *incoming)));
             }
-            WebOobProcessorMode::StrictV3 {
-                master_key,
-                http_client_for_diag,
-                target_bucket,
-                clean_key,
-                effective_tenant,
-                layout,
-                decryptor,
-                partial_chunk0,
-                next_chunk_idx,
-                plain_hasher,
-            } => {
+            WebOobProcessorMode::StrictV3(st) => {
+                let WebOobStrictV3State {
+                    master_key,
+                    http_client_for_diag,
+                    endpoint,
+                    target_bucket,
+                    clean_key,
+                    effective_tenant,
+                    is_recovery_only,
+                    catalog_s3n_bind,
+                    layout,
+                    decryptor,
+                    partial_chunk0,
+                    next_chunk_idx,
+                    plain_hasher,
+                } = &mut **st;
                 if *next_chunk_idx == 0 {
                     if layout.is_none() {
-                        if incoming.len() < ENVELOPE_MAGIC_V3.len()
-                            || incoming[..ENVELOPE_MAGIC_V3.len()] != ENVELOPE_MAGIC_V3
-                        {
-                            let err = ensure_leading_v3_magic(&incoming)
-                                .unwrap_err()
-                                .with_prefix(format!("Failed to decrypt '{clean_key}'"));
-                            return Err(err);
+                        if let Err(e) = ensure_leading_v3_magic(&incoming) {
+                            return Err(e.with_prefix(format!("Failed to decrypt '{clean_key}'")));
                         }
                         if total_wire_bytes < ENVELOPE_OVERHEAD_LEN as u64
                             || incoming.len() < ENVELOPE_HEADER_LEN
@@ -1188,6 +1294,22 @@ impl WebOobStreamProcessorCore {
                             EnvelopeHeaderV3::decode(&incoming[..ENVELOPE_HEADER_LEN]).map_err(
                                 |e| e.with_prefix(format!("Failed to decrypt '{clean_key}'")),
                             )?;
+                        let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+                        hdr32.copy_from_slice(&incoming[..ENVELOPE_HEADER_LEN]);
+                        verify_object_s3n_bind_header(
+                            &ObjectBindCheckContext {
+                                http_client: http_client_for_diag.as_deref(),
+                                endpoint,
+                                tenant: effective_tenant,
+                                target_bucket,
+                                clean_key,
+                                master_key,
+                                is_recovery_only: *is_recovery_only,
+                                catalog_s3n_bind: catalog_s3n_bind.as_deref(),
+                                inline_s3n_bind: None,
+                            },
+                            &hdr32,
+                        )?;
                         let computed_layout = V3WireLayout::compute(header, total_wire_bytes)
                             .map_err(|e| {
                                 e.with_prefix(format!("Failed to decrypt '{clean_key}'"))
@@ -1350,12 +1472,13 @@ impl WebOobStreamProcessorCore {
             )));
         }
         match &mut guard.mode {
-            WebOobProcessorMode::StrictV3 {
-                clean_key,
-                decryptor,
-                partial_chunk0,
-                ..
-            } => {
+            WebOobProcessorMode::StrictV3(st) => {
+                let WebOobStrictV3State {
+                    clean_key,
+                    decryptor,
+                    partial_chunk0,
+                    ..
+                } = &mut **st;
                 partial_chunk0.zeroize();
                 partial_chunk0.clear();
                 let dec = decryptor.take().ok_or_else(|| {
@@ -1505,6 +1628,8 @@ mod tests {
                     last_modified: "2026-12-07T00:00:00Z".to_string(),
                     version_id: None,
                     is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
                 },
             );
         });

@@ -1025,3 +1025,142 @@ pub async fn read_oob_wire_range_with_fetcher(
 
     Ok(out)
 }
+
+#[inline]
+fn ct_eq_32_wasm(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= std::hint::black_box(a[i] ^ b[i]);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// Out-of-Band 1-chunk Autonomi `Verify-on-Commit` cryptographic spot-check for Web (`38.1`).
+///
+/// Uses `random_u64` (sourced from `crypto.getRandomValues` in `wasm_api.rs`) to choose `1`
+/// overlapping chunk uniformly across `[batch_offset .. batch_offset + file_length)`, fetches
+/// that chunk via `fetcher`, and verifies both `self_encryption::hash::content_hash(&encrypted)`
+/// and `index.decrypt_chunk(...)`.
+///
+/// Preserves [`OobWasmErrorCode::OutOfBandNotCommitted`], [`OobWasmErrorCode::OutOfBandUdpBlocked`],
+/// and [`OobWasmErrorCode::Cancelled`], while raising [`OobWasmErrorCode::ServerFakeCommitDetected`]
+/// on fabricated coordinates or missing/corrupt chunk data while WebRTC peers are reachable.
+pub async fn verify_committed_datamap_spot_check_with_fetcher(
+    datamap_json: &str,
+    batch_offset: u64,
+    file_length: u64,
+    random_u64: u64,
+    fetcher: &dyn WasmChunkFetcher,
+    policy: &OobWasmRetryPolicy,
+    cancel: &dyn CancelSignal,
+) -> Result<[u8; 32], OobWasmError> {
+    check_cancelled(cancel)?;
+    let initial_dm = match parse_autonomi_datamap_uri(datamap_json) {
+        Ok(dm) => dm,
+        Err(e) if e.code == OobWasmErrorCode::OutOfBandNotCommitted => return Err(e),
+        Err(e) => {
+            return Err(OobWasmError::server_fake_commit_detected(format!(
+                "Committed object returned malformed or fabricated Autonomi DataMap: {}",
+                e.message
+            )));
+        }
+    };
+
+    let root = match resolve_root_datamap(initial_dm, fetcher, policy, cancel).await {
+        Ok(dm) => dm,
+        Err(e)
+            if e.code == OobWasmErrorCode::OutOfBandUdpBlocked
+                || e.code == OobWasmErrorCode::Cancelled =>
+        {
+            return Err(e);
+        }
+        Err(e) => {
+            return Err(OobWasmError::server_fake_commit_detected(format!(
+                "Committed object failed root DataMap P2P verification: {}",
+                e.message
+            )));
+        }
+    };
+
+    let index = DataMapIndex::new(&root).map_err(|e| {
+        OobWasmError::server_fake_commit_detected(format!(
+            "Committed object has invalid self_encryption DataMap table: {e}"
+        ))
+    })?;
+    let _ = validate_container_window(&index, batch_offset, file_length).map_err(|e| {
+        OobWasmError::server_fake_commit_detected(format!(
+            "Committed object range exceeds Autonomi DataMap container size: {}",
+            e.message
+        ))
+    })?;
+
+    let infos = index.infos();
+    let overlapping: std::ops::Range<usize> = if file_length > 0 {
+        index.chunks_overlapping(batch_offset..batch_offset + file_length)
+    } else if !infos.is_empty() {
+        0..1
+    } else {
+        0..0
+    };
+    if overlapping.is_empty() {
+        return Err(OobWasmError::server_fake_commit_detected(
+            "Committed Autonomi DataMap covers zero chunks for declared object range",
+        ));
+    }
+
+    // Lemire's fast fastrange reduction to select uniformly without bias from 64-bit entropy.
+    let pick_slot = (((random_u64 as u128) * (overlapping.len() as u128)) >> 64) as usize;
+    let chunk_idx = overlapping.start + pick_slot.min(overlapping.len() - 1);
+    let info = infos.get(chunk_idx).ok_or_else(|| {
+        OobWasmError::server_fake_commit_detected("Selected chunk index out of DataMap bounds")
+    })?;
+    let addr: [u8; 32] = info.dst_hash.0;
+
+    let encrypted = match fetch_chunk_with_retries(addr, fetcher, policy, cancel).await {
+        Ok(bytes) => bytes,
+        Err(e)
+            if e.code == OobWasmErrorCode::OutOfBandUdpBlocked
+                || e.code == OobWasmErrorCode::Cancelled =>
+        {
+            return Err(e);
+        }
+        Err(e) => {
+            return Err(S3nomiWasmWrap(e, &addr).into_err());
+        }
+    };
+
+    let actual_addr = self_encryption::hash::content_hash(&encrypted).0;
+    if !ct_eq_32_wasm(&actual_addr, &addr) {
+        fetcher.evict_raw_chunk(&addr);
+        zeroize_owned_bytes(encrypted);
+        return Err(OobWasmError::server_fake_commit_detected(format!(
+            "Autonomi spot-check chunk {} failed XorName content-hash verification",
+            hex::encode(addr)
+        )));
+    }
+
+    let dec_res = index.decrypt_chunk(chunk_idx, &encrypted);
+    fetcher.evict_raw_chunk(&addr);
+    zeroize_owned_bytes(encrypted);
+    match dec_res {
+        Ok(decrypted) => {
+            zeroize_owned_bytes(decrypted);
+            Ok(addr)
+        }
+        Err(e) => Err(OobWasmError::server_fake_commit_detected(format!(
+            "Autonomi spot-check chunk {chunk_idx} failed self_encryption verification: {e}"
+        ))),
+    }
+}
+
+struct S3nomiWasmWrap<'a>(OobWasmError, &'a [u8; 32]);
+
+impl<'a> S3nomiWasmWrap<'a> {
+    fn into_err(self) -> OobWasmError {
+        OobWasmError::server_fake_commit_detected(format!(
+            "Autonomi spot-check chunk {} was missing or unretrievable on P2P network: {}",
+            hex::encode(self.1),
+            self.0.message
+        ))
+    }
+}

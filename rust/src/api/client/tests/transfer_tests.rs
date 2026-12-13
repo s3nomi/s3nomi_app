@@ -22,6 +22,7 @@ fn test_session_download_object_success_and_error_branches() {
         batch_offset: 0,
         file_length: 65536,
         is_standalone: false,
+        s3n_bind: None,
     };
     session.add_object(sample_obj.clone());
 
@@ -129,6 +130,7 @@ fn test_folder_and_path_style_s3_keys() {
         batch_offset: 0,
         file_length: 0,
         is_standalone: false,
+        s3n_bind: None,
     };
     assert!(meta_folder.is_folder());
 
@@ -140,6 +142,7 @@ fn test_folder_and_path_style_s3_keys() {
         batch_offset: 0,
         file_length: 1024,
         is_standalone: false,
+        s3n_bind: None,
     };
     assert!(!meta_file.is_folder());
     assert_eq!(
@@ -168,6 +171,7 @@ fn test_folder_and_path_style_s3_keys() {
         batch_offset: 0,
         file_length: 2048,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.add_object(ObjectMetadata {
         key: "root_file.bin".to_string(),
@@ -177,6 +181,7 @@ fn test_folder_and_path_style_s3_keys() {
         batch_offset: 0,
         file_length: 512,
         is_standalone: false,
+        s3n_bind: None,
     });
 
     // Test uploading empty non-folder file requires passphrase; fails when empty and succeeds when set
@@ -307,6 +312,7 @@ fn test_client_download_fallback_and_remove_object() {
         batch_offset: 0,
         file_length: raw_bytes.len() as u64,
         is_standalone: false,
+        s3n_bind: None,
     });
 
     // Decryption failures (e.g. non-envelope data) must surface as errors, never as raw bytes.
@@ -591,6 +597,7 @@ fn test_endpoint_authority_and_download_delete_normalization() {
         batch_offset: 0,
         file_length: 12,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.add_object(ObjectMetadata {
         key: " /// ".into(),
@@ -600,6 +607,7 @@ fn test_endpoint_authority_and_download_delete_normalization() {
         batch_offset: 0,
         file_length: 0,
         is_standalone: false,
+        s3n_bind: None,
     });
     assert_eq!(session.list_objects().len(), 1);
     assert_eq!(session.list_objects()[0].key, "docs/readme.txt");
@@ -730,6 +738,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
                 batch_offset: 0,
                 file_length: 42,
                 is_standalone: false,
+                s3n_bind: None,
             },
             ObjectMetadata {
                 key: " /// ".into(),
@@ -739,6 +748,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
                 batch_offset: 0,
                 file_length: 0,
                 is_standalone: false,
+                s3n_bind: None,
             },
         ],
         objects_listed: true,
@@ -750,6 +760,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
             batch_offset: 12,
             file_length: 42,
             is_standalone: false,
+            s3n_bind: None,
         }],
         ..GatewaySnapshot::default()
     });
@@ -778,6 +789,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
             batch_offset: 0,
             file_length: 84,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "///".into(),
@@ -787,6 +799,7 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
     ]);
     empty_bucket_session.finish_object_sync(true, false);
@@ -1038,6 +1051,7 @@ fn test_download_object_to_path_symlink_and_toctou_protection() {
             batch_offset: 0,
             file_length: raw_payload.len() as u64,
             is_standalone: false,
+            s3n_bind: None,
         });
     }
 
@@ -1208,63 +1222,12 @@ fn test_zero_copy_upload_pipeline_branches_and_envelope_roundtrip() {
     let pt3 =
         b"Raw Vec<u8> with pre-reserved 48-byte envelope capacity encrypted in-place".to_vec();
 
-    // Pre-compute encrypted envelopes so mock GET responses can return real decryptable envelopes
-    let mut mock_get1 = crate::api::payload::S3nomiPayload::new(pt1.clone());
-    mock_get1.encrypt_envelope_with_key(derived_key).unwrap();
-    let mut mock_get2 = crate::api::payload::S3nomiPayload::new(pt2.clone());
-    mock_get2.encrypt_envelope_with_key(derived_key).unwrap();
-    let mut mock_get3 = crate::api::payload::S3nomiPayload::new(pt3.clone());
-    mock_get3.encrypt_envelope_with_key(derived_key).unwrap();
-
-    let srv = TestS3Server::from_queued_tuples(vec![
-        // 1. upload_payload_mode (unencrypted borrowed payload)
-        (
-            200,
-            vec![
-                ("etag", "\"e1\""),
-                ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"1\"]}"),
-            ],
-            vec![],
-        ),
-        // 2. upload_file_from_path_mode (regular file)
-        (
-            200,
-            vec![
-                ("etag", "\"e2\""),
-                ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"2\"]}"),
-            ],
-            vec![],
-        ),
-        // 3. upload_file_from_path_mode (folder marker key ending with '/')
-        (200, vec![("etag", "\"ef1\"")], vec![]),
-        // 4. upload_object_mode (pre-reserved capacity Vec<u8>)
-        (
-            200,
-            vec![
-                ("etag", "\"e3\""),
-                ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"3\"]}"),
-            ],
-            vec![],
-        ),
-        // 5. upload_object_mode (folder marker key ending with '/')
-        (200, vec![("etag", "\"ef2\"")], vec![]),
-        // 6. GET responses for download_object_to_payload verification
-        (
-            200,
-            vec![("content-type", "application/octet-stream")],
-            mock_get1.into_bytes(),
-        ),
-        (
-            200,
-            vec![("content-type", "application/octet-stream")],
-            mock_get2.into_bytes(),
-        ),
-        (
-            200,
-            vec![("content-type", "application/octet-stream")],
-            mock_get3.into_bytes(),
-        ),
-    ]);
+    // Stateful mock server retains each uploaded envelope + `x-amz-meta-s3n-bind` tag so
+    // download-side object-swap verification validates the exact uploaded ciphertext header.
+    let srv = TestS3Server::start_permissive();
+    srv.with_store(|s| {
+        s.sync_datamap_uri = "autonomi://{\"chunks\":[\"1\"]}".to_string();
+    });
 
     let cfg = ConnectionConfig {
         endpoint: srv.endpoint(),
@@ -1365,6 +1328,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             batch_offset: 0,
             file_length: size,
             is_standalone: false,
+            s3n_bind: None,
         });
     }
     assert_eq!(session.get_quota_info().pending_uploads, 3);
@@ -1382,6 +1346,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             batch_offset: 0,
             file_length: 50,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "beta_target.bin".into(),
@@ -1391,6 +1356,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             batch_offset: 0,
             file_length: 200,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "gamma.bin".into(),
@@ -1400,6 +1366,7 @@ fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
             batch_offset: 0,
             file_length: 300,
             is_standalone: false,
+            s3n_bind: None,
         },
     ]);
     session.remove_local_objects(vec!["alpha.bin".into()]);
@@ -1499,6 +1466,7 @@ fn test_delete_folder_remote_lists_and_deletes_unpaged_remote_prefix_objects() {
         batch_offset: 0,
         file_length: 100,
         is_standalone: false,
+        s3n_bind: None,
     });
     session.add_object(ObjectMetadata {
         key: "other/keep.bin".into(),
@@ -1508,6 +1476,7 @@ fn test_delete_folder_remote_lists_and_deletes_unpaged_remote_prefix_objects() {
         batch_offset: 0,
         file_length: 400,
         is_standalone: false,
+        s3n_bind: None,
     });
 
     let removed_local = session.delete_folder("project".into()).unwrap();
@@ -1750,6 +1719,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 500,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "///".into(),
@@ -1759,6 +1729,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 500,
             is_standalone: false,
+            s3n_bind: None,
         },
     ]);
     assert!(session.list_objects().is_empty());
@@ -1774,6 +1745,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
         batch_offset: 0,
         file_length: 100,
         is_standalone: false,
+        s3n_bind: None,
     });
     assert_eq!(session.get_quota_info().used_bytes, 1_100);
     assert_eq!(session.get_quota_info().pending_uploads, 0);
@@ -1794,6 +1766,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 250,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "dir/intra_flip.bin".into(),
@@ -1803,6 +1776,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 50,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "dir/intra_flip.bin".into(),
@@ -1812,6 +1786,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 80,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "dir/intra_commit.bin".into(),
@@ -1821,6 +1796,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 60,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "dir/intra_commit.bin".into(),
@@ -1830,6 +1806,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 70,
             is_standalone: false,
+            s3n_bind: None,
         },
         ObjectMetadata {
             key: "///dir/new_spooled.bin".into(),
@@ -1839,6 +1816,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
             batch_offset: 0,
             file_length: 100,
             is_standalone: false,
+            s3n_bind: None,
         },
     ]);
 
@@ -1881,6 +1859,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
                 batch_offset: 0,
                 file_length: 200,
                 is_standalone: false,
+                s3n_bind: None,
             },
             ObjectMetadata {
                 key: "other/b.bin".into(),
@@ -1890,6 +1869,7 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
                 batch_offset: 0,
                 file_length: 300,
                 is_standalone: false,
+                s3n_bind: None,
             },
         ],
         Some("other-bucket".into()),
@@ -1940,6 +1920,7 @@ fn test_cross_bucket_download_isolation_and_worker_empty_object_list_download() 
             batch_offset: 0,
             file_length: bytes_a_len,
             is_standalone: false,
+            s3n_bind: None,
         },
         Some("bucket-a".into()),
     );
@@ -1952,6 +1933,7 @@ fn test_cross_bucket_download_isolation_and_worker_empty_object_list_download() 
             batch_offset: 0,
             file_length: bytes_b_len,
             is_standalone: false,
+            s3n_bind: None,
         },
         Some("bucket-b".into()),
     );
@@ -2104,6 +2086,7 @@ fn test_datamaps_and_list_objects_in_bucket_survive_active_bucket_switch() {
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
         Some("bucket-alpha".to_string()),
     );
@@ -2116,6 +2099,7 @@ fn test_datamaps_and_list_objects_in_bucket_survive_active_bucket_switch() {
             batch_offset: 0,
             file_length: 0,
             is_standalone: false,
+            s3n_bind: None,
         },
         Some("bucket-beta".to_string()),
     );
@@ -2128,7 +2112,9 @@ fn test_datamaps_and_list_objects_in_bucket_survive_active_bucket_switch() {
     assert_eq!(alpha_objs.len(), 1);
     assert_eq!(alpha_objs[0].size_bytes, 128);
 
-    let updates = session.fetch_pending_datamaps_in_bucket(Some("bucket-alpha".to_string()));
+    let updates = session
+        .fetch_pending_datamaps_in_bucket(Some("bucket-alpha".to_string()))
+        .unwrap();
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].data_map, "autonomi://confirmed-alpha-datamap");
     assert_eq!(updates[0].batch_offset, 64);

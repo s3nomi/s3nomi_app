@@ -111,6 +111,7 @@ class ObjectMetadata {
   final BigInt batchOffset;
   final BigInt fileLength;
   final bool isStandalone;
+  final String? s3NBind;
 
   const ObjectMetadata({
     required this.key,
@@ -120,6 +121,7 @@ class ObjectMetadata {
     required this.batchOffset,
     required this.fileLength,
     this.isStandalone = false,
+    this.s3NBind,
   });
 
   static Future<ObjectMetadata> default_() =>
@@ -145,7 +147,8 @@ class ObjectMetadata {
       dataMap.hashCode ^
       batchOffset.hashCode ^
       fileLength.hashCode ^
-      isStandalone.hashCode;
+      isStandalone.hashCode ^
+      s3NBind.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -158,7 +161,8 @@ class ObjectMetadata {
           dataMap == other.dataMap &&
           batchOffset == other.batchOffset &&
           fileLength == other.fileLength &&
-          isStandalone == other.isStandalone;
+          isStandalone == other.isStandalone &&
+          s3NBind == other.s3NBind;
 }
 
 class S3FolderListing {

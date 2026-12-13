@@ -11,8 +11,7 @@ use crate::reader::{
     OOB_WASM_ADAPTIVE_MAX_FETCH, OOB_WASM_CONTAINER_CACHE_CHUNKS,
 };
 use crate::seeds::{
-    resolve_effective_share_webrtc_seeds, resolve_effective_webrtc_seeds,
-    validate_share_ice_or_sdp,
+    resolve_effective_share_webrtc_seeds, resolve_effective_webrtc_seeds, validate_share_ice_or_sdp,
 };
 use crate::share_capsule::{
     stream_shared_object_with_fetcher, unseal_share_capsule_from_fragment, ShareCapsuleRegistry,
@@ -259,8 +258,7 @@ fn sweep_idle_other_seed_profiles(keep_key: &str) {
                 k.as_str() != keep_key
                     && entry.active_ops.get() == 0
                     && !OOB_REGISTRY.with(|reg| reg.borrow().has_open_reader_for_seed_key(k))
-                    && !SHARE_CAPSULE_REGISTRY
-                        .with(|reg| reg.borrow().has_open_for_seed_key(k))
+                    && !SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow().has_open_for_seed_key(k))
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -616,6 +614,144 @@ async fn read_oob_wire_range_inner(
     Ok(out)
 }
 
+fn web_csprng_u64() -> Result<u64, OobWasmError> {
+    let global = js_sys::global();
+    let crypto_val = js_sys::Reflect::get(&global, &JsValue::from_str("crypto")).map_err(|_| {
+        OobWasmError::p2p_failed("Web Crypto API (globalThis.crypto) is unavailable")
+    })?;
+    if crypto_val.is_undefined() || crypto_val.is_null() {
+        return Err(OobWasmError::p2p_failed(
+            "Web Crypto API (globalThis.crypto) is unavailable",
+        ));
+    }
+    let get_random = js_sys::Reflect::get(&crypto_val, &JsValue::from_str("getRandomValues"))
+        .map_err(|_| {
+            OobWasmError::p2p_failed("Web Crypto crypto.getRandomValues is unavailable")
+        })?;
+    let func = get_random.dyn_ref::<js_sys::Function>().ok_or_else(|| {
+        OobWasmError::p2p_failed("Web Crypto crypto.getRandomValues is not callable")
+    })?;
+    let arr = Uint8Array::new_with_length(8);
+    func.call1(&crypto_val, &arr)
+        .map_err(|_| OobWasmError::p2p_failed("Web Crypto crypto.getRandomValues failed"))?;
+    let mut bytes = [0u8; 8];
+    arr.copy_to(&mut bytes);
+    Ok(u64::from_le_bytes(bytes))
+}
+
+/// Performs Out-of-Band 1-chunk Autonomi `Verify-on-Commit` cryptographic spot-checking over
+/// WebRTC Direct (`38.1`), returning one of:
+/// - `"spooledPendingCommit"` if `datamapJson` is empty or `"spooled"`;
+/// - `"skippedPrivacyProxyActive"` if `privacyProxyActive` is `true`;
+/// - `"committedUnverifiedNoUdp"` if WebRTC P2P peers fail ICE/DTLS (`OutOfBandUdpBlocked`); or
+/// - `"verifiedViaOutOfBandP2p"` when 1 CSPRNG-chosen chunk passes `XorName` + `self_encryption`
+///   verification;
+/// and rejecting with `[s3nomi:serverFakeCommitDetected]` if coordinates or P2P chunk data fail.
+#[wasm_bindgen(js_name = verifyCommittedDatamapSpotCheck)]
+pub async fn verify_committed_datamap_spot_check(
+    datamap_json: String,
+    batch_offset: JsValue,
+    file_length: JsValue,
+    privacy_proxy_active: bool,
+    custom_webrtc_seeds: JsValue,
+    abort_signal: JsValue,
+) -> Result<String, JsValue> {
+    verify_committed_datamap_spot_check_inner(
+        &datamap_json,
+        &batch_offset,
+        &file_length,
+        privacy_proxy_active,
+        &custom_webrtc_seeds,
+        &abort_signal,
+    )
+    .await
+    .map_err(to_js_error)
+}
+
+async fn verify_committed_datamap_spot_check_inner(
+    datamap_json: &str,
+    batch_offset_js: &JsValue,
+    file_length_js: &JsValue,
+    privacy_proxy_active: bool,
+    custom_webrtc_seeds_js: &JsValue,
+    abort_signal_js: &JsValue,
+) -> Result<String, OobWasmError> {
+    let cancel = JsAbortCancelSignal::from_js(abort_signal_js)?;
+    if cancel.is_cancelled() {
+        return Err(OobWasmError::cancelled());
+    }
+    let trimmed_dm = datamap_json.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    if trimmed_dm.is_empty() || trimmed_dm.eq_ignore_ascii_case("spooled") {
+        return Ok("spooledPendingCommit".to_string());
+    }
+    if privacy_proxy_active {
+        return Ok("skippedPrivacyProxyActive".to_string());
+    }
+
+    let batch_offset = parse_nonneg_safe_u64(batch_offset_js, "batchOffset")?;
+    let file_length = parse_nonneg_safe_u64(file_length_js, "fileLength")?;
+    let rng = web_csprng_u64()?;
+
+    #[cfg(s3nomi_it_hooks)]
+    if it_hooks::is_mock_active() {
+        let fetcher = it_hooks::ItMockWasmFetcher;
+        let policy = it_hooks::current_retry_policy();
+        match crate::reader::verify_committed_datamap_spot_check_with_fetcher(
+            trimmed_dm,
+            batch_offset,
+            file_length,
+            rng,
+            &fetcher,
+            &policy,
+            &cancel,
+        )
+        .await
+        {
+            Ok(_) => return Ok("verifiedViaOutOfBandP2p".to_string()),
+            Err(e) if e.code == OobWasmErrorCode::OutOfBandNotCommitted => {
+                return Ok("spooledPendingCommit".to_string())
+            }
+            Err(e) if e.code == OobWasmErrorCode::OutOfBandUdpBlocked => {
+                return Ok("committedUnverifiedNoUdp".to_string())
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    let raw_seeds = parse_optional_custom_seeds_js(custom_webrtc_seeds_js)?;
+    let effective_seeds = resolve_effective_webrtc_seeds(&raw_seeds)?;
+    let (_seed_key, _pooled, fetcher, _op_guard) =
+        match acquire_bootstrapped_browser_client(&effective_seeds, &cancel).await {
+            Ok(tuple) => tuple,
+            Err(e) if e.code == OobWasmErrorCode::OutOfBandUdpBlocked => {
+                return Ok("committedUnverifiedNoUdp".to_string());
+            }
+            Err(e) => return Err(e),
+        };
+
+    let policy = OobWasmRetryPolicy::default();
+    match crate::reader::verify_committed_datamap_spot_check_with_fetcher(
+        trimmed_dm,
+        batch_offset,
+        file_length,
+        rng,
+        &fetcher,
+        &policy,
+        &cancel,
+    )
+    .await
+    {
+        Ok(_) => Ok("verifiedViaOutOfBandP2p".to_string()),
+        Err(e) if e.code == OobWasmErrorCode::OutOfBandNotCommitted => {
+            Ok("spooledPendingCommit".to_string())
+        }
+        Err(e) if e.code == OobWasmErrorCode::OutOfBandUdpBlocked => {
+            Ok("committedUnverifiedNoUdp".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Returns the validated `fileLength` (as an exact JS safe integer `Number`) for an open `handle`.
 #[wasm_bindgen(js_name = oobReaderFileLength)]
 pub fn oob_reader_file_length(handle: u32) -> Result<f64, JsValue> {
@@ -682,12 +818,15 @@ impl SharePlaintextSink for JsChunkCallbackSink {
     ) -> LocalBoxFuture<'a, Result<(), OobWasmError>> {
         Box::pin(async move {
             let arr = Uint8Array::from(chunk);
-            let ret = self.callback.call1(&JsValue::UNDEFINED, &arr).map_err(|err| {
-                let msg = err
-                    .as_string()
-                    .unwrap_or_else(|| "Share download sink callback threw an error".to_string());
-                OobWasmError::stream_interrupted(msg)
-            })?;
+            let ret = self
+                .callback
+                .call1(&JsValue::UNDEFINED, &arr)
+                .map_err(|err| {
+                    let msg = err.as_string().unwrap_or_else(|| {
+                        "Share download sink callback threw an error".to_string()
+                    });
+                    OobWasmError::stream_interrupted(msg)
+                })?;
             let is_thenable = ret.is_instance_of::<Promise>()
                 || (ret.is_object()
                     && js_sys::Reflect::get(&ret, &JsValue::from_str("then"))
@@ -752,8 +891,7 @@ fn open_sealed_share_capsule_inner(
         json_decoded.insert(decoded).as_slice()
     };
 
-    let capsule =
-        unseal_share_capsule_from_fragment(wire_bytes, share_id, fragment_token, now_ms)?;
+    let capsule = unseal_share_capsule_from_fragment(wire_bytes, share_id, fragment_token, now_ms)?;
 
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -790,8 +928,8 @@ fn open_sealed_share_capsule_inner(
     let display_filename = capsule.display_filename.clone();
     let is_child_datamap = capsule.data_map.is_child();
 
-    let handle = SHARE_CAPSULE_REGISTRY
-        .with(|reg| reg.borrow_mut().register(capsule, String::new()))?;
+    let handle =
+        SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow_mut().register(capsule, String::new()))?;
 
     let meta = OpenedShareCapsuleMeta {
         handle,
@@ -811,7 +949,9 @@ fn open_sealed_share_capsule_inner(
             let oob_reg = OOB_REGISTRY.with(Rc::clone);
             let _ = reg.borrow_mut().close(handle, &oob_reg);
         });
-        OobWasmError::share_capsule_invalid(format!("Failed to serialize share capsule metadata: {e}"))
+        OobWasmError::share_capsule_invalid(format!(
+            "Failed to serialize share capsule metadata: {e}"
+        ))
     })
 }
 
@@ -1175,7 +1315,8 @@ mod it_hooks {
             .as_slice()
             .first_chunk::<32>()
             .ok_or_else(|| JsValue::from_str("unreachable"))?;
-        let capsule_key = blake3::derive_key("s3nomi-it-capsule-key", effective_share_id.as_bytes());
+        let capsule_key =
+            blake3::derive_key("s3nomi-it-capsule-key", effective_share_id.as_bytes());
         let nonce_hash = blake3::hash(b"s3nomi-it-capsule-nonce");
         let mut nonce = [0u8; SHARE_CAPSULE_NONCE_LEN];
         nonce.copy_from_slice(&nonce_hash.as_bytes()[..SHARE_CAPSULE_NONCE_LEN]);
@@ -1286,7 +1427,10 @@ mod it_hooks {
         let exp_ms = if expires_at_unix_ms.is_undefined() || expires_at_unix_ms.is_null() {
             None
         } else {
-            Some(parse_nonneg_safe_u64(&expires_at_unix_ms, "expiresAtUnixMs").map_err(to_js_error)?)
+            Some(
+                parse_nonneg_safe_u64(&expires_at_unix_ms, "expiresAtUnixMs")
+                    .map_err(to_js_error)?,
+            )
         };
 
         let datamap_uri = format!("autonomi://{top_dm_json}");

@@ -2349,4 +2349,107 @@ class AppLocalizationsRu extends AppLocalizations {
   String pqMarginQuantumSafeLabel(int pqBits) {
     return 'Постквантовый запас: >= $pqBits бит Гровера (квантово-стойкая защита 128+ бит)';
   }
+
+  @override
+  String errorServerObjectSwapDetected(String details) {
+    return 'Тревога безопасности: обнаружена подмена объекта сервером ($details). Шлюз вернул шифротекст от другого бакета или ключа. Скачивание прервано.';
+  }
+
+  @override
+  String errorServerFakeCommitDetected(String details) {
+    return 'Тревога безопасности: обнаружена неподтверждённая или фиктивная фиксация Autonomi ($details). Проверка P2P-фрагмента не пройдена.';
+  }
+
+  @override
+  String errorServerRollbackDetected(String details) {
+    return 'Тревога безопасности: обнаружен откат состояния сервера ($details). Эпоха бакета ниже последнего проверенного состояния.';
+  }
+
+  @override
+  String errorSubscriptionLapsedNaturalExpiry(String details) {
+    return 'Подписка истекла ($details). Запись и чтение через шлюз приостановлены, но резерв 64 МиБ для экспорта суверенного манифеста доступен для бесплатного P2P-восстановления.';
+  }
+
+  @override
+  String get privacyProxyReadSectionTitle =>
+      'Маршрутизация загрузок и приватность IP';
+
+  @override
+  String get privacyProxyReadToggleTitle =>
+      'Чтение через приватный прокси (скачивать по HTTPS через шлюз вместо прямого P2P)';
+
+  @override
+  String get privacyProxyReadToggleSubtitle =>
+      'По умолчанию ВЫКЛ (прямой Autonomi P2P без трафика шлюза). Включите для скрытия IP от P2P-узлов; HTTPS-загрузки учитываются в годовом 10x лимите и не применяются к публичным ссылкам /s/.';
+
+  @override
+  String get privacyProxyReadActiveBadge =>
+      'Зафиксировано (P2P-проверка пропущена — активен приватный прокси)';
+
+  @override
+  String get privacyProxyReadEnabledAnnouncement =>
+      'Чтение через приватный прокси включено. Загрузки идут по HTTPS шлюза.';
+
+  @override
+  String get privacyProxyReadDisabledAnnouncement =>
+      'Прямое чтение через Autonomi P2P восстановлено.';
+
+  @override
+  String get commitUnverifiedNoUdpLabel =>
+      'Зафиксировано (без проверки — исходящий UDP P2P недоступен)';
+
+  @override
+  String get bucketVersioningSectionTitle =>
+      'Версионирование бакета и защита от шифровальщиков';
+
+  @override
+  String get versioningModeUnversionedTitle => 'Без версионирования';
+
+  @override
+  String get versioningModeEconomicCoalescedTitle =>
+      'Версионирование после фиксации (EconomicCoalesced — объединяет частые перезаписи в окне буфера 15м–6ч для экономии квоты)';
+
+  @override
+  String get versioningModeStrictS3Title =>
+      'Мгновенное версионирование против шифровальщиков (StrictS3 — сразу сохраняет каждую буферизованную и зафиксированную версию)';
+
+  @override
+  String bucketVersioningUpdatedAnnouncement(String mode) {
+    return 'Режим версионирования бакета изменён на $mode.';
+  }
+
+  @override
+  String pendingAccountNoticesBannerText(int count) {
+    return 'У вас $count непрочитанных юридических или аккаунтных уведомлений.';
+  }
+
+  @override
+  String get viewAccountNoticesButton => 'Открыть уведомления';
+
+  @override
+  String get accountNoticesDialogTitle =>
+      'Юридические и аккаунтные уведомления без электронной почты';
+
+  @override
+  String get dmcaCounterNoticeOpsecWarning =>
+      'Предупреждение OpSec: подача встречного уведомления по 17 U.S.C. § 512(g)(3) по закону требует раскрытия вашего настоящего полного имени, физического адреса и согласия на юрисдикцию федерального суда США. Не подавайте встречное уведомление, если анонимность критична для вашей безопасности.';
+
+  @override
+  String get acknowledgeNoticeButton => 'Подтвердить ознакомление';
+
+  @override
+  String noticeAcknowledgedAnnouncement(String noticeId) {
+    return 'Уведомление $noticeId подтверждено.';
+  }
+
+  @override
+  String get subscriptionLapsedRescueBannerText =>
+      'Срок подписки истёк — ваши данные сохранены в сети Autonomi P2P. Экспортируйте суверенный манифест координат в рамках резерва 64 МиБ для бесплатного P2P-восстановления только для чтения.';
+
+  @override
+  String get subscriptionLapsedRescueActionButton =>
+      'Подписка истекла — экспортировать суверенный .s3nomi-manifest.v3 и открыть бесплатный режим чтения P2P';
+
+  @override
+  String get dismissErrorTooltip => 'Скрыть';
 }

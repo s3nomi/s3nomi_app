@@ -236,9 +236,7 @@ pub fn is_public_unicast_ipv6(v6: Ipv6Addr) -> bool {
     }
     let segs = v6.segments();
     // Link-local `fe80::/10`, deprecated site-local `fec0::/10`, ULA `fc00::/7`.
-    if (segs[0] & 0xffc0) == 0xfe80
-        || (segs[0] & 0xffc0) == 0xfec0
-        || (segs[0] & 0xfe00) == 0xfc00
+    if (segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xffc0) == 0xfec0 || (segs[0] & 0xfe00) == 0xfc00
     {
         return false;
     }

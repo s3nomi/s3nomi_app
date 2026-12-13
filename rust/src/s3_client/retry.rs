@@ -1,14 +1,96 @@
 use super::cancel::cancellable_sleep;
-use super::types::{parse_s3nomi_commit_headers, PutObjectResult};
+use super::types::{
+    parse_gateway_advisory_headers, parse_s3nomi_commit_headers, GatewayAdvisoryHeaders,
+    PutObjectResult,
+};
 use super::xml::{classify_s3_xml_error_code, parse_s3_error_xml};
 use super::{HttpResponse, HttpTransportError, S3HttpClient};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{ensure_endpoint_secure_transport, SPOOLED_DATAMAP};
 use crate::utc_time::now_unix_millis;
 use http::header::HeaderMap;
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
+
+const MAX_GATEWAY_ADVISORY_STORE_ENTRIES: usize = 128;
+
+fn gateway_advisory_store() -> &'static RwLock<HashMap<(String, String), GatewayAdvisoryHeaders>> {
+    static STORE: OnceLock<RwLock<HashMap<(String, String), GatewayAdvisoryHeaders>>> =
+        OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn advisory_store_key(endpoint: &str, access_key: &str) -> Option<(String, String)> {
+    let ep = endpoint.trim().trim_end_matches('/');
+    let ak = access_key.trim();
+    if ep.is_empty() || ak.is_empty() {
+        return None;
+    }
+    Some((ep.to_string(), ak.to_string()))
+}
+
+pub(crate) fn get_gateway_advisory_for_client(
+    endpoint: &str,
+    access_key: &str,
+) -> GatewayAdvisoryHeaders {
+    let Some(key) = advisory_store_key(endpoint, access_key) else {
+        return GatewayAdvisoryHeaders::default();
+    };
+    let guard = gateway_advisory_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.get(&key).cloned().unwrap_or_default()
+}
+
+pub(crate) fn clear_gateway_advisory_for_client(endpoint: &str, access_key: &str) {
+    let Some(key) = advisory_store_key(endpoint, access_key) else {
+        return;
+    };
+    let mut guard = gateway_advisory_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.remove(&key);
+}
+
+pub(crate) fn set_pending_notices_for_client(endpoint: &str, access_key: &str, count: u32) {
+    let Some(key) = advisory_store_key(endpoint, access_key) else {
+        return;
+    };
+    let mut guard = gateway_advisory_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if !guard.contains_key(&key) && guard.len() >= MAX_GATEWAY_ADVISORY_STORE_ENTRIES {
+        if let Some(evict_key) = guard.keys().next().cloned() {
+            guard.remove(&evict_key);
+        }
+    }
+    let entry = guard.entry(key).or_default();
+    entry.pending_notices = Some(count);
+}
+
+pub(crate) fn decrement_pending_notices_for_client(endpoint: &str, access_key: &str) {
+    let Some(key) = advisory_store_key(endpoint, access_key) else {
+        return;
+    };
+    let mut guard = gateway_advisory_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = guard.get_mut(&key) {
+        if let Some(count) = entry.pending_notices.as_mut() {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+pub(crate) fn is_lapsed_natural_expiry_header(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-s3nomi-deactivation-reason")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("lapsed_natural_expiry"))
+}
 
 /// Hard cap on objects buffered in memory by `get_object` on native targets (1 GiB).
 pub const MAX_OBJECT_BYTES: u64 = 1 << 30;
@@ -17,12 +99,12 @@ pub const MAX_OBJECT_BYTES: u64 = 1 << 30;
 /// targets (256 MiB).
 pub const MAX_CONTROL_PLANE_BODY_BYTES: u64 = 256 << 20;
 
-/// `wasm32` control-plane body ceiling (32 MiB), enforced instead of
+/// `wasm32` control-plane body ceiling (64 MiB), enforced instead of
 /// `MAX_CONTROL_PLANE_BODY_BYTES` on `wasm32` because the hard-capped `256 MiB`
 /// (`4096` pages) shared `WebAssembly.Memory` (`tool/build_web_wasm.sh`) is simultaneously
 /// shared across 2–4 FRB Web Workers, the `64 MiB` Argon2id KDF arena, `BucketCatalogStore`,
-/// `S3nomiPayload` buffers, and concurrent `8 MiB` transfer chunk frames (`32.1`).
-pub const MAX_WASM_CONTROL_PLANE_BODY_BYTES: u64 = 32 << 20;
+/// `S3nomiPayload` buffers, and concurrent `8 MiB` transfer chunk frames (`32.1`, `38.2` post-expiry rescue).
+pub const MAX_WASM_CONTROL_PLANE_BODY_BYTES: u64 = 64 << 20;
 
 /// `wasm32` ceiling for a single fully buffered object response (64 MiB), enforced instead of
 /// `MAX_OBJECT_BYTES` on `wasm32` so a large buffered `GET` returns a clean
@@ -30,8 +112,8 @@ pub const MAX_WASM_CONTROL_PLANE_BODY_BYTES: u64 = 32 << 20;
 /// the Web Worker under `panic = "abort"` (`32.1`).
 pub const MAX_WASM_BUFFERED_OBJECT_BYTES: u64 = 64 << 20;
 
-/// Target-aware control-plane body ceiling: `MAX_WASM_CONTROL_PLANE_BODY_BYTES` (`32 MiB`) on
-/// `wasm32`, `MAX_CONTROL_PLANE_BODY_BYTES` (`256 MiB`) elsewhere (`32.1`).
+/// Target-aware control-plane body ceiling: `MAX_WASM_CONTROL_PLANE_BODY_BYTES` (`64 MiB`) on
+/// `wasm32`, `MAX_CONTROL_PLANE_BODY_BYTES` (`256 MiB`) elsewhere (`32.1`, `38.2`).
 pub const CONTROL_PLANE_BODY_LIMIT: u64 = if cfg!(target_arch = "wasm32") {
     MAX_WASM_CONTROL_PLANE_BODY_BYTES
 } else {
@@ -581,26 +663,111 @@ impl S3HttpClient {
         self.data_transfer_timeout.saturating_add(size_allowance)
     }
 
+    fn is_notice_carrying_route(op_label: &str) -> bool {
+        op_label == "S3 ListObjectsV2"
+            || op_label == "S3 HEAD"
+            || op_label.starts_with("S3 GET manifest")
+            || op_label == "S3 GET /_s3nomi/shares"
+    }
+
+    pub(crate) fn record_advisory_headers_from_response(
+        &self,
+        op_label: &str,
+        status: http::StatusCode,
+        headers: &HeaderMap,
+    ) {
+        let Some(key) = advisory_store_key(&self.endpoint, &self.access_key) else {
+            return;
+        };
+        let adv = parse_gateway_advisory_headers(headers);
+        let clear_pending_notices = status.is_success()
+            && adv.pending_notices.is_none()
+            && Self::is_notice_carrying_route(op_label);
+        let clear_deactivation = status.is_success()
+            && adv.deactivation_reason.is_none()
+            && !op_label.contains("manifest")
+            && !op_label.contains("notices");
+        if adv.pending_notices.is_none()
+            && adv.deactivation_reason.is_none()
+            && !clear_pending_notices
+            && !clear_deactivation
+        {
+            return;
+        }
+        let mut guard = gateway_advisory_store()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if !guard.contains_key(&key)
+            && adv.pending_notices.is_none()
+            && adv.deactivation_reason.is_none()
+        {
+            return;
+        }
+        if !guard.contains_key(&key) && guard.len() >= MAX_GATEWAY_ADVISORY_STORE_ENTRIES {
+            if let Some(evict_key) = guard.keys().next().cloned() {
+                guard.remove(&evict_key);
+            }
+        }
+        let entry = guard.entry(key).or_default();
+        if let Some(count) = adv.pending_notices {
+            entry.pending_notices = Some(count);
+        } else if clear_pending_notices {
+            entry.pending_notices = Some(0);
+        }
+        if let Some(reason) = adv.deactivation_reason {
+            entry.deactivation_reason = Some(reason);
+        } else if clear_deactivation {
+            entry.deactivation_reason = None;
+        }
+    }
+
+    pub(crate) fn classify_s3_http_error_with_headers(
+        op_prefix: &str,
+        status: http::StatusCode,
+        headers: &HeaderMap,
+        err_text: &str,
+    ) -> S3nomiError {
+        let redacted =
+            crate::api::client::diagnostics::redact_diagnostic_text(err_text.to_string());
+        if status.as_u16() == 403 && is_lapsed_natural_expiry_header(headers) {
+            return S3nomiError::subscription_lapsed_natural_expiry(format!(
+                "{op_prefix} returned status {status} (lapsed_natural_expiry): {redacted}"
+            ));
+        }
+        Self::classify_s3_http_error(op_prefix, status, &redacted)
+    }
+
     pub(crate) fn classify_s3_http_error(
         op_prefix: &str,
         status: http::StatusCode,
         err_text: &str,
     ) -> S3nomiError {
+        let redacted =
+            crate::api::client::diagnostics::redact_diagnostic_text(err_text.to_string());
         let status_u16 = status.as_u16();
-        let code = match parse_s3_error_xml(err_text) {
+        if status_u16 == 403
+            && redacted
+                .to_ascii_lowercase()
+                .contains("lapsed_natural_expiry")
+        {
+            return S3nomiError::subscription_lapsed_natural_expiry(format!(
+                "{op_prefix} returned status {status} (lapsed_natural_expiry): {redacted}"
+            ));
+        }
+        let code = match parse_s3_error_xml(&redacted) {
             Some(xml_err) => classify_s3_xml_error_code(status_u16, &xml_err.code),
             None => match status_u16 {
                 // `32.10`, `32.13`: gateways/proxies also return HTTP `400` (not only `401`/`403`)
                 // with a non-XML `RequestTimeTooSkewed` body — classify it as `ClockSkewed`, not
                 // `Internal`, so the localized actionable guidance surfaces.
-                400 | 401 | 403 if err_text.contains("RequestTimeTooSkewed") => {
+                400 | 401 | 403 if redacted.contains("RequestTimeTooSkewed") => {
                     S3nomiErrorCode::ClockSkewed
                 }
                 401 | 403 => S3nomiErrorCode::AuthFailed,
                 404 => S3nomiErrorCode::NotFound,
                 408 => S3nomiErrorCode::StreamInterrupted,
                 429 | 503 => S3nomiErrorCode::RateLimited,
-                _ if err_text.contains("Rate limit") || err_text.contains("Server busy") => {
+                _ if redacted.contains("Rate limit") || redacted.contains("Server busy") => {
                     S3nomiErrorCode::RateLimited
                 }
                 _ => S3nomiErrorCode::Internal,
@@ -608,7 +775,7 @@ impl S3HttpClient {
         };
         S3nomiError::new(
             code,
-            format!("{op_prefix} returned status {status}: {err_text}"),
+            format!("{op_prefix} returned status {status}: {redacted}"),
         )
     }
 
@@ -705,6 +872,7 @@ impl S3HttpClient {
             batch_offset: 0,
             file_length: fallback_file_length,
             is_standalone,
+            s3n_bind: None,
         })
     }
 
@@ -742,27 +910,34 @@ impl S3HttpClient {
             attempt += 1;
 
             match send_attempt(attempt) {
-                Ok(resp) => match handle_response(attempt, max_attempts, resp) {
-                    RetryDecision::Done(val) => return Ok(val),
-                    RetryDecision::Fail(err) => return Err(err),
-                    RetryDecision::Retry => {
-                        if attempt < max_attempts {
-                            let base_ms = 100u64 * (1 << (attempt - 1));
-                            let jitter_ms = now_unix_millis().rem_euclid(50) as u64;
-                            if cancellable_sleep(
-                                Duration::from_millis(base_ms + jitter_ms),
-                                &self.cancel_flag,
-                            ) {
-                                return Err(S3nomiError::cancelled());
+                Ok(resp) => {
+                    self.record_advisory_headers_from_response(
+                        op_label,
+                        resp.status(),
+                        resp.headers(),
+                    );
+                    match handle_response(attempt, max_attempts, resp) {
+                        RetryDecision::Done(val) => return Ok(val),
+                        RetryDecision::Fail(err) => return Err(err),
+                        RetryDecision::Retry => {
+                            if attempt < max_attempts {
+                                let base_ms = 100u64 * (1 << (attempt - 1));
+                                let jitter_ms = now_unix_millis().rem_euclid(50) as u64;
+                                if cancellable_sleep(
+                                    Duration::from_millis(base_ms + jitter_ms),
+                                    &self.cancel_flag,
+                                ) {
+                                    return Err(S3nomiError::cancelled());
+                                }
+                                continue;
                             }
-                            continue;
+                            return Err(S3nomiError::internal(format!(
+                                "{} exceeded maximum retry attempts",
+                                op_label
+                            )));
                         }
-                        return Err(S3nomiError::internal(format!(
-                            "{} exceeded maximum retry attempts",
-                            op_label
-                        )));
                     }
-                },
+                }
                 Err(e) => {
                     if self.is_cancelled() {
                         return Err(S3nomiError::cancelled());

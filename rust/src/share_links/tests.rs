@@ -847,6 +847,7 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         batch_offset: 0,
         file_length: 0,
         is_standalone: false,
+        s3n_bind: None,
     }]);
     session.finish_object_sync(true, false);
     let after_list = session
@@ -881,6 +882,7 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         batch_offset: 0,
         file_length: standalone_meta.file_length,
         is_standalone: false,
+        s3n_bind: None,
     }];
     let manifest_outcome = collect_datamap_updates_remote(
         &client,
@@ -1596,7 +1598,8 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
 
     // 1. Upload standalone S3N\x03 object via session options and mint share link (including filename).
     let plain_payload = b"Zero-knowledge native share receiver plaintext 35.3!".repeat(24);
-    let temp_dir = std::env::temp_dir().join(format!("s3nomi_35_3_share_test_{}", std::process::id()));
+    let temp_dir =
+        std::env::temp_dir().join(format!("s3nomi_35_3_share_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp_dir);
     std::fs::create_dir_all(&temp_dir).unwrap();
     session
@@ -1615,17 +1618,18 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
     assert!(uploaded.is_standalone);
 
     // Store real Autonomi DataMap + encrypted chunks in InMemorySelfEncFetcher and update gateway record.
-    let wire_bytes = server
-        .with_store(|store: &mut MockS3Store| {
-            store
-                .get_object(bucket, "reports/briefing.txt")
-                .unwrap()
-                .bytes
-                .clone()
-        });
+    let wire_bytes = server.with_store(|store: &mut MockS3Store| {
+        store
+            .get_object(bucket, "reports/briefing.txt")
+            .unwrap()
+            .bytes
+            .clone()
+    });
     let (v3_dm_uri, v3_fetcher) = InMemorySelfEncFetcher::from_payload(&wire_bytes);
     server.with_store(|store: &mut MockS3Store| {
-        let obj = store.get_object_mut(bucket, "reports/briefing.txt").unwrap();
+        let obj = store
+            .get_object_mut(bucket, "reports/briefing.txt")
+            .unwrap();
         obj.datamap = v3_dm_uri.clone();
         obj.standalone = true;
         obj.batch_offset = 0;
@@ -1644,7 +1648,10 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
     )
     .expect("mint and register V3Subkey share link");
     assert!(!created_res.is_raw_ciphertext);
-    assert_eq!(created_res.display_filename.as_deref(), Some("briefing.txt"));
+    assert_eq!(
+        created_res.display_filename.as_deref(),
+        Some("briefing.txt")
+    );
     assert_eq!(created_res.output_size_bytes, plain_payload.len() as u64);
     assert!(!format!("{created_res:?}").contains(created_res.share_url.split('#').nth(1).unwrap()));
 
@@ -1698,7 +1705,11 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
         );
     });
     let listed = list_share_links_with_status(
-        &S3HttpClient::new(server.endpoint(), "AKIA_SHARE_TEST".into(), "SECRET_SHARE_TEST".into()),
+        &S3HttpClient::new(
+            server.endpoint(),
+            "AKIA_SHARE_TEST".into(),
+            "SECRET_SHARE_TEST".into(),
+        ),
         bucket,
         Some("reports/briefing.txt"),
     )
@@ -1723,7 +1734,10 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
         None,
     )
     .expect("download via s3nomi:// deep link");
-    assert_eq!(deep_outcome.output_bytes_written, plain_payload.len() as u64);
+    assert_eq!(
+        deep_outcome.output_bytes_written,
+        plain_payload.len() as u64
+    );
     assert_eq!(std::fs::read(&custom_out).unwrap(), plain_payload);
 
     // 3rd open exceeds max_opens = 2 -> 410 Gone.
@@ -1735,7 +1749,11 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
     let raw_blake3 = blake3::hash(&raw_external).to_hex().to_string();
     let (raw_dm_uri, raw_fetcher) = InMemorySelfEncFetcher::from_payload(&raw_external);
     server.with_store(|store: &mut MockS3Store| {
-        let mut obj = StoredMockObject::new("external/backup.age", raw_external.clone(), raw_dm_uri.clone());
+        let mut obj = StoredMockObject::new(
+            "external/backup.age",
+            raw_external.clone(),
+            raw_dm_uri.clone(),
+        );
         obj.etag = raw_blake3.clone();
         obj.standalone = true;
         obj.batch_offset = 0;
@@ -1772,7 +1790,10 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
 
     let raw_unsealed = fetch_and_unseal_share_link(&raw_created.share_url, None, None)
         .expect("fetch RawCiphertext share");
-    assert_eq!(raw_unsealed.suggested_filename(), "shared-object.s3nomi-enc");
+    assert_eq!(
+        raw_unsealed.suggested_filename(),
+        "shared-object.s3nomi-enc"
+    );
     let raw_dl = download_unsealed_share_with_fetcher_to_downloads_dir(
         &raw_unsealed,
         &raw_fetcher,
@@ -1788,12 +1809,8 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
     );
 
     // 6. Revoke share link via session.
-    revoke_object_share_link_for_session(
-        &session,
-        &created_res.share_id,
-        Some(bucket.to_string()),
-    )
-    .expect("revoke share link");
+    revoke_object_share_link_for_session(&session, &created_res.share_id, Some(bucket.to_string()))
+        .expect("revoke share link");
 
     // 7. Native OOB receiver on dead loopback gateway fails with OutOfBandUdpBlocked (0 GetObject fallback!).
     let dead_unsealed = UnsealedShareHandle {
@@ -1804,13 +1821,20 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
             file_length: wire_bytes.len() as u64,
             expires_at_unix_ms: None,
             datamap_root_blake3: compute_datamap_root_blake3_for_uri(
-                &server
-                    .with_store(|s| s.get_object(bucket, "reports/briefing.txt").unwrap().datamap.clone()),
+                &server.with_store(|s| {
+                    s.get_object(bucket, "reports/briefing.txt")
+                        .unwrap()
+                        .datamap
+                        .clone()
+                }),
                 wire_bytes.len() as u64,
             )
             .unwrap(),
             display_filename: Some("briefing.txt".to_string()),
-            payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x11u8; 32], plain_payload.len() as u64),
+            payload_mode: SharePayloadMode::v3_subkey_zeroizing(
+                [0x11u8; 32],
+                plain_payload.len() as u64,
+            ),
         },
     };
     server.take_requests();
@@ -1853,7 +1877,10 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
     )
     .unwrap_err();
     assert_eq!(mismatch_err.code, S3nomiErrorCode::AeadDecryptionFailed);
-    assert!(!mismatch_target.exists(), "Target file must NOT be committed on size mismatch");
+    assert!(
+        !mismatch_target.exists(),
+        "Target file must NOT be committed on size mismatch"
+    );
     let dl_mismatch_err = download_unsealed_share_with_fetcher_to_downloads_dir(
         &tampered_unsealed,
         &v3_fetcher,

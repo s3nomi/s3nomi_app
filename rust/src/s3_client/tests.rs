@@ -2105,8 +2105,11 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
     // 6. Both wasm32 and native Range requests sign `range` and optional `if-match` inside
     //    SigV4 `SignedHeaders` (`37.1`), and wasm32 XHR never injects `pragma: no-cache` or
     //    un-signed cache-busting query params.
-    let range_if_match_hdrs =
-        client.build_range_request_headers("/b1/alpha.txt", "bytes=0-8388655", Some("\"etag-alpha\""));
+    let range_if_match_hdrs = client.build_range_request_headers(
+        "/b1/alpha.txt",
+        "bytes=0-8388655",
+        Some("\"etag-alpha\""),
+    );
     let auth_with_if_match = range_if_match_hdrs
         .get(http::header::AUTHORIZATION)
         .unwrap()
@@ -2123,8 +2126,7 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
         "\"etag-alpha\""
     );
 
-    let range_only_hdrs =
-        client.build_range_request_headers("/b1/alpha.txt", "bytes=64-127", None);
+    let range_only_hdrs = client.build_range_request_headers("/b1/alpha.txt", "bytes=64-127", None);
     let auth_range_only = range_only_hdrs
         .get(http::header::AUTHORIZATION)
         .unwrap()
@@ -2165,7 +2167,8 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
     assert!(
         !xhr_put_headers
             .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("pragma") || k.eq_ignore_ascii_case("cache-control")),
+            .any(|(k, _)| k.eq_ignore_ascii_case("pragma")
+                || k.eq_ignore_ascii_case("cache-control")),
         "wasm32 PUT must not inject GET cache headers: {xhr_put_headers:?}"
     );
 }
@@ -3670,7 +3673,7 @@ fn test_wasm32_response_ceilings_leave_headroom_in_256_mib_shared_wasm_heap() {
     const SHARED_WASM_MEMORY_BYTES: u64 = 268_435_456;
     const ARGON2ID_KDF_ARENA_BYTES: u64 = 64 << 20;
 
-    assert_eq!(MAX_WASM_CONTROL_PLANE_BODY_BYTES, 32 << 20);
+    assert_eq!(MAX_WASM_CONTROL_PLANE_BODY_BYTES, 64 << 20);
     assert_eq!(MAX_WASM_BUFFERED_OBJECT_BYTES, 64 << 20);
     const _: () = assert!(MAX_WASM_CONTROL_PLANE_BODY_BYTES < MAX_CONTROL_PLANE_BODY_BYTES);
     const _: () = assert!(MAX_WASM_BUFFERED_OBJECT_BYTES < MAX_OBJECT_BYTES);
@@ -4522,6 +4525,8 @@ fn test_manifest_cursor_pagination_prefix_filter_retry_isolation_and_cycle_guard
                     last_modified: "2026-12-01T00:00:00Z".to_string(),
                     version_id: Some(format!("v-{i}")),
                     is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
                 },
             );
         }
@@ -4609,6 +4614,8 @@ fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed
                     last_modified: "2026-12-01 12:00:00".to_string(),
                     version_id: None,
                     is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
                 },
             );
         }
@@ -4929,7 +4936,9 @@ fn test_is_strict_s3nomi_official_endpoint_boundaries() {
         "https://s3nomi.net.evil.com"
     ));
     assert!(!is_strict_s3nomi_official_endpoint("https://.s3nomi.net"));
-    assert!(!is_strict_s3nomi_official_endpoint("https://127.0.0.1:9000"));
+    assert!(!is_strict_s3nomi_official_endpoint(
+        "https://127.0.0.1:9000"
+    ));
     assert!(!is_strict_s3nomi_official_endpoint("https://[::1]:9000"));
     assert!(!is_strict_s3nomi_official_endpoint("not-a-valid-url"));
 }
@@ -5080,10 +5089,9 @@ fn test_native_strict_pq_x25519mlkem768_handshake_downgrade_and_enterprise_ca_ga
     let leaf_key = rcgen::KeyPair::generate().unwrap();
     let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_issuer).unwrap();
     let cert_chain = vec![leaf_cert.der().clone(), ca_der.clone()];
-    let leaf_key_der =
-        rustls::pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
-            leaf_key.serialize_der(),
-        ));
+    let leaf_key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+        rustls_pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
+    );
 
     let mut trusted_roots = rustls::RootCertStore::empty();
     trusted_roots.add(ca_der.clone()).unwrap();
@@ -5186,7 +5194,9 @@ fn test_native_strict_pq_x25519mlkem768_handshake_downgrade_and_enterprise_ca_ga
         &strict_client_with_test_ca,
         true,
     )
-    .expect_err("public share capsule fetch must classify classical downgrade as TlsPostQuantumDowngraded");
+    .expect_err(
+        "public share capsule fetch must classify classical downgrade as TlsPostQuantumDowngraded",
+    );
     assert_eq!(
         share_downgrade_err.code,
         S3nomiErrorCode::TlsPostQuantumDowngraded
@@ -5250,4 +5260,512 @@ fn test_native_strict_pq_x25519mlkem768_handshake_downgrade_and_enterprise_ca_ga
         s3nomi_cli.http_client().unwrap(),
         get_strict_s3nomi_pq_client().unwrap()
     ));
+}
+
+#[test]
+fn test_copy_object_rebinds_s3n_bind_and_preserves_standalone_and_user_metadata() {
+    use crate::crypto_v3::{
+        derive_object_path_bind_tag_hex, seal_single_chunk_v3_slice,
+        verify_object_path_bind_tag_ct, ENVELOPE_HEADER_LEN,
+    };
+    use crate::test_support::mock_s3::{
+        HookAction, MockHttpResponse, StoredMockObject, TestS3Server,
+    };
+
+    let master_key = [0x33u8; 32];
+    let enc = seal_single_chunk_v3_slice(b"zero copy object body payload!", master_key).unwrap();
+    let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+    hdr32.copy_from_slice(&enc[..ENVELOPE_HEADER_LEN]);
+    let src_bind =
+        derive_object_path_bind_tag_hex(&master_key, "src-bucket", "docs/src.bin", &hdr32);
+    let expected_dst_bind =
+        derive_object_path_bind_tag_hex(&master_key, "dst-bucket", "archive/dst.bin", &hdr32);
+
+    let srv = TestS3Server::with_hook(|req, _store| {
+        if req.method == "PUT" && req.header("x-amz-copy-source").is_some() {
+            // Assert client used REPLACE metadata directive explicitly while re-supplying standalone + user metadata!
+            assert_eq!(
+                req.header("x-amz-metadata-directive"),
+                Some("REPLACE"),
+                "CopyObject must use metadata-directive REPLACE so s3n-bind updates safely"
+            );
+            assert_eq!(req.header("x-amz-meta-standalone"), Some("true"));
+            assert_eq!(
+                req.header("x-amz-meta-classification"),
+                Some("confidential")
+            );
+            assert_eq!(req.header("x-amz-meta-author"), Some("alice"));
+        }
+        HookAction::Delegate
+    });
+    srv.with_store(|st| {
+        let mut obj = StoredMockObject::new("docs/src.bin", enc.to_vec(), "autonomi://dm-src");
+        obj.standalone = true;
+        obj.s3n_bind = Some(src_bind.clone());
+        obj.user_metadata.insert(
+            "x-amz-meta-classification".to_string(),
+            "confidential".to_string(),
+        );
+        obj.user_metadata
+            .insert("x-amz-meta-author".to_string(), "alice".to_string());
+        st.put_object_record("src-bucket", obj);
+        st.buckets.insert("dst-bucket".to_string());
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    let put_res = client
+        .copy_object(
+            "src-bucket",
+            "docs/src.bin",
+            "dst-bucket",
+            "archive/dst.bin",
+            master_key,
+        )
+        .expect("copy_object should succeed");
+    assert!(put_res.is_standalone);
+    assert_eq!(
+        put_res.s3n_bind.as_deref(),
+        Some(expected_dst_bind.as_str())
+    );
+
+    let (dst_head, dst_user_meta) = client
+        .head_object_with_user_metadata("dst-bucket", "archive/dst.bin")
+        .expect("head copied dst");
+    assert!(dst_head.is_standalone);
+    assert_eq!(
+        dst_head.s3n_bind.as_deref(),
+        Some(expected_dst_bind.as_str())
+    );
+    assert_eq!(
+        dst_user_meta
+            .get("x-amz-meta-classification")
+            .map(String::as_str),
+        Some("confidential")
+    );
+    assert_eq!(
+        dst_user_meta.get("x-amz-meta-author").map(String::as_str),
+        Some("alice")
+    );
+    assert!(verify_object_path_bind_tag_ct(
+        &master_key,
+        "dst-bucket",
+        "archive/dst.bin",
+        &hdr32,
+        dst_head.s3n_bind.as_deref().unwrap()
+    ));
+
+    // If source x-amz-meta-s3n-bind was forged/swapped, copy_object refuses to bless the swapped object!
+    srv.with_store(|st| {
+        st.get_object_mut("src-bucket", "docs/src.bin")
+            .unwrap()
+            .s3n_bind = Some("00".repeat(32));
+    });
+    let swap_err = client
+        .copy_object(
+            "src-bucket",
+            "docs/src.bin",
+            "dst-bucket",
+            "archive/forged.bin",
+            master_key,
+        )
+        .unwrap_err();
+    assert_eq!(
+        swap_err.code,
+        crate::errors::S3nomiErrorCode::ServerObjectSwapDetected
+    );
+
+    // Conditional PUT helper supports both If-None-Match: * and If-Match CAS retries.
+    let first_create = client
+        .put_object_with_precondition(
+            "dst-bucket",
+            "cas.bin",
+            bytes::Bytes::from_static(b"v1"),
+            false,
+            false,
+            None,
+            None,
+            true,
+        )
+        .expect("initial If-None-Match: * create")
+        .expect("applied");
+    let conflict = client
+        .put_object_with_precondition(
+            "dst-bucket",
+            "cas.bin",
+            bytes::Bytes::from_static(b"v2"),
+            false,
+            false,
+            None,
+            None,
+            true,
+        )
+        .expect("412 returns Ok(None)");
+    assert!(conflict.is_none());
+
+    let stale_cas = client
+        .put_object_with_precondition(
+            "dst-bucket",
+            "cas.bin",
+            bytes::Bytes::from_static(b"v2"),
+            false,
+            false,
+            None,
+            Some("stale-etag"),
+            false,
+        )
+        .expect("412 on stale ETag returns Ok(None)");
+    assert!(stale_cas.is_none());
+
+    let matched_cas = client
+        .put_object_with_precondition(
+            "dst-bucket",
+            "cas.bin",
+            bytes::Bytes::from_static(b"v2"),
+            false,
+            false,
+            None,
+            Some(&first_create.etag),
+            false,
+        )
+        .expect("matching ETag CAS succeeds");
+    assert!(matched_cas.is_some());
+
+    // Suppress unused MockHttpResponse import warning cleanly in hook test.
+    let _ = MockHttpResponse::status(200);
+}
+
+#[test]
+fn test_38_2_mock_versioning_notices_clearing_clamping_and_strict_mode_headers() {
+    use crate::api::client::config::{AccountNoticeItem, BucketVersioningMode};
+    use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::{
+        HookAction, MockHttpResponse, MockS3Store, StoredMockObject, TestS3Server,
+    };
+    use std::sync::Arc;
+
+    let mut store = MockS3Store::default();
+    store.buckets.insert("ver-bkt".to_string());
+    store.objects.insert(
+        ("ver-bkt".to_string(), "doc.bin".to_string()),
+        StoredMockObject::new("doc.bin", b"hello".to_vec(), "autonomi://dm-1"),
+    );
+    store.add_notice(AccountNoticeItem {
+        notice_id: "notice-valid-1".to_string(),
+        created_at_ms: u64::MAX,
+        kind: "billing".to_string(),
+        share_id: None,
+        bucket: Some("ver-bkt".to_string()),
+        reason_code: Some("STORAGE_ALERT".to_string()),
+        restore_eligible_after_ms: Some(9_999_999_999_999_999),
+        acknowledged: false,
+    });
+    store.add_notice(AccountNoticeItem {
+        notice_id: "../bad/id".to_string(),
+        created_at_ms: 1_700_000_000_000,
+        kind: "alert".to_string(),
+        share_id: None,
+        bucket: None,
+        reason_code: Some("POISON".to_string()),
+        restore_eligible_after_ms: None,
+        acknowledged: false,
+    });
+
+    let srv = TestS3Server::start_with_store_and_hook(store, None);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".to_string(), "sk".to_string());
+
+    // 1. Stateful TestS3Server versioning transitions: Unversioned -> EconomicCoalesced -> StrictS3 -> Suspended.
+    assert_eq!(
+        client.get_bucket_versioning("ver-bkt").unwrap(),
+        BucketVersioningMode::Unversioned
+    );
+    assert_eq!(
+        client
+            .put_bucket_versioning("ver-bkt", BucketVersioningMode::EconomicCoalesced)
+            .unwrap(),
+        BucketVersioningMode::EconomicCoalesced
+    );
+    assert_eq!(
+        client.get_bucket_versioning("ver-bkt").unwrap(),
+        BucketVersioningMode::EconomicCoalesced
+    );
+    assert_eq!(
+        client
+            .put_bucket_versioning("ver-bkt", BucketVersioningMode::StrictS3)
+            .unwrap(),
+        BucketVersioningMode::StrictS3
+    );
+    assert_eq!(
+        client.get_bucket_versioning("ver-bkt").unwrap(),
+        BucketVersioningMode::StrictS3
+    );
+    assert_eq!(
+        client
+            .put_bucket_versioning("ver-bkt", BucketVersioningMode::Unversioned)
+            .unwrap(),
+        BucketVersioningMode::Unversioned
+    );
+    assert_eq!(
+        client.get_bucket_versioning("ver-bkt").unwrap(),
+        BucketVersioningMode::Unversioned
+    );
+
+    // 2. Notice header triggers pending count, list filters poison IDs & clamps dates, ack decrements count.
+    let _ = client.list_objects("ver-bkt", "").unwrap();
+    assert_eq!(client.advisory_headers().pending_notices, Some(2));
+
+    let notices = client.list_account_notices().unwrap();
+    assert_eq!(notices.len(), 1, "invalid notice_id must be filtered out");
+    assert_eq!(notices[0].notice_id, "notice-valid-1");
+    assert_eq!(notices[0].created_at_ms, 8_640_000_000_000_000);
+    assert_eq!(
+        notices[0].restore_eligible_after_ms,
+        Some(8_640_000_000_000_000)
+    );
+
+    client
+        .acknowledge_account_notice(&notices[0].notice_id)
+        .unwrap();
+    // Next notice-carrying 2xx response without x-s3nomi-pending-notices must clear cached count to 0.
+    srv.with_store(|st| {
+        st.notices.clear();
+    });
+    let _ = client.head_object("ver-bkt", "doc.bin").unwrap();
+    assert_eq!(client.advisory_headers().pending_notices, Some(0));
+
+    // Re-seed pending count via a custom ListObjectsV2 header, then verify clean ListObjectsV2 clears it to 0.
+    srv.with_store(|st| {
+        st.notices.push(AccountNoticeItem {
+            notice_id: "notice-valid-2".to_string(),
+            created_at_ms: 1_700_000_000_000,
+            kind: "billing".to_string(),
+            share_id: None,
+            bucket: Some("ver-bkt".to_string()),
+            reason_code: None,
+            restore_eligible_after_ms: None,
+            acknowledged: false,
+        });
+    });
+    let _ = client.list_objects("ver-bkt", "").unwrap();
+    assert_eq!(client.advisory_headers().pending_notices, Some(1));
+    srv.with_store(|st| {
+        st.notices.clear();
+    });
+    let _ = client.list_objects("ver-bkt", "").unwrap();
+    assert_eq!(client.advisory_headers().pending_notices, Some(0));
+
+    // 3. Unrecognized non-empty x-s3nomi-versioning-mode fails closed instead of defaulting.
+    let srv_bad_hdr = TestS3Server::start_with_store_and_hook(
+        MockS3Store::default(),
+        Some(Arc::new(|req, _s| {
+            if req.method == "GET" && req.query.contains("versioning") {
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_body(
+                            br#"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"#
+                                .to_vec(),
+                        )
+                        .with_header("x-s3nomi-versioning-mode", "future-unknown-mode"),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+    let bad_client = S3HttpClient::new(srv_bad_hdr.endpoint(), "ak".to_string(), "sk".to_string());
+    let bad_err = bad_client.get_bucket_versioning("any-bkt").unwrap_err();
+    assert_eq!(bad_err.code, S3nomiErrorCode::Internal);
+    assert!(
+        bad_err
+            .message
+            .contains("Unrecognized x-s3nomi-versioning-mode"),
+        "unexpected error: {}",
+        bad_err.message
+    );
+}
+
+#[test]
+fn test_38_2_data_plane_lapsed_natural_expiry_403_and_error_redaction() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::data_plane::ConditionalPutPrecondition;
+    use crate::test_support::mock_s3::{MockS3Store, StoredMockObject, TestS3Server};
+
+    let mut store = MockS3Store::default();
+    store.buckets.insert("lapsed-dp".to_string());
+    store.objects.insert(
+        ("lapsed-dp".to_string(), "item.bin".to_string()),
+        StoredMockObject::new("item.bin", b"cipher-bytes".to_vec(), "autonomi://dm-dp"),
+    );
+    store.objects.insert(
+        (
+            "lapsed-dp".to_string(),
+            ".s3nomi-vault-canary.v3".to_string(),
+        ),
+        StoredMockObject::new(".s3nomi-vault-canary.v3", b"canary".to_vec(), "spooled"),
+    );
+
+    let srv = TestS3Server::start_with_store_and_hook(store, None);
+    srv.set_lapsed_natural_expiry(true);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".to_string(), "sk".to_string());
+
+    let head_err = client.head_object("lapsed-dp", "item.bin").unwrap_err();
+    assert_eq!(
+        head_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let canary_head_err = client
+        .head_object("lapsed-dp", ".s3nomi-vault-canary.v3")
+        .unwrap_err();
+    assert_eq!(
+        canary_head_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let put_err = client
+        .put_object(
+            "lapsed-dp",
+            "new.bin",
+            bytes::Bytes::from_static(b"123"),
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(
+        put_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let cond_put_err = client
+        .put_object_conditional(
+            "lapsed-dp",
+            "cond.bin",
+            bytes::Bytes::from_static(b"123"),
+            false,
+            false,
+            None,
+            ConditionalPutPrecondition::IfNoneMatchAny,
+        )
+        .unwrap_err();
+    assert_eq!(
+        cond_put_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let copy_err = client
+        .copy_object(
+            "lapsed-dp",
+            "item.bin",
+            "lapsed-dp",
+            "copy.bin",
+            [0x11u8; 32],
+        )
+        .unwrap_err();
+    assert_eq!(
+        copy_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let get_err = client.get_object("lapsed-dp", "item.bin").unwrap_err();
+    assert_eq!(
+        get_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let get_meta_err = client
+        .get_object_with_metadata_and_size_hint("lapsed-dp", "item.bin", 12)
+        .unwrap_err();
+    assert_eq!(
+        get_meta_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let get_opt_err = client
+        .get_object_optional_with_etag("lapsed-dp", "item.bin", 1024)
+        .unwrap_err();
+    assert_eq!(
+        get_opt_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let range_err = client
+        .get_object_range("lapsed-dp", "item.bin", 0, 4, None)
+        .unwrap_err();
+    assert_eq!(
+        range_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let mpu_create_err = client
+        .create_multipart_upload("lapsed-dp", "mpu.bin")
+        .unwrap_err();
+    assert_eq!(
+        mpu_create_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let mpu_part_err = client
+        .upload_part(
+            "lapsed-dp",
+            "mpu.bin",
+            "upload-1",
+            1,
+            bytes::Bytes::from_static(b"part"),
+        )
+        .unwrap_err();
+    assert_eq!(
+        mpu_part_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let mpu_complete_err = client
+        .complete_multipart_upload(
+            "lapsed-dp",
+            "mpu.bin",
+            "upload-1",
+            &[(1, "\"etag1\"".to_string())],
+            false,
+            4,
+        )
+        .unwrap_err();
+    assert_eq!(
+        mpu_complete_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let mpu_abort_err = client
+        .abort_multipart_upload("lapsed-dp", "mpu.bin", "upload-1")
+        .unwrap_err();
+    assert_eq!(
+        mpu_abort_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    let tmp_dir = crate::test_support::TempTestDir::new("lapsed_dp_stream");
+    let dst_file = tmp_dir.join("out.bin");
+    let mut file_handle = std::fs::File::create(&dst_file).unwrap();
+    let stream_err = client
+        .stream_raw_object_to_file("lapsed-dp", "item.bin", 12, None, &mut file_handle)
+        .unwrap_err();
+    assert_eq!(
+        stream_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+
+    // Rescue endpoint remains reachable when lapsed_natural_expiry is active!
+    let manifest_entries = client.get_bucket_manifest("lapsed-dp").unwrap();
+    assert_eq!(manifest_entries.len(), 2);
+    assert!(manifest_entries.iter().any(|e| e.key == "item.bin"));
+
+    // Error body redaction scrubs credentials/secret parameters in classify_s3_http_error_with_headers.
+    let mut headers = http::header::HeaderMap::new();
+    headers.insert(
+        "x-s3nomi-deactivation-reason",
+        http::header::HeaderValue::from_static("lapsed_natural_expiry"),
+    );
+    let redacted_lapsed = S3HttpClient::classify_s3_http_error_with_headers(
+        "TestOp",
+        http::StatusCode::FORBIDDEN,
+        &headers,
+        "denied Authorization=Bearer secret-tok-123456 &X-Amz-Signature=deadbeef1234567890",
+    );
+    assert!(!redacted_lapsed.message.contains("secret-tok-123456"));
+    assert!(!redacted_lapsed.message.contains("deadbeef1234567890"));
 }
