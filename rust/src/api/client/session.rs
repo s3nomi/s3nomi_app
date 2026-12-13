@@ -1206,6 +1206,22 @@ impl S3nomiSession {
         self.read_ui_prefs().active_design_system(&os_name)
     }
 
+    /// Returns whether OS enterprise root CAs are opted in for TLS connections (`37.1`).
+    ///
+    /// Default is `false`: `*.s3nomi.net` enforces strict WebPKI (`webpki-roots` only) +
+    /// TLS 1.3 `X25519MLKEM768`.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn allow_enterprise_os_roots(&self) -> bool {
+        self.read_ui_prefs().allow_enterprise_os_roots()
+    }
+
+    /// Opts in (`true`) or restores strict WebPKI + TLS 1.3 `X25519MLKEM768` (`false`) (`37.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_allow_enterprise_os_roots(&self, allow: bool) {
+        self.write_ui_prefs().set_allow_enterprise_os_roots(allow);
+        crate::s3_client::set_allow_enterprise_os_roots_global(allow);
+    }
+
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_config(&self) -> ConnectionConfig {
         self.read_inner().vault_auth.config().clone()

@@ -16,6 +16,7 @@ import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/explorer/explorer_dialogs.dart';
 import '../widgets/adaptive/adaptive_text_input_dialog.dart';
+import '../widgets/adaptive/shell_chrome_widgets.dart';
 
 /// Shared state, navigation controller, IndexedStack view wiring, and bucket
 /// lifecycle orchestration for [MaterialShell], [CupertinoShell], and [FluentShell].
@@ -49,6 +50,16 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   bool get isShellReadOnlyOobRecovery =>
       !shellSession.isDisposed && shellSession.isOobRecoveryOnly();
+
+  bool get isShellTlsInspectionActive =>
+      !shellSession.isDisposed && shellSession.allowEnterpriseOsRoots();
+
+  void notifyShellThemeOrSecurityChanged(VoidCallback parentCallback) {
+    if (mounted) {
+      setState(() {});
+    }
+    parentCallback();
+  }
 
   void handleOfflineOobRecoveryMounted() {
     if (!mounted) return;
@@ -224,7 +235,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   }
 
   Widget buildShellIndexedStack() {
-    return IndexedStack(
+    final stack = IndexedStack(
       index: inspectingItem != null ? 2 : currentIndex,
       children: [
         ConnectionView(
@@ -275,6 +286,16 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
               });
             },
           ),
+      ],
+    );
+    if (!isShellTlsInspectionActive) {
+      return stack;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const ShellTlsInspectionActiveBanner(),
+        Expanded(child: stack),
       ],
     );
   }

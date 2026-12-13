@@ -1302,3 +1302,41 @@ fn test_session_downloads_dir_override_precedence_and_validation() {
         .expect("clearing session downloads override must succeed");
     assert_eq!(session_b.get_downloads_dir(), dir_b_str);
 }
+
+#[test]
+fn test_frb_quantum_safe_passphrase_generator_and_pq_margin_facade() {
+    let empty = estimate_passphrase_pq_bits("");
+    assert_eq!(empty.classical_bits, 0);
+    assert_eq!(empty.grover_pq_bits, 0);
+    assert_eq!(empty.tier, PassphrasePqMarginTier::Below80Bits);
+
+    let ws_only = estimate_passphrase_pq_bits("    \t  ");
+    assert_eq!(ws_only.grover_pq_bits, 0);
+    assert_eq!(ws_only.tier, PassphrasePqMarginTier::Below80Bits);
+
+    // Non-empty passphrase preserves leading/trailing spaces verbatim.
+    let plain = estimate_passphrase_pq_bits("vault-key");
+    let spaced = estimate_passphrase_pq_bits("  vault-key  ");
+    assert_ne!(plain.classical_bits, spaced.classical_bits);
+
+    // Repetition deflation on FRB facade.
+    let rep_a = estimate_passphrase_pq_bits(&"a".repeat(100));
+    assert_eq!(rep_a.tier, PassphrasePqMarginTier::Below80Bits);
+    let rep_motif = estimate_passphrase_pq_bits(&"Pass123!".repeat(12));
+    assert_eq!(rep_motif.tier, PassphrasePqMarginTier::Below80Bits);
+
+    // Moderate tier.
+    let moderate = estimate_passphrase_pq_bits("Modular-Strong-Passphrase!2026");
+    assert_eq!(moderate.tier, PassphrasePqMarginTier::Moderate80To127Bits);
+
+    // CSPRNG generator + PQ verification via FRB sync facade.
+    let gen1 = generate_quantum_safe_passphrase().expect("generate 1");
+    let gen2 = generate_quantum_safe_passphrase().expect("generate 2");
+    assert_ne!(gen1, gen2);
+    assert_eq!(gen1.len(), 64);
+
+    let m1 = estimate_passphrase_pq_bits(&gen1);
+    assert_eq!(m1.tier, PassphrasePqMarginTier::QuantumSafe128Plus);
+    assert!(m1.grover_pq_bits >= 128);
+    assert!(m1.classical_bits >= 256);
+}

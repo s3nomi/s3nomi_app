@@ -71,7 +71,8 @@ class _FluentShellState extends State<FluentShell>
       showAdaptiveSettingsSheet(
         context: context,
         session: widget.session,
-        onThemeChanged: widget.onThemeChanged,
+        onThemeChanged: () =>
+            notifyShellThemeOrSecurityChanged(widget.onThemeChanged),
         onVaultLocked: handleShellVaultLocked,
         backgroundColor: FluentTheme.of(context).scaffoldBackgroundColor,
         isFluent: true,

@@ -3584,6 +3584,84 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Expires: {expires}'**
   String openShareExpiresLabel(String expires);
+
+  /// User-facing error message when strict WebPKI + TLS 1.3 X25519MLKEM768 verification fails against s3nomi.net.
+  ///
+  /// In en, this message translates to:
+  /// **'Post-quantum TLS 1.3 (X25519MLKEM768) or WebPKI verification failed ({details}). A network proxy, firewall, or untrusted enterprise root CA may be intercepting or downgrading TLS.'**
+  String errorTlsPostQuantumDowngraded(String details);
+
+  /// Settings section heading for post-quantum TLS WebPKI pinning and optional OS enterprise root CA trust.
+  ///
+  /// In en, this message translates to:
+  /// **'Transport Security & Enterprise TLS Roots'**
+  String get enterpriseOsRootsSectionTitle;
+
+  /// Toggle title allowing opt-in trust of operating-system enterprise root CAs instead of strict WebPKI + X25519MLKEM768 pinning.
+  ///
+  /// In en, this message translates to:
+  /// **'Trust OS Enterprise Root CAs (Corporate / MDM Proxy Opt-In)'**
+  String get allowEnterpriseOsRootsTitle;
+
+  /// Explanatory subtitle for the OS enterprise root CA opt-in toggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.'**
+  String get allowEnterpriseOsRootsSubtitle;
+
+  /// Persistent high-contrast warning badge displayed whenever OS enterprise root CAs are opted in.
+  ///
+  /// In en, this message translates to:
+  /// **'TLS Inspection Active — Post-Quantum Transport Not End-to-End.'**
+  String get tlsInspectionActiveWarningBadge;
+
+  /// Screen-reader announcement spoken when OS enterprise root CAs are opted in.
+  ///
+  /// In en, this message translates to:
+  /// **'OS enterprise root CAs enabled. TLS inspection warning active.'**
+  String get enterpriseOsRootsEnabledAnnouncement;
+
+  /// Screen-reader announcement spoken when OS enterprise root CAs are turned off.
+  ///
+  /// In en, this message translates to:
+  /// **'Strict WebPKI post-quantum transport restored.'**
+  String get enterpriseOsRootsDisabledAnnouncement;
+
+  /// Action button caption on ConnectionView that generates a 256-bit CSPRNG quantum-safe vault passphrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate 256-Bit Quantum-Safe Passphrase'**
+  String get generateQuantumSafePassphraseButton;
+
+  /// Accessible semantic label for the 256-bit quantum-safe passphrase generator button.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a 256-bit cryptographically random quantum-safe vault passphrase'**
+  String get generateQuantumSafePassphraseSemantic;
+
+  /// Screen-reader announcement spoken when a 256-bit quantum-safe passphrase is generated.
+  ///
+  /// In en, this message translates to:
+  /// **'Generated 256-bit quantum-safe passphrase (128-bit Grover post-quantum margin). Save a backup before connecting.'**
+  String get quantumSafePassphraseGeneratedAnnouncement;
+
+  /// Non-blocking indicator label when estimated Grover post-quantum margin is below 80 bits.
+  ///
+  /// In en, this message translates to:
+  /// **'Post-Quantum Margin: ~{pqBits}-bit Grover (< 80-bit — vulnerable to offline quantum search; use 256-bit generator)'**
+  String pqMarginBelowThresholdLabel(int pqBits);
+
+  /// Non-blocking indicator label when estimated Grover post-quantum margin is between 80 and 127 bits.
+  ///
+  /// In en, this message translates to:
+  /// **'Post-Quantum Margin: ~{pqBits}-bit Grover (80–127-bit moderate margin; >= 128-bit recommended)'**
+  String pqMarginModerateLabel(int pqBits);
+
+  /// Indicator label confirming at least 128 bits of Grover post-quantum passphrase security.
+  ///
+  /// In en, this message translates to:
+  /// **'Post-Quantum Margin: >= {pqBits}-bit Grover (Quantum-Safe 128-bit+ security)'**
+  String pqMarginQuantumSafeLabel(int pqBits);
 }
 
 class _AppLocalizationsDelegate

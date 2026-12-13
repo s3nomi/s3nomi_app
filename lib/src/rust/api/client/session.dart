@@ -58,6 +58,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void addObjectsBatch({required List<ObjectMetadata> items, String? bucket});
 
+  /// Returns whether OS enterprise root CAs are opted in for TLS connections (`37.1`).
+  ///
+  /// Default is `false`: `*.s3nomi.net` enforces strict WebPKI (`webpki-roots` only) +
+  /// TLS 1.3 `X25519MLKEM768`.
+  bool allowEnterpriseOsRoots();
+
   BigInt applyDatamapUpdates({
     required List<ObjectMetadata> updates,
     String? bucket,
@@ -478,6 +484,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   Future<void> revokeObjectShareLink({required String shareId, String? bucket});
 
   bool selectBucket({required String name});
+
+  /// Opts in (`true`) or restores strict WebPKI + TLS 1.3 `X25519MLKEM768` (`false`) (`37.1`).
+  void setAllowEnterpriseOsRoots({required bool allow});
 
   void setColorPreset({required AppColorPreset preset});
 

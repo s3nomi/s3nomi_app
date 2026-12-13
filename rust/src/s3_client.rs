@@ -48,7 +48,7 @@ pub use types::*;
 pub use xml::*;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn is_loopback_url(url: &reqwest::Url) -> bool {
+pub(crate) fn is_loopback_url(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
         Some(url::Host::Ipv6(v6)) => {
@@ -96,7 +96,7 @@ fn matches_ip_cidr(target_ip: std::net::IpAddr, cidr: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn url_ip_addr(url: &reqwest::Url) -> Option<std::net::IpAddr> {
+fn url_ip_addr(url: &url::Url) -> Option<std::net::IpAddr> {
     match url.host()? {
         url::Host::Ipv4(v4) => Some(std::net::IpAddr::V4(v4)),
         url::Host::Ipv6(v6) => Some(std::net::IpAddr::V6(v6)),
@@ -105,7 +105,7 @@ fn url_ip_addr(url: &reqwest::Url) -> Option<std::net::IpAddr> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn matches_no_proxy(url: &reqwest::Url, no_proxy_list: &str) -> bool {
+pub(crate) fn matches_no_proxy(url: &url::Url, no_proxy_list: &str) -> bool {
     let Some(host_str) = url.host_str() else {
         return false;
     };
@@ -209,7 +209,7 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn resolve_proxy_for_url_with<F>(url: &reqwest::Url, get_env: F) -> Option<String>
+pub(crate) fn resolve_proxy_for_url_with<F>(url: &url::Url, get_env: F) -> Option<String>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -235,7 +235,7 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn resolve_proxy_for_url(url: &reqwest::Url) -> Option<String> {
+pub(crate) fn resolve_proxy_for_url(url: &url::Url) -> Option<String> {
     resolve_proxy_for_url_with(url, |name| std::env::var(name).ok())
 }
 
@@ -254,32 +254,229 @@ pub(crate) fn transport_error_post_dispatched(_err: &HttpTransportError) -> bool
     false
 }
 
-fn build_shared_client() -> Result<ReqwestClient, String> {
-    let builder = ReqwestClient::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .pool_max_idle_per_host(32)
-        .pool_idle_timeout(Duration::from_secs(90))
-        .tcp_keepalive(Duration::from_secs(60));
+static ALLOW_ENTERPRISE_OS_ROOTS: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` when the user has explicitly opted in to trusting OS enterprise/MDM root CAs
+/// instead of enforcing strict WebPKI + TLS 1.3 `X25519MLKEM768` pinning on `*.s3nomi.net` (`37.1`).
+pub fn allow_enterprise_os_roots_global() -> bool {
+    ALLOW_ENTERPRISE_OS_ROOTS.load(Ordering::Acquire)
+}
+
+/// Enables (`true`) or disables (`false`, default) OS enterprise root CA trust globally (`37.1`).
+pub fn set_allow_enterprise_os_roots_global(allow: bool) {
+    ALLOW_ENTERPRISE_OS_ROOTS.store(allow, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) struct AllowEnterpriseRootsTestGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev: bool,
+}
+
+#[cfg(test)]
+impl AllowEnterpriseRootsTestGuard {
+    pub(crate) fn acquire(allow: bool) -> Self {
+        static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = allow_enterprise_os_roots_global();
+        set_allow_enterprise_os_roots_global(allow);
+        Self { _lock: lock, prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for AllowEnterpriseRootsTestGuard {
+    fn drop(&mut self) {
+        set_allow_enterprise_os_roots_global(self.prev);
+    }
+}
+
+/// Returns `true` when `endpoint_or_url` targets an official `s3nomi.net` host
+/// (`s3nomi.net` or any `*.s3nomi.net` subdomain after trimming trailing dots and lowercasing) (`37.1`).
+pub(crate) fn is_strict_s3nomi_official_endpoint(endpoint_or_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(endpoint_or_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    normalized == "s3nomi.net"
+        || (!normalized.starts_with('.') && normalized.ends_with(".s3nomi.net"))
+}
+
+/// Returns `true` when native strict TLS 1.3 `X25519MLKEM768` + WebPKI-only enforcement applies
+/// to `endpoint_or_url` (`37.1`).
+pub(crate) fn is_strict_pq_transport_for_endpoint(endpoint_or_url: &str) -> bool {
+    !cfg!(target_arch = "wasm32")
+        && is_strict_s3nomi_official_endpoint(endpoint_or_url)
+        && !allow_enterprise_os_roots_global()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_reqwest_client_with_tls(tls_config: rustls::ClientConfig) -> Result<ReqwestClient, String> {
     // Disable automatic 3xx redirect following (`29.48`): S3nomi path-style S3, manifest,
     // and `/metrics` endpoints never issue HTTP redirects, and following unvalidated
     // `Location` targets would bypass SSRF (`169.254.169.254`) and HTTPS-only checks.
     // Also bypass system proxies unconditionally for loopback targets (`31.9`) while
     // respecting `NO_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` for non-loopback hosts.
-    #[cfg(not(target_arch = "wasm32"))]
-    let builder = builder
+    ReqwestClient::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(32)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none())
-        .proxy(reqwest::Proxy::custom(resolve_proxy_for_url));
-    builder.build().map_err(|e| e.to_string())
+        .proxy(reqwest::Proxy::custom(resolve_proxy_for_url))
+        .use_preconfigured_tls(tls_config)
+        .build()
+        .map_err(|e| e.to_string())
 }
 
-pub(crate) fn get_shared_client() -> Result<&'static ReqwestClient, S3nomiError> {
-    static CLIENT: OnceLock<Result<ReqwestClient, String>> = OnceLock::new();
-    match CLIENT.get_or_init(build_shared_client) {
+#[cfg(not(target_arch = "wasm32"))]
+fn build_strict_s3nomi_pq_tls_config(
+    roots: rustls::RootCertStore,
+) -> Result<rustls::ClientConfig, String> {
+    let mut strict_provider = rustls::crypto::aws_lc_rs::default_provider();
+    strict_provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    // CRITICAL (`37.1`): `X25519MLKEM768` is TLS 1.3-only in `rustls 0.23.46`, so TLS 1.3 must
+    // be selected explicitly via `with_protocol_versions(&[&rustls::version::TLS13])`.
+    let mut tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(strict_provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| format!("Failed to configure strict TLS 1.3 protocol version: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    // `use_preconfigured_tls` bypasses reqwest's default ALPN setup; advertise HTTP/1.1 explicitly.
+    tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(tls_config)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn build_strict_s3nomi_pq_client_with_roots(
+    roots: rustls::RootCertStore,
+) -> Result<ReqwestClient, String> {
+    let tls_config = build_strict_s3nomi_pq_tls_config(roots)?;
+    build_reqwest_client_with_tls(tls_config)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_strict_s3nomi_pq_client() -> Result<ReqwestClient, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let tls_config = build_strict_s3nomi_pq_tls_config(roots)?;
+    build_reqwest_client_with_tls(tls_config)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_standard_pq_preferred_tls_config(
+    extra_roots: impl IntoIterator<Item = rustls::pki_types::CertificateDer<'static>>,
+    include_os_roots: bool,
+) -> Result<rustls::ClientConfig, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if include_os_roots {
+        for cert in rustls_native_certs::load_native_certs().certs {
+            let _ = roots.add(cert);
+        }
+    }
+    for cert in extra_roots {
+        let _ = roots.add(cert);
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls_config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("Failed to configure standard TLS protocol versions: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(tls_config)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn build_standard_pq_preferred_client_with_extra_roots(
+    extra_roots: impl IntoIterator<Item = rustls::pki_types::CertificateDer<'static>>,
+) -> Result<ReqwestClient, String> {
+    let tls_config = build_standard_pq_preferred_tls_config(extra_roots, true)?;
+    build_reqwest_client_with_tls(tls_config)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_standard_pq_preferred_client() -> Result<ReqwestClient, String> {
+    let tls_config = build_standard_pq_preferred_tls_config(std::iter::empty(), true)?;
+    build_reqwest_client_with_tls(tls_config)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn get_strict_s3nomi_pq_client() -> Result<&'static ReqwestClient, S3nomiError> {
+    static STRICT_S3NOMI_PQ_CLIENT: OnceLock<Result<ReqwestClient, String>> = OnceLock::new();
+    match STRICT_S3NOMI_PQ_CLIENT.get_or_init(build_strict_s3nomi_pq_client) {
+        Ok(client) => Ok(client),
+        Err(err) => Err(S3nomiError::internal(format!(
+            "Failed to initialize strict PQ HTTP client: {err}"
+        ))),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn get_standard_pq_preferred_client() -> Result<&'static ReqwestClient, S3nomiError> {
+    static STANDARD_PQ_PREFERRED_CLIENT: OnceLock<Result<ReqwestClient, String>> = OnceLock::new();
+    match STANDARD_PQ_PREFERRED_CLIENT.get_or_init(build_standard_pq_preferred_client) {
         Ok(client) => Ok(client),
         Err(err) => Err(S3nomiError::internal(format!(
             "Failed to initialize HTTP client: {err}"
         ))),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn build_shared_client() -> Result<ReqwestClient, String> {
+    ReqwestClient::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(32)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn get_shared_client() -> Result<&'static ReqwestClient, S3nomiError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        get_standard_pq_preferred_client()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        static CLIENT: OnceLock<Result<ReqwestClient, String>> = OnceLock::new();
+        match CLIENT.get_or_init(build_shared_client) {
+            Ok(client) => Ok(client),
+            Err(err) => Err(S3nomiError::internal(format!(
+                "Failed to initialize HTTP client: {err}"
+            ))),
+        }
+    }
+}
+
+pub(crate) fn select_shared_client_with_strict_pq_for_endpoint(
+    endpoint_or_url: &str,
+) -> Result<(&'static ReqwestClient, bool), S3nomiError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if is_strict_pq_transport_for_endpoint(endpoint_or_url) {
+            Ok((get_strict_s3nomi_pq_client()?, true))
+        } else {
+            Ok((get_shared_client()?, false))
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = endpoint_or_url;
+        Ok((get_shared_client()?, false))
+    }
+}
+
+pub(crate) fn select_shared_client_for_endpoint(
+    endpoint_or_url: &str,
+) -> Result<&'static ReqwestClient, S3nomiError> {
+    select_shared_client_with_strict_pq_for_endpoint(endpoint_or_url).map(|(client, _)| client)
 }
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -296,6 +493,12 @@ pub struct S3HttpClient {
     pub cancel_flag: Arc<AtomicBool>,
     #[zeroize(skip)]
     pub(crate) client: Result<ReqwestClient, S3nomiError>,
+    #[cfg(test)]
+    #[zeroize(skip)]
+    pub(crate) custom_client_override: Option<ReqwestClient>,
+    #[cfg(test)]
+    #[zeroize(skip)]
+    pub(crate) strict_pq_override: Option<bool>,
 }
 
 impl std::fmt::Debug for S3HttpClient {
@@ -318,6 +521,7 @@ impl S3HttpClient {
         let clean_secret = Zeroizing::new(secret_key.trim().to_string());
         secret_key.zeroize();
         let cancel_flag = current_endpoint_cancel_flag(&clean_endpoint);
+        let client = select_shared_client_for_endpoint(&clean_endpoint).cloned();
         Self {
             endpoint: clean_endpoint,
             access_key: access_key.trim().to_string(),
@@ -326,12 +530,31 @@ impl S3HttpClient {
             control_plane_timeout: DEFAULT_CONTROL_PLANE_TIMEOUT,
             data_transfer_timeout: DEFAULT_DATA_TRANSFER_TIMEOUT,
             cancel_flag,
-            client: get_shared_client().cloned(),
+            client,
+            #[cfg(test)]
+            custom_client_override: None,
+            #[cfg(test)]
+            strict_pq_override: None,
         }
     }
 
+    pub(crate) fn is_strict_pq_transport(&self) -> bool {
+        #[cfg(test)]
+        if let Some(strict) = self.strict_pq_override {
+            return strict;
+        }
+        is_strict_pq_transport_for_endpoint(&self.endpoint)
+    }
+
     pub(crate) fn http_client(&self) -> Result<&ReqwestClient, S3nomiError> {
-        self.client.as_ref().map_err(Clone::clone)
+        if let Err(ref err) = self.client {
+            return Err(err.clone());
+        }
+        #[cfg(test)]
+        if let Some(ref custom) = self.custom_client_override {
+            return Ok(custom);
+        }
+        select_shared_client_for_endpoint(&self.endpoint)
     }
 
     pub fn with_cancel_flag(mut self, cancel_flag: Arc<AtomicBool>) -> Self {

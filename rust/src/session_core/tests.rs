@@ -3207,3 +3207,21 @@ fn test_committed_overwrite_resets_nonzero_batch_offset_to_zero_across_active_an
     assert_eq!(inact_after.batch_offset, 0);
     assert_eq!(inact_after.file_length, 512);
 }
+
+#[test]
+fn test_session_allow_enterprise_os_roots_defaults_false_and_syncs_global_flag() {
+    let _guard = crate::s3_client::AllowEnterpriseRootsTestGuard::acquire(false);
+    let session = Arc::new(S3nomiSession::new(ConnectionConfig::default_config()));
+    assert!(!session.allow_enterprise_os_roots());
+    assert!(!crate::s3_client::allow_enterprise_os_roots_global());
+
+    // Mutating allow_enterprise_os_roots must not contend on `inner` write lock.
+    let inner_guard = session.write_inner();
+    session.set_allow_enterprise_os_roots(true);
+    assert!(session.allow_enterprise_os_roots());
+    assert!(crate::s3_client::allow_enterprise_os_roots_global());
+    session.set_allow_enterprise_os_roots(false);
+    assert!(!session.allow_enterprise_os_roots());
+    assert!(!crate::s3_client::allow_enterprise_os_roots_global());
+    drop(inner_guard);
+}

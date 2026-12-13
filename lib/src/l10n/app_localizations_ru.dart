@@ -2293,4 +2293,60 @@ class AppLocalizationsRu extends AppLocalizations {
   String openShareExpiresLabel(String expires) {
     return 'Истекает: $expires';
   }
+
+  @override
+  String errorTlsPostQuantumDowngraded(String details) {
+    return 'Ошибка проверки постквантового TLS 1.3 (X25519MLKEM768) или WebPKI ($details). Сетевой прокси, межсетевой экран или недоверенный корпоративный корневой ЦС может перехватывать или понижать TLS.';
+  }
+
+  @override
+  String get enterpriseOsRootsSectionTitle =>
+      'Безопасность транспорта и корпоративные корни TLS';
+
+  @override
+  String get allowEnterpriseOsRootsTitle =>
+      'Доверять корпоративным корневым ЦС ОС (опция для MDM / прокси)';
+
+  @override
+  String get allowEnterpriseOsRootsSubtitle =>
+      'По умолчанию ВЫКЛ: s3nomi.net требует строгий постквантовый транспорт WebPKI + TLS 1.3 X25519MLKEM768. Включайте только за авторизованным корпоративным прокси.';
+
+  @override
+  String get tlsInspectionActiveWarningBadge =>
+      'Инспекция TLS активна — постквантовый транспорт не сквозной.';
+
+  @override
+  String get enterpriseOsRootsEnabledAnnouncement =>
+      'Корпоративные корневые ЦС ОС включены. Активно предупреждение об инспекции TLS.';
+
+  @override
+  String get enterpriseOsRootsDisabledAnnouncement =>
+      'Строгий постквантовый транспорт WebPKI восстановлен.';
+
+  @override
+  String get generateQuantumSafePassphraseButton =>
+      'Создать 256-битную квантово-стойкую парольную фразу';
+
+  @override
+  String get generateQuantumSafePassphraseSemantic =>
+      'Сгенерировать 256-битную криптографически случайную квантово-стойкую парольную фразу';
+
+  @override
+  String get quantumSafePassphraseGeneratedAnnouncement =>
+      'Создана 256-битная квантово-стойкая фраза (запас Гровера 128 бит). Сохраните резервную копию перед подключением.';
+
+  @override
+  String pqMarginBelowThresholdLabel(int pqBits) {
+    return 'Постквантовый запас: ~$pqBits бит Гровера (< 80 бит — уязвимо для квантового перебора; используйте генератор 256 бит)';
+  }
+
+  @override
+  String pqMarginModerateLabel(int pqBits) {
+    return 'Постквантовый запас: ~$pqBits бит Гровера (умеренный запас 80–127 бит; рекомендуется >= 128 бит)';
+  }
+
+  @override
+  String pqMarginQuantumSafeLabel(int pqBits) {
+    return 'Постквантовый запас: >= $pqBits бит Гровера (квантово-стойкая защита 128+ бит)';
+  }
 }

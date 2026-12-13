@@ -2275,4 +2275,60 @@ class AppLocalizationsEn extends AppLocalizations {
   String openShareExpiresLabel(String expires) {
     return 'Expires: $expires';
   }
+
+  @override
+  String errorTlsPostQuantumDowngraded(String details) {
+    return 'Post-quantum TLS 1.3 (X25519MLKEM768) or WebPKI verification failed ($details). A network proxy, firewall, or untrusted enterprise root CA may be intercepting or downgrading TLS.';
+  }
+
+  @override
+  String get enterpriseOsRootsSectionTitle =>
+      'Transport Security & Enterprise TLS Roots';
+
+  @override
+  String get allowEnterpriseOsRootsTitle =>
+      'Trust OS Enterprise Root CAs (Corporate / MDM Proxy Opt-In)';
+
+  @override
+  String get allowEnterpriseOsRootsSubtitle =>
+      'Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.';
+
+  @override
+  String get tlsInspectionActiveWarningBadge =>
+      'TLS Inspection Active — Post-Quantum Transport Not End-to-End.';
+
+  @override
+  String get enterpriseOsRootsEnabledAnnouncement =>
+      'OS enterprise root CAs enabled. TLS inspection warning active.';
+
+  @override
+  String get enterpriseOsRootsDisabledAnnouncement =>
+      'Strict WebPKI post-quantum transport restored.';
+
+  @override
+  String get generateQuantumSafePassphraseButton =>
+      'Generate 256-Bit Quantum-Safe Passphrase';
+
+  @override
+  String get generateQuantumSafePassphraseSemantic =>
+      'Generate a 256-bit cryptographically random quantum-safe vault passphrase';
+
+  @override
+  String get quantumSafePassphraseGeneratedAnnouncement =>
+      'Generated 256-bit quantum-safe passphrase (128-bit Grover post-quantum margin). Save a backup before connecting.';
+
+  @override
+  String pqMarginBelowThresholdLabel(int pqBits) {
+    return 'Post-Quantum Margin: ~$pqBits-bit Grover (< 80-bit — vulnerable to offline quantum search; use 256-bit generator)';
+  }
+
+  @override
+  String pqMarginModerateLabel(int pqBits) {
+    return 'Post-Quantum Margin: ~$pqBits-bit Grover (80–127-bit moderate margin; >= 128-bit recommended)';
+  }
+
+  @override
+  String pqMarginQuantumSafeLabel(int pqBits) {
+    return 'Post-Quantum Margin: >= $pqBits-bit Grover (Quantum-Safe 128-bit+ security)';
+  }
 }

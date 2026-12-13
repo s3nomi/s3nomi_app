@@ -2145,4 +2145,54 @@ class AppLocalizationsZh extends AppLocalizations {
   String openShareExpiresLabel(String expires) {
     return '过期时间：$expires';
   }
+
+  @override
+  String errorTlsPostQuantumDowngraded(String details) {
+    return '后量子 TLS 1.3 (X25519MLKEM768) 或 WebPKI 验证失败（$details）。网络代理、防火墙或不受信任的企业根证书可能正在拦截或降级 TLS。';
+  }
+
+  @override
+  String get enterpriseOsRootsSectionTitle => '传输安全与企业 TLS 根证书';
+
+  @override
+  String get allowEnterpriseOsRootsTitle => '信任操作系统企业根 CA（企业 / MDM 代理可选启用）';
+
+  @override
+  String get allowEnterpriseOsRootsSubtitle =>
+      '默认关闭：s3nomi.net 强制使用严格 WebPKI + TLS 1.3 X25519MLKEM768 后量子传输。仅在授权企业 TLS 审查代理后启用。';
+
+  @override
+  String get tlsInspectionActiveWarningBadge => 'TLS 审查已激活 — 后量子传输非端到端。';
+
+  @override
+  String get enterpriseOsRootsEnabledAnnouncement =>
+      '已启用操作系统企业根 CA，TLS 审查警告已激活。';
+
+  @override
+  String get enterpriseOsRootsDisabledAnnouncement => '已恢复严格的 WebPKI 后量子传输。';
+
+  @override
+  String get generateQuantumSafePassphraseButton => '生成 256 位抗量子安全通行短语';
+
+  @override
+  String get generateQuantumSafePassphraseSemantic => '生成 256 位密码学随机抗量子保险库通行短语';
+
+  @override
+  String get quantumSafePassphraseGeneratedAnnouncement =>
+      '已生成 256 位抗量子通行短语（128 位 Grover 后量子安全裕度）。连接前请保存备份。';
+
+  @override
+  String pqMarginBelowThresholdLabel(int pqBits) {
+    return '后量子裕度：~$pqBits 位 Grover（< 80 位 — 易受离线量子搜索攻击；请使用 256 位生成器）';
+  }
+
+  @override
+  String pqMarginModerateLabel(int pqBits) {
+    return '后量子裕度：~$pqBits 位 Grover（80–127 位中等裕度；建议 >= 128 位）';
+  }
+
+  @override
+  String pqMarginQuantumSafeLabel(int pqBits) {
+    return '后量子裕度：>= $pqBits 位 Grover（抗量子 128+ 位安全）';
+  }
 }

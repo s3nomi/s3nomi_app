@@ -4,9 +4,9 @@ use crate::s3_utils::ensure_endpoint_secure_transport;
 use crate::s3_utils::{
     normalize_bucket_name, normalize_etag, resolve_put_response_datamap, validate_bucket_name,
 };
-use reqwest::header::HeaderMap;
+use http::header::HeaderMap;
 #[cfg(any(target_arch = "wasm32", test))]
-use reqwest::header::{HeaderName, HeaderValue};
+use http::header::{HeaderName, HeaderValue};
 
 #[derive(Debug, Clone, Default)]
 pub struct S3ObjectRecord {
@@ -390,6 +390,37 @@ where
     }
 
     deserializer.deserialize_any(NonNegativeU64Visitor)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn collect_wasm_xhr_request_headers(
+    method: &str,
+    headers: &HeaderMap,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, value) in headers {
+        let k = name.as_str();
+        if k.eq_ignore_ascii_case("host")
+            || k.eq_ignore_ascii_case("content-length")
+            || k.eq_ignore_ascii_case("connection")
+        {
+            continue;
+        }
+        if let Ok(v) = value.to_str() {
+            out.push((k.to_string(), v.to_string()));
+        }
+    }
+    // Force browser HTTP cache revalidation on `GET` / `Range` requests via unsigned
+    // `cache-control: no-cache, no-store, max-age=0` (CORS-safelisted under Fetch/XHR when
+    // paired with `Cache-Control`, never injecting non-safelisted `pragma: no-cache` or
+    // un-signed cache-busting query params) (`37.1`).
+    if method.eq_ignore_ascii_case("GET") && !headers.contains_key("cache-control") {
+        out.push((
+            "cache-control".to_string(),
+            "no-cache, no-store, max-age=0".to_string(),
+        ));
+    }
+    out
 }
 
 #[cfg(any(target_arch = "wasm32", test))]

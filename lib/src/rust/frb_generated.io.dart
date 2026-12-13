@@ -334,6 +334,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  PassphrasePqMargin dco_decode_passphrase_pq_margin(dynamic raw);
+
+  @protected
+  PassphrasePqMarginTier dco_decode_passphrase_pq_margin_tier(dynamic raw);
+
+  @protected
   PassphraseRating dco_decode_passphrase_rating(dynamic raw);
 
   @protected
@@ -721,6 +727,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  PassphrasePqMargin sse_decode_passphrase_pq_margin(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PassphrasePqMarginTier sse_decode_passphrase_pq_margin_tier(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PassphraseRating sse_decode_passphrase_rating(SseDeserializer deserializer);
@@ -1200,6 +1216,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_passphrase_pq_margin(
+    PassphrasePqMargin self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_passphrase_pq_margin_tier(
+    PassphrasePqMarginTier self,
     SseSerializer serializer,
   );
 

@@ -44,7 +44,8 @@ class _MaterialShellState extends State<MaterialShell>
       showAdaptiveSettingsSheet(
         context: context,
         session: widget.session,
-        onThemeChanged: widget.onThemeChanged,
+        onThemeChanged: () =>
+            notifyShellThemeOrSecurityChanged(widget.onThemeChanged),
         onVaultLocked: handleShellVaultLocked,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         returnFocusNode: settingsButtonFocusNode,

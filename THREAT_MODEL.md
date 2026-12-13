@@ -19,7 +19,8 @@
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ Trust Zone 1: Local / Network Transport Boundary            │
-│  └─ HTTPS (or Loopback HTTP) AWS SigV4 Channel (No 3xx)     │
+│  └─ Hybrid PQ TLS 1.3 (X25519MLKEM768 / 0x11ec) + WebPKI    │
+│     (0 OS roots on *.s3nomi.net by default; Loopback HTTP)  │
 └──────────────────────────────┬──────────────────────────────┘
                                │ Network Boundary
                                ▼
@@ -41,9 +42,12 @@
 ## 2. STRIDE Threat Analysis
 
 ### 1. Spoofing
-- **Threat S1:** Attacker impersonates the S3nomi gateway, downgrades transport to cleartext HTTP, or redirects S3 requests to internal/metadata hosts.
-  - **Mitigation:** `ensure_endpoint_secure_transport()` enforces `https://` for all non-loopback endpoints before any socket, SigV4 header, or Argon2id derivation runs; `reqwest::redirect::Policy::none()` and WASM `validate_xhr_response_url()` block all HTTP `3xx` redirects; `resolve_and_verify_gateway_tenant()` + CSPRNG-salted `.s3nomi-vault-canary.v3` (`tenant_tag` + `key_tag`) detect gateway tenant mismatches.
+- **Threat S1:** Attacker impersonates the S3nomi gateway, downgrades transport to cleartext HTTP or classical-only TLS key exchange (Harvest-Now-Decrypt-Later / OS enterprise-CA MITM), or redirects S3 requests to internal/metadata hosts.
+  - **Mitigation:** `ensure_endpoint_secure_transport()` enforces `https://` for all non-loopback endpoints before any socket, SigV4 header, or Argon2id derivation runs; native HTTPS transport upgrades to `X25519MLKEM768` (`0x11ec`) hybrid post-quantum TLS 1.3 (`rustls` with `aws-lc-rs` `prefer-post-quantum`), strictly pinning `*.s3nomi.net` to TLS 1.3 + `X25519MLKEM768` + `webpki-roots` (`0` OS enterprise roots by default, rejecting classical/CA downgrades with `TlsPostQuantumDowngraded`, while explicit opt-in `allow_enterprise_os_roots` displays *"TLS Inspection Active — Post-Quantum Transport Not End-to-End"*); `reqwest::redirect::Policy::none()` and WASM `validate_xhr_response_url()` block all HTTP `3xx` redirects; `resolve_and_verify_gateway_tenant()` + CSPRNG-salted `.s3nomi-vault-canary.v3` (`tenant_tag` + `key_tag`) detect gateway tenant mismatches.
   - **DREAD Score:** 3.4 (Low).
+- **Threat S2 (Web-Vault Origin Trust Boundary):** Browser users loading `https://app.s3nomi.net` receive dynamic HTML/JS/WASM assets (`web/pkg/`, `web/pkg-oob/`) from the web origin at load time, unlike native `s3nomi_app` / `s3nomi-cli` binaries verified locally on disk.
+  - **Mitigation & Residual Scope:** `https://app.s3nomi.net` trusts web-origin assets served on initial load unless the user independently audits the deployed bundle out-of-band against `web-assets-manifest.json` / Autonomi `Pointer` (`s3nomi-cli audit-web`) or uses native `s3nomi_app` / `s3nomi-cli`.
+  - **DREAD Score:** 4.2 (Accepted Web-Origin Trust Boundary / Out-of-Band Audit Mitigation).
 
 ### 2. Tampering
 - **Threat T1:** Attacker modifies, reorders, truncates, or attempts a raw-ciphertext downgrade on stored ciphertext chunks in transit (on Autonomi P2P or gateway fallback), or mutates envelope header metadata.
@@ -65,9 +69,9 @@
 - **Threat I2:** Sensitive credentials (secret key, passphrase, derived vault key) exposed in logs, browser storage, or memory dumps.
   - **Mitigation:** Sensitive fields in `ConnectionConfig` and `LocalServerInfo` are redacted (`***REDACTED***`) in `Debug`; keys and buffers implement `zeroize::Zeroize` + explicit `lock_vault()` / `forget_credentials()`; Web `localStorage` never stores secrets (native OS Keychain persistence is strictly opt-in and never stores the cleartext passphrase).
   - **DREAD Score:** 2.2 (Low).
-- **Threat I3:** Cross-tenant dictionary precomputation and two-time pad key/nonce reuse attacks.
-  - **Mitigation:** Vault master keys are stretched via Argon2id v0x13 (`m = 64 MiB, t = 3, p = 1` across Native and WASM) salted with a domain-separated per-tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank tenants rejected), defeating global rainbow tables. Each object generates a fresh 16B CSPRNG salt (`b"s3nomi-v3-envelope-subkey:"` keyed BLAKE3 PRF) and 8B CSPRNG STREAM base nonce combined with `(chunk_index << 1) | is_final`.
-  - **DREAD Score:** 1.3 (Mitigated).
+- **Threat I3:** Cross-tenant dictionary precomputation, two-time pad key/nonce reuse, and quantum offline passphrase search (Grover's $\mathcal{O}(2^{H/2})$ algorithm).
+  - **Mitigation:** Vault master keys are stretched via Argon2id v0x13 (`m = 64 MiB, t = 3, p = 1` across Native and WASM) salted with a domain-separated per-tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank tenants rejected), defeating global rainbow tables. Each object generates a fresh 16B CSPRNG salt (`b"s3nomi-v3-envelope-subkey:"` keyed BLAKE3 PRF) and 8B CSPRNG STREAM base nonce combined with `(chunk_index << 1) | is_final`. Unstructured 256-bit symmetric cryptography (`S3N\x03` / `S3S\x01` / `S3G\x01` `ChaCha20-Poly1305` + `BLAKE3-256` + `self_encryption`) retains $\ge 128$-bit post-quantum confidentiality whenever the vault key carries $\ge 256$ bits of uniform source entropy (`generate_quantum_safe_passphrase` 52-char grouped Base32 CSPRNG generator + live non-blocking `estimate_passphrase_pq_bits` Grover guardrail).
+  - **DREAD Score:** 1.3 (Mitigated with $\ge 256$-bit source entropy).
 - **Threat I4:** Cleartext S3 metadata disclosure (`bucket`, `key`/filename, `tenant_id`, upload timestamps, and exact framed wire sizes `plaintext_len + 48`) to the S3nomi gateway operator.
   - **Mitigation & Residual Scope:** Standard S3 REST routing requires cleartext bucket names, object keys/paths, `tenant_id`, and content lengths over the HTTPS channel to Trust Zone 2 (`S3nomi Gateway`). `ConnectionView`, `UploadDialog`, and legal/security docs explicitly warn users never to place sensitive PII, ePHI, or confidential identifiers in bucket names, folder prefixes, or filenames, and to use opaque identifiers when metadata confidentiality is required.
   - **DREAD Score:** 4.6 (Accepted Protocol Boundary / User-Guided Mitigation).
@@ -90,8 +94,13 @@
 
 ---
 
-## 3. Residual Risks & Operational Recommendations
+## 3. Residual Risks, Post-Quantum Boundaries & Operational Recommendations
 
 1. **Cleartext S3 Metadata Hygiene:** Because S3 bucket names, object keys/folder paths, `tenant_id`, timestamps, and exact framed sizes (`plaintext_len + 48` for single-chunk objects) are visible to the S3nomi gateway in cleartext, never place patient names, ePHI, SSNs, or secret project codenames inside filenames or bucket names.
-2. **Remote TLS Certificate Hygiene:** All non-loopback gateways are enforced over `https://`; native clients trust host OS enterprise CA roots (`rustls-tls-native-roots`) alongside bundled WebPKI roots (`rustls-tls-webpki-roots`) and bypass proxies unconditionally on loopback endpoints, while operators should deploy valid CA-signed TLS certificates (and hardened CORS headers from `deploy/nginx/s3nomi.conf` or `deploy/caddy/Caddyfile` for Web clients).
-3. **Passphrase Entropy & Backup:** Select unique passphrases with $\ge 12$ characters mixing character classes (rated `Good` or `Strong` by `evaluate_passphrase_strength`) and back them up securely offline.
+2. **Remote TLS Certificate Hygiene & Enterprise Inspection:** All non-loopback gateways are enforced over `https://`; native clients negotiate `X25519MLKEM768` (`0x11ec`) hybrid post-quantum TLS 1.3 and pin `*.s3nomi.net` strictly to `webpki-roots` (`0` OS enterprise roots by default). Opting into `allow_enterprise_os_roots` disables `0x11ec` pinning and triggers a persistent warning (*"TLS Inspection Active — Post-Quantum Transport Not End-to-End"*). Loopback endpoints bypass proxies unconditionally, while operators should deploy valid CA-signed TLS certificates (and hardened CORS headers from `deploy/nginx/s3nomi.conf` or `deploy/caddy/Caddyfile` for Web clients).
+3. **Passphrase Entropy (Classical Argon2id vs. Grover Post-Quantum Margin) & Backup:** Classical offline brute-force resistance against captured `.s3nomi-vault-canary.v3` / `S3N\x03` envelopes relies on Argon2id (`64 MiB, t = 3, p = 1`) plus passphrase entropy (`~50–72+` classical bits for shorter mixed passphrases); however, under Grover's quadratic quantum search ($\mathcal{O}(2^{H/2})$), achieving an unconditional **$\ge 128$-bit post-quantum security margin** requires **$\ge 256$ bits of uniform classical source entropy**. Use the 1-click **`Generate 256-Bit Quantum-Safe Passphrase`** generator (`generate_quantum_safe_passphrase` in `rust/src/crypto_v3/entropy.rs`) or an equivalent $\ge 256$-bit secret, monitor the non-blocking Grover margin badge (`estimate_passphrase_pq_bits`), and back passphrases up securely offline.
+4. **Three External Post-Quantum Protocol Boundaries:**
+   - **WebPKI ACME X.509 CA Leaf/Chain Signatures:** Public WebPKI X.509 certificate chains still use classical ECDSA/RSA signatures today; Harvest-Now-Decrypt-Later (HNDL) confidentiality against passive recording is mitigated by ephemeral `X25519MLKEM768` TLS 1.3 key agreement plus client-side `S3N\x03` zero-knowledge AEAD, while active leaf-certificate spoofing requires breaking classical ECDSA/RSA online during a live session.
+   - **Gateway Arbitrum L2 Settlement Wallet (`secp256k1`):** Used solely by the gateway for Arbitrum L2 gas and ANT chunk-payment settlement; it never touches, wraps, or accesses client payload keys.
+   - **BYO-CSE External Pre-Encrypted Cipher Choice (`RawCiphertext`):** When uploading externally pre-encrypted objects via CLI/BYO-CSE (`RawCiphertext`), post-quantum resistance of the inner ciphertext depends on the user's chosen external cipher and key size (`s3nomi_app` verifies `H >= 7.9` / `ETag` integrity, not external cipher margins).
+5. **Web-Vault Origin Trust vs. Native Binaries:** Native `s3nomi_app` and `s3nomi-cli` execute locally verified binaries, whereas browser access via `https://app.s3nomi.net` trusts web-origin assets delivered at load time unless independently verified out-of-band against `web-assets-manifest.json` / Autonomi `Pointer` (`s3nomi-cli audit-web`).

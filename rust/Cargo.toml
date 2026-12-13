@@ -22,7 +22,7 @@ dirs = "7.0.0"
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+http = "1"
 url = "2.5.9"
 bytes = "1.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -38,6 +38,10 @@ ant-core = "0.14.0"
 self_encryption = "0.36.2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-no-provider", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
@@ -45,6 +49,8 @@ wasm-bindgen = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+rcgen = "0.14"
+rustls-pki-types = "1"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

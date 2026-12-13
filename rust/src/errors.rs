@@ -47,6 +47,8 @@ pub enum S3nomiErrorCode {
     ShareLinkExpiredOrRevoked,
     /// Sealed `S3S\x01` share capsule or `#fragment` token is malformed, oversized, or failed AEAD authentication (`35.1`).
     ShareCapsuleInvalid,
+    /// Strict WebPKI + TLS 1.3 `X25519MLKEM768` post-quantum verification failed (`37.1`).
+    TlsPostQuantumDowngraded,
     Internal,
 }
 
@@ -112,6 +114,7 @@ impl S3nomiErrorCode {
             Self::ShareRequiresStandaloneCommit => "shareRequiresStandaloneCommit",
             Self::ShareLinkExpiredOrRevoked => "shareLinkExpiredOrRevoked",
             Self::ShareCapsuleInvalid => "shareCapsuleInvalid",
+            Self::TlsPostQuantumDowngraded => "tlsPostQuantumDowngraded",
             Self::Internal => "internal",
         }
     }
@@ -291,6 +294,12 @@ impl S3nomiError {
         Self::new(S3nomiErrorCode::ShareCapsuleInvalid, message)
     }
 
+    /// Strict WebPKI + TLS 1.3 `X25519MLKEM768` verification failed or was downgraded (`37.1`).
+    #[inline]
+    pub fn tls_post_quantum_downgraded(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::TlsPostQuantumDowngraded, message)
+    }
+
     #[inline]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::Internal, message)
@@ -378,5 +387,16 @@ mod tests {
         let oversized = S3nomiError::internal("🔒".repeat(5_000));
         assert!(oversized.message.len() <= MAX_S3NOMI_ERROR_MESSAGE_BYTES);
         assert!(oversized.message.ends_with("..."));
+
+        let pq = S3nomiError::tls_post_quantum_downgraded(
+            "PeerIncompatible(NoKxGroupsInCommon)\x1b[31m",
+        );
+        assert_eq!(pq.code, S3nomiErrorCode::TlsPostQuantumDowngraded);
+        assert_eq!(pq.code.as_wire_tag(), "tlsPostQuantumDowngraded");
+        assert_eq!(pq.message, "PeerIncompatible(NoKxGroupsInCommon)");
+        assert_eq!(
+            pq.to_stream_wire_string(),
+            "[s3nomi:tlsPostQuantumDowngraded] PeerIncompatible(NoKxGroupsInCommon)"
+        );
     }
 }

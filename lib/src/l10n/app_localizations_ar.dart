@@ -2268,4 +2268,59 @@ class AppLocalizationsAr extends AppLocalizations {
   String openShareExpiresLabel(String expires) {
     return 'ينتهي في: $expires';
   }
+
+  @override
+  String errorTlsPostQuantumDowngraded(String details) {
+    return 'فشل التحقق من TLS 1.3 ما بعد الكمي (X25519MLKEM768) أو WebPKI ($details). قد يقوم وكيل شبكة أو جدار حماية أو شهادة جذر مؤسسية غير موثوقة باعتراض أو خفض مستوى TLS.';
+  }
+
+  @override
+  String get enterpriseOsRootsSectionTitle => 'أمان النقل وجذور TLS المؤسسية';
+
+  @override
+  String get allowEnterpriseOsRootsTitle =>
+      'الوثوق بشهادات الجذر المؤسسية للنظام (خيار وكيل الشركات / MDM)';
+
+  @override
+  String get allowEnterpriseOsRootsSubtitle =>
+      'معطل افتراضياً: يفرض s3nomi.net نقل WebPKI + TLS 1.3 X25519MLKEM768 الصارم لما بعد الكم. فعّله فقط خلف وكيل فحص TLS مؤسسي مصرح به.';
+
+  @override
+  String get tlsInspectionActiveWarningBadge =>
+      'فحص TLS نشط — النقل ما بعد الكمي ليس من طرف إلى طرف.';
+
+  @override
+  String get enterpriseOsRootsEnabledAnnouncement =>
+      'تم تفعيل شهادات الجذر المؤسسية للنظام. تحذير فحص TLS نشط.';
+
+  @override
+  String get enterpriseOsRootsDisabledAnnouncement =>
+      'تمت استعادة نقل WebPKI الصارم لما بعد الكم.';
+
+  @override
+  String get generateQuantumSafePassphraseButton =>
+      'توليد عبارة مرور آمنة كمياً بطول 256 بت';
+
+  @override
+  String get generateQuantumSafePassphraseSemantic =>
+      'توليد عبارة مرور عشوائية مشفرة بطول 256 بت مقاومة للحوسبة الكمية';
+
+  @override
+  String get quantumSafePassphraseGeneratedAnnouncement =>
+      'تم توليد عبارة مرور آمنة كمياً بطول 256 بت (هامش Grover بمقدار 128 بت). احفظ نسخة احتياطية قبل الاتصال.';
+
+  @override
+  String pqMarginBelowThresholdLabel(int pqBits) {
+    return 'هامش ما بعد الكم: ~$pqBits بت Grover (< 80 بت — عرضة للبحث الكمي؛ استخدم مولد 256 بت)';
+  }
+
+  @override
+  String pqMarginModerateLabel(int pqBits) {
+    return 'هامش ما بعد الكم: ~$pqBits بت Grover (هامش متوسط 80–127 بت؛ يُوصى بـ >= 128 بت)';
+  }
+
+  @override
+  String pqMarginQuantumSafeLabel(int pqBits) {
+    return 'هامش ما بعد الكم: >= $pqBits بت Grover (أمان كمي 128+ بت)';
+  }
 }

@@ -256,7 +256,7 @@ pub fn parse_share_link_url(
 
 fn classify_share_management_http_error(
     op_prefix: &str,
-    status: reqwest::StatusCode,
+    status: http::StatusCode,
     err_text: &str,
     treat_not_found_as_expired: bool,
 ) -> S3nomiError {

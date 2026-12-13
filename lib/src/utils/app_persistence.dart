@@ -282,6 +282,7 @@ class PersistedPreferenceSnapshot {
   final AppScreenLayoutPreference screenLayoutPref;
   final AppLanguagePreference languagePreference;
   final bool fastMode;
+  final bool allowEnterpriseOsRoots;
   final bool rememberCredentials;
   final bool rememberVaultKey;
 
@@ -295,6 +296,7 @@ class PersistedPreferenceSnapshot {
     required this.screenLayoutPref,
     this.languagePreference = AppLanguagePreference.system,
     required this.fastMode,
+    this.allowEnterpriseOsRoots = false,
     required this.rememberCredentials,
     required this.rememberVaultKey,
   });
@@ -356,6 +358,8 @@ class AppPersistenceService {
   static const String prefKeyScreenLayout = 's3nomi.pref.screen_layout';
   static const String prefKeyLanguage = 's3nomi.pref.language';
   static const String prefKeyFastMode = 's3nomi.pref.fast_mode';
+  static const String prefKeyAllowEnterpriseOsRoots =
+      's3nomi.ui.allow_enterprise_os_roots';
   static const String prefKeyRememberCredentials =
       's3nomi.pref.remember_credentials';
   static const String prefKeyRememberVaultKey =
@@ -549,6 +553,8 @@ class AppPersistenceService {
       AppLanguagePreference.system,
     );
     final fastMode = await _prefs.getBool(prefKeyFastMode) ?? true;
+    final allowEnterpriseOsRoots =
+        await _prefs.getBool(prefKeyAllowEnterpriseOsRoots) ?? false;
 
     final keychainSupported = isOsKeychainSupported();
     final readEpoch = _rememberPrefsEpoch;
@@ -574,6 +580,7 @@ class AppPersistenceService {
       screenLayoutPref: screenLayoutPref,
       languagePreference: languagePreference,
       fastMode: fastMode,
+      allowEnterpriseOsRoots: allowEnterpriseOsRoots,
       rememberCredentials: rememberCreds,
       rememberVaultKey: rememberVault,
     );
@@ -592,6 +599,7 @@ class AppPersistenceService {
     session.setScreenLayoutPreference(pref: snap.screenLayoutPref);
     session.setLanguagePreference(preference: snap.languagePreference);
     session.setFastMode(enabled: snap.fastMode);
+    session.setAllowEnterpriseOsRoots(allow: snap.allowEnterpriseOsRoots);
     session.updateConfig(
       config: ConnectionConfig(
         endpoint: snap.endpoint,
@@ -695,6 +703,7 @@ class AppPersistenceService {
           screenLayoutPref: snap.screenLayoutPref,
           languagePreference: snap.languagePreference,
           fastMode: snap.fastMode,
+          allowEnterpriseOsRoots: snap.allowEnterpriseOsRoots,
           rememberCredentials: effectiveCreds,
           rememberVaultKey: effectiveVault,
         );
@@ -887,6 +896,7 @@ class AppPersistenceService {
             screenLayoutPref: snap.screenLayoutPref,
             languagePreference: snap.languagePreference,
             fastMode: snap.fastMode,
+            allowEnterpriseOsRoots: snap.allowEnterpriseOsRoots,
             rememberCredentials: finalCredsInvalidated
                 ? false
                 : snap.rememberCredentials,
@@ -934,18 +944,25 @@ class AppPersistenceService {
   }
 
   Future<void> persistUiPreferencesFromSession(S3NomiSession session) async {
-    await _prefs.setString(prefKeyDesignSystem, session.getDesignSystem().name);
-    await _prefs.setString(prefKeyThemeMode, session.getThemeMode().name);
-    await _prefs.setString(prefKeyColorPreset, session.getColorPreset().name);
-    await _prefs.setString(
-      prefKeyScreenLayout,
-      session.getScreenLayoutPreference().name,
+    if (session.isDisposed) return;
+    final designSystemName = session.getDesignSystem().name;
+    final themeModeName = session.getThemeMode().name;
+    final colorPresetName = session.getColorPreset().name;
+    final screenLayoutName = session.getScreenLayoutPreference().name;
+    final languageName = session.getLanguagePreference().name;
+    final fastMode = session.isFastMode();
+    final allowEnterpriseOsRoots = session.allowEnterpriseOsRoots();
+
+    await _prefs.setString(prefKeyDesignSystem, designSystemName);
+    await _prefs.setString(prefKeyThemeMode, themeModeName);
+    await _prefs.setString(prefKeyColorPreset, colorPresetName);
+    await _prefs.setString(prefKeyScreenLayout, screenLayoutName);
+    await _prefs.setString(prefKeyLanguage, languageName);
+    await _prefs.setBool(prefKeyFastMode, fastMode);
+    await _prefs.setBool(
+      prefKeyAllowEnterpriseOsRoots,
+      allowEnterpriseOsRoots,
     );
-    await _prefs.setString(
-      prefKeyLanguage,
-      session.getLanguagePreference().name,
-    );
-    await _prefs.setBool(prefKeyFastMode, session.isFastMode());
   }
 
   Future<void> persistActiveBucket(String bucketName) async {

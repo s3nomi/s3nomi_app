@@ -460,4 +460,22 @@ abstract final class AppKeys {
   static const Key btnDownloadOpenedShare = Key('btn_download_opened_share');
   static const Key btnSaveAsOpenedShare = Key('btn_save_as_opened_share');
   static const Key bannerOpenedShareSuccess = Key('banner_opened_share_success');
+
+  // Post-Quantum Transport & Grover Passphrase Guardrails (`37.1`, `37.2`)
+  static const Key settingsAllowEnterpriseOsRootsToggle = Key(
+    'settings_allow_enterprise_os_roots_toggle',
+  );
+  static const Key badgeTlsInspectionActiveWarning = Key(
+    'badge_tls_inspection_active_warning',
+  );
+  static const Key bannerShellTlsInspectionActive = Key(
+    'banner_shell_tls_inspection_active',
+  );
+  static const Key btnGenerateQuantumSafePassphrase = Key(
+    'btn_generate_quantum_safe_passphrase',
+  );
+  static const Key badgePassphrasePqMargin = Key('badge_passphrase_pq_margin');
+  static const Key btnCopyGeneratedPassphrase = Key(
+    'btn_copy_generated_passphrase',
+  );
 }

@@ -10,6 +10,7 @@ pub struct UiPreferences {
     theme_mode: AppThemeMode,
     color_preset: AppColorPreset,
     screen_layout_pref: AppScreenLayoutPreference,
+    allow_enterprise_os_roots: bool,
 }
 
 impl Default for UiPreferences {
@@ -25,6 +26,7 @@ impl UiPreferences {
             theme_mode: AppThemeMode::System,
             color_preset: AppColorPreset::OceanBlue,
             screen_layout_pref: AppScreenLayoutPreference::Auto,
+            allow_enterprise_os_roots: false,
         }
     }
 
@@ -62,6 +64,14 @@ impl UiPreferences {
 
     pub fn set_screen_layout_preference(&mut self, pref: AppScreenLayoutPreference) {
         self.screen_layout_pref = pref;
+    }
+
+    pub const fn allow_enterprise_os_roots(&self) -> bool {
+        self.allow_enterprise_os_roots
+    }
+
+    pub fn set_allow_enterprise_os_roots(&mut self, allow: bool) {
+        self.allow_enterprise_os_roots = allow;
     }
 
     pub fn resolve_screen_layout(&self, width_dp: f64) -> AppScreenMode {

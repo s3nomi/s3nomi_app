@@ -57,6 +57,7 @@ class _SettingsViewState extends State<SettingsView> {
   late AppScreenLayoutPreference _currentLayoutPref;
   late AppLanguagePreference _currentLanguagePref;
   late bool _currentFastMode;
+  late bool _allowEnterpriseOsRoots;
   final TextEditingController _customOobSeedsController =
       TextEditingController();
   int _sessionEpoch = 0;
@@ -81,6 +82,9 @@ class _SettingsViewState extends State<SettingsView> {
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
     _currentLanguagePref = widget.session.getLanguagePreference();
     _currentFastMode = widget.session.isFastMode();
+    _allowEnterpriseOsRoots = widget.session.isDisposed
+        ? false
+        : widget.session.allowEnterpriseOsRoots();
     try {
       _customOobSeedsController.text = widget.session
           .getCustomOobBootstrapSeeds()
@@ -107,6 +111,12 @@ class _SettingsViewState extends State<SettingsView> {
       final latestLang = widget.session.getLanguagePreference();
       if (_currentLanguagePref != latestLang) {
         _currentLanguagePref = latestLang;
+      }
+      final latestEnterpriseRoots = widget.session.isDisposed
+          ? false
+          : widget.session.allowEnterpriseOsRoots();
+      if (_allowEnterpriseOsRoots != latestEnterpriseRoots) {
+        _allowEnterpriseOsRoots = latestEnterpriseRoots;
       }
     }
   }
@@ -168,6 +178,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   void _selectSystem(AppDesignSystem system) {
+    if (widget.session.isDisposed) return;
     final l10n = context.l10n;
     setState(() {
       _currentPref = system;
@@ -193,6 +204,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   void _selectThemeMode(AppThemeMode mode) {
+    if (widget.session.isDisposed) return;
     final l10n = context.l10n;
     setState(() {
       _currentThemeMode = mode;
@@ -213,6 +225,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   void _selectColorPreset(AppColorPreset preset) {
+    if (widget.session.isDisposed) return;
     final l10n = context.l10n;
     setState(() {
       _currentColorPreset = preset;
@@ -235,6 +248,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   void _selectLayoutPref(AppScreenLayoutPreference pref) {
+    if (widget.session.isDisposed) return;
     final l10n = context.l10n;
     setState(() {
       _currentLayoutPref = pref;
@@ -255,6 +269,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   void _selectLanguage(AppLanguagePreference pref) {
+    if (widget.session.isDisposed) return;
     setState(() {
       _currentLanguagePref = pref;
     });
@@ -284,6 +299,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   void _toggleFastMode(bool enabled) {
+    if (widget.session.isDisposed) return;
     final l10n = context.l10n;
     setState(() {
       _currentFastMode = enabled;
@@ -299,6 +315,27 @@ class _SettingsViewState extends State<SettingsView> {
       enabled
           ? l10n.fastModeEnabledAnnouncement
           : l10n.syncModeEnabledAnnouncement,
+    );
+    widget.onThemeChanged?.call();
+  }
+
+  void _toggleAllowEnterpriseOsRoots(bool allow) {
+    if (widget.session.isDisposed) return;
+    final l10n = context.l10n;
+    setState(() {
+      _allowEnterpriseOsRoots = allow;
+    });
+    widget.session.setAllowEnterpriseOsRoots(allow: allow);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(
+        widget.session,
+      ),
+    );
+    AppAccessibility.announce(
+      context,
+      allow
+          ? l10n.enterpriseOsRootsEnabledAnnouncement
+          : l10n.enterpriseOsRootsDisabledAnnouncement,
     );
     widget.onThemeChanged?.call();
   }
@@ -667,6 +704,7 @@ class _SettingsViewState extends State<SettingsView> {
               const SizedBox(height: 24),
               SettingsVaultSecuritySection(
                 currentFastMode: _currentFastMode,
+                allowEnterpriseOsRoots: _allowEnterpriseOsRoots,
                 hasVaultKey:
                     !widget.session.isDisposed && widget.session.hasVaultKey(),
                 canExportSealedManifest:
@@ -681,6 +719,7 @@ class _SettingsViewState extends State<SettingsView> {
                 isExportingManifest: _isExportingManifest,
                 customBootstrapController: _customOobSeedsController,
                 onFastModeChanged: _toggleFastMode,
+                onAllowEnterpriseOsRootsChanged: _toggleAllowEnterpriseOsRoots,
                 onLockVault: _handleSettingsLockVault,
                 onForgetCredentials: _handleSettingsForgetCredentials,
                 onExportSealedManifest: () => unawaited(

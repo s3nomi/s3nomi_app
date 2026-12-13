@@ -554,6 +554,12 @@ impl S3HttpClient {
                     }
                 }
                 Err(e) => {
+                    if let Some(sec_err) = super::retry::extract_transport_security_error_for_endpoint(
+                        &e,
+                        self.is_strict_pq_transport(),
+                    ) {
+                        return Err(sec_err);
+                    }
                     if attempt == 2 {
                         return Err(S3nomiError::internal(format!(
                             "S3 AbortMultipartUpload failed: {e}"
@@ -612,7 +618,6 @@ impl S3HttpClient {
                     &path,
                     &range_val,
                     quoted_if_match.as_deref(),
-                    !cfg!(target_arch = "wasm32"),
                 );
                 client
                     .get(&url)

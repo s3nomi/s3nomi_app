@@ -852,8 +852,8 @@ fn test_s3_client_new_trims_whitespace_and_xml_strips_leading_slashes() {
     let clean_headers =
         clean_client.sign_request("GET", "/bucket/key", "", &[], b"", Some(fixed_dt));
     assert_eq!(
-        headers.get(reqwest::header::AUTHORIZATION).unwrap(),
-        clean_headers.get(reqwest::header::AUTHORIZATION).unwrap()
+        headers.get(http::header::AUTHORIZATION).unwrap(),
+        clean_headers.get(http::header::AUTHORIZATION).unwrap()
     );
 
     let xml = r#"<ListBucketResult>
@@ -1407,12 +1407,12 @@ fn test_sign_request_has_no_backdoor_header_for_wrong_secret_key() {
         "sign_request must never emit backdoor x-s3nomi-bad-sig header"
     );
     let auth_wrong = headers_wrong
-        .get(reqwest::header::AUTHORIZATION)
+        .get(http::header::AUTHORIZATION)
         .unwrap()
         .to_str()
         .unwrap();
     let auth_right = headers_right
-        .get(reqwest::header::AUTHORIZATION)
+        .get(http::header::AUTHORIZATION)
         .unwrap()
         .to_str()
         .unwrap();
@@ -1805,8 +1805,8 @@ fn test_sigv4_host_header_lowercasing_matches_normalized_url() {
     let headers_lower =
         client_lower.sign_request("GET", "/bucket-1", "list-type=2", &[], b"", Some(fixed_now));
     assert_eq!(
-        headers_mixed.get(reqwest::header::AUTHORIZATION),
-        headers_lower.get(reqwest::header::AUTHORIZATION),
+        headers_mixed.get(http::header::AUTHORIZATION),
+        headers_lower.get(http::header::AUTHORIZATION),
         "SigV4 canonical host header must be lowercased so mixed-case endpoint hostnames match normalized Host header"
     );
 }
@@ -2022,7 +2022,7 @@ fn test_get_object_range_200_ok_fallback_multichunk_fallible_slice() {
 
 #[test]
 fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
-    use reqwest::header::{HeaderMap, HeaderValue};
+    use http::header::{HeaderMap, HeaderValue};
 
     // 1. Missing Content-Range on 206 Partial Content fails explicitly when CORS-sensitive (wasm32)
     let empty_headers = HeaderMap::new();
@@ -2102,33 +2102,71 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
         None
     ));
 
-    // 6. wasm32 Range header construction keeps `range` and `if-match` unsigned so browser
-    //    `206 Partial Content` sparse-cache clamping (`bytes=0-8388655` -> `bytes=0-71`) never
-    //    corrupts SigV4 `SignedHeaders` (`29.29`), while native still signs both headers.
-    let wasm_hdrs = client.build_range_request_headers(
-        "/b1/alpha.txt",
-        "bytes=0-8388655",
-        Some("\"etag-alpha\""),
-        false,
-    );
-    let wasm_auth = wasm_hdrs.get("authorization").unwrap().to_str().unwrap();
+    // 6. Both wasm32 and native Range requests sign `range` and optional `if-match` inside
+    //    SigV4 `SignedHeaders` (`37.1`), and wasm32 XHR never injects `pragma: no-cache` or
+    //    un-signed cache-busting query params.
+    let range_if_match_hdrs =
+        client.build_range_request_headers("/b1/alpha.txt", "bytes=0-8388655", Some("\"etag-alpha\""));
+    let auth_with_if_match = range_if_match_hdrs
+        .get(http::header::AUTHORIZATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
     assert!(
-        wasm_auth.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date,"),
-        "wasm32 SignedHeaders must exclude transport range/if-match: {wasm_auth}"
+        auth_with_if_match
+            .contains("SignedHeaders=host;if-match;range;x-amz-content-sha256;x-amz-date,"),
+        "SignedHeaders must sign if-match and range on both wasm32 and native: {auth_with_if_match}"
     );
-    assert_eq!(wasm_hdrs.get("range").unwrap(), "bytes=0-8388655");
-    assert_eq!(wasm_hdrs.get("if-match").unwrap(), "\"etag-alpha\"");
+    assert_eq!(range_if_match_hdrs.get("range").unwrap(), "bytes=0-8388655");
+    assert_eq!(
+        range_if_match_hdrs.get("if-match").unwrap(),
+        "\"etag-alpha\""
+    );
 
-    let native_hdrs = client.build_range_request_headers(
-        "/b1/alpha.txt",
-        "bytes=0-8388655",
-        Some("\"etag-alpha\""),
-        true,
-    );
-    let native_auth = native_hdrs.get("authorization").unwrap().to_str().unwrap();
+    let range_only_hdrs =
+        client.build_range_request_headers("/b1/alpha.txt", "bytes=64-127", None);
+    let auth_range_only = range_only_hdrs
+        .get(http::header::AUTHORIZATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
     assert!(
-        native_auth.contains("SignedHeaders=host;if-match;range;x-amz-content-sha256;x-amz-date,"),
-        "native SignedHeaders must sign if-match and range: {native_auth}"
+        auth_range_only.contains("SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,"),
+        "SignedHeaders must sign range when if-match is absent: {auth_range_only}"
+    );
+    assert_eq!(range_only_hdrs.get("range").unwrap(), "bytes=64-127");
+    assert!(range_only_hdrs.get("if-match").is_none());
+
+    let xhr_get_headers =
+        crate::s3_client::types::collect_wasm_xhr_request_headers("GET", &range_if_match_hdrs);
+    assert!(
+        !xhr_get_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("pragma")),
+        "wasm32 XHR must never inject non-CORS-safelisted pragma header: {xhr_get_headers:?}"
+    );
+    assert!(
+        xhr_get_headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("cache-control") && v == "no-cache, no-store, max-age=0"
+        }),
+        "wasm32 GET must include unsigned cache-control revalidation header: {xhr_get_headers:?}"
+    );
+    assert!(
+        xhr_get_headers
+            .iter()
+            .any(|(k, v)| k == "range" && v == "bytes=0-8388655")
+            && xhr_get_headers
+                .iter()
+                .any(|(k, v)| k == "if-match" && v == "\"etag-alpha\""),
+        "wasm32 XHR must preserve signed range and if-match headers: {xhr_get_headers:?}"
+    );
+    let xhr_put_headers =
+        crate::s3_client::types::collect_wasm_xhr_request_headers("PUT", &range_if_match_hdrs);
+    assert!(
+        !xhr_put_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("pragma") || k.eq_ignore_ascii_case("cache-control")),
+        "wasm32 PUT must not inject GET cache headers: {xhr_put_headers:?}"
     );
 }
 
@@ -2322,20 +2360,20 @@ fn test_parse_s3_error_xml_structured_codes_and_root_depth_guards() {
         S3nomiErrorCode::ClockSkewed
     );
     let skewed_err =
-        S3HttpClient::classify_s3_http_error("ListObjectsV2", reqwest::StatusCode::FORBIDDEN,
+        S3HttpClient::classify_s3_http_error("ListObjectsV2", http::StatusCode::FORBIDDEN,
             "<Error><Code>RequestTimeTooSkewed</Code><Message>The difference between the request time and the current time is too large.</Message></Error>");
     assert_eq!(skewed_err.code, S3nomiErrorCode::ClockSkewed);
     // Non-XML 403 body mentioning the token still classifies as clock skew (`32.10`).
     let skewed_plain = S3HttpClient::classify_s3_http_error(
         "PutObject",
-        reqwest::StatusCode::FORBIDDEN,
+        http::StatusCode::FORBIDDEN,
         "RequestTimeTooSkewed: clock skew exceeds 15 minutes",
     );
     assert_eq!(skewed_plain.code, S3nomiErrorCode::ClockSkewed);
     // Plain 403 without the token stays AuthFailed.
     let auth_plain = S3HttpClient::classify_s3_http_error(
         "PutObject",
-        reqwest::StatusCode::FORBIDDEN,
+        http::StatusCode::FORBIDDEN,
         "SignatureDoesNotMatch",
     );
     assert_eq!(auth_plain.code, S3nomiErrorCode::AuthFailed);
@@ -2727,7 +2765,7 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
     use crate::errors::{S3nomiError, S3nomiErrorCode};
     use crate::s3_client::types::parse_s3nomi_commit_headers;
     use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
-    use reqwest::header::{HeaderMap, HeaderValue};
+    use http::header::{HeaderMap, HeaderValue};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -3348,13 +3386,13 @@ fn test_s3_client_loopback_bypasses_http_proxy_without_no_proxy() {
 
     // Confirm proxy env vars are active for non-loopback URLs while NO_PROXY is unset
     assert_eq!(
-        resolve_proxy_for_url(&reqwest::Url::parse("http://example.com/").unwrap()).as_deref(),
+        resolve_proxy_for_url(&url::Url::parse("http://example.com/").unwrap()).as_deref(),
         Some(trap_proxy_url.as_str())
     );
 
     let srv = TestS3Server::start();
     let ip_ep = srv.endpoint();
-    let port = reqwest::Url::parse(&ip_ep).unwrap().port().unwrap();
+    let port = url::Url::parse(&ip_ep).unwrap().port().unwrap();
     let localhost_ep = format!("http://localhost:{port}");
 
     // 1. 127.0.0.1 requests bypass trap proxy even with NO_PROXY unset
@@ -3418,7 +3456,7 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     ]);
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://example.com/bucket/key").unwrap(),
+            &url::Url::parse("https://example.com/bucket/key").unwrap(),
             &corp_env
         )
         .as_deref(),
@@ -3426,7 +3464,7 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("http://example.com/bucket/key").unwrap(),
+            &url::Url::parse("http://example.com/bucket/key").unwrap(),
             &corp_env
         )
         .as_deref(),
@@ -3434,7 +3472,7 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("http://localhost.attacker.com/").unwrap(),
+            &url::Url::parse("http://localhost.attacker.com/").unwrap(),
             &corp_env
         )
         .as_deref(),
@@ -3456,7 +3494,7 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
         "http://sub.localhost:9120/",
     ] {
         assert_eq!(
-            resolve_proxy_for_url_with(&reqwest::Url::parse(loopback_url).unwrap(), &corp_env),
+            resolve_proxy_for_url_with(&url::Url::parse(loopback_url).unwrap(), &corp_env),
             None,
             "expected None proxy for loopback URL {loopback_url}"
         );
@@ -3466,7 +3504,7 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     let all_proxy_env = env_lookup(&[("all_proxy", "socks5://socks.corp:1080")]);
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://example.com/").unwrap(),
+            &url::Url::parse("https://example.com/").unwrap(),
             &all_proxy_env
         )
         .as_deref(),
@@ -3474,7 +3512,7 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("http://127.0.1.1:8080/").unwrap(),
+            &url::Url::parse("http://127.0.1.1:8080/").unwrap(),
             &all_proxy_env
         ),
         None
@@ -3490,21 +3528,21 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     ]);
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://example.com/").unwrap(),
+            &url::Url::parse("https://example.com/").unwrap(),
             &no_proxy_env
         ),
         None
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://sub.example.com/").unwrap(),
+            &url::Url::parse("https://sub.example.com/").unwrap(),
             &no_proxy_env
         ),
         None
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://notexample.com/").unwrap(),
+            &url::Url::parse("https://notexample.com/").unwrap(),
             &no_proxy_env
         )
         .as_deref(),
@@ -3512,28 +3550,28 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://gw.internal.net/").unwrap(),
+            &url::Url::parse("https://gw.internal.net/").unwrap(),
             &no_proxy_env
         ),
         None
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://10.20.30.40/").unwrap(),
+            &url::Url::parse("https://10.20.30.40/").unwrap(),
             &no_proxy_env
         ),
         None
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://192.168.1.42/").unwrap(),
+            &url::Url::parse("https://192.168.1.42/").unwrap(),
             &no_proxy_env
         ),
         None
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://192.168.1.43/").unwrap(),
+            &url::Url::parse("https://192.168.1.43/").unwrap(),
             &no_proxy_env
         )
         .as_deref(),
@@ -3541,14 +3579,14 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://custom.tld:8443/").unwrap(),
+            &url::Url::parse("https://custom.tld:8443/").unwrap(),
             &no_proxy_env
         ),
         None
     );
     assert_eq!(
         resolve_proxy_for_url_with(
-            &reqwest::Url::parse("https://custom.tld:9443/").unwrap(),
+            &url::Url::parse("https://custom.tld:9443/").unwrap(),
             &no_proxy_env
         )
         .as_deref(),
@@ -3559,16 +3597,16 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     let _env_guard = ProxyEnvGuard::acquire_cleared();
     std::env::set_var("HTTPS_PROXY", "http://env-proxy.corp:3128");
     assert_eq!(
-        resolve_proxy_for_url(&reqwest::Url::parse("https://example.com/").unwrap()).as_deref(),
+        resolve_proxy_for_url(&url::Url::parse("https://example.com/").unwrap()).as_deref(),
         Some("http://env-proxy.corp:3128")
     );
     std::env::set_var("NO_PROXY", "example.com");
     assert_eq!(
-        resolve_proxy_for_url(&reqwest::Url::parse("https://example.com/").unwrap()),
+        resolve_proxy_for_url(&url::Url::parse("https://example.com/").unwrap()),
         None
     );
     assert_eq!(
-        resolve_proxy_for_url(&reqwest::Url::parse("http://127.0.1.1:8080/").unwrap()),
+        resolve_proxy_for_url(&url::Url::parse("http://127.0.1.1:8080/").unwrap()),
         None
     );
 }
@@ -3750,7 +3788,7 @@ fn test_declared_length_above_target_ceilings_fail_fast_with_object_too_large_fo
 #[test]
 fn test_wire_completeness_checkable_only_for_identity_encoding() {
     use crate::s3_client::retry::wire_completeness_checkable;
-    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    use http::header::{HeaderMap, HeaderName, HeaderValue};
 
     // Wire-vs-decoded sign-trichotomy (`32.1`): the lower-bound `D < M` completeness guard is
     // only sound when the transport does NOT transparently decompress the body.
@@ -4217,7 +4255,7 @@ fn test_classify_non_xml_request_time_too_skewed_includes_http_400() {
     for status in [400u16, 401, 403] {
         let err = S3HttpClient::classify_s3_http_error(
             "S3 Test",
-            reqwest::StatusCode::from_u16(status).unwrap(),
+            http::StatusCode::from_u16(status).unwrap(),
             "RequestTimeTooSkewed: clock offset exceeds tolerance",
         );
         assert_eq!(
@@ -4229,7 +4267,7 @@ fn test_classify_non_xml_request_time_too_skewed_includes_http_400() {
 
     let plain_400 = S3HttpClient::classify_s3_http_error(
         "S3 Test",
-        reqwest::StatusCode::BAD_REQUEST,
+        http::StatusCode::BAD_REQUEST,
         "Bad Request: malformed body",
     );
     assert_eq!(plain_400.code, S3nomiErrorCode::Internal);
@@ -4839,4 +4877,377 @@ mod s3_client_proptests {
             check_clean(&direct.message)?;
         }
     }
+}
+
+#[test]
+fn test_get_object_range_sends_signed_range_if_match_and_zero_cachebust_query() {
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    let payload = b"0123456789abcdef".to_vec();
+    let srv = TestS3Server::from_responses([MockHttpResponse::status(206)
+        .with_header("Content-Range", "bytes 0-7/16")
+        .with_header("ETag", "\"etag-fixed-37\"")
+        .with_body(payload[..8].to_vec())]);
+
+    let cli = S3HttpClient::new(srv.endpoint(), "AK_RANGE".into(), "SK_RANGE".into());
+    let res = cli
+        .get_object_range("my-bucket", "file.bin", 0, 7, Some("\"etag-fixed-37\""))
+        .expect("range GET should succeed");
+    assert_eq!(res.bytes, &payload[..8]);
+
+    let recorded = srv.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].path, "/my-bucket/file.bin");
+    assert!(
+        recorded[0].query.is_empty(),
+        "GET Range must never append cache-busting query params: {}",
+        recorded[0].query
+    );
+    let auth = recorded[0].header("authorization").unwrap();
+    assert!(
+        auth.contains("SignedHeaders=host;if-match;range;x-amz-content-sha256;x-amz-date,"),
+        "wire SigV4 Authorization must sign if-match and range: {auth}"
+    );
+    assert!(
+        recorded[0].header("pragma").is_none(),
+        "Range request must never send pragma header"
+    );
+}
+
+#[test]
+fn test_is_strict_s3nomi_official_endpoint_boundaries() {
+    assert!(is_strict_s3nomi_official_endpoint("https://s3nomi.net"));
+    assert!(is_strict_s3nomi_official_endpoint("https://s3.s3nomi.net"));
+    assert!(is_strict_s3nomi_official_endpoint(
+        "https://RELEASES.S3NOMI.NET.:8443/v1"
+    ));
+    assert!(is_strict_s3nomi_official_endpoint("https://s3nomi.net./"));
+    assert!(!is_strict_s3nomi_official_endpoint(
+        "https://evil-s3nomi.net"
+    ));
+    assert!(!is_strict_s3nomi_official_endpoint(
+        "https://s3nomi.net.evil.com"
+    ));
+    assert!(!is_strict_s3nomi_official_endpoint("https://.s3nomi.net"));
+    assert!(!is_strict_s3nomi_official_endpoint("https://127.0.0.1:9000"));
+    assert!(!is_strict_s3nomi_official_endpoint("https://[::1]:9000"));
+    assert!(!is_strict_s3nomi_official_endpoint("not-a-valid-url"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_native_strict_pq_x25519mlkem768_handshake_downgrade_and_enterprise_ca_gates() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::control_plane::fetch_public_share_capsule_with_client;
+    use crate::s3_client::retry::extract_transport_security_error_for_endpoint;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct EphemeralTlsServer {
+        addr: std::net::SocketAddr,
+        stop: Arc<AtomicBool>,
+        accepted: Arc<AtomicUsize>,
+        handshake_failures: Arc<AtomicUsize>,
+        negotiated_groups: Arc<Mutex<Vec<Option<u16>>>>,
+        negotiated_alpns: Arc<Mutex<Vec<Option<Vec<u8>>>>>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl EphemeralTlsServer {
+        fn start(server_config: Arc<rustls::ServerConfig>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let handshake_failures = Arc::new(AtomicUsize::new(0));
+            let negotiated_groups = Arc::new(Mutex::new(Vec::new()));
+            let negotiated_alpns = Arc::new(Mutex::new(Vec::new()));
+
+            let stop_c = Arc::clone(&stop);
+            let accepted_c = Arc::clone(&accepted);
+            let failures_c = Arc::clone(&handshake_failures);
+            let groups_c = Arc::clone(&negotiated_groups);
+            let alpns_c = Arc::clone(&negotiated_alpns);
+
+            let handle = std::thread::spawn(move || {
+                while !stop_c.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut tcp, _)) => {
+                            accepted_c.fetch_add(1, Ordering::SeqCst);
+                            let _ = tcp.set_nonblocking(false);
+                            let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                            let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+                            let mut conn =
+                                rustls::ServerConnection::new(Arc::clone(&server_config)).unwrap();
+                            let mut handshake_ok = false;
+                            {
+                                let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
+                                let mut req_buf = Vec::new();
+                                let mut tmp = [0u8; 1024];
+                                loop {
+                                    match tls.read(&mut tmp) {
+                                        Ok(0) => break,
+                                        Ok(n) => {
+                                            req_buf.extend_from_slice(&tmp[..n]);
+                                            handshake_ok = true;
+                                            if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                                break;
+                                            }
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
+                                if handshake_ok {
+                                    let group = tls
+                                        .conn
+                                        .negotiated_key_exchange_group()
+                                        .map(|g| u16::from(g.name()));
+                                    let alpn = tls.conn.alpn_protocol().map(|a| a.to_vec());
+                                    groups_c.lock().unwrap().push(group);
+                                    alpns_c.lock().unwrap().push(alpn);
+
+                                    let body = b"<ListAllMyBucketsResult></ListAllMyBucketsResult>";
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        body.len()
+                                    );
+                                    let _ = tls.write_all(resp.as_bytes());
+                                    let _ = tls.write_all(body);
+                                    let _ = tls.flush();
+                                }
+                            }
+                            if !handshake_ok {
+                                failures_c.fetch_add(1, Ordering::SeqCst);
+                                continue;
+                            }
+                            conn.send_close_notify();
+                            let _ = conn.write_tls(&mut tcp);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            Self {
+                addr,
+                stop,
+                accepted,
+                handshake_failures,
+                negotiated_groups,
+                negotiated_alpns,
+                handle: Some(handle),
+            }
+        }
+
+        fn endpoint(&self) -> String {
+            format!("https://127.0.0.1:{}", self.addr.port())
+        }
+    }
+
+    impl Drop for EphemeralTlsServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    // Build an isolated enterprise/test CA and leaf certificate for 127.0.0.1 / s3.s3nomi.net.
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca_der = ca_cert.der().clone();
+    let ca_issuer = rcgen::Issuer::new(ca_params, ca_key);
+
+    let leaf_params = rcgen::CertificateParams::new(vec![
+        "127.0.0.1".to_string(),
+        "localhost".to_string(),
+        "s3.s3nomi.net".to_string(),
+    ])
+    .unwrap();
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_issuer).unwrap();
+    let cert_chain = vec![leaf_cert.der().clone(), ca_der.clone()];
+    let leaf_key_der =
+        rustls::pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
+            leaf_key.serialize_der(),
+        ));
+
+    let mut trusted_roots = rustls::RootCertStore::empty();
+    trusted_roots.add(ca_der.clone()).unwrap();
+
+    // 1. Strict TLS 1.3 + X25519MLKEM768 server round-trip verifies `0x11ec` and ALPN `http/1.1`
+    let mut pq_provider = rustls::crypto::aws_lc_rs::default_provider();
+    pq_provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    let mut pq_server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(pq_provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(cert_chain.clone(), leaf_key_der.clone_key())
+        .unwrap();
+    pq_server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let pq_srv = EphemeralTlsServer::start(Arc::new(pq_server_cfg));
+
+    let strict_client_with_test_ca =
+        build_strict_s3nomi_pq_client_with_roots(trusted_roots.clone()).unwrap();
+    let mut strict_s3_cli = S3HttpClient::new(pq_srv.endpoint(), "ak".into(), "sk".into());
+    strict_s3_cli.custom_client_override = Some(strict_client_with_test_ca.clone());
+    strict_s3_cli.strict_pq_override = Some(true);
+    let buckets = strict_s3_cli
+        .list_buckets()
+        .expect("TLS 1.3 X25519MLKEM768 round-trip must succeed");
+    assert!(buckets.is_empty());
+    assert_eq!(
+        *pq_srv.negotiated_groups.lock().unwrap(),
+        vec![Some(0x11ec)],
+        "ServerConnection::negotiated_key_exchange_group() must report X25519MLKEM768 (0x11ec)"
+    );
+    assert_eq!(
+        *pq_srv.negotiated_alpns.lock().unwrap(),
+        vec![Some(b"http/1.1".to_vec())],
+        "use_preconfigured_tls client must advertise ALPN http/1.1"
+    );
+
+    // 2a. Classical-only X25519 TLS 1.3 server downgrade is rejected immediately as TlsPostQuantumDowngraded
+    let mut classical_provider = rustls::crypto::aws_lc_rs::default_provider();
+    classical_provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+    let mut classical_server_cfg =
+        rustls::ServerConfig::builder_with_provider(Arc::new(classical_provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(cert_chain.clone(), leaf_key_der.clone_key())
+            .unwrap();
+    classical_server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let classical_srv = EphemeralTlsServer::start(Arc::new(classical_server_cfg));
+
+    let mut classical_cli = S3HttpClient::new(classical_srv.endpoint(), "ak".into(), "sk".into());
+    classical_cli.custom_client_override = Some(strict_client_with_test_ca.clone());
+    classical_cli.strict_pq_override = Some(true);
+    let classical_err = classical_cli
+        .list_buckets()
+        .expect_err("classical X25519-only server must be rejected in strict PQ mode");
+    assert_eq!(
+        classical_err.code,
+        S3nomiErrorCode::TlsPostQuantumDowngraded,
+        "unexpected error: {classical_err:?}"
+    );
+    assert_eq!(
+        classical_srv.accepted.load(Ordering::SeqCst),
+        1,
+        "TlsPostQuantumDowngraded must fail closed on attempt 1 without futile retries"
+    );
+    assert_eq!(classical_srv.handshake_failures.load(Ordering::SeqCst), 1);
+
+    // 2b. TLS 1.2-only server downgrade is rejected immediately as TlsPostQuantumDowngraded
+    let tls12_provider = rustls::crypto::aws_lc_rs::default_provider();
+    let mut tls12_server_cfg =
+        rustls::ServerConfig::builder_with_provider(Arc::new(tls12_provider))
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(cert_chain.clone(), leaf_key_der.clone_key())
+            .unwrap();
+    tls12_server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let tls12_srv = EphemeralTlsServer::start(Arc::new(tls12_server_cfg));
+
+    let mut tls12_cli = S3HttpClient::new(tls12_srv.endpoint(), "ak".into(), "sk".into());
+    tls12_cli.custom_client_override = Some(strict_client_with_test_ca.clone());
+    tls12_cli.strict_pq_override = Some(true);
+    let tls12_err = tls12_cli
+        .list_buckets()
+        .expect_err("TLS 1.2-only server must be rejected in strict PQ mode");
+    assert_eq!(
+        tls12_err.code,
+        S3nomiErrorCode::TlsPostQuantumDowngraded,
+        "unexpected error: {tls12_err:?}"
+    );
+    assert_eq!(tls12_srv.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(tls12_srv.handshake_failures.load(Ordering::SeqCst), 1);
+
+    // Also prove fetch_public_share_capsule_with_client fails immediately with TlsPostQuantumDowngraded
+    let share_downgrade_err = fetch_public_share_capsule_with_client(
+        &classical_srv.endpoint(),
+        "sh_0123456789abcdef012345",
+        std::time::Duration::from_secs(5),
+        None,
+        &strict_client_with_test_ca,
+        true,
+    )
+    .expect_err("public share capsule fetch must classify classical downgrade as TlsPostQuantumDowngraded");
+    assert_eq!(
+        share_downgrade_err.code,
+        S3nomiErrorCode::TlsPostQuantumDowngraded
+    );
+
+    // 3. Production STRICT_S3NOMI_PQ_CLIENT (webpki-roots only, 0 OS roots) rejects enterprise CA
+    let prod_strict = get_strict_s3nomi_pq_client().expect("strict client init");
+    let raw_err = prod_strict
+        .get(format!("{}/", pq_srv.endpoint()))
+        .send()
+        .expect_err("production strict PQ client must reject untrusted enterprise rcgen CA");
+    let classified = extract_transport_security_error_for_endpoint(&raw_err, true)
+        .expect("untrusted enterprise CA rustls error must classify");
+    assert_eq!(classified.code, S3nomiErrorCode::TlsPostQuantumDowngraded);
+
+    let mut prod_strict_s3 = S3HttpClient::new(pq_srv.endpoint(), "ak".into(), "sk".into());
+    prod_strict_s3.custom_client_override = Some(prod_strict.clone());
+    prod_strict_s3.strict_pq_override = Some(true);
+    let prod_s3_err = prod_strict_s3
+        .list_buckets()
+        .expect_err("S3HttpClient with production strict client must reject enterprise CA");
+    assert_eq!(prod_s3_err.code, S3nomiErrorCode::TlsPostQuantumDowngraded);
+
+    // Whereas opt-in standard PQ-preferred client with enterprise root added succeeds & negotiates 0x11ec!
+    let opt_in_client = build_standard_pq_preferred_client_with_extra_roots(vec![ca_der]).unwrap();
+    let mut opt_in_s3 = S3HttpClient::new(pq_srv.endpoint(), "ak".into(), "sk".into());
+    opt_in_s3.custom_client_override = Some(opt_in_client);
+    opt_in_s3.strict_pq_override = Some(false);
+    opt_in_s3
+        .list_buckets()
+        .expect("opt-in enterprise root client must succeed");
+    assert_eq!(
+        pq_srv.negotiated_groups.lock().unwrap().last().copied(),
+        Some(Some(0x11ec)),
+        "standard PQ-preferred client must still negotiate X25519MLKEM768 when supported"
+    );
+
+    // 4. Runtime toggling of ALLOW_ENTERPRISE_OS_ROOTS takes effect immediately on existing S3HttpClient
+    let _guard = AllowEnterpriseRootsTestGuard::acquire(false);
+    let s3nomi_cli = S3HttpClient::new(
+        "https://s3.s3nomi.net".to_string(),
+        "ak".into(),
+        "sk".into(),
+    );
+    assert!(s3nomi_cli.is_strict_pq_transport());
+    assert!(std::ptr::eq(
+        s3nomi_cli.http_client().unwrap(),
+        get_strict_s3nomi_pq_client().unwrap()
+    ));
+
+    set_allow_enterprise_os_roots_global(true);
+    assert!(!s3nomi_cli.is_strict_pq_transport());
+    assert!(std::ptr::eq(
+        s3nomi_cli.http_client().unwrap(),
+        get_standard_pq_preferred_client().unwrap()
+    ));
+
+    set_allow_enterprise_os_roots_global(false);
+    assert!(s3nomi_cli.is_strict_pq_transport());
+    assert!(std::ptr::eq(
+        s3nomi_cli.http_client().unwrap(),
+        get_strict_s3nomi_pq_client().unwrap()
+    ));
 }

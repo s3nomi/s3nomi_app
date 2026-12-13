@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `zeroize`
 
 void validateEndpoint({required String endpoint}) => RustLib.instance.api
     .crateApiClientConfigValidateEndpoint(endpoint: endpoint);
@@ -72,6 +72,14 @@ PassphraseStrengthInfo evaluatePassphraseStrength({
 }) => RustLib.instance.api.crateApiClientConfigEvaluatePassphraseStrength(
   passphrase: passphrase,
 );
+
+String generateQuantumSafePassphrase() =>
+    RustLib.instance.api.crateApiClientConfigGenerateQuantumSafePassphrase();
+
+PassphrasePqMargin estimatePassphrasePqBits({required String passphrase}) =>
+    RustLib.instance.api.crateApiClientConfigEstimatePassphrasePqBits(
+      passphrase: passphrase,
+    );
 
 AppDesignSystem resolveDesignSystem({
   required AppDesignSystem preference,
@@ -208,6 +216,37 @@ class ConnectionConfig {
           accessKey == other.accessKey &&
           secretKey == other.secretKey &&
           passphrase == other.passphrase;
+}
+
+class PassphrasePqMargin {
+  final int classicalBits;
+  final int groverPqBits;
+  final PassphrasePqMarginTier tier;
+
+  const PassphrasePqMargin({
+    required this.classicalBits,
+    required this.groverPqBits,
+    required this.tier,
+  });
+
+  @override
+  int get hashCode =>
+      classicalBits.hashCode ^ groverPqBits.hashCode ^ tier.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PassphrasePqMargin &&
+          runtimeType == other.runtimeType &&
+          classicalBits == other.classicalBits &&
+          groverPqBits == other.groverPqBits &&
+          tier == other.tier;
+}
+
+enum PassphrasePqMarginTier {
+  below80Bits,
+  moderate80To127Bits,
+  quantumSafe128Plus,
 }
 
 enum PassphraseRating { weak, fair, good, strong }

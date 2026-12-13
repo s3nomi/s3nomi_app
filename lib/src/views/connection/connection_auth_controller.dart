@@ -41,6 +41,8 @@ class ConnectionAuthController extends ChangeNotifier {
   final ValueNotifier<bool> _isHydratingKeychainNotifier = ValueNotifier<bool>(
     false,
   );
+  final ValueNotifier<bool> _hasGeneratedPassphraseNotifier =
+      ValueNotifier<bool>(false);
 
   int _sessionEpoch = 0;
   int _persistenceToggleEpoch = 0;
@@ -83,12 +85,18 @@ class ConnectionAuthController extends ChangeNotifier {
   bool _cachedEndpointIsCleartextRemote = false;
   String? _cachedStrengthInput;
   PassphraseStrengthInfo? _cachedStrengthInfo;
+  String? _cachedPqInput;
+  PassphrasePqMargin? _cachedPqMargin;
+  String? _lastGeneratedPassphrase;
 
   @visibleForTesting
   int debugEndpointValidationCalls = 0;
 
   @visibleForTesting
   int debugPassphraseStrengthCalls = 0;
+
+  @visibleForTesting
+  int debugPassphrasePqEstimateCalls = 0;
 
   ConnectionAuthController({
     required S3NomiSession session,
@@ -165,6 +173,8 @@ class ConnectionAuthController extends ChangeNotifier {
       _hasTrackedServerNotifier;
   ValueListenable<bool> get isHydratingKeychainListenable =>
       _isHydratingKeychainNotifier;
+  ValueListenable<bool> get hasGeneratedPassphraseListenable =>
+      _hasGeneratedPassphraseNotifier;
 
   void _detectDevBinaries() {
     if (_devBinariesProbe != null) {
@@ -229,6 +239,11 @@ class ConnectionAuthController extends ChangeNotifier {
       if (accessKeyCtrl.text != _baselineAccessKey) _dirtyAccessKey = true;
       if (secretKeyCtrl.text != _baselineSecretKey) _dirtySecretKey = true;
       if (passphraseCtrl.text != _baselinePassphrase) _dirtyPassphrase = true;
+      if (_lastGeneratedPassphrase != null &&
+          passphraseCtrl.text != _lastGeneratedPassphrase) {
+        _lastGeneratedPassphrase = null;
+        _hasGeneratedPassphraseNotifier.value = false;
+      }
     }
     _syncDerivedFieldFlags();
     if (_awaitingNewVaultConfirmation) {
@@ -392,6 +407,72 @@ class ConnectionAuthController extends ChangeNotifier {
     return info;
   }
 
+  /// Estimates post-quantum Grover passphrase margin in Rust, memoizing the
+  /// last string so cursor movements or theme updates do not re-invoke FFI.
+  PassphrasePqMargin estimatePqMarginCached(String rawPassphrase) {
+    final cached = _cachedPqMargin;
+    if (_cachedPqInput == rawPassphrase && cached != null) {
+      return cached;
+    }
+    _cachedPqInput = rawPassphrase;
+    debugPassphrasePqEstimateCalls++;
+    final margin = estimatePassphrasePqBits(passphrase: rawPassphrase);
+    _cachedPqMargin = margin;
+    return margin;
+  }
+
+  /// Generates a 256-bit CSPRNG quantum-safe passphrase, populates
+  /// `passphraseCtrl` (and `confirmPassphraseCtrl` when new-vault confirmation
+  /// is visible), reveals it for user backup, and speaks an announcement.
+  bool generateAndApplyQuantumSafePassphrase({
+    required AppLocalizations Function() resolveL10n,
+    required void Function(String message) announce,
+  }) {
+    if (isBusy || _isDisposed || _activeSession.isDisposed) return false;
+    final l10n = resolveL10n();
+    final String generated;
+    try {
+      generated = generateQuantumSafePassphrase();
+    } catch (e) {
+      _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      return false;
+    }
+
+    _isApplyingProgrammaticText = true;
+    try {
+      _dirtyPassphrase = true;
+      _lastGeneratedPassphrase = generated;
+      _hasGeneratedPassphraseNotifier.value = true;
+      passphraseCtrl.text = generated;
+      if (_awaitingNewVaultConfirmation) {
+        confirmPassphraseCtrl.text = generated;
+      }
+    } finally {
+      _isApplyingProgrammaticText = false;
+    }
+    _syncDerivedFieldFlags();
+
+    var stateChanged = false;
+    if (!_showPassphrase) {
+      _showPassphrase = true;
+      stateChanged = true;
+    }
+    if (_awaitingNewVaultConfirmation && !_showConfirmPassphrase) {
+      _showConfirmPassphrase = true;
+      stateChanged = true;
+    }
+    if (!_isSuccess && !_isConfirmPromptBanner && _statusMessage != null) {
+      _statusMessage = null;
+      stateChanged = true;
+    }
+    if (stateChanged) {
+      notifyListeners();
+    }
+
+    announce(l10n.quantumSafePassphraseGeneratedAnnouncement);
+    return true;
+  }
+
   void _resetSecretVisibilityAndConfirmation() {
     _showSecretKey = false;
     _showPassphrase = false;
@@ -399,6 +480,8 @@ class ConnectionAuthController extends ChangeNotifier {
     _awaitingNewVaultConfirmation = false;
     _isConfirmPromptBanner = false;
     _pendingConfirmationSignature = '';
+    _lastGeneratedPassphrase = null;
+    _hasGeneratedPassphraseNotifier.value = false;
     confirmPassphraseCtrl.clear();
   }
 
@@ -1175,6 +1258,7 @@ class ConnectionAuthController extends ChangeNotifier {
     _canPreservePrederivedKeyNotifier.dispose();
     _hasTrackedServerNotifier.dispose();
     _isHydratingKeychainNotifier.dispose();
+    _hasGeneratedPassphraseNotifier.dispose();
     super.dispose();
   }
 

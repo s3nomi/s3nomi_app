@@ -2283,4 +2283,60 @@ class AppLocalizationsHi extends AppLocalizations {
   String openShareExpiresLabel(String expires) {
     return 'समाप्ति: $expires';
   }
+
+  @override
+  String errorTlsPostQuantumDowngraded(String details) {
+    return 'पोस्ट-क्वांटम TLS 1.3 (X25519MLKEM768) या WebPKI सत्यापन विफल रहा ($details)। कोई नेटवर्क प्रॉक्सी, फ़ायरवॉल या अविश्वसनीय एंटरप्राइज़ रूट CA TLS को इंटरसेप्ट या डाउनग्रेड कर सकता है।';
+  }
+
+  @override
+  String get enterpriseOsRootsSectionTitle =>
+      'ट्रांसपोर्ट सुरक्षा और एंटरप्राइज़ TLS रूट्स';
+
+  @override
+  String get allowEnterpriseOsRootsTitle =>
+      'OS एंटरप्राइज़ रूट CA पर भरोसा करें (कॉर्पोरेट / MDM प्रॉक्सी विकल्प)';
+
+  @override
+  String get allowEnterpriseOsRootsSubtitle =>
+      'डिफ़ॉल्ट बंद: s3nomi.net सख़्त WebPKI + TLS 1.3 X25519MLKEM768 पोस्ट-क्वांटम ट्रांसपोर्ट लागू करता है। केवल अधिकृत कॉर्पोरेट TLS-निरीक्षण प्रॉक्सी के पीछे सक्षम करें।';
+
+  @override
+  String get tlsInspectionActiveWarningBadge =>
+      'TLS निरीक्षण सक्रिय — पोस्ट-क्वांटम ट्रांसपोर्ट एंड-टू-एंड नहीं है।';
+
+  @override
+  String get enterpriseOsRootsEnabledAnnouncement =>
+      'OS एंटरप्राइज़ रूट CA सक्षम किए गए। TLS निरीक्षण चेतावनी सक्रिय है।';
+
+  @override
+  String get enterpriseOsRootsDisabledAnnouncement =>
+      'सख़्त WebPKI पोस्ट-क्वांटम ट्रांसपोर्ट बहाल किया गया।';
+
+  @override
+  String get generateQuantumSafePassphraseButton =>
+      '256-बिट क्वांटम-सुरक्षित पासफ़्रेज़ बनाएँ';
+
+  @override
+  String get generateQuantumSafePassphraseSemantic =>
+      '256-बिट क्रिप्टोग्राफ़िक रूप से यादृच्छिक क्वांटम-सुरक्षित वॉल्ट पासफ़्रेज़ बनाएँ';
+
+  @override
+  String get quantumSafePassphraseGeneratedAnnouncement =>
+      '256-बिट क्वांटम-सुरक्षित पासफ़्रेज़ बनाया गया (128-बिट ग्रोवर पोस्ट-क्वांटम मार्जिन)। कनेक्ट करने से पहले बैकअप सहेजें।';
+
+  @override
+  String pqMarginBelowThresholdLabel(int pqBits) {
+    return 'पोस्ट-क्वांटम मार्जिन: ~$pqBits-बिट ग्रोवर (< 80-बिट — क्वांटम खोज के प्रति संवेदनशील; 256-बिट जनरेटर उपयोग करें)';
+  }
+
+  @override
+  String pqMarginModerateLabel(int pqBits) {
+    return 'पोस्ट-क्वांटम मार्जिन: ~$pqBits-बिट ग्रोवर (80–127-बिट मध्यम मार्जिन; >= 128-बिट अनुशंसित)';
+  }
+
+  @override
+  String pqMarginQuantumSafeLabel(int pqBits) {
+    return 'पोस्ट-क्वांटम मार्जिन: >= $pqBits-बिट ग्रोवर (क्वांटम-सुरक्षित 128-बिट+ सुरक्षा)';
+  }
 }

@@ -124,6 +124,55 @@ pub fn evaluate_passphrase_strength(passphrase: &str) -> PassphraseStrengthInfo 
     crate::session_core::evaluate_passphrase_strength_info(passphrase)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassphrasePqMarginTier {
+    Below80Bits,
+    Moderate80To127Bits,
+    QuantumSafe128Plus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassphrasePqMargin {
+    pub classical_bits: u32,
+    pub grover_pq_bits: u32,
+    pub tier: PassphrasePqMarginTier,
+}
+
+impl From<crate::crypto_v3::EntropyPqMarginTier> for PassphrasePqMarginTier {
+    fn from(tier: crate::crypto_v3::EntropyPqMarginTier) -> Self {
+        match tier {
+            crate::crypto_v3::EntropyPqMarginTier::Below80Bits => Self::Below80Bits,
+            crate::crypto_v3::EntropyPqMarginTier::Moderate80To127Bits => {
+                Self::Moderate80To127Bits
+            }
+            crate::crypto_v3::EntropyPqMarginTier::QuantumSafe128Plus => {
+                Self::QuantumSafe128Plus
+            }
+        }
+    }
+}
+
+impl From<crate::crypto_v3::EntropyPqMargin> for PassphrasePqMargin {
+    fn from(margin: crate::crypto_v3::EntropyPqMargin) -> Self {
+        Self {
+            classical_bits: margin.classical_bits,
+            grover_pq_bits: margin.grover_pq_bits,
+            tier: margin.tier.into(),
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn generate_quantum_safe_passphrase() -> Result<String, S3nomiError> {
+    let mut generated = crate::crypto_v3::generate_quantum_safe_passphrase()?;
+    Ok(std::mem::take(&mut *generated))
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn estimate_passphrase_pq_bits(passphrase: &str) -> PassphrasePqMargin {
+    crate::crypto_v3::estimate_passphrase_pq_bits(passphrase).into()
+}
+
 impl ConnectionConfig {
     #[flutter_rust_bridge::frb(sync)]
     pub fn default_config() -> Self {

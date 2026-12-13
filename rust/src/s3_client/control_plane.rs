@@ -1,8 +1,8 @@
 use super::cancel::{cancellable_sleep, run_cancellable_work_queue};
 use super::retry::{
-    extract_transport_security_error, read_bounded_body_checked, read_bounded_error_text,
-    read_bounded_utf8_lossy_checked, stream_bounded_reader_checked, RetryDecision,
-    DEFAULT_CONTROL_PLANE_TIMEOUT, DEFAULT_METRICS_TIMEOUT,
+    extract_transport_security_error_for_endpoint, read_bounded_body_checked,
+    read_bounded_error_text, read_bounded_utf8_lossy_checked, stream_bounded_reader_checked,
+    RetryDecision, DEFAULT_CONTROL_PLANE_TIMEOUT, DEFAULT_METRICS_TIMEOUT,
 };
 use super::types::{
     deserialize_non_negative_u64, parse_tenant_quota_headers, validate_non_empty_bucket,
@@ -15,7 +15,7 @@ use super::xml::{
     parse_list_buckets_xml_with_owner, parse_list_multipart_uploads_page_xml,
     parse_list_objects_page_xml, parse_s3_error_xml,
 };
-use super::{get_shared_client, S3HttpClient};
+use super::{select_shared_client_with_strict_pq_for_endpoint, ReqwestClient, S3HttpClient};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{
     bucket_list_path, bucket_manifest_path, ensure_endpoint_secure_transport, is_committed_datamap,
@@ -28,7 +28,7 @@ use crate::share_links::{
     decode_base64url_nopad_bounded, derive_share_id_from_token, encode_base64url_nopad,
     validate_sealed_share_capsule_envelope, SHARE_CAPSULE_MAX_WIRE_BYTES, SHARE_ID_TOKEN_LEN,
 };
-use reqwest::header::HeaderValue;
+use http::header::HeaderValue;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -465,12 +465,17 @@ impl S3HttpClient {
             .timeout(self.control_plane_timeout.min(DEFAULT_METRICS_TIMEOUT));
         if let Some(token) = metrics_token.map(str::trim).filter(|t| !t.is_empty()) {
             if let Ok(val) = HeaderValue::from_str(&format!("Bearer {}", token)) {
-                req = req.header(reqwest::header::AUTHORIZATION, val);
+                req = req.header(http::header::AUTHORIZATION, val);
             }
         }
-        let resp = req
-            .send()
-            .map_err(|e| S3nomiError::internal(format!("Metrics request failed: {}", e)))?;
+        let resp = req.send().map_err(|e| {
+            if let Some(sec_err) =
+                extract_transport_security_error_for_endpoint(&e, self.is_strict_pq_transport())
+            {
+                return sec_err;
+            }
+            S3nomiError::internal(format!("Metrics request failed: {e}"))
+        })?;
         let status = resp.status().as_u16();
         let body = match read_bounded_utf8_lossy_checked(
             resp,
@@ -1005,8 +1010,8 @@ impl S3HttpClient {
                         .get(&url)
                         .headers(headers)
                         .header(
-                            reqwest::header::ACCEPT,
-                            reqwest::header::HeaderValue::from_static("application/x-ndjson"),
+                            http::header::ACCEPT,
+                            HeaderValue::from_static("application/x-ndjson"),
                         )
                         .timeout(self.control_plane_timeout)
                         .send()
@@ -1409,7 +1414,7 @@ impl S3HttpClient {
                         .timeout(self.control_plane_timeout);
                     if format_ndjson {
                         req = req.header(
-                            reqwest::header::ACCEPT,
+                            http::header::ACCEPT,
                             HeaderValue::from_static("application/x-ndjson"),
                         );
                     }
@@ -1879,7 +1884,7 @@ impl S3HttpClient {
 
     fn classify_share_http_error(
         op_prefix: &str,
-        status: reqwest::StatusCode,
+        status: http::StatusCode,
         err_text: &str,
         treat_not_found_as_expired: bool,
     ) -> S3nomiError {
@@ -2279,7 +2284,8 @@ impl S3HttpClient {
 
 /// Standalone unauthenticated `GET {endpoint}/_s3nomi/shares/{share_id}` fetcher enforcing
 /// `ensure_endpoint_secure_transport`, `Policy::none()`, `<= 8 KiB` bounded body reads, and
-/// `48..=4096 B` `S3S\x01` envelope validation (`35.1`).
+/// `48..=4096 B` `S3S\x01` envelope validation (`35.1`) plus strict WebPKI + TLS 1.3
+/// `X25519MLKEM768` enforcement on `*.s3nomi.net` (`37.1`).
 pub fn fetch_public_share_capsule_from_endpoint(
     endpoint: &str,
     share_id: &str,
@@ -2288,9 +2294,29 @@ pub fn fetch_public_share_capsule_from_endpoint(
 ) -> Result<Vec<u8>, S3nomiError> {
     let clean_endpoint = endpoint.trim().trim_end_matches('/');
     ensure_endpoint_secure_transport(clean_endpoint)?;
+    let (client, is_strict_pq) = select_shared_client_with_strict_pq_for_endpoint(clean_endpoint)?;
+    fetch_public_share_capsule_with_client(
+        clean_endpoint,
+        share_id,
+        timeout,
+        cancel_flag,
+        client,
+        is_strict_pq,
+    )
+}
+
+pub(crate) fn fetch_public_share_capsule_with_client(
+    endpoint: &str,
+    share_id: &str,
+    timeout: Duration,
+    cancel_flag: Option<&AtomicBool>,
+    client: &ReqwestClient,
+    is_strict_pq: bool,
+) -> Result<Vec<u8>, S3nomiError> {
+    let clean_endpoint = endpoint.trim().trim_end_matches('/');
+    ensure_endpoint_secure_transport(clean_endpoint)?;
     let clean_id = validate_share_id(share_id)?;
     let url = format!("{clean_endpoint}/_s3nomi/shares/{clean_id}");
-    let client = get_shared_client()?;
     let effective_timeout = if timeout.is_zero() {
         DEFAULT_CONTROL_PLANE_TIMEOUT
     } else {
@@ -2320,7 +2346,9 @@ pub fn fetch_public_share_capsule_from_endpoint(
                 if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
                     return Err(S3nomiError::cancelled());
                 }
-                if let Some(sec_err) = extract_transport_security_error(&err) {
+                if let Some(sec_err) =
+                    extract_transport_security_error_for_endpoint(&err, is_strict_pq)
+                {
                     return Err(sec_err);
                 }
                 let transient = err.is_connect() || err.is_timeout() || err.is_request();

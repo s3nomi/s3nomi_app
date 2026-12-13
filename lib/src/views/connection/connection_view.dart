@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
+import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
@@ -164,6 +167,28 @@ class _ConnectionViewState extends State<ConnectionView> {
     if (mounted) {
       AppAccessibility.announce(context, message);
     }
+  }
+
+  void _generateQuantumSafePassphrase() {
+    _auth.generateAndApplyQuantumSafePassphrase(
+      resolveL10n: () => context.l10n,
+      announce: _announceIfMounted,
+    );
+  }
+
+  Future<void> _copyGeneratedPassphrase(
+    BuildContext context,
+    AppLocalizations l10n,
+    String copyLabel,
+  ) async {
+    final text = _auth.passphraseCtrl.text;
+    if (text.isEmpty || _auth.isBusy || !mounted) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!context.mounted) return;
+    AppAccessibility.announce(
+      context,
+      '$copyLabel — ${l10n.masterPassphraseLabel}',
+    );
   }
 
   Future<void> _verifyConnection() {
@@ -394,6 +419,295 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
+  Widget _buildAdaptiveFullWidthActionButton({
+    required BuildContext context,
+    required AdaptiveShellStyle style,
+    required bool useFluent,
+    required Key buttonKey,
+    required String label,
+    required String semanticLabel,
+    required IconData materialIcon,
+    required IconData cupertinoIcon,
+    required IconData fluentIcon,
+    required Color foregroundColor,
+    required Color backgroundColor,
+    required Color borderColor,
+    required VoidCallback? onPressed,
+  }) {
+    final childRow = Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          style.isCupertino
+              ? cupertinoIcon
+              : (useFluent ? fluentIcon : materialIcon),
+          size: useFluent ? 16 : 18,
+          color: foregroundColor,
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: foregroundColor,
+              fontFamily: style.fontFamily,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final Widget button;
+    if (style.isCupertino) {
+      button = Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: borderColor),
+        ),
+        child: cupertino.CupertinoButton(
+          key: buttonKey,
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          color: backgroundColor,
+          borderRadius: BorderRadius.circular(10),
+          onPressed: onPressed,
+          child: childRow,
+        ),
+      );
+    } else if (useFluent) {
+      button = ConstrainedBox(
+        constraints: const BoxConstraints(
+          minWidth: double.infinity,
+          minHeight: 48,
+        ),
+        child: fluent.Button(
+          key: buttonKey,
+          style: fluent.ButtonStyle(
+            backgroundColor: fluent.WidgetStateProperty.all(backgroundColor),
+            foregroundColor: fluent.WidgetStateProperty.all(foregroundColor),
+            padding: fluent.WidgetStateProperty.all(
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            ),
+            shape: fluent.WidgetStateProperty.all(
+              RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(4),
+                side: BorderSide(color: borderColor),
+              ),
+            ),
+          ),
+          onPressed: onPressed,
+          child: childRow,
+        ),
+      );
+    } else {
+      button = OutlinedButton(
+        key: buttonKey,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(double.infinity, 48),
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.padded,
+          backgroundColor: backgroundColor,
+          foregroundColor: foregroundColor,
+          side: BorderSide(color: borderColor),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        ),
+        onPressed: onPressed,
+        child: childRow,
+      );
+    }
+
+    return Semantics(
+      button: true,
+      attributedLabel: AppAccessibility.attributed(context, semanticLabel),
+      child: button,
+    );
+  }
+
+  Widget _buildQuantumSafePassphraseActions(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) {
+    final style = context.adaptiveStyleFor(session: widget.session);
+    final useFluent =
+        style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+    final btnFg = style.isDark
+        ? const Color(0xFF99F6E4)
+        : const Color(0xFF0F4C46);
+    final btnBg = style.isDark
+        ? const Color(0xFF0B2E2B)
+        : const Color(0xFFF0FDFA);
+    final btnBorder = style.isDark
+        ? const Color(0xFF2DD4BF)
+        : const Color(0xFF0F766E);
+    final copyLabel =
+        Localizations.of<MaterialLocalizations>(
+          context,
+          MaterialLocalizations,
+        )?.copyButtonLabel ??
+        l10n.masterPassphraseLabel;
+
+    final generateButton = _buildAdaptiveFullWidthActionButton(
+      context: context,
+      style: style,
+      useFluent: useFluent,
+      buttonKey: AppKeys.btnGenerateQuantumSafePassphrase,
+      label: l10n.generateQuantumSafePassphraseButton,
+      semanticLabel: l10n.generateQuantumSafePassphraseSemantic,
+      materialIcon: Icons.auto_awesome_outlined,
+      cupertinoIcon: cupertino.CupertinoIcons.sparkles,
+      fluentIcon: fluent.FluentIcons.permissions,
+      foregroundColor: btnFg,
+      backgroundColor: btnBg,
+      borderColor: btnBorder,
+      onPressed: _auth.isBusy ? null : _generateQuantumSafePassphrase,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        generateButton,
+        ValueListenableBuilder<bool>(
+          valueListenable: _auth.hasGeneratedPassphraseListenable,
+          builder: (copyCtx, hasGenerated, _) {
+            if (!hasGenerated) return const SizedBox.shrink();
+            final copyFg = style.successForeground;
+            final copyBg = style.isDark
+                ? const Color(0xFF0C291B)
+                : const Color(0xFFECFDF5);
+            final copyBorder = style.isDark
+                ? const Color(0xFF4ADE80)
+                : const Color(0xFF15803D);
+            return Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _buildAdaptiveFullWidthActionButton(
+                context: copyCtx,
+                style: style,
+                useFluent: useFluent,
+                buttonKey: AppKeys.btnCopyGeneratedPassphrase,
+                label: copyLabel,
+                semanticLabel: '$copyLabel — ${l10n.masterPassphraseLabel}',
+                materialIcon: Icons.copy_outlined,
+                cupertinoIcon: cupertino.CupertinoIcons.doc_on_doc,
+                fluentIcon: fluent.FluentIcons.copy,
+                foregroundColor: copyFg,
+                backgroundColor: copyBg,
+                borderColor: copyBorder,
+                onPressed: _auth.isBusy
+                    ? null
+                    : () => unawaited(
+                        _copyGeneratedPassphrase(copyCtx, l10n, copyLabel),
+                      ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPqMarginBadge(
+    BuildContext context,
+    AppLocalizations l10n,
+    AdaptiveShellStyle style,
+    String rawPassphrase,
+  ) {
+    final margin = _auth.estimatePqMarginCached(rawPassphrase);
+    final Color fgColor;
+    final Color bgColor;
+    final Color borderColor;
+    final IconData iconData;
+    final String label;
+
+    switch (margin.tier) {
+      case PassphrasePqMarginTier.below80Bits:
+        fgColor = style.isDark
+            ? const Color(0xFFFECACA)
+            : const Color(0xFF7F1D1D);
+        bgColor = style.isDark
+            ? const Color(0xFF2A1215)
+            : const Color(0xFFFEF2F2);
+        borderColor = style.isDark
+            ? const Color(0xFFF87171)
+            : const Color(0xFFB91C1C);
+        iconData = style.isCupertino
+            ? cupertino.CupertinoIcons.exclamationmark_shield
+            : (style.isFluent
+                  ? fluent.FluentIcons.warning
+                  : Icons.gpp_maybe_outlined);
+        label = l10n.pqMarginBelowThresholdLabel(margin.groverPqBits);
+      case PassphrasePqMarginTier.moderate80To127Bits:
+        fgColor = style.isDark
+            ? const Color(0xFFFFE082)
+            : const Color(0xFF5C2808);
+        bgColor = style.isDark
+            ? const Color(0xFF2B210B)
+            : const Color(0xFFFFFBEB);
+        borderColor = style.isDark
+            ? const Color(0xFFFBBF24)
+            : const Color(0xFFB45309);
+        iconData = style.isCupertino
+            ? cupertino.CupertinoIcons.shield
+            : (style.isFluent
+                  ? fluent.FluentIcons.shield
+                  : Icons.shield_outlined);
+        label = l10n.pqMarginModerateLabel(margin.groverPqBits);
+      case PassphrasePqMarginTier.quantumSafe128Plus:
+        fgColor = style.isDark
+            ? const Color(0xFF86EFAC)
+            : const Color(0xFF0A4719);
+        bgColor = style.isDark
+            ? const Color(0xFF0C291B)
+            : const Color(0xFFECFDF5);
+        borderColor = style.isDark
+            ? const Color(0xFF4ADE80)
+            : const Color(0xFF15803D);
+        iconData = style.isCupertino
+            ? cupertino.CupertinoIcons.checkmark_shield
+            : (style.isFluent
+                  ? fluent.FluentIcons.verified_brand
+                  : Icons.verified_user_outlined);
+        label = l10n.pqMarginQuantumSafeLabel(margin.groverPqBits);
+    }
+
+    return Semantics(
+      liveRegion: true,
+      attributedLabel: AppAccessibility.attributed(context, label),
+      child: Container(
+        key: AppKeys.badgePassphrasePqMargin,
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: style.pillBorderRadius,
+          border: Border.all(color: borderColor),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(iconData, size: 16, color: fgColor),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: fgColor,
+                  fontFamily: style.fontFamily,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildScopedPassphraseStrengthSection(AppLocalizations l10n) {
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: _auth.passphraseCtrl,
@@ -401,7 +715,8 @@ class _ConnectionViewState extends State<ConnectionView> {
         return ValueListenableBuilder<bool>(
           valueListenable: _auth.canPreservePrederivedKeyListenable,
           builder: (strengthCtx, _, _) {
-            final isDark = Theme.of(strengthCtx).brightness == Brightness.dark;
+            final style = strengthCtx.adaptiveStyleFor(session: widget.session);
+            final isDark = style.isDark;
             final mutedText = isDark
                 ? Colors.grey.shade300
                 : Colors.grey.shade800;
@@ -485,6 +800,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                     ),
                   ],
                 ),
+                if (rawPassphrase.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  _buildPqMarginBadge(strengthCtx, l10n, style, rawPassphrase),
+                ],
                 const SizedBox(height: 6),
                 Text(
                   l10n.zeroKnowledgeNotice,
@@ -752,6 +1071,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                       }
                     },
                   ),
+                  const SizedBox(height: 10),
+                  _buildQuantumSafePassphraseActions(context, l10n),
                   if (_auth.awaitingNewVaultConfirmation) ...[
                     const SizedBox(height: 16),
                     _buildObscurableSecretField(

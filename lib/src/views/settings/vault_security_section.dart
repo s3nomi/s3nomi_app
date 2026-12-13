@@ -3,18 +3,21 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../utils/accessibility.dart';
+import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Upload durability mode (`Fast` vs `Sync`), Sovereign Recovery Manifest
 /// export + custom Autonomi bootstrap multiaddrs (`34.4`), and Vault Lock /
 /// Forget Credentials controls for `SettingsView` (`30.18`).
 class SettingsVaultSecuritySection extends StatelessWidget {
   final bool currentFastMode;
+  final bool allowEnterpriseOsRoots;
   final bool hasVaultKey;
   final bool canExportSealedManifest;
   final bool canExportNdjsonManifest;
   final bool isExportingManifest;
   final TextEditingController? customBootstrapController;
   final ValueChanged<bool> onFastModeChanged;
+  final ValueChanged<bool>? onAllowEnterpriseOsRootsChanged;
   final VoidCallback onLockVault;
   final VoidCallback onForgetCredentials;
   final VoidCallback? onExportSealedManifest;
@@ -25,12 +28,14 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   const SettingsVaultSecuritySection({
     super.key,
     required this.currentFastMode,
+    this.allowEnterpriseOsRoots = false,
     required this.hasVaultKey,
     this.canExportSealedManifest = false,
     this.canExportNdjsonManifest = false,
     this.isExportingManifest = false,
     this.customBootstrapController,
     required this.onFastModeChanged,
+    this.onAllowEnterpriseOsRootsChanged,
     required this.onLockVault,
     required this.onForgetCredentials,
     this.onExportSealedManifest,
@@ -43,6 +48,16 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
+    final isDark = AdaptiveShellStyle.resolveIsDark(context);
+    final warningBg = isDark
+        ? const Color(0xFF271A06)
+        : const Color(0xFFFFFBEB);
+    final warningFg = isDark
+        ? const Color(0xFFFDE68A)
+        : const Color(0xFF5C2808);
+    final warningBorder = isDark
+        ? const Color(0xFFFBBF24)
+        : const Color(0xFFB45309);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -79,6 +94,87 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             onChanged: onFastModeChanged,
           ),
         ),
+        const SizedBox(height: 24),
+        Semantics(
+          header: true,
+          child: Text(
+            l10n.enterpriseOsRootsSectionTitle,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: theme.colorScheme.outlineVariant),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: SwitchListTile.adaptive(
+              key: AppKeys.settingsAllowEnterpriseOsRootsToggle,
+              title: Text(
+                l10n.allowEnterpriseOsRootsTitle,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              subtitle: Text(
+                l10n.allowEnterpriseOsRootsSubtitle,
+                style: theme.textTheme.bodySmall,
+              ),
+              value: allowEnterpriseOsRoots,
+              onChanged: onAllowEnterpriseOsRootsChanged,
+            ),
+          ),
+        ),
+        if (allowEnterpriseOsRoots) ...[
+          const SizedBox(height: 10),
+          Semantics(
+            container: true,
+            liveRegion: true,
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              l10n.tlsInspectionActiveWarningBadge,
+            ),
+            child: Container(
+              key: AppKeys.badgeTlsInspectionActiveWarning,
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                color: warningBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: warningBorder, width: 1.5),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 20,
+                    color: warningFg,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      l10n.tlsInspectionActiveWarningBadge,
+                      style: TextStyle(
+                        color: warningFg,
+                        fontWeight: FontWeight.bold,
+                        fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
         Semantics(
           header: true,

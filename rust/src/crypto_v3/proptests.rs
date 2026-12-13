@@ -541,6 +541,72 @@ proptest! {
         b32[bit32 / 8] ^= 1u8 << (bit32 % 8);
         prop_assert!(!ct_eq_bytes::<32>(&a32, &b32));
     }
+
+    #[test]
+    fn prop_quantum_safe_passphrase_bijection_and_pq_guarantees(
+        raw in any::<[u8; 32]>(),
+        pad_spaces in 1usize..=6,
+    ) {
+        // Every 256-bit CSPRNG output yields >= 128-bit Grover PQ margin and differs consecutively.
+        let p1 = generate_quantum_safe_passphrase().expect("csprng passphrase 1");
+        let p2 = generate_quantum_safe_passphrase().expect("csprng passphrase 2");
+        prop_assert_ne!(p1.as_str(), p2.as_str());
+
+        let m1 = estimate_passphrase_pq_bits(&p1);
+        prop_assert_eq!(m1.tier, EntropyPqMarginTier::QuantumSafe128Plus);
+        prop_assert!(m1.grover_pq_bits >= 128);
+        prop_assert!(m1.classical_bits >= 256);
+
+        // Non-trimming check on `"  " + pass`: leading spaces are preserved verbatim.
+        let padded = format!("{}{}", " ".repeat(pad_spaces), p1.as_str());
+        let m_padded = estimate_passphrase_pq_bits(&padded);
+        prop_assert!(m_padded.grover_pq_bits >= 128);
+        prop_assert_eq!(m_padded.tier, EntropyPqMarginTier::QuantumSafe128Plus);
+        prop_assert_ne!(m_padded.classical_bits, m1.classical_bits);
+
+        // Arbitrary 32-byte input encodes/decodes bijectively (lossless 256-bit source entropy).
+        let encoded_raw = encode_canonical_quantum_safe_passphrase(&raw);
+        let decoded_raw =
+            decode_canonical_quantum_safe_passphrase(&encoded_raw).expect("canonical raw decode");
+        prop_assert_eq!(decoded_raw.as_slice(), &raw);
+
+        let decoded_gen = decode_canonical_quantum_safe_passphrase(&p1).expect("canonical decode");
+        prop_assert_eq!(decoded_gen.len(), 32);
+    }
+
+    #[test]
+    fn prop_pq_estimator_repetition_deflation_and_invariants(
+        ch in prop::char::any(),
+        rep_count in 20usize..=120,
+        motif in "[A-Za-z0-9!@#]{1,8}",
+        motif_reps in 10usize..=20,
+        arbitrary in ".*",
+    ) {
+        // Single-char repeats never inflate out of Below80Bits.
+        let single_rep: String = std::iter::repeat_n(ch, rep_count).collect();
+        let m_single = estimate_passphrase_pq_bits(&single_rep);
+        prop_assert_eq!(m_single.tier, EntropyPqMarginTier::Below80Bits);
+        prop_assert!(m_single.grover_pq_bits < 80);
+
+        // Repeated short motifs (e.g. "Pass123!".repeat(12)) never inflate to >= 80 PQ bits.
+        let motif_rep = motif.repeat(motif_reps);
+        let m_motif = estimate_passphrase_pq_bits(&motif_rep);
+        prop_assert_eq!(m_motif.tier, EntropyPqMarginTier::Below80Bits);
+        prop_assert!(m_motif.grover_pq_bits < 80);
+
+        // General invariants hold on arbitrary Unicode inputs without panicking.
+        let m_arb = estimate_passphrase_pq_bits(&arbitrary);
+        prop_assert_eq!(m_arb.grover_pq_bits, m_arb.classical_bits / 2);
+        prop_assert!(m_arb.grover_pq_bits <= 256);
+        let expected_tier = if m_arb.grover_pq_bits < 80 {
+            EntropyPqMarginTier::Below80Bits
+        } else if m_arb.grover_pq_bits < 128 {
+            EntropyPqMarginTier::Moderate80To127Bits
+        } else {
+            EntropyPqMarginTier::QuantumSafe128Plus
+        };
+        prop_assert_eq!(m_arb.tier, expected_tier);
+    }
 }
 
 #[test]

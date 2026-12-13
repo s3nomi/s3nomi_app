@@ -7,11 +7,13 @@
 //! `crate::api`.
 
 pub mod canary;
+pub mod entropy;
 pub mod header;
 pub mod kdf;
 pub mod stream_aead;
 
 pub use canary::*;
+pub use entropy::*;
 pub use header::*;
 pub use kdf::*;
 pub use stream_aead::*;

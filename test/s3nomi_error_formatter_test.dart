@@ -139,8 +139,8 @@ void main() {
       );
     });
 
-    test('All 31 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
-      expect(S3nomiErrorCode.values.length, equals(31));
+    test('All 32 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(32));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -172,6 +172,11 @@ void main() {
           // too whenever the detail is distinct raw wire text.
           expect(formattedEn, startsWith(enMsg));
           expect(formattedEn, contains('detail for ${code.name}'));
+        } else if (code == S3nomiErrorCode.tlsPostQuantumDowngraded) {
+          expect(
+            formattedEn,
+            equals(en.errorTlsPostQuantumDowngraded('detail for ${code.name}')),
+          );
         } else {
           expect(formattedEn, equals('detail for ${code.name}'));
         }
@@ -195,6 +200,13 @@ void main() {
           final formatted = S3nomiErrorFormatter.format(withDetailErr, l10n);
           if (code == S3nomiErrorCode.cancelled) {
             expect(formatted, equals(l10n.errorCancelled));
+          } else if (code == S3nomiErrorCode.tlsPostQuantumDowngraded) {
+            expect(
+              formatted,
+              equals(
+                l10n.errorTlsPostQuantumDowngraded('detail for ${code.name}'),
+              ),
+            );
           } else {
             expect(formatted, startsWith(msg));
             expect(formatted, contains('detail for ${code.name}'));

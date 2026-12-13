@@ -83,5 +83,8 @@ enum S3nomiErrorCode {
 
   /// Sealed `S3S\x01` share capsule or `#fragment` token is malformed, oversized, or failed AEAD authentication (`35.1`).
   shareCapsuleInvalid,
+
+  /// Strict WebPKI + TLS 1.3 `X25519MLKEM768` post-quantum verification failed (`37.1`).
+  tlsPostQuantumDowngraded,
   internal,
 }

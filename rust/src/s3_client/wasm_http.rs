@@ -1,5 +1,5 @@
 use super::*;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
@@ -263,36 +263,8 @@ impl RequestBuilder {
             js_sys::Reflect::get(&xhr, &JsValue::from_str("setRequestHeader"))
                 .map_err(|e| HttpError::request(format!("XHR.setRequestHeader missing: {:?}", e)))?
                 .into();
-        for (name, value) in &self.headers {
-            let k = name.as_str();
-            if k.eq_ignore_ascii_case("host")
-                || k.eq_ignore_ascii_case("content-length")
-                || k.eq_ignore_ascii_case("connection")
-            {
-                continue;
-            }
-            if let Ok(v) = value.to_str() {
-                let _ = set_header_fn.call2(&xhr, &JsValue::from_str(k), &JsValue::from_str(v));
-            }
-        }
-        // Force browser HTTP cache revalidation on `GET` / `Range` requests (`LOAD_VALIDATE_CACHE`
-        // via `no-cache` + `max-age=0` and `no-store` to discourage disk persistence) so overwritten
-        // S3 objects are never served stale from a prior `206 Partial Content` sparse cache entry.
-        if self.method.eq_ignore_ascii_case("GET") {
-            if !self.headers.contains_key("cache-control") {
-                let _ = set_header_fn.call2(
-                    &xhr,
-                    &JsValue::from_str("cache-control"),
-                    &JsValue::from_str("no-cache, no-store, max-age=0"),
-                );
-            }
-            if !self.headers.contains_key("pragma") {
-                let _ = set_header_fn.call2(
-                    &xhr,
-                    &JsValue::from_str("pragma"),
-                    &JsValue::from_str("no-cache"),
-                );
-            }
+        for (k, v) in super::types::collect_wasm_xhr_request_headers(&self.method, &self.headers) {
+            let _ = set_header_fn.call2(&xhr, &JsValue::from_str(&k), &JsValue::from_str(&v));
         }
 
         let send_fn: js_sys::Function = js_sys::Reflect::get(&xhr, &JsValue::from_str("send"))
@@ -362,8 +334,8 @@ impl RequestBuilder {
                 cors_hint
             )));
         }
-        let status = reqwest::StatusCode::from_u16(status_code)
-            .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        let status = http::StatusCode::from_u16(status_code)
+            .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
 
         let response_url = js_sys::Reflect::get(&xhr, &JsValue::from_str("responseURL"))
             .ok()
@@ -431,14 +403,14 @@ enum ResponseBody {
 }
 
 pub struct Response {
-    status: reqwest::StatusCode,
+    status: http::StatusCode,
     headers: HeaderMap,
     body: ResponseBody,
     pos: usize,
 }
 
 impl Response {
-    pub fn status(&self) -> reqwest::StatusCode {
+    pub fn status(&self) -> http::StatusCode {
         self.status
     }
     pub fn headers(&self) -> &HeaderMap {

@@ -699,3 +699,62 @@ class ShellBucketToolbar extends StatelessWidget {
     );
   }
 }
+
+/// Persistent shell-wide WCAG 2.1 AAA warning banner displayed across
+/// [MaterialShell], [CupertinoShell], and [FluentShell] whenever OS enterprise
+/// root CAs are opted in (`37.1`).
+class ShellTlsInspectionActiveBanner extends StatelessWidget {
+  const ShellTlsInspectionActiveBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final isDark = AdaptiveShellStyle.resolveIsDark(context);
+    final warningBg = isDark
+        ? const Color(0xFF271A06)
+        : const Color(0xFFFFFBEB);
+    final warningFg = isDark
+        ? const Color(0xFFFDE68A)
+        : const Color(0xFF5C2808);
+    final warningBorder = isDark
+        ? const Color(0xFFFBBF24)
+        : const Color(0xFFB45309);
+
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.tlsInspectionActiveWarningBadge,
+      ),
+      child: Container(
+        key: AppKeys.bannerShellTlsInspectionActive,
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: warningBg,
+          border: Border(
+            bottom: BorderSide(color: warningBorder, width: 1.5),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Icon(Icons.warning_amber_rounded, size: 18, color: warningFg),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.tlsInspectionActiveWarningBadge,
+                style: TextStyle(
+                  color: warningFg,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

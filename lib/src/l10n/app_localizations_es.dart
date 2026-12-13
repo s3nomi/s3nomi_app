@@ -2315,4 +2315,60 @@ class AppLocalizationsEs extends AppLocalizations {
   String openShareExpiresLabel(String expires) {
     return 'Caduca: $expires';
   }
+
+  @override
+  String errorTlsPostQuantumDowngraded(String details) {
+    return 'Falló la verificación TLS 1.3 poscuántica (X25519MLKEM768) o WebPKI ($details). Un proxy de red, cortafuegos o CA raíz empresarial no confiable puede estar interceptando o degradando TLS.';
+  }
+
+  @override
+  String get enterpriseOsRootsSectionTitle =>
+      'Seguridad de transporte y raíces TLS empresariales';
+
+  @override
+  String get allowEnterpriseOsRootsTitle =>
+      'Confiar en CA raíz empresariales del SO (proxy corporativo / MDM opcional)';
+
+  @override
+  String get allowEnterpriseOsRootsSubtitle =>
+      'Desactivado por defecto: s3nomi.net exige transporte poscuántico WebPKI + TLS 1.3 X25519MLKEM768 estricto. Actívalo solo detrás de un proxy corporativo autorizado.';
+
+  @override
+  String get tlsInspectionActiveWarningBadge =>
+      'Inspección TLS activa — El transporte poscuántico no es de extremo a extremo.';
+
+  @override
+  String get enterpriseOsRootsEnabledAnnouncement =>
+      'CA raíz empresariales del SO habilitadas. Advertencia de inspección TLS activa.';
+
+  @override
+  String get enterpriseOsRootsDisabledAnnouncement =>
+      'Transporte poscuántico WebPKI estricto restaurado.';
+
+  @override
+  String get generateQuantumSafePassphraseButton =>
+      'Generar frase de contraseña poscuántica de 256 bits';
+
+  @override
+  String get generateQuantumSafePassphraseSemantic =>
+      'Generar una frase de contraseña aleatoria criptográfica de 256 bits resistente a computación cuántica';
+
+  @override
+  String get quantumSafePassphraseGeneratedAnnouncement =>
+      'Frase poscuántica de 256 bits generada (margen Grover de 128 bits). Guarda una copia antes de conectar.';
+
+  @override
+  String pqMarginBelowThresholdLabel(int pqBits) {
+    return 'Margen poscuántico: ~$pqBits bits Grover (< 80 bits — vulnerable a búsqueda cuántica; usa el generador de 256 bits)';
+  }
+
+  @override
+  String pqMarginModerateLabel(int pqBits) {
+    return 'Margen poscuántico: ~$pqBits bits Grover (margen moderado de 80–127 bits; se recomiendan >= 128 bits)';
+  }
+
+  @override
+  String pqMarginQuantumSafeLabel(int pqBits) {
+    return 'Margen poscuántico: >= $pqBits bits Grover (seguridad poscuántica de 128+ bits)';
+  }
 }

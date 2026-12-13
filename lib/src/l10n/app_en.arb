@@ -3350,5 +3350,77 @@
         "type": "String"
       }
     }
+  },
+  "errorTlsPostQuantumDowngraded": "Post-quantum TLS 1.3 (X25519MLKEM768) or WebPKI verification failed ({details}). A network proxy, firewall, or untrusted enterprise root CA may be intercepting or downgrading TLS.",
+  "@errorTlsPostQuantumDowngraded": {
+    "description": "User-facing error message when strict WebPKI + TLS 1.3 X25519MLKEM768 verification fails against s3nomi.net.",
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "enterpriseOsRootsSectionTitle": "Transport Security & Enterprise TLS Roots",
+  "@enterpriseOsRootsSectionTitle": {
+    "description": "Settings section heading for post-quantum TLS WebPKI pinning and optional OS enterprise root CA trust."
+  },
+  "allowEnterpriseOsRootsTitle": "Trust OS Enterprise Root CAs (Corporate / MDM Proxy Opt-In)",
+  "@allowEnterpriseOsRootsTitle": {
+    "description": "Toggle title allowing opt-in trust of operating-system enterprise root CAs instead of strict WebPKI + X25519MLKEM768 pinning."
+  },
+  "allowEnterpriseOsRootsSubtitle": "Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.",
+  "@allowEnterpriseOsRootsSubtitle": {
+    "description": "Explanatory subtitle for the OS enterprise root CA opt-in toggle."
+  },
+  "tlsInspectionActiveWarningBadge": "TLS Inspection Active — Post-Quantum Transport Not End-to-End.",
+  "@tlsInspectionActiveWarningBadge": {
+    "description": "Persistent high-contrast warning badge displayed whenever OS enterprise root CAs are opted in."
+  },
+  "enterpriseOsRootsEnabledAnnouncement": "OS enterprise root CAs enabled. TLS inspection warning active.",
+  "@enterpriseOsRootsEnabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when OS enterprise root CAs are opted in."
+  },
+  "enterpriseOsRootsDisabledAnnouncement": "Strict WebPKI post-quantum transport restored.",
+  "@enterpriseOsRootsDisabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when OS enterprise root CAs are turned off."
+  },
+  "generateQuantumSafePassphraseButton": "Generate 256-Bit Quantum-Safe Passphrase",
+  "@generateQuantumSafePassphraseButton": {
+    "description": "Action button caption on ConnectionView that generates a 256-bit CSPRNG quantum-safe vault passphrase."
+  },
+  "generateQuantumSafePassphraseSemantic": "Generate a 256-bit cryptographically random quantum-safe vault passphrase",
+  "@generateQuantumSafePassphraseSemantic": {
+    "description": "Accessible semantic label for the 256-bit quantum-safe passphrase generator button."
+  },
+  "quantumSafePassphraseGeneratedAnnouncement": "Generated 256-bit quantum-safe passphrase (128-bit Grover post-quantum margin). Save a backup before connecting.",
+  "@quantumSafePassphraseGeneratedAnnouncement": {
+    "description": "Screen-reader announcement spoken when a 256-bit quantum-safe passphrase is generated."
+  },
+  "pqMarginBelowThresholdLabel": "Post-Quantum Margin: ~{pqBits}-bit Grover (< 80-bit — vulnerable to offline quantum search; use 256-bit generator)",
+  "@pqMarginBelowThresholdLabel": {
+    "description": "Non-blocking indicator label when estimated Grover post-quantum margin is below 80 bits.",
+    "placeholders": {
+      "pqBits": {
+        "type": "int"
+      }
+    }
+  },
+  "pqMarginModerateLabel": "Post-Quantum Margin: ~{pqBits}-bit Grover (80–127-bit moderate margin; >= 128-bit recommended)",
+  "@pqMarginModerateLabel": {
+    "description": "Non-blocking indicator label when estimated Grover post-quantum margin is between 80 and 127 bits.",
+    "placeholders": {
+      "pqBits": {
+        "type": "int"
+      }
+    }
+  },
+  "pqMarginQuantumSafeLabel": "Post-Quantum Margin: >= {pqBits}-bit Grover (Quantum-Safe 128-bit+ security)",
+  "@pqMarginQuantumSafeLabel": {
+    "description": "Indicator label confirming at least 128 bits of Grover post-quantum passphrase security.",
+    "placeholders": {
+      "pqBits": {
+        "type": "int"
+      }
+    }
   }
 }

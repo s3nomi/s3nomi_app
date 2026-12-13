@@ -568,5 +568,18 @@
   "openShareHttp451Notice": "HTTP 451 غير متاح لأسباب قانونية — تم تعطيل هذا الرابط من قبل إدارة البوابة.",
   "openShareDownloadedAnnouncement": "تم حفظ الملف المشترك عبر Autonomi P2P في {savedPath}",
   "openShareSizeLabel": "الحجم: {size}",
-  "openShareExpiresLabel": "ينتهي في: {expires}"
+  "openShareExpiresLabel": "ينتهي في: {expires}",
+  "errorTlsPostQuantumDowngraded": "فشل التحقق من TLS 1.3 ما بعد الكمي (X25519MLKEM768) أو WebPKI ({details}). قد يقوم وكيل شبكة أو جدار حماية أو شهادة جذر مؤسسية غير موثوقة باعتراض أو خفض مستوى TLS.",
+  "enterpriseOsRootsSectionTitle": "أمان النقل وجذور TLS المؤسسية",
+  "allowEnterpriseOsRootsTitle": "الوثوق بشهادات الجذر المؤسسية للنظام (خيار وكيل الشركات / MDM)",
+  "allowEnterpriseOsRootsSubtitle": "معطل افتراضياً: يفرض s3nomi.net نقل WebPKI + TLS 1.3 X25519MLKEM768 الصارم لما بعد الكم. فعّله فقط خلف وكيل فحص TLS مؤسسي مصرح به.",
+  "tlsInspectionActiveWarningBadge": "فحص TLS نشط — النقل ما بعد الكمي ليس من طرف إلى طرف.",
+  "enterpriseOsRootsEnabledAnnouncement": "تم تفعيل شهادات الجذر المؤسسية للنظام. تحذير فحص TLS نشط.",
+  "enterpriseOsRootsDisabledAnnouncement": "تمت استعادة نقل WebPKI الصارم لما بعد الكم.",
+  "generateQuantumSafePassphraseButton": "توليد عبارة مرور آمنة كمياً بطول 256 بت",
+  "generateQuantumSafePassphraseSemantic": "توليد عبارة مرور عشوائية مشفرة بطول 256 بت مقاومة للحوسبة الكمية",
+  "quantumSafePassphraseGeneratedAnnouncement": "تم توليد عبارة مرور آمنة كمياً بطول 256 بت (هامش Grover بمقدار 128 بت). احفظ نسخة احتياطية قبل الاتصال.",
+  "pqMarginBelowThresholdLabel": "هامش ما بعد الكم: ~{pqBits} بت Grover (< 80 بت — عرضة للبحث الكمي؛ استخدم مولد 256 بت)",
+  "pqMarginModerateLabel": "هامش ما بعد الكم: ~{pqBits} بت Grover (هامش متوسط 80–127 بت؛ يُوصى بـ >= 128 بت)",
+  "pqMarginQuantumSafeLabel": "هامش ما بعد الكم: >= {pqBits} بت Grover (أمان كمي 128+ بت)"
 }

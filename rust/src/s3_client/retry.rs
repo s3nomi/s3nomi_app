@@ -5,7 +5,7 @@ use super::{HttpResponse, HttpTransportError, S3HttpClient};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{ensure_endpoint_secure_transport, SPOOLED_DATAMAP};
 use crate::utc_time::now_unix_millis;
-use reqwest::header::HeaderMap;
+use http::header::HeaderMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -255,19 +255,85 @@ pub(crate) fn read_bounded_error_text(resp: HttpResponse, max_bytes: usize) -> S
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// Detects non-transient transport security errors (such as `wasm_http.rs` `validate_xhr_response_url`
-/// rejecting cross-origin or HTTPS-downgrade XHR redirects with `"Security error: ..."`) so callers
-/// fail closed immediately with `S3nomiErrorCode::InvalidEndpoint` instead of retrying (`35.1`).
-pub(crate) fn extract_transport_security_error(err: &dyn std::error::Error) -> Option<S3nomiError> {
+#[cfg(not(target_arch = "wasm32"))]
+fn rustls_error_is_strict_pq_failure(tls_err: &rustls::Error) -> bool {
+    matches!(
+        tls_err,
+        rustls::Error::PeerIncompatible(_)
+            | rustls::Error::PeerMisbehaved(_)
+            | rustls::Error::InvalidCertificate(_)
+            | rustls::Error::NoCertificatesPresented
+            | rustls::Error::InvalidMessage(_)
+            | rustls::Error::InappropriateMessage { .. }
+            | rustls::Error::InappropriateHandshakeMessage { .. }
+            | rustls::Error::NoApplicationProtocol
+    ) || matches!(
+        tls_err,
+        rustls::Error::AlertReceived(alert) if *alert != rustls::AlertDescription::CloseNotify
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn find_strict_pq_rustls_error(
+    root: &(dyn std::error::Error + 'static),
+    depth: u8,
+) -> Option<String> {
+    if depth > 16 {
+        return None;
+    }
+    let mut curr: Option<&(dyn std::error::Error + 'static)> = Some(root);
+    while let Some(node) = curr {
+        if let Some(tls_err) = node.downcast_ref::<rustls::Error>() {
+            if rustls_error_is_strict_pq_failure(tls_err) {
+                return Some(tls_err.to_string());
+            }
+        }
+        if let Some(io_err) = node.downcast_ref::<std::io::Error>() {
+            if let Some(inner) = io_err.get_ref() {
+                if let Some(found) = find_strict_pq_rustls_error(inner, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+        curr = node.source();
+    }
+    None
+}
+
+/// Detects non-transient transport security errors:
+/// 1) XHR cross-origin / HTTPS-downgrade redirects (`"Security error: ..."`) -> `InvalidEndpoint` (`35.1`);
+/// 2) Strict `*.s3nomi.net` WebPKI / TLS 1.3 `X25519MLKEM768` handshake, group, or unknown-issuer
+///    rejections (`rustls::Error`) -> `TlsPostQuantumDowngraded` without futile retries (`37.1`).
+pub(crate) fn extract_transport_security_error_for_endpoint(
+    err: &(dyn std::error::Error + 'static),
+    is_strict_pq: bool,
+) -> Option<S3nomiError> {
     let mut full = err.to_string();
-    let mut curr = err;
+    let mut curr: &(dyn std::error::Error + 'static) = err;
     while let Some(src) = curr.source() {
         full.push_str(&format!(" (caused by: {src})"));
         curr = src;
     }
-    let idx = full.find("Security error:")?;
-    let redacted = crate::api::client::diagnostics::redact_diagnostic_text(full[idx..].to_string());
-    Some(S3nomiError::invalid_endpoint(redacted))
+    if let Some(idx) = full.find("Security error:") {
+        let redacted =
+            crate::api::client::diagnostics::redact_diagnostic_text(full[idx..].to_string());
+        return Some(S3nomiError::invalid_endpoint(redacted));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_strict_pq {
+        if let Some(tls_detail) = find_strict_pq_rustls_error(err, 0) {
+            let combined = if full.contains(&tls_detail) {
+                full
+            } else {
+                format!("{tls_detail}: {full}")
+            };
+            let redacted = crate::api::client::diagnostics::redact_diagnostic_text(combined);
+            return Some(S3nomiError::tls_post_quantum_downgraded(redacted));
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = is_strict_pq;
+    None
 }
 
 /// Reads a bounded control-plane XML/JSON HTTP body, verifying wire `Content-Length`
@@ -517,7 +583,7 @@ impl S3HttpClient {
 
     pub(crate) fn classify_s3_http_error(
         op_prefix: &str,
-        status: reqwest::StatusCode,
+        status: http::StatusCode,
         err_text: &str,
     ) -> S3nomiError {
         let status_u16 = status.as_u16();
@@ -701,7 +767,10 @@ impl S3HttpClient {
                     if self.is_cancelled() {
                         return Err(S3nomiError::cancelled());
                     }
-                    if let Some(sec_err) = extract_transport_security_error(&e) {
+                    if let Some(sec_err) = extract_transport_security_error_for_endpoint(
+                        &e,
+                        self.is_strict_pq_transport(),
+                    ) {
                         return Err(sec_err);
                     }
                     let transient = e.is_connect() || e.is_timeout() || e.is_request();

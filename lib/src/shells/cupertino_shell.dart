@@ -46,7 +46,8 @@ class _CupertinoShellState extends State<CupertinoShell>
       showAdaptiveSettingsSheet(
         context: context,
         session: widget.session,
-        onThemeChanged: widget.onThemeChanged,
+        onThemeChanged: () =>
+            notifyShellThemeOrSecurityChanged(widget.onThemeChanged),
         onVaultLocked: handleShellVaultLocked,
         backgroundColor: CupertinoTheme.of(context).scaffoldBackgroundColor,
         isCupertino: true,

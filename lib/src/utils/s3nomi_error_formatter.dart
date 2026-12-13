@@ -141,6 +141,10 @@ abstract final class S3nomiErrorFormatter {
   static bool isShareCapsuleInvalid(Object? error) =>
       codeOf(error) == S3nomiErrorCode.shareCapsuleInvalid;
 
+  /// Returns `true` when [error] indicates strict WebPKI or TLS 1.3 `X25519MLKEM768` post-quantum verification failed (`37.1`).
+  static bool isTlsPostQuantumDowngraded(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.tlsPostQuantumDowngraded;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -192,6 +196,8 @@ abstract final class S3nomiErrorFormatter {
       S3nomiErrorCode.shareLinkExpiredOrRevoked =>
         l10n.errorShareLinkExpiredOrRevoked,
       S3nomiErrorCode.shareCapsuleInvalid => l10n.errorShareCapsuleInvalid,
+      S3nomiErrorCode.tlsPostQuantumDowngraded =>
+        l10n.errorTlsPostQuantumDowngraded('TLS 1.3'),
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }
@@ -255,6 +261,9 @@ abstract final class S3nomiErrorFormatter {
     }
     if (detailLower == summaryLower) {
       return summary;
+    }
+    if (code == S3nomiErrorCode.tlsPostQuantumDowngraded) {
+      return l10n.errorTlsPostQuantumDowngraded(detail);
     }
     // `32.12`: `clockSkewed` guidance (NTP / valid-credentials) must lead in
     // BOTH `en` and non-`en` locales whenever the detail is distinct text.

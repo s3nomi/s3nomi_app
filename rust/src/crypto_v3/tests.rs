@@ -470,3 +470,112 @@ fn test_try_grow_zeroizing_exact_preserves_bytes_and_fails_atomically() {
     assert_eq!(buf.capacity(), cap_before);
     assert_eq!(buf.as_slice(), plain.as_slice());
 }
+
+#[test]
+fn test_generate_quantum_safe_passphrase_format_uniqueness_and_speed() {
+    let start = std::time::Instant::now();
+    let mut prev: Option<String> = None;
+    for _ in 0..64 {
+        let generated = generate_quantum_safe_passphrase().expect("csprng passphrase");
+        assert_eq!(generated.len(), QUANTUM_SAFE_PASSPHRASE_FORMATTED_LEN);
+        assert_eq!(generated.split('-').count(), 13);
+        for grp in generated.split('-') {
+            assert_eq!(grp.len(), 4);
+            for ch in grp.chars() {
+                assert!(
+                    !matches!(ch, 'I' | 'L' | 'O' | 'U'),
+                    "ambiguous character {ch} must be excluded"
+                );
+            }
+        }
+        assert!(
+            decode_canonical_quantum_safe_passphrase(&generated).is_some(),
+            "generated passphrase must decode losslessly back to 32 bytes"
+        );
+        let margin = estimate_passphrase_pq_bits(&generated);
+        assert_eq!(margin.classical_bits, 256);
+        assert_eq!(margin.grover_pq_bits, 128);
+        assert_eq!(margin.tier, EntropyPqMarginTier::QuantumSafe128Plus);
+        if let Some(p) = &prev {
+            assert_ne!(p.as_str(), generated.as_str());
+        }
+        prev = Some(generated.to_string());
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "64 generations + PQ estimates should run well under 1ms per call (elapsed: {elapsed:?})"
+    );
+}
+
+#[test]
+fn test_estimate_passphrase_pq_bits_non_trimming_and_repetition_deflation() {
+    // Empty and whitespace-only return 0 bits.
+    for empty in ["", " ", "   ", "\t\n  "] {
+        let m = estimate_passphrase_pq_bits(empty);
+        assert_eq!(m.classical_bits, 0);
+        assert_eq!(m.grover_pq_bits, 0);
+        assert_eq!(m.tier, EntropyPqMarginTier::Below80Bits);
+    }
+
+    // Non-empty passphrases with leading/trailing spaces MUST NOT be trimmed.
+    let raw_short = "short";
+    let padded_short = "  short  ";
+    assert_ne!(
+        estimate_passphrase_pq_bits(padded_short),
+        estimate_passphrase_pq_bits(raw_short),
+        "leading/trailing spaces on non-empty passphrase must be evaluated verbatim"
+    );
+    let generated = generate_quantum_safe_passphrase().expect("csprng passphrase");
+    let padded_gen = format!("  {}", generated.as_str());
+    let padded_margin = estimate_passphrase_pq_bits(&padded_gen);
+    assert_eq!(padded_margin.tier, EntropyPqMarginTier::QuantumSafe128Plus);
+    assert!(padded_margin.grover_pq_bits >= 128);
+    assert_ne!(
+        padded_margin.classical_bits, 256,
+        "non-trimmed padded generated passphrase must not silently strip leading spaces"
+    );
+
+    // Repetition, constant-run, periodic, and arithmetic-sequence bypass attempts fail deflation.
+    for weak_or_repetitive in [
+        "a".repeat(100),
+        "A".repeat(60),
+        "Pass123!".repeat(12),
+        "abc123!".repeat(10),
+        "abab".repeat(25),
+        "0123456789".repeat(6),
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$".to_string(),
+        "0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000".to_string(),
+        "0123-4567-89AB-CDEF-0123-4567-89AB-CDEF-0123-4567-89AB-CDEF-0120".to_string(),
+        "🔒".repeat(60),
+        "-".repeat(60) + "Pass123!",
+        "Password1234".to_string(),
+        "SuperSecretVault!2026".to_string(),
+    ] {
+        let m = estimate_passphrase_pq_bits(&weak_or_repetitive);
+        assert_eq!(
+            m.tier,
+            EntropyPqMarginTier::Below80Bits,
+            "repetitive/weak input {weak_or_repetitive:?} got inflated margin {m:?}"
+        );
+        assert!(m.grover_pq_bits < 80);
+    }
+
+    // Moderate 80..127 PQ tier.
+    let moderate = estimate_passphrase_pq_bits("Modular-Strong-Passphrase!2026");
+    assert_eq!(moderate.tier, EntropyPqMarginTier::Moderate80To127Bits);
+    assert!((80..=127).contains(&moderate.grover_pq_bits));
+
+    // Genuine 24-word Diceware passphrase achieves >= 128 PQ bits and caps <= 256 PQ bits.
+    let dice24 = "crimson velvet marble falcon orchid zenith timber cobalt beacon prism glacier anchor harbor canyon cipher nebula quartz summit vector horizon lantern breeze spiral meadow";
+    let dice_margin = estimate_passphrase_pq_bits(dice24);
+    assert_eq!(dice_margin.tier, EntropyPqMarginTier::QuantumSafe128Plus);
+    assert!(dice_margin.grover_pq_bits >= 128);
+    assert!(dice_margin.grover_pq_bits <= 256);
+
+    // Oversized input stays bounded <= 256 PQ bits and finishes fast.
+    let huge = "xY9#mQ2!vL7@kR4$".repeat(1000);
+    let huge_margin = estimate_passphrase_pq_bits(&huge);
+    assert!(huge_margin.grover_pq_bits <= 256);
+    assert_eq!(huge_margin.tier, EntropyPqMarginTier::Below80Bits);
+}

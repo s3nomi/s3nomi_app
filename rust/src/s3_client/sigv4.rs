@@ -2,7 +2,7 @@ use super::S3HttpClient;
 use crate::s3_utils::{hex_encode, sha256_hex};
 use crate::utc_time::UtcDateTime;
 use hmac::{Hmac, Mac};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::Sha256;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -149,7 +149,7 @@ impl S3HttpClient {
             }
         }
         if let Ok(auth_header) = HeaderValue::from_str(&auth_value) {
-            req_headers.insert(reqwest::header::AUTHORIZATION, auth_header);
+            req_headers.insert(http::header::AUTHORIZATION, auth_header);
         }
 
         req_headers
@@ -157,38 +157,21 @@ impl S3HttpClient {
 
     /// Builds SigV4-authenticated headers for `GET` byte-range requests.
     ///
-    /// On Native targets (`sign_transport_range_headers == true`), `range` and `if-match` are
-    /// included in SigV4 `SignedHeaders`. On `wasm32` (`sign_transport_range_headers == false`),
-    /// browser HTTP partial-content caches (`HttpCache` / `PartialData`) clamp `Range: bytes=0-8388655`
-    /// to `Range: bytes=0-<size-1>` from a prior `206 Content-Range` or split sub-ranges with
-    /// `If-None-Match` / `If-Range` *after* `XMLHttpRequest` headers are signed; keeping `range`
-    /// and `if-match` as unsigned transport headers (matching `@aws-sdk/client-s3`) prevents
-    /// false `403 SignatureDoesNotMatch` errors while v3 `S3N\x03` STREAM AEAD cryptographically
-    /// binds every chunk's exact sequence index and finality.
+    /// Both `wasm32` and native targets unconditionally include `range` and optional `if-match`
+    /// inside SigV4 `SignedHeaders` (`37.1`) so intermediaries cannot tamper with byte ranges
+    /// or strip ETag preconditions; browser XHR pairs this with unsigned
+    /// `cache-control: no-cache, no-store, max-age=0` (and never `pragma: no-cache` or
+    /// un-signed query params).
     pub(crate) fn build_range_request_headers(
         &self,
         path: &str,
         range_val: &str,
         quoted_if_match: Option<&str>,
-        sign_transport_range_headers: bool,
     ) -> HeaderMap {
-        if sign_transport_range_headers {
-            let mut extra: Vec<(&str, &str)> = vec![("range", range_val)];
-            if let Some(im) = quoted_if_match {
-                extra.push(("if-match", im));
-            }
-            return self.sign_request("GET", path, "", &extra, &[], None);
-        }
-
-        let mut headers = self.sign_request("GET", path, "", &[], &[], None);
-        if let Ok(rv) = HeaderValue::from_str(range_val) {
-            headers.insert(reqwest::header::RANGE, rv);
-        }
+        let mut extra: Vec<(&str, &str)> = vec![("range", range_val)];
         if let Some(im) = quoted_if_match {
-            if let Ok(iv) = HeaderValue::from_str(im) {
-                headers.insert(reqwest::header::IF_MATCH, iv);
-            }
+            extra.push(("if-match", im));
         }
-        headers
+        self.sign_request("GET", path, "", &extra, &[], None)
     }
 }
