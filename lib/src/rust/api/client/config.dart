@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `zeroize`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `zeroize`, `zeroize`, `zeroize`
 
 void validateEndpoint({required String endpoint}) => RustLib.instance.api
     .crateApiClientConfigValidateEndpoint(endpoint: endpoint);
@@ -398,6 +398,47 @@ class ExportedRecoveryKitBundle {
           vaultFingerprint == other.vaultFingerprint;
 }
 
+/// Non-secret quorum progress when staging `S3G\x01` Family Guardian shares inside
+/// `S3nomiSession` `ZeroizeOnDrop` Rust RAM (`33.2`, `40.2`).
+class GuardianQuorumProgress {
+  /// Short uppercase 4-hex set fingerprint (e.g. `"A4F9"` from `hex::encode(&set_id[..2]).to_uppercase()`).
+  final String setCode;
+  final int collectedShares;
+  final int requiredThreshold;
+  final int totalShares;
+  final bool hasManifestSidecar;
+
+  const GuardianQuorumProgress({
+    required this.setCode,
+    required this.collectedShares,
+    required this.requiredThreshold,
+    required this.totalShares,
+    required this.hasManifestSidecar,
+  });
+
+  static Future<GuardianQuorumProgress> default_() =>
+      RustLib.instance.api.crateApiClientConfigGuardianQuorumProgressDefault();
+
+  @override
+  int get hashCode =>
+      setCode.hashCode ^
+      collectedShares.hashCode ^
+      requiredThreshold.hashCode ^
+      totalShares.hashCode ^
+      hasManifestSidecar.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GuardianQuorumProgress &&
+          runtimeType == other.runtimeType &&
+          setCode == other.setCode &&
+          collectedShares == other.collectedShares &&
+          requiredThreshold == other.requiredThreshold &&
+          totalShares == other.totalShares &&
+          hasManifestSidecar == other.hasManifestSidecar;
+}
+
 /// Keyless object-key path obfuscation mode (`33.1`).
 enum KeylessPathMode {
   siv,
@@ -405,6 +446,53 @@ enum KeylessPathMode {
 
   static Future<KeylessPathMode> default_() =>
       RustLib.instance.api.crateApiClientConfigKeylessPathModeDefault();
+}
+
+/// Object path obfuscation mode for gateway & S3 wire object keys (`33.2.3`).
+///
+/// Defaults to [`ObjectPathEncryptionMode::EncryptedSiv`] for fresh app sessions and
+/// Keyless vaults so directory names and filenames never touch the untrusted gateway in plaintext.
+enum ObjectPathEncryptionMode {
+  encryptedSiv,
+  cleartext;
+
+  static Future<ObjectPathEncryptionMode> default_() => RustLib.instance.api
+      .crateApiClientConfigObjectPathEncryptionModeDefault();
+}
+
+/// Outcome returned when `S3nomiSession::poll_and_apply_pairing_code` receives a sealed pairing
+/// payload or `stage_guardian_share_or_unlock` stages/combines a Guardian share (`33.2.2`, `40.2.2`).
+///
+/// Secret `S3G\x01` share and manifest bytes stay strictly inside `S3nomiSession` `ZeroizeOnDrop`
+/// Rust memory and never cross FFI into Dart.
+class PairingConsumeOutcome {
+  final UnlockedProfileSummary? unlockedProfile;
+  final GuardianQuorumProgress? guardianQuorumProgress;
+  final bool resealProfileRecommended;
+
+  const PairingConsumeOutcome({
+    this.unlockedProfile,
+    this.guardianQuorumProgress,
+    required this.resealProfileRecommended,
+  });
+
+  static Future<PairingConsumeOutcome> default_() =>
+      RustLib.instance.api.crateApiClientConfigPairingConsumeOutcomeDefault();
+
+  @override
+  int get hashCode =>
+      unlockedProfile.hashCode ^
+      guardianQuorumProgress.hashCode ^
+      resealProfileRecommended.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PairingConsumeOutcome &&
+          runtimeType == other.runtimeType &&
+          unlockedProfile == other.unlockedProfile &&
+          guardianQuorumProgress == other.guardianQuorumProgress &&
+          resealProfileRecommended == other.resealProfileRecommended;
 }
 
 class PassphrasePqMargin {
@@ -528,6 +616,41 @@ class ReleaseAttestationInfo {
           defaultManifestUrl == other.defaultManifestUrl &&
           codebergMirrorUrl == other.codebergMirrorUrl &&
           persistedMaxSeenSeq == other.persistedMaxSeenSeq;
+}
+
+/// Non-secret pairing slot summary returned by `S3nomiSession::start_pairing_code_session` (`33.2.2`).
+class StartedPairingCodeInfo {
+  final String formattedCode;
+  final String slotId;
+  final BigInt expiresInSecs;
+  final String siteOrigin;
+
+  const StartedPairingCodeInfo({
+    required this.formattedCode,
+    required this.slotId,
+    required this.expiresInSecs,
+    required this.siteOrigin,
+  });
+
+  static Future<StartedPairingCodeInfo> default_() =>
+      RustLib.instance.api.crateApiClientConfigStartedPairingCodeInfoDefault();
+
+  @override
+  int get hashCode =>
+      formattedCode.hashCode ^
+      slotId.hashCode ^
+      expiresInSecs.hashCode ^
+      siteOrigin.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StartedPairingCodeInfo &&
+          runtimeType == other.runtimeType &&
+          formattedCode == other.formattedCode &&
+          slotId == other.slotId &&
+          expiresInSecs == other.expiresInSecs &&
+          siteOrigin == other.siteOrigin;
 }
 
 /// Non-secret summary returned after unlocking a vault via Recovery Kit, BIP-39, Guardian

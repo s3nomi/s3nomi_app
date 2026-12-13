@@ -95,8 +95,9 @@ List<String> _discoverLiveDevnetQuicSeeds(String runDirPath) {
     '$homeDir/.local/share/autonomi/devnet-manifest.json',
   );
   if (devnetManifestFile.existsSync()) {
-    final decoded =
-        jsonDecode(devnetManifestFile.readAsStringSync()) as Map<String, dynamic>;
+    final decoded = jsonDecode(
+      devnetManifestFile.readAsStringSync(),
+    ) as Map<String, dynamic>;
     final quicList =
         (decoded['quic'] ?? decoded['bootstrap'] ?? decoded['peers'])
             as List<dynamic>?;
@@ -121,6 +122,191 @@ List<String> _discoverLiveDevnetQuicSeeds(String runDirPath) {
     }
   }
   return customSeeds;
+}
+
+String? _resolveLiveSiteBinary() {
+  final explicit = Platform.environment['S3NOMI_SITE_BIN']?.trim();
+  if (explicit != null && explicit.isNotEmpty && File(explicit).existsSync()) {
+    return File(explicit).absolute.path;
+  }
+  final binName = Platform.isWindows ? 's3nomi_site.exe' : 's3nomi_site';
+  final repoRoot = Directory.current.path;
+  final candidates = <String>[
+    '$repoRoot/../s3nomi_site/target/release/$binName',
+    '$repoRoot/../s3nomi_site/target/debug/$binName',
+  ];
+  for (final candidate in candidates) {
+    if (File(candidate).existsSync()) {
+      return File(candidate).absolute.path;
+    }
+  }
+  return null;
+}
+
+String _flipLastCrockfordChar(String code) {
+  final last = code[code.length - 1];
+  final replacement = last == 'A' ? 'B' : 'A';
+  return '${code.substring(0, code.length - 1)}$replacement';
+}
+
+Future<void> _verifyOptionalLiveSitePairingRelay({
+  required String siteBinPath,
+  required S3NomiSession senderSession,
+  required String claimKitJson,
+  required String bucket,
+  required String logicalKey,
+  required List<int> expectedPlaintext,
+}) async {
+  final sitePort = await S3nomiTestFixture.findAvailablePort();
+  final siteOrigin = 'http://127.0.0.1:$sitePort';
+  final siteTempDir = await Directory.systemTemp.createTemp(
+    's3nomi_site_pair_live_',
+  );
+  final siblingSiteDir = Directory('${Directory.current.path}/../s3nomi_site');
+  final siteWorkDir = siblingSiteDir.existsSync()
+      ? siblingSiteDir.absolute.path
+      : siteTempDir.path;
+
+  final siteProc = await Process.start(
+    siteBinPath,
+    const <String>[],
+    workingDirectory: siteWorkDir,
+    environment: <String, String>{
+      ...Platform.environment,
+      'LEPTOS_SITE_ADDR': '127.0.0.1:$sitePort',
+      'SITE_URL': siteOrigin,
+      'S3NOMI_DEVNET': 'true',
+      'ORDERS_FILE': '${siteTempDir.path}/orders.jsonl',
+      'S3NOMI_ADMIN_URL': fixture.credentials.endpoint,
+    },
+  );
+  var siteExited = false;
+  unawaited(siteProc.stdout.drain<void>());
+  unawaited(siteProc.stderr.drain<void>());
+  unawaited(
+    siteProc.exitCode.then((_) {
+      siteExited = true;
+    }),
+  );
+
+  final httpClient = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 2);
+  try {
+    var healthy = false;
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (DateTime.now().isBefore(deadline) && !siteExited) {
+      try {
+        final req = await httpClient.getUrl(Uri.parse('$siteOrigin/healthz'));
+        final resp = await req.close();
+        await resp.drain<void>();
+        if (resp.statusCode == 200) {
+          healthy = true;
+          break;
+        }
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    expect(
+      healthy,
+      isTrue,
+      reason: 's3nomi_site failed /healthz check on $siteOrigin within 10s',
+    );
+
+    final probeReq = await httpClient.postUrl(
+      Uri.parse('$siteOrigin/api/pair/init'),
+    );
+    probeReq.headers.contentType = ContentType.json;
+    probeReq.write('{}');
+    final probeResp = await probeReq.close();
+    await probeResp.drain<void>();
+    if (probeResp.statusCode == 404) {
+      return;
+    }
+
+    final receiver = S3NomiSession(config: ConnectionConfig.defaultConfig());
+    try {
+      final (pairHandle, pairInfo) = await receiver.startPairingCodeSession(
+        siteOrigin: siteOrigin,
+      );
+      try {
+        expect(
+          RegExp(r'^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$')
+              .hasMatch(pairInfo.formattedCode),
+          isTrue,
+        );
+
+        await expectLater(
+          () => senderSession.sealPayloadToRemotePairingCode(
+            siteOrigin: siteOrigin,
+            pairingCode: _flipLastCrockfordChar(pairInfo.formattedCode),
+            payloadJson: utf8.encode(claimKitJson),
+          ),
+          throwsA(
+            isA<S3nomiError>().having(
+              (e) => e.code,
+              'code',
+              S3nomiErrorCode.pairingSasMismatch,
+            ),
+          ),
+        );
+
+        await senderSession.sealPayloadToRemotePairingCode(
+          siteOrigin: siteOrigin,
+          pairingCode: pairInfo.formattedCode,
+          payloadJson: utf8.encode(claimKitJson),
+        );
+
+        final outcome = await receiver.pollAndApplyPairingCode(
+          handle: pairHandle,
+          posture: VaultUnlockPosture.ephemeralRamOnly,
+        );
+        expect(outcome, isNotNull);
+        expect(outcome!.unlockedProfile, isNotNull);
+        expect(receiver.hasVaultKey(), isTrue);
+        expect(
+          receiver.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+        expect(
+          receiver.visualVaultAndBuildFingerprint(),
+          equals(senderSession.visualVaultAndBuildFingerprint()),
+        );
+
+        final pairedStatus = await receiver.verifyAndConnect();
+        expect(pairedStatus.isConnected, isTrue);
+
+        final pairedPayload = await receiver.downloadObjectToPayload(
+          key: logicalKey,
+          bucket: bucket,
+        );
+        try {
+          expect(pairedPayload.intoBytes(), equals(expectedPlaintext));
+        } finally {
+          if (!pairedPayload.isDisposed) pairedPayload.dispose();
+        }
+      } finally {
+        if (!pairHandle.isDisposed) pairHandle.close();
+      }
+    } finally {
+      if (!receiver.isDisposed) receiver.dispose();
+    }
+  } finally {
+    httpClient.close(force: true);
+    if (!siteExited) {
+      siteProc.kill(ProcessSignal.sigterm);
+      try {
+        await siteProc.exitCode.timeout(const Duration(seconds: 3));
+      } catch (_) {
+        siteProc.kill(ProcessSignal.sigkill);
+        try {
+          await siteProc.exitCode.timeout(const Duration(seconds: 1));
+        } catch (_) {}
+      }
+    }
+    if (siteTempDir.existsSync()) {
+      siteTempDir.deleteSync(recursive: true);
+    }
+  }
 }
 
 void main() {
@@ -1281,7 +1467,10 @@ void main() {
 
       final upstreamUri = Uri.parse(fixture.credentials.endpoint);
       final client = HttpClient();
-      final proxyServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final proxyServer = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
       addTearDown(() async {
         client.close(force: true);
         await proxyServer.close(force: true);
@@ -1434,7 +1623,8 @@ void main() {
       expect(
         recordedGetObjectPaths,
         isEmpty,
-        reason: 'Live share-link download must perform 0 gateway GetObject calls',
+        reason:
+            'Live share-link download must perform 0 gateway GetObject calls',
       );
 
       await publisher.revokeObjectShareLink(
@@ -1676,6 +1866,230 @@ void main() {
         () => receiver.openSharedLinkCapsule(shareUrl: cliShareUrl),
         throwsA(anything),
       );
+    });
+
+    test('keyless conn save-kit gate, split-brain canary rejection, credential rotation, prefix-preserving SIV path roundtrip, and optional loopback s3nomi_site pairing relay', () async {
+      const connBucket = 'keyless-siv-live-vault';
+      final connKitJson = jsonEncode(<String, Object?>{
+        'v': 1,
+        'm': 'conn',
+        'ep': fixture.credentials.endpoint,
+        'tid': fixture.credentials.tenant,
+        'bkt': connBucket,
+        'ak': fixture.credentials.accessKey,
+        'sk': fixture.credentials.secretKey,
+        'pm': 'siv',
+      });
+
+      // 1. Fresh empty live bucket + "m": "conn" activates save-kit gate and blocks uploads.
+      final connSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(connSession.dispose);
+      final connSummary = await connSession.importKitOrTokenFromBytes(
+        kitBytes: utf8.encode(connKitJson),
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      expect(connSummary.requiresRecoveryKitBackup, isTrue);
+      expect(connSummary.pathMode, equals(KeylessPathMode.siv));
+      expect(connSession.isRecoveryKitBackupRequired(), isTrue);
+      expect(
+        connSession.getObjectPathEncryptionMode(),
+        equals(ObjectPathEncryptionMode.encryptedSiv),
+      );
+
+      await expectLater(
+        () => connSession.uploadObject(
+          key: 'nested/folder/blocked.txt',
+          rawBytes: utf8.encode('blocked before kit backup'),
+          bucket: connBucket,
+        ),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.recoveryKitBackupRequired,
+          ),
+        ),
+      );
+
+      final bundle = connSession.exportCompleteRecoveryKitBundle();
+      expect(bundle.bip39Words.length, equals(24));
+      expect(bundle.setupToken, startsWith('s3nomi-kit-v1:'));
+      expect(bundle.claimQrUri, startsWith('s3nomi://claim/v1#'));
+      final decodedClaim = jsonDecode(bundle.kitJson) as Map<String, dynamic>;
+      expect(decodedClaim['m'], equals('claim'));
+      expect(decodedClaim['pm'], equals('siv'));
+      expect((decodedClaim['vk'] as String?)?.isNotEmpty, isTrue);
+
+      connSession.confirmRecoveryKitBackupSaved();
+      expect(connSession.isRecoveryKitBackupRequired(), isFalse);
+      expect(
+        await connSession.initializeBucketVaultCanary(bucket: connBucket),
+        isTrue,
+      );
+
+      // 2. Second "m": "conn" import on a fresh session fails closed once canary exists.
+      final splitBrainSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(splitBrainSession.dispose);
+      await expectLater(
+        () => splitBrainSession.importKitOrTokenFromBytes(
+          kitBytes: utf8.encode(connKitJson),
+          posture: VaultUnlockPosture.ephemeralRamOnly,
+        ),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.connKitCanaryAlreadyExists,
+          ),
+        ),
+      );
+
+      // 3. Complete "m": "claim" unlock + "m": "rotate" credential rotation preserving vault key and SIV mode.
+      final claimSession = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(claimSession.dispose);
+      final claimSummary = await claimSession.importKitOrTokenFromBytes(
+        kitBytes: utf8.encode(bundle.kitJson),
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      expect(claimSummary.requiresRecoveryKitBackup, isFalse);
+      expect(claimSummary.pathMode, equals(KeylessPathMode.siv));
+      expect(
+        claimSession.getObjectPathEncryptionMode(),
+        equals(ObjectPathEncryptionMode.encryptedSiv),
+      );
+      expect((await claimSession.verifyAndConnect()).isConnected, isTrue);
+
+      final cachedKeyBeforeRotate = claimSession.exportCachedVaultKeyHex();
+      expect(cachedKeyBeforeRotate, isNotNull);
+
+      final rotatedSummary = await claimSession.importKitOrTokenFromBytes(
+        kitBytes: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'v': 1,
+            'm': 'rotate',
+            'ep': fixture.credentials.endpoint,
+            'tid': fixture.credentials.tenant,
+            'bkt': '',
+            'ak': 'AKIA_LIVE_ROTATED_TEST',
+            'sk': 'SK_LIVE_ROTATED_TEST',
+          }),
+        ),
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      expect(rotatedSummary.accessKey, equals('AKIA_LIVE_ROTATED_TEST'));
+      expect(rotatedSummary.bucket, equals(connBucket));
+      expect(
+        claimSession.exportCachedVaultKeyHex(),
+        equals(cachedKeyBeforeRotate),
+      );
+      expect(
+        claimSession.getObjectPathEncryptionMode(),
+        equals(ObjectPathEncryptionMode.encryptedSiv),
+      );
+
+      await claimSession.importKitOrTokenFromBytes(
+        kitBytes: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'v': 1,
+            'm': 'rotate',
+            'ep': fixture.credentials.endpoint,
+            'tid': fixture.credentials.tenant,
+            'bkt': '',
+            'ak': fixture.credentials.accessKey,
+            'sk': fixture.credentials.secretKey,
+          }),
+        ),
+        posture: VaultUnlockPosture.ephemeralRamOnly,
+      );
+      expect(
+        claimSession.exportCachedVaultKeyHex(),
+        equals(cachedKeyBeforeRotate),
+      );
+      expect((await claimSession.verifyAndConnect()).isConnected, isTrue);
+
+      // 4. Prefix-preserving SIV upload, virtual folder listing, raw wire opacity check, and download.
+      const logicalKey = 'nested/folder/confidential_report.pdf';
+      final reportBytes = utf8.encode(
+        'Confidential live-daemon SIV path encryption payload! ' * 16,
+      );
+      final expectedWireKey = claimSession.encodeWireObjectKey(
+        key: logicalKey,
+        bucket: connBucket,
+      );
+      expect(expectedWireKey, isNot(equals(logicalKey)));
+      expect(expectedWireKey, isNot(contains('confidential_report')));
+      expect(expectedWireKey, isNot(contains('.')));
+      expect('/'.allMatches(expectedWireKey).length, equals(2));
+
+      final uploadedMeta = await claimSession.uploadObject(
+        key: logicalKey,
+        rawBytes: reportBytes,
+        bucket: connBucket,
+      );
+      expect(uploadedMeta.key, equals(logicalKey));
+
+      claimSession.beginObjectSync();
+      final sivSource = claimSession.objectStreamSource();
+      final logicalListedKeys = <String>[];
+      try {
+        await for (final page in streamGatewayObjects(
+          source: sivSource,
+          prefix: 'nested/folder/',
+        )) {
+          claimSession.applyObjectPage(page: page);
+          logicalListedKeys.addAll(page.map((m) => m.key));
+        }
+      } finally {
+        sivSource.dispose();
+      }
+      claimSession.finishObjectSync(complete: true, streamCapped: false);
+      expect(logicalListedKeys, equals(const <String>[logicalKey]));
+
+      final rawSource = GatewayListSource(
+        endpoint: fixture.credentials.endpoint,
+        accessKey: fixture.credentials.accessKey,
+        secretKey: fixture.credentials.secretKey,
+        bucket: connBucket,
+      );
+      final rawWireKeys = <String>[];
+      try {
+        await for (final page in streamGatewayObjects(source: rawSource)) {
+          rawWireKeys.addAll(page.map((m) => m.key));
+        }
+      } finally {
+        rawSource.dispose();
+      }
+      expect(rawWireKeys, equals(<String>[expectedWireKey]));
+      for (final wireKey in rawWireKeys) {
+        expect(wireKey, isNot(contains('confidential_report.pdf')));
+        expect(wireKey, isNot(contains('.')));
+      }
+
+      final decryptedPayload = await claimSession.downloadObjectToPayload(
+        key: logicalKey,
+        bucket: connBucket,
+      );
+      addTearDown(decryptedPayload.dispose);
+      expect(decryptedPayload.intoBytes(), equals(reportBytes));
+
+      // 5. Optional live loopback s3nomi_site /api/pair/* hybrid X-Wing relay roundtrip.
+      final siteBinPath = _resolveLiveSiteBinary();
+      if (siteBinPath != null) {
+        await _verifyOptionalLiveSitePairingRelay(
+          siteBinPath: siteBinPath,
+          senderSession: claimSession,
+          claimKitJson: bundle.kitJson,
+          bucket: connBucket,
+          logicalKey: logicalKey,
+          expectedPlaintext: reportBytes,
+        );
+      }
     });
 
     runSharedS3nomiWireContractSuite(

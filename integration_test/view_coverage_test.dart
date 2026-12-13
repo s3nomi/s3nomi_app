@@ -15,6 +15,16 @@ import 'test_helpers/s3nomi_fixture.dart';
 
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettle();
+  }
+}
+
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
@@ -94,6 +104,7 @@ void main() {
         );
 
         // Enter live server credentials with an invalid secret key first to verify SigV4 auth rejection
+        await _expandAdvancedManualEntry(tester);
         await tester.enterText(
           find.byKey(AppKeys.inputEndpoint),
           targetEndpoint,

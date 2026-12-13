@@ -8,6 +8,7 @@
 use super::codec::GuardianShareCardV1;
 use crate::errors::S3nomiError;
 use std::fmt::Write as _;
+use zeroize::Zeroizing;
 
 /// Standard ISO/IEC 18004 45-character Alphanumeric QR alphabet (`0-9A-Z $%*+-./:`).
 pub const QR_ALPHANUMERIC_ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
@@ -27,31 +28,39 @@ const QR_RS_POLY_0X11D: u8 = 0x1D;
 
 /// ISO/IEC 18004 Table 9 ECC Level `M` geometry for Versions `1..=20`.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct QrVersionEccMSpec {
-    pub(super) version: u8,
-    pub(super) total_codewords: usize,
-    pub(super) ecc_per_block: usize,
-    pub(super) g1_blocks: usize,
-    pub(super) g1_data_cw: usize,
-    pub(super) g2_blocks: usize,
-    pub(super) g2_data_cw: usize,
-    pub(super) alignment_centers: &'static [usize],
+pub(crate) struct QrVersionEccMSpec {
+    pub(crate) version: u8,
+    pub(crate) total_codewords: usize,
+    pub(crate) ecc_per_block: usize,
+    pub(crate) g1_blocks: usize,
+    pub(crate) g1_data_cw: usize,
+    pub(crate) g2_blocks: usize,
+    pub(crate) g2_data_cw: usize,
+    pub(crate) alignment_centers: &'static [usize],
 }
 
 impl QrVersionEccMSpec {
-    const fn total_data_codewords(self) -> usize {
+    pub(crate) const fn total_data_codewords(self) -> usize {
         self.g1_blocks * self.g1_data_cw + self.g2_blocks * self.g2_data_cw
     }
 
-    const fn total_blocks(self) -> usize {
+    pub(crate) const fn total_blocks(self) -> usize {
         self.g1_blocks + self.g2_blocks
     }
 
-    const fn char_count_bits(self) -> usize {
+    pub(crate) const fn char_count_bits(self) -> usize {
         if self.version <= 9 {
             9
         } else {
             11
+        }
+    }
+
+    pub(crate) const fn byte_count_bits(self) -> usize {
+        if self.version <= 9 {
+            8
+        } else {
+            16
         }
     }
 }
@@ -77,7 +86,7 @@ const ALIGN_V18: &[usize] = &[6, 30, 56, 82];
 const ALIGN_V19: &[usize] = &[6, 30, 58, 86];
 const ALIGN_V20: &[usize] = &[6, 34, 62, 90];
 
-pub(super) const QR_ECC_M_SPECS: [QrVersionEccMSpec; 20] = [
+pub(crate) const QR_ECC_M_SPECS: [QrVersionEccMSpec; 20] = [
     QrVersionEccMSpec {
         version: 1,
         total_codewords: 26,
@@ -334,7 +343,7 @@ pub(crate) fn qr_gf256_mul_0x11d(mut a: u8, mut b: u8) -> u8 {
 /// Computes the monic Reed-Solomon generator polynomial of degree `n_ecc` in `GF(2^8)[0x11D]`:
 /// `prod_{k=0..n_ecc} (x - alpha^k)`. Returns the `n_ecc` low-order coefficients `[c_0, ..., c_{n-1}]`
 /// where `g(x) = x^n + c_{n-1}*x^{n-1} + ... + c_0`.
-fn build_rs_generator_poly_0x11d(n_ecc: usize) -> Vec<u8> {
+pub(crate) fn build_rs_generator_poly_0x11d(n_ecc: usize) -> Vec<u8> {
     // Store full polynomial high-to-low: `[1, c_{deg-1}, ..., c_0]`.
     let mut poly = Vec::with_capacity(n_ecc + 1);
     poly.push(1u8);
@@ -352,7 +361,7 @@ fn build_rs_generator_poly_0x11d(n_ecc: usize) -> Vec<u8> {
 }
 
 /// Computes `n_ecc` Reed-Solomon parity bytes for `data` under generator `gen_tail` (`0x11D`).
-fn compute_rs_ecc_block(data: &[u8], gen_tail: &[u8]) -> Vec<u8> {
+pub(crate) fn compute_rs_ecc_block(data: &[u8], gen_tail: &[u8]) -> Vec<u8> {
     let n_ecc = gen_tail.len();
     let mut rem = vec![0u8; n_ecc];
     for &byte in data {
@@ -366,20 +375,20 @@ fn compute_rs_ecc_block(data: &[u8], gen_tail: &[u8]) -> Vec<u8> {
     rem
 }
 
-struct BitWriter {
-    bytes: Vec<u8>,
-    bit_pos: u8,
+pub(crate) struct BitWriter {
+    pub(crate) bytes: Zeroizing<Vec<u8>>,
+    pub(crate) bit_pos: u8,
 }
 
 impl BitWriter {
-    fn new(cap_bytes: usize) -> Self {
+    pub(crate) fn new(cap_bytes: usize) -> Self {
         Self {
-            bytes: Vec::with_capacity(cap_bytes),
+            bytes: Zeroizing::new(Vec::with_capacity(cap_bytes)),
             bit_pos: 0,
         }
     }
 
-    fn total_bits(&self) -> usize {
+    pub(crate) fn total_bits(&self) -> usize {
         if self.bit_pos == 0 {
             self.bytes.len() * 8
         } else {
@@ -387,7 +396,7 @@ impl BitWriter {
         }
     }
 
-    fn push_bits(&mut self, val: u32, count: usize) {
+    pub(crate) fn push_bits(&mut self, val: u32, count: usize) {
         for shift in (0..count).rev() {
             let bit = ((val >> shift) & 1) as u8;
             if self.bit_pos == 0 {
@@ -403,10 +412,31 @@ impl BitWriter {
     }
 }
 
+pub(crate) fn pad_qr_data_codewords(bw: &mut BitWriter, data_cw: usize) {
+    let cap_bits = data_cw * 8;
+    // Terminator (`<= 4` zero bits).
+    let term_bits = (cap_bits - bw.total_bits()).min(4);
+    if term_bits > 0 {
+        bw.push_bits(0, term_bits);
+    }
+
+    // Pad to byte boundary.
+    if bw.bit_pos != 0 {
+        bw.push_bits(0, (8 - bw.bit_pos) as usize);
+    }
+
+    // Pad alternating 0xEC / 0x11 codewords.
+    let mut pad_toggle = false;
+    while bw.bytes.len() < data_cw {
+        bw.bytes.push(if pad_toggle { 0x11 } else { 0xEC });
+        pad_toggle = !pad_toggle;
+    }
+}
+
 fn encode_alphanumeric_data_codewords(
     values: &[u16],
     spec: QrVersionEccMSpec,
-) -> Result<Vec<u8>, S3nomiError> {
+) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
     let data_cw = spec.total_data_codewords();
     let cap_bits = data_cw * 8;
     let mut bw = BitWriter::new(data_cw);
@@ -432,24 +462,8 @@ fn encode_alphanumeric_data_codewords(
         ));
     }
 
-    // Terminator (`<= 4` zero bits).
-    let term_bits = (cap_bits - bw.total_bits()).min(4);
-    if term_bits > 0 {
-        bw.push_bits(0, term_bits);
-    }
-
-    // Pad to byte boundary.
-    if bw.bit_pos != 0 {
-        bw.push_bits(0, (8 - bw.bit_pos) as usize);
-    }
-
-    // Pad alternating 0xEC / 0x11 codewords.
-    let mut pad_toggle = false;
-    while bw.bytes.len() < data_cw {
-        bw.bytes.push(if pad_toggle { 0x11 } else { 0xEC });
-        pad_toggle = !pad_toggle;
-    }
-    Ok(bw.bytes)
+    pad_qr_data_codewords(&mut bw, data_cw);
+    Ok(std::mem::take(&mut bw.bytes))
 }
 
 fn place_finder_and_separator(
@@ -593,7 +607,7 @@ fn write_version_bits(modules: &mut [bool], size: usize, version: u8) {
 }
 
 #[inline]
-fn mask_bit(mask_id: u8, r: usize, c: usize) -> bool {
+pub(crate) fn mask_bit(mask_id: u8, r: usize, c: usize) -> bool {
     match mask_id {
         0 => (r + c).is_multiple_of(2),
         1 => r.is_multiple_of(2),
@@ -704,82 +718,7 @@ fn evaluate_mask_penalty(modules: &[bool], size: usize) -> u32 {
     penalty
 }
 
-/// Encodes an ISO/IEC 18004 Alphanumeric string (`0-9A-Z $%*+-./:`) at ECC Level `M` into a
-/// [`QrCodeMatrix`] (`Versions 1..=20`, up to `97x97` modules).
-pub fn encode_qr_alphanumeric_m(text: &str) -> Result<QrCodeMatrix, S3nomiError> {
-    if text.is_empty() {
-        return Err(S3nomiError::guardian_share_corrupt(
-            "Cannot encode empty string into QR code",
-        ));
-    }
-
-    let mut values = Vec::with_capacity(text.len());
-    for &b in text.as_bytes() {
-        let idx = qr_alphanumeric_index(b).ok_or_else(|| {
-            S3nomiError::guardian_share_corrupt(
-                "QR payload contains character outside ISO/IEC 18004 Alphanumeric alphabet",
-            )
-        })?;
-        values.push(idx);
-    }
-
-    // Select smallest Version 1..=20 whose ECC-M data bit budget fits header + Alphanumeric bits.
-    let data_bits_needed = 4usize + (values.len() / 2) * 11 + (values.len() % 2) * 6;
-    let spec = QR_ECC_M_SPECS
-        .iter()
-        .copied()
-        .find(|s| s.total_data_codewords() * 8 >= data_bits_needed + s.char_count_bits())
-        .ok_or_else(|| {
-            S3nomiError::object_too_large_for_buffer(format!(
-                "Alphanumeric QR payload ({} chars) exceeds Version 20-M capacity",
-                values.len()
-            ))
-        })?;
-
-    let data_cw = encode_alphanumeric_data_codewords(&values, spec)?;
-
-    // Split data_cw into Group 1 & Group 2 blocks and generate Reed-Solomon ECC per block.
-    let gen_poly = build_rs_generator_poly_0x11d(spec.ecc_per_block);
-    let total_blocks = spec.total_blocks();
-    let mut data_blocks: Vec<&[u8]> = Vec::with_capacity(total_blocks);
-    let mut ecc_blocks: Vec<Vec<u8>> = Vec::with_capacity(total_blocks);
-
-    let mut offset = 0usize;
-    for _ in 0..spec.g1_blocks {
-        let blk = &data_cw[offset..offset + spec.g1_data_cw];
-        ecc_blocks.push(compute_rs_ecc_block(blk, &gen_poly));
-        data_blocks.push(blk);
-        offset += spec.g1_data_cw;
-    }
-    for _ in 0..spec.g2_blocks {
-        let blk = &data_cw[offset..offset + spec.g2_data_cw];
-        ecc_blocks.push(compute_rs_ecc_block(blk, &gen_poly));
-        data_blocks.push(blk);
-        offset += spec.g2_data_cw;
-    }
-
-    // Interleave data codewords followed by ECC codewords.
-    let mut interleaved = Vec::with_capacity(spec.total_codewords);
-    let max_data_blk_len = spec.g1_data_cw.max(spec.g2_data_cw);
-    for col in 0..max_data_blk_len {
-        for blk in &data_blocks {
-            if col < blk.len() {
-                interleaved.push(blk[col]);
-            }
-        }
-    }
-    for col in 0..spec.ecc_per_block {
-        for ecc in &ecc_blocks {
-            interleaved.push(ecc[col]);
-        }
-    }
-    if interleaved.len() != spec.total_codewords {
-        return Err(S3nomiError::internal(
-            "Internal QR codeword interleaving length mismatch",
-        ));
-    }
-
-    // Build function-pattern skeleton matrix.
+pub(crate) fn build_qr_function_skeleton(spec: QrVersionEccMSpec) -> (usize, Vec<bool>, Vec<bool>) {
     let size = 17 + 4 * (spec.version as usize);
     let mut base_modules = vec![false; size * size];
     let mut is_func = vec![false; size * size];
@@ -808,6 +747,62 @@ pub fn encode_qr_alphanumeric_m(text: &str) -> Result<QrCodeMatrix, S3nomiError>
 
     reserve_format_and_version_areas(&mut is_func, size, spec.version);
     write_version_bits(&mut base_modules, size, spec.version);
+    (size, base_modules, is_func)
+}
+
+pub(crate) fn finalize_qr_matrix_from_data_codewords(
+    data_cw: &[u8],
+    spec: QrVersionEccMSpec,
+) -> Result<QrCodeMatrix, S3nomiError> {
+    if data_cw.len() != spec.total_data_codewords() {
+        return Err(S3nomiError::internal(
+            "QR data codeword count does not match version capacity",
+        ));
+    }
+
+    // Split data_cw into Group 1 & Group 2 blocks and generate Reed-Solomon ECC per block.
+    let gen_poly = build_rs_generator_poly_0x11d(spec.ecc_per_block);
+    let total_blocks = spec.total_blocks();
+    let mut data_blocks: Vec<&[u8]> = Vec::with_capacity(total_blocks);
+    let mut ecc_blocks: Vec<Zeroizing<Vec<u8>>> = Vec::with_capacity(total_blocks);
+
+    let mut offset = 0usize;
+    for _ in 0..spec.g1_blocks {
+        let blk = &data_cw[offset..offset + spec.g1_data_cw];
+        ecc_blocks.push(Zeroizing::new(compute_rs_ecc_block(blk, &gen_poly)));
+        data_blocks.push(blk);
+        offset += spec.g1_data_cw;
+    }
+    for _ in 0..spec.g2_blocks {
+        let blk = &data_cw[offset..offset + spec.g2_data_cw];
+        ecc_blocks.push(Zeroizing::new(compute_rs_ecc_block(blk, &gen_poly)));
+        data_blocks.push(blk);
+        offset += spec.g2_data_cw;
+    }
+
+    // Interleave data codewords followed by ECC codewords.
+    let mut interleaved = Zeroizing::new(Vec::with_capacity(spec.total_codewords));
+    let max_data_blk_len = spec.g1_data_cw.max(spec.g2_data_cw);
+    for col in 0..max_data_blk_len {
+        for blk in &data_blocks {
+            if col < blk.len() {
+                interleaved.push(blk[col]);
+            }
+        }
+    }
+    for col in 0..spec.ecc_per_block {
+        for ecc in &ecc_blocks {
+            interleaved.push(ecc[col]);
+        }
+    }
+    if interleaved.len() != spec.total_codewords {
+        return Err(S3nomiError::internal(
+            "Internal QR codeword interleaving length mismatch",
+        ));
+    }
+
+    // Build function-pattern skeleton matrix.
+    let (size, mut base_modules, is_func) = build_qr_function_skeleton(spec);
 
     // Verify matrix free-module count matches ISO/IEC 18004 codeword capacity.
     let free_modules = is_func.iter().filter(|&&f| !f).count();
@@ -880,7 +875,43 @@ pub fn encode_qr_alphanumeric_m(text: &str) -> Result<QrCodeMatrix, S3nomiError>
     })
 }
 
-fn escape_xml_text(raw: &str) -> String {
+/// Encodes an ISO/IEC 18004 Alphanumeric string (`0-9A-Z $%*+-./:`) at ECC Level `M` into a
+/// [`QrCodeMatrix`] (`Versions 1..=20`, up to `97x97` modules).
+pub fn encode_qr_alphanumeric_m(text: &str) -> Result<QrCodeMatrix, S3nomiError> {
+    if text.is_empty() {
+        return Err(S3nomiError::guardian_share_corrupt(
+            "Cannot encode empty string into QR code",
+        ));
+    }
+
+    let mut values = Vec::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        let idx = qr_alphanumeric_index(b).ok_or_else(|| {
+            S3nomiError::guardian_share_corrupt(
+                "QR payload contains character outside ISO/IEC 18004 Alphanumeric alphabet",
+            )
+        })?;
+        values.push(idx);
+    }
+
+    // Select smallest Version 1..=20 whose ECC-M data bit budget fits header + Alphanumeric bits.
+    let data_bits_needed = 4usize + (values.len() / 2) * 11 + (values.len() % 2) * 6;
+    let spec = QR_ECC_M_SPECS
+        .iter()
+        .copied()
+        .find(|s| s.total_data_codewords() * 8 >= data_bits_needed + s.char_count_bits())
+        .ok_or_else(|| {
+            S3nomiError::object_too_large_for_buffer(format!(
+                "Alphanumeric QR payload ({} chars) exceeds Version 20-M capacity",
+                values.len()
+            ))
+        })?;
+
+    let data_cw = encode_alphanumeric_data_codewords(&values, spec)?;
+    finalize_qr_matrix_from_data_codewords(&data_cw, spec)
+}
+
+pub(crate) fn escape_xml_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for c in raw.chars() {
         match c {
@@ -893,6 +924,26 @@ fn escape_xml_text(raw: &str) -> String {
         }
     }
     out
+}
+
+pub(crate) fn append_qr_svg_path_runs(qr: &QrCodeMatrix, path_data: &mut String) {
+    for r in 0..qr.size {
+        let gy = r + QR_QUIET_ZONE_MODULES;
+        let mut c = 0usize;
+        while c < qr.size {
+            if qr.get(r, c) {
+                let start_c = c;
+                while c < qr.size && qr.get(r, c) {
+                    c += 1;
+                }
+                let run = c - start_c;
+                let gx = start_c + QR_QUIET_ZONE_MODULES;
+                let _ = write!(path_data, "M{gx} {gy}h{run}v1h-{run}z");
+            } else {
+                c += 1;
+            }
+        }
+    }
 }
 
 /// Renders a printable `21:1` (`#000000` on `#ffffff`) WCAG 2.1 AAA SVG Safety Card for a single
@@ -934,23 +985,7 @@ pub fn render_guardian_fridge_sheet_svg(card: &GuardianShareCardV1) -> Result<St
     let qr_y_mm = 42.0f64;
 
     let mut path_data = String::with_capacity(qr.size * qr.size / 2);
-    for r in 0..qr.size {
-        let gy = r + QR_QUIET_ZONE_MODULES;
-        let mut c = 0usize;
-        while c < qr.size {
-            if qr.get(r, c) {
-                let start_c = c;
-                while c < qr.size && qr.get(r, c) {
-                    c += 1;
-                }
-                let run = c - start_c;
-                let gx = start_c + QR_QUIET_ZONE_MODULES;
-                let _ = write!(path_data, "M{gx} {gy}h{run}v1h-{run}z");
-            } else {
-                c += 1;
-            }
-        }
-    }
+    append_qr_svg_path_runs(&qr, &mut path_data);
 
     let mut svg = String::with_capacity(path_data.len() + 2048);
     let _ = writeln!(svg, r#"<?xml version="1.0" encoding="UTF-8"?>"#);

@@ -17,6 +17,16 @@ import 'test_helpers/test_rust_lib.dart';
 
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettleAsync();
+  }
+}
+
 void main() {
   setUpAll(() async {
     await initTestRustLib();
@@ -176,6 +186,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.btnConnect), findsNothing);
+        await _expandAdvancedManualEntry(tester);
         expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
         expect(find.byKey(AppKeys.btnStartLocalServer), findsNothing);
         expect(find.byKey(AppKeys.cardDevLocalServerSandbox), findsNothing);
@@ -213,6 +225,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.btnConnect), findsNothing);
+        await _expandAdvancedManualEntry(tester);
         expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
         expect(find.byKey(AppKeys.btnStartLocalServer), findsNothing);
         expect(find.byKey(AppKeys.cardDevLocalServerSandbox), findsNothing);
@@ -274,6 +288,7 @@ void main() {
             tester.getSize(find.byKey(AppKeys.btnResetLocalDevSandbox)).height,
             greaterThanOrEqualTo(48.0),
           );
+          await _expandAdvancedManualEntry(tester);
           // Connect button appears above the developer sandbox card
           final connectDy = tester
               .getTopLeft(find.byKey(AppKeys.btnConnect))
@@ -425,6 +440,7 @@ void main() {
         );
         await tester.pumpWidget(S3nomiApp(session: session));
         await tester.pumpAndSettleAsync();
+        await _expandAdvancedManualEntry(tester);
 
         final passField = find.byKey(AppKeys.inputPassphrase);
         await tester.ensureVisible(passField);

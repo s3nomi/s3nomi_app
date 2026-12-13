@@ -21,6 +21,8 @@ s3nomi_frb_stub = { path = "s3nomi_frb_stub" }
 chacha20poly1305 = "0.10.1"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 blake3 = { version = "1.8.5", features = ["zeroize"] }
+fips203 = { version = "0.4.3", default-features = false, features = ["ml-kem-768"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.8", features = ["derive"] }
 getrandom = { version = "0.2", features = ["js"] }
 dirs = "7.0.0"

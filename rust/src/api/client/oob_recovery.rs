@@ -11,19 +11,20 @@ use crate::crypto_v3::{
     ENVELOPE_MAGIC_V3,
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
-use crate::local_profile::{unseal_profile_bytes, ParsedRecoveryKitV1};
+use crate::local_profile::{unseal_profile_bytes, ParsedRecoveryKitV1, ProfilePathMode};
 use crate::s3_client::{ManifestEntry, ManifestQueryOptions};
 use crate::s3_utils::{normalize_bucket_name, sanitize_download_filename, validate_tenant_name};
 use crate::session_core::ConfigChangeDiff;
 use crate::transfer_engine::{
-    export_manifest_entries_to_bytes, export_remote_bucket_manifest_to_bytes,
-    import_offline_manifest_from_bytes, resolve_web_object_read_plan_for_session,
-    ImportedOfflineManifest, ManifestArchiveFormat, WebOobStreamProcessorCore,
+    export_manifest_entries_to_bytes, export_remote_bucket_manifest_to_bytes_with_siv_decode,
+    import_offline_manifest_from_bytes_in_bucket, resolve_web_object_read_plan_for_session,
+    resolve_wire_object_key_in_state, session_master_key_if_siv_needed, ImportedOfflineManifest,
+    ManifestArchiveFormat, WebOobStreamProcessorCore,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transfer_engine::{
-    export_manifest_entries_to_path, export_remote_bucket_manifest_to_path,
-    import_offline_manifest_from_path, MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES,
+    export_manifest_entries_to_path, export_remote_bucket_manifest_to_path_with_siv_decode,
+    import_offline_manifest_from_path_in_bucket, MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES,
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -202,28 +203,47 @@ fn resolve_recovery_bucket_name(raw_bucket: &str) -> Result<String, S3nomiError>
 fn collect_recovery_entries_from_session(
     session: &S3nomiSession,
     target_bucket: &str,
-) -> Vec<ManifestEntry> {
+    format: RecoveryManifestExportFormat,
+) -> Result<Vec<ManifestEntry>, S3nomiError> {
+    if matches!(format, RecoveryManifestExportFormat::PlainNdjson) {
+        let _ = session_master_key_if_siv_needed(session)?;
+    }
     let inner = session.read_inner();
+    let encrypt_plain_keys = matches!(format, RecoveryManifestExportFormat::PlainNdjson)
+        && inner.vault_auth.path_mode() == ProfilePathMode::Siv;
     let objs = inner.catalog.list_visible_objects_in_bucket(target_bucket);
-    objs.iter()
-        .filter_map(|obj| {
-            let mut entry = crate::transfer_engine::manifest_entry_from_object_metadata(obj)?;
-            if let Some(coords) = inner
-                .oob_state
-                .lookup_recovery_coordinates(target_bucket, &entry.key)
-                .or_else(|| {
-                    inner
-                        .oob_state
-                        .lookup_hydrated_coordinates(target_bucket, &entry.key)
-                })
-            {
-                if !coords.etag.is_empty() {
-                    entry.etag = coords.etag;
-                }
+    let mut out = Vec::with_capacity(objs.len());
+    for obj in &objs {
+        let Some(mut entry) = crate::transfer_engine::manifest_entry_from_object_metadata(obj)
+        else {
+            continue;
+        };
+        if let Some(coords) = inner
+            .oob_state
+            .lookup_recovery_coordinates(target_bucket, &entry.key)
+            .or_else(|| {
+                inner
+                    .oob_state
+                    .lookup_hydrated_coordinates(target_bucket, &entry.key)
+            })
+        {
+            if !coords.etag.is_empty() {
+                entry.etag = coords.etag;
             }
-            Some(entry)
-        })
-        .collect()
+        }
+        if encrypt_plain_keys {
+            entry.key = resolve_wire_object_key_in_state(
+                &inner.vault_auth,
+                &inner.catalog,
+                target_bucket,
+                &entry.key,
+                true,
+                true,
+            )?;
+        }
+        out.push(entry);
+    }
+    Ok(out)
 }
 
 impl S3nomiSession {
@@ -351,7 +371,7 @@ impl S3nomiSession {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let archive_fmt = ManifestArchiveFormat::from(format);
-            let (is_recovery, target_bucket, http_client_opt, cancel_flag) = {
+            let (is_recovery, target_bucket, http_client_opt, cancel_flag, is_siv) = {
                 let inner = self.read_inner();
                 let tb = inner.catalog.resolve_target_bucket(bucket);
                 if tb.trim().is_empty() {
@@ -378,18 +398,20 @@ impl S3nomiSession {
                     .clone_http_client_for_bucket(&tb)
                     .cancel_flag
                     .clone();
-                (is_rec, tb, client, cancel)
+                let is_siv = inner.vault_auth.path_mode() == ProfilePathMode::Siv;
+                (is_rec, tb, client, cancel, is_siv)
             };
 
             if !is_recovery {
                 if let Some(ref http_client) = http_client_opt {
-                    match export_remote_bucket_manifest_to_path(
+                    match export_remote_bucket_manifest_to_path_with_siv_decode(
                         http_client,
                         &target_bucket,
                         &ManifestQueryOptions::default(),
                         archive_fmt,
                         &target_path,
                         overwrite,
+                        is_siv,
                         || self.derive_vault_key(),
                     ) {
                         Ok((saved_path, summary)) => {
@@ -418,8 +440,11 @@ impl S3nomiSession {
                             {
                                 return Err(remote_err);
                             }
-                            let entries =
-                                collect_recovery_entries_from_session(self, &target_bucket);
+                            let entries = collect_recovery_entries_from_session(
+                                self,
+                                &target_bucket,
+                                format,
+                            )?;
                             if entries.is_empty() {
                                 return Err(remote_err);
                             }
@@ -447,7 +472,7 @@ impl S3nomiSession {
                 }
             }
 
-            let entries = collect_recovery_entries_from_session(self, &target_bucket);
+            let entries = collect_recovery_entries_from_session(self, &target_bucket, format)?;
             let (saved_path, summary) = export_manifest_entries_to_path(
                 entries,
                 archive_fmt,
@@ -474,7 +499,7 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<RecoveryManifestBytesExportResult, S3nomiError> {
         let archive_fmt = ManifestArchiveFormat::from(format);
-        let (is_recovery, target_bucket, http_client_opt, cancel_flag) = {
+        let (is_recovery, target_bucket, http_client_opt, cancel_flag, is_siv) = {
             let inner = self.read_inner();
             let tb = inner.catalog.resolve_target_bucket(bucket);
             if tb.trim().is_empty() {
@@ -501,7 +526,8 @@ impl S3nomiSession {
                 .clone_http_client_for_bucket(&tb)
                 .cancel_flag
                 .clone();
-            (is_rec, tb, client, cancel)
+            let is_siv = inner.vault_auth.path_mode() == ProfilePathMode::Siv;
+            (is_rec, tb, client, cancel, is_siv)
         };
 
         let master_key_opt = match format {
@@ -514,12 +540,13 @@ impl S3nomiSession {
 
         if !is_recovery {
             if let Some(ref http_client) = http_client_opt {
-                match export_remote_bucket_manifest_to_bytes(
+                match export_remote_bucket_manifest_to_bytes_with_siv_decode(
                     http_client,
                     &target_bucket,
                     &ManifestQueryOptions::default(),
                     archive_fmt,
                     master_key_opt.as_ref().map(|k| **k),
+                    is_siv,
                 ) {
                     Ok((archive_bytes, summary)) => {
                         return Ok(RecoveryManifestBytesExportResult {
@@ -536,7 +563,8 @@ impl S3nomiSession {
                         {
                             return Err(remote_err);
                         }
-                        let entries = collect_recovery_entries_from_session(self, &target_bucket);
+                        let entries =
+                            collect_recovery_entries_from_session(self, &target_bucket, format)?;
                         if entries.is_empty() {
                             return Err(remote_err);
                         }
@@ -558,7 +586,7 @@ impl S3nomiSession {
             }
         }
 
-        let entries = collect_recovery_entries_from_session(self, &target_bucket);
+        let entries = collect_recovery_entries_from_session(self, &target_bucket, format)?;
         let (archive_bytes, summary) = export_manifest_entries_to_bytes(
             entries,
             archive_fmt,
@@ -650,9 +678,10 @@ impl S3nomiSession {
                 None
             };
 
-            let imported = import_offline_manifest_from_path(
+            let imported = import_offline_manifest_from_path_in_bucket(
                 &archive_path,
                 derived_key.as_ref().map(|k| **k),
+                Some(&clean_bucket),
                 None,
                 None,
             )?;
@@ -666,6 +695,7 @@ impl S3nomiSession {
                 clean_tenant,
                 raw_ciphertext_only,
                 retain_key,
+                None,
                 imported,
             ))
         }
@@ -717,9 +747,10 @@ impl S3nomiSession {
             None
         };
 
-        let import_res = import_offline_manifest_from_bytes(
+        let import_res = import_offline_manifest_from_bytes_in_bucket(
             &archive_guard,
             derived_key.as_ref().map(|k| **k),
+            Some(&clean_bucket),
             None,
             None,
         );
@@ -736,6 +767,7 @@ impl S3nomiSession {
             clean_tenant,
             raw_ciphertext_only,
             retain_key,
+            None,
             imported,
         ))
     }
@@ -747,12 +779,24 @@ impl S3nomiSession {
         clean_tenant: String,
         raw_ciphertext_only: bool,
         derived_key: Option<Zeroizing<[u8; 32]>>,
-        imported: ImportedOfflineManifest,
+        preferred_path_mode: Option<ProfilePathMode>,
+        mut imported: ImportedOfflineManifest,
     ) -> OfflineManifestRecoverySummary {
         let format_label = format_label_for_manifest(imported.archive_format).to_string();
         let object_count = imported.objects.len() as u64;
         let skipped_uncommitted_count = imported.skipped_uncommitted_count as u64;
         let ingest_capped = imported.ingest_capped;
+
+        let effective_path_mode = if imported.detected_siv_keys {
+            ProfilePathMode::Siv
+        } else if imported.archive_format != ManifestArchiveFormat::SealedV3 {
+            ProfilePathMode::Cleartext
+        } else {
+            preferred_path_mode.unwrap_or(ProfilePathMode::Siv)
+        };
+        let objects = std::mem::take(&mut imported.objects);
+        let coordinates_by_key = std::mem::take(&mut imported.coordinates_by_key);
+        let raw_wire_overrides = std::mem::take(&mut imported.raw_wire_key_overrides);
 
         let mut inner = self.write_inner();
         let mut pre_recovery_cfg = inner
@@ -787,9 +831,20 @@ impl S3nomiSession {
                 next_keyless_vault_key: None,
             },
         );
+        inner.vault_auth.set_path_mode(effective_path_mode);
 
         inner.catalog.register_and_activate_bucket(&clean_bucket);
-        inner.upsert_objects(&clean_bucket, imported.objects);
+        if effective_path_mode == ProfilePathMode::Siv
+            && imported.archive_format != ManifestArchiveFormat::SealedV3
+            && imported.detected_siv_keys
+        {
+            for (logical_key, wire_key) in raw_wire_overrides {
+                inner
+                    .catalog
+                    .record_raw_wire_key_override(&clean_bucket, &logical_key, wire_key);
+            }
+        }
+        inner.upsert_objects(&clean_bucket, objects);
         inner
             .catalog
             .mark_active_bucket_ingest_capped(ingest_capped);
@@ -797,7 +852,7 @@ impl S3nomiSession {
             raw_ciphertext_only,
             format_label.clone(),
             &clean_bucket,
-            imported.coordinates_by_key,
+            coordinates_by_key,
             Some(pre_recovery_cfg),
         );
 
@@ -885,12 +940,13 @@ impl S3nomiSession {
             material.zeroize();
             let resolved = resolved?;
 
-            let (effective_tenant, imported, retain_key) = match resolved {
+            let (effective_tenant, imported, retain_key, preferred_path_mode) = match resolved {
                 ResolvedOfflineMaterial::Guardian {
                     effective_tenant,
                     master_key,
                     fallback_vk_key,
                     k_rec,
+                    preferred_path_mode,
                     ..
                 } => {
                     let (imp, used_key) = if maybe_json
@@ -909,6 +965,7 @@ impl S3nomiSession {
                         })?;
                         import_guardian_archive_bytes(
                             &raw_json,
+                            Some(&clean_bucket),
                             *master_key,
                             fallback_vk_key.as_deref().copied(),
                             &k_rec,
@@ -936,12 +993,14 @@ impl S3nomiSession {
                         {
                             import_manifest_bytes_with_fallback(
                                 &unsealed_inner,
+                                Some(&clean_bucket),
                                 *master_key,
                                 fallback_vk_key.as_deref().copied(),
                             )?
                         } else {
                             import_manifest_path_with_fallback(
                                 trimmed_path,
+                                Some(&clean_bucket),
                                 *master_key,
                                 fallback_vk_key.as_deref().copied(),
                             )?
@@ -949,6 +1008,7 @@ impl S3nomiSession {
                     } else {
                         import_manifest_path_with_fallback(
                             trimmed_path,
+                            Some(&clean_bucket),
                             *master_key,
                             fallback_vk_key.as_deref().copied(),
                         )?
@@ -958,15 +1018,17 @@ impl S3nomiSession {
                     } else {
                         Some(used_key)
                     };
-                    (effective_tenant, imp, keep)
+                    (effective_tenant, imp, keep, preferred_path_mode)
                 }
                 ResolvedOfflineMaterial::Direct {
                     effective_tenant,
                     master_key,
+                    preferred_path_mode,
                 } => {
-                    let imported = import_offline_manifest_from_path(
+                    let imported = import_offline_manifest_from_path_in_bucket(
                         trimmed_path,
                         Some(*master_key),
+                        Some(&clean_bucket),
                         None,
                         None,
                     )?;
@@ -975,12 +1037,17 @@ impl S3nomiSession {
                     } else {
                         Some(master_key)
                     };
-                    (effective_tenant, imported, keep)
+                    (effective_tenant, imported, keep, preferred_path_mode)
                 }
                 ResolvedOfflineMaterial::NoneProvided { effective_tenant } => {
-                    let imported =
-                        import_offline_manifest_from_path(trimmed_path, None, None, None)?;
-                    (effective_tenant, imported, None)
+                    let imported = import_offline_manifest_from_path_in_bucket(
+                        trimmed_path,
+                        None,
+                        Some(&clean_bucket),
+                        None,
+                        None,
+                    )?;
+                    (effective_tenant, imported, None, None)
                 }
             };
 
@@ -989,6 +1056,7 @@ impl S3nomiSession {
                 effective_tenant,
                 raw_ciphertext_only,
                 retain_key,
+                preferred_path_mode,
                 imported,
             ))
         }
@@ -1025,16 +1093,18 @@ impl S3nomiSession {
             }
         };
 
-        let (effective_tenant, imported, retain_key) = match resolved {
+        let (effective_tenant, imported, retain_key, preferred_path_mode) = match resolved {
             ResolvedOfflineMaterial::Guardian {
                 effective_tenant,
                 master_key,
                 fallback_vk_key,
                 k_rec,
                 sidecar_manifests,
+                preferred_path_mode,
             } => {
                 let res = import_guardian_archive_bytes(
                     &archive_guard,
+                    Some(&clean_bucket),
                     *master_key,
                     fallback_vk_key.as_deref().copied(),
                     &k_rec,
@@ -1047,15 +1117,17 @@ impl S3nomiSession {
                 } else {
                     Some(used_key)
                 };
-                (effective_tenant, imp, keep)
+                (effective_tenant, imp, keep, preferred_path_mode)
             }
             ResolvedOfflineMaterial::Direct {
                 effective_tenant,
                 master_key,
+                preferred_path_mode,
             } => {
-                let res = import_offline_manifest_from_bytes(
+                let res = import_offline_manifest_from_bytes_in_bucket(
                     &archive_guard,
                     Some(*master_key),
+                    Some(&clean_bucket),
                     None,
                     None,
                 );
@@ -1066,13 +1138,19 @@ impl S3nomiSession {
                 } else {
                     Some(master_key)
                 };
-                (effective_tenant, imported, keep)
+                (effective_tenant, imported, keep, preferred_path_mode)
             }
             ResolvedOfflineMaterial::NoneProvided { effective_tenant } => {
-                let res = import_offline_manifest_from_bytes(&archive_guard, None, None, None);
+                let res = import_offline_manifest_from_bytes_in_bucket(
+                    &archive_guard,
+                    None,
+                    Some(&clean_bucket),
+                    None,
+                    None,
+                );
                 archive_guard.zeroize();
                 let imported = res?;
-                (effective_tenant, imported, None)
+                (effective_tenant, imported, None, None)
             }
         };
 
@@ -1081,6 +1159,109 @@ impl S3nomiSession {
             effective_tenant,
             raw_ciphertext_only,
             retain_key,
+            preferred_path_mode,
+            imported,
+        ))
+    }
+
+    /// CLI/internal helper: mounts an offline manifest from a verified path using an already-derived
+    /// 256-bit `master_key` (avoiding redundant 64 MiB Argon2id after `.s3nomi-profile.v3` unlock) (`33.2`).
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn mount_offline_manifest_recovery_with_prederived_key_from_path(
+        &self,
+        archive_path: String,
+        bucket_name: String,
+        tenant_id: String,
+        master_key: [u8; 32],
+        preferred_path_mode: Option<ProfilePathMode>,
+        raw_ciphertext_only: bool,
+    ) -> Result<OfflineManifestRecoverySummary, S3nomiError> {
+        let mut mk_guard = Zeroizing::new(master_key);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                archive_path,
+                bucket_name,
+                tenant_id,
+                &mut mk_guard,
+                preferred_path_mode,
+                raw_ciphertext_only,
+            );
+            Err(S3nomiError::internal(
+                "Filesystem path manifest import is unavailable on Web",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let clean_bucket = resolve_recovery_bucket_name(&bucket_name)?;
+            let clean_tenant = tenant_id.trim().to_string();
+            if !clean_tenant.is_empty() {
+                validate_tenant_name(&clean_tenant)?;
+            }
+            let imported = import_offline_manifest_from_path_in_bucket(
+                archive_path.trim(),
+                Some(*mk_guard),
+                Some(&clean_bucket),
+                None,
+                None,
+            )?;
+            let retain_key = if raw_ciphertext_only {
+                mk_guard.zeroize();
+                None
+            } else {
+                Some(mk_guard)
+            };
+            Ok(self.commit_mounted_offline_recovery(
+                clean_bucket,
+                clean_tenant,
+                raw_ciphertext_only,
+                retain_key,
+                preferred_path_mode,
+                imported,
+            ))
+        }
+    }
+
+    /// CLI/internal helper: mounts an offline manifest from memory bytes using an already-derived
+    /// 256-bit `master_key` (`33.2`).
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn mount_offline_manifest_recovery_with_prederived_key_from_bytes(
+        &self,
+        archive_bytes: Vec<u8>,
+        bucket_name: String,
+        tenant_id: String,
+        master_key: [u8; 32],
+        preferred_path_mode: Option<ProfilePathMode>,
+        raw_ciphertext_only: bool,
+    ) -> Result<OfflineManifestRecoverySummary, S3nomiError> {
+        let mut archive_guard = Zeroizing::new(archive_bytes);
+        let mut mk_guard = Zeroizing::new(master_key);
+        let clean_bucket = resolve_recovery_bucket_name(&bucket_name)?;
+        let clean_tenant = tenant_id.trim().to_string();
+        if !clean_tenant.is_empty() {
+            validate_tenant_name(&clean_tenant)?;
+        }
+        let imported = import_offline_manifest_from_bytes_in_bucket(
+            &archive_guard,
+            Some(*mk_guard),
+            Some(&clean_bucket),
+            None,
+            None,
+        );
+        archive_guard.zeroize();
+        let imported = imported?;
+        let retain_key = if raw_ciphertext_only {
+            mk_guard.zeroize();
+            None
+        } else {
+            Some(mk_guard)
+        };
+        Ok(self.commit_mounted_offline_recovery(
+            clean_bucket,
+            clean_tenant,
+            raw_ciphertext_only,
+            retain_key,
+            preferred_path_mode,
             imported,
         ))
     }
@@ -1093,10 +1274,12 @@ enum ResolvedOfflineMaterial {
         fallback_vk_key: Option<Zeroizing<[u8; 32]>>,
         k_rec: Zeroizing<[u8; 32]>,
         sidecar_manifests: Vec<Vec<u8>>,
+        preferred_path_mode: Option<ProfilePathMode>,
     },
     Direct {
         effective_tenant: String,
         master_key: Zeroizing<[u8; 32]>,
+        preferred_path_mode: Option<ProfilePathMode>,
     },
     NoneProvided {
         effective_tenant: String,
@@ -1138,12 +1321,17 @@ fn resolve_offline_material(
         } else {
             None
         };
+        let pm = match claim.path_mode {
+            crate::guardian_recovery::GuardianPathMode::Siv => ProfilePathMode::Siv,
+            crate::guardian_recovery::GuardianPathMode::Cleartext => ProfilePathMode::Cleartext,
+        };
         return Ok(ResolvedOfflineMaterial::Guardian {
             effective_tenant,
             master_key: Zeroizing::new(claim.vault_key),
             fallback_vk_key,
             k_rec,
             sidecar_manifests: sidecars,
+            preferred_path_mode: Some(pm),
         });
     }
 
@@ -1164,6 +1352,7 @@ fn resolve_offline_material(
         return Ok(ResolvedOfflineMaterial::Direct {
             effective_tenant: unsealed.payload.tenant.clone(),
             master_key: Zeroizing::new(unsealed.payload.master_key),
+            preferred_path_mode: Some(unsealed.payload.path_mode),
         });
     }
 
@@ -1189,6 +1378,7 @@ fn resolve_offline_material(
         return Ok(ResolvedOfflineMaterial::Direct {
             effective_tenant,
             master_key,
+            preferred_path_mode: Some(kit.path_mode),
         });
     }
 
@@ -1204,6 +1394,7 @@ fn resolve_offline_material(
         return Ok(ResolvedOfflineMaterial::Direct {
             effective_tenant: clean_tenant.to_string(),
             master_key,
+            preferred_path_mode: Some(ProfilePathMode::Siv),
         });
     }
 
@@ -1222,6 +1413,7 @@ fn resolve_offline_material(
         return Ok(ResolvedOfflineMaterial::Direct {
             effective_tenant: clean_tenant.to_string(),
             master_key,
+            preferred_path_mode: None,
         });
     }
 
@@ -1240,10 +1432,17 @@ fn resolve_offline_material(
 
 fn import_manifest_bytes_with_fallback(
     bytes: &[u8],
+    bucket_hint: Option<&str>,
     primary_key: [u8; 32],
     fallback_vk_key: Option<[u8; 32]>,
 ) -> Result<(ImportedOfflineManifest, Zeroizing<[u8; 32]>), S3nomiError> {
-    match import_offline_manifest_from_bytes(bytes, Some(primary_key), None, None) {
+    match import_offline_manifest_from_bytes_in_bucket(
+        bytes,
+        Some(primary_key),
+        bucket_hint,
+        None,
+        None,
+    ) {
         Ok(imp) => Ok((imp, Zeroizing::new(primary_key))),
         Err(err)
             if matches!(
@@ -1252,7 +1451,13 @@ fn import_manifest_bytes_with_fallback(
             ) =>
         {
             if let Some(fb) = fallback_vk_key {
-                let imp = import_offline_manifest_from_bytes(bytes, Some(fb), None, None)?;
+                let imp = import_offline_manifest_from_bytes_in_bucket(
+                    bytes,
+                    Some(fb),
+                    bucket_hint,
+                    None,
+                    None,
+                )?;
                 return Ok((imp, Zeroizing::new(fb)));
             }
             Err(err)
@@ -1264,10 +1469,17 @@ fn import_manifest_bytes_with_fallback(
 #[cfg(not(target_arch = "wasm32"))]
 fn import_manifest_path_with_fallback(
     path: &str,
+    bucket_hint: Option<&str>,
     primary_key: [u8; 32],
     fallback_vk_key: Option<[u8; 32]>,
 ) -> Result<(ImportedOfflineManifest, Zeroizing<[u8; 32]>), S3nomiError> {
-    match import_offline_manifest_from_path(path, Some(primary_key), None, None) {
+    match import_offline_manifest_from_path_in_bucket(
+        path,
+        Some(primary_key),
+        bucket_hint,
+        None,
+        None,
+    ) {
         Ok(imp) => Ok((imp, Zeroizing::new(primary_key))),
         Err(err)
             if matches!(
@@ -1276,7 +1488,13 @@ fn import_manifest_path_with_fallback(
             ) =>
         {
             if let Some(fb) = fallback_vk_key {
-                let imp = import_offline_manifest_from_path(path, Some(fb), None, None)?;
+                let imp = import_offline_manifest_from_path_in_bucket(
+                    path,
+                    Some(fb),
+                    bucket_hint,
+                    None,
+                    None,
+                )?;
                 return Ok((imp, Zeroizing::new(fb)));
             }
             Err(err)
@@ -1287,6 +1505,7 @@ fn import_manifest_path_with_fallback(
 
 fn import_guardian_archive_bytes(
     archive_bytes: &[u8],
+    bucket_hint: Option<&str>,
     master_key: [u8; 32],
     fallback_vk_key: Option<[u8; 32]>,
     k_rec: &[u8; 32],
@@ -1319,11 +1538,21 @@ fn import_guardian_archive_bytes(
         {
             inner
         } else {
-            return import_manifest_bytes_with_fallback(archive_bytes, master_key, fallback_vk_key);
+            return import_manifest_bytes_with_fallback(
+                archive_bytes,
+                bucket_hint,
+                master_key,
+                fallback_vk_key,
+            );
         }
     } else {
-        return import_manifest_bytes_with_fallback(archive_bytes, master_key, fallback_vk_key);
+        return import_manifest_bytes_with_fallback(
+            archive_bytes,
+            bucket_hint,
+            master_key,
+            fallback_vk_key,
+        );
     };
 
-    import_manifest_bytes_with_fallback(&source_wire, master_key, fallback_vk_key)
+    import_manifest_bytes_with_fallback(&source_wire, bucket_hint, master_key, fallback_vk_key)
 }

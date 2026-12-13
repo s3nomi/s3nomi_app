@@ -83,6 +83,12 @@ pub enum S3nomiErrorCode {
     RecoveryKitBackupRequired,
     /// Local unlock passphrase failed minimum length/entropy floor for `.s3nomi-profile.v3` (`33.1`).
     WeakLocalProfilePassphrase,
+    /// Malformed/wrong-length `SLOT4-SAS4-PIN4` pairing code or invalid Crockford Base32 (`33.2`).
+    PairingCodeInvalid,
+    /// Constant-time `sas4` verification failed or honeypot/wrong-`pin4` AEAD rejection (`33.2`).
+    PairingSasMismatch,
+    /// Expired or already-consumed `120s` pairing slot (`404`/`410`), or already-sealed (`409`) (`33.2`).
+    PairingSlotExpired,
     Internal,
 }
 
@@ -165,6 +171,9 @@ impl S3nomiErrorCode {
             Self::ConnKitCanaryAlreadyExists => "connKitCanaryAlreadyExists",
             Self::RecoveryKitBackupRequired => "recoveryKitBackupRequired",
             Self::WeakLocalProfilePassphrase => "weakLocalProfilePassphrase",
+            Self::PairingCodeInvalid => "pairingCodeInvalid",
+            Self::PairingSasMismatch => "pairingSasMismatch",
+            Self::PairingSlotExpired => "pairingSlotExpired",
             Self::Internal => "internal",
         }
     }
@@ -446,6 +455,24 @@ impl S3nomiError {
         Self::new(S3nomiErrorCode::WeakLocalProfilePassphrase, message)
     }
 
+    /// Malformed or invalid `SLOT4-SAS4-PIN4` Crockford Base32 pairing code (`33.2`).
+    #[inline]
+    pub fn pairing_code_invalid(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::PairingCodeInvalid, message)
+    }
+
+    /// Constant-time `sas4` mismatch or pairing AEAD authentication failure (`33.2`).
+    #[inline]
+    pub fn pairing_sas_mismatch(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::PairingSasMismatch, message)
+    }
+
+    /// Pairing slot expired, consumed, or already sealed (`404`/`410`/`409`) (`33.2`).
+    #[inline]
+    pub fn pairing_slot_expired(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::PairingSlotExpired, message)
+    }
+
     #[inline]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::Internal, message)
@@ -582,5 +609,29 @@ mod tests {
         let weak_err = S3nomiError::weak_local_profile_passphrase("too short");
         assert_eq!(weak_err.code, S3nomiErrorCode::WeakLocalProfilePassphrase);
         assert_eq!(weak_err.code.as_wire_tag(), "weakLocalProfilePassphrase");
+
+        let code_err = S3nomiError::pairing_code_invalid("bad crockford\x1b[31m");
+        assert_eq!(code_err.code, S3nomiErrorCode::PairingCodeInvalid);
+        assert_eq!(code_err.code.as_wire_tag(), "pairingCodeInvalid");
+        assert_eq!(
+            code_err.to_stream_wire_string(),
+            "[s3nomi:pairingCodeInvalid] bad crockford"
+        );
+
+        let sas_err = S3nomiError::pairing_sas_mismatch("sas mismatch");
+        assert_eq!(sas_err.code, S3nomiErrorCode::PairingSasMismatch);
+        assert_eq!(sas_err.code.as_wire_tag(), "pairingSasMismatch");
+        assert_eq!(
+            sas_err.to_stream_wire_string(),
+            "[s3nomi:pairingSasMismatch] sas mismatch"
+        );
+
+        let exp_err = S3nomiError::pairing_slot_expired("slot expired");
+        assert_eq!(exp_err.code, S3nomiErrorCode::PairingSlotExpired);
+        assert_eq!(exp_err.code.as_wire_tag(), "pairingSlotExpired");
+        assert_eq!(
+            exp_err.to_stream_wire_string(),
+            "[s3nomi:pairingSlotExpired] slot expired"
+        );
     }
 }

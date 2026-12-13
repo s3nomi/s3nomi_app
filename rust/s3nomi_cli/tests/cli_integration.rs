@@ -73,12 +73,7 @@ impl StaticWebServer {
                         }
                         let mut parts = req_line.split_whitespace();
                         let method = parts.next().unwrap_or("");
-                        let path = parts
-                            .next()
-                            .unwrap_or("/")
-                            .split('?')
-                            .next()
-                            .unwrap_or("/");
+                        let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/");
                         let mut content_len = 0usize;
                         loop {
                             let mut line = String::new();
@@ -266,14 +261,22 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
         ])
         .output()
         .expect("run keygen");
-    assert!(kg.status.success(), "{}", String::from_utf8_lossy(&kg.stderr));
+    assert!(
+        kg.status.success(),
+        "{}",
+        String::from_utf8_lossy(&kg.stderr)
+    );
     let kg_stdout = String::from_utf8_lossy(&kg.stdout);
     assert!(!kg_stdout.contains("seed"));
     assert!(!kg_stdout.contains("ml_dsa_65_sk"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&key_file).expect("stat key").permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&key_file)
+            .expect("stat key")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
     }
 
@@ -479,7 +482,10 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
             &state_dir.display().to_string(),
             "update",
             "--manifest",
-            &out_dir.join("release-manifest.v1.json").display().to_string(),
+            &out_dir
+                .join("release-manifest.v1.json")
+                .display()
+                .to_string(),
             "--staging-dir",
             &staging_dir.display().to_string(),
             "--yes",
@@ -508,7 +514,10 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
             "socks5h://127.0.0.1:9050",
             "update",
             "--manifest",
-            &out_dir.join("release-manifest.v1.json").display().to_string(),
+            &out_dir
+                .join("release-manifest.v1.json")
+                .display()
+                .to_string(),
             "--require-p2p-witness",
             "--check-only",
         ])
@@ -560,7 +569,10 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
             "audit-web",
             &srv.url(),
             "--manifest",
-            &out_dir.join("release-manifest.v1.json").display().to_string(),
+            &out_dir
+                .join("release-manifest.v1.json")
+                .display()
+                .to_string(),
             "--skip-p2p-witness",
         ])
         .output()
@@ -613,7 +625,10 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
             "audit-web",
             &srv.url(),
             "--manifest",
-            &out_dir.join("release-manifest.v1.json").display().to_string(),
+            &out_dir
+                .join("release-manifest.v1.json")
+                .display()
+                .to_string(),
             "--skip-p2p-witness",
         ])
         .output()
@@ -652,7 +667,10 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
             "audit-web",
             &srv.url(),
             "--manifest",
-            &out_dir.join("release-manifest.v1.json").display().to_string(),
+            &out_dir
+                .join("release-manifest.v1.json")
+                .display()
+                .to_string(),
             "--skip-p2p-witness",
         ])
         .output()
@@ -855,4 +873,734 @@ fn test_cli_binary_guardian_mint_combine_and_offline_rescue() {
         .expect("run dup combine");
     assert!(!dup_out.status.success());
     assert!(String::from_utf8_lossy(&dup_out.stderr).contains("GuardianDuplicateShare"));
+}
+
+#[test]
+fn test_cli_binary_claim_pair_rotate_profile_and_siv_interop() {
+    use rust_lib_s3nomi_app::api::client::{
+        ConnectionConfig, ObjectPathEncryptionMode, S3nomiSession,
+    };
+    use rust_lib_s3nomi_app::local_profile::{
+        KitMode, ParsedRecoveryKitV1, ProfilePathMode, SEALED_PROFILE_MAGIC,
+    };
+    use rust_lib_s3nomi_app::s3_utils::is_reserved_vault_sentinel_key;
+    use std::process::Stdio;
+
+    #[derive(Clone)]
+    struct BinObj {
+        bytes: Vec<u8>,
+        etag: String,
+        datamap: String,
+        standalone: bool,
+        s3n_bind: Option<String>,
+    }
+
+    #[derive(Clone)]
+    struct BinSealedBlob {
+        sender_x25519_pk: String,
+        mlkem768_ct: String,
+        ciphertext: String,
+    }
+
+    #[derive(Clone)]
+    struct BinSlotEntry {
+        consume_token: String,
+        app_x25519_pk: String,
+        app_mlkem768_ek: String,
+        sealed: Option<BinSealedBlob>,
+    }
+
+    #[derive(Default)]
+    struct UnifiedMock {
+        objects: BTreeMap<(String, String), BinObj>,
+        next_idx: usize,
+        slots: BTreeMap<String, BinSlotEntry>,
+    }
+
+    fn pct_decode(input: &str) -> String {
+        let bytes = input.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .ok()
+                    .and_then(|s| u8::from_str_radix(s, 16).ok())
+                {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).to_string()
+    }
+
+    fn qparam(query: &str, name: &str) -> Option<String> {
+        query.split('&').filter(|p| !p.is_empty()).find_map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (k == name).then(|| pct_decode(v))
+        })
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind unified mock");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("addr");
+    let origin = format!("http://{addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let state_bg = Arc::new(Mutex::new(UnifiedMock::default()));
+    let state_view = Arc::clone(&state_bg);
+    let slot_ids = ["B7K4", "D9M2", "F3P8", "H6R5"];
+
+    let srv_handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let target = parts.next().unwrap_or("/").to_string();
+                    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+                    let mut content_len = 0usize;
+                    let mut hdrs = BTreeMap::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let tr = line.trim_end_matches(['\r', '\n']);
+                        if tr.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = tr.split_once(':') {
+                            let kl = k.trim().to_ascii_lowercase();
+                            let vv = v.trim().to_string();
+                            if kl == "content-length" {
+                                content_len = vv.parse().unwrap_or(0);
+                            }
+                            hdrs.insert(kl, vv);
+                        }
+                    }
+                    let mut body = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body);
+                    }
+
+                    let (code, resp_hdrs, resp_body): (u16, Vec<(String, String)>, Vec<u8>) = {
+                        let mut st = state_bg.lock().expect("lock unified");
+                        if method == "POST" && path == "/api/pair/init" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("pair init");
+                            let idx = st.next_idx;
+                            st.next_idx += 1;
+                            let sid = slot_ids[idx % slot_ids.len()].to_string();
+                            let tok = format!("bin_tok_{idx}");
+                            st.slots.insert(
+                                sid.clone(),
+                                BinSlotEntry {
+                                    consume_token: tok.clone(),
+                                    app_x25519_pk: req["app_x25519_pk"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    app_mlkem768_ek: req["app_mlkem768_ek"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    sealed: None,
+                                },
+                            );
+                            (
+                                200,
+                                vec![("Content-Type".into(), "application/json".into())],
+                                serde_json::json!({
+                                    "slot_id": sid,
+                                    "consume_token": tok,
+                                    "expires_in": 120
+                                })
+                                .to_string()
+                                .into_bytes(),
+                            )
+                        } else if method == "GET" && path == "/api/pair/lookup" {
+                            let sid = qparam(query, "slot").unwrap_or_default();
+                            if let Some(entry) = st.slots.get(&sid) {
+                                (
+                                    200,
+                                    vec![("Content-Type".into(), "application/json".into())],
+                                    serde_json::json!({
+                                        "slot_id": sid,
+                                        "app_x25519_pk": entry.app_x25519_pk,
+                                        "app_mlkem768_ek": entry.app_mlkem768_ek
+                                    })
+                                    .to_string()
+                                    .into_bytes(),
+                                )
+                            } else {
+                                (404, vec![], b"{}".to_vec())
+                            }
+                        } else if method == "POST" && path == "/api/pair/seal" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("pair seal");
+                            let sid = req["slot_id"].as_str().unwrap_or("");
+                            if let Some(entry) = st.slots.get_mut(sid) {
+                                entry.sealed = Some(BinSealedBlob {
+                                    sender_x25519_pk: req["sender_x25519_pk"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    mlkem768_ct: req["mlkem768_ct"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    ciphertext: req["ciphertext"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                });
+                                (
+                                    200,
+                                    vec![("Content-Type".into(), "application/json".into())],
+                                    b"{\"ok\":true}".to_vec(),
+                                )
+                            } else {
+                                (404, vec![], b"{}".to_vec())
+                            }
+                        } else if method == "POST" && path == "/api/pair/consume" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("pair consume");
+                            let sid = req["slot_id"].as_str().unwrap_or("");
+                            if let Some(entry) = st.slots.get(sid).cloned() {
+                                if req["consume_token"].as_str()
+                                    != Some(entry.consume_token.as_str())
+                                {
+                                    (403, vec![], b"{}".to_vec())
+                                } else if let Some(blob) = entry.sealed {
+                                    st.slots.remove(sid);
+                                    (
+                                        200,
+                                        vec![("Content-Type".into(), "application/json".into())],
+                                        serde_json::json!({
+                                            "sender_x25519_pk": blob.sender_x25519_pk,
+                                            "mlkem768_ct": blob.mlkem768_ct,
+                                            "ciphertext": blob.ciphertext
+                                        })
+                                        .to_string()
+                                        .into_bytes(),
+                                    )
+                                } else {
+                                    (
+                                        202,
+                                        vec![("Content-Type".into(), "application/json".into())],
+                                        b"{\"status\":\"pending\"}".to_vec(),
+                                    )
+                                }
+                            } else {
+                                (404, vec![], b"{}".to_vec())
+                            }
+                        } else if method == "GET" && path == "/" {
+                            let xml = "<ListAllMyBucketsResult><Owner><ID>bin-tenant</ID></Owner><Buckets><Bucket><Name>bin-siv-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>";
+                            (
+                                200,
+                                vec![("x-s3nomi-tenant-id".into(), "bin-tenant".into())],
+                                xml.as_bytes().to_vec(),
+                            )
+                        } else if method == "GET" && path == "/metrics" {
+                            (200, vec![], Vec::new())
+                        } else if let Some(rb) = path.strip_prefix("/_s3nomi/manifest/") {
+                            let bucket = pct_decode(rb.trim_matches('/'));
+                            let prefix = qparam(query, "prefix").unwrap_or_default();
+                            let entries: Vec<serde_json::Value> = st
+                                .objects
+                                .iter()
+                                .filter(|((b, k), _)| {
+                                    b == &bucket && (prefix.is_empty() || k.starts_with(&prefix))
+                                })
+                                .map(|((_, k), o)| {
+                                    serde_json::json!({
+                                        "key": k,
+                                        "size": o.bytes.len(),
+                                        "etag": o.etag,
+                                        "datamap": o.datamap,
+                                        "batch_offset": 0,
+                                        "file_length": o.bytes.len(),
+                                        "created_at": "2026-12-13T00:00:00Z",
+                                        "version_id": "v1",
+                                        "is_latest": true,
+                                        "standalone": o.standalone,
+                                        "s3n_bind": o.s3n_bind
+                                    })
+                                })
+                                .collect();
+                            (
+                                200,
+                                vec![("Content-Type".into(), "application/json".into())],
+                                serde_json::Value::Array(entries).to_string().into_bytes(),
+                            )
+                        } else {
+                            let tr = path.trim_start_matches('/');
+                            let (b_raw, k_raw) = tr.split_once('/').unwrap_or((tr, ""));
+                            let b = pct_decode(b_raw);
+                            let k = pct_decode(k_raw);
+                            if k.is_empty() && method == "GET" {
+                                let prefix = qparam(query, "prefix").unwrap_or_default();
+                                let mut xml = format!("<ListBucketResult><Name>{b}</Name><Prefix>{prefix}</Prefix><IsTruncated>false</IsTruncated>");
+                                for ((ob, ok), o) in &st.objects {
+                                    if ob == &b && (prefix.is_empty() || ok.starts_with(&prefix)) {
+                                        xml.push_str(&format!(
+                                            "<Contents><Key>{ok}</Key><LastModified>2026-12-13T00:00:00Z</LastModified><ETag>\"{}\"</ETag><Size>{}</Size></Contents>",
+                                            o.etag,
+                                            o.bytes.len()
+                                        ));
+                                    }
+                                }
+                                xml.push_str("</ListBucketResult>");
+                                (200, vec![], xml.into_bytes())
+                            } else {
+                                match method.as_str() {
+                                    "PUT" => {
+                                        let etag = hex::encode(blake3::hash(&body).as_bytes());
+                                        let standalone = hdrs
+                                            .get("x-s3nomi-standalone")
+                                            .is_some_and(|v| v == "true");
+                                        let is_sync =
+                                            hdrs.get("x-s3nomi-sync").is_some_and(|v| v == "true")
+                                                || standalone;
+                                        let dm = if is_sync {
+                                            format!("autonomi://bin{etag}")
+                                        } else {
+                                            "spooled".to_string()
+                                        };
+                                        let bind = hdrs.get("x-amz-meta-s3n-bind").cloned();
+                                        st.objects.insert(
+                                            (b, k),
+                                            BinObj {
+                                                bytes: body.clone(),
+                                                etag: etag.clone(),
+                                                datamap: dm.clone(),
+                                                standalone,
+                                                s3n_bind: bind.clone(),
+                                            },
+                                        );
+                                        let mut out_h = vec![
+                                            ("ETag".into(), format!("\"{etag}\"")),
+                                            ("x-amz-meta-batch-offset".into(), "0".into()),
+                                            (
+                                                "x-amz-meta-file-length".into(),
+                                                body.len().to_string(),
+                                            ),
+                                            (
+                                                "x-amz-meta-standalone".into(),
+                                                standalone.to_string(),
+                                            ),
+                                        ];
+                                        if let Some(bv) = bind {
+                                            out_h.push(("x-amz-meta-s3n-bind".into(), bv));
+                                        }
+                                        (200, out_h, Vec::new())
+                                    }
+                                    "HEAD" | "GET" => {
+                                        if let Some(o) = st.objects.get(&(b, k)).cloned() {
+                                            let mut out_h = vec![
+                                                ("ETag".into(), format!("\"{}\"", o.etag)),
+                                                (
+                                                    "Content-Length".into(),
+                                                    o.bytes.len().to_string(),
+                                                ),
+                                                ("x-amz-meta-batch-offset".into(), "0".into()),
+                                                (
+                                                    "x-amz-meta-file-length".into(),
+                                                    o.bytes.len().to_string(),
+                                                ),
+                                                (
+                                                    "x-amz-meta-standalone".into(),
+                                                    o.standalone.to_string(),
+                                                ),
+                                            ];
+                                            if let Some(bv) = o.s3n_bind {
+                                                out_h.push(("x-amz-meta-s3n-bind".into(), bv));
+                                            }
+                                            if method == "HEAD" {
+                                                (200, out_h, Vec::new())
+                                            } else if let Some(rv) = hdrs.get("range") {
+                                                if let Some(spec) = rv.strip_prefix("bytes=") {
+                                                    let (s_s, e_s) =
+                                                        spec.split_once('-').unwrap_or(("0", ""));
+                                                    let start = s_s.parse::<usize>().unwrap_or(0);
+                                                    let end = e_s
+                                                        .parse::<usize>()
+                                                        .unwrap_or(o.bytes.len().saturating_sub(1))
+                                                        .min(o.bytes.len().saturating_sub(1));
+                                                    out_h.push((
+                                                        "Content-Range".into(),
+                                                        format!(
+                                                            "bytes {start}-{end}/{}",
+                                                            o.bytes.len()
+                                                        ),
+                                                    ));
+                                                    (206, out_h, o.bytes[start..=end].to_vec())
+                                                } else {
+                                                    (200, out_h, o.bytes)
+                                                }
+                                            } else {
+                                                (200, out_h, o.bytes)
+                                            }
+                                        } else {
+                                            (404, vec![], Vec::new())
+                                        }
+                                    }
+                                    "DELETE" => {
+                                        st.objects.remove(&(b, k));
+                                        (204, vec![], Vec::new())
+                                    }
+                                    _ => (405, vec![], Vec::new()),
+                                }
+                            }
+                        }
+                    };
+                    let mut raw = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        resp_body.len()
+                    );
+                    for (k, v) in resp_hdrs {
+                        raw.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    raw.push_str("\r\n");
+                    let _ = stream.write_all(raw.as_bytes());
+                    if method != "HEAD" && !resp_body.is_empty() {
+                        let _ = stream.write_all(&resp_body);
+                    }
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let tmp = TempDirGuard::new("claim_pair_rot_siv_bin");
+    let state_dir = tmp.path().join("state");
+    let vk = [0x94u8; 32];
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: origin.clone(),
+        tenant: "bin-tenant".to_string(),
+        bucket: "bin-siv-bucket".to_string(),
+        access_key: "BIN_ORIG_AK".to_string(),
+        secret_key: "BIN_ORIG_SK".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let claim_path = tmp.path().join("bin_claim.s3nomi-kit");
+    std::fs::write(
+        &claim_path,
+        claim_kit.to_canonical_json_bytes().expect("claim json"),
+    )
+    .expect("write claim");
+
+    // 1. Subprocess `s3nomi-cli claim --seal-profile` + `doctor --profile` binary S3PF anti-downgrade check.
+    let prof_claimed = tmp.path().join("claimed.s3nomi-profile.v3");
+    let claim_out = Command::new(cli_bin())
+        .env("S3NOMI_TEST_BIN_LP", "binary-local-pin-88")
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--local-passphrase-env",
+            "S3NOMI_TEST_BIN_LP",
+            "--json",
+            "claim",
+            "--input",
+            &claim_path.display().to_string(),
+            "--seal-profile",
+            &prof_claimed.display().to_string(),
+            "--allow-low-entropy-pin",
+        ])
+        .output()
+        .expect("run bin claim");
+    assert!(
+        claim_out.status.success(),
+        "bin claim failed: {}",
+        String::from_utf8_lossy(&claim_out.stderr)
+    );
+    let claim_json: serde_json::Value =
+        serde_json::from_slice(&claim_out.stdout).expect("parse claim json");
+    assert_eq!(claim_json["path_mode"], "siv");
+    assert_eq!(claim_json["canary_verified"], true);
+    let raw_prof = std::fs::read(&prof_claimed).expect("read prof");
+    assert!(raw_prof.starts_with(&SEALED_PROFILE_MAGIC));
+
+    let doc_s3pf = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "doctor",
+            "--offline",
+            "--profile",
+            &prof_claimed.display().to_string(),
+        ])
+        .output()
+        .expect("doctor binary profile");
+    assert!(doc_s3pf.status.success());
+
+    let mut downgraded_prof = raw_prof;
+    downgraded_prof[8..12].copy_from_slice(&0u32.to_be_bytes());
+    let downgraded_path = tmp.path().join("downgraded_bin.s3nomi-profile.v3");
+    std::fs::write(&downgraded_path, &downgraded_prof).expect("write downgraded");
+    let doc_downgrade = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "doctor",
+            "--offline",
+            "--profile",
+            &downgraded_path.display().to_string(),
+        ])
+        .output()
+        .expect("doctor downgraded s3pf");
+    assert!(!doc_downgrade.status.success());
+
+    // 2. Two-process `s3nomi-cli pair` receiver <-> sender against loopback mock relay -> seals `paired.v3`.
+    let paired_prof = tmp.path().join("paired.s3nomi-profile.v3");
+    let mut recv_child = Command::new(cli_bin())
+        .env("S3NOMI_TEST_BIN_LP", "binary-local-pin-88")
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--local-passphrase-env",
+            "S3NOMI_TEST_BIN_LP",
+            "--json",
+            "pair",
+            "--site-origin",
+            &origin,
+            "--timeout-secs",
+            "20",
+            "--poll-interval-ms",
+            "50",
+            "--seal-profile",
+            &paired_prof.display().to_string(),
+            "--allow-low-entropy-pin",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn pair receiver");
+
+    let recv_stderr = recv_child.stderr.take().expect("stderr");
+    let mut err_reader = BufReader::new(recv_stderr);
+    let mut code_opt = None;
+    let mut err_buf = String::new();
+    for _ in 0..20 {
+        let mut line = String::new();
+        if err_reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        err_buf.push_str(&line);
+        if let Some(idx) = line.find("PAIRING CODE") {
+            if let Some((_, rhs)) = line[idx..].rsplit_once(':') {
+                code_opt = Some(rhs.trim().to_string());
+                break;
+            }
+        }
+    }
+    let pair_code = code_opt.unwrap_or_else(|| panic!("missing pairing code in stderr: {err_buf}"));
+
+    let send_out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--json",
+            "pair",
+            "--site-origin",
+            &origin,
+            "--send-code",
+            &pair_code,
+            "--send-kit",
+            &claim_path.display().to_string(),
+        ])
+        .output()
+        .expect("run pair sender");
+    assert!(
+        send_out.status.success(),
+        "pair sender failed: {}",
+        String::from_utf8_lossy(&send_out.stderr)
+    );
+
+    let recv_out = recv_child.wait_with_output().expect("wait pair receiver");
+    assert!(
+        recv_out.status.success(),
+        "pair receiver failed: {}",
+        err_buf
+    );
+    let recv_json: serde_json::Value =
+        serde_json::from_slice(&recv_out.stdout).expect("parse pair recv json");
+    assert_eq!(recv_json["mode"], "receive");
+    assert_eq!(recv_json["canary_verified"], true);
+
+    // 3. Subprocess `s3nomi-cli rotate --offline` re-seals `paired.v3`.
+    let rot_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Rotate,
+        endpoint: origin.clone(),
+        tenant: "bin-tenant".to_string(),
+        bucket: String::new(),
+        access_key: "BIN_ROTATED_AK".to_string(),
+        secret_key: "BIN_ROTATED_SK".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Cleartext,
+    };
+    let rot_path = tmp.path().join("bin_rotate.kit");
+    std::fs::write(
+        &rot_path,
+        rot_kit.to_canonical_json_bytes().expect("rot bytes"),
+    )
+    .expect("write");
+
+    let rot_out = Command::new(cli_bin())
+        .env("S3NOMI_TEST_BIN_LP", "binary-local-pin-88")
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--profile",
+            &paired_prof.display().to_string(),
+            "--local-passphrase-env",
+            "S3NOMI_TEST_BIN_LP",
+            "--kit",
+            &rot_path.display().to_string(),
+            "--json",
+            "rotate",
+            "--offline",
+            "--allow-low-entropy-pin",
+        ])
+        .output()
+        .expect("run rotate");
+    assert!(
+        rot_out.status.success(),
+        "bin rotate failed: {}",
+        String::from_utf8_lossy(&rot_out.stderr)
+    );
+    let rot_json: serde_json::Value =
+        serde_json::from_slice(&rot_out.stdout).expect("parse rotate json");
+    assert_eq!(rot_json["resealed_profile"], true);
+    assert_eq!(rot_json["access_key"], "BIN_ROTATED_AK");
+    assert_eq!(rot_json["path_mode"], "siv");
+
+    // 4. Subprocess `put` -> `ls` -> `get` using `--profile paired.v3` in SIV mode + S3nomiSession interop!
+    let src_file = tmp.path().join("bin_notes.txt");
+    std::fs::write(&src_file, b"Binary SIV interop content 2026").expect("write");
+    let put_out = Command::new(cli_bin())
+        .env("S3NOMI_TEST_BIN_LP", "binary-local-pin-88")
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--profile",
+            &paired_prof.display().to_string(),
+            "--local-passphrase-env",
+            "S3NOMI_TEST_BIN_LP",
+            "--json",
+            "put",
+            "--standalone",
+            &src_file.display().to_string(),
+            "s3://bin-siv-bucket/notes/2026/bin_notes.txt",
+        ])
+        .output()
+        .expect("run put with --profile");
+    assert!(
+        put_out.status.success(),
+        "bin put failed: {}",
+        String::from_utf8_lossy(&put_out.stderr)
+    );
+
+    {
+        let st = state_view.lock().expect("lock view");
+        let wire_keys: Vec<&String> = st
+            .objects
+            .keys()
+            .filter(|(b, k)| b == "bin-siv-bucket" && !is_reserved_vault_sentinel_key(k))
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(wire_keys.len(), 1);
+        assert!(!wire_keys[0].contains("notes"));
+        assert!(!wire_keys[0].contains("bin_notes"));
+    }
+
+    let ls_out = Command::new(cli_bin())
+        .env("S3NOMI_TEST_BIN_LP", "binary-local-pin-88")
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--profile",
+            &paired_prof.display().to_string(),
+            "--local-passphrase-env",
+            "S3NOMI_TEST_BIN_LP",
+            "--json",
+            "ls",
+            "s3://bin-siv-bucket/notes/",
+        ])
+        .output()
+        .expect("run ls with --profile");
+    assert!(ls_out.status.success());
+    let ls_json: serde_json::Value = serde_json::from_slice(&ls_out.stdout).expect("ls json");
+    assert_eq!(ls_json["objects"][0]["key"], "notes/2026/bin_notes.txt");
+
+    let dl_out_path = tmp.path().join("bin_dl.txt");
+    let get_out = Command::new(cli_bin())
+        .env("S3NOMI_TEST_BIN_LP", "binary-local-pin-88")
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--profile",
+            &paired_prof.display().to_string(),
+            "--local-passphrase-env",
+            "S3NOMI_TEST_BIN_LP",
+            "--json",
+            "get",
+            "--force-gateway-https",
+            "s3://bin-siv-bucket/notes/2026/bin_notes.txt",
+            "-o",
+            &dl_out_path.display().to_string(),
+        ])
+        .output()
+        .expect("run get with --profile");
+    assert!(get_out.status.success());
+    assert_eq!(
+        std::fs::read(&dl_out_path).expect("read dl"),
+        b"Binary SIV interop content 2026"
+    );
+
+    // GUI S3nomiSession using rotated claim reads exact same CLI-uploaded SIV file cleanly!
+    let gui_rot = S3nomiSession::new(ConnectionConfig::default_config());
+    let mut rotated_claim = claim_kit;
+    rotated_claim.access_key = "BIN_ROTATED_AK".to_string();
+    rotated_claim.secret_key = "BIN_ROTATED_SK".to_string();
+    gui_rot
+        .import_kit_or_token_from_bytes(
+            rotated_claim
+                .to_canonical_json_bytes()
+                .expect("rot")
+                .to_vec(),
+            rust_lib_s3nomi_app::api::client::VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("gui import");
+    assert_eq!(
+        gui_rot.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    gui_rot.verify_and_connect().expect("gui verify");
+    gui_rot.sync_from_gateway().expect("gui sync");
+    let payload = gui_rot
+        .download_object_to_payload("notes/2026/bin_notes.txt".to_string())
+        .expect("gui dl");
+    assert_eq!(payload.into_bytes(), b"Binary SIV interop content 2026");
+
+    stop.store(true, Ordering::Release);
+    let _ = TcpStream::connect(addr);
+    let _ = srv_handle.join();
 }

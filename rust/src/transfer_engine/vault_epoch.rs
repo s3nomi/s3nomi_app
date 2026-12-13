@@ -671,6 +671,47 @@ pub struct ObjectBindCheckContext<'a> {
     pub is_recovery_only: bool,
     pub catalog_s3n_bind: Option<&'a str>,
     pub inline_s3n_bind: Option<&'a str>,
+    /// Optional fallback object key checked strictly when `is_recovery_only == true` on
+    /// authenticated `.s3nomi-manifest.v3` archives (`33.2.3`) so pre-SIV sealed manifests remain
+    /// readable under an `EncryptedSiv` recovery default without relaxing live gateway checks.
+    pub recovery_alt_bind_key: Option<&'a str>,
+}
+
+fn verify_bind_tag_with_optional_recovery_alt(
+    ctx: &ObjectBindCheckContext<'_>,
+    clean_bucket: &str,
+    primary_key: &str,
+    header_32b: &[u8; ENVELOPE_HEADER_LEN],
+    normalized_tag: &str,
+) -> bool {
+    if verify_object_path_bind_tag_ct(
+        ctx.master_key,
+        clean_bucket,
+        primary_key,
+        header_32b,
+        normalized_tag,
+    ) {
+        return true;
+    }
+    if ctx.is_recovery_only {
+        if let Some(alt_raw) = ctx.recovery_alt_bind_key {
+            let clean_alt = normalize_object_key(alt_raw);
+            if !clean_alt.is_empty()
+                && clean_alt != primary_key
+                && !is_reserved_vault_sentinel_key(clean_alt)
+                && verify_object_path_bind_tag_ct(
+                    ctx.master_key,
+                    clean_bucket,
+                    clean_alt,
+                    header_32b,
+                    normalized_tag,
+                )
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn run_blocking_http_probe<T: Send, F: FnOnce() -> T + Send>(op: F) -> T {
@@ -745,8 +786,8 @@ pub fn verify_object_s3n_bind_header(
     //    without rejecting against stale pre-overwrite `catalog_s3n_bind` / `cached_bind` tags.
     if let Some(live_tag) = ctx.inline_s3n_bind.map(str::trim).filter(|s| !s.is_empty()) {
         let normalized_tag = live_tag.to_ascii_lowercase();
-        if !verify_object_path_bind_tag_ct(
-            ctx.master_key,
+        if !verify_bind_tag_with_optional_recovery_alt(
+            ctx,
             clean_bucket,
             clean_key,
             header_32b,
@@ -784,8 +825,8 @@ pub fn verify_object_s3n_bind_header(
 
     if let Some(tag) = fallback_tag {
         let normalized_tag = tag.to_ascii_lowercase();
-        if verify_object_path_bind_tag_ct(
-            ctx.master_key,
+        if verify_bind_tag_with_optional_recovery_alt(
+            ctx,
             clean_bucket,
             clean_key,
             header_32b,

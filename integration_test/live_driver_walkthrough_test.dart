@@ -52,6 +52,9 @@ Future<List<String>> runLiveDriverWalkthrough({
       failures,
       'ConnectionView initial screen',
     );
+    if (_findElementByKey(AppKeys.btnConnect) == null) {
+      await _tapByKey(tester, AppKeys.btnToggleAdvancedManualEntry, failures);
+    }
     await _enterTextByKey(
       tester,
       AppKeys.inputEndpoint,

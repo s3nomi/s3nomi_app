@@ -44,6 +44,8 @@
 	</dict>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>S3nomi uses the camera only on demand when you choose to scan a Claim or Guardian QR code. Frames remain in memory and are never written to disk.</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>

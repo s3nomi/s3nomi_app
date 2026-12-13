@@ -1414,5 +1414,70 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'EncryptedSiv folder download hydrates prefix coordinates before deriving scoped worker session and decrypts nested files cleanly',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'siv-folder-dl-bucket');
+        final session = S3NomiSession(config: cfg);
+        addTearDown(session.dispose);
+        session.setObjectPathEncryptionMode(
+          mode: ObjectPathEncryptionMode.encryptedSiv,
+        );
+
+        await tester.runAsync(() async {
+          await session.initializeBucketVaultCanary();
+          await session.uploadObjectWithOptions(
+            key: 'vault_pkg/alpha.txt',
+            rawBytes: utf8.encode('Encrypted SIV alpha'),
+            isSync: true,
+            standalone: true,
+          );
+          await session.uploadObjectWithOptions(
+            key: 'vault_pkg/sub/beta.txt',
+            rawBytes: utf8.encode('Encrypted SIV beta'),
+            isSync: true,
+            standalone: true,
+          );
+        });
+
+        final tempDestDir = Directory.systemTemp.createTempSync(
+          's3nomi_siv_folder_dl_',
+        );
+        addTearDown(() {
+          if (tempDestDir.existsSync()) {
+            tempDestDir.deleteSync(recursive: true);
+          }
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+                onPickDirectory: () async => tempDestDir.path,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(
+          find.byKey(AppKeys.folderTile(0)),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
+        await tester.pumpAndSettleAsync();
+
+        final alphaFile = File('${tempDestDir.path}/vault_pkg/alpha.txt');
+        final betaFile = File('${tempDestDir.path}/vault_pkg/sub/beta.txt');
+        expect(alphaFile.existsSync(), isTrue);
+        expect(betaFile.existsSync(), isTrue);
+        expect(alphaFile.readAsStringSync(), equals('Encrypted SIV alpha'));
+        expect(betaFile.readAsStringSync(), equals('Encrypted SIV beta'));
+      },
+    );
   });
 }

@@ -29,6 +29,7 @@ enum StreamingDownloadTransport {
         http_client: S3HttpClient,
         target_bucket: String,
         clean_key: String,
+        wire_key: String,
         etag: String,
     },
     #[cfg(not(target_arch = "wasm32"))]
@@ -88,12 +89,13 @@ impl StreamingDownloadTransport {
                 http_client,
                 target_bucket,
                 clean_key,
+                wire_key,
                 etag,
             } => {
                 let if_match = (!etag.is_empty()).then_some(etag.as_str());
                 let range_res = http_client.get_object_range(
                     target_bucket,
-                    clean_key,
+                    wire_key,
                     start,
                     end_excl - 1,
                     if_match,
@@ -220,14 +222,24 @@ impl StreamingDownloadCore {
     ) -> Result<Self, S3nomiError> {
         let key_guard = Zeroizing::new(derived_key);
         derived_key.zeroize();
-        Self::begin_http_range_strict_v3(target, effective_tenant, *key_guard, None)
+        let clean_wire = target.clean_key.clone();
+        Self::begin_http_range_strict_v3(
+            target,
+            &clean_wire,
+            effective_tenant,
+            *key_guard,
+            None,
+            None,
+        )
     }
 
     fn begin_http_range_strict_v3(
         target: PreparedDownloadTarget,
+        wire_key: &str,
         effective_tenant: &str,
         mut derived_key: [u8; 32],
         catalog_s3n_bind: Option<&str>,
+        recovery_alt_bind_key: Option<&str>,
     ) -> Result<Self, S3nomiError> {
         let key_guard = Zeroizing::new(derived_key);
         derived_key.zeroize();
@@ -236,7 +248,7 @@ impl StreamingDownloadCore {
         let chunk0_max_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
         let (first_range, resp_s3n_bind) = target.http_client.get_object_range_with_bind(
             &target.target_bucket,
-            trimmed_key,
+            wire_key,
             0,
             chunk0_max_end,
             None,
@@ -266,11 +278,12 @@ impl StreamingDownloadCore {
                 endpoint: &target.http_client.endpoint,
                 tenant: effective_tenant,
                 target_bucket: &target.target_bucket,
-                clean_key: trimmed_key,
+                clean_key: wire_key,
                 master_key: &key_guard,
                 is_recovery_only: false,
                 catalog_s3n_bind,
                 inline_s3n_bind: resp_s3n_bind.as_deref(),
+                recovery_alt_bind_key,
             },
             &hdr32,
         )?;
@@ -281,7 +294,7 @@ impl StreamingDownloadCore {
         while (raw_chunk0.len() as u64) < expected_end0 {
             let extra = target.http_client.get_object_range(
                 &target.target_bucket,
-                trimmed_key,
+                wire_key,
                 raw_chunk0.len() as u64,
                 expected_end0 - 1,
                 if first_range.etag.is_empty() {
@@ -355,6 +368,7 @@ impl StreamingDownloadCore {
                     http_client: target.http_client,
                     target_bucket: target.target_bucket,
                     clean_key: target.clean_key,
+                    wire_key: wire_key.to_string(),
                     etag: first_range.etag,
                 },
                 mode: StreamingDownloadPayloadMode::StrictV3 { layout, decryptor },
@@ -372,11 +386,13 @@ impl StreamingDownloadCore {
         target: PreparedDownloadTarget,
         expected_etag_hint: Option<String>,
     ) -> Result<Self, S3nomiError> {
-        Self::begin_http_range_raw_ciphertext(target, expected_etag_hint)
+        let clean_wire = target.clean_key.clone();
+        Self::begin_http_range_raw_ciphertext(target, &clean_wire, expected_etag_hint)
     }
 
     fn begin_http_range_raw_ciphertext(
         target: PreparedDownloadTarget,
+        wire_key: &str,
         expected_etag_hint: Option<String>,
     ) -> Result<Self, S3nomiError> {
         let trimmed_key = target.clean_key.as_str();
@@ -388,7 +404,7 @@ impl StreamingDownloadCore {
         let head = if target.expected_size == 0 {
             target
                 .http_client
-                .head_object(&target.target_bucket, trimmed_key)
+                .head_object(&target.target_bucket, wire_key)
                 .ok()
         } else {
             None
@@ -418,6 +434,7 @@ impl StreamingDownloadCore {
                         http_client: target.http_client,
                         target_bucket: target.target_bucket,
                         clean_key: target.clean_key,
+                        wire_key: wire_key.to_string(),
                         etag: effective_etag.clone().unwrap_or_default(),
                     },
                     mode: StreamingDownloadPayloadMode::RawCiphertext {
@@ -437,7 +454,7 @@ impl StreamingDownloadCore {
 
         let first_range = target.http_client.get_object_range(
             &target.target_bucket,
-            trimmed_key,
+            wire_key,
             0,
             frame_cap - 1,
             None,
@@ -468,7 +485,7 @@ impl StreamingDownloadCore {
             while (raw_chunk0.len() as u64) < expected_first_len {
                 let extra = target.http_client.get_object_range(
                     &target.target_bucket,
-                    trimmed_key,
+                    wire_key,
                     raw_chunk0.len() as u64,
                     expected_first_len - 1,
                     effective_etag.as_deref(),
@@ -519,6 +536,7 @@ impl StreamingDownloadCore {
                     http_client: target.http_client,
                     target_bucket: target.target_bucket,
                     clean_key: target.clean_key,
+                    wire_key: wire_key.to_string(),
                     etag: effective_etag.clone().unwrap_or_default(),
                 },
                 mode: StreamingDownloadPayloadMode::RawCiphertext {
@@ -541,6 +559,8 @@ impl StreamingDownloadCore {
     fn begin_native_oob(
         target_bucket: &str,
         clean_key: &str,
+        wire_key: &str,
+        recovery_alt_bind_key: Option<&str>,
         effective_tenant: &str,
         coords: &RoutedOobCoordinates,
         custom_seeds: &[String],
@@ -693,11 +713,12 @@ impl StreamingDownloadCore {
                 endpoint: endpoint_hint.unwrap_or(""),
                 tenant: effective_tenant,
                 target_bucket,
-                clean_key,
+                clean_key: wire_key,
                 master_key: &key_guard,
                 is_recovery_only,
                 catalog_s3n_bind: coords.s3n_bind.as_deref(),
                 inline_s3n_bind: None,
+                recovery_alt_bind_key,
             },
             &hdr32,
         )?;
@@ -931,15 +952,19 @@ pub fn session_begin_streaming_download_mode(
         // already performed the Out-of-Band coordinate check, cached any `HEAD` `ETag`, and
         // recorded `+1` fallback telemetry; `begin_streaming_download_mode` executes the HTTP
         // `Range` fallback directly without issuing a duplicate `HEAD` or double-counting telemetry.
-        let (target, effective_tenant, expected_etag) =
-            super::oob_router::prepare_http_gateway_stream_fallback_for_session(
+        let (target, wire_key, effective_tenant, expected_etag) =
+            super::oob_router::prepare_http_gateway_stream_fallback_with_wire_for_session(
                 session,
                 key,
                 bucket,
                 raw_ciphertext,
             )?;
         if raw_ciphertext {
-            return StreamingDownloadCore::begin_http_range_raw_ciphertext(target, expected_etag);
+            return StreamingDownloadCore::begin_http_range_raw_ciphertext(
+                target,
+                &wire_key,
+                expected_etag,
+            );
         }
         let key_guard = Zeroizing::new(session.derive_vault_key()?);
         let catalog_bind = {
@@ -951,9 +976,11 @@ pub fn session_begin_streaming_download_mode(
         };
         return StreamingDownloadCore::begin_http_range_strict_v3(
             target,
+            &wire_key,
             &effective_tenant,
             *key_guard,
             catalog_bind.as_deref(),
+            None,
         );
     }
 
@@ -977,11 +1004,17 @@ pub fn session_begin_streaming_download_mode(
         match route {
             ObjectReadRoutePlan::HttpGatewayFallback {
                 target,
+                wire_key,
+                recovery_alt_bind_key,
                 effective_tenant,
                 expected_etag,
             } => {
                 if raw_ciphertext {
-                    StreamingDownloadCore::begin_http_range_raw_ciphertext(target, expected_etag)
+                    StreamingDownloadCore::begin_http_range_raw_ciphertext(
+                        target,
+                        &wire_key,
+                        expected_etag,
+                    )
                 } else {
                     let key_guard = derived_key.ok_or_else(|| {
                         S3nomiError::missing_vault_key(
@@ -997,15 +1030,19 @@ pub fn session_begin_streaming_download_mode(
                     };
                     StreamingDownloadCore::begin_http_range_strict_v3(
                         target,
+                        &wire_key,
                         &effective_tenant,
                         *key_guard,
                         catalog_bind.as_deref(),
+                        recovery_alt_bind_key.as_deref(),
                     )
                 }
             }
             ObjectReadRoutePlan::CommittedOob {
                 target_bucket,
                 clean_key,
+                wire_key,
+                recovery_alt_bind_key,
                 effective_tenant,
                 coords,
                 custom_seeds,
@@ -1020,6 +1057,8 @@ pub fn session_begin_streaming_download_mode(
                 match StreamingDownloadCore::begin_native_oob(
                     &target_bucket,
                     &clean_key,
+                    &wire_key,
+                    recovery_alt_bind_key.as_deref(),
                     &effective_tenant,
                     &coords,
                     &custom_seeds,
@@ -1038,6 +1077,7 @@ pub fn session_begin_streaming_download_mode(
                             if raw_ciphertext {
                                 StreamingDownloadCore::begin_http_range_raw_ciphertext(
                                     target,
+                                    &wire_key,
                                     coords.etag,
                                 )
                             } else {
@@ -1048,9 +1088,11 @@ pub fn session_begin_streaming_download_mode(
                                 })?;
                                 StreamingDownloadCore::begin_http_range_strict_v3(
                                     target,
+                                    &wire_key,
                                     &effective_tenant,
                                     *key_guard,
                                     coords.s3n_bind.as_deref(),
+                                    recovery_alt_bind_key.as_deref(),
                                 )
                             }
                         } else {

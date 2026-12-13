@@ -1,5 +1,6 @@
 package com.s3nomi.app
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.util.Log
@@ -16,70 +17,69 @@ class MainActivity : FlutterFragmentActivity() {
     private val keystoreHandler = AndroidKeystoreHandler(this)
     private val transferKeepalive = TransferKeepaliveBridge(this)
     private var storageChannel: MethodChannel? = null
-    /// This Activity's exact installed notifier; teardown clears the slot only
-    /// while it still holds this reference (32.11).
+    private var qrCameraChannel: MethodChannel? = null
     private var installedExpirationNotifier: (() -> Unit)? = null
+    private lateinit var qrCameraHandler: QrCameraHandler
 
     private val createDocumentLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { activityResult ->
-            safHandler.completeCreateDocumentPicker(activityResult.resultCode, activityResult.data?.data)
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            safHandler.completeCreateDocumentPicker(res.resultCode, res.data?.data)
         }
-
     private val openDocumentTreeLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { activityResult ->
-            safHandler.completeOpenDocumentTreePicker(activityResult.resultCode, activityResult.data?.data)
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            safHandler.completeOpenDocumentTreePicker(res.resultCode, res.data?.data)
         }
+    private val cameraPermLauncher: ActivityResultLauncher<String> =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { qrCameraHandler.onPermissionResult(it) }
+    private val qrPreviewLauncher = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { qrCameraHandler.onBitmapResult(it) }
+
+    init {
+        qrCameraHandler = QrCameraHandler.forActivity(this, { cameraPermLauncher.launch(Manifest.permission.CAMERA) }, { qrPreviewLauncher.launch(null) })
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        storageChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).also {
-            it.setMethodCallHandler(::handleMethodCall)
-        }
-        TransferForegroundService.expirationNotifier = {
-            dispatchBackgroundTransferExpiring()
-        }.also { installedExpirationNotifier = it }
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        storageChannel = MethodChannel(messenger, CHANNEL).also { it.setMethodCallHandler(::handleMethodCall) }
+        qrCameraChannel = MethodChannel(messenger, QrCameraHandler.CHANNEL).also { it.setMethodCallHandler(qrCameraHandler::handleMethodCall) }
+        TransferForegroundService.expirationNotifier = { dispatchBackgroundTransferExpiring() }.also { installedExpirationNotifier = it }
     }
 
     override fun onResume() {
         super.onResume()
-        // Android 15+ dataSync quota cooldown only blocks re-promotion while backgrounded;
-        // returning to the foreground re-enables foreground transfer leases.
         TransferForegroundService.clearDataSyncQuotaCooldown()
     }
 
     private fun dispatchBackgroundTransferExpiring() {
         val channel = storageChannel ?: return
-        try {
-            channel.invokeMethod("onBackgroundTransferExpiring", null)
-        } catch (e: RuntimeException) {
+        try { channel.invokeMethod("onBackgroundTransferExpiring", null) } catch (e: RuntimeException) {
             Log.w(CHANNEL, "Failed to dispatch onBackgroundTransferExpiring: ${e.message}")
         }
     }
 
-    /// Owner-checked clear so Activity recreation never drops the new Activity's dispatch (32.11).
     private fun clearExpirationNotifierIfOwned() {
         val mine = installedExpirationNotifier ?: return
-        if (TransferForegroundService.expirationNotifier === mine) {
-            TransferForegroundService.expirationNotifier = null
-        }
+        if (TransferForegroundService.expirationNotifier === mine) TransferForegroundService.expirationNotifier = null
         installedExpirationNotifier = null
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        storageChannel?.setMethodCallHandler(null)
-        storageChannel = null
+        storageChannel?.setMethodCallHandler(null); storageChannel = null
+        qrCameraChannel?.setMethodCallHandler(null); qrCameraChannel = null
         clearExpirationNotifierIfOwned()
         transferKeepalive.releaseAll()
         safHandler.cleanupOnEngineDetach()
+        qrCameraHandler.cleanupOnEngineDetach()
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
-        storageChannel?.setMethodCallHandler(null)
-        storageChannel = null
+        storageChannel?.setMethodCallHandler(null); storageChannel = null
+        qrCameraChannel?.setMethodCallHandler(null); qrCameraChannel = null
         clearExpirationNotifierIfOwned()
         transferKeepalive.releaseAll()
         safHandler.close()
+        qrCameraHandler.close()
         super.onDestroy()
     }
 
@@ -129,31 +129,19 @@ class MainActivity : FlutterFragmentActivity() {
             type = safHandler.resolveSafeCreateMimeType(cleanName, call.argument<String>("mimeType"))
             putExtra(Intent.EXTRA_TITLE, cleanName)
         }
-        try {
-            createDocumentLauncher.launch(intent)
-        } catch (e: ActivityNotFoundException) {
-            safHandler.cancelPendingPickerWithError(
-                "picker_unavailable",
-                "No document provider available on this device: ${e.message}",
-            )
+        try { createDocumentLauncher.launch(intent) } catch (e: ActivityNotFoundException) {
+            safHandler.cancelPendingPickerWithError("picker_unavailable", "No document provider available: ${e.message}")
         }
     }
 
     private fun launchOpenDocumentTreePicker(call: MethodCall, result: MethodChannel.Result) {
         val write = call.argument<Boolean>("write") ?: true
         if (!safHandler.beginPicker(result, writeGrant = write)) return
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or
-            (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { addFlags(flags) }
-        try {
-            openDocumentTreeLauncher.launch(intent)
-        } catch (e: ActivityNotFoundException) {
-            safHandler.cancelPendingPickerWithError(
-                "picker_unavailable",
-                "No folder picker available on this device: ${e.message}",
-            )
+        try { openDocumentTreeLauncher.launch(intent) } catch (e: ActivityNotFoundException) {
+            safHandler.cancelPendingPickerWithError("picker_unavailable", "No folder picker available: ${e.message}")
         }
     }
 }

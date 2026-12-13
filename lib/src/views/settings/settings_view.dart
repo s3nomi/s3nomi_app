@@ -64,6 +64,7 @@ class _SettingsViewState extends State<SettingsView> {
   late bool _currentFastMode;
   late bool _allowEnterpriseOsRoots;
   late bool _privacyProxyRead;
+  late ObjectPathEncryptionMode _objectPathEncryptionMode;
   BucketVersioningMode _bucketVersioningMode = BucketVersioningMode.unversioned;
   bool _isUpdatingBucketVersioning = false;
   String _trackedBucket = '';
@@ -88,6 +89,29 @@ class _SettingsViewState extends State<SettingsView> {
     unawaited(_refreshGatewayTelemetry());
   }
 
+  static ObjectPathEncryptionMode _safeGetObjectPathEncryptionMode(
+    S3NomiSession s,
+  ) {
+    if (s.isDisposed) return ObjectPathEncryptionMode.encryptedSiv;
+    try {
+      return s.getObjectPathEncryptionMode();
+    } on NoSuchMethodError {
+      return ObjectPathEncryptionMode.encryptedSiv;
+    }
+  }
+
+  static String? _safeVisualVaultFingerprint(S3NomiSession s) {
+    if (s.isDisposed) return null;
+    try {
+      final raw = s.visualVaultAndBuildFingerprint()?.trim();
+      return (raw != null && raw.isNotEmpty) ? raw : null;
+    } on NoSuchMethodError {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _syncFromSession() {
     _currentPref = widget.session.getDesignSystem();
     _currentThemeMode = widget.session.getThemeMode();
@@ -101,6 +125,9 @@ class _SettingsViewState extends State<SettingsView> {
     _privacyProxyRead = widget.session.isDisposed
         ? false
         : widget.session.privacyProxyRead();
+    _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+      widget.session,
+    );
     _bucketVersioningMode = BucketVersioningMode.unversioned;
     _isUpdatingBucketVersioning = false;
     _updateCheckReport = null;
@@ -156,6 +183,10 @@ class _SettingsViewState extends State<SettingsView> {
           : widget.session.privacyProxyRead();
       if (_privacyProxyRead != latestPrivacyProxy) {
         _privacyProxyRead = latestPrivacyProxy;
+      }
+      final latestPathMode = _safeGetObjectPathEncryptionMode(widget.session);
+      if (_objectPathEncryptionMode != latestPathMode) {
+        _objectPathEncryptionMode = latestPathMode;
       }
       final latestBucket = widget.session.isDisposed
           ? ''
@@ -459,6 +490,29 @@ class _SettingsViewState extends State<SettingsView> {
     widget.onThemeChanged?.call();
   }
 
+  void _selectObjectPathEncryptionMode(ObjectPathEncryptionMode mode) {
+    if (widget.session.isDisposed) return;
+    final l10n = context.l10n;
+    setState(() {
+      _objectPathEncryptionMode = mode;
+    });
+    try {
+      widget.session.setObjectPathEncryptionMode(mode: mode);
+    } on NoSuchMethodError {
+      // Minimal test session mocks may not implement 33.2 path mode methods.
+    }
+    unawaited(
+      AppPersistenceService.instance.persistObjectPathEncryptionMode(mode),
+    );
+    AppAccessibility.announce(
+      context,
+      mode == ObjectPathEncryptionMode.encryptedSiv
+          ? l10n.objectPathModeEncryptedSivLabel
+          : l10n.objectPathModeCleartextLabel,
+    );
+    widget.onThemeChanged?.call();
+  }
+
   static String _localizedVersioningLabel(
     AppLocalizations l10n,
     BucketVersioningMode mode,
@@ -544,7 +598,11 @@ class _SettingsViewState extends State<SettingsView> {
             mounted &&
             _sessionEpoch == opEpoch &&
             identical(widget.session, targetSession),
-        onAfterPersistence: () => setState(() {}),
+        onAfterPersistence: () => setState(() {
+          _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+            targetSession,
+          );
+        }),
         onVaultLocked: widget.onVaultLocked,
       );
       if (msg == null || !mounted || _sessionEpoch != opEpoch) return;
@@ -571,7 +629,11 @@ class _SettingsViewState extends State<SettingsView> {
             mounted &&
             _sessionEpoch == opEpoch &&
             identical(widget.session, targetSession),
-        onAfterPersistence: () => setState(() {}),
+        onAfterPersistence: () => setState(() {
+          _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+            targetSession,
+          );
+        }),
         onVaultLocked: widget.onVaultLocked,
       );
       if (msg == null || !mounted || _sessionEpoch != opEpoch) return;
@@ -999,6 +1061,12 @@ class _SettingsViewState extends State<SettingsView> {
                 onFastModeChanged: _toggleFastMode,
                 onAllowEnterpriseOsRootsChanged: _toggleAllowEnterpriseOsRoots,
                 onPrivacyProxyReadChanged: _togglePrivacyProxyRead,
+                objectPathEncryptionMode: _objectPathEncryptionMode,
+                onObjectPathEncryptionModeChanged:
+                    _selectObjectPathEncryptionMode,
+                visualVaultFingerprint: _safeVisualVaultFingerprint(
+                  widget.session,
+                ),
                 onBucketVersioningModeChanged: (mode) =>
                     unawaited(_selectBucketVersioningMode(mode)),
                 onLockVault: _handleSettingsLockVault,

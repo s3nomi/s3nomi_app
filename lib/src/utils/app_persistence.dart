@@ -311,6 +311,7 @@ class PersistedPreferenceSnapshot {
   final bool hasWebSealedProfile;
   final String? vaultEpochStateJson;
   final BigInt? persistedUpdaterMaxSeenSeq;
+  final ObjectPathEncryptionMode? objectPathEncryptionMode;
 
   const PersistedPreferenceSnapshot({
     required this.endpoint,
@@ -333,6 +334,7 @@ class PersistedPreferenceSnapshot {
     this.hasWebSealedProfile = false,
     this.vaultEpochStateJson,
     this.persistedUpdaterMaxSeenSeq,
+    this.objectPathEncryptionMode,
   });
 }
 
@@ -372,6 +374,8 @@ class AppPersistenceService {
   static const String prefKeyVaultEpochState = 's3nomi_vault_epoch_state_v1';
   static const String prefKeyUpdaterMaxSeenSeq =
       's3nomi_updater_max_seen_seq_v1';
+  static const String prefKeyObjectPathEncryptionMode =
+      's3nomi.pref.object_path_encryption_mode';
 
   static const String keychainAccountS3Credentials = 's3_credentials_v1';
   static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
@@ -682,6 +686,13 @@ class AppPersistenceService {
         (parsedUpdaterSeq != null && parsedUpdaterSeq >= BigInt.zero)
         ? parsedUpdaterSeq
         : null;
+    final rawPathMode = await _prefs.getString(prefKeyObjectPathEncryptionMode);
+    final ObjectPathEncryptionMode? objectPathEncryptionMode =
+        switch (rawPathMode?.trim()) {
+          'siv' => ObjectPathEncryptionMode.encryptedSiv,
+          'cleartext' => ObjectPathEncryptionMode.cleartext,
+          _ => null,
+        };
 
     return PersistedPreferenceSnapshot(
       endpoint: endpoint,
@@ -704,6 +715,7 @@ class AppPersistenceService {
       hasWebSealedProfile: hasWebSealedProfile,
       vaultEpochStateJson: vaultEpochStateJson,
       persistedUpdaterMaxSeenSeq: persistedUpdaterMaxSeenSeq,
+      objectPathEncryptionMode: objectPathEncryptionMode,
     );
   }
 
@@ -739,6 +751,15 @@ class AppPersistenceService {
     );
     // Restored profile remains unverified/inactive until the user unlocks or connects (`29.30`).
     session.setGatewaySessionActive(active: false);
+    if (snap.objectPathEncryptionMode != null) {
+      try {
+        session.setObjectPathEncryptionMode(
+          mode: snap.objectPathEncryptionMode!,
+        );
+      } on NoSuchMethodError {
+        // Minimal test session mocks may not implement 33.2 path mode methods.
+      }
+    }
   }
 
   /// Restores non-sensitive UI, vault posture, anti-downgrade epoch, and connection
@@ -866,6 +887,16 @@ class AppPersistenceService {
 
   Future<void> persistVaultUnlockPosture(VaultUnlockPosture posture) async {
     await _prefs.setString(prefKeyVaultUnlockPosture, posture.name);
+  }
+
+  /// Persists the user's explicit non-secret [ObjectPathEncryptionMode] choice (`'siv'` vs `'cleartext'`) (`33.2`).
+  Future<void> persistObjectPathEncryptionMode(
+    ObjectPathEncryptionMode mode,
+  ) async {
+    await _prefs.setString(
+      prefKeyObjectPathEncryptionMode,
+      mode == ObjectPathEncryptionMode.encryptedSiv ? 'siv' : 'cleartext',
+    );
   }
 
   Future<void> setWebSealedProfileConsent(bool consented) async {

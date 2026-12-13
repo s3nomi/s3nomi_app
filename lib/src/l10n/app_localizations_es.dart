@@ -2734,4 +2734,135 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get unlockWithGuardianSharesButton =>
       'Desbloquear con participaciones de Guardián';
+
+  @override
+  String get keylessOnboardingCardTitle =>
+      'Configuración rápida de bóveda sin contraseña y rotación de claves';
+
+  @override
+  String get keylessOnboardingCardSubtitle =>
+      'Reclama una nueva bóveda, vincula este dispositivo con un código poscuántico de 12 caracteres o aplica una clave S3 rotada sin escribir 6 campos manuales.';
+
+  @override
+  String get onboardingOptionScanQrTitle => 'Escanear QR de vinculación';
+
+  @override
+  String get onboardingOptionImportKitTitle =>
+      'Importar .s3nomi-kit o pegar token';
+
+  @override
+  String get onboardingOptionPairCodeTitle =>
+      'Vincular con código de 12 caracteres';
+
+  @override
+  String get onboardingQrInputLabel =>
+      'Carga útil QR de reclamo (s3nomi://claim/v1#...)';
+
+  @override
+  String get onboardingQrInputHint => 'Escanea o pega s3nomi://claim/v1#...';
+
+  @override
+  String get onboardingPickQrFileButton => 'Cargar archivo / SVG de QR';
+
+  @override
+  String get onboardingUnlockFromQrButton => 'Verificar y desbloquear desde QR';
+
+  @override
+  String get pasteSetupTokenAndClearClipboardButton =>
+      'Pegar token de configuración y limpiar portapapeles';
+
+  @override
+  String get clipboardClearedAfterPasteNotice =>
+      'Token de configuración importado en RAM y eliminado del portapapeles del sistema.';
+
+  @override
+  String get pairingRelayOriginLabel => 'Origen del relé de vinculación';
+
+  @override
+  String get pairingRelayOriginHint => 'https://s3nomi.net';
+
+  @override
+  String get startPairingCodeButton =>
+      'Generar código de vinculación de 12 caracteres';
+
+  @override
+  String get cancelPairingCodeButton => 'Cancelar código de vinculación';
+
+  @override
+  String pairingCodeInstructions(int seconds) {
+    return 'Introduce este código SLOT4-SAS4-PIN4 de 12 caracteres en tu pantalla s3nomi.net /welcome o de rotación de claves antes de ${seconds}s. Tu PIN4 local nunca sale de este dispositivo.';
+  }
+
+  @override
+  String pairingCodeCountdownLabel(int seconds) {
+    return 'Expira en ${seconds}s — esperando sellado híbrido X-Wing…';
+  }
+
+  @override
+  String get checkPairingCodeNowButton =>
+      'Comprobar estado de vinculación ahora';
+
+  @override
+  String visualVaultFingerprintLabel(String words) {
+    return 'Huella visual de bóveda y compilación: $words';
+  }
+
+  @override
+  String get advancedManualEntryToggleTitle =>
+      'Avanzado: entrada manual de S3 y frase de contraseña';
+
+  @override
+  String get advancedManualEntryToggleSubtitle =>
+      'Configura manualmente el endpoint S3, Tenant ID, Access Key y la frase maestra Argon2id de 64 MiB.';
+
+  @override
+  String get objectPathEncryptionModeTitle =>
+      'Modo de privacidad de rutas de objetos y nombres de archivo';
+
+  @override
+  String get objectPathModeEncryptedSivLabel =>
+      'Rutas cifradas (SIV con preservación de prefijo — Predeterminado)';
+
+  @override
+  String get objectPathModeEncryptedSivSubtitle =>
+      'Cifra nombres de carpetas y archivos de forma determinista (base64url sin extensiones) preservando carpetas virtuales y --require-opaque-keys.';
+
+  @override
+  String get objectPathModeCleartextLabel =>
+      'Rutas en texto claro (interoperabilidad con CLI S3 externa)';
+
+  @override
+  String get objectPathModeCleartextSubtitle =>
+      'Mantiene las claves de objetos S3 legibles por CLI externas de AWS/rclone. Nunca pongas PII ni ePHI en nombres de archivo en texto claro.';
+
+  @override
+  String get rotationAppliedResealPrompt =>
+      'Las credenciales S3 se rotaron conservando tu Clave de Bóveda. Introduce tu frase de desbloqueo local para volver a sellar .s3nomi-profile.v3 atómicamente.';
+
+  @override
+  String get resealProfileAfterRotationButton =>
+      'Volver a sellar perfil con clave rotada';
+
+  @override
+  String get errorPairingCodeInvalid =>
+      'Código de vinculación de 12 caracteres no válido. Introduce los tres grupos de 4 caracteres (p. ej., K7M4-9R2W-T8X3).';
+
+  @override
+  String get errorPairingSasMismatch =>
+      'Error en la verificación de vinculación (discrepancia de SAS/PIN o texto cifrado del relé manipulado). Cancela y genera un nuevo código de 12 caracteres.';
+
+  @override
+  String get errorPairingSlotExpired =>
+      'El código de vinculación expiró o ya fue consumido (límite de 120 segundos). Genera un nuevo código de 12 caracteres.';
+
+  @override
+  String get scanOnboardingQrCameraButton => 'Escanear QR con la cámara';
+
+  @override
+  String get errorCameraPermissionDenied =>
+      'Se denegó el acceso a la cámara. Activa el permiso de cámara en los ajustes del sistema, o carga un archivo de imagen/SVG de QR, pega un token de configuración o vincula mediante un código de 12 caracteres.';
+
+  @override
+  String get errorCameraUnavailable =>
+      'No hay ninguna cámara disponible en este dispositivo o la política del navegador bloquea la captura de cámara. Carga un archivo QR, pega un token de configuración o vincula mediante un código de 12 caracteres.';
 }

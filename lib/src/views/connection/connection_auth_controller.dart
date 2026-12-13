@@ -7,6 +7,7 @@ import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/multipart_housekeeping.dart';
+import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import 'vault_session_actions.dart';
@@ -19,8 +20,12 @@ class ConnectionAuthController extends ChangeNotifier {
   @visibleForTesting
   static String? debugCustomSealedProfilePathOverride;
 
+  @visibleForTesting
+  static bool debugDisableAutoPairingTimers = false;
+
   S3NomiSession _activeSession;
   final bool Function()? _devBinariesProbe;
+  final bool enableAutoPairingPollTimer;
   late final AppPersistenceService _persistence;
 
   late final TextEditingController endpointCtrl;
@@ -81,6 +86,20 @@ class ConnectionAuthController extends ChangeNotifier {
   bool _hasSavedSealedProfile = false;
   bool _securityEpochDowngradeDetected = false;
   bool _awaitingRecoveryKitBackup = false;
+  ObjectPathEncryptionMode _objectPathEncryptionMode =
+      ObjectPathEncryptionMode.encryptedSiv;
+  bool _userModifiedPathEncryptionMode = false;
+  bool _clipboardScrubbedNoticeVisible = false;
+  bool _resealProfileAfterRotationRecommended = false;
+  PairingRelayHandle? _pairingHandle;
+  StartedPairingCodeInfo? _activePairingInfo;
+  int _pairingRemainingSeconds = 0;
+  int _pairingSessionEpoch = 0;
+  int _pairingElapsedPollTicks = 0;
+  Timer? _pairingTimer;
+  bool _isStartingPairing = false;
+  bool _isPollingPairing = false;
+  GuardianQuorumProgress? _stagedGuardianQuorumProgress;
 
   bool _devBinariesAvailable = false;
   bool _isDisposed = false;
@@ -132,9 +151,55 @@ class ConnectionAuthController extends ChangeNotifier {
     }
   }
 
+  static ObjectPathEncryptionMode _safeGetObjectPathEncryptionMode(
+    S3NomiSession s,
+  ) {
+    if (s.isDisposed) return ObjectPathEncryptionMode.encryptedSiv;
+    try {
+      return s.getObjectPathEncryptionMode();
+    } on NoSuchMethodError {
+      return ObjectPathEncryptionMode.encryptedSiv;
+    }
+  }
+
+  static void _safeSetObjectPathEncryptionMode(
+    S3NomiSession s,
+    ObjectPathEncryptionMode mode,
+  ) {
+    if (s.isDisposed) return;
+    try {
+      s.setObjectPathEncryptionMode(mode: mode);
+    } on NoSuchMethodError {
+      // Minimal test session mocks may not implement 33.2 path mode methods.
+    }
+  }
+
+  static String? _safeVisualVaultAndBuildFingerprint(S3NomiSession s) {
+    if (s.isDisposed) return null;
+    try {
+      final raw = s.visualVaultAndBuildFingerprint()?.trim();
+      return (raw != null && raw.isNotEmpty) ? raw : null;
+    } on NoSuchMethodError {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void _disposePairingHandle(PairingRelayHandle? handle) {
+    if (handle == null) return;
+    try {
+      if (!handle.isDisposed) {
+        handle.close();
+        handle.dispose();
+      }
+    } catch (_) {}
+  }
+
   ConnectionAuthController({
     required S3NomiSession session,
     bool Function()? areDevBinariesAvailableOverride,
+    this.enableAutoPairingPollTimer = true,
   }) : _activeSession = session,
        _devBinariesProbe = areDevBinariesAvailableOverride {
     _persistence = AppPersistenceService.instance;
@@ -145,6 +210,12 @@ class ConnectionAuthController extends ChangeNotifier {
         : _activeSession.currentBucket();
     _baselinePassphrase = cfg.passphrase;
     _unlockPosture = _safeGetUnlockPosture(_activeSession);
+    if (_unlockPosture != VaultUnlockPosture.ephemeralRamOnly) {
+      _userModifiedPosture = true;
+    }
+    _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+      _activeSession,
+    );
     _awaitingRecoveryKitBackup = _safeIsRecoveryKitBackupRequired(
       _activeSession,
     );
@@ -204,6 +275,19 @@ class ConnectionAuthController extends ChangeNotifier {
       _awaitingRecoveryKitBackup ||
       _safeIsRecoveryKitBackupRequired(_activeSession);
   bool get devBinariesAvailable => _devBinariesAvailable;
+  ObjectPathEncryptionMode get objectPathEncryptionMode =>
+      _objectPathEncryptionMode;
+  String? get visualVaultFingerprint =>
+      _safeVisualVaultAndBuildFingerprint(_activeSession);
+  bool get clipboardScrubbedNoticeVisible => _clipboardScrubbedNoticeVisible;
+  bool get resealProfileAfterRotationRecommended =>
+      _resealProfileAfterRotationRecommended;
+  StartedPairingCodeInfo? get activePairingInfo => _activePairingInfo;
+  int get pairingRemainingSeconds => _pairingRemainingSeconds;
+  bool get isStartingPairing => _isStartingPairing;
+  bool get isPollingPairing => _isPollingPairing;
+  GuardianQuorumProgress? get stagedGuardianQuorumProgress =>
+      _stagedGuardianQuorumProgress;
 
   ValueListenable<bool> get hasPassphraseTextListenable =>
       _hasPassphraseTextNotifier;
@@ -489,6 +573,16 @@ class ConnectionAuthController extends ChangeNotifier {
           _safeSetUnlockPosture(_activeSession, snap.vaultUnlockPosture);
           changed = true;
         }
+        if (snap.objectPathEncryptionMode != null &&
+            !_userModifiedPathEncryptionMode &&
+            _objectPathEncryptionMode != snap.objectPathEncryptionMode!) {
+          _objectPathEncryptionMode = snap.objectPathEncryptionMode!;
+          _safeSetObjectPathEncryptionMode(
+            _activeSession,
+            _objectPathEncryptionMode,
+          );
+          changed = true;
+        }
         if (_webSealedProfileConsent != snap.webSealedProfileConsent) {
           _webSealedProfileConsent = snap.webSealedProfileConsent;
           changed = true;
@@ -539,8 +633,13 @@ class ConnectionAuthController extends ChangeNotifier {
       final sameSession = identical(prevSession, nextSession);
       _sessionEpoch++;
       _persistenceSyncEpoch++;
+      _cancelActivePairingInternal(notify: false);
       if (!sameSession) {
         _userModifiedPosture = false;
+        _userModifiedPathEncryptionMode = false;
+        _clipboardScrubbedNoticeVisible = false;
+        _resealProfileAfterRotationRecommended = false;
+        _stagedGuardianQuorumProgress = null;
       }
       // Disowning in-flight opEpoch operations requires clearing busy flags on
       // both session swaps and same-session securityRevision invalidations.
@@ -569,6 +668,12 @@ class ConnectionAuthController extends ChangeNotifier {
         _isApplyingProgrammaticText = false;
       }
       _unlockPosture = _safeGetUnlockPosture(_activeSession);
+      if (_unlockPosture != VaultUnlockPosture.ephemeralRamOnly) {
+        _userModifiedPosture = true;
+      }
+      _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+        _activeSession,
+      );
       _awaitingRecoveryKitBackup = _safeIsRecoveryKitBackupRequired(
         _activeSession,
       );
@@ -594,8 +699,11 @@ class ConnectionAuthController extends ChangeNotifier {
       }
     }
     final nextBackupRequired = _safeIsRecoveryKitBackupRequired(_activeSession);
-    if (nextBackupRequired != _awaitingRecoveryKitBackup) {
+    final nextPathMode = _safeGetObjectPathEncryptionMode(_activeSession);
+    if (nextBackupRequired != _awaitingRecoveryKitBackup ||
+        nextPathMode != _objectPathEncryptionMode) {
       _awaitingRecoveryKitBackup = nextBackupRequired;
+      _objectPathEncryptionMode = nextPathMode;
       notifyListeners();
     }
     _syncDerivedFieldFlags();
@@ -629,6 +737,27 @@ class ConnectionAuthController extends ChangeNotifier {
     unawaited(
       AppPersistenceService.instance.persistVaultUnlockPosture(posture),
     );
+  }
+
+  /// Selects and persists [ObjectPathEncryptionMode] (`EncryptedSiv` vs `Cleartext`) (`33.2.3`).
+  void setObjectPathEncryptionMode(ObjectPathEncryptionMode mode) {
+    if (isBusy || _isDisposed) return;
+    _persistenceSyncEpoch++;
+    _userModifiedPathEncryptionMode = true;
+    _objectPathEncryptionMode = mode;
+    _safeSetObjectPathEncryptionMode(_activeSession, mode);
+    notifyListeners();
+    unawaited(
+      AppPersistenceService.instance.persistObjectPathEncryptionMode(mode),
+    );
+  }
+
+  /// Records that a pasted setup token was immediately scrubbed from the OS clipboard (`33.2.2`).
+  void markClipboardScrubbedNotice() {
+    if (_isDisposed) return;
+    if (_clipboardScrubbedNoticeVisible) return;
+    _clipboardScrubbedNoticeVisible = true;
+    notifyListeners();
   }
 
   void setAllowLowEntropyTabletPin(bool enabled) {
@@ -698,6 +827,7 @@ class ConnectionAuthController extends ChangeNotifier {
         _lastSyncedBucket = cfg.bucket;
       }
       s.updateConfig(config: cfg);
+      _safeSetObjectPathEncryptionMode(s, _objectPathEncryptionMode);
       if (identical(s, _activeSession)) {
         _syncDerivedFieldFlags();
       }
@@ -746,6 +876,8 @@ class ConnectionAuthController extends ChangeNotifier {
     }
     _unlockPosture = summary.posture;
     _userModifiedPosture = true;
+    _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(targetSession);
+    _userModifiedPathEncryptionMode = true;
     _awaitingRecoveryKitBackup =
         summary.requiresRecoveryKitBackup ||
         targetSession.isRecoveryKitBackupRequired();
@@ -781,8 +913,37 @@ class ConnectionAuthController extends ChangeNotifier {
       announce(l10n.saveCompleteRecoveryKitGateTitle);
       return;
     }
+    if (_resealProfileAfterRotationRecommended) {
+      _isConnecting = false;
+      _isSuccess = false;
+      _isConfirmPromptBanner = true;
+      _statusMessage = l10n.rotationAppliedResealPrompt;
+      notifyListeners();
+      announce(l10n.rotationAppliedResealPrompt);
+      return;
+    }
 
     final status = await targetSession.verifyAndConnect();
+    await _applyVerifiedGatewayConnectionStatus(
+      status: status,
+      targetSession: targetSession,
+      opEpoch: opEpoch,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+    );
+  }
+
+  Future<void> _applyVerifiedGatewayConnectionStatus({
+    required ConnectionStatus status,
+    required S3NomiSession targetSession,
+    required int opEpoch,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
     if (_isDisposed ||
         !isMounted() ||
         _sessionEpoch != opEpoch ||
@@ -808,6 +969,9 @@ class ConnectionAuthController extends ChangeNotifier {
       if (activeTenant.isNotEmpty && tenantCtrl.text.trim() != activeTenant) {
         tenantCtrl.text = activeTenant;
       }
+      _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+        targetSession,
+      );
       _syncDerivedFieldFlags();
       final currentL10n = resolveL10n();
       final localizedStatus = localizeGatewayStatusMessage(
@@ -840,27 +1004,63 @@ class ConnectionAuthController extends ChangeNotifier {
     }
   }
 
-  /// Imports a `.s3nomi-kit` / token file from a verified symlink-free [kitPath] (`33.1`).
-  Future<void> importColdRecoveryKitFromPath({
-    required String kitPath,
+  Future<void> _runKeylessUnlockFlow({
+    required Future<UnlockedProfileSummary> Function(
+      S3NomiSession targetSession,
+      VaultUnlockPosture posture,
+    )
+    performUnlock,
+    required VaultUnlockPosture targetPosture,
     required AppLocalizations Function() resolveL10n,
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
+    VoidCallback? cleanupInFinally,
   }) async {
     final targetSession = _activeSession;
-    if (isBusy || _isDisposed || targetSession.isDisposed) return;
+    if (isBusy || _isDisposed || targetSession.isDisposed) {
+      cleanupInFinally?.call();
+      return;
+    }
     final opEpoch = _sessionEpoch;
+    final prevHasKey = targetSession.hasVaultKey();
+    final prevPosture = _unlockPosture;
+    final prevSessionPosture = _safeGetUnlockPosture(targetSession);
+    final prevTenant = targetSession.getConfig().tenant.trim();
+    final prevAk = targetSession.getConfig().accessKey.trim();
+    final prevSk = targetSession.getConfig().secretKey;
+    final prevFp = _safeVisualVaultAndBuildFingerprint(targetSession);
+
     _isConnecting = true;
     _isConfirmPromptBanner = false;
     _isSuccess = false;
     _statusMessage = null;
     notifyListeners();
     try {
-      final summary = await targetSession.importKitFromPath(
-        kitPath: kitPath,
-        posture: VaultUnlockPosture.coldKitOrGuardian,
-      );
+      final summary = await performUnlock(targetSession, targetPosture);
+      cleanupInFinally?.call();
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return;
+      }
+      final wasSealed =
+          prevPosture == VaultUnlockPosture.sealedLocalProfile ||
+          prevSessionPosture == VaultUnlockPosture.sealedLocalProfile;
+      final rotatedUnderSealedPosture =
+          prevHasKey &&
+          wasSealed &&
+          !summary.requiresRecoveryKitBackup &&
+          prevTenant.isNotEmpty &&
+          summary.tenant.trim() == prevTenant &&
+          prevFp != null &&
+          _safeVisualVaultAndBuildFingerprint(targetSession) == prevFp &&
+          (summary.accessKey.trim() != prevAk ||
+              targetSession.getConfig().secretKey != prevSk);
+      if (rotatedUnderSealedPosture) {
+        _resealProfileAfterRotationRecommended = true;
+      }
       await _handlePostUnlockSummary(
         summary: summary,
         targetSession: targetSession,
@@ -876,11 +1076,31 @@ class ConnectionAuthController extends ChangeNotifier {
         _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
       }
     } finally {
+      cleanupInFinally?.call();
       if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
         _isConnecting = false;
         notifyListeners();
       }
     }
+  }
+
+  /// Imports a `.s3nomi-kit` / token file from a verified symlink-free [kitPath] (`33.1`).
+  Future<void> importColdRecoveryKitFromPath({
+    required String kitPath,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) =>
+          targetSession.importKitFromPath(kitPath: kitPath, posture: posture),
+      targetPosture: VaultUnlockPosture.coldKitOrGuardian,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+    );
   }
 
   /// Imports a `.s3nomi-kit` JSON, `s3nomi-kit-v1:` token, or `s3nomi://claim/v1#` URI
@@ -891,45 +1111,446 @@ class ConnectionAuthController extends ChangeNotifier {
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
-  }) async {
-    final targetSession = _activeSession;
-    if (isBusy || _isDisposed || targetSession.isDisposed) {
-      kitBytes.fillRange(0, kitBytes.length, 0);
+  }) {
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) => targetSession
+          .importKitOrTokenFromBytes(kitBytes: kitBytes, posture: posture),
+      targetPosture: VaultUnlockPosture.coldKitOrGuardian,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      cleanupInFinally: () {
+        if (kitBytes.isNotEmpty) {
+          kitBytes.fillRange(0, kitBytes.length, 0);
+        }
+      },
+    );
+  }
+
+  /// Imports a claim/conn/rotate QR payload (`s3nomi://claim/v1#...`, SVG, or Guardian QR)
+  /// preserving the active [VaultUnlockPosture] (`33.2.2`).
+  Future<void> importOnboardingClaimQr({
+    required String rawQrInput,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) => targetSession
+          .importClaimQrPayload(rawQrInput: rawQrInput, posture: posture),
+      targetPosture: _unlockPosture,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+    );
+  }
+
+  /// Decodes an 8-bit grayscale camera frame locally in `Zeroizing` Rust memory, zero-fills
+  /// [frame] in `finally`, and unlocks/verifies the vault (`33.2.2`).
+  Future<void> importOnboardingClaimQrLumaFrame({
+    required QrLumaFrame frame,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) =>
+          targetSession.importClaimQrLumaFrame(
+            luma: frame.luma,
+            width: frame.width,
+            height: frame.height,
+            posture: posture,
+          ),
+      targetPosture: _unlockPosture,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      cleanupInFinally: frame.scrub,
+    );
+  }
+
+  /// Imports an onboarding `.s3nomi-kit` file preserving the active [VaultUnlockPosture] (`33.2.2`).
+  Future<void> importOnboardingKitPath({
+    required String kitPath,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) =>
+          targetSession.importKitFromPath(kitPath: kitPath, posture: posture),
+      targetPosture: _unlockPosture,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+    );
+  }
+
+  /// Imports onboarding kit/token bytes preserving the active [VaultUnlockPosture] and
+  /// zero-filling [kitBytes] in `finally` (`33.2.2`).
+  Future<void> importOnboardingKitBytes({
+    required Uint8List kitBytes,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) => targetSession
+          .importKitOrTokenFromBytes(kitBytes: kitBytes, posture: posture),
+      targetPosture: _unlockPosture,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      cleanupInFinally: () {
+        if (kitBytes.isNotEmpty) {
+          kitBytes.fillRange(0, kitBytes.length, 0);
+        }
+      },
+    );
+  }
+
+  void _cancelActivePairingInternal({required bool notify}) {
+    _pairingTimer?.cancel();
+    _pairingTimer = null;
+    _pairingSessionEpoch++;
+    _disposePairingHandle(_pairingHandle);
+    _pairingHandle = null;
+    _activePairingInfo = null;
+    _pairingRemainingSeconds = 0;
+    _pairingElapsedPollTicks = 0;
+    _isPollingPairing = false;
+    if (notify && !_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  void cancelPairingCodeSession({
+    AppLocalizations Function()? resolveL10n,
+    void Function(String message)? announce,
+  }) {
+    if (_isDisposed) return;
+    _cancelActivePairingInternal(notify: true);
+    if (resolveL10n != null && announce != null) {
+      announce(resolveL10n().cancelPairingCodeButton);
+    }
+  }
+
+  void _scheduleNextPairingTick({
+    required int opEpoch,
+    required int pairingEpoch,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    if (_isDisposed ||
+        !enableAutoPairingPollTimer ||
+        debugDisableAutoPairingTimers ||
+        _sessionEpoch != opEpoch ||
+        _pairingSessionEpoch != pairingEpoch ||
+        _activePairingInfo == null) {
       return;
     }
+    _pairingTimer?.cancel();
+    _pairingTimer = Timer(const Duration(seconds: 1), () {
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          _pairingSessionEpoch != pairingEpoch ||
+          _activePairingInfo == null) {
+        return;
+      }
+      if (_pairingRemainingSeconds <= 1) {
+        _cancelActivePairingInternal(notify: false);
+        final l10n = resolveL10n();
+        _setValidationFailure(l10n.errorPairingSlotExpired, announce);
+        return;
+      }
+      _pairingRemainingSeconds--;
+      _pairingElapsedPollTicks++;
+      notifyListeners();
+      _scheduleNextPairingTick(
+        opEpoch: opEpoch,
+        pairingEpoch: pairingEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+      );
+      if (_pairingElapsedPollTicks % 2 == 0 && !_isPollingPairing && !isBusy) {
+        unawaited(
+          pollPairingSlotNow(
+            resolveL10n: resolveL10n,
+            isMounted: isMounted,
+            announce: announce,
+            onConnected: onConnected,
+          ),
+        );
+      }
+    });
+  }
+
+  /// Registers a fresh `SLOT4-SAS4-PIN4` hybrid `X25519 + ML-KEM-768` pairing slot (`33.2.2`).
+  Future<void> startPairingCodeSession({
+    required String siteOrigin,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy ||
+        _isStartingPairing ||
+        _isDisposed ||
+        targetSession.isDisposed) {
+      return;
+    }
+    _cancelActivePairingInternal(notify: false);
     final opEpoch = _sessionEpoch;
-    _isConnecting = true;
+    final pairingEpoch = ++_pairingSessionEpoch;
+    _isStartingPairing = true;
     _isConfirmPromptBanner = false;
     _isSuccess = false;
     _statusMessage = null;
     notifyListeners();
+
+    PairingRelayHandle? acquiredHandle;
     try {
-      final summary = await targetSession.importKitOrTokenFromBytes(
-        kitBytes: kitBytes,
-        posture: VaultUnlockPosture.coldKitOrGuardian,
+      final cleanOrigin = siteOrigin.trim();
+      final (handle, info) = await targetSession.startPairingCodeSession(
+        siteOrigin: cleanOrigin.isEmpty ? null : cleanOrigin,
       );
-      kitBytes.fillRange(0, kitBytes.length, 0);
-      await _handlePostUnlockSummary(
-        summary: summary,
-        targetSession: targetSession,
+      acquiredHandle = handle;
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          _pairingSessionEpoch != pairingEpoch ||
+          targetSession.isDisposed) {
+        return;
+      }
+      _pairingHandle = acquiredHandle;
+      acquiredHandle = null;
+      _activePairingInfo = info;
+      final rawTtl = info.expiresInSecs.toInt();
+      final ttl = rawTtl > 0 ? rawTtl : 120;
+      _pairingRemainingSeconds = ttl;
+      _pairingElapsedPollTicks = 0;
+      _isStartingPairing = false;
+      notifyListeners();
+      announce(resolveL10n().pairingCodeCountdownLabel(ttl));
+      _scheduleNextPairingTick(
         opEpoch: opEpoch,
+        pairingEpoch: pairingEpoch,
         resolveL10n: resolveL10n,
         isMounted: isMounted,
         announce: announce,
         onConnected: onConnected,
       );
     } catch (e) {
-      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+      if (!_isDisposed &&
+          isMounted() &&
+          _sessionEpoch == opEpoch &&
+          _pairingSessionEpoch == pairingEpoch) {
         final l10n = resolveL10n();
         _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
       }
     } finally {
-      kitBytes.fillRange(0, kitBytes.length, 0);
-      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
-        _isConnecting = false;
+      _disposePairingHandle(acquiredHandle);
+      if (!_isDisposed &&
+          _sessionEpoch == opEpoch &&
+          _pairingSessionEpoch == pairingEpoch &&
+          _isStartingPairing) {
+        _isStartingPairing = false;
         notifyListeners();
       }
     }
+  }
+
+  /// Polls `POST /api/pair/consume` once for the active `SLOT4-SAS4-PIN4` slot (`33.2.2`).
+  Future<void> pollPairingSlotNow({
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    final targetSession = _activeSession;
+    final handle = _pairingHandle;
+    if (_isDisposed ||
+        targetSession.isDisposed ||
+        handle == null ||
+        handle.isDisposed ||
+        _isPollingPairing ||
+        isBusy) {
+      return;
+    }
+    final opEpoch = _sessionEpoch;
+    final pairingEpoch = _pairingSessionEpoch;
+    _isPollingPairing = true;
+    notifyListeners();
+    try {
+      final outcome = await targetSession.pollAndApplyPairingCode(
+        handle: handle,
+        posture: _unlockPosture,
+      );
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          _pairingSessionEpoch != pairingEpoch ||
+          targetSession.isDisposed) {
+        return;
+      }
+      if (outcome == null) {
+        return;
+      }
+      final previousPairingOrigin = _activePairingInfo?.siteOrigin ?? '';
+      _cancelActivePairingInternal(notify: false);
+      if (outcome.resealProfileRecommended) {
+        _resealProfileAfterRotationRecommended = true;
+      }
+      if (outcome.unlockedProfile != null) {
+        _stagedGuardianQuorumProgress = null;
+        _isConnecting = true;
+        _isConfirmPromptBanner = false;
+        _isSuccess = false;
+        _statusMessage = null;
+        notifyListeners();
+        await _handlePostUnlockSummary(
+          summary: outcome.unlockedProfile!,
+          targetSession: targetSession,
+          opEpoch: opEpoch,
+          resolveL10n: resolveL10n,
+          isMounted: isMounted,
+          announce: announce,
+          onConnected: onConnected,
+        );
+      } else if (outcome.guardianQuorumProgress != null) {
+        final progress = outcome.guardianQuorumProgress!;
+        _stagedGuardianQuorumProgress = progress;
+        final progressBanner =
+            '${resolveL10n().unlockWithGuardianSharesButton} (#${progress.setCode}: ${progress.collectedShares}/${progress.requiredThreshold})';
+        if (progress.collectedShares < progress.requiredThreshold) {
+          _isPollingPairing = false;
+          await startPairingCodeSession(
+            siteOrigin: previousPairingOrigin,
+            resolveL10n: resolveL10n,
+            isMounted: isMounted,
+            announce: announce,
+            onConnected: onConnected,
+          );
+          if (!_isDisposed &&
+              isMounted() &&
+              _sessionEpoch == opEpoch &&
+              _statusMessage == null) {
+            _isSuccess = true;
+            _isConfirmPromptBanner = false;
+            _statusMessage = progressBanner;
+            notifyListeners();
+            announce(progressBanner);
+          }
+        } else {
+          _isSuccess = true;
+          _isConfirmPromptBanner = false;
+          _statusMessage = progressBanner;
+          notifyListeners();
+          announce(progressBanner);
+        }
+      }
+    } catch (e) {
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          _pairingSessionEpoch != pairingEpoch) {
+        return;
+      }
+      if (S3nomiErrorFormatter.isPairingSlotExpired(e) ||
+          S3nomiErrorFormatter.isPairingSasMismatch(e)) {
+        _cancelActivePairingInternal(notify: false);
+      }
+      final l10n = resolveL10n();
+      _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+    } finally {
+      _isPollingPairing = false;
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+      }
+      if (!_isDisposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Atomically re-seals `.s3nomi-profile.v3` after `"m": "rotate"` while preserving
+  /// `derived_key` and the active bucket, then verifies gateway connectivity (`33.2.1`).
+  Future<bool> confirmResealProfileAfterRotation({
+    required String localPassphrase,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    String? customPath,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return false;
+    final opEpoch = _sessionEpoch;
+    final sealedOk = await sealAndSaveLocalProfile(
+      localPassphrase: localPassphrase,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      customPath: customPath,
+    );
+    if (!sealedOk ||
+        _isDisposed ||
+        !isMounted() ||
+        _sessionEpoch != opEpoch ||
+        targetSession.isDisposed) {
+      return false;
+    }
+    _resealProfileAfterRotationRecommended = false;
+    notifyListeners();
+
+    final cfg = targetSession.getConfig();
+    if (cfg.endpoint.trim().isNotEmpty &&
+        cfg.accessKey.trim().isNotEmpty &&
+        cfg.secretKey.trim().isNotEmpty) {
+      _isConnecting = true;
+      notifyListeners();
+      try {
+        final status = await targetSession.verifyAndConnect();
+        await _applyVerifiedGatewayConnectionStatus(
+          status: status,
+          targetSession: targetSession,
+          opEpoch: opEpoch,
+          resolveL10n: resolveL10n,
+          isMounted: isMounted,
+          announce: announce,
+          onConnected: onConnected,
+        );
+      } catch (e) {
+        if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+          final currentL10n = resolveL10n();
+          _setValidationFailure(
+            S3nomiErrorFormatter.format(e, currentL10n),
+            announce,
+          );
+        }
+      } finally {
+        if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+          _isConnecting = false;
+          notifyListeners();
+        }
+      }
+    }
+    return true;
   }
 
   /// Unlocks a keyless vault session from a 24-word English BIP-39 phrase (`33.1`).
@@ -1445,6 +2066,7 @@ class ConnectionAuthController extends ChangeNotifier {
 
     _lastSyncedBucket = cfg.bucket;
     targetSession.updateConfig(config: cfg);
+    _safeSetObjectPathEncryptionMode(targetSession, _objectPathEncryptionMode);
     _syncDerivedFieldFlags();
 
     if (isMounted()) {
@@ -1532,6 +2154,9 @@ class ConnectionAuthController extends ChangeNotifier {
         _resetSecretVisibilityAndConfirmation();
         _isSubscriptionLapsedRescueAvailable = false;
         _lapsedContextSignature = '';
+        _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+          targetSession,
+        );
         _syncDerivedFieldFlags();
         final currentL10n = resolveL10n();
         final localizedStatus = localizeGatewayStatusMessage(
@@ -1824,6 +2449,7 @@ class ConnectionAuthController extends ChangeNotifier {
     _sessionEpoch++;
     final opEpoch = _sessionEpoch;
     _persistenceSyncEpoch++;
+    _cancelActivePairingInternal(notify: false);
     await VaultSessionActions.lockVaultWithFeedback(
       context: context,
       session: targetSession,
@@ -1839,10 +2465,16 @@ class ConnectionAuthController extends ChangeNotifier {
         }
         _awaitingRecoveryKitBackup = false;
         _lowEntropyPinWarningActive = false;
+        _clipboardScrubbedNoticeVisible = false;
+        _resealProfileAfterRotationRecommended = false;
+        _stagedGuardianQuorumProgress = null;
         _resetSecretVisibilityAndConfirmation();
         _isSubscriptionLapsedRescueAvailable = false;
         _lapsedContextSignature = '';
         _isSuccess = false;
+        _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+          targetSession,
+        );
         _syncDerivedFieldFlags();
         if (context.mounted) {
           _statusMessage = context.l10n.vaultLockedAnnouncement;
@@ -1862,6 +2494,7 @@ class ConnectionAuthController extends ChangeNotifier {
     _sessionEpoch++;
     final opEpoch = _sessionEpoch;
     _persistenceSyncEpoch++;
+    _cancelActivePairingInternal(notify: false);
     await VaultSessionActions.forgetCredentialsWithFeedback(
       context: context,
       session: targetSession,
@@ -1879,10 +2512,17 @@ class ConnectionAuthController extends ChangeNotifier {
         }
         _awaitingRecoveryKitBackup = false;
         _lowEntropyPinWarningActive = false;
+        _clipboardScrubbedNoticeVisible = false;
+        _resealProfileAfterRotationRecommended = false;
+        _stagedGuardianQuorumProgress = null;
+        _userModifiedPathEncryptionMode = false;
         _resetSecretVisibilityAndConfirmation();
         _isSubscriptionLapsedRescueAvailable = false;
         _lapsedContextSignature = '';
         _isSuccess = false;
+        _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
+          targetSession,
+        );
         _syncDerivedFieldFlags();
         if (context.mounted) {
           _statusMessage = context.l10n.credentialsForgottenAnnouncement;
@@ -1896,6 +2536,7 @@ class ConnectionAuthController extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _cancelActivePairingInternal(notify: false);
     _persistence.isScrubbingLegacyKeychainListenable.removeListener(
       _onScrubProgressChanged,
     );

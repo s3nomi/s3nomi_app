@@ -2697,4 +2697,132 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get unlockWithGuardianSharesButton => 'गार्जियन शेयर से अनलॉक करें';
+
+  @override
+  String get keylessOnboardingCardTitle =>
+      'त्वरित बिना-कुंजी वॉल्ट सेटअप और कुंजी रोटेशन';
+
+  @override
+  String get keylessOnboardingCardSubtitle =>
+      '6 मैनुअल फ़ील्ड टाइप किए बिना नया वॉल्ट क्लेम करें, इस डिवाइस को 12-अक्षर वाले पोस्ट-क्वांटम कोड से पेयर करें, या रोटेट की गई S3 कुंजी लागू करें।';
+
+  @override
+  String get onboardingOptionScanQrTitle => 'पेयरिंग QR स्कैन करें';
+
+  @override
+  String get onboardingOptionImportKitTitle =>
+      '.s3nomi-kit आयात करें या टोकन चिपकाएँ';
+
+  @override
+  String get onboardingOptionPairCodeTitle => '12-अक्षर कोड से पेयर करें';
+
+  @override
+  String get onboardingQrInputLabel => 'क्लेम QR पेलोड (s3nomi://claim/v1#...)';
+
+  @override
+  String get onboardingQrInputHint =>
+      's3nomi://claim/v1#... स्कैन करें या चिपकाएँ';
+
+  @override
+  String get onboardingPickQrFileButton => 'QR SVG / फ़ाइल लोड करें';
+
+  @override
+  String get onboardingUnlockFromQrButton =>
+      'QR से सत्यापित करें और अनलॉक करें';
+
+  @override
+  String get pasteSetupTokenAndClearClipboardButton =>
+      'सेटअप टोकन चिपकाएँ और क्लिपबोर्ड साफ़ करें';
+
+  @override
+  String get clipboardClearedAfterPasteNotice =>
+      'सेटअप टोकन RAM में आयात हो गया और OS क्लिपबोर्ड से साफ़ कर दिया गया।';
+
+  @override
+  String get pairingRelayOriginLabel => 'पेयरिंग रिले ऑरिजिन';
+
+  @override
+  String get pairingRelayOriginHint => 'https://s3nomi.net';
+
+  @override
+  String get startPairingCodeButton => '12-अक्षर पेयरिंग कोड जनरेट करें';
+
+  @override
+  String get cancelPairingCodeButton => 'पेयरिंग कोड रद्द करें';
+
+  @override
+  String pairingCodeInstructions(int seconds) {
+    return 'अपनी s3nomi.net /welcome या कुंजी रोटेशन स्क्रीन पर $seconds सेकंड के भीतर यह 12-अक्षर SLOT4-SAS4-PIN4 कोड दर्ज करें। आपका स्थानीय PIN4 कभी इस डिवाइस से बाहर नहीं जाता।';
+  }
+
+  @override
+  String pairingCodeCountdownLabel(int seconds) {
+    return '$seconds सेकंड में समाप्त — X-Wing हाइब्रिड सील की प्रतीक्षा…';
+  }
+
+  @override
+  String get checkPairingCodeNowButton => 'अभी पेयरिंग स्थिति जाँचें';
+
+  @override
+  String visualVaultFingerprintLabel(String words) {
+    return 'वॉल्ट और बिल्ड फ़िंगरप्रिंट: $words';
+  }
+
+  @override
+  String get advancedManualEntryToggleTitle =>
+      'उन्नत: मैनुअल S3 और पासफ़्रेज़ प्रविष्टि';
+
+  @override
+  String get advancedManualEntryToggleSubtitle =>
+      'S3 एंडपॉइंट, Tenant ID, Access Key, और 64 MiB Argon2id मास्टर पासफ़्रेज़ मैनुअल रूप से कॉन्फ़िगर करें।';
+
+  @override
+  String get objectPathEncryptionModeTitle =>
+      'ऑब्जेक्ट पथ और फ़ाइल नाम गोपनीयता मोड';
+
+  @override
+  String get objectPathModeEncryptedSivLabel =>
+      'एन्क्रिप्टेड पथ (प्रिफ़िक्स-संरक्षी SIV — डिफ़ॉल्ट)';
+
+  @override
+  String get objectPathModeEncryptedSivSubtitle =>
+      'वर्चुअल फ़ोल्डर और --require-opaque-keys को सुरक्षित रखते हुए फ़ोल्डर और फ़ाइल नामों को नियतात्मक रूप से एन्क्रिप्ट करता है (एक्सटेंशन के बिना base64url)।';
+
+  @override
+  String get objectPathModeCleartextLabel => 'सादा पथ (बाहरी S3 CLI इंटरऑप)';
+
+  @override
+  String get objectPathModeCleartextSubtitle =>
+      'S3 ऑब्जेक्ट कुंजियों को बाहरी AWS/rclone CLI द्वारा पठनीय रखता है। सादे फ़ाइल नामों में कभी PII या ePHI न रखें।';
+
+  @override
+  String get rotationAppliedResealPrompt =>
+      'आपकी वॉल्ट कुंजी को सुरक्षित रखते हुए S3 क्रेडेंशियल रोटेट हो गए। .s3nomi-profile.v3 को परमाणु रूप से पुनः सील करने के लिए अपना स्थानीय अनलॉक पासफ़्रेज़ दर्ज करें।';
+
+  @override
+  String get resealProfileAfterRotationButton =>
+      'रोटेट की गई कुंजी से प्रोफ़ाइल पुनः सील करें';
+
+  @override
+  String get errorPairingCodeInvalid =>
+      'अमान्य 12-अक्षर पेयरिंग कोड। तीनों 4-अक्षर समूह दर्ज करें (उदा. K7M4-9R2W-T8X3)।';
+
+  @override
+  String get errorPairingSasMismatch =>
+      'पेयरिंग सत्यापन विफल रहा (SAS/PIN असंगति या रिले सिफ़रटेक्स्ट से छेड़छाड़)। रद्द करें और नया 12-अक्षर कोड जनरेट करें।';
+
+  @override
+  String get errorPairingSlotExpired =>
+      'पेयरिंग कोड की समय-सीमा समाप्त हो गई या पहले ही उपयोग हो चुका है (120-सेकंड सीमा)। नया 12-अक्षर कोड जनरेट करें।';
+
+  @override
+  String get scanOnboardingQrCameraButton => 'कैमरे से QR स्कैन करें';
+
+  @override
+  String get errorCameraPermissionDenied =>
+      'कैमरा एक्सेस अस्वीकृत कर दिया गया। सिस्टम सेटिंग्स में कैमरा अनुमति सक्षम करें, या QR छवि/SVG फ़ाइल लोड करें, सेटअप टोकन चिपकाएँ, या 12-अक्षर कोड से पेयर करें।';
+
+  @override
+  String get errorCameraUnavailable =>
+      'इस डिवाइस पर कोई कैमरा उपलब्ध नहीं है या ब्राउज़र नीति कैमरा कैप्चर को रोकती है। QR फ़ाइल लोड करें, सेटअप टोकन चिपकाएँ, या 12-अक्षर कोड से पेयर करें।';
 }

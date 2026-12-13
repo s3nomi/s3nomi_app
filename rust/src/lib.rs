@@ -2,6 +2,7 @@
 extern crate s3nomi_frb_stub as flutter_rust_bridge;
 
 pub mod api;
+pub mod claim_pairing;
 pub mod crypto_v3;
 pub mod errors;
 #[cfg(feature = "frb-ffi")]

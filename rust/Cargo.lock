@@ -4983,6 +4983,7 @@ dependencies = [
  "bytes",
  "chacha20poly1305",
  "dirs 7.0.0",
+ "fips203",
  "fips204",
  "flate2",
  "flutter_rust_bridge",
@@ -5012,6 +5013,7 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "webpki-roots",
+ "x25519-dalek",
  "zeroize",
  "zip 2.6.1",
 ]

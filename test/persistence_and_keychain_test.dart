@@ -17,6 +17,16 @@ import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettleAsync();
+  }
+}
+
 void main() {
   late MockS3Server mockServer;
 
@@ -434,6 +444,7 @@ void main() {
         // 29.30: Devnet Active badge must NOT appear before connecting
         expect(find.textContaining('Devnet Active'), findsNothing);
 
+        await _expandAdvancedManualEntry(tester);
         await tester.enterText(
           find.byKey(AppKeys.inputEndpoint),
           mockServer.endpoint,

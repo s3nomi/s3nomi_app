@@ -7,8 +7,8 @@
 
 use crate::api::client::metrics::ObjectMetadata;
 use crate::crypto_v3::{
-    try_grow_zeroizing_exact, StreamDecryptorV3, StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT,
-    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3,
+    decode_wire_key_siv_or_cleartext, try_grow_zeroizing_exact, StreamDecryptorV3,
+    StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3,
 };
 use crate::errors::S3nomiError;
 use crate::s3_client::{
@@ -87,6 +87,8 @@ pub struct ImportedOfflineManifest {
     pub archive_format: ManifestArchiveFormat,
     pub skipped_uncommitted_count: usize,
     pub ingest_capped: bool,
+    pub detected_siv_keys: bool,
+    pub raw_wire_key_overrides: HashMap<String, String>,
 }
 
 fn fallible_zeroized_vec(cap: usize, label: &str) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
@@ -526,6 +528,7 @@ fn export_remote_bucket_manifest_to_writer_with_key_ref<W: Write>(
     options: &ManifestQueryOptions,
     format: ManifestArchiveFormat,
     master_key: Option<&[u8; 32]>,
+    decode_siv_keys_in_sealed_v3: bool,
     writer: &mut W,
 ) -> Result<ManifestExportSummary, S3nomiError> {
     if matches!(format, ManifestArchiveFormat::SealedV3) && master_key.is_none() {
@@ -544,6 +547,9 @@ fn export_remote_bucket_manifest_to_writer_with_key_ref<W: Write>(
     )?;
     let mut exported_entries = 0usize;
     let mut skipped_uncommitted_entries = 0usize;
+    let should_decode_siv = decode_siv_keys_in_sealed_v3
+        && matches!(format, ManifestArchiveFormat::SealedV3)
+        && master_key.is_some();
 
     let mut flush_page =
         |page: &mut crate::s3_client::ZeroizingManifestPage| -> Result<(), S3nomiError> {
@@ -556,6 +562,19 @@ fn export_remote_bucket_manifest_to_writer_with_key_ref<W: Write>(
                 else {
                     return Ok(());
                 };
+                if should_decode_siv {
+                    if let Some(mk) = master_key {
+                        let (logical_key, was_siv) =
+                            decode_wire_key_siv_or_cleartext(mk, clean_bucket, &clean_entry.key);
+                        if was_siv {
+                            if is_reserved_vault_sentinel_key(&logical_key) {
+                                crate::s3_client::zeroize_manifest_entry(&mut clean_entry);
+                                return Ok(());
+                            }
+                            clean_entry.key = logical_key;
+                        }
+                    }
+                }
                 let ser_res = serialize_entry_ndjson_line(&clean_entry, &mut line_scratch);
                 crate::s3_client::zeroize_manifest_entry(&mut clean_entry);
                 ser_res?;
@@ -606,7 +625,27 @@ pub fn export_remote_bucket_manifest_to_writer<W: Write>(
     bucket: &str,
     options: &ManifestQueryOptions,
     format: ManifestArchiveFormat,
+    master_key: Option<[u8; 32]>,
+    writer: &mut W,
+) -> Result<ManifestExportSummary, S3nomiError> {
+    export_remote_bucket_manifest_to_writer_with_siv_decode(
+        http_client,
+        bucket,
+        options,
+        format,
+        master_key,
+        true,
+        writer,
+    )
+}
+
+pub fn export_remote_bucket_manifest_to_writer_with_siv_decode<W: Write>(
+    http_client: &S3HttpClient,
+    bucket: &str,
+    options: &ManifestQueryOptions,
+    format: ManifestArchiveFormat,
     mut master_key: Option<[u8; 32]>,
+    decode_siv_keys_in_sealed_v3: bool,
     writer: &mut W,
 ) -> Result<ManifestExportSummary, S3nomiError> {
     let key_guard = wrap_and_zeroize_optional_key(&mut master_key);
@@ -623,6 +662,7 @@ pub fn export_remote_bucket_manifest_to_writer<W: Write>(
         options,
         format,
         key_guard.as_deref(),
+        decode_siv_keys_in_sealed_v3,
         writer,
     )
 }
@@ -688,7 +728,25 @@ pub fn export_remote_bucket_manifest_to_bytes(
     bucket: &str,
     options: &ManifestQueryOptions,
     format: ManifestArchiveFormat,
+    master_key: Option<[u8; 32]>,
+) -> Result<(Vec<u8>, ManifestExportSummary), S3nomiError> {
+    export_remote_bucket_manifest_to_bytes_with_siv_decode(
+        http_client,
+        bucket,
+        options,
+        format,
+        master_key,
+        true,
+    )
+}
+
+pub fn export_remote_bucket_manifest_to_bytes_with_siv_decode(
+    http_client: &S3HttpClient,
+    bucket: &str,
+    options: &ManifestQueryOptions,
+    format: ManifestArchiveFormat,
     mut master_key: Option<[u8; 32]>,
+    decode_siv_keys_in_sealed_v3: bool,
 ) -> Result<(Vec<u8>, ManifestExportSummary), S3nomiError> {
     let key_guard = wrap_and_zeroize_optional_key(&mut master_key);
     let clean_bucket = normalize_bucket_name(bucket);
@@ -705,6 +763,7 @@ pub fn export_remote_bucket_manifest_to_bytes(
         options,
         format,
         key_guard.as_deref(),
+        decode_siv_keys_in_sealed_v3,
         &mut mem,
     )?;
     Ok((mem.buf, summary))
@@ -840,6 +899,33 @@ pub fn export_remote_bucket_manifest_to_path<K>(
 where
     K: FnOnce() -> Result<[u8; 32], S3nomiError>,
 {
+    export_remote_bucket_manifest_to_path_with_siv_decode(
+        http_client,
+        bucket,
+        options,
+        format,
+        target_path,
+        overwrite,
+        true,
+        derive_key,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub fn export_remote_bucket_manifest_to_path_with_siv_decode<K>(
+    http_client: &S3HttpClient,
+    bucket: &str,
+    options: &ManifestQueryOptions,
+    format: ManifestArchiveFormat,
+    target_path: &str,
+    overwrite: bool,
+    decode_siv_keys_in_sealed_v3: bool,
+    derive_key: K,
+) -> Result<(String, ManifestExportSummary), S3nomiError>
+where
+    K: FnOnce() -> Result<[u8; 32], S3nomiError>,
+{
     let clean_bucket = normalize_bucket_name(bucket);
     if clean_bucket.is_empty() {
         return Err(S3nomiError::invalid_bucket_name(
@@ -870,6 +956,7 @@ where
             options,
             format,
             master_key_guard.as_deref(),
+            decode_siv_keys_in_sealed_v3,
             &mut buf_writer,
         )?;
         buf_writer.flush().map_err(|e| {
@@ -1268,20 +1355,34 @@ struct StagedImportEntry {
     explicit_is_latest: bool,
 }
 
-struct ManifestImportAccumulator {
+struct ManifestImportAccumulator<'a> {
     by_key: BTreeMap<String, StagedImportEntry>,
     max_objects: usize,
     skipped_uncommitted_count: usize,
     ingest_capped: bool,
+    decode_siv_bucket: Option<&'a str>,
+    master_key: Option<&'a [u8; 32]>,
+    detected_siv_keys: bool,
+    raw_wire_key_overrides: HashMap<String, String>,
 }
 
-impl ManifestImportAccumulator {
-    fn new(max_objects: usize) -> Self {
+impl<'a> ManifestImportAccumulator<'a> {
+    fn new(
+        max_objects: usize,
+        decode_siv_bucket: Option<&'a str>,
+        master_key: Option<&'a [u8; 32]>,
+    ) -> Self {
         Self {
             by_key: BTreeMap::new(),
             max_objects,
             skipped_uncommitted_count: 0,
             ingest_capped: false,
+            decode_siv_bucket: decode_siv_bucket
+                .map(normalize_bucket_name)
+                .filter(|b| !b.is_empty()),
+            master_key,
+            detected_siv_keys: false,
+            raw_wire_key_overrides: HashMap::new(),
         }
     }
 
@@ -1307,15 +1408,35 @@ impl ManifestImportAccumulator {
             ));
         }
         validate_object_key(&rec.key)?;
-        let clean_key = normalize_object_key(&rec.key);
-        if is_empty_or_slash_only_key(clean_key) || is_reserved_vault_sentinel_key(clean_key) {
+        let clean_raw_key = normalize_object_key(&rec.key);
+        if is_empty_or_slash_only_key(clean_raw_key)
+            || is_reserved_vault_sentinel_key(clean_raw_key)
+        {
             return Ok(());
         }
         if rec.is_latest == Some(false) {
             return Ok(());
         }
 
-        let clean_key_owned = clean_key.to_string();
+        let (clean_key_owned, was_siv) = match (self.decode_siv_bucket, self.master_key) {
+            (Some(bucket), Some(mk)) => {
+                let (decoded, was_siv) =
+                    decode_wire_key_siv_or_cleartext(mk, bucket, clean_raw_key);
+                if is_reserved_vault_sentinel_key(&decoded) {
+                    return Ok(());
+                }
+                (decoded, was_siv)
+            }
+            _ => (clean_raw_key.to_string(), false),
+        };
+        if was_siv {
+            self.detected_siv_keys = true;
+            self.raw_wire_key_overrides.remove(&clean_key_owned);
+        } else if self.decode_siv_bucket.is_some() && self.master_key.is_some() {
+            self.raw_wire_key_overrides
+                .insert(clean_key_owned.clone(), clean_raw_key.to_string());
+        }
+        let clean_key = clean_key_owned.as_str();
         let normalized_dm = normalize_manifest_datamap(&rec.datamap);
         if !is_committed_datamap(&normalized_dm) {
             self.skipped_uncommitted_count = self.skipped_uncommitted_count.saturating_add(1);
@@ -1404,13 +1525,15 @@ impl ManifestImportAccumulator {
             archive_format,
             skipped_uncommitted_count: self.skipped_uncommitted_count,
             ingest_capped: self.ingest_capped,
+            detected_siv_keys: self.detected_siv_keys,
+            raw_wire_key_overrides: self.raw_wire_key_overrides,
         }
     }
 }
 
 fn parse_manifest_records_from_buf_read<B: BufRead>(
     buf_reader: &mut B,
-    acc: &mut ManifestImportAccumulator,
+    acc: &mut ManifestImportAccumulator<'_>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<ManifestArchiveFormat, S3nomiError> {
     let first_non_ws = loop {
@@ -1435,13 +1558,13 @@ fn parse_manifest_records_from_buf_read<B: BufRead>(
     };
 
     if first_byte == b'[' {
-        struct ImportArrayVisitor<'a> {
-            acc: &'a mut ManifestImportAccumulator,
+        struct ImportArrayVisitor<'a, 'b> {
+            acc: &'a mut ManifestImportAccumulator<'b>,
             cancel_flag: Option<&'a AtomicBool>,
             domain_err: &'a mut Option<S3nomiError>,
         }
 
-        impl<'de> serde::de::Visitor<'de> for ImportArrayVisitor<'_> {
+        impl<'de> serde::de::Visitor<'de> for ImportArrayVisitor<'_, '_> {
             type Value = ();
 
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -1510,6 +1633,7 @@ fn parse_manifest_records_from_buf_read<B: BufRead>(
 fn import_offline_manifest_from_reader_with_key_ref<R: Read>(
     reader: R,
     master_key: Option<&[u8; 32]>,
+    decode_siv_bucket: Option<&str>,
     max_objects: Option<usize>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<ImportedOfflineManifest, S3nomiError> {
@@ -1531,6 +1655,8 @@ fn import_offline_manifest_from_reader_with_key_ref<R: Read>(
             archive_format: ManifestArchiveFormat::PlainNdjson,
             skipped_uncommitted_count: 0,
             ingest_capped: false,
+            detected_siv_keys: false,
+            raw_wire_key_overrides: HashMap::new(),
         });
     }
 
@@ -1540,7 +1666,7 @@ fn import_offline_manifest_from_reader_with_key_ref<R: Read>(
         ));
     }
 
-    let mut acc = ManifestImportAccumulator::new(effective_cap);
+    let mut acc = ManifestImportAccumulator::new(effective_cap, decode_siv_bucket, master_key);
 
     if prefix_len == 4 && *prefix == ENVELOPE_MAGIC_V3 {
         let Some(k_ref) = master_key else {
@@ -1615,6 +1741,7 @@ pub fn import_offline_manifest_from_reader<R: Read>(
     import_offline_manifest_from_reader_with_key_ref(
         reader,
         key_guard.as_deref(),
+        None,
         max_objects,
         cancel_flag,
     )
@@ -1623,7 +1750,19 @@ pub fn import_offline_manifest_from_reader<R: Read>(
 /// Imports and validates an offline coordinate manifest from an in-memory byte slice (`34.1`).
 pub fn import_offline_manifest_from_bytes(
     bytes: &[u8],
+    master_key: Option<[u8; 32]>,
+    max_objects: Option<usize>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<ImportedOfflineManifest, S3nomiError> {
+    import_offline_manifest_from_bytes_in_bucket(bytes, master_key, None, max_objects, cancel_flag)
+}
+
+/// Bucket-aware variant of [`import_offline_manifest_from_bytes`] that decodes SIV wire keys to
+/// logical keys when `decode_siv_bucket` and `master_key` are provided (`33.2.3`).
+pub fn import_offline_manifest_from_bytes_in_bucket(
+    bytes: &[u8],
     mut master_key: Option<[u8; 32]>,
+    decode_siv_bucket: Option<&str>,
     max_objects: Option<usize>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<ImportedOfflineManifest, S3nomiError> {
@@ -1637,6 +1776,7 @@ pub fn import_offline_manifest_from_bytes(
     import_offline_manifest_from_reader_with_key_ref(
         std::io::Cursor::new(bytes),
         key_guard.as_deref(),
+        decode_siv_bucket,
         max_objects,
         cancel_flag,
     )
@@ -1647,7 +1787,26 @@ pub fn import_offline_manifest_from_bytes(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_offline_manifest_from_path(
     file_path: &str,
+    master_key: Option<[u8; 32]>,
+    max_objects: Option<usize>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<ImportedOfflineManifest, S3nomiError> {
+    import_offline_manifest_from_path_in_bucket(
+        file_path,
+        master_key,
+        None,
+        max_objects,
+        cancel_flag,
+    )
+}
+
+/// Bucket-aware variant of [`import_offline_manifest_from_path`] that decodes SIV wire keys to
+/// logical keys when `decode_siv_bucket` and `master_key` are provided (`33.2.3`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_offline_manifest_from_path_in_bucket(
+    file_path: &str,
     mut master_key: Option<[u8; 32]>,
+    decode_siv_bucket: Option<&str>,
     max_objects: Option<usize>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<ImportedOfflineManifest, S3nomiError> {
@@ -1659,6 +1818,7 @@ pub fn import_offline_manifest_from_path(
     import_offline_manifest_from_reader_with_key_ref(
         file,
         key_guard.as_deref(),
+        decode_siv_bucket,
         max_objects,
         cancel_flag,
     )

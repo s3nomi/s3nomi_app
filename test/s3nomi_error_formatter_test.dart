@@ -139,8 +139,8 @@ void main() {
       );
     });
 
-    test('All 48 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
-      expect(S3nomiErrorCode.values.length, equals(48));
+    test('All 51 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(51));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -583,6 +583,39 @@ void main() {
         S3nomiErrorFormatter.isWeakLocalProfilePassphrase(decoy33),
         isFalse,
       );
+
+      // `33.2`: SLOT4-SAS4-PIN4 X-Wing pairing error predicates
+      expect(
+        S3nomiErrorFormatter.isPairingCodeInvalid(
+          const S3nomiError(
+            code: S3nomiErrorCode.pairingCodeInvalid,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isPairingSasMismatch(
+          Exception('[s3nomi:pairingSasMismatch] honeypot seal rejected'),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isPairingSlotExpired(
+          const S3nomiError(
+            code: S3nomiErrorCode.pairingSlotExpired,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      const decoy33_2 = S3nomiError(
+        code: S3nomiErrorCode.internal,
+        message: 'pairingCodeInvalid pairingSasMismatch pairingSlotExpired',
+      );
+      expect(S3nomiErrorFormatter.isPairingCodeInvalid(decoy33_2), isFalse);
+      expect(S3nomiErrorFormatter.isPairingSasMismatch(decoy33_2), isFalse);
+      expect(S3nomiErrorFormatter.isPairingSlotExpired(decoy33_2), isFalse);
     });
 
     test('clockSkewed (RequestTimeTooSkewed) formats with actionable NTP guidance and never collapses into authFailed (`32.10`)', () {

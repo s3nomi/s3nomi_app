@@ -114,12 +114,7 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   ctx.controller.mutate(() => ctx.controller.downloadingFolders.add(item));
 
   final groupId = nextTransferGroupId('folder_dl');
-  final scoped = deriveScopedSessionOrBorrow(
-    ctx.session,
-    transferGroupId: groupId,
-    bucket: ctx.bucket,
-  );
-  final opSession = scoped.session;
+  ({S3NomiSession session, bool ownsSession})? scoped;
 
   int downloaded = 0, failed = 0;
   final throttleWatch = Stopwatch()..start();
@@ -134,12 +129,24 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
     cancelled = true;
     item.timer?.cancel();
     TransferWorkerPoolLimiter.notifyWaiters();
-    if (scoped.ownsSession && RustLib.instance.initialized) {
-      try {
-        S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
-      } catch (_) {}
-    } else if (!ctx.session.isDisposed) {
-      ctx.session.cancelActiveTransfers();
+    final activeScoped = scoped;
+    if (activeScoped != null) {
+      if (activeScoped.ownsSession && RustLib.instance.initialized) {
+        try {
+          S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+        } catch (_) {}
+      } else if (!ctx.session.isDisposed) {
+        ctx.session.cancelActiveTransfers();
+      }
+    } else {
+      if (RustLib.instance.initialized) {
+        try {
+          S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+        } catch (_) {}
+      }
+      if (!ctx.session.isDisposed) {
+        ctx.session.cancelActiveTransfers();
+      }
     }
   }
 
@@ -147,149 +154,167 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   try {
     if (filesToDownload.isNotEmpty) {
       var hydratedFiles = filesToDownload;
+      var hydratedCount = BigInt.zero;
       if (!ctx.session.isDisposed && !ctx.session.isOobRecoveryOnly()) {
         try {
-          final hydrated = await ctx.session.hydratePrefixCoordinates(
+          hydratedCount = await ctx.session.hydratePrefixCoordinates(
             prefix: normalizedPrefix,
             bucket: ctx.bucket,
           );
-          if (!cancelled && ctx.isSameBucket && hydrated > BigInt.zero) {
+          if (!cancelled && ctx.isSameBucket && hydratedCount > BigInt.zero) {
             hydratedFiles = <ObjectMetadata>[
               for (final f in filesToDownload)
                 ctx.session.getObjectMetadata(key: f.key, bucket: ctx.bucket) ??
-                    opSession.getObjectMetadata(
-                      key: f.key,
-                      bucket: ctx.bucket,
-                    ) ??
                     f,
             ];
           }
         } catch (_) {}
       }
 
-      Future<void> runBatchPass(
-        List<ObjectMetadata> passFiles, {
-        required bool passRaw,
-        required List<ObjectMetadata> collectBespokeFailures,
-      }) async {
-        if (passFiles.isEmpty || cancelled || !ctx.isSameBucket) return;
-        final groups = groupObjectsByAutonomiContainer(passFiles);
-        final desired = groups.length.clamp(1, ctx.host.maxWorkers);
-        final slots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
-          desired,
-          shouldAbort: () => cancelled || !ctx.isSameBucket,
+      if (!cancelled && ctx.isMounted && ctx.isSameBucket) {
+        final activeScoped = deriveScopedSessionOrBorrow(
+          ctx.session,
+          transferGroupId: groupId,
+          bucket: ctx.bucket,
         );
-        if (slots <= 0) return;
-        final workers = slots.clamp(1, desired);
-        if (slots > workers) {
-          TransferWorkerPoolLimiter.releaseWorkerSlots(slots - workers);
-        }
-        int nextGroupIdx = 0;
-        int dispatchedCount = 0;
-
-        Future<void> runWorker() async {
+        scoped = activeScoped;
+        final opSession = activeScoped.session;
+        if (activeScoped.ownsSession &&
+            hydratedCount > BigInt.zero &&
+            !opSession.isDisposed &&
+            !opSession.isOobRecoveryOnly()) {
           try {
-            while (!cancelled && ctx.isSameBucket) {
-              final gIdx = nextGroupIdx++;
-              if (gIdx >= groups.length) break;
-              final group = groups[gIdx];
-              for (final obj in group) {
-                if (cancelled || !ctx.isSameBucket) break;
-                final seq = dispatchedCount++;
-                item
-                  ..currentFileName = fileNameOf(obj)
-                  ..phase = FolderTransferPhase.inProgress;
-                final now = throttleWatch.elapsedMilliseconds;
-                if (lastUiMs == null || now - lastUiMs! >= 80) {
-                  lastUiMs = now;
-                  if (ctx.isMounted) ctx.controller.mutate(() {});
-                }
+            await opSession.hydratePrefixCoordinates(
+              prefix: normalizedPrefix,
+              bucket: ctx.bucket,
+            );
+          } catch (_) {}
+        }
 
-                try {
-                  if (!await downloadSingleFile(
-                    opSession,
-                    obj,
-                    rawCiphertext: passRaw,
-                  )) {
-                    continue;
-                  }
-                  downloaded++;
-                } catch (e) {
-                  final errCode = S3nomiErrorFormatter.codeOf(e);
-                  failed++;
-                  if (!passRaw &&
-                      errCode == S3nomiErrorCode.nonV3BespokeCiphertext) {
-                    collectBespokeFailures.add(obj);
-                    lastBespokeError = e;
-                  } else {
-                    lastOtherError = e;
-                    lastOtherErrorCode = errCode;
-                  }
-                  debugPrint('Failed to download ${obj.key}: $e');
-                }
+        Future<void> runBatchPass(
+          List<ObjectMetadata> passFiles, {
+          required bool passRaw,
+          required List<ObjectMetadata> collectBespokeFailures,
+        }) async {
+          if (passFiles.isEmpty || cancelled || !ctx.isSameBucket) return;
+          final groups = groupObjectsByAutonomiContainer(passFiles);
+          final desired = groups.length.clamp(1, ctx.host.maxWorkers);
+          final slots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+            desired,
+            shouldAbort: () => cancelled || !ctx.isSameBucket,
+          );
+          if (slots <= 0) return;
+          final workers = slots.clamp(1, desired);
+          if (slots > workers) {
+            TransferWorkerPoolLimiter.releaseWorkerSlots(slots - workers);
+          }
+          int nextGroupIdx = 0;
+          int dispatchedCount = 0;
 
-                final processed = downloaded + failed;
-                item
-                  ..completedFiles = downloaded
-                  ..failedFiles = failed
-                  ..progress = (processed / filesToDownload.length).clamp(
-                    0.0,
-                    1.0,
-                  )
-                  ..phase = FolderTransferPhase.inProgress;
-                final afterMs = throttleWatch.elapsedMilliseconds;
-                if (lastUiMs == null ||
-                    afterMs - lastUiMs! >= 80 ||
-                    item.processedFiles == filesToDownload.length) {
-                  lastUiMs = afterMs;
-                  if (ctx.isMounted) ctx.controller.mutate(() {});
-                }
-                if (seq > 0 && seq % 5 == 0) {
-                  await Future<void>.delayed(Duration.zero);
+          Future<void> runWorker() async {
+            try {
+              while (!cancelled && ctx.isSameBucket) {
+                final gIdx = nextGroupIdx++;
+                if (gIdx >= groups.length) break;
+                final group = groups[gIdx];
+                for (final obj in group) {
+                  if (cancelled || !ctx.isSameBucket) break;
+                  final seq = dispatchedCount++;
+                  item
+                    ..currentFileName = fileNameOf(obj)
+                    ..phase = FolderTransferPhase.inProgress;
+                  final now = throttleWatch.elapsedMilliseconds;
+                  if (lastUiMs == null || now - lastUiMs! >= 80) {
+                    lastUiMs = now;
+                    if (ctx.isMounted) ctx.controller.mutate(() {});
+                  }
+
+                  try {
+                    if (!await downloadSingleFile(
+                      opSession,
+                      obj,
+                      rawCiphertext: passRaw,
+                    )) {
+                      continue;
+                    }
+                    downloaded++;
+                  } catch (e) {
+                    final errCode = S3nomiErrorFormatter.codeOf(e);
+                    failed++;
+                    if (!passRaw &&
+                        errCode == S3nomiErrorCode.nonV3BespokeCiphertext) {
+                      collectBespokeFailures.add(obj);
+                      lastBespokeError = e;
+                    } else {
+                      lastOtherError = e;
+                      lastOtherErrorCode = errCode;
+                    }
+                    debugPrint('Failed to download ${obj.key}: $e');
+                  }
+
+                  final processed = downloaded + failed;
+                  item
+                    ..completedFiles = downloaded
+                    ..failedFiles = failed
+                    ..progress = (processed / filesToDownload.length).clamp(
+                      0.0,
+                      1.0,
+                    )
+                    ..phase = FolderTransferPhase.inProgress;
+                  final afterMs = throttleWatch.elapsedMilliseconds;
+                  if (lastUiMs == null ||
+                      afterMs - lastUiMs! >= 80 ||
+                      item.processedFiles == filesToDownload.length) {
+                    lastUiMs = afterMs;
+                    if (ctx.isMounted) ctx.controller.mutate(() {});
+                  }
+                  if (seq > 0 && seq % 5 == 0) {
+                    await Future<void>.delayed(Duration.zero);
+                  }
                 }
               }
+            } finally {
+              TransferWorkerPoolLimiter.releaseWorkerSlots(1);
             }
-          } finally {
-            TransferWorkerPoolLimiter.releaseWorkerSlots(1);
           }
+
+          await Future.wait(
+            List<Future<void>>.generate(workers, (_) => runWorker()),
+          );
         }
 
-        await Future.wait(
-          List<Future<void>>.generate(workers, (_) => runWorker()),
-        );
-      }
-
-      final bespokeFailedObjects = <ObjectMetadata>[];
-      await runBatchPass(
-        hydratedFiles,
-        passRaw: ctx.rawCiphertext,
-        collectBespokeFailures: bespokeFailedObjects,
-      );
-
-      if (!ctx.rawCiphertext &&
-          bespokeFailedObjects.isNotEmpty &&
-          ctx.confirmForceRawCiphertext != null &&
-          !cancelled &&
-          ctx.isMounted &&
-          ctx.isSameBucket) {
-        final confirmed = await ctx.confirmForceRawCiphertext!(
-          normalizedPrefix,
-        );
-        if (confirmed && !cancelled && ctx.isMounted && ctx.isSameBucket) {
-          failed -= bespokeFailedObjects.length;
-          lastBespokeError = null;
-          item
-            ..failedFiles = failed
-            ..progress = ((downloaded + failed) / filesToDownload.length).clamp(
-              0.0,
-              1.0,
-            );
-          if (ctx.isMounted) ctx.controller.mutate(() {});
+        final bespokeFailedObjects = <ObjectMetadata>[];
+        if (!cancelled && ctx.isSameBucket) {
           await runBatchPass(
-            bespokeFailedObjects,
-            passRaw: true,
-            collectBespokeFailures: <ObjectMetadata>[],
+            hydratedFiles,
+            passRaw: ctx.rawCiphertext,
+            collectBespokeFailures: bespokeFailedObjects,
           );
+        }
+
+        if (!ctx.rawCiphertext &&
+            bespokeFailedObjects.isNotEmpty &&
+            ctx.confirmForceRawCiphertext != null &&
+            !cancelled &&
+            ctx.isMounted &&
+            ctx.isSameBucket) {
+          final confirmed = await ctx.confirmForceRawCiphertext!(
+            normalizedPrefix,
+          );
+          if (confirmed && !cancelled && ctx.isMounted && ctx.isSameBucket) {
+            failed -= bespokeFailedObjects.length;
+            lastBespokeError = null;
+            item
+              ..failedFiles = failed
+              ..progress = ((downloaded + failed) / filesToDownload.length)
+                  .clamp(0.0, 1.0);
+            if (ctx.isMounted) ctx.controller.mutate(() {});
+            await runBatchPass(
+              bespokeFailedObjects,
+              passRaw: true,
+              collectBespokeFailures: <ObjectMetadata>[],
+            );
+          }
         }
       }
     }
@@ -331,10 +356,15 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
     rethrow;
   } finally {
     ctx.controller.unregisterCancel(cancelDownload);
-    if (scoped.ownsSession && !opSession.isDisposed) {
-      opSession.dispose();
+    final activeScoped = scoped;
+    if (activeScoped != null &&
+        activeScoped.ownsSession &&
+        !activeScoped.session.isDisposed) {
+      activeScoped.session.dispose();
     }
-    if (scoped.ownsSession && RustLib.instance.initialized) {
+    if (activeScoped != null &&
+        activeScoped.ownsSession &&
+        RustLib.instance.initialized) {
       try {
         S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
       } catch (_) {}
@@ -608,33 +638,63 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
     DownloadingFolderItem? item;
     bool cancelled = false;
     final groupId = nextTransferGroupId('web_folder_dl');
-    final scoped = deriveScopedSessionOrBorrow(
-      ctx.session,
-      transferGroupId: groupId,
-      bucket: ctx.bucket,
-    );
-    final opSession = scoped.session;
+    ({S3NomiSession session, bool ownsSession})? scoped;
 
     void cancelDownload() {
       if (cancelled) return;
       cancelled = true;
       item?.timer?.cancel();
       TransferWorkerPoolLimiter.notifyWaiters();
-      if (scoped.ownsSession && RustLib.instance.initialized) {
-        try {
-          S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
-        } catch (_) {}
-      } else if (!ctx.session.isDisposed) {
-        ctx.session.cancelActiveTransfers();
+      final activeScoped = scoped;
+      if (activeScoped != null) {
+        if (activeScoped.ownsSession && RustLib.instance.initialized) {
+          try {
+            S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+          } catch (_) {}
+        } else if (!ctx.session.isDisposed) {
+          ctx.session.cancelActiveTransfers();
+        }
+      } else {
+        if (RustLib.instance.initialized) {
+          try {
+            S3NomiSession.cancelTransferGroup(transferGroupId: groupId);
+          } catch (_) {}
+        }
+        if (!ctx.session.isDisposed) {
+          ctx.session.cancelActiveTransfers();
+        }
       }
     }
 
     ctx.controller.registerCancel(cancelDownload);
     try {
       final discovered = await ctx.discoverObjects();
-      if (discovered == null || !ctx.isMounted || !ctx.isSameBucket) {
+      if (discovered == null ||
+          cancelled ||
+          !ctx.isMounted ||
+          !ctx.isSameBucket) {
         return null;
       }
+      if (discovered.filesToDownload.isNotEmpty &&
+          !ctx.session.isDisposed &&
+          !ctx.session.isOobRecoveryOnly()) {
+        try {
+          await ctx.session.hydratePrefixCoordinates(
+            prefix: normalizedPrefix,
+            bucket: ctx.bucket,
+          );
+        } catch (_) {}
+      }
+      if (cancelled || !ctx.isMounted || !ctx.isSameBucket) {
+        return null;
+      }
+      final activeScoped = deriveScopedSessionOrBorrow(
+        ctx.session,
+        transferGroupId: groupId,
+        bucket: ctx.bucket,
+      );
+      scoped = activeScoped;
+      final opSession = activeScoped.session;
       final folderDirName = s3SanitizeLocalSegment(
         discovered.rawFolderDirName,
         fallback: 'downloaded_folder',
@@ -762,10 +822,15 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
       rethrow;
     } finally {
       ctx.controller.unregisterCancel(cancelDownload);
-      if (scoped.ownsSession && !opSession.isDisposed) {
-        opSession.dispose();
+      final activeScoped = scoped;
+      if (activeScoped != null &&
+          activeScoped.ownsSession &&
+          !activeScoped.session.isDisposed) {
+        activeScoped.session.dispose();
       }
-      if (scoped.ownsSession && RustLib.instance.initialized) {
+      if (activeScoped != null &&
+          activeScoped.ownsSession &&
+          RustLib.instance.initialized) {
         try {
           S3NomiSession.releaseTransferGroup(transferGroupId: groupId);
         } catch (_) {}

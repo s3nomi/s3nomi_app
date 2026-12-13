@@ -1,12 +1,14 @@
 use crate::api::client::config::{
-    BucketVaultStatus, ConnectionConfig, PassphraseRating, PassphraseStrengthInfo,
-    VaultUnlockPosture,
+    BucketVaultStatus, ConnectionConfig, GuardianQuorumProgress, PassphraseRating,
+    PassphraseStrengthInfo, VaultUnlockPosture,
 };
 use crate::crypto_v3::{
-    build_vault_canary_v3, open_first_chunk_v3_preview, verify_vault_canary_v3, MlockedSecret32,
-    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN, STREAM_FRAME_WIRE_LEN,
+    build_vault_canary_v3, ct_eq_bytes, open_first_chunk_v3_preview, verify_vault_canary_v3,
+    MlockedSecret32, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN,
+    STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::guardian_recovery::{parse_guardian_share_v1_frame, GuardianShareCardV1};
 use crate::local_profile::ProfilePathMode;
 use crate::s3_client::{S3HttpClient, TenantQuotaHeaders};
 use crate::s3_utils::{
@@ -56,6 +58,27 @@ pub struct BucketVaultVerifyFailure {
     pub invalidate_bucket_cache: bool,
 }
 
+pub enum StagedGuardianShareStatus {
+    Incomplete(GuardianQuorumProgress),
+    ReadyToCombine {
+        cards: Vec<GuardianShareCardV1>,
+        manifest: Option<Zeroizing<Vec<u8>>>,
+        progress: GuardianQuorumProgress,
+    },
+}
+
+#[inline]
+fn ct_eq_slice(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    std::hint::black_box(diff) == 0
+}
+
 /// Encapsulates S3/vault credentials, cached 256-bit Argon2id master key, `S3HttpClient`
 /// cancellation lifecycle, gateway tenant pre-flight, and per-bucket `.s3nomi-vault-canary.v3`
 /// verification cache (`30.11`).
@@ -64,6 +87,7 @@ pub struct VaultAuthState {
     derived_key: Option<MlockedSecret32>,
     keyless_vault_key: Option<MlockedSecret32>,
     path_mode: ProfilePathMode,
+    path_mode_explicit: bool,
     unlock_posture: VaultUnlockPosture,
     pending_recovery_kit_save_gate: bool,
     http_client: S3HttpClient,
@@ -77,6 +101,8 @@ pub struct VaultAuthState {
     /// `(normalized_endpoint, trimmed_tenant, blake3_hash(derived_key))` binding for `verified_vault_buckets`.
     verified_vault_context: Option<(String, String, [u8; 32])>,
     verified_vault_buckets: HashSet<String>,
+    pending_guardian_shares: Vec<GuardianShareCardV1>,
+    pending_guardian_manifest: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl Zeroize for VaultAuthState {
@@ -90,7 +116,8 @@ impl Zeroize for VaultAuthState {
             vk.zeroize();
         }
         self.keyless_vault_key = None;
-        self.path_mode.zeroize();
+        self.path_mode = ProfilePathMode::Siv;
+        self.path_mode_explicit = false;
         self.pending_recovery_kit_save_gate = false;
         self.http_client.zeroize();
         if let Some(tok) = self.metrics_token.as_mut() {
@@ -101,6 +128,7 @@ impl Zeroize for VaultAuthState {
             gid.zeroize();
         }
         self.clear_verified_vault_cache();
+        self.clear_staged_guardian_shares();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
         if !self.is_worker_session {
@@ -131,11 +159,17 @@ impl VaultAuthState {
             config.access_key.clone(),
             config.secret_key.clone(),
         );
+        let default_path_mode = if config.passphrase.trim().is_empty() {
+            ProfilePathMode::Siv
+        } else {
+            ProfilePathMode::Cleartext
+        };
         Self {
             config,
             derived_key: None,
             keyless_vault_key: None,
-            path_mode: ProfilePathMode::Siv,
+            path_mode: default_path_mode,
+            path_mode_explicit: false,
             unlock_posture: VaultUnlockPosture::EphemeralRamOnly,
             pending_recovery_kit_save_gate: false,
             http_client,
@@ -148,6 +182,8 @@ impl VaultAuthState {
             vault_canary_guard_enabled: false,
             verified_vault_context: None,
             verified_vault_buckets: HashSet::new(),
+            pending_guardian_shares: Vec::new(),
+            pending_guardian_manifest: None,
         }
     }
 
@@ -220,6 +256,7 @@ impl VaultAuthState {
             }
         }
         target.path_mode = self.path_mode;
+        target.path_mode_explicit = self.path_mode_explicit;
         target.unlock_posture = self.unlock_posture;
         target.pending_recovery_kit_save_gate = self.pending_recovery_kit_save_gate;
         if let Some(ref tok) = self.metrics_token {
@@ -246,8 +283,25 @@ impl VaultAuthState {
         self.path_mode
     }
 
+    pub const fn is_path_mode_explicit(&self) -> bool {
+        self.path_mode_explicit
+    }
+
     pub fn set_path_mode(&mut self, mode: ProfilePathMode) {
         self.path_mode = mode;
+        self.path_mode_explicit = true;
+    }
+
+    pub fn set_path_mode_default(&mut self, mode: ProfilePathMode) {
+        self.path_mode = mode;
+        self.path_mode_explicit = false;
+    }
+
+    pub fn cached_derived_key(&self) -> Option<[u8; 32]> {
+        self.derived_key
+            .as_ref()
+            .filter(|k| k.is_non_zero())
+            .map(|k| *k.expose())
     }
 
     pub const fn is_recovery_kit_backup_required(&self) -> bool {
@@ -659,6 +713,7 @@ impl VaultAuthState {
         }
         self.pending_recovery_kit_save_gate = false;
         self.clear_verified_vault_cache();
+        self.clear_staged_guardian_shares();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -685,7 +740,8 @@ impl VaultAuthState {
         if let Some(mut vk) = self.keyless_vault_key.take() {
             vk.zeroize();
         }
-        self.path_mode.zeroize();
+        self.path_mode = ProfilePathMode::Siv;
+        self.path_mode_explicit = false;
         self.pending_recovery_kit_save_gate = false;
         if let Some(mut tok) = self.metrics_token.take() {
             tok.zeroize();
@@ -694,6 +750,7 @@ impl VaultAuthState {
         self.http_client =
             S3HttpClient::new(self.config.endpoint.clone(), String::new(), String::new());
         self.clear_verified_vault_cache();
+        self.clear_staged_guardian_shares();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -772,6 +829,7 @@ impl VaultAuthState {
             self.clear_verified_vault_cache();
         }
         if diff.context_changed {
+            self.clear_staged_guardian_shares();
             self.vault_canary_guard_enabled = false;
         }
         if diff.context_changed || diff.next_derived_key.is_none() {
@@ -798,6 +856,13 @@ impl VaultAuthState {
         self.explicitly_cancelled = false;
         self.config.zeroize();
         self.config = config;
+        if !self.path_mode_explicit {
+            if !self.config.passphrase.trim().is_empty() {
+                self.path_mode = ProfilePathMode::Cleartext;
+            } else if diff.context_changed && self.derived_key.is_none() {
+                self.path_mode = ProfilePathMode::Siv;
+            }
+        }
         if diff.context_changed || diff.credentials_changed || !self.is_ready_for_gateway_session()
         {
             self.gateway_session_active = self.is_ready_for_gateway_session()
@@ -854,6 +919,94 @@ impl VaultAuthState {
             quota_hdrs,
             effective_tenant,
             metrics_token: input.metrics_token,
+        })
+    }
+
+    pub fn clear_staged_guardian_shares(&mut self) {
+        let mut taken = std::mem::take(&mut self.pending_guardian_shares);
+        for card in &mut taken {
+            card.zeroize();
+        }
+        taken.clear();
+        drop(taken);
+        if let Some(mut manifest) = self.pending_guardian_manifest.take() {
+            manifest.zeroize();
+        }
+    }
+
+    pub fn staged_guardian_quorum_progress(&self) -> Option<GuardianQuorumProgress> {
+        let first = self.pending_guardian_shares.first()?;
+        let collected = u8::try_from(self.pending_guardian_shares.len()).unwrap_or(u8::MAX);
+        Some(GuardianQuorumProgress {
+            set_code: hex::encode(&first.set_id[..2]).to_ascii_uppercase(),
+            collected_shares: collected,
+            required_threshold: first.threshold,
+            total_shares: first.total,
+            has_manifest_sidecar: self.pending_guardian_manifest.is_some(),
+        })
+    }
+
+    pub fn stage_guardian_share(
+        &mut self,
+        card: GuardianShareCardV1,
+        manifest_bytes: Option<Zeroizing<Vec<u8>>>,
+    ) -> Result<StagedGuardianShareStatus, S3nomiError> {
+        let incoming_parsed = parse_guardian_share_v1_frame(&card.wire)?;
+        let incoming_manifest = manifest_bytes.filter(|m| !m.is_empty());
+
+        if let Some(existing) = self.pending_guardian_shares.first() {
+            let existing_parsed = parse_guardian_share_v1_frame(&existing.wire)?;
+            let same_ct = ct_eq_slice(
+                existing_parsed.sealed_claim_ciphertext,
+                incoming_parsed.sealed_claim_ciphertext,
+            );
+            if !ct_eq_bytes(&existing.set_id, &card.set_id)
+                || existing.threshold != card.threshold
+                || existing.total != card.total
+                || !same_ct
+            {
+                return Err(S3nomiError::guardian_set_mismatch(format!(
+                    "Staged guardian share belongs to set {} ({}-of-{}), but incoming share belongs to set {} ({}-of-{}) or carries mismatched claim ciphertext",
+                    existing.set_badge,
+                    existing.threshold,
+                    existing.total,
+                    card.set_badge,
+                    card.threshold,
+                    card.total,
+                )));
+            }
+            if self
+                .pending_guardian_shares
+                .iter()
+                .any(|s| s.share_index == card.share_index)
+            {
+                return Err(S3nomiError::guardian_duplicate_share(format!(
+                    "Guardian share #{} for set {} is already staged; provide a distinct helper share",
+                    card.share_index, card.set_badge
+                )));
+            }
+        }
+
+        let threshold = usize::from(card.threshold);
+        self.pending_guardian_shares.push(card);
+        if self.pending_guardian_manifest.is_none() {
+            self.pending_guardian_manifest = incoming_manifest;
+        }
+
+        let progress = self.staged_guardian_quorum_progress().ok_or_else(|| {
+            S3nomiError::internal("Staged guardian quorum progress missing after staging share")
+        })?;
+
+        if self.pending_guardian_shares.len() < threshold {
+            return Ok(StagedGuardianShareStatus::Incomplete(progress));
+        }
+
+        let cards = std::mem::take(&mut self.pending_guardian_shares);
+        let manifest = self.pending_guardian_manifest.take();
+        Ok(StagedGuardianShareStatus::ReadyToCombine {
+            cards,
+            manifest,
+            progress,
         })
     }
 }

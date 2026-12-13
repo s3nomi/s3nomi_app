@@ -1200,13 +1200,12 @@ fn test_zeroize_on_drop_debug_redaction_and_prederived_key_session() {
     assert!(!cfg_dbg.contains("SUPER_SECRET_VAULT_PASSPHRASE"));
     assert!(cfg_dbg.contains("***REDACTED***"));
 
-    let mut src = GatewayListSource {
-        endpoint: "http://127.0.0.1:8080".into(),
-        access_key: "AKIA_PUBLIC_ID".into(),
-        secret_key: "SUPER_SECRET_AWS_KEY_VALUE".into(),
-        bucket: "vault-1".into(),
-        listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    };
+    let mut src = GatewayListSource::new(
+        "http://127.0.0.1:8080".into(),
+        "AKIA_PUBLIC_ID".into(),
+        "SUPER_SECRET_AWS_KEY_VALUE".into(),
+        "vault-1".into(),
+    );
     let src_dbg = format!("{src:?}");
     assert!(!src_dbg.contains("SUPER_SECRET_AWS_KEY_VALUE"));
     assert!(src_dbg.contains("***REDACTED***"));

@@ -179,6 +179,7 @@ class DirectoryUploadWorkerArgs {
   final dynamic controlAckPort;
   final bool privacyProxyRead;
   final bool allowEnterpriseTlsRoots;
+  final bool encryptedSivPaths;
 
   DirectoryUploadWorkerArgs({
     required this.sendPort,
@@ -199,6 +200,7 @@ class DirectoryUploadWorkerArgs {
     this.controlAckPort,
     this.privacyProxyRead = false,
     this.allowEnterpriseTlsRoots = false,
+    this.encryptedSivPaths = false,
   }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null,
        debugNativeLibPath = !kReleaseMode
            ? (debugNativeLibPath ?? debugActiveExternalLibraryPath)

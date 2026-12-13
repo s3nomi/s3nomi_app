@@ -16,8 +16,10 @@ import '../explorer/explorer_notices_and_rescue.dart';
 import 'connection_auth_controller.dart';
 import 'dev_local_server_sandbox_card.dart';
 import 'keychain_persistence_card.dart';
+import 'keyless_onboarding_card.dart';
 import 'offline_oob_recovery_card.dart';
 import 'open_shared_link_card.dart';
+import 'vault_posture_panels.dart';
 
 class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
@@ -26,6 +28,8 @@ class ConnectionView extends StatefulWidget {
   final VoidCallback? onVaultLocked;
   final int securityRevision;
   final bool? enableDevServerOverride;
+  final bool? initialAdvancedManualExpanded;
+  final bool enableAutoPairingPollTimer;
 
   /// Optional test hook invoked once per top-level form build to verify zero
   /// full-form rebuilds on keystrokes (`30.18`).
@@ -104,6 +108,8 @@ class ConnectionView extends StatefulWidget {
     this.onVaultLocked,
     this.securityRevision = 0,
     this.enableDevServerOverride,
+    this.initialAdvancedManualExpanded,
+    this.enableAutoPairingPollTimer = true,
     this.onFormBuilt,
   });
 
@@ -123,6 +129,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     debugLabel: 'btn_reset_local_dev_sandbox',
   );
   bool _isRescuingLapsedSubscription = false;
+  late bool _isAdvancedManualExpanded;
 
   bool get _shouldShowDevLocalServerLauncher {
     return ConnectionView.resolveShowDevLocalServerLauncher(
@@ -138,22 +145,53 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
+  static bool _hasNonDefaultManualConfig(S3NomiSession session) {
+    if (session.isDisposed) return false;
+    final cfg = session.getConfig();
+    final ep = cfg.endpoint.trim();
+    final defaultEp = ConnectionConfig.defaultConfig().endpoint.trim();
+    final hasCustomEndpoint =
+        ep.isNotEmpty && ep != defaultEp && ep != 'https://s3.s3nomi.net';
+    return cfg.accessKey.trim().isNotEmpty ||
+        cfg.secretKey.trim().isNotEmpty ||
+        cfg.passphrase.trim().isNotEmpty ||
+        cfg.tenant.trim().isNotEmpty ||
+        hasCustomEndpoint;
+  }
+
   @override
   void initState() {
     super.initState();
-    _auth = ConnectionAuthController(session: widget.session);
+    _isAdvancedManualExpanded =
+        widget.initialAdvancedManualExpanded ??
+        _hasNonDefaultManualConfig(widget.session);
+    _auth = ConnectionAuthController(
+      session: widget.session,
+      enableAutoPairingPollTimer: widget.enableAutoPairingPollTimer,
+    );
   }
 
   @override
   void didUpdateWidget(ConnectionView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final sessionChanged = widget.session != oldWidget.session;
     final changed =
-        widget.session != oldWidget.session ||
-        widget.securityRevision != oldWidget.securityRevision;
+        sessionChanged || widget.securityRevision != oldWidget.securityRevision;
     _auth.syncWithWidgetUpdate(
       nextSession: widget.session,
       sessionOrRevisionChanged: changed,
     );
+    if (widget.initialAdvancedManualExpanded !=
+            oldWidget.initialAdvancedManualExpanded &&
+        widget.initialAdvancedManualExpanded != null) {
+      _isAdvancedManualExpanded = widget.initialAdvancedManualExpanded!;
+    } else if (widget.initialAdvancedManualExpanded == null) {
+      if (sessionChanged) {
+        _isAdvancedManualExpanded = _hasNonDefaultManualConfig(widget.session);
+      } else if (changed && _hasNonDefaultManualConfig(widget.session)) {
+        _isAdvancedManualExpanded = true;
+      }
+    }
   }
 
   @override
@@ -203,14 +241,21 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
-  Future<void> _startLocalServer() {
-    return _auth.startLocalServer(
+  Future<void> _startLocalServer() async {
+    await _auth.startLocalServer(
       resolveL10n: () => context.l10n,
       isMounted: () => mounted,
       announce: _announceIfMounted,
       onConnected: widget.onConnected,
       onRequestConfirmPassphraseFocus: _confirmPassphraseFocusNode.requestFocus,
     );
+    if (mounted &&
+        !_isAdvancedManualExpanded &&
+        (_auth.awaitingNewVaultConfirmation ||
+            _auth.accessKeyCtrl.text.trim().isNotEmpty ||
+            _auth.secretKeyCtrl.text.trim().isNotEmpty)) {
+      setState(() => _isAdvancedManualExpanded = true);
+    }
   }
 
   Future<void> _handlePreLapsedRescue() async {
@@ -236,6 +281,13 @@ class _ConnectionViewState extends State<ConnectionView> {
         passphrase: cfg.passphrase,
       ),
     );
+    if (!capturedSession.isDisposed) {
+      try {
+        capturedSession.setObjectPathEncryptionMode(
+          mode: _auth.objectPathEncryptionMode,
+        );
+      } catch (_) {}
+    }
     setState(() => _isRescuingLapsedSubscription = true);
     try {
       final ok = await executeLapsedManifestRescue(
@@ -975,6 +1027,123 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
+  Widget _buildAdvancedManualHeader({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required bool useFluent,
+  }) {
+    final isDark = style.isDark;
+    final fg = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final subFg = style.mutedTextColor;
+    final chevronIcon = _isAdvancedManualExpanded
+        ? (style.isCupertino
+              ? cupertino.CupertinoIcons.chevron_up
+              : (useFluent ? fluent.FluentIcons.chevron_up : Icons.expand_less))
+        : (style.isCupertino
+              ? cupertino.CupertinoIcons.chevron_down
+              : (useFluent
+                    ? fluent.FluentIcons.chevron_down
+                    : Icons.expand_more));
+    final leadingIcon = style.isCupertino
+        ? cupertino.CupertinoIcons.slider_horizontal_3
+        : (useFluent ? fluent.FluentIcons.settings : Icons.tune_outlined);
+
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(leadingIcon, size: 20, color: fg),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l10n.advancedManualEntryToggleTitle,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontFamily: style.fontFamily,
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: fg,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  l10n.advancedManualEntryToggleSubtitle,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontFamily: style.fontFamily,
+                    fontSize: 12,
+                    color: subFg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(chevronIcon, size: 20, color: fg),
+        ],
+      ),
+    );
+
+    void onToggle() {
+      if (!mounted) return;
+      setState(() => _isAdvancedManualExpanded = !_isAdvancedManualExpanded);
+    }
+
+    final Widget toggleControl;
+    if (style.isCupertino) {
+      toggleControl = cupertino.CupertinoButton(
+        key: AppKeys.btnToggleAdvancedManualEntry,
+        minimumSize: const Size(48, 48),
+        padding: EdgeInsets.zero,
+        color: Colors.transparent,
+        onPressed: onToggle,
+        child: content,
+      );
+    } else if (useFluent) {
+      toggleControl = ConstrainedBox(
+        constraints: const BoxConstraints(
+          minWidth: double.infinity,
+          minHeight: 48,
+        ),
+        child: fluent.Button(
+          key: AppKeys.btnToggleAdvancedManualEntry,
+          style: fluent.ButtonStyle(
+            padding: fluent.WidgetStateProperty.all(EdgeInsets.zero),
+            backgroundColor: fluent.WidgetStateProperty.all(Colors.transparent),
+          ),
+          onPressed: onToggle,
+          child: content,
+        ),
+      );
+    } else {
+      toggleControl = InkWell(
+        key: AppKeys.btnToggleAdvancedManualEntry,
+        borderRadius: BorderRadius.circular(10),
+        onTap: onToggle,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: content,
+        ),
+      );
+    }
+
+    return Semantics(
+      button: true,
+      expanded: _isAdvancedManualExpanded,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.advancedManualEntryToggleTitle,
+      ),
+      child: toggleControl,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -982,6 +1151,10 @@ class _ConnectionViewState extends State<ConnectionView> {
       builder: (context, _) {
         widget.onFormBuilt?.call();
         final l10n = context.l10n;
+        final style = context.adaptiveStyleFor(session: widget.session);
+        final useFluent =
+            style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+        final visualFingerprint = _auth.visualVaultFingerprint;
         return SingleChildScrollView(
           key: AppKeys.viewConnection,
           padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
@@ -998,6 +1171,21 @@ class _ConnectionViewState extends State<ConnectionView> {
                       isBusy: _auth.isBusy,
                       onConfirmAndUnlock: () =>
                           _auth.confirmRecoveryKitBackupAndConnect(
+                            resolveL10n: () => context.l10n,
+                            isMounted: () => mounted,
+                            announce: _announceIfMounted,
+                            onConnected: widget.onConnected,
+                          ),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
+                  if (_auth.resealProfileAfterRotationRecommended) ...[
+                    ResealProfileAfterRotationBanner(
+                      session: widget.session,
+                      isBusy: _auth.isBusy,
+                      onConfirmReseal: (localPassphrase) =>
+                          _auth.confirmResealProfileAfterRotation(
+                            localPassphrase: localPassphrase,
                             resolveL10n: () => context.l10n,
                             isMounted: () => mounted,
                             announce: _announceIfMounted,
@@ -1045,230 +1233,349 @@ class _ConnectionViewState extends State<ConnectionView> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 24),
-                  Semantics(
-                    attributedLabel: AppAccessibility.attributed(
-                      context,
-                      l10n.endpointUrlSemantic,
-                    ),
-                    textField: true,
-                    child: TextField(
-                      key: AppKeys.inputEndpoint,
-                      controller: _auth.endpointCtrl,
-                      textInputAction: TextInputAction.next,
-                      decoration: InputDecoration(
-                        labelText: l10n.endpointUrlLabel,
-                        border: const OutlineInputBorder(),
-                        prefixIcon: const Icon(Icons.link),
-                      ),
-                    ),
-                  ),
-                  _buildScopedEndpointWarning(l10n),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Semantics(
-                          attributedLabel: AppAccessibility.attributed(
-                            context,
-                            l10n.tenantIdSemantic,
-                          ),
-                          textField: true,
-                          child: TextField(
-                            key: AppKeys.inputTenant,
-                            controller: _auth.tenantCtrl,
-                            textInputAction: TextInputAction.next,
-                            decoration: InputDecoration(
-                              labelText: l10n.tenantIdLabel,
-                              border: const OutlineInputBorder(),
-                              prefixIcon: const Icon(Icons.person_outline),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Semantics(
-                          attributedLabel: AppAccessibility.attributed(
-                            context,
-                            l10n.defaultBucketSemantic,
-                          ),
-                          textField: true,
-                          child: TextField(
-                            key: AppKeys.inputBucket,
-                            controller: _auth.bucketCtrl,
-                            textInputAction: TextInputAction.next,
-                            decoration: InputDecoration(
-                              labelText: l10n.defaultBucketLabel,
-                              border: const OutlineInputBorder(),
-                              prefixIcon: const Icon(Icons.folder_outlined),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Semantics(
-                    attributedLabel: AppAccessibility.attributed(
-                      context,
-                      l10n.awsAccessKeySemantic,
-                    ),
-                    textField: true,
-                    child: TextField(
-                      key: AppKeys.inputAccessKey,
-                      controller: _auth.accessKeyCtrl,
-                      textInputAction: TextInputAction.next,
-                      decoration: InputDecoration(
-                        labelText: l10n.awsAccessKeyLabel,
-                        border: const OutlineInputBorder(),
-                        prefixIcon: const Icon(Icons.key),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildObscurableSecretField(
-                    fieldKey: AppKeys.inputSecretKey,
-                    toggleKey: AppKeys.btnToggleSecretKeyVisibility,
-                    controller: _auth.secretKeyCtrl,
-                    isShown: _auth.showSecretKey,
-                    onToggleVisibility: () {
-                      final shown = _auth.toggleSecretKeyVisibility();
-                      AppAccessibility.announce(
-                        context,
-                        shown
-                            ? l10n.secretKeyVisibleAnnouncement
-                            : l10n.secretKeyHiddenAnnouncement,
-                      );
-                    },
-                    fieldSemanticLabel: l10n.awsSecretKeySemantic,
-                    labelText: l10n.awsSecretKeyLabel,
-                    prefixIcon: Icons.lock_outline,
-                    showSemanticLabel: l10n.showSecretKeySemantic,
-                    hideSemanticLabel: l10n.hideSecretKeySemantic,
-                    showTooltip: l10n.showSecretKeyTooltip,
-                    hideTooltip: l10n.hideSecretKeyTooltip,
-                    textInputAction: TextInputAction.next,
-                  ),
-                  const SizedBox(height: 16),
-                  _buildObscurableSecretField(
-                    fieldKey: AppKeys.inputPassphrase,
-                    toggleKey: AppKeys.btnTogglePassphraseVisibility,
-                    controller: _auth.passphraseCtrl,
-                    isShown: _auth.showPassphrase,
-                    onToggleVisibility: () {
-                      final shown = _auth.togglePassphraseVisibility();
-                      AppAccessibility.announce(
-                        context,
-                        shown
-                            ? l10n.passphraseVisibleAnnouncement
-                            : l10n.passphraseHiddenAnnouncement,
-                      );
-                    },
-                    fieldSemanticLabel: l10n.masterPassphraseSemantic,
-                    labelText: l10n.masterPassphraseLabel,
-                    helperText: l10n.masterPassphraseHelper,
-                    prefixIcon: Icons.security,
-                    showSemanticLabel: l10n.showPassphraseSemantic,
-                    hideSemanticLabel: l10n.hidePassphraseSemantic,
-                    showTooltip: l10n.showPassphraseTooltip,
-                    hideTooltip: l10n.hidePassphraseTooltip,
-                    textInputAction: _auth.awaitingNewVaultConfirmation
-                        ? TextInputAction.next
-                        : TextInputAction.done,
-                    onSubmitted: (_) {
-                      if (_auth.awaitingNewVaultConfirmation) {
-                        _confirmPassphraseFocusNode.requestFocus();
-                      } else {
-                        unawaited(_verifyConnection());
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  _buildQuantumSafePassphraseActions(context, l10n),
-                  if (_auth.awaitingNewVaultConfirmation) ...[
+                  if (visualFingerprint != null) ...[
                     const SizedBox(height: 16),
-                    _buildObscurableSecretField(
-                      fieldKey: AppKeys.inputConfirmPassphrase,
-                      toggleKey: AppKeys.btnToggleConfirmPassphraseVisibility,
-                      controller: _auth.confirmPassphraseCtrl,
-                      focusNode: _confirmPassphraseFocusNode,
-                      isShown: _auth.showConfirmPassphrase,
-                      onToggleVisibility: () {
-                        final shown = _auth.toggleConfirmPassphraseVisibility();
-                        AppAccessibility.announce(
-                          context,
-                          shown
-                              ? l10n.confirmPassphraseVisibleAnnouncement
-                              : l10n.confirmPassphraseHiddenAnnouncement,
-                        );
-                      },
-                      fieldSemanticLabel: l10n.confirmMasterPassphraseSemantic,
-                      labelText: l10n.confirmMasterPassphraseLabel,
-                      helperText: l10n.confirmMasterPassphraseHelper,
-                      prefixIcon: Icons.verified_user_outlined,
-                      showSemanticLabel: l10n.showConfirmPassphraseSemantic,
-                      hideSemanticLabel: l10n.hideConfirmPassphraseSemantic,
-                      showTooltip: l10n.showPassphraseTooltip,
-                      hideTooltip: l10n.hidePassphraseTooltip,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => _verifyConnection(),
+                    VisualVaultFingerprintBadge(
+                      words: visualFingerprint,
+                      style: style,
                     ),
-                    const SizedBox(height: 8),
-                    _buildScopedConfirmMatchBadge(l10n),
                   ],
-                  const SizedBox(height: 8),
-                  _buildScopedPassphraseStrengthSection(l10n),
-                  const SizedBox(height: 24),
-                  Semantics(
-                    key: AppKeys.btnConnect,
-                    button: true,
-                    attributedLabel: AppAccessibility.attributed(
-                      context,
-                      _auth.isConnecting
-                          ? l10n.connectingToGatewaySemantic
-                          : (_auth.awaitingNewVaultConfirmation
-                                ? l10n.confirmAndInitializeVaultSemantic
-                                : l10n.connectToGatewaySemantic),
-                    ),
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        minimumSize: const Size(double.infinity, 48),
-                        visualDensity: VisualDensity.standard,
-                        tapTargetSize: MaterialTapTargetSize.padded,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
+                  const SizedBox(height: 20),
+                  KeylessOnboardingCard(
+                    session: widget.session,
+                    isBusy: _auth.isBusy,
+                    isStartingPairing: _auth.isStartingPairing,
+                    isPollingPairing: _auth.isPollingPairing,
+                    activePairingInfo: _auth.activePairingInfo,
+                    pairingRemainingSeconds: _auth.pairingRemainingSeconds,
+                    clipboardScrubbedNoticeVisible:
+                        _auth.clipboardScrubbedNoticeVisible,
+                    onImportClaimQr: (rawQrInput) =>
+                        _auth.importOnboardingClaimQr(
+                          rawQrInput: rawQrInput,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
                         ),
-                      ),
-                      onPressed: _auth.isBusy ? null : _verifyConnection,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _auth.isConnecting
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
+                    onImportClaimQrLumaFrame: (frame) =>
+                        _auth.importOnboardingClaimQrLumaFrame(
+                          frame: frame,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
+                        ),
+                    onImportKitPath: (kitPath) => _auth.importOnboardingKitPath(
+                      kitPath: kitPath,
+                      resolveL10n: () => context.l10n,
+                      isMounted: () => mounted,
+                      announce: _announceIfMounted,
+                      onConnected: widget.onConnected,
+                    ),
+                    onImportKitBytes: (kitBytes) =>
+                        _auth.importOnboardingKitBytes(
+                          kitBytes: kitBytes,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
+                        ),
+                    onUnlockWithBip39: (phrase) => _auth.unlockWithBip39(
+                      bip39Phrase: phrase,
+                      resolveL10n: () => context.l10n,
+                      isMounted: () => mounted,
+                      announce: _announceIfMounted,
+                      onConnected: widget.onConnected,
+                    ),
+                    onStartPairingSession: (siteOrigin) =>
+                        _auth.startPairingCodeSession(
+                          siteOrigin: siteOrigin,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
+                        ),
+                    onPollPairingNow: () => _auth.pollPairingSlotNow(
+                      resolveL10n: () => context.l10n,
+                      isMounted: () => mounted,
+                      announce: _announceIfMounted,
+                      onConnected: widget.onConnected,
+                    ),
+                    onCancelPairingSession: () =>
+                        _auth.cancelPairingCodeSession(
+                          resolveL10n: () => context.l10n,
+                          announce: _announceIfMounted,
+                        ),
+                    onClipboardScrubbed: _auth.markClipboardScrubbedNotice,
+                    onLocalError: (msg) =>
+                        _auth.reportPostureError(msg, _announceIfMounted),
+                  ),
+                  const SizedBox(height: 16),
+                  ObjectPathEncryptionModeSelector(
+                    selectorKey: AppKeys.selectorConnectionPathEncryptionMode,
+                    sivOptionKey: AppKeys.btnConnectionPathModeSiv,
+                    cleartextOptionKey: AppKeys.btnConnectionPathModeCleartext,
+                    selectedMode: _auth.objectPathEncryptionMode,
+                    isEnabled: !_auth.isBusy,
+                    onChanged: _auth.setObjectPathEncryptionMode,
+                  ),
+                  const SizedBox(height: 16),
+                  buildAdaptivePostureCard(
+                    context: context,
+                    style: style,
+                    useFluent: useFluent,
+                    cardKey: AppKeys.cardAdvancedManualEntry,
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildAdvancedManualHeader(
+                          context: context,
+                          l10n: l10n,
+                          style: style,
+                          useFluent: useFluent,
+                        ),
+                        if (_isAdvancedManualExpanded) ...[
+                          const SizedBox(height: 16),
+                          Semantics(
+                            attributedLabel: AppAccessibility.attributed(
+                              context,
+                              l10n.endpointUrlSemantic,
+                            ),
+                            textField: true,
+                            child: TextField(
+                              key: AppKeys.inputEndpoint,
+                              controller: _auth.endpointCtrl,
+                              textInputAction: TextInputAction.next,
+                              decoration: InputDecoration(
+                                labelText: l10n.endpointUrlLabel,
+                                border: const OutlineInputBorder(),
+                                prefixIcon: const Icon(Icons.link),
+                              ),
+                            ),
+                          ),
+                          _buildScopedEndpointWarning(l10n),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Semantics(
+                                  attributedLabel: AppAccessibility.attributed(
+                                    context,
+                                    l10n.tenantIdSemantic,
                                   ),
-                                )
-                              : Icon(
-                                  _auth.awaitingNewVaultConfirmation
-                                      ? Icons.verified_user_outlined
-                                      : Icons.login,
+                                  textField: true,
+                                  child: TextField(
+                                    key: AppKeys.inputTenant,
+                                    controller: _auth.tenantCtrl,
+                                    textInputAction: TextInputAction.next,
+                                    decoration: InputDecoration(
+                                      labelText: l10n.tenantIdLabel,
+                                      border: const OutlineInputBorder(),
+                                      prefixIcon: const Icon(
+                                        Icons.person_outline,
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              _auth.awaitingNewVaultConfirmation
-                                  ? l10n.confirmAndInitializeVaultButton
-                                  : l10n.connectToGatewayButton,
-                              textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Semantics(
+                                  attributedLabel: AppAccessibility.attributed(
+                                    context,
+                                    l10n.defaultBucketSemantic,
+                                  ),
+                                  textField: true,
+                                  child: TextField(
+                                    key: AppKeys.inputBucket,
+                                    controller: _auth.bucketCtrl,
+                                    textInputAction: TextInputAction.next,
+                                    decoration: InputDecoration(
+                                      labelText: l10n.defaultBucketLabel,
+                                      border: const OutlineInputBorder(),
+                                      prefixIcon: const Icon(
+                                        Icons.folder_outlined,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          Semantics(
+                            attributedLabel: AppAccessibility.attributed(
+                              context,
+                              l10n.awsAccessKeySemantic,
+                            ),
+                            textField: true,
+                            child: TextField(
+                              key: AppKeys.inputAccessKey,
+                              controller: _auth.accessKeyCtrl,
+                              textInputAction: TextInputAction.next,
+                              decoration: InputDecoration(
+                                labelText: l10n.awsAccessKeyLabel,
+                                border: const OutlineInputBorder(),
+                                prefixIcon: const Icon(Icons.key),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          _buildObscurableSecretField(
+                            fieldKey: AppKeys.inputSecretKey,
+                            toggleKey: AppKeys.btnToggleSecretKeyVisibility,
+                            controller: _auth.secretKeyCtrl,
+                            isShown: _auth.showSecretKey,
+                            onToggleVisibility: () {
+                              final shown = _auth.toggleSecretKeyVisibility();
+                              AppAccessibility.announce(
+                                context,
+                                shown
+                                    ? l10n.secretKeyVisibleAnnouncement
+                                    : l10n.secretKeyHiddenAnnouncement,
+                              );
+                            },
+                            fieldSemanticLabel: l10n.awsSecretKeySemantic,
+                            labelText: l10n.awsSecretKeyLabel,
+                            prefixIcon: Icons.lock_outline,
+                            showSemanticLabel: l10n.showSecretKeySemantic,
+                            hideSemanticLabel: l10n.hideSecretKeySemantic,
+                            showTooltip: l10n.showSecretKeyTooltip,
+                            hideTooltip: l10n.hideSecretKeyTooltip,
+                            textInputAction: TextInputAction.next,
+                          ),
+                          const SizedBox(height: 16),
+                          _buildObscurableSecretField(
+                            fieldKey: AppKeys.inputPassphrase,
+                            toggleKey: AppKeys.btnTogglePassphraseVisibility,
+                            controller: _auth.passphraseCtrl,
+                            isShown: _auth.showPassphrase,
+                            onToggleVisibility: () {
+                              final shown = _auth.togglePassphraseVisibility();
+                              AppAccessibility.announce(
+                                context,
+                                shown
+                                    ? l10n.passphraseVisibleAnnouncement
+                                    : l10n.passphraseHiddenAnnouncement,
+                              );
+                            },
+                            fieldSemanticLabel: l10n.masterPassphraseSemantic,
+                            labelText: l10n.masterPassphraseLabel,
+                            helperText: l10n.masterPassphraseHelper,
+                            prefixIcon: Icons.security,
+                            showSemanticLabel: l10n.showPassphraseSemantic,
+                            hideSemanticLabel: l10n.hidePassphraseSemantic,
+                            showTooltip: l10n.showPassphraseTooltip,
+                            hideTooltip: l10n.hidePassphraseTooltip,
+                            textInputAction: _auth.awaitingNewVaultConfirmation
+                                ? TextInputAction.next
+                                : TextInputAction.done,
+                            onSubmitted: (_) {
+                              if (_auth.awaitingNewVaultConfirmation) {
+                                _confirmPassphraseFocusNode.requestFocus();
+                              } else {
+                                unawaited(_verifyConnection());
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                          _buildQuantumSafePassphraseActions(context, l10n),
+                          if (_auth.awaitingNewVaultConfirmation) ...[
+                            const SizedBox(height: 16),
+                            _buildObscurableSecretField(
+                              fieldKey: AppKeys.inputConfirmPassphrase,
+                              toggleKey:
+                                  AppKeys.btnToggleConfirmPassphraseVisibility,
+                              controller: _auth.confirmPassphraseCtrl,
+                              focusNode: _confirmPassphraseFocusNode,
+                              isShown: _auth.showConfirmPassphrase,
+                              onToggleVisibility: () {
+                                final shown = _auth
+                                    .toggleConfirmPassphraseVisibility();
+                                AppAccessibility.announce(
+                                  context,
+                                  shown
+                                      ? l10n.confirmPassphraseVisibleAnnouncement
+                                      : l10n.confirmPassphraseHiddenAnnouncement,
+                                );
+                              },
+                              fieldSemanticLabel:
+                                  l10n.confirmMasterPassphraseSemantic,
+                              labelText: l10n.confirmMasterPassphraseLabel,
+                              helperText: l10n.confirmMasterPassphraseHelper,
+                              prefixIcon: Icons.verified_user_outlined,
+                              showSemanticLabel:
+                                  l10n.showConfirmPassphraseSemantic,
+                              hideSemanticLabel:
+                                  l10n.hideConfirmPassphraseSemantic,
+                              showTooltip: l10n.showPassphraseTooltip,
+                              hideTooltip: l10n.hidePassphraseTooltip,
+                              textInputAction: TextInputAction.done,
+                              onSubmitted: (_) => _verifyConnection(),
+                            ),
+                            const SizedBox(height: 8),
+                            _buildScopedConfirmMatchBadge(l10n),
+                          ],
+                          const SizedBox(height: 8),
+                          _buildScopedPassphraseStrengthSection(l10n),
+                          const SizedBox(height: 24),
+                          Semantics(
+                            key: AppKeys.btnConnect,
+                            button: true,
+                            attributedLabel: AppAccessibility.attributed(
+                              context,
+                              _auth.isConnecting
+                                  ? l10n.connectingToGatewaySemantic
+                                  : (_auth.awaitingNewVaultConfirmation
+                                        ? l10n.confirmAndInitializeVaultSemantic
+                                        : l10n.connectToGatewaySemantic),
+                            ),
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                minimumSize: const Size(double.infinity, 48),
+                                visualDensity: VisualDensity.standard,
+                                tapTargetSize: MaterialTapTargetSize.padded,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 12,
+                                ),
+                              ),
+                              onPressed: _auth.isBusy
+                                  ? null
+                                  : _verifyConnection,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _auth.isConnecting
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : Icon(
+                                          _auth.awaitingNewVaultConfirmation
+                                              ? Icons.verified_user_outlined
+                                              : Icons.login,
+                                        ),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      _auth.awaitingNewVaultConfirmation
+                                          ? l10n.confirmAndInitializeVaultButton
+                                          : l10n.connectToGatewayButton,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ],
-                      ),
+                      ],
                     ),
                   ),
                   _buildStatusBanner(context, l10n),

@@ -42,6 +42,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLinkPtr;
 
   CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_PairingRelayHandlePtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandlePtr;
+
+  CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_S3NomiPayloadPtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayloadPtr;
 
@@ -73,6 +77,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   OpenedShareLink
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
+    dynamic raw,
+  );
+
+  @protected
+  PairingRelayHandle
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
     dynamic raw,
   );
 
@@ -125,6 +135,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PairingRelayHandle
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    dynamic raw,
+  );
+
+  @protected
   S3NomiPayload
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     dynamic raw,
@@ -163,6 +179,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   OpenedShareLink
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
+    dynamic raw,
+  );
+
+  @protected
+  PairingRelayHandle
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
     dynamic raw,
   );
 
@@ -237,6 +259,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GatewaySnapshot dco_decode_box_autoadd_gateway_snapshot(dynamic raw);
 
   @protected
+  GuardianQuorumProgress dco_decode_box_autoadd_guardian_quorum_progress(
+    dynamic raw,
+  );
+
+  @protected
   LocalServerInfo dco_decode_box_autoadd_local_server_info(dynamic raw);
 
   @protected
@@ -247,10 +274,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_offline_recovery_key_material(dynamic raw);
 
   @protected
+  PairingConsumeOutcome dco_decode_box_autoadd_pairing_consume_outcome(
+    dynamic raw,
+  );
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  UnlockedProfileSummary dco_decode_box_autoadd_unlocked_profile_summary(
+    dynamic raw,
+  );
 
   @protected
   WebWireByteRange dco_decode_box_autoadd_web_wire_byte_range(dynamic raw);
@@ -291,6 +328,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GatewaySnapshot dco_decode_gateway_snapshot(dynamic raw);
+
+  @protected
+  GuardianQuorumProgress dco_decode_guardian_quorum_progress(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -344,6 +384,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObjectMetadata dco_decode_object_metadata(dynamic raw);
 
   @protected
+  ObjectPathEncryptionMode dco_decode_object_path_encryption_mode(dynamic raw);
+
+  @protected
   OfflineManifestRecoverySummary dco_decode_offline_manifest_recovery_summary(
     dynamic raw,
   );
@@ -364,10 +407,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_commit_verification_disposition(dynamic raw);
 
   @protected
+  GuardianQuorumProgress? dco_decode_opt_box_autoadd_guardian_quorum_progress(
+    dynamic raw,
+  );
+
+  @protected
   LocalServerInfo? dco_decode_opt_box_autoadd_local_server_info(dynamic raw);
 
   @protected
   ObjectMetadata? dco_decode_opt_box_autoadd_object_metadata(dynamic raw);
+
+  @protected
+  PairingConsumeOutcome? dco_decode_opt_box_autoadd_pairing_consume_outcome(
+    dynamic raw,
+  );
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
@@ -376,10 +429,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
   @protected
+  UnlockedProfileSummary? dco_decode_opt_box_autoadd_unlocked_profile_summary(
+    dynamic raw,
+  );
+
+  @protected
   WebWireByteRange? dco_decode_opt_box_autoadd_web_wire_byte_range(dynamic raw);
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  PairingConsumeOutcome dco_decode_pairing_consume_outcome(dynamic raw);
 
   @protected
   PassphrasePqMargin dco_decode_passphrase_pq_margin(dynamic raw);
@@ -395,6 +456,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReceivedShareDownloadResult dco_decode_received_share_download_result(
+    dynamic raw,
+  );
+
+  @protected
+  (PairingRelayHandle, StartedPairingCodeInfo)
+  dco_decode_record_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_pairing_relay_handle_started_pairing_code_info(
     dynamic raw,
   );
 
@@ -432,6 +499,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SignedAbortRequest dco_decode_signed_abort_request(dynamic raw);
+
+  @protected
+  StartedPairingCodeInfo dco_decode_started_pairing_code_info(dynamic raw);
 
   @protected
   StorageQuotaInfo dco_decode_storage_quota_info(dynamic raw);
@@ -497,6 +567,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PairingRelayHandle
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   S3NomiPayload
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     SseDeserializer deserializer,
@@ -545,6 +621,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PairingRelayHandle
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   S3NomiPayload
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     SseDeserializer deserializer,
@@ -583,6 +665,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   OpenedShareLink
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PairingRelayHandle
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
     SseDeserializer deserializer,
   );
 
@@ -665,6 +753,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GuardianQuorumProgress sse_decode_box_autoadd_guardian_quorum_progress(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalServerInfo sse_decode_box_autoadd_local_server_info(
     SseDeserializer deserializer,
   );
@@ -681,10 +774,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PairingConsumeOutcome sse_decode_box_autoadd_pairing_consume_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  UnlockedProfileSummary sse_decode_box_autoadd_unlocked_profile_summary(
+    SseDeserializer deserializer,
+  );
 
   @protected
   WebWireByteRange sse_decode_box_autoadd_web_wire_byte_range(
@@ -735,6 +838,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GatewaySnapshot sse_decode_gateway_snapshot(SseDeserializer deserializer);
+
+  @protected
+  GuardianQuorumProgress sse_decode_guardian_quorum_progress(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -806,6 +914,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObjectMetadata sse_decode_object_metadata(SseDeserializer deserializer);
 
   @protected
+  ObjectPathEncryptionMode sse_decode_object_path_encryption_mode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OfflineManifestRecoverySummary sse_decode_offline_manifest_recovery_summary(
     SseDeserializer deserializer,
   );
@@ -830,6 +943,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GuardianQuorumProgress? sse_decode_opt_box_autoadd_guardian_quorum_progress(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalServerInfo? sse_decode_opt_box_autoadd_local_server_info(
     SseDeserializer deserializer,
   );
@@ -840,10 +958,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PairingConsumeOutcome? sse_decode_opt_box_autoadd_pairing_consume_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  UnlockedProfileSummary? sse_decode_opt_box_autoadd_unlocked_profile_summary(
+    SseDeserializer deserializer,
+  );
 
   @protected
   WebWireByteRange? sse_decode_opt_box_autoadd_web_wire_byte_range(
@@ -852,6 +980,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  PairingConsumeOutcome sse_decode_pairing_consume_outcome(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PassphrasePqMargin sse_decode_passphrase_pq_margin(
@@ -873,6 +1006,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReceivedShareDownloadResult sse_decode_received_share_download_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  (PairingRelayHandle, StartedPairingCodeInfo)
+  sse_decode_record_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_pairing_relay_handle_started_pairing_code_info(
     SseDeserializer deserializer,
   );
 
@@ -918,6 +1057,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SignedAbortRequest sse_decode_signed_abort_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StartedPairingCodeInfo sse_decode_started_pairing_code_info(
     SseDeserializer deserializer,
   );
 
@@ -1003,6 +1147,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    PairingRelayHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     S3NomiPayload self,
     SseSerializer serializer,
@@ -1059,6 +1210,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    PairingRelayHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     S3NomiPayload self,
     SseSerializer serializer,
@@ -1103,6 +1261,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink(
     OpenedShareLink self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    PairingRelayHandle self,
     SseSerializer serializer,
   );
 
@@ -1202,6 +1367,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_guardian_quorum_progress(
+    GuardianQuorumProgress self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_local_server_info(
     LocalServerInfo self,
     SseSerializer serializer,
@@ -1220,10 +1391,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_pairing_consume_outcome(
+    PairingConsumeOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_unlocked_profile_summary(
+    UnlockedProfileSummary self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_web_wire_byte_range(
@@ -1291,6 +1474,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_gateway_snapshot(
     GatewaySnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_guardian_quorum_progress(
+    GuardianQuorumProgress self,
     SseSerializer serializer,
   );
 
@@ -1385,6 +1574,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_object_path_encryption_mode(
+    ObjectPathEncryptionMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_offline_manifest_recovery_summary(
     OfflineManifestRecoverySummary self,
     SseSerializer serializer,
@@ -1412,6 +1607,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_guardian_quorum_progress(
+    GuardianQuorumProgress? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_local_server_info(
     LocalServerInfo? self,
     SseSerializer serializer,
@@ -1424,10 +1625,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_pairing_consume_outcome(
+    PairingConsumeOutcome? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_unlocked_profile_summary(
+    UnlockedProfileSummary? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_web_wire_byte_range(
@@ -1438,6 +1651,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pairing_consume_outcome(
+    PairingConsumeOutcome self,
     SseSerializer serializer,
   );
 
@@ -1468,6 +1687,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_received_share_download_result(
     ReceivedShareDownloadResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_record_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_pairing_relay_handle_started_pairing_code_info(
+    (PairingRelayHandle, StartedPairingCodeInfo) self,
     SseSerializer serializer,
   );
 
@@ -1525,6 +1751,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_signed_abort_request(
     SignedAbortRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_started_pairing_code_info(
+    StartedPairingCodeInfo self,
     SseSerializer serializer,
   );
 
@@ -1681,6 +1913,40 @@ class RustLibWire implements BaseWire {
       );
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLink =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOpenedShareLinkPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandlePtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_s3nomi_app_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandlePtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandlePtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_s3nomi_app_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandle =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPairingRelayHandlePtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void

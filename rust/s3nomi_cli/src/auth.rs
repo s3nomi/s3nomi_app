@@ -1,9 +1,17 @@
-use crate::cli::{GlobalArgs, VersioningArg, DEFAULT_ENDPOINT, DEFAULT_REGION};
+use crate::cli::{GlobalArgs, PathModeArg, VersioningArg, DEFAULT_ENDPOINT, DEFAULT_REGION};
 use crate::output::{scrub, scrub_diagnostic_inline};
-use rust_lib_s3nomi_app::api::client::{BucketVersioningMode, ConnectionConfig, S3nomiSession};
+use rust_lib_s3nomi_app::api::client::{
+    BucketVersioningMode, ConnectionConfig, ObjectPathEncryptionMode, S3nomiSession,
+    VaultUnlockPosture,
+};
+use rust_lib_s3nomi_app::crypto_v3::derive_master_key_from_vault_key;
 use rust_lib_s3nomi_app::errors::S3nomiError;
 use rust_lib_s3nomi_app::fs_security::{
     open_verified_regular_file_read, validate_and_prepare_download_target, AtomicPartFile,
+};
+use rust_lib_s3nomi_app::local_profile::{
+    unseal_profile_bytes, KitMode, ParsedRecoveryKitV1, ProfilePathMode, COMPILED_SECURITY_EPOCH,
+    MAX_KIT_INPUT_BYTES, SEALED_PROFILE_MAX_BYTES,
 };
 use rust_lib_s3nomi_app::s3_client::{
     set_allow_enterprise_os_roots_global, set_explicit_proxy_url_global,
@@ -18,15 +26,20 @@ use rust_lib_s3nomi_app::updater::{
     restore_persisted_updater_max_seq,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const MAX_CREDENTIALS_FILE_BYTES: u64 = 256 * 1024;
 const MAX_PASSPHRASE_FILE_BYTES: u64 = 64 * 1024;
 const MAX_STATE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TRACKED_PROFILE_TENANTS: usize = 64;
 const VAULT_EPOCH_STATE_FILENAME: &str = "vault_epoch_state.v3.json";
 const UPDATER_SEQ_STATE_FILENAME: &str = "updater_max_seq.json";
+const PROFILE_EPOCH_STATE_FILENAME: &str = "profile_security_epoch.v3.json";
 
 #[derive(Default, Zeroize, ZeroizeOnDrop)]
 struct LoadedCredentialsFile {
@@ -37,6 +50,10 @@ struct LoadedCredentialsFile {
     access_key: Option<String>,
     secret_key: Option<String>,
     passphrase: Option<String>,
+    vault_key: Option<[u8; 32]>,
+    prederived_master_key: Option<[u8; 32]>,
+    #[zeroize(skip)]
+    path_mode: Option<ProfilePathMode>,
 }
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -64,8 +81,18 @@ struct UpdaterSeqStateFile {
     max_seen_seq: u64,
 }
 
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ProfileEpochStateFile {
+    min_allowed_security_epoch: u32,
+    #[serde(default)]
+    profile_tenants: BTreeMap<String, String>,
+}
+
 pub struct CliStateStore {
     state_dir: PathBuf,
+    profile_epoch_floor: AtomicU32,
+    profile_tenants: Mutex<BTreeMap<String, String>>,
 }
 
 fn resolve_default_state_dir() -> Result<PathBuf, S3nomiError> {
@@ -113,6 +140,8 @@ impl CliStateStore {
         let verified_dir = prepare_private_staging_dir(&raw_dir)?;
         let store = Self {
             state_dir: verified_dir,
+            profile_epoch_floor: AtomicU32::new(COMPILED_SECURITY_EPOCH),
+            profile_tenants: Mutex::new(BTreeMap::new()),
         };
         store.load_into_globals()?;
         Ok(store)
@@ -120,6 +149,74 @@ impl CliStateStore {
 
     pub fn dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    pub fn profile_min_security_epoch(&self) -> u32 {
+        self.profile_epoch_floor
+            .load(Ordering::Acquire)
+            .max(COMPILED_SECURITY_EPOCH)
+    }
+
+    fn canonical_profile_key(path: &Path) -> String {
+        std::fs::canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .to_string()
+    }
+
+    pub fn lookup_profile_tenant(&self, profile_path: &Path) -> Option<String> {
+        let key = Self::canonical_profile_key(profile_path);
+        let guard = self
+            .profile_tenants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.get(&key).cloned().or_else(|| {
+            guard
+                .get(&profile_path.to_string_lossy().to_string())
+                .cloned()
+        })
+    }
+
+    pub fn record_profile_state(
+        &self,
+        profile_path: &Path,
+        tenant: &str,
+        observed_epoch: u32,
+    ) -> Result<(), S3nomiError> {
+        let next_floor = self
+            .profile_min_security_epoch()
+            .max(COMPILED_SECURITY_EPOCH)
+            .max(observed_epoch);
+        self.profile_epoch_floor
+            .store(next_floor, Ordering::Release);
+
+        let clean_tid = tenant.trim().to_string();
+        let canonical = Self::canonical_profile_key(profile_path);
+        let snapshot_map = {
+            let mut guard = self
+                .profile_tenants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !clean_tid.is_empty() {
+                if guard.len() >= MAX_TRACKED_PROFILE_TENANTS && !guard.contains_key(&canonical) {
+                    if let Some(first_key) = guard.keys().next().cloned() {
+                        guard.remove(&first_key);
+                    }
+                }
+                guard.insert(canonical, clean_tid);
+            }
+            guard.clone()
+        };
+
+        let target = self.state_dir.join(PROFILE_EPOCH_STATE_FILENAME);
+        let payload = serde_json::to_vec_pretty(&ProfileEpochStateFile {
+            min_allowed_security_epoch: next_floor,
+            profile_tenants: snapshot_map,
+        })
+        .map_err(|e| {
+            S3nomiError::internal(format!("Failed serializing profile epoch state: {e}"))
+        })?;
+        write_atomic_private_file(&self.state_dir, &target, &payload)
     }
 
     fn load_into_globals(&self) -> Result<(), S3nomiError> {
@@ -140,6 +237,28 @@ impl CliStateStore {
                     ))
                 })?;
                 restore_persisted_updater_max_seq(parsed.max_seen_seq);
+            }
+        }
+
+        let prof_path = self.state_dir.join(PROFILE_EPOCH_STATE_FILENAME);
+        if let Some(prof_str) = read_optional_state_utf8(&prof_path, 256 * 1024)? {
+            if !prof_str.trim().is_empty() {
+                let parsed: ProfileEpochStateFile =
+                    serde_json::from_str(&prof_str).map_err(|e| {
+                        S3nomiError::internal(format!(
+                            "Malformed profile epoch anti-rollback state '{}': {e}",
+                            prof_path.display()
+                        ))
+                    })?;
+                let eff = parsed
+                    .min_allowed_security_epoch
+                    .max(COMPILED_SECURITY_EPOCH);
+                self.profile_epoch_floor.store(eff, Ordering::Release);
+                let mut guard = self
+                    .profile_tenants
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *guard = parsed.profile_tenants;
             }
         }
         Ok(())
@@ -193,6 +312,22 @@ impl CliStateStore {
         } else {
             false
         };
+
+        let prof_path = self.state_dir.join(PROFILE_EPOCH_STATE_FILENAME);
+        if let Some(raw) = read_optional_state_utf8(&prof_path, 256 * 1024)? {
+            if !raw.trim().is_empty() {
+                let parsed: ProfileEpochStateFile = serde_json::from_str(&raw).map_err(|e| {
+                    S3nomiError::internal(format!(
+                        "Corrupt profile epoch anti-rollback state '{}': {e}",
+                        prof_path.display()
+                    ))
+                })?;
+                let eff = parsed
+                    .min_allowed_security_epoch
+                    .max(COMPILED_SECURITY_EPOCH);
+                self.profile_epoch_floor.store(eff, Ordering::Release);
+            }
+        }
         Ok((has_epoch, has_seq))
     }
 }
@@ -229,9 +364,9 @@ fn read_optional_state_utf8(path: &Path, max_bytes: u64) -> Result<Option<String
 }
 
 pub fn ensure_safe_non_symlink_dir(dir: &Path) -> Result<PathBuf, S3nomiError> {
-    let dir_str = dir.to_str().ok_or_else(|| {
-        S3nomiError::filesystem_security("Directory path contains invalid UTF-8")
-    })?;
+    let dir_str = dir
+        .to_str()
+        .ok_or_else(|| S3nomiError::filesystem_security("Directory path contains invalid UTF-8"))?;
     if dir_str.trim().is_empty() {
         return Err(S3nomiError::filesystem_security(
             "Directory path cannot be empty",
@@ -277,9 +412,9 @@ pub fn write_atomic_file_with_mode_and_overwrite(
     unix_mode: u32,
     overwrite: bool,
 ) -> Result<(), S3nomiError> {
-    let target_str = target_path.to_str().ok_or_else(|| {
-        S3nomiError::filesystem_security("Target path contains invalid UTF-8")
-    })?;
+    let target_str = target_path
+        .to_str()
+        .ok_or_else(|| S3nomiError::filesystem_security("Target path contains invalid UTF-8"))?;
     let resolved = validate_and_prepare_download_target(target_str, overwrite)?;
     let mut part = AtomicPartFile::create_sibling(parent_dir, target_path)?;
     part.file_mut()?
@@ -393,25 +528,86 @@ pub fn read_verified_secret_file(
     Ok(Zeroizing::new(text))
 }
 
+pub fn load_recovery_kit_file(path: &Path) -> Result<ParsedRecoveryKitV1, S3nomiError> {
+    let raw = read_verified_secret_file(path, MAX_KIT_INPUT_BYTES as u64)?;
+    ParsedRecoveryKitV1::parse_str(&raw)
+}
+
+fn loaded_from_parsed_kit(
+    mut kit: ParsedRecoveryKitV1,
+) -> Result<LoadedCredentialsFile, S3nomiError> {
+    match kit.mode {
+        KitMode::Claim => {
+            let vk = Zeroizing::new(kit.vault_key.take().ok_or_else(|| {
+                S3nomiError::missing_vault_key(
+                    "Claim kit must include a 256-bit vault key (vk)",
+                )
+            })?);
+            let mk = Zeroizing::new(derive_master_key_from_vault_key(&vk, &kit.tenant)?);
+            Ok(LoadedCredentialsFile {
+                endpoint: Some(std::mem::take(&mut kit.endpoint)),
+                region: None,
+                tenant: Some(std::mem::take(&mut kit.tenant)),
+                bucket: (!kit.bucket.trim().is_empty())
+                    .then(|| std::mem::take(&mut kit.bucket)),
+                access_key: Some(std::mem::take(&mut kit.access_key)),
+                secret_key: Some(std::mem::take(&mut kit.secret_key)),
+                passphrase: None,
+                vault_key: Some(*vk),
+                prederived_master_key: Some(*mk),
+                path_mode: Some(kit.path_mode),
+            })
+        }
+        KitMode::Conn => Err(S3nomiError::missing_vault_key(
+            "Setup kit (\"m\": \"conn\") must be claimed first via `s3nomi-cli claim --input <path> --export-complete-kit <out>`",
+        )),
+        KitMode::Rotate => Err(S3nomiError::auth_failed(
+            "Credential rotation kit (\"m\": \"rotate\") cannot bootstrap an empty session directly; apply it with `s3nomi-cli rotate`",
+        )),
+    }
+}
+
 fn load_credentials_file(path: &Path) -> Result<LoadedCredentialsFile, S3nomiError> {
     let raw = read_verified_secret_file(path, MAX_CREDENTIALS_FILE_BYTES)?;
     let trimmed = raw.trim_start();
+    if trimmed
+        .as_bytes()
+        .get(..14)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"s3nomi-kit-v1:"))
+        || trimmed
+            .as_bytes()
+            .get(..18)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"s3nomi://claim/v1#"))
+    {
+        let kit = ParsedRecoveryKitV1::parse_str(trimmed)?;
+        return loaded_from_parsed_kit(kit);
+    }
     if trimmed.starts_with('{') {
-        let mut parsed: JsonCredentialsFile = serde_json::from_str(trimmed).map_err(|e| {
-            S3nomiError::internal(format!(
-                "Invalid JSON credentials file '{}': {e}",
-                path.display()
-            ))
-        })?;
-        return Ok(LoadedCredentialsFile {
-            endpoint: parsed.endpoint.take(),
-            region: parsed.region.take(),
-            tenant: parsed.tenant.take(),
-            bucket: parsed.bucket.take(),
-            access_key: parsed.access_key.take(),
-            secret_key: parsed.secret_key.take(),
-            passphrase: parsed.passphrase.take(),
-        });
+        if let Ok(mut parsed) = serde_json::from_str::<JsonCredentialsFile>(trimmed) {
+            return Ok(LoadedCredentialsFile {
+                endpoint: parsed.endpoint.take(),
+                region: parsed.region.take(),
+                tenant: parsed.tenant.take(),
+                bucket: parsed.bucket.take(),
+                access_key: parsed.access_key.take(),
+                secret_key: parsed.secret_key.take(),
+                passphrase: parsed.passphrase.take(),
+                vault_key: None,
+                prederived_master_key: None,
+                path_mode: None,
+            });
+        }
+        if let Ok(kit) = ParsedRecoveryKitV1::from_canonical_json_bytes(trimmed.as_bytes()) {
+            return loaded_from_parsed_kit(kit);
+        }
+        let err = serde_json::from_str::<JsonCredentialsFile>(trimmed)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "invalid JSON".to_string());
+        return Err(S3nomiError::internal(format!(
+            "Invalid JSON credentials or recovery kit file '{}': {err}",
+            path.display()
+        )));
     }
 
     let mut out = LoadedCredentialsFile::default();
@@ -589,20 +785,24 @@ pub fn prompt_confirm_tty(prompt: &str) -> Result<bool, S3nomiError> {
     Ok(ans == "y" || ans == "yes")
 }
 
-/// Reads stdin line-by-line cleanly when `--secret-key-stdin` and/or `--passphrase-stdin` are set.
+/// Reads stdin line-by-line cleanly when `--secret-key-stdin`, `--passphrase-stdin`, and/or
+/// `--local-passphrase-stdin` are set.
 struct StdinSecrets {
     secret_key: Option<Zeroizing<String>>,
     passphrase: Option<Zeroizing<String>>,
+    local_passphrase: Option<Zeroizing<String>>,
 }
 
 fn read_stdin_secrets(
     want_secret_key: bool,
     want_passphrase: bool,
+    want_local_passphrase: bool,
 ) -> Result<StdinSecrets, S3nomiError> {
-    if !want_secret_key && !want_passphrase {
+    if !want_secret_key && !want_passphrase && !want_local_passphrase {
         return Ok(StdinSecrets {
             secret_key: None,
             passphrase: None,
+            local_passphrase: None,
         });
     }
     let stdin = std::io::stdin();
@@ -639,10 +839,81 @@ fn read_stdin_secrets(
         None
     };
 
+    let local_passphrase = if want_local_passphrase {
+        let mut lp = Zeroizing::new(String::new());
+        let n = lock.read_line(&mut lp).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed reading local unlock passphrase from stdin: {e}"
+            ))
+        })?;
+        if n == 0 {
+            return Err(S3nomiError::missing_vault_key(
+                "EOF reached while reading local unlock passphrase from --local-passphrase-stdin",
+            ));
+        }
+        strip_single_trailing_newline(&mut lp);
+        Some(lp)
+    } else {
+        None
+    };
+
     Ok(StdinSecrets {
         secret_key,
         passphrase,
+        local_passphrase,
     })
+}
+
+pub fn resolve_local_profile_passphrase(
+    args: &GlobalArgs,
+    stdin_local_pass: Option<Zeroizing<String>>,
+    prompt: &str,
+) -> Result<Zeroizing<String>, S3nomiError> {
+    let mut pass = Zeroizing::new(String::new());
+    if let Some(p) = stdin_local_pass {
+        pass = p;
+    } else if args.local_passphrase_stdin {
+        let mut lp = Zeroizing::new(String::new());
+        let n = std::io::stdin().lock().read_line(&mut lp).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed reading local unlock passphrase from stdin: {e}"
+            ))
+        })?;
+        if n == 0 {
+            return Err(S3nomiError::missing_vault_key(
+                "EOF reached while reading local unlock passphrase from --local-passphrase-stdin",
+            ));
+        }
+        strip_single_trailing_newline(&mut lp);
+        pass = lp;
+    } else if let Some(ref lfile) = args.local_passphrase_file {
+        let mut loaded = read_verified_secret_file(lfile, MAX_PASSPHRASE_FILE_BYTES)?;
+        strip_single_trailing_newline(&mut loaded);
+        pass = loaded;
+    } else if let Some(ref var_name) = args.local_passphrase_env {
+        let trimmed_var = var_name.trim();
+        if trimmed_var.is_empty() {
+            return Err(S3nomiError::missing_vault_key(
+                "--local-passphrase-env variable name cannot be empty",
+            ));
+        }
+        pass = env_var_zeroizing(trimmed_var).ok_or_else(|| {
+            S3nomiError::missing_vault_key(format!(
+                "Environment variable '{trimmed_var}' specified by --local-passphrase-env is unset or empty"
+            ))
+        })?;
+    } else if let Some(p) = env_var_zeroizing("S3NOMI_LOCAL_PASSPHRASE") {
+        pass = p;
+    } else if std::io::stdin().is_terminal() {
+        pass = prompt_secret_tty(prompt)?;
+    }
+
+    if pass.trim().is_empty() {
+        return Err(S3nomiError::missing_vault_key(
+            "Local unlock passphrase is required for .s3nomi-profile.v3 (pass --local-passphrase-env, S3NOMI_LOCAL_PASSPHRASE, --local-passphrase-file, or --local-passphrase-stdin)",
+        ));
+    }
+    Ok(pass)
 }
 
 fn env_var_zeroizing(name: &str) -> Option<Zeroizing<String>> {
@@ -706,6 +977,12 @@ pub struct ResolvedCliConfig {
     pub access_key: String,
     pub secret_key: String,
     pub passphrase: String,
+    pub prederived_master_key: Option<[u8; 32]>,
+    pub keyless_vault_key: Option<[u8; 32]>,
+    #[zeroize(skip)]
+    pub path_mode: ProfilePathMode,
+    #[zeroize(skip)]
+    pub unlock_posture: VaultUnlockPosture,
     pub proxy_active: bool,
     pub force_privacy_proxy_read: bool,
     pub allow_enterprise_os_roots: bool,
@@ -719,10 +996,161 @@ impl ResolvedCliConfig {
         require_gateway_creds: bool,
         require_passphrase: bool,
     ) -> Result<Self, S3nomiError> {
+        let (cfg, _) = Self::resolve_with_options(
+            args,
+            None,
+            require_gateway_creds,
+            require_passphrase,
+            true,
+        )?;
+        Ok(cfg)
+    }
+
+    pub fn resolve_with_state(
+        args: &GlobalArgs,
+        state: Option<&CliStateStore>,
+        require_gateway_creds: bool,
+        require_passphrase: bool,
+    ) -> Result<Self, S3nomiError> {
+        let (cfg, _) = Self::resolve_with_options(
+            args,
+            state,
+            require_gateway_creds,
+            require_passphrase,
+            true,
+        )?;
+        Ok(cfg)
+    }
+
+    pub fn resolve_with_options(
+        args: &GlobalArgs,
+        state: Option<&CliStateStore>,
+        require_gateway_creds: bool,
+        require_passphrase: bool,
+        load_kit_flag: bool,
+    ) -> Result<(Self, Option<Zeroizing<String>>), S3nomiError> {
         let cred_file = match args.credentials_file.as_deref() {
             Some(path) => load_credentials_file(path)?,
             None => LoadedCredentialsFile::default(),
         };
+
+        let active_kit_loaded = if load_kit_flag {
+            if let Some(kit_path) = args.kit.as_deref() {
+                if args.profile.is_some() {
+                    return Err(S3nomiError::auth_failed(
+                        "--profile and --kit cannot both be passed as primary credentials",
+                    ));
+                }
+                let kit = load_recovery_kit_file(kit_path)?;
+                Some(loaded_from_parsed_kit(kit)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let explicit_tenant = args
+            .tenant
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("S3NOMI_TENANT")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                active_kit_loaded
+                    .as_ref()
+                    .and_then(|k| k.tenant.clone())
+                    .or_else(|| cred_file.tenant.clone())
+            });
+
+        let stdin_secrets = read_stdin_secrets(
+            args.secret_key_stdin,
+            args.passphrase_stdin,
+            args.local_passphrase_stdin,
+        )?;
+
+        let mut profile_loaded = LoadedCredentialsFile::default();
+        let mut local_profile_passphrase: Option<Zeroizing<String>> = None;
+        let mut unlock_posture =
+            if active_kit_loaded.is_some() || cred_file.prederived_master_key.is_some() {
+                VaultUnlockPosture::ColdKitOrGuardian
+            } else {
+                VaultUnlockPosture::EphemeralRamOnly
+            };
+
+        if let Some(profile_path) = args.profile.as_deref() {
+            let p_str = profile_path.to_str().ok_or_else(|| {
+                S3nomiError::filesystem_security("Sealed profile path contains invalid UTF-8")
+            })?;
+            let (mut file, _) =
+                open_verified_regular_file_read(p_str, SEALED_PROFILE_MAX_BYTES as u64)?;
+            let mut prof_bytes = Zeroizing::new(Vec::new());
+            file.read_to_end(&mut prof_bytes).map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed reading sealed profile '{}': {e}",
+                    profile_path.display()
+                ))
+            })?;
+            let min_epoch = state
+                .map(CliStateStore::profile_min_security_epoch)
+                .unwrap_or(COMPILED_SECURITY_EPOCH);
+            let tenant_hint = explicit_tenant
+                .clone()
+                .or_else(|| state.and_then(|s| s.lookup_profile_tenant(profile_path)))
+                .unwrap_or_default();
+            let lp = resolve_local_profile_passphrase(
+                args,
+                stdin_secrets.local_passphrase,
+                "Local Profile Unlock Passphrase: ",
+            )?;
+            let mut unsealed =
+                unseal_profile_bytes(&prof_bytes, &lp, &tenant_hint, None, Some(min_epoch))?;
+            if let Some(st) = state {
+                st.record_profile_state(
+                    profile_path,
+                    &unsealed.payload.tenant,
+                    unsealed.sealed_epoch,
+                )?;
+            }
+            let payload = &mut unsealed.payload;
+            profile_loaded = LoadedCredentialsFile {
+                endpoint: Some(std::mem::take(&mut payload.endpoint)),
+                region: None,
+                tenant: Some(std::mem::take(&mut payload.tenant)),
+                bucket: (!payload.bucket.trim().is_empty())
+                    .then(|| std::mem::take(&mut payload.bucket)),
+                access_key: Some(std::mem::take(&mut payload.access_key)),
+                secret_key: Some(std::mem::take(&mut payload.secret_key)),
+                passphrase: None,
+                vault_key: payload.vault_key.take(),
+                prederived_master_key: Some(payload.master_key),
+                path_mode: Some(payload.path_mode),
+            };
+            local_profile_passphrase = Some(lp);
+            unlock_posture = VaultUnlockPosture::SealedLocalProfile;
+        } else if let Some(kit_loaded) = active_kit_loaded {
+            profile_loaded = kit_loaded;
+        } else if cred_file.prederived_master_key.is_some() {
+            // `--credentials-file` auto-detected a `.s3nomi-kit` or setup token.
+            profile_loaded = LoadedCredentialsFile {
+                endpoint: None,
+                region: None,
+                tenant: None,
+                bucket: None,
+                access_key: None,
+                secret_key: None,
+                passphrase: None,
+                vault_key: cred_file.vault_key,
+                prederived_master_key: cred_file.prederived_master_key,
+                path_mode: cred_file.path_mode,
+            };
+        }
 
         let endpoint = args
             .endpoint
@@ -736,6 +1164,7 @@ impl ResolvedCliConfig {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             })
+            .or_else(|| profile_loaded.endpoint.clone())
             .or_else(|| cred_file.endpoint.clone())
             .unwrap_or_else(|| DEFAULT_ENDPOINT.to_string());
 
@@ -755,6 +1184,7 @@ impl ResolvedCliConfig {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             })
+            .or_else(|| profile_loaded.region.clone())
             .or_else(|| cred_file.region.clone())
             .unwrap_or_else(|| DEFAULT_REGION.to_string());
 
@@ -770,6 +1200,7 @@ impl ResolvedCliConfig {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             })
+            .or_else(|| profile_loaded.tenant.clone())
             .or_else(|| cred_file.tenant.clone())
             .unwrap_or_default();
         if !tenant.is_empty() {
@@ -786,6 +1217,13 @@ impl ResolvedCliConfig {
                 std::env::var("S3NOMI_BUCKET")
                     .ok()
                     .map(|s| normalize_bucket_name(&s).to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                profile_loaded
+                    .bucket
+                    .as_deref()
+                    .map(|s| normalize_bucket_name(s).to_string())
                     .filter(|s| !s.is_empty())
             })
             .or_else(|| {
@@ -812,10 +1250,9 @@ impl ResolvedCliConfig {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             })
+            .or_else(|| profile_loaded.access_key.clone())
             .or_else(|| cred_file.access_key.clone())
             .unwrap_or_default();
-
-        let stdin_secrets = read_stdin_secrets(args.secret_key_stdin, args.passphrase_stdin)?;
 
         let mut secret_key = Zeroizing::new(String::new());
         if let Some(sk) = stdin_secrets.secret_key {
@@ -834,6 +1271,8 @@ impl ResolvedCliConfig {
             })?;
         } else if let Some(sk) = env_var_zeroizing("S3NOMI_SECRET_KEY") {
             secret_key = sk;
+        } else if let Some(ref sk) = profile_loaded.secret_key {
+            secret_key = Zeroizing::new(sk.clone());
         } else if let Some(ref sk) = cred_file.secret_key {
             secret_key = Zeroizing::new(sk.clone());
         } else if require_gateway_creds && std::io::stdin().is_terminal() {
@@ -842,7 +1281,7 @@ impl ResolvedCliConfig {
 
         if require_gateway_creds && (access_key.trim().is_empty() || secret_key.trim().is_empty()) {
             return Err(S3nomiError::auth_failed(
-                "S3 access key and secret key are required (pass --access-key / S3NOMI_ACCESS_KEY and --secret-key-env / S3NOMI_SECRET_KEY / --secret-key-stdin / --credentials-file)",
+                "S3 access key and secret key are required (pass --profile, --kit, --access-key / S3NOMI_ACCESS_KEY and --secret-key-env / S3NOMI_SECRET_KEY / --secret-key-stdin / --credentials-file)",
             ));
         }
 
@@ -869,38 +1308,63 @@ impl ResolvedCliConfig {
             passphrase = p;
         } else if let Some(ref p) = cred_file.passphrase {
             passphrase = Zeroizing::new(p.clone());
-        } else if require_passphrase && std::io::stdin().is_terminal() {
+        } else if require_passphrase
+            && profile_loaded.prederived_master_key.is_none()
+            && std::io::stdin().is_terminal()
+        {
             passphrase = prompt_secret_tty("Vault Passphrase: ")?;
         }
 
-        if require_passphrase && passphrase.trim().is_empty() {
+        if require_passphrase
+            && profile_loaded.prederived_master_key.is_none()
+            && passphrase.trim().is_empty()
+        {
             return Err(S3nomiError::missing_vault_key(
-                "Vault passphrase is required (pass S3NOMI_PASSPHRASE, --passphrase-env, --passphrase-file, --passphrase-stdin, or --credentials-file)",
+                "Vault key or passphrase is required (pass --profile, --kit, S3NOMI_PASSPHRASE, --passphrase-env, --passphrase-file, --passphrase-stdin, or --credentials-file)",
             ));
         }
 
-        let proxy_active = args
-            .proxy
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
+        let resolved_path_mode = args
+            .path_mode
+            .map(|pm| match pm {
+                PathModeArg::Siv => ProfilePathMode::Siv,
+                PathModeArg::Cleartext => ProfilePathMode::Cleartext,
+            })
+            .unwrap_or_else(|| {
+                profile_loaded
+                    .path_mode
+                    .unwrap_or(ProfilePathMode::Cleartext)
+            });
+
+        let proxy_active = args.proxy.as_deref().is_some_and(|s| !s.trim().is_empty())
             || std::env::var("S3NOMI_PROXY").is_ok_and(|s| !s.trim().is_empty());
 
-        Ok(Self {
-            endpoint,
-            region,
-            tenant,
-            default_bucket,
-            access_key,
-            secret_key: std::mem::take(&mut *secret_key),
-            passphrase: std::mem::take(&mut *passphrase),
-            proxy_active,
-            force_privacy_proxy_read: proxy_active && !args.allow_direct_udp_with_proxy,
-            allow_enterprise_os_roots: args.allow_enterprise_os_roots,
-            oob_seeds: args.oob_seed.clone(),
-        })
+        Ok((
+            Self {
+                endpoint,
+                region,
+                tenant,
+                default_bucket,
+                access_key,
+                secret_key: std::mem::take(&mut *secret_key),
+                passphrase: std::mem::take(&mut *passphrase),
+                prederived_master_key: profile_loaded.prederived_master_key,
+                keyless_vault_key: profile_loaded.vault_key,
+                path_mode: resolved_path_mode,
+                unlock_posture,
+                proxy_active,
+                force_privacy_proxy_read: proxy_active && !args.allow_direct_udp_with_proxy,
+                allow_enterprise_os_roots: args.allow_enterprise_os_roots,
+                oob_seeds: args.oob_seed.clone(),
+            },
+            local_profile_passphrase,
+        ))
     }
 
-    pub fn build_session(&mut self, bucket_override: Option<&str>) -> Result<S3nomiSession, S3nomiError> {
+    pub fn build_session(
+        &mut self,
+        bucket_override: Option<&str>,
+    ) -> Result<S3nomiSession, S3nomiError> {
         let bucket = bucket_override
             .map(normalize_bucket_name)
             .filter(|s| !s.is_empty())
@@ -926,10 +1390,19 @@ impl ResolvedCliConfig {
         if !self.oob_seeds.is_empty() {
             session.set_custom_oob_bootstrap_seeds(self.oob_seeds.clone())?;
         }
+        let mode_api: ObjectPathEncryptionMode = self.path_mode.into();
+        if let Some(mk) = self.prederived_master_key.take() {
+            let vk = self.keyless_vault_key.take();
+            session.install_cli_unlocked_material(mk, vk, mode_api, self.unlock_posture);
+        } else {
+            session.set_object_path_encryption_mode(mode_api);
+        }
         Ok(session)
     }
 
-    pub fn build_http_client(&self) -> Result<rust_lib_s3nomi_app::s3_client::S3HttpClient, S3nomiError> {
+    pub fn build_http_client(
+        &self,
+    ) -> Result<rust_lib_s3nomi_app::s3_client::S3HttpClient, S3nomiError> {
         validate_endpoint(&self.endpoint)?;
         let mut client = rust_lib_s3nomi_app::s3_client::S3HttpClient::new(
             self.endpoint.clone(),
@@ -1108,9 +1581,9 @@ pub fn parse_ttl_secs(raw: &str) -> Result<u64, S3nomiError> {
             "Invalid TTL duration '{trimmed}' (expected e.g. 24h, 7d, 3600s)"
         ))
     })?;
-    let secs = count.checked_mul(mult).ok_or_else(|| {
-        S3nomiError::internal(format!("TTL duration '{trimmed}' overflows u64"))
-    })?;
+    let secs = count
+        .checked_mul(mult)
+        .ok_or_else(|| S3nomiError::internal(format!("TTL duration '{trimmed}' overflows u64")))?;
     if secs == 0 {
         return Err(S3nomiError::internal("TTL duration must be > 0 seconds"));
     }

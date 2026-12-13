@@ -36,6 +36,29 @@ fn normalize_scope_key(scope: Option<&str>) -> &str {
 const DIAGNOSTIC_OOM_FALLBACK: &str = "[redacted:oom]";
 
 #[inline]
+fn is_already_redacted_marker(tail: &str) -> bool {
+    const MARKER: &str = "[REDACTED]";
+    if let Some(after) = tail.strip_prefix(MARKER) {
+        return after.is_empty()
+            || matches!(
+                after.as_bytes()[0],
+                b' ' | b'\t'
+                    | b'\r'
+                    | b'\n'
+                    | b'"'
+                    | b'\''
+                    | b','
+                    | b';'
+                    | b')'
+                    | b'}'
+                    | b']'
+                    | b'>'
+                    | b'&'
+            );
+    }
+    false
+}
+
 fn try_reserve_capacity(buf: &mut String, additional: usize) -> Result<(), ()> {
     buf.try_reserve(additional).map_err(|_| ())
 }
@@ -152,6 +175,16 @@ fn is_sensitive_field_name(raw_ident: &str) -> bool {
             | "kitortokenbytes"
             | "sealedprofilebytes"
             | "guardianshareinputs"
+            | "consumetoken"
+            | "pin4"
+            | "pairingcode"
+            | "code12"
+            | "mlkem768dk"
+            | "appmlkem768dk"
+            | "x25519sk"
+            | "appx25519sk"
+            | "receivedguardianshareb64"
+            | "receivedguardianmanifestb64"
     )
 }
 
@@ -217,7 +250,7 @@ fn redact_url_and_share_fragments(input: &str) -> Result<String, ()> {
                 frag_end += 1;
             }
             let frag = &input[frag_start..frag_end];
-            if !frag.is_empty() && frag != "[REDACTED]" {
+            if !frag.is_empty() && !is_already_redacted_marker(&input[frag_start..]) {
                 // Find start of enclosing non-delimiter token preceding `#`.
                 let mut tok_start = i;
                 while tok_start > 0 && !is_uri_delim(bytes[tok_start - 1]) {
@@ -426,9 +459,16 @@ fn redact_sensitive_key_values(input: &str) -> Result<String, ()> {
                         {
                             end += 1;
                         }
-                        try_push_str(&mut out, "[REDACTED]")?;
-                        last_copied = end;
-                        i = end;
+                        if is_already_redacted_marker(&input[cursor..]) {
+                            let next = cursor + "[REDACTED]".len();
+                            try_push_str(&mut out, &input[last_copied..next])?;
+                            last_copied = next;
+                            i = next;
+                        } else {
+                            try_push_str(&mut out, "[REDACTED]")?;
+                            last_copied = end;
+                            i = end;
+                        }
                         continue;
                     }
                 }
@@ -471,7 +511,7 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             {
                 end += 1;
             }
-            if end > cursor && &input[cursor..end] != "[REDACTED]" {
+            if end > cursor && !is_already_redacted_marker(&input[cursor..]) {
                 try_push_str(&mut out, &input[last_copied..cursor])?;
                 try_push_str(&mut out, "[REDACTED]")?;
                 last_copied = end;
@@ -522,10 +562,12 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             }
         }
 
-        // 4. Guardian QR share URIs (`S3NOMI://GUARDIAN/V1/<BASE32>`), keyless claim URIs
-        //    (`s3nomi://claim/v1/<token>`), and recovery-kit tokens (`s3nomi-kit-v1:<token>`).
+        // 4. Guardian QR share URIs (`S3NOMI://GUARDIAN/V1/<BASE32>` or `#`), keyless claim URIs
+        //    (`s3nomi://claim/v1#<token>` or `/`), and recovery-kit tokens (`s3nomi-kit-v1:<token>`).
         for uri_prefix in [
             b"s3nomi://guardian/v1/".as_slice(),
+            b"s3nomi://guardian/v1#".as_slice(),
+            b"s3nomi://claim/v1#".as_slice(),
             b"s3nomi://claim/v1/".as_slice(),
             b"s3nomi-kit-v1:".as_slice(),
         ] {
@@ -552,17 +594,59 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
                 {
                     end += 1;
                 }
-                if end > cursor && &input[cursor..end] != "[REDACTED]" {
+                if end > cursor && !is_already_redacted_marker(&input[cursor..]) {
                     try_push_str(&mut out, &input[last_copied..cursor])?;
                     try_push_str(&mut out, "[REDACTED]")?;
                     last_copied = end;
                     i = end;
-                    continue;
+                    break;
                 }
             }
         }
         if i < last_copied {
             continue;
+        }
+
+        // 5. 12-character `SLOT4-SAS4-PIN4` pairing codes (`XXXX-XXXX-XXXX` Crockford Base32).
+        if i + 14 <= bytes.len()
+            && bytes[i + 4] == b'-'
+            && bytes[i + 9] == b'-'
+            && (i == 0 || (!is_key_ident_char(bytes[i - 1]) && bytes[i - 1] != b'-'))
+            && (i + 14 == bytes.len()
+                || (!is_key_ident_char(bytes[i + 14]) && bytes[i + 14] != b'-'))
+        {
+            let segs_ok = [&bytes[i..i + 4], &bytes[i + 5..i + 9], &bytes[i + 10..i + 14]]
+                .into_iter()
+                .all(|seg| {
+                    seg.iter().all(|&b| {
+                        let up = b.to_ascii_uppercase();
+                        matches!(up, b'0'..=b'9' | b'A'..=b'H' | b'J' | b'K' | b'M' | b'N' | b'P'..=b'T' | b'V'..=b'Z')
+                    })
+                });
+            let all_upper = [
+                &bytes[i..i + 4],
+                &bytes[i + 5..i + 9],
+                &bytes[i + 10..i + 14],
+            ]
+            .into_iter()
+            .all(|seg| {
+                seg.iter()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+            });
+            let has_digit = [
+                &bytes[i..i + 4],
+                &bytes[i + 5..i + 9],
+                &bytes[i + 10..i + 14],
+            ]
+            .into_iter()
+            .any(|seg| seg.iter().any(u8::is_ascii_digit));
+            if segs_ok && (all_upper || has_digit) {
+                try_push_str(&mut out, &input[last_copied..i])?;
+                try_push_str(&mut out, "[REDACTED_PAIRING_CODE]")?;
+                last_copied = i + 14;
+                i += 14;
+                continue;
+            }
         }
 
         i += 1;
@@ -1324,5 +1408,25 @@ mod tests {
             redact_diagnostic_text(scrubbed_bip39.clone()),
             scrubbed_bip39
         );
+
+        let pairing_diag = r#"POST /api/pair/consume failed: {"consume_token":"CTOK_LEAK_99","pin4":"T8X3","mlkem768_dk":"DK_LEAK","x25519_sk":"SK_X25519_LEAK"} code=K7M4-9R2W-T8X3 lower=k7m4-9r2w-t8x3 ok=well-kept-home uri=s3nomi://claim/v1#SECRET_CLAIM_FRAG"#;
+        let scrubbed_pair = redact_diagnostic_text(pairing_diag.to_string());
+        for leak in [
+            "CTOK_LEAK_99",
+            "T8X3",
+            "DK_LEAK",
+            "SK_X25519_LEAK",
+            "K7M4-9R2W-T8X3",
+            "k7m4-9r2w-t8x3",
+            "SECRET_CLAIM_FRAG",
+        ] {
+            assert!(
+                !scrubbed_pair.contains(leak),
+                "pairing secret {leak:?} leaked in: {scrubbed_pair}"
+            );
+        }
+        assert!(scrubbed_pair.contains("[REDACTED_PAIRING_CODE]"));
+        assert!(scrubbed_pair.contains("ok=well-kept-home"));
+        assert_eq!(redact_diagnostic_text(scrubbed_pair.clone()), scrubbed_pair);
     }
 }

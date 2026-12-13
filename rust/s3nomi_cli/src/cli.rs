@@ -19,6 +19,12 @@ pub struct Cli {
     pub command: Commands,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathModeArg {
+    Siv,
+    Cleartext,
+}
+
 #[derive(Args, Debug, Clone)]
 pub struct GlobalArgs {
     /// S3nomi gateway endpoint URL (env: S3NOMI_ENDPOINT)
@@ -49,9 +55,33 @@ pub struct GlobalArgs {
     #[arg(long, global = true)]
     pub secret_key_stdin: bool,
 
-    /// Path to JSON or KEY=VALUE credentials file (opened with O_NOFOLLOW)
+    /// Path to JSON, KEY=VALUE, or recovery kit credentials file (opened with O_NOFOLLOW)
     #[arg(long, global = true, value_name = "PATH")]
     pub credentials_file: Option<PathBuf>,
+
+    /// Path to sealed .s3nomi-profile.v3 file (unlocked via --local-passphrase-* / S3NOMI_LOCAL_PASSPHRASE)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub profile: Option<PathBuf>,
+
+    /// Environment variable name holding Local Unlock Passphrase for --profile (default fallback: S3NOMI_LOCAL_PASSPHRASE)
+    #[arg(long, global = true, value_name = "VAR_NAME")]
+    pub local_passphrase_env: Option<String>,
+
+    /// Path to file containing Local Unlock Passphrase for --profile (opened with O_NOFOLLOW; trailing newline stripped only)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub local_passphrase_file: Option<PathBuf>,
+
+    /// Read Local Unlock Passphrase for --profile from stdin (verbatim except trailing newline)
+    #[arg(long, global = true)]
+    pub local_passphrase_stdin: bool,
+
+    /// Path to .s3nomi-kit JSON, s3nomi-kit-v1: token, or s3nomi://claim/v1# URI file (opened with O_NOFOLLOW)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub kit: Option<PathBuf>,
+
+    /// Object path obfuscation mode (siv | cleartext); overrides profile/kit default
+    #[arg(long, global = true, value_enum, value_name = "MODE")]
+    pub path_mode: Option<PathModeArg>,
 
     /// Environment variable name holding the vault passphrase (default fallback: S3NOMI_PASSPHRASE)
     #[arg(long, global = true, value_name = "VAR_NAME")]
@@ -330,6 +360,87 @@ pub enum Commands {
         #[command(subcommand)]
         action: GuardianCommands,
     },
+
+    /// Claim and unlock a vault from .s3nomi-kit, s3nomi-kit-v1: token, claim QR URI/SVG, or 24-word BIP-39 phrase
+    Claim {
+        /// Path to kit/token/QR/SVG file, inline setup token/URI, or '-' to read from stdin
+        #[arg(long, value_name = "PATH_OR_STDIN")]
+        input: Option<String>,
+        /// Read 24-word English BIP-39 recovery phrase from stdin (requires --endpoint, --tenant, --bucket, --access-key, --secret-key-*)
+        #[arg(long)]
+        bip39_stdin: bool,
+        /// Atomically seal the unlocked vault into a .s3nomi-profile.v3 file (0600)
+        #[arg(long, value_name = "OUT_PATH")]
+        seal_profile: Option<PathBuf>,
+        /// Export Complete Recovery Kit (.s3nomi-kit, 0600) — required to unlock uploads on "m":"conn" kits
+        #[arg(long, value_name = "OUT_PATH")]
+        export_complete_kit: Option<PathBuf>,
+        /// Validate and install key material offline without contacting gateway / verifying canary
+        #[arg(long)]
+        offline: bool,
+        /// Allow lower-entropy tablet PIN (>= 6 chars) when sealing --seal-profile
+        #[arg(long)]
+        allow_low_entropy_pin: bool,
+        /// Overwrite existing --seal-profile or --export-complete-kit files
+        #[arg(long)]
+        overwrite: bool,
+    },
+
+    /// Receive or send kits/shares over SLOT4-SAS4-PIN4 hybrid X-Wing pairing relay
+    Pair {
+        /// Pairing relay origin URL (default: https://s3nomi.net)
+        #[arg(long, value_name = "URL")]
+        site_origin: Option<String>,
+        /// Poll timeout in seconds in receiver mode (default: 120)
+        #[arg(long, default_value_t = 120, value_name = "SECS")]
+        timeout_secs: u64,
+        /// Poll interval in milliseconds in receiver mode (default: 1500)
+        #[arg(long, default_value_t = 1500, value_name = "MS")]
+        poll_interval_ms: u64,
+        /// Atomically seal received kit into a .s3nomi-profile.v3 file (0600) in receiver mode
+        #[arg(long, value_name = "OUT_PATH")]
+        seal_profile: Option<PathBuf>,
+        /// Export Complete Recovery Kit (.s3nomi-kit, 0600) when receiver receives a "m":"conn" setup kit
+        #[arg(long, value_name = "OUT_PATH")]
+        export_complete_kit: Option<PathBuf>,
+        /// Skip live gateway / canary check in receiver mode
+        #[arg(long)]
+        offline: bool,
+        /// Allow lower-entropy tablet PIN (>= 6 chars) when sealing --seal-profile
+        #[arg(long)]
+        allow_low_entropy_pin: bool,
+        /// Overwrite existing --seal-profile or --export-complete-kit files
+        #[arg(long)]
+        overwrite: bool,
+        /// Sender mode: 12-char SLOT4-SAS4-PIN4 pairing code (e.g. K7M4-9R2W-T8X3)
+        #[arg(long, value_name = "CODE", requires = "send_kit")]
+        send_code: Option<String>,
+        /// Sender mode: path to kit/token/QR or guardian_share envelope file to seal to --send-code
+        #[arg(long, value_name = "PATH", requires = "send_code")]
+        send_kit: Option<PathBuf>,
+    },
+
+    /// Rotate S3 access/secret keys offline (--kit) or live via /account/rotate-key while preserving vault key
+    Rotate {
+        /// Site origin URL for live POST <origin>/account/rotate-key (default: https://s3nomi.net)
+        #[arg(long, value_name = "URL")]
+        site_origin: Option<String>,
+        /// Language code sent to POST /account/rotate-key (default: en)
+        #[arg(long, default_value = "en", value_name = "LANG")]
+        lang: String,
+        /// Save rotated Complete Recovery Kit (if keyless) to path (0600)
+        #[arg(long, value_name = "OUT_PATH")]
+        save_kit: Option<PathBuf>,
+        /// Skip live S3 gateway canary verification after applying offline rotation kit
+        #[arg(long)]
+        offline: bool,
+        /// Allow lower-entropy tablet PIN when atomically re-sealing --profile
+        #[arg(long)]
+        allow_low_entropy_pin: bool,
+        /// Overwrite --save-kit if present
+        #[arg(long)]
+        overwrite: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -424,12 +535,6 @@ pub enum ShareCommands {
     Revoke { share_id: String },
 }
 
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GuardianPathModeArg {
-    Siv,
-    Cleartext,
-}
-
 #[derive(Subcommand, Debug)]
 pub enum GuardianCommands {
     /// Mint a T-of-N S3G\x01 Guardian share set, printable 21:1 SVG fridge sheet, and optional K_rec-sealed manifest kits
@@ -440,9 +545,6 @@ pub enum GuardianCommands {
         /// Path to file containing 256-bit vault key (opened with O_NOFOLLOW; 64 hex or 43 base64url chars)
         #[arg(long, value_name = "PATH")]
         vault_key_file: Option<PathBuf>,
-        /// Vault path obfuscation mode recorded in the sealed claim (siv | cleartext)
-        #[arg(long, value_enum, default_value_t = GuardianPathModeArg::Siv)]
-        path_mode: GuardianPathModeArg,
         /// Minimum distinct shares required to reconstruct K_rec (2 <= threshold <= total <= 5)
         #[arg(long, default_value_t = 2)]
         threshold: u8,

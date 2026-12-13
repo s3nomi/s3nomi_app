@@ -815,3 +815,1607 @@ fn test_33_1_read_verified_local_secret_file_bounds_and_symlink_rejection() {
         assert_eq!(sym_err.code, S3nomiErrorCode::FilesystemSecurity);
     }
 }
+
+#[test]
+fn test_vault_path_mode_defaults_encode_sync_and_encrypted_siv_end_to_end() {
+    let dir = TempTestDir::new("s3nomi_siv_e2e");
+    let srv = TestS3Server::start_permissive();
+    let tenant = "siv-e2e-tenant";
+    let bucket = "siv-e2e-bucket";
+    srv.with_store(|st| {
+        st.buckets.insert(bucket.to_string());
+    });
+
+    // 1. Default initialization contract:
+    //    - empty passphrase -> EncryptedSiv
+    //    - non-empty passphrase -> Cleartext unless explicitly overridden
+    let empty_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    assert_eq!(
+        empty_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    assert_eq!(
+        empty_sess
+            .encode_wire_object_key("docs/tax.pdf".to_string(), Some(bucket.to_string()))
+            .expect_err("encode_wire_object_key must fail without Argon2id when key uncached")
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+
+    let pw_sess = S3nomiSession::new(ConnectionConfig {
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_PW".to_string(),
+        secret_key: "SK_PW".to_string(),
+        passphrase: "ManualPassphrase!2026".to_string(),
+    });
+    assert_eq!(
+        pw_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::Cleartext
+    );
+    assert!(!pw_sess.has_cached_vault_key());
+    assert_eq!(
+        pw_sess
+            .encode_wire_object_key("/docs/tax.pdf".to_string(), Some(bucket.to_string()))
+            .unwrap(),
+        "docs/tax.pdf"
+    );
+    pw_sess.set_object_path_encryption_mode(ObjectPathEncryptionMode::EncryptedSiv);
+    assert_eq!(
+        pw_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+
+    // 2. Claim a Keyless vault in EncryptedSiv mode (`pm: "siv"`).
+    let vk = [0x63u8; 32];
+    let mk = derive_master_key_from_vault_key(&vk, tenant).unwrap();
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_SIV".to_string(),
+        secret_key: "SK_SIV_SECRET".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let summary = sess
+        .import_kit_or_token_from_bytes(
+            kit.to_canonical_json_bytes().unwrap().to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("import SIV claim kit");
+    assert_eq!(summary.path_mode, KeylessPathMode::Siv);
+    assert_eq!(
+        sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    sess.verify_and_connect().expect("verify_and_connect SIV");
+
+    // 3. Upload small object (`docs/2026/tax_return.pdf`) & standalone shareable (`photos/vacation.jpg`)
+    //    + streaming upload (`big/video.bin`) via `begin_streaming_upload`.
+    let tax_bytes = b"confidential-tax-return-2026".to_vec();
+    let tax_wire = sess
+        .encode_wire_object_key("docs/2026/tax_return.pdf".to_string(), None)
+        .unwrap();
+    assert_ne!(tax_wire, "docs/2026/tax_return.pdf");
+    assert!(!tax_wire.contains("docs"));
+    assert!(!tax_wire.contains("tax_return"));
+    assert_eq!(tax_wire.matches('/').count(), 2);
+    assert_eq!(
+        tax_wire,
+        crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, "docs/2026/tax_return.pdf").unwrap()
+    );
+
+    let tax_meta = sess
+        .upload_object("docs/2026/tax_return.pdf".to_string(), tax_bytes.clone())
+        .expect("upload tax_return.pdf in SIV");
+    assert_eq!(tax_meta.key, "docs/2026/tax_return.pdf");
+
+    // Standalone object for 35.3 Share Link testing (committed autonomi:// datamap in MockS3Store).
+    let vacation_plain = b"vacation-jpeg-payload-siv-share-test".to_vec();
+    let vac_meta = sess
+        .upload_object_with_options(
+            "photos/vacation.jpg".to_string(),
+            vacation_plain.clone(),
+            true,
+            true,
+            None,
+        )
+        .expect("upload standalone vacation.jpg in SIV");
+    assert_eq!(vac_meta.key, "photos/vacation.jpg");
+    let vac_wire =
+        crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, "photos/vacation.jpg").unwrap();
+    let sample_dm = {
+        let h0 = "11".repeat(32);
+        let h1 = "22".repeat(32);
+        format!(
+            "autonomi://{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{h0}\",\"src_hash\":\"{h1}\",\"src_size\":1024}}],\"child\":null}}"
+        )
+    };
+    srv.with_store(|st| {
+        // Store SIV wire keys ONLY on gateway (zero plaintext keys for SIV objects!).
+        assert!(!st
+            .objects
+            .contains_key(&(bucket.to_string(), "docs/2026/tax_return.pdf".to_string())));
+        assert!(st
+            .objects
+            .contains_key(&(bucket.to_string(), tax_wire.clone())));
+        assert!(st
+            .objects
+            .contains_key(&(bucket.to_string(), vac_wire.clone())));
+        let vac_obj = st
+            .objects
+            .get_mut(&(bucket.to_string(), vac_wire.clone()))
+            .unwrap();
+        vac_obj.standalone = true;
+        vac_obj.datamap = sample_dm.clone();
+        vac_obj.batch_offset = 0;
+        vac_obj.file_length = vac_obj.bytes.len() as u64;
+    });
+
+    // Multi-part streaming upload & streaming download under SIV + 38.1 s3n-bind verification.
+    let stream_plain = b"streaming-upload-siv-contents-2026".to_vec();
+    let stream_wire =
+        crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, "docs/2026/stream.bin").unwrap();
+    let up_sess = sess
+        .begin_streaming_upload(
+            "docs/2026/stream.bin".to_string(),
+            stream_plain.len() as u64,
+            false,
+            None,
+        )
+        .expect("begin_streaming_upload SIV");
+    let stream_meta = sess
+        .upload_streaming_chunk(&up_sess, stream_plain.clone(), true)
+        .expect("upload_streaming_chunk SIV")
+        .expect("completed stream meta");
+    assert_eq!(stream_meta.key, "docs/2026/stream.bin");
+    assert!(stream_meta.s3n_bind.is_some());
+
+    // Clear catalog & re-sync via `sync_from_gateway` AND `GatewayListSource` with prefix -> verify logical keys!
+    sess.forget_credentials();
+    sess.import_kit_or_token_from_bytes(
+        kit.to_canonical_json_bytes().unwrap().to_vec(),
+        VaultUnlockPosture::ColdKitOrGuardian,
+    )
+    .unwrap();
+    sess.verify_and_connect().unwrap();
+    let synced_count = sess.sync_from_gateway().expect("sync_from_gateway SIV");
+    assert_eq!(synced_count, 3);
+    let listed_keys: Vec<String> = sess.list_objects().into_iter().map(|o| o.key).collect();
+    assert!(listed_keys.contains(&"docs/2026/tax_return.pdf".to_string()));
+    assert!(listed_keys.contains(&"docs/2026/stream.bin".to_string()));
+    assert!(listed_keys.contains(&"photos/vacation.jpg".to_string()));
+
+    // GatewayListSource prefix listing sends encrypted SIV prefix & yields logical keys.
+    let src = sess.object_stream_source();
+    let mut prefix_items = Vec::new();
+    crate::api::client::transfers::for_each_gateway_object_page_with_prefix(
+        &src,
+        Some("docs/2026/"),
+        |page| {
+            prefix_items.extend(page);
+            Ok(())
+        },
+    )
+    .expect("prefix stream source SIV");
+    assert_eq!(prefix_items.len(), 2);
+    assert!(prefix_items.iter().all(|o| o.key.starts_with("docs/2026/")));
+    let expected_wire_prefix =
+        crate::crypto_v3::encrypt_siv_listing_prefix(&mk, bucket, "docs/2026/").unwrap();
+    let expected_pct_prefix = expected_wire_prefix.replace('/', "%2F");
+    assert!(
+        srv.recorded_requests().iter().any(|r| {
+            r.method == "GET" && r.query_param("prefix") == Some(expected_pct_prefix.as_str())
+        }),
+        "ListObjectsV2 must query encrypted SIV prefix"
+    );
+
+    // Download via payload, path, AND streaming download (verifying s3n-bind in SIV!).
+    assert_eq!(
+        sess.download_object_to_payload("docs/2026/tax_return.pdf".to_string())
+            .expect("payload download SIV")
+            .get_data(),
+        tax_bytes.as_slice()
+    );
+    let dl_path = dir.path().join("tax_return.pdf");
+    sess.download_object_to_path(
+        "docs/2026/tax_return.pdf".to_string(),
+        dl_path.to_string_lossy().to_string(),
+        false,
+    )
+    .expect("path download SIV");
+    assert_eq!(std::fs::read(&dl_path).unwrap(), tax_bytes);
+
+    let stream_dl = sess
+        .begin_streaming_download("docs/2026/stream.bin".to_string(), None)
+        .expect("begin_streaming_download SIV");
+    let mut reassembled = Vec::new();
+    while let Some(chunk) = sess.read_next_streaming_download_chunk(&stream_dl).unwrap() {
+        reassembled.extend(chunk);
+    }
+    assert_eq!(reassembled, stream_plain);
+    assert!(srv.with_store(|st| st
+        .objects
+        .contains_key(&(bucket.to_string(), stream_wire.clone()))));
+
+    // 4. 35.3 Share Link on SIV standalone object: gateway sees wire key, S3S\x01 capsule carries decrypted filename!
+    let minted = sess
+        .create_object_share_link(
+            "photos/vacation.jpg".to_string(),
+            None,
+            true,
+            Some(3600),
+            None,
+            false,
+            Some("https://share.s3nomi.example".to_string()),
+        )
+        .expect("create_object_share_link SIV");
+    assert_eq!(minted.key, "photos/vacation.jpg");
+    assert_eq!(minted.display_filename.as_deref(), Some("vacation.jpg"));
+    let stored_share_key = srv.with_store(|st| {
+        st.shares
+            .get(&minted.share_id)
+            .expect("share stored")
+            .key
+            .clone()
+    });
+    assert_eq!(
+        stored_share_key, vac_wire,
+        "gateway share record must store SIV wire key, never logical key"
+    );
+    let listed_shares = sess
+        .list_object_share_links(Some("photos/vacation.jpg".to_string()), None)
+        .expect("list_object_share_links SIV");
+    assert_eq!(listed_shares.len(), 1);
+    assert_eq!(listed_shares[0].key, "photos/vacation.jpg");
+
+    // 5. Manifest export (SealedV3 + PlainNdjson) & offline mount in SIV mode.
+    srv.with_store(|st| {
+        if let Some(tax_obj) = st.objects.get_mut(&(bucket.to_string(), tax_wire.clone())) {
+            tax_obj.datamap = sample_dm.clone();
+            tax_obj.batch_offset = 0;
+            tax_obj.file_length = tax_obj.bytes.len() as u64;
+        }
+    });
+    let sealed_export = sess
+        .export_bucket_recovery_manifest_to_bytes(RecoveryManifestExportFormat::SealedV3, None)
+        .expect("export SealedV3 SIV");
+    assert!(sealed_export.archive_bytes.starts_with(&ENVELOPE_MAGIC_V3));
+    let ndjson_export = sess
+        .export_bucket_recovery_manifest_to_bytes(RecoveryManifestExportFormat::PlainNdjson, None)
+        .expect("export PlainNdjson SIV");
+    let ndjson_text = String::from_utf8_lossy(&ndjson_export.archive_bytes);
+    assert!(
+        !ndjson_text.contains("tax_return.pdf") && !ndjson_text.contains("vacation.jpg"),
+        "PlainNdjson must keep SIV wire keys encrypted on disk: {ndjson_text}"
+    );
+    for rec_bytes in [
+        sealed_export.archive_bytes.clone(),
+        ndjson_export.archive_bytes.clone(),
+    ] {
+        let mut mat = OfflineRecoveryKeyMaterial::default();
+        mat.kit_or_token_bytes = kit.to_setup_token().unwrap().as_bytes().to_vec();
+        let rec_sess = S3nomiSession::new(ConnectionConfig::default_config());
+        let sum = rec_sess
+            .mount_offline_manifest_recovery_with_material_from_bytes(
+                rec_bytes,
+                bucket.to_string(),
+                String::new(),
+                mat,
+                false,
+            )
+            .expect("mount SIV offline manifest");
+        assert_eq!(sum.object_count, 2);
+        let rec_keys: Vec<String> = rec_sess.list_objects().into_iter().map(|o| o.key).collect();
+        assert!(rec_keys.contains(&"docs/2026/tax_return.pdf".to_string()));
+        assert!(rec_keys.contains(&"photos/vacation.jpg".to_string()));
+    }
+
+    // 6. Mixed-bucket external cleartext fallback: external uploader uploads a cleartext key
+    //    encrypted with the vault master key; session syncs, downloads, AND on overwrite upgrades to SIV.
+    let ext_plain = b"external-cleartext-writer-payload".to_vec();
+    let mut ext_wire = ext_plain.clone();
+    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut ext_wire, mk).unwrap();
+    let mut ext_hdr = [0u8; crate::crypto_v3::ENVELOPE_HEADER_LEN];
+    ext_hdr.copy_from_slice(&ext_wire[..crate::crypto_v3::ENVELOPE_HEADER_LEN]);
+    let ext_bind = crate::crypto_v3::derive_object_path_bind_tag_hex(
+        &mk,
+        bucket,
+        "external/legacy.txt",
+        &ext_hdr,
+    );
+    srv.with_store(|st| {
+        let mut obj = StoredMockObject::new("external/legacy.txt", ext_wire, "spooled");
+        obj.s3n_bind = Some(ext_bind);
+        st.objects
+            .insert((bucket.to_string(), "external/legacy.txt".to_string()), obj);
+    });
+    sess.sync_from_gateway().expect("sync mixed bucket");
+    assert_eq!(
+        sess.download_object_to_payload("external/legacy.txt".to_string())
+            .expect("download external cleartext key inside SIV session")
+            .get_data(),
+        ext_plain.as_slice()
+    );
+    sess.upload_object(
+        "external/legacy.txt".to_string(),
+        b"re-uploaded-now-siv".to_vec(),
+    )
+    .expect("overwrite external cleartext key uploads under SIV");
+    let new_ext_wire =
+        crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, "external/legacy.txt").unwrap();
+    assert!(srv.with_store(|st| st.objects.contains_key(&(bucket.to_string(), new_ext_wire))));
+
+    // 7. Folder delete in SIV deletes only encrypted children under `docs/2026/` while preserving `photos/vacation.jpg`.
+    let del_res = sess
+        .delete_folder("docs/2026/".to_string())
+        .expect("delete_folder SIV");
+    assert_eq!(del_res, 2);
+    srv.with_store(|st| {
+        assert!(!st.objects.contains_key(&(bucket.to_string(), tax_wire)));
+        assert!(!st.objects.contains_key(&(bucket.to_string(), stream_wire)));
+        assert!(st.objects.contains_key(&(bucket.to_string(), vac_wire)));
+    });
+}
+
+#[test]
+fn test_pairing_relay_handle_qr_svg_visual_fingerprint_and_site_rotation() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    type SealedRelayEnvelope = (String, String, String);
+    type RelaySlotEntry = (String, String, String, Option<SealedRelayEnvelope>);
+
+    #[derive(Default)]
+    struct RelayState {
+        next_idx: usize,
+        slots: std::collections::HashMap<String, RelaySlotEntry>,
+        consume_202_first: bool,
+        polled_202_once: bool,
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock relay");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().unwrap();
+    let relay_origin = format!("http://{addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let state = Arc::new(Mutex::new(RelayState {
+        consume_202_first: true,
+        ..RelayState::default()
+    }));
+    let state_bg = Arc::clone(&state);
+
+    let relay_handle = thread::spawn(move || {
+        let slot_ids = ["K7M4", "P8N3", "R9Q2", "W4X7"];
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("/");
+                    let mut content_len = 0usize;
+                    let mut headers = std::collections::HashMap::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let t = line.trim_end_matches(['\r', '\n']);
+                        if t.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = t.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                        }
+                    }
+                    let mut body = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body);
+                    }
+                    let mut st = state_bg.lock().unwrap();
+                    let (code, status_txt, resp_body) =
+                        if method == "POST" && target == "/api/pair/init" {
+                            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            let idx = st.next_idx;
+                            st.next_idx += 1;
+                            let sid = slot_ids[idx % slot_ids.len()].to_string();
+                            let tok = format!("tok_{idx}");
+                            st.slots.insert(
+                                sid.clone(),
+                                (
+                                    tok.clone(),
+                                    req["app_x25519_pk"].as_str().unwrap().to_string(),
+                                    req["app_mlkem768_ek"].as_str().unwrap().to_string(),
+                                    None,
+                                ),
+                            );
+                            (
+                                200,
+                                "OK",
+                                serde_json::json!({
+                                    "slot_id": sid,
+                                    "consume_token": tok,
+                                    "expires_in": 120,
+                                })
+                                .to_string(),
+                            )
+                        } else if method == "GET" && target.starts_with("/api/pair/lookup?slot=") {
+                            let sid = target.trim_start_matches("/api/pair/lookup?slot=");
+                            if let Some((_tok, pk, ek, _)) = st.slots.get(sid) {
+                                (
+                                    200,
+                                    "OK",
+                                    serde_json::json!({
+                                        "slot_id": sid,
+                                        "app_x25519_pk": pk,
+                                        "app_mlkem768_ek": ek,
+                                    })
+                                    .to_string(),
+                                )
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/api/pair/seal" {
+                            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            let sid = req["slot_id"].as_str().unwrap();
+                            if let Some(entry) = st.slots.get_mut(sid) {
+                                entry.3 = Some((
+                                    req["sender_x25519_pk"].as_str().unwrap().to_string(),
+                                    req["mlkem768_ct"].as_str().unwrap().to_string(),
+                                    req["ciphertext"].as_str().unwrap().to_string(),
+                                ));
+                                (200, "OK", r#"{"ok":true}"#.to_string())
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/api/pair/consume" {
+                            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            let sid = req["slot_id"].as_str().unwrap();
+                            if st.consume_202_first && !st.polled_202_once {
+                                st.polled_202_once = true;
+                                (202, "Accepted", r#"{"status":"pending"}"#.to_string())
+                            } else if let Some(entry) = st.slots.get_mut(sid) {
+                                if let Some((spk, ct, ciph)) = entry.3.take() {
+                                    (
+                                        200,
+                                        "OK",
+                                        serde_json::json!({
+                                            "sender_x25519_pk": spk,
+                                            "mlkem768_ct": ct,
+                                            "ciphertext": ciph,
+                                        })
+                                        .to_string(),
+                                    )
+                                } else {
+                                    (202, "Accepted", r#"{"status":"pending"}"#.to_string())
+                                }
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/account/rotate-key" {
+                            (
+                                200,
+                                "OK",
+                                serde_json::json!({
+                                    "tenant_id": "pair-tenant",
+                                    "bucket": "",
+                                    "access_key": "AKIA_SITE_ROT_9",
+                                    "secret_key": "SK_SITE_ROT_999",
+                                    "endpoint_url": "https://s3.s3nomi.example",
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (404, "Not Found", "{}".to_string())
+                        };
+                    let hdr = format!(
+                        "HTTP/1.1 {code} {status_txt}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(resp_body.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // Build sender claim session & QR SVG.
+    let vk = [0x88u8; 32];
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: "pair-tenant".to_string(),
+        bucket: "pair-bucket".to_string(),
+        access_key: "AKIA_ORIG_1".to_string(),
+        secret_key: "SK_ORIG_1".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let sender = S3nomiSession::new(ConnectionConfig::default_config());
+    sender
+        .import_kit_or_token_from_bytes(
+            claim_kit.to_canonical_json_bytes().unwrap().to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .unwrap();
+
+    // 1. Visual fingerprint + single-<path> WCAG AAA SVG QR -> import_claim_qr_payload roundtrip.
+    let sender_fp = sender
+        .visual_vault_and_build_fingerprint()
+        .expect("visual_vault_and_build_fingerprint on unlocked session");
+    assert_eq!(sender_fp.split('-').count(), 3);
+    assert!(S3nomiSession::new(ConnectionConfig::default_config())
+        .visual_vault_and_build_fingerprint()
+        .is_none());
+
+    let svg = sender
+        .render_active_claim_qr_svg()
+        .expect("render_active_claim_qr_svg");
+    assert!(
+        svg.contains("<svg")
+            && svg.contains("fill=\"#000000\"")
+            && svg.contains("fill=\"#ffffff\"")
+    );
+    let qr_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let qr_sum = qr_sess
+        .import_claim_qr_payload(svg, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("import_claim_qr_payload from rendered single-<path> SVG");
+    assert_eq!(qr_sum.tenant, "pair-tenant");
+    assert_eq!(
+        qr_sess.visual_vault_and_build_fingerprint().as_deref(),
+        Some(sender_fp.as_str())
+    );
+
+    // 2. SLOT4-SAS4-PIN4 pairing for "claim" (with 202 pending -> 200 consume).
+    let receiver = S3nomiSession::new(ConnectionConfig::default_config());
+    let (handle_claim, info_claim) = receiver
+        .start_pairing_code_session(Some(relay_origin.clone()))
+        .expect("start_pairing_code_session claim");
+    assert_eq!(info_claim.expires_in_secs, 120);
+    let dbg_handle = format!("{handle_claim:?}");
+    assert!(!dbg_handle.contains(&info_claim.formatted_code));
+    assert!(dbg_handle.contains("***REDACTED***"));
+    assert!(receiver
+        .poll_and_apply_pairing_code(&handle_claim, VaultUnlockPosture::SealedLocalProfile)
+        .expect("202 poll")
+        .is_none());
+
+    sender
+        .seal_payload_to_remote_pairing_code(
+            Some(relay_origin.clone()),
+            info_claim.formatted_code.clone(),
+            claim_kit.to_canonical_json_bytes().unwrap().to_vec(),
+        )
+        .expect("seal claim kit to pairing code");
+    let outcome_claim = receiver
+        .poll_and_apply_pairing_code(&handle_claim, VaultUnlockPosture::SealedLocalProfile)
+        .expect("consume claim")
+        .expect("Some outcome");
+    assert!(!outcome_claim.reseal_profile_recommended);
+    assert_eq!(
+        outcome_claim.unlocked_profile.as_ref().unwrap().access_key,
+        "AKIA_ORIG_1"
+    );
+    assert_eq!(
+        receiver.visual_vault_and_build_fingerprint().as_deref(),
+        Some(sender_fp.as_str())
+    );
+
+    // 3. SLOT4-SAS4-PIN4 "rotate" on SealedLocalProfile sets reseal_profile_recommended=true & preserves bucket/vk.
+    receiver.apply_gateway_snapshot(crate::api::client::session::GatewaySnapshot {
+        buckets: vec![
+            "pair-bucket".to_string(),
+            "active-rotated-bucket".to_string(),
+        ],
+        ..Default::default()
+    });
+    assert!(receiver.select_bucket("active-rotated-bucket".to_string()));
+    let (handle_rot, info_rot) = receiver
+        .start_pairing_code_session(Some(relay_origin.clone()))
+        .unwrap();
+    let rot_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Rotate,
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: "pair-tenant".to_string(),
+        bucket: String::new(),
+        access_key: "AKIA_PAIR_ROT_2".to_string(),
+        secret_key: "SK_PAIR_ROT_2".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Cleartext,
+    };
+    sender
+        .seal_payload_to_remote_pairing_code(
+            Some(relay_origin.clone()),
+            info_rot.formatted_code.clone(),
+            rot_kit.to_canonical_json_bytes().unwrap().to_vec(),
+        )
+        .unwrap();
+    let outcome_rot = receiver
+        .poll_and_apply_pairing_code(&handle_rot, VaultUnlockPosture::ColdKitOrGuardian)
+        .unwrap()
+        .unwrap();
+    assert!(
+        outcome_rot.reseal_profile_recommended,
+        "rotate on SealedLocalProfile must recommend resealing local profile"
+    );
+    assert_eq!(
+        outcome_rot.unlocked_profile.as_ref().unwrap().bucket,
+        "active-rotated-bucket"
+    );
+    assert_eq!(
+        outcome_rot.unlocked_profile.as_ref().unwrap().path_mode,
+        KeylessPathMode::Siv,
+        "credential rotation must preserve vault's active path_mode"
+    );
+
+    // 4. rotate_s3_credentials_via_site calls POST /account/rotate-key and preserves derived_key & Cleartext/Siv mode.
+    let site_rot = receiver
+        .rotate_s3_credentials_via_site(Some(relay_origin.clone()), Some("en".to_string()))
+        .expect("rotate_s3_credentials_via_site");
+    assert_eq!(site_rot.access_key, "AKIA_SITE_ROT_9");
+    assert_eq!(receiver.get_config().secret_key, "SK_SITE_ROT_999");
+    assert_eq!(receiver.current_bucket(), "active-rotated-bucket");
+
+    // 5. SLOT4-SAS4-PIN4 GuardianShare delivery stages in Rust ZeroizeOnDrop RAM & auto-unlocks at quorum.
+    let g_claim = GuardianClaimPayloadV1 {
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: "pair-tenant".to_string(),
+        bucket: "pair-bucket".to_string(),
+        access_key: "AKIA_G".to_string(),
+        secret_key: "SK_G".to_string(),
+        vault_key: derive_master_key_from_vault_key(&vk, "pair-tenant").unwrap(),
+        path_mode: GuardianPathMode::Siv,
+    };
+    let minted_g = mint_guardian_share_set(&g_claim, 2, 3).unwrap();
+    let expected_set_code = hex::encode(&minted_g.set_id[..2]).to_uppercase();
+    let mut sealed_man = b"guardian-manifest-payload".to_vec();
+    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut sealed_man, [0x22u8; 32]).unwrap();
+    let g_env_1 = crate::claim_pairing::ParsedClaimOrPairingPayloadV1::from_guardian_share(
+        &minted_g.shares[0],
+        Some(&sealed_man),
+    )
+    .unwrap();
+    let g_env_2 = crate::claim_pairing::ParsedClaimOrPairingPayloadV1::from_guardian_share(
+        &minted_g.shares[1],
+        None,
+    )
+    .unwrap();
+
+    let g_recv = S3nomiSession::new(ConnectionConfig::default_config());
+    assert!(g_recv.staged_guardian_quorum_progress().is_none());
+
+    let (handle_g1, info_g1) = g_recv
+        .start_pairing_code_session(Some(relay_origin.clone()))
+        .unwrap();
+    sender
+        .seal_payload_to_remote_pairing_code(
+            Some(relay_origin.clone()),
+            info_g1.formatted_code.clone(),
+            g_env_1.to_canonical_json_bytes().unwrap().to_vec(),
+        )
+        .unwrap();
+    let outcome_g1 = g_recv
+        .poll_and_apply_pairing_code(&handle_g1, VaultUnlockPosture::ColdKitOrGuardian)
+        .unwrap()
+        .unwrap();
+    assert!(outcome_g1.unlocked_profile.is_none());
+    assert!(!outcome_g1.reseal_profile_recommended);
+    assert!(!g_recv.has_vault_key());
+    let progress_1 = outcome_g1
+        .guardian_quorum_progress
+        .as_ref()
+        .expect("1-of-2 guardian quorum progress");
+    assert_eq!(progress_1.set_code, expected_set_code);
+    assert_eq!(progress_1.collected_shares, 1);
+    assert_eq!(progress_1.required_threshold, 2);
+    assert_eq!(progress_1.total_shares, 3);
+    assert!(progress_1.has_manifest_sidecar);
+    assert_eq!(
+        g_recv.staged_guardian_quorum_progress().as_ref(),
+        Some(progress_1)
+    );
+    let dbg_g1 = format!("{outcome_g1:?}");
+    assert!(!dbg_g1.contains("AKIA_G"));
+    assert!(!dbg_g1.contains("SK_G"));
+    assert!(!dbg_g1.contains("S3G"));
+
+    let (handle_g2, info_g2) = g_recv
+        .start_pairing_code_session(Some(relay_origin.clone()))
+        .unwrap();
+    sender
+        .seal_payload_to_remote_pairing_code(
+            Some(relay_origin.clone()),
+            info_g2.formatted_code.clone(),
+            g_env_2.to_canonical_json_bytes().unwrap().to_vec(),
+        )
+        .unwrap();
+    let outcome_g2 = g_recv
+        .poll_and_apply_pairing_code(&handle_g2, VaultUnlockPosture::ColdKitOrGuardian)
+        .unwrap()
+        .unwrap();
+    assert!(!outcome_g2.reseal_profile_recommended);
+    let g_summary = outcome_g2
+        .unlocked_profile
+        .as_ref()
+        .expect("2nd guardian share must combine and unlock vault");
+    assert_eq!(g_summary.tenant, "pair-tenant");
+    assert_eq!(g_summary.bucket, "pair-bucket");
+    assert_eq!(g_summary.access_key, "AKIA_G");
+    assert_eq!(g_summary.path_mode, KeylessPathMode::Siv);
+    let progress_2 = outcome_g2
+        .guardian_quorum_progress
+        .as_ref()
+        .expect("completed guardian quorum progress");
+    assert_eq!(progress_2.set_code, expected_set_code);
+    assert_eq!(progress_2.collected_shares, 2);
+    assert_eq!(progress_2.required_threshold, 2);
+    assert_eq!(progress_2.total_shares, 3);
+    assert!(progress_2.has_manifest_sidecar);
+    assert!(
+        g_recv.staged_guardian_quorum_progress().is_none(),
+        "staged guardian shares must be zeroized & cleared immediately once quorum combines"
+    );
+    assert_eq!(g_recv.derive_vault_key().unwrap(), g_claim.vault_key);
+    assert_eq!(g_recv.get_config().secret_key, "SK_G");
+
+    // 6. SLOT4-SAS4-PIN4 "conn" setup kit sets requires_recovery_kit_backup=true & checks existing canary.
+    let s3_srv = TestS3Server::start_permissive();
+    s3_srv.with_store(|st| {
+        st.buckets.insert("conn-fresh-bucket".to_string());
+    });
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: s3_srv.endpoint(),
+        tenant: "conn-pair-tenant".to_string(),
+        bucket: "conn-fresh-bucket".to_string(),
+        access_key: "TEST_ACCESS_KEY".to_string(),
+        secret_key: "TEST_SECRET_KEY".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
+    let conn_recv = S3nomiSession::new(ConnectionConfig::default_config());
+    let (handle_conn, info_conn) = conn_recv
+        .start_pairing_code_session(Some(relay_origin.clone()))
+        .unwrap();
+    sender
+        .seal_payload_to_remote_pairing_code(
+            Some(relay_origin.clone()),
+            info_conn.formatted_code.clone(),
+            conn_kit.to_canonical_json_bytes().unwrap().to_vec(),
+        )
+        .unwrap();
+    let outcome_conn = conn_recv
+        .poll_and_apply_pairing_code(&handle_conn, VaultUnlockPosture::ColdKitOrGuardian)
+        .unwrap()
+        .unwrap();
+    assert!(
+        outcome_conn
+            .unlocked_profile
+            .as_ref()
+            .unwrap()
+            .requires_recovery_kit_backup,
+        "paired conn setup kit must enforce save-kit gate"
+    );
+    assert!(conn_recv.is_recovery_kit_backup_required());
+    assert_eq!(
+        conn_recv.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+
+    stop.store(true, Ordering::Release);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = relay_handle.join();
+}
+
+#[test]
+fn test_clone_scoped_bucket_state_preserves_metadata_and_overrides() {
+    use crate::session_core::{BucketCatalogStore, QuotaTracker};
+
+    let mut src = BucketCatalogStore::new("bucket-a".to_string());
+    let mut quota = QuotaTracker::new();
+
+    let committed_dm = format!(
+        "autonomi://{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{}\",\"src_hash\":\"{}\",\"src_size\":4096}}],\"child\":null}}",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    src.upsert_objects(
+        "bucket-a",
+        vec![
+            ObjectMetadata {
+                key: "docs/siv_a.bin".to_string(),
+                size_bytes: 4096,
+                last_modified_epoch_ms: 1_775_900_000_000,
+                data_map: committed_dm.clone(),
+                batch_offset: 128,
+                file_length: 4000,
+                is_standalone: false,
+                s3n_bind: Some("11".repeat(32)),
+            },
+            ObjectMetadata {
+                key: "external/legacy_a.txt".to_string(),
+                size_bytes: 512,
+                last_modified_epoch_ms: 1_775_900_000_100,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 512,
+                is_standalone: true,
+                s3n_bind: Some("22".repeat(32)),
+            },
+        ],
+        &mut quota,
+    );
+    src.record_raw_wire_key_override(
+        "bucket-a",
+        "external/legacy_a.txt",
+        "external/legacy_a.txt".to_string(),
+    );
+
+    // Switch to `bucket-b` so `bucket-a` is cached as an inactive bucket in `bucket_objects`.
+    src.register_and_activate_bucket("bucket-b");
+    src.upsert_objects(
+        "bucket-b",
+        vec![ObjectMetadata {
+            key: "other/siv_b.bin".to_string(),
+            size_bytes: 2048,
+            last_modified_epoch_ms: 1_775_900_000_200,
+            data_map: committed_dm.clone(),
+            batch_offset: 64,
+            file_length: 2048,
+            is_standalone: false,
+            s3n_bind: Some("33".repeat(32)),
+        }],
+        &mut quota,
+    );
+    src.record_raw_wire_key_override(
+        "bucket-b",
+        "other/legacy_b.txt",
+        "other/legacy_b.txt".to_string(),
+    );
+
+    let mut dst = BucketCatalogStore::new("bucket-a".to_string());
+    dst.clone_scoped_bucket_state_from(&src, "bucket-a");
+
+    assert_eq!(dst.current_bucket(), "bucket-a");
+    assert!(dst.active_object_index_matches_objects());
+    assert!(dst.active_sorted_keys_matches_objects());
+    assert_eq!(
+        dst.raw_wire_key_override("bucket-a", "external/legacy_a.txt"),
+        Some("external/legacy_a.txt")
+    );
+    assert_eq!(
+        dst.raw_wire_key_override("bucket-b", "other/legacy_b.txt"),
+        Some("other/legacy_b.txt")
+    );
+    let cloned_siv = dst
+        .get_visible_object_in_bucket("bucket-a", "docs/siv_a.bin")
+        .expect("cloned SIV metadata");
+    assert_eq!(cloned_siv.data_map, committed_dm);
+    assert_eq!(cloned_siv.batch_offset, 128);
+    assert_eq!(cloned_siv.file_length, 4000);
+    assert_eq!(cloned_siv.size_bytes, 4096);
+    assert_eq!(
+        cloned_siv.s3n_bind.as_deref(),
+        Some("11".repeat(32).as_str())
+    );
+    assert!(!cloned_siv.is_standalone);
+    // Inactive `bucket-b` objects are NOT cloned into `dst` (keeps worker catalog scoped to `target_bucket`).
+    assert!(dst.objects_in_bucket("bucket-b").is_none());
+}
+
+#[test]
+fn test_derive_scoped_worker_session_mixed_siv_and_external_cleartext_downloads() {
+    let dir = TempTestDir::new("s3nomi_scoped_worker_mixed");
+    let srv = TestS3Server::start_permissive();
+    let tenant = "siv-worker-tenant";
+    let bucket = "siv-worker-primary";
+    let second_bucket = "siv-worker-secondary";
+    srv.with_store(|st| {
+        st.buckets.insert(bucket.to_string());
+        st.buckets.insert(second_bucket.to_string());
+    });
+
+    let vk = [0x54u8; 32];
+    let mk = derive_master_key_from_vault_key(&vk, tenant).unwrap();
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_SIV_WRK".to_string(),
+        secret_key: "SK_SIV_WRK_SECRET".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let kit_bytes = kit.to_canonical_json_bytes().unwrap().to_vec();
+
+    // Seed an SIV-encrypted object and an external cleartext-keyed `S3N\x03` object in `bucket`,
+    // plus the same mixed pair in `second_bucket`.
+    let seed_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    seed_sess
+        .import_kit_or_token_from_bytes(kit_bytes.clone(), VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("import SIV claim kit");
+    seed_sess.verify_and_connect().expect("verify_and_connect");
+
+    let siv_plain = b"siv-encrypted-worker-download-payload-2026".to_vec();
+    let siv_uploaded = seed_sess
+        .upload_object("docs/2026/siv_secret.bin".to_string(), siv_plain.clone())
+        .expect("upload SIV object");
+    let siv_wire =
+        crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, "docs/2026/siv_secret.bin").unwrap();
+
+    // Populate committed datamap / batch_offset / file_length / s3n_bind on the mock gateway
+    // so sync + datamap hydration populates them into the parent catalog before deriving workers.
+    let sample_dm = format!(
+        "autonomi://{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{}\",\"src_hash\":\"{}\",\"src_size\":4096}}],\"child\":null}}",
+        "33".repeat(32),
+        "44".repeat(32)
+    );
+    srv.with_store(|st| {
+        let siv_obj = st
+            .objects
+            .get_mut(&(bucket.to_string(), siv_wire.clone()))
+            .expect("SIV wire object stored");
+        siv_obj.datamap = sample_dm.clone();
+        siv_obj.batch_offset = 64;
+        siv_obj.file_length = siv_obj.bytes.len() as u64;
+    });
+
+    let ext_plain = b"external-cleartext-keyed-s3n3-object-payload".to_vec();
+    let mut ext_wire = ext_plain.clone();
+    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut ext_wire, mk).unwrap();
+    let mut ext_hdr = [0u8; crate::crypto_v3::ENVELOPE_HEADER_LEN];
+    ext_hdr.copy_from_slice(&ext_wire[..crate::crypto_v3::ENVELOPE_HEADER_LEN]);
+    let ext_bind = crate::crypto_v3::derive_object_path_bind_tag_hex(
+        &mk,
+        bucket,
+        "external/legacy.txt",
+        &ext_hdr,
+    );
+    srv.with_store(|st| {
+        let mut obj = StoredMockObject::new("external/legacy.txt", ext_wire, "spooled");
+        obj.s3n_bind = Some(ext_bind.clone());
+        st.objects
+            .insert((bucket.to_string(), "external/legacy.txt".to_string()), obj);
+    });
+
+    // Also seed `second_bucket` with an SIV object and an external cleartext-keyed `S3N\x03` object.
+    assert!(seed_sess.select_bucket(second_bucket.to_string()));
+    let siv_b_plain = b"secondary-bucket-siv-payload".to_vec();
+    seed_sess
+        .upload_object("sec/siv_b.bin".to_string(), siv_b_plain.clone())
+        .expect("upload SIV object to second_bucket");
+    let ext_b_plain = b"secondary-bucket-external-cleartext-s3n3".to_vec();
+    let mut ext_b_wire = ext_b_plain.clone();
+    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut ext_b_wire, mk).unwrap();
+    let mut ext_b_hdr = [0u8; crate::crypto_v3::ENVELOPE_HEADER_LEN];
+    ext_b_hdr.copy_from_slice(&ext_b_wire[..crate::crypto_v3::ENVELOPE_HEADER_LEN]);
+    let ext_b_bind = crate::crypto_v3::derive_object_path_bind_tag_hex(
+        &mk,
+        second_bucket,
+        "sec/ext_b.txt",
+        &ext_b_hdr,
+    );
+    srv.with_store(|st| {
+        let mut obj = StoredMockObject::new("sec/ext_b.txt", ext_b_wire, "spooled");
+        obj.s3n_bind = Some(ext_b_bind);
+        st.objects.insert(
+            (second_bucket.to_string(), "sec/ext_b.txt".to_string()),
+            obj,
+        );
+    });
+
+    // Fresh EncryptedSiv parent session syncs from gateway (`ListObjectsV2` + `fetch_pending_datamaps`).
+    let parent = S3nomiSession::new(ConnectionConfig::default_config());
+    parent
+        .import_kit_or_token_from_bytes(kit_bytes, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("import kit into fresh parent");
+    parent
+        .verify_and_connect()
+        .expect("parent verify_and_connect");
+    let synced_count = parent
+        .sync_from_gateway()
+        .expect("sync primary mixed bucket");
+    assert_eq!(synced_count, 2);
+    let updates = parent
+        .fetch_pending_datamaps()
+        .expect("fetch_pending_datamaps");
+    assert_eq!(parent.apply_datamap_updates(updates), 1);
+
+    let parent_keys: Vec<String> = parent.list_objects().into_iter().map(|o| o.key).collect();
+    assert!(parent_keys.contains(&"docs/2026/siv_secret.bin".to_string()));
+    assert!(parent_keys.contains(&"external/legacy.txt".to_string()));
+
+    // Also sync `second_bucket` and switch back to `bucket` so `second_bucket` sits in inactive cache.
+    assert!(parent.select_bucket(second_bucket.to_string()));
+    assert_eq!(
+        parent
+            .sync_from_gateway()
+            .expect("sync secondary mixed bucket"),
+        2
+    );
+    assert!(parent.select_bucket(bucket.to_string()));
+
+    // Derive scoped worker session from the `EncryptedSiv` parent and download BOTH objects!
+    let worker = parent
+        .derive_scoped_worker_session("dl-group-1".to_string(), None)
+        .expect("derive_scoped_worker_session");
+    assert_eq!(
+        worker.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    assert_eq!(worker.current_bucket(), bucket);
+    assert_eq!(
+        worker
+            .encode_wire_object_key("external/legacy.txt".to_string(), None)
+            .expect("external cleartext override preserved in worker"),
+        "external/legacy.txt"
+    );
+    assert_eq!(
+        worker
+            .encode_wire_object_key("docs/2026/siv_secret.bin".to_string(), None)
+            .expect("SIV key derivation in worker"),
+        siv_wire
+    );
+
+    let worker_siv_meta = worker
+        .get_object_metadata_in_bucket("docs/2026/siv_secret.bin".to_string(), None)
+        .expect("worker catalog preserves SIV ObjectMetadata");
+    assert_eq!(worker_siv_meta.size_bytes, siv_uploaded.size_bytes);
+    assert_eq!(worker_siv_meta.data_map, sample_dm);
+    assert_eq!(worker_siv_meta.batch_offset, 64);
+    assert_eq!(worker_siv_meta.file_length, siv_uploaded.size_bytes);
+    assert_eq!(worker_siv_meta.s3n_bind, siv_uploaded.s3n_bind);
+
+    let parent_ext_meta = parent
+        .get_object_metadata_in_bucket("external/legacy.txt".to_string(), None)
+        .expect("parent catalog has external cleartext ObjectMetadata");
+    let worker_ext_meta = worker
+        .get_object_metadata_in_bucket("external/legacy.txt".to_string(), None)
+        .expect("worker catalog preserves external cleartext ObjectMetadata");
+    assert_eq!(worker_ext_meta, parent_ext_meta);
+
+    assert_eq!(
+        worker
+            .download_object_to_payload("docs/2026/siv_secret.bin".to_string())
+            .expect("worker downloads SIV-encrypted object via payload")
+            .get_data(),
+        siv_plain.as_slice()
+    );
+    assert_eq!(
+        worker
+            .download_object_to_payload("external/legacy.txt".to_string())
+            .expect("worker downloads external cleartext S3N\\x03 object via payload")
+            .get_data(),
+        ext_plain.as_slice()
+    );
+
+    let siv_dl_path = dir.path().join("worker_siv.bin");
+    let ext_dl_path = dir.path().join("worker_ext.txt");
+    worker
+        .download_object_to_path(
+            "docs/2026/siv_secret.bin".to_string(),
+            siv_dl_path.to_string_lossy().to_string(),
+            false,
+        )
+        .expect("worker downloads SIV object to path");
+    worker
+        .download_object_to_path(
+            "external/legacy.txt".to_string(),
+            ext_dl_path.to_string_lossy().to_string(),
+            false,
+        )
+        .expect("worker downloads external cleartext object to path");
+    assert_eq!(std::fs::read(&siv_dl_path).unwrap(), siv_plain);
+    assert_eq!(std::fs::read(&ext_dl_path).unwrap(), ext_plain);
+
+    // Cross-bucket override check from primary-derived worker + inactive-bucket worker check.
+    assert_eq!(
+        worker
+            .download_object_to_payload_in_bucket(
+                "sec/ext_b.txt".to_string(),
+                Some(second_bucket.to_string())
+            )
+            .expect("cross-bucket external cleartext download from derived worker")
+            .get_data(),
+        ext_b_plain.as_slice()
+    );
+
+    let worker_b = parent
+        .derive_scoped_worker_session("dl-group-2".to_string(), Some(second_bucket.to_string()))
+        .expect("derive_scoped_worker_session for inactive bucket");
+    assert_eq!(
+        worker_b
+            .download_object_to_payload("sec/siv_b.bin".to_string())
+            .expect("inactive-bucket worker downloads SIV object")
+            .get_data(),
+        siv_b_plain.as_slice()
+    );
+    assert_eq!(
+        worker_b
+            .download_object_to_payload("sec/ext_b.txt".to_string())
+            .expect("inactive-bucket worker downloads external cleartext object")
+            .get_data(),
+        ext_b_plain.as_slice()
+    );
+
+    S3nomiSession::release_transfer_group("dl-group-1".to_string());
+    S3nomiSession::release_transfer_group("dl-group-2".to_string());
+}
+
+#[test]
+fn test_guardian_share_staging_quorum_mismatch_duplicate_clear_and_lock_zeroization() {
+    let mk = [0x47u8; 32];
+    let claim = GuardianClaimPayloadV1 {
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: "guardian-stage-tenant".to_string(),
+        bucket: "guardian-stage-bucket".to_string(),
+        access_key: "AKIA_STAGE".to_string(),
+        secret_key: "SK_STAGE_SECRET".to_string(),
+        vault_key: mk,
+        path_mode: GuardianPathMode::Siv,
+    };
+    let minted_a = crate::guardian_recovery::mint_guardian_share_set_with_secrets(
+        &claim,
+        3,
+        5,
+        &[0x11u8; 32],
+        &[0x22u8; 32],
+    )
+    .unwrap();
+    // Different set_id.
+    let minted_b = mint_guardian_share_set(&claim, 3, 5).unwrap();
+    // Same set_id / threshold / total, but different claim ciphertext.
+    let mut alt_claim = claim.clone();
+    alt_claim.secret_key = "SK_OTHER_SECRET".to_string();
+    let minted_same_seed_diff_ct = crate::guardian_recovery::mint_guardian_share_set_with_secrets(
+        &alt_claim,
+        3,
+        5,
+        &[0x33u8; 32],
+        &[0x22u8; 32],
+    )
+    .unwrap();
+
+    let sess = S3nomiSession::new(ConnectionConfig::default_config());
+    assert!(sess.staged_guardian_quorum_progress().is_none());
+
+    // Stage 1 of 3 via QR URI.
+    let out1 = sess
+        .stage_guardian_share_or_unlock(
+            minted_a.shares[0].qr_uri.as_bytes().to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .unwrap();
+    assert!(out1.unlocked_profile.is_none());
+    let p1 = out1.guardian_quorum_progress.unwrap();
+    assert_eq!(p1.collected_shares, 1);
+    assert_eq!(p1.required_threshold, 3);
+    assert_eq!(p1.total_shares, 5);
+    assert!(!p1.has_manifest_sidecar);
+
+    // Mismatched set_id fails with GuardianSetMismatch and preserves staged share 1.
+    let err_set = sess
+        .stage_guardian_share_or_unlock(
+            minted_b.shares[1].wire.clone(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .unwrap_err();
+    assert_eq!(err_set.code, S3nomiErrorCode::GuardianSetMismatch);
+    assert_eq!(sess.staged_guardian_quorum_progress().as_ref(), Some(&p1));
+
+    // Same set_id / threshold / total but different sealed_claim_ciphertext also fails without clobbering.
+    let err_ct = sess
+        .stage_guardian_share_or_unlock(
+            minted_same_seed_diff_ct.shares[1].wire.clone(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .unwrap_err();
+    assert_eq!(err_ct.code, S3nomiErrorCode::GuardianSetMismatch);
+    assert_eq!(sess.staged_guardian_quorum_progress().as_ref(), Some(&p1));
+
+    // Duplicate share_index fails with GuardianDuplicateShare without clobbering staged share 1.
+    let err_dup = sess
+        .stage_guardian_share_or_unlock(
+            minted_a.shares[0].fragment_uri.as_bytes().to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .unwrap_err();
+    assert_eq!(err_dup.code, S3nomiErrorCode::GuardianDuplicateShare);
+    assert_eq!(sess.staged_guardian_quorum_progress().as_ref(), Some(&p1));
+
+    // Explicit clear_staged_guardian_shares clears staged state; lock_vault / forget_credentials also clear.
+    sess.clear_staged_guardian_shares();
+    assert!(sess.staged_guardian_quorum_progress().is_none());
+
+    sess.stage_guardian_share_or_unlock(
+        minted_a.shares[0].wire.clone(),
+        VaultUnlockPosture::ColdKitOrGuardian,
+    )
+    .unwrap();
+    assert!(sess.staged_guardian_quorum_progress().is_some());
+    sess.lock_vault();
+    assert!(sess.staged_guardian_quorum_progress().is_none());
+
+    sess.stage_guardian_share_or_unlock(
+        minted_a.shares[0].wire.clone(),
+        VaultUnlockPosture::ColdKitOrGuardian,
+    )
+    .unwrap();
+    assert!(sess.staged_guardian_quorum_progress().is_some());
+    sess.forget_credentials();
+    assert!(sess.staged_guardian_quorum_progress().is_none());
+
+    // Complete 3-of-5 recovery across mixed formats:
+    // 1) raw binary wire, 2) .s3nomi-guardian-kit JSON with sealed manifest, 3) rendered QR SVG.
+    let mut sealed_man = b"guardian-stage-manifest".to_vec();
+    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut sealed_man, minted_a.k_rec).unwrap();
+    let kit2 =
+        GuardianKitFileV1::from_card_and_optional_manifest(&minted_a.shares[2], Some(&sealed_man))
+            .unwrap()
+            .to_json_bytes()
+            .unwrap()
+            .to_vec();
+    let svg4 = crate::claim_pairing::render_claim_qr_svg(&minted_a.shares[4].qr_uri, "Helper 5 QR")
+        .unwrap()
+        .to_string();
+
+    let s1 = sess
+        .stage_guardian_share_or_unlock(
+            minted_a.shares[0].wire.clone(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .unwrap();
+    assert!(!s1.guardian_quorum_progress.unwrap().has_manifest_sidecar);
+
+    let s2 = sess
+        .stage_guardian_share_or_unlock(kit2, VaultUnlockPosture::ColdKitOrGuardian)
+        .unwrap();
+    assert!(s2.unlocked_profile.is_none());
+    let p2 = s2.guardian_quorum_progress.unwrap();
+    assert_eq!(p2.collected_shares, 2);
+    assert!(p2.has_manifest_sidecar);
+
+    let s3 = sess
+        .stage_guardian_share_or_unlock(svg4.into_bytes(), VaultUnlockPosture::ColdKitOrGuardian)
+        .unwrap();
+    let unlocked = s3
+        .unlocked_profile
+        .expect("3rd share must unlock 3-of-5 guardian vault");
+    assert_eq!(unlocked.tenant, "guardian-stage-tenant");
+    assert_eq!(unlocked.bucket, "guardian-stage-bucket");
+    assert_eq!(unlocked.access_key, "AKIA_STAGE");
+    let p3 = s3.guardian_quorum_progress.unwrap();
+    assert_eq!(p3.collected_shares, 3);
+    assert_eq!(p3.required_threshold, 3);
+    assert_eq!(p3.total_shares, 5);
+    assert!(p3.has_manifest_sidecar);
+    assert!(sess.staged_guardian_quorum_progress().is_none());
+    assert_eq!(sess.derive_vault_key().unwrap(), mk);
+    assert_eq!(sess.get_config().secret_key, "SK_STAGE_SECRET");
+}
+
+#[test]
+fn test_lapsed_subscription_siv_rescue_preserves_siv_wire_keys_and_verifies_s3n_bind_without_swap_error(
+) {
+    use bytes::Bytes;
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct InMemOobChunkFetcher {
+        chunks: Mutex<HashMap<ant_core::data::XorName, Bytes>>,
+    }
+
+    impl InMemOobChunkFetcher {
+        fn new() -> Self {
+            Self {
+                chunks: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn store_padded_wire(&self, wire: &[u8]) -> (String, u64) {
+            let prefix_pad = 128usize;
+            let mut container = vec![0xA5u8; prefix_pad + wire.len() + 4096];
+            container[prefix_pad..prefix_pad + wire.len()].copy_from_slice(wire);
+            let (dm, enc_chunks) =
+                self_encryption::encrypt(Bytes::from(container)).expect("self_encryption");
+            {
+                let mut map = self.chunks.lock().expect("chunks lock");
+                for c in enc_chunks {
+                    let addr = self_encryption::hash::content_hash(&c.content).0;
+                    map.insert(addr, c.content);
+                }
+            }
+            let uri = format!(
+                "autonomi://{}",
+                serde_json::to_string(&dm).expect("serialize datamap")
+            );
+            (uri, prefix_pad as u64)
+        }
+    }
+
+    impl crate::oob_read::ChunkFetcher for InMemOobChunkFetcher {
+        fn fetch_chunk<'a>(
+            &'a self,
+            addr: ant_core::data::XorName,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Bytes>, S3nomiError>> + Send + 'a>> {
+            Box::pin(
+                async move { Ok(self.chunks.lock().expect("chunks lock").get(&addr).cloned()) },
+            )
+        }
+    }
+
+    let bucket = "siv-lapsed-bkt";
+    let tenant = "siv-lapsed-tenant";
+    let vk = [0x63u8; 32];
+    let mk = derive_master_key_from_vault_key(&vk, tenant).expect("mk");
+
+    let mut store = MockS3Store {
+        permissive_unmaterialized_buckets: true,
+        manifest_behavior: ManifestBehavior::Enabled,
+        ..Default::default()
+    };
+    store.buckets.insert(bucket.to_string());
+
+    let lapsed = Arc::new(AtomicBool::new(false));
+    let lapsed_hook = Arc::clone(&lapsed);
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(Arc::new(move |req, _s| {
+            if lapsed_hook.load(Ordering::Acquire)
+                && req.method == "GET"
+                && req.path == format!("/{bucket}")
+                && req.query.contains("list-type=2")
+            {
+                return HookAction::Respond(
+                    MockHttpResponse::s3_error(403, "AccessDenied", "Subscription lapsed cleanly")
+                        .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry"),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_SIV_LAPSED".to_string(),
+        secret_key: "SK_SIV_LAPSED_SECRET".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+
+    let session = S3nomiSession::new(ConnectionConfig::default_config());
+    session
+        .import_kit_or_token_from_bytes(
+            kit.to_canonical_json_bytes().expect("kit").to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("import SIV kit");
+    assert_eq!(
+        session.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    session.verify_and_connect().expect("verify_and_connect");
+
+    let logical_key = "docs/estate/secret_note.txt";
+    let plain = b"SIV lapsed subscription OOB rescue with s3n-bind verification".to_vec();
+    let uploaded_meta = session
+        .upload_object(logical_key.to_string(), plain.clone())
+        .expect("upload SIV object");
+    let expected_s3n_bind = uploaded_meta
+        .s3n_bind
+        .clone()
+        .expect("SIV upload must attach x-amz-meta-s3n-bind");
+    let expected_wire_key =
+        crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, logical_key).expect("siv wire");
+
+    let fetcher = Arc::new(InMemOobChunkFetcher::new());
+    srv.with_store(|st| {
+        assert!(!st
+            .objects
+            .contains_key(&(bucket.to_string(), logical_key.to_string())));
+        let wire_obj = st
+            .objects
+            .get_mut(&(bucket.to_string(), expected_wire_key.clone()))
+            .expect("SIV wire object stored");
+        assert_eq!(
+            wire_obj.s3n_bind.as_deref(),
+            Some(expected_s3n_bind.as_str())
+        );
+        let (dm_uri, batch_offset) = fetcher.store_padded_wire(&wire_obj.bytes);
+        wire_obj.datamap = dm_uri;
+        wire_obj.batch_offset = batch_offset;
+        wire_obj.file_length = wire_obj.bytes.len() as u64;
+        wire_obj.standalone = false;
+    });
+
+    lapsed.store(true, Ordering::Release);
+    let lapsed_err = session
+        .sync_from_gateway()
+        .expect_err("lapsed subscription must surface SubscriptionLapsedNaturalExpiry");
+    assert_eq!(
+        lapsed_err.code,
+        S3nomiErrorCode::SubscriptionLapsedNaturalExpiry
+    );
+    assert!(session.is_subscription_lapsed_natural_expiry());
+
+    let sealed_manifest = session
+        .export_lapsed_manifest_and_mount_oob_recovery()
+        .expect("lapsed SIV rescue must mount OOB recovery");
+    assert!(!sealed_manifest.is_empty());
+    assert!(session.is_oob_recovery_only());
+    assert_eq!(
+        session.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+
+    // Crucial regression assertion: SealedV3 re-import must NOT poison `raw_wire_key_overrides`
+    // with `(logical_key, logical_key)` in SIV mode.
+    assert_eq!(
+        session
+            .read_inner()
+            .catalog
+            .raw_wire_key_override(bucket, logical_key),
+        None
+    );
+
+    let _oob_guard = crate::transfer_engine::oob_router::TestOobFetcherGuard::install(fetcher);
+    let recovered_payload = session
+        .download_object_to_payload(logical_key.to_string())
+        .expect(
+        "SIV object download in lapsed OOB recovery must succeed without ServerObjectSwapDetected",
+    );
+    assert_eq!(recovered_payload.get_data(), plain.as_slice());
+}
+
+#[test]
+fn test_session_import_claim_qr_luma_frame_and_stage_guardian_qr_luma_frames_unlock_vault() {
+    fn render_qr_to_noisy_tilted_luma(
+        matrix: &crate::guardian_recovery::QrCodeMatrix,
+        w: u32,
+        h: u32,
+        scale: f64,
+        angle_rad: f64,
+        perspective_shear: f64,
+    ) -> Vec<u8> {
+        let wu = w as usize;
+        let hu = h as usize;
+        let mut out = vec![235u8; wu * hu];
+        let size_f = matrix.size as f64;
+        let cx = (wu as f64) * 0.5;
+        let cy = (hu as f64) * 0.5;
+        let cos_a = angle_rad.cos();
+        let sin_a = angle_rad.sin();
+        let mut rng: u32 = 0xCAFE_BEEF;
+        for y in 0..hu {
+            let dy = (y as f64) + 0.5 - cy;
+            for x in 0..wu {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let dx = (x as f64) + 0.5 - cx;
+                let rx = (dx * cos_a + dy * sin_a) / scale;
+                let ry = (-dx * sin_a + dy * cos_a) / scale;
+                let denom = 1.0 + perspective_shear * (ry / size_f);
+                let qx = rx / denom + size_f * 0.5;
+                let qy = ry / denom + size_f * 0.5;
+                let is_dark = if qx >= 0.0 && qy >= 0.0 && qx < size_f && qy < size_f {
+                    matrix.get(qy.floor() as usize, qx.floor() as usize)
+                } else {
+                    false
+                };
+                let illum = 0.45 + 0.55 * ((x as f64) / (wu.max(1) as f64));
+                let base = if is_dark {
+                    (32.0 * illum) as i32
+                } else {
+                    (246.0 * illum) as i32
+                };
+                let jitter = ((rng as i32) % 19) - 9;
+                out[y * wu + x] = (base + jitter).clamp(0, 255) as u8;
+            }
+        }
+        out
+    }
+
+    let vk = [0x5Au8; 32];
+    let tenant = "qr-luma-tenant";
+    let expected_mk = derive_master_key_from_vault_key(&vk, tenant).expect("mk");
+
+    // 1. Byte-mode `s3nomi://claim/v1#...` grayscale camera frame -> import_claim_qr_luma_frame unlocks vault.
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: tenant.to_string(),
+        bucket: "qr-luma-bucket".to_string(),
+        access_key: "AKIA_QR_LUMA".to_string(),
+        secret_key: "SK_QR_LUMA_SECRET".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let claim_uri = claim_kit.to_claim_qr_uri().expect("claim uri");
+    let claim_matrix = crate::claim_pairing::encode_qr_matrix(&claim_uri).expect("encode claim qr");
+    let claim_frame =
+        render_qr_to_noisy_tilted_luma(&claim_matrix, 640, 560, 5.0, 10.0f64.to_radians(), 0.10);
+
+    let claim_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let unlocked = claim_sess
+        .import_claim_qr_luma_frame(claim_frame, 640, 560, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("import_claim_qr_luma_frame must decode and unlock");
+    assert_eq!(unlocked.tenant, tenant);
+    assert_eq!(unlocked.bucket, "qr-luma-bucket");
+    assert_eq!(unlocked.path_mode, KeylessPathMode::Siv);
+    assert_eq!(claim_sess.derive_vault_key().expect("mk"), expected_mk);
+    assert_eq!(claim_sess.get_config().secret_key, "SK_QR_LUMA_SECRET");
+
+    // 2. Alphanumeric-mode `S3NOMI://GUARDIAN/V1/...` frames -> stage_guardian_qr_luma_frame_or_unlock unlocks on quorum.
+    let g_claim = GuardianClaimPayloadV1 {
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: tenant.to_string(),
+        bucket: "qr-luma-bucket".to_string(),
+        access_key: "AKIA_QR_GUARD".to_string(),
+        secret_key: "SK_QR_GUARD_SECRET".to_string(),
+        vault_key: expected_mk,
+        path_mode: GuardianPathMode::Siv,
+    };
+    let minted = mint_guardian_share_set(&g_claim, 2, 3).expect("mint guardian");
+    let m1 = crate::claim_pairing::encode_qr_matrix(&minted.shares[0].qr_uri).expect("m1");
+    let m3 = crate::claim_pairing::encode_qr_matrix(&minted.shares[2].qr_uri).expect("m3");
+    let f1 = render_qr_to_noisy_tilted_luma(&m1, 640, 560, 4.5, -7.5f64.to_radians(), 0.08);
+    let f3 = render_qr_to_noisy_tilted_luma(&m3, 640, 560, 4.5, 8.5f64.to_radians(), 0.12);
+
+    let g_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let step1 = g_sess
+        .stage_guardian_qr_luma_frame_or_unlock(f1, 640, 560, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage 1st guardian QR luma frame");
+    assert!(step1.unlocked_profile.is_none());
+    let prog1 = step1.guardian_quorum_progress.expect("progress 1");
+    assert_eq!(prog1.collected_shares, 1);
+    assert_eq!(prog1.required_threshold, 2);
+
+    // Non-Guardian Claim QR frame must fail cleanly without corrupting staged share #1.
+    let claim_frame_reject = render_qr_to_noisy_tilted_luma(&claim_matrix, 520, 520, 5.0, 0.0, 0.0);
+    assert!(g_sess
+        .stage_guardian_qr_luma_frame_or_unlock(
+            claim_frame_reject,
+            520,
+            520,
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .is_err());
+
+    let step2 = g_sess
+        .stage_guardian_qr_luma_frame_or_unlock(f3, 640, 560, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage 2nd guardian QR luma frame unlocks vault");
+    let g_unlocked = step2.unlocked_profile.expect("quorum unlocked");
+    assert_eq!(g_unlocked.tenant, tenant);
+    assert_eq!(g_unlocked.access_key, "AKIA_QR_GUARD");
+    assert_eq!(g_sess.derive_vault_key().expect("mk"), expected_mk);
+    assert_eq!(g_sess.get_config().secret_key, "SK_QR_GUARD_SECRET");
+}

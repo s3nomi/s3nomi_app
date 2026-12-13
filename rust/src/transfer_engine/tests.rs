@@ -477,6 +477,7 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
         http_client: http_client.clone(),
         target_bucket: "b1".to_string(),
         clean_key: "streamed.bin".to_string(),
+        wire_key: "streamed.bin".to_string(),
     };
     let upload = StreamingUploadCore::begin(up_target, TEST_KEY, 16, true).unwrap();
     let c0 = vec![0x11u8; crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN];
@@ -526,6 +527,7 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
         http_client: http_client.clone(),
         target_bucket: "b1".to_string(),
         clean_key: "aborted.bin".to_string(),
+        wire_key: "aborted.bin".to_string(),
     };
     let aborted_up = StreamingUploadCore::begin(
         abort_target,
@@ -856,6 +858,7 @@ fn test_abort_stale_multipart_uploads_protects_active_recent_future_and_missing_
             http_client: client.clone(),
             target_bucket: "cleanup-b".to_string(),
             clean_key: "active-big.bin".to_string(),
+            wire_key: "active-big.bin".to_string(),
         },
         [7u8; 32],
         10 * 1024 * 1024,
@@ -868,6 +871,7 @@ fn test_abort_stale_multipart_uploads_protects_active_recent_future_and_missing_
             http_client: client.clone(),
             target_bucket: "cleanup-b".to_string(),
             clean_key: "active-promoted.bin".to_string(),
+            wire_key: "active-promoted.bin".to_string(),
         },
         [8u8; 32],
         1024,
@@ -1009,6 +1013,7 @@ fn test_streaming_upload_504_commit_reconciles_materialized_object_without_abort
         http_client,
         target_bucket: "b1".to_string(),
         clean_key: "reconciled.bin".to_string(),
+        wire_key: "reconciled.bin".to_string(),
     };
     let upload = StreamingUploadCore::begin(
         target,
@@ -1053,6 +1058,7 @@ fn test_streaming_upload_504_head_404_fails_indeterminate_without_abort() {
         http_client,
         target_bucket: "b1".to_string(),
         clean_key: "unknown.bin".to_string(),
+        wire_key: "unknown.bin".to_string(),
     };
     let upload = StreamingUploadCore::begin(
         target,
@@ -1105,6 +1111,7 @@ fn test_streaming_upload_deterministic_4xx_complete_still_aborts_immediately() {
         http_client,
         target_bucket: "b1".to_string(),
         clean_key: "rejected.bin".to_string(),
+        wire_key: "rejected.bin".to_string(),
     };
     let upload = StreamingUploadCore::begin(
         target,
@@ -3137,7 +3144,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         });
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
 
-        let session = make_session(&srv.endpoint(), tenant, bucket, "");
+        let session = make_session(&srv.endpoint(), tenant, bucket, "CopyBindPass!2026");
         session
             .verify_and_connect()
             .expect("verify_and_connect initializes vault canary + active session");
@@ -3353,9 +3360,9 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         let fetcher = Arc::new(SpotTestChunkFetcher::new());
         let _oob_guard = TestOobFetcherGuard::install(fetcher.clone());
 
-        let dev1 = make_session(&srv.endpoint(), tenant, bucket, "");
+        let dev1 = make_session(&srv.endpoint(), tenant, bucket, "OobReprobe!2026");
         dev1.verify_and_connect().expect("dev1 connect");
-        let dev2 = make_session(&srv.endpoint(), tenant, bucket, "");
+        let dev2 = make_session(&srv.endpoint(), tenant, bucket, "OobReprobe!2026");
         dev2.verify_and_connect().expect("dev2 connect");
 
         // 1. Device 1 uploads v1, commits to OOB fetcher, and reads via OOB (caching v1 s3n_bind).

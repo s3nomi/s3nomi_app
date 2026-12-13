@@ -357,6 +357,7 @@ Future<void> runUploadWorkerBatchSlice({
   bool yieldBeforeUpload = false,
   bool privacyProxyRead = false,
   bool allowEnterpriseTlsRoots = false,
+  bool encryptedSivPaths = false,
   String workerLogLabel = 'Directory upload worker',
 }) async {
   Timer? flushTimer;
@@ -400,6 +401,11 @@ Future<void> runUploadWorkerBatchSlice({
               derivedKey: U8Array32(workerKeyBytes),
             );
       workerKeyBytes.fillRange(0, workerKeyBytes.length, 0);
+      ownedSession.setObjectPathEncryptionMode(
+        mode: encryptedSivPaths
+            ? ObjectPathEncryptionMode.encryptedSiv
+            : ObjectPathEncryptionMode.cleartext,
+      );
       if (filePaths.isNotEmpty && !ownedSession.hasVaultKey()) {
         throw const S3nomiError(
           code: S3nomiErrorCode.missingVaultKey,

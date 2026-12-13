@@ -20,6 +20,16 @@ import 'test_helpers/test_rust_lib.dart';
 
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettleAsync();
+  }
+}
+
 void main() {
   late MockS3Server mockServer;
 
@@ -272,6 +282,7 @@ void main() {
 
         await tester.pumpWidget(S3nomiApp(session: session1));
         await tester.pumpAndSettleAsync();
+        await _expandAdvancedManualEntry(tester);
 
         // 1. Verify >= 48x48 dp accessible visibility toggles & isObscured semantics on secret key and passphrase
         final secretToggle = find.byKey(AppKeys.btnToggleSecretKeyVisibility);
@@ -758,6 +769,7 @@ void main() {
 
         await tester.pumpWidget(S3nomiApp(session: session));
         await tester.pumpAndSettleAsync();
+        await _expandAdvancedManualEntry(tester);
 
         await tester.enterText(
           find.byKey(AppKeys.inputEndpoint),
@@ -997,6 +1009,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        await _expandAdvancedManualEntry(tester);
 
         final epField = find.byKey(AppKeys.inputEndpoint);
 

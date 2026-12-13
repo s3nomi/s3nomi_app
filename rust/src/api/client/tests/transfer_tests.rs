@@ -2157,13 +2157,12 @@ fn test_for_each_gateway_object_page_with_prefix_and_cross_tenant_onboard_collis
         "spooled",
     );
 
-    let src = GatewayListSource {
-        endpoint: srv.endpoint(),
-        access_key: "ak".into(),
-        secret_key: "sk".into(),
-        bucket: "prefix-bucket".into(),
-        listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    };
+    let src = GatewayListSource::new(
+        srv.endpoint(),
+        "ak".into(),
+        "sk".into(),
+        "prefix-bucket".into(),
+    );
     let mut collected = Vec::new();
     for_each_gateway_object_page_with_prefix(&src, Some("/reports/2026/"), |page| {
         collected.extend(page);

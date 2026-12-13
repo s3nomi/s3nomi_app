@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `is_bip39_delim`, `is_bip39_outer_punct`, `is_key_ident_char`, `is_sensitive_field_name`, `neutralize_diagnostic_details_forging`, `normalize_scope_key`, `redact_authorization_headers`, `redact_bip39_mnemonics`, `redact_diagnostic_single_line_str`, `redact_diagnostic_str`, `redact_secrets_pipeline`, `redact_sensitive_key_values`, `redact_standalone_tokens`, `redact_url_and_share_fragments`, `redact_url_userinfo`, `ring_buffers`, `truncate_utf8_safe`, `try_push_char`, `try_push_str`, `try_reserve_capacity`
+// These functions are ignored because they are not marked as `pub`: `is_already_redacted_marker`, `is_bip39_delim`, `is_bip39_outer_punct`, `is_key_ident_char`, `is_sensitive_field_name`, `neutralize_diagnostic_details_forging`, `normalize_scope_key`, `redact_authorization_headers`, `redact_bip39_mnemonics`, `redact_diagnostic_single_line_str`, `redact_diagnostic_str`, `redact_secrets_pipeline`, `redact_sensitive_key_values`, `redact_standalone_tokens`, `redact_url_and_share_fragments`, `redact_url_userinfo`, `ring_buffers`, `truncate_utf8_safe`, `try_push_char`, `try_push_str`, `try_reserve_capacity`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`
 
 /// Scrubs credentials, passphrases, bearer/SigV4 tokens, URL userinfo, AWS access keys,

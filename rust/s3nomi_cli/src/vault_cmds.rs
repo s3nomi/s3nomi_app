@@ -2,20 +2,23 @@ use crate::auth::{
     ensure_safe_non_symlink_dir, format_versioning_mode, parse_s3_bucket_only,
     parse_s3_bucket_or_prefix, parse_s3_target, CliStateStore, ResolvedCliConfig,
 };
-use crate::cli::{GlobalArgs, ManifestCommands, VersioningCommands};
+use crate::cli::{GlobalArgs, ManifestCommands, PathModeArg, VersioningCommands};
 use crate::output::{emit_advisories_from_client, print_json, scrub, three_word_fingerprint};
 use rust_lib_s3nomi_app::api::client::{
-    CommitVerificationDisposition, RecoveryManifestExportFormat, S3nomiSession,
+    CommitVerificationDisposition, ObjectPathEncryptionMode, RecoveryManifestExportFormat,
+    S3nomiSession,
 };
 use rust_lib_s3nomi_app::crypto_v3::{
-    verify_object_path_bind_tag_ct, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN,
-    MAX_STREAM_UPLOAD_BYTES, STREAM_CHUNK_PLAIN_LEN,
+    decode_wire_key_siv_or_cleartext, encrypt_siv_listing_prefix, verify_object_path_bind_tag_ct,
+    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN, MAX_STREAM_UPLOAD_BYTES,
+    STREAM_CHUNK_PLAIN_LEN,
 };
 use rust_lib_s3nomi_app::errors::{S3nomiError, S3nomiErrorCode};
 use rust_lib_s3nomi_app::fs_security::{
     contains_unsafe_path_control_or_bidi, open_verified_regular_file_read,
     validate_windows_normal_component,
 };
+use rust_lib_s3nomi_app::local_profile::ProfilePathMode;
 use rust_lib_s3nomi_app::s3_client::{
     delete_object_with_version, ManifestEntry, ManifestQueryOptions, S3HttpClient,
 };
@@ -31,7 +34,7 @@ use rust_lib_s3nomi_app::updater::RELEASE_ROOT_PUBKEY;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Standalone shareable uploads must stay under 18 MiB (`35.3` / `39.1`).
 pub const MAX_STANDALONE_SHARE_PLAINTEXT_BYTES: u64 = 18 * 1024 * 1024;
@@ -180,8 +183,10 @@ struct StatusOutput {
     deactivation_reason: Option<String>,
     lapsed_natural_expiry: bool,
     pending_notices: u32,
+    path_mode: String,
     binary_fingerprint: String,
     vault_fingerprint: Option<String>,
+    visual_vault_build_fingerprint: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -238,7 +243,7 @@ fn connect_authenticated_vault_session(
     bucket: &str,
     state: &CliStateStore,
 ) -> Result<(S3nomiSession, S3HttpClient, String), S3nomiError> {
-    let mut cfg = ResolvedCliConfig::resolve(args, true, true)?;
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, true)?;
     let http_client = cfg.build_http_client()?;
     let session = cfg.build_session(Some(bucket))?;
     session.verify_and_connect()?;
@@ -279,7 +284,7 @@ pub fn cmd_put(
         )));
     }
 
-    let mut cfg_probe = ResolvedCliConfig::resolve(args, true, true)?;
+    let mut cfg_probe = ResolvedCliConfig::resolve_with_state(args, Some(state), true, true)?;
     let default_bucket = cfg_probe.default_bucket.clone();
     let effective_target = if target.trim_end().ends_with('/') {
         let fname = local_path
@@ -301,7 +306,8 @@ pub fn cmd_put(
     session.verify_active_bucket_vault_epoch(Some(bucket.clone()))?;
 
     if !overwrite {
-        match http_client.head_object(&bucket, &key) {
+        let wire_key = session.encode_wire_object_key(key.clone(), Some(bucket.clone()))?;
+        match http_client.head_object(&bucket, &wire_key) {
             Ok(_) => {
                 return Err(S3nomiError::already_exists(format!(
                     "Remote object 's3://{bucket}/{key}' already exists (pass --overwrite to replace)"
@@ -377,7 +383,7 @@ pub fn cmd_get(
     let dest_str = dest_path.to_str().ok_or_else(|| {
         S3nomiError::filesystem_security("Destination path contains invalid UTF-8")
     })?;
-    let mut cfg = ResolvedCliConfig::resolve(args, true, !raw_ciphertext)?;
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, !raw_ciphertext)?;
     let default_bucket = cfg.default_bucket.clone();
     let (bucket, key) = parse_s3_target(
         target,
@@ -433,20 +439,55 @@ pub fn cmd_get(
     Ok(())
 }
 
-pub fn cmd_ls(
+#[cfg(test)]
+pub fn cmd_ls(args: &GlobalArgs, target: Option<&str>, versions: bool) -> Result<(), S3nomiError> {
+    cmd_ls_with_state(args, target, versions, None)
+}
+
+pub fn cmd_ls_with_state(
     args: &GlobalArgs,
     target: Option<&str>,
     versions: bool,
+    state: Option<&CliStateStore>,
 ) -> Result<(), S3nomiError> {
-    let cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, state, true, false)?;
     let default_bucket = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
     let (bucket, prefix) = parse_s3_bucket_or_prefix(target, default_bucket)?;
     let http_client = cfg.build_http_client()?;
+    if cfg.path_mode == ProfilePathMode::Siv
+        && cfg.prederived_master_key.is_none()
+        && cfg.tenant.trim().is_empty()
+    {
+        if let Ok((_, quota_hdrs)) = http_client.list_buckets_with_quota() {
+            if let Some(tid) = quota_hdrs.tenant_id {
+                let trimmed = tid.trim().to_string();
+                if !trimmed.is_empty() {
+                    cfg.tenant = trimmed;
+                }
+            }
+        }
+    }
+    let session = cfg.build_session(Some(&bucket))?;
+    let siv_master_key: Option<Zeroizing<[u8; 32]>> =
+        if session.get_object_path_encryption_mode() == ObjectPathEncryptionMode::EncryptedSiv {
+            Some(Zeroizing::new(session.derive_vault_key()?))
+        } else {
+            None
+        };
+    let wire_prefix = if let Some(ref mk) = siv_master_key {
+        if prefix.is_empty() {
+            String::new()
+        } else {
+            encrypt_siv_listing_prefix(mk, &bucket, &prefix)?
+        }
+    } else {
+        prefix.clone()
+    };
 
     let mut items = Vec::new();
     if versions {
         let opts = ManifestQueryOptions {
-            prefix: (!prefix.is_empty()).then_some(prefix.clone()),
+            prefix: (!wire_prefix.is_empty()).then_some(wire_prefix.clone()),
             versions: true,
             page_limit: None,
             max_items: None,
@@ -458,8 +499,16 @@ pub fn cmd_ls(
             |acc, entry| acc.push(entry),
         )?;
         for e in entries {
+            let logical_key = if let Some(ref mk) = siv_master_key {
+                decode_wire_key_siv_or_cleartext(mk, &bucket, &e.key).0
+            } else {
+                e.key.clone()
+            };
+            if is_reserved_vault_sentinel_key(&logical_key) {
+                continue;
+            }
             items.push(LsEntryOutput {
-                key: scrub(&e.key),
+                key: scrub(&logical_key),
                 size_bytes: e.size.max(e.file_length),
                 version_id: e.version_id.as_deref().map(scrub),
                 is_latest: e.is_latest,
@@ -470,10 +519,18 @@ pub fn cmd_ls(
             });
         }
     } else {
-        let records = http_client.list_objects(&bucket, &prefix)?;
+        let records = http_client.list_objects(&bucket, &wire_prefix)?;
         for r in records {
+            let logical_key = if let Some(ref mk) = siv_master_key {
+                decode_wire_key_siv_or_cleartext(mk, &bucket, &r.key).0
+            } else {
+                r.key.clone()
+            };
+            if is_reserved_vault_sentinel_key(&logical_key) {
+                continue;
+            }
             items.push(LsEntryOutput {
-                key: scrub(&r.key),
+                key: scrub(&logical_key),
                 size_bytes: r.size_bytes.max(r.file_length),
                 version_id: None,
                 is_latest: None,
@@ -496,11 +553,7 @@ pub fn cmd_ls(
         };
         print_json(&out).map_err(S3nomiError::internal)?;
     } else if items.is_empty() {
-        println!(
-            "No objects in s3://{}/{}",
-            scrub(&bucket),
-            scrub(&prefix)
-        );
+        println!("No objects in s3://{}/{}", scrub(&bucket), scrub(&prefix));
     } else {
         for item in &items {
             if versions {
@@ -528,7 +581,7 @@ pub fn cmd_cp(
     dst: &str,
     state: &CliStateStore,
 ) -> Result<(), S3nomiError> {
-    let mut cfg = ResolvedCliConfig::resolve(args, true, true)?;
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, true)?;
     let default_bucket = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
     let (src_bucket, src_key) = parse_s3_target(src, default_bucket)?;
     let (dst_bucket, dst_key) = parse_s3_target(dst, default_bucket)?;
@@ -542,7 +595,10 @@ pub fn cmd_cp(
     }
 
     let derived_key = Zeroizing::new(session.derive_vault_key()?);
-    let res = http_client.copy_object(&src_bucket, &src_key, &dst_bucket, &dst_key, *derived_key)?;
+    let src_wire = session.encode_wire_object_key(src_key.clone(), Some(src_bucket.clone()))?;
+    let dst_wire = session.encode_wire_object_key(dst_key.clone(), Some(dst_bucket.clone()))?;
+    let res =
+        http_client.copy_object(&src_bucket, &src_wire, &dst_bucket, &dst_wire, *derived_key)?;
     let _ = session.advance_active_bucket_vault_epoch(Some(dst_bucket.clone()));
     state.save_vault_epoch()?;
     emit_advisories_from_client(&http_client);
@@ -551,7 +607,7 @@ pub fn cmd_cp(
         src_bucket: scrub(&src_bucket),
         src_key: scrub(&src_key),
         dst_bucket: scrub(&dst_bucket),
-        dst_key: scrub(&res.key),
+        dst_key: scrub(&dst_key),
         etag: scrub(&res.etag),
         data_map: scrub(&res.data_map),
         is_standalone: res.is_standalone,
@@ -591,9 +647,11 @@ pub fn cmd_rm(
         || args.passphrase_file.is_some()
         || args.passphrase_stdin
         || args.credentials_file.is_some()
+        || args.profile.is_some()
+        || args.kit.is_some()
         || std::env::var_os("S3NOMI_PASSPHRASE").is_some_and(|v| !v.is_empty());
 
-    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, false)?;
     let default_bucket_owned = (!cfg.default_bucket.is_empty()).then(|| cfg.default_bucket.clone());
     let default_bucket = default_bucket_owned.as_deref();
     let http_client = cfg.build_http_client()?;
@@ -604,27 +662,60 @@ pub fn cmd_rm(
         parse_s3_target(target, default_bucket)?.0
     };
 
-    let authed_session = if (has_passphrase_hint || !cfg.passphrase.is_empty()) && !cfg.passphrase.is_empty()
-    {
+    let has_vault_material = cfg.prederived_master_key.is_some() || !cfg.passphrase.is_empty();
+    let authed_session = if (has_passphrase_hint || has_vault_material) && has_vault_material {
         let session = cfg.build_session(Some(&preview_bucket))?;
         session.verify_and_connect()?;
         session.verify_active_bucket_vault_epoch(Some(preview_bucket.clone()))?;
         Some(session)
     } else {
+        if cfg.path_mode == ProfilePathMode::Siv {
+            return Err(S3nomiError::missing_vault_key(
+                "SIV path encryption requires vault credentials (--profile, --kit, or passphrase) for `rm`",
+            ));
+        }
         None
     };
 
     let (bucket, target_label, deleted_count) = if let Some(vid) = version_id {
         let (b, k) = parse_s3_target(target, default_bucket)?;
         rust_lib_s3nomi_app::s3_utils::reject_reserved_vault_sentinel_key(&k)?;
-        delete_object_with_version(&http_client, &b, &k, Some(vid))?;
+        let wire_key = if let Some(ref s) = authed_session {
+            s.encode_wire_object_key(k.clone(), Some(b.clone()))?
+        } else {
+            k.clone()
+        };
+        delete_object_with_version(&http_client, &b, &wire_key, Some(vid))?;
         (b, k, 1usize)
     } else if recursive {
         let (b, prefix) = parse_s3_bucket_or_prefix(Some(target), default_bucket)?;
-        let records = http_client.list_objects(&b, &prefix)?;
+        let siv_mk = match authed_session.as_ref() {
+            Some(s)
+                if s.get_object_path_encryption_mode()
+                    == ObjectPathEncryptionMode::EncryptedSiv =>
+            {
+                Some(Zeroizing::new(s.derive_vault_key()?))
+            }
+            _ => None,
+        };
+        let wire_prefix = if let Some(ref mk) = siv_mk {
+            if prefix.is_empty() {
+                String::new()
+            } else {
+                encrypt_siv_listing_prefix(mk, &b, &prefix)?
+            }
+        } else {
+            prefix.clone()
+        };
+        let records = http_client.list_objects(&b, &wire_prefix)?;
         let mut count = 0usize;
         for rec in records {
-            if is_reserved_vault_sentinel_key(&rec.key) {
+            let logical_key = if let Some(ref mk) = siv_mk {
+                decode_wire_key_siv_or_cleartext(mk, &b, &rec.key).0
+            } else {
+                rec.key.clone()
+            };
+            if is_reserved_vault_sentinel_key(&logical_key) {
                 continue;
             }
             http_client.delete_object(&b, &rec.key)?;
@@ -634,7 +725,12 @@ pub fn cmd_rm(
     } else {
         let (b, k) = parse_s3_target(target, default_bucket)?;
         rust_lib_s3nomi_app::s3_utils::reject_reserved_vault_sentinel_key(&k)?;
-        http_client.delete_object(&b, &k)?;
+        let wire_key = if let Some(ref s) = authed_session {
+            s.encode_wire_object_key(k.clone(), Some(b.clone()))?
+        } else {
+            k.clone()
+        };
+        http_client.delete_object(&b, &wire_key)?;
         (b, k, 1usize)
     };
 
@@ -775,16 +871,11 @@ fn fetch_sync_manifest_entries(
         page_limit: None,
         max_items: None,
     };
-    match http_client.fold_bucket_manifest_with_options(
-        bucket,
-        &opts,
-        Vec::new,
-        |acc, entry| {
-            if entry.is_latest != Some(false) {
-                acc.push(entry);
-            }
-        },
-    ) {
+    match http_client.fold_bucket_manifest_with_options(bucket, &opts, Vec::new, |acc, entry| {
+        if entry.is_latest != Some(false) {
+            acc.push(entry);
+        }
+    }) {
         Ok(out) => Ok(out),
         Err(e) if e.code == S3nomiErrorCode::NotFound => {
             let recs = http_client.list_objects(bucket, prefix)?;
@@ -813,28 +904,30 @@ fn verify_sync_remote_entry_bind(
     http_client: &S3HttpClient,
     tenant: &str,
     bucket: &str,
+    wire_key: &str,
     entry: &ManifestEntry,
     master_key: &[u8; 32],
 ) -> Result<(), S3nomiError> {
-    let clean_key = normalize_object_key(&entry.key);
-    if clean_key.is_empty()
-        || clean_key.ends_with('/')
-        || is_reserved_vault_sentinel_key(clean_key)
+    let clean_wire_key = normalize_object_key(wire_key);
+    if clean_wire_key.is_empty()
+        || clean_wire_key.ends_with('/')
+        || is_reserved_vault_sentinel_key(clean_wire_key)
     {
         return Ok(());
     }
     let etag_opt = (!entry.etag.trim().is_empty()).then_some(entry.etag.as_str());
     let (hdr_slice, range_bind) = http_client.get_object_range_with_bind(
         bucket,
-        clean_key,
+        clean_wire_key,
         0,
         (ENVELOPE_HEADER_LEN - 1) as u64,
         etag_opt,
     )?;
-    if hdr_slice.bytes.len() < ENVELOPE_HEADER_LEN || !hdr_slice.bytes.starts_with(&ENVELOPE_MAGIC_V3)
+    if hdr_slice.bytes.len() < ENVELOPE_HEADER_LEN
+        || !hdr_slice.bytes.starts_with(&ENVELOPE_MAGIC_V3)
     {
         return Err(S3nomiError::non_v3_bespoke_ciphertext(format!(
-            "Remote object '{clean_key}' lacks valid S3N\\x03 header during sync verification"
+            "Remote object '{clean_wire_key}' lacks valid S3N\\x03 header during sync verification"
         )));
     }
     let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
@@ -842,9 +935,9 @@ fn verify_sync_remote_entry_bind(
 
     if let Some(ref manifest_bind) = entry.s3n_bind {
         let clean_tag = manifest_bind.trim().to_ascii_lowercase();
-        if !verify_object_path_bind_tag_ct(master_key, bucket, clean_key, &hdr32, &clean_tag) {
+        if !verify_object_path_bind_tag_ct(master_key, bucket, clean_wire_key, &hdr32, &clean_tag) {
             return Err(S3nomiError::server_object_swap_detected(format!(
-                "Manifest item '{clean_key}' failed 38.1 x-amz-meta-s3n-bind verification"
+                "Manifest item '{clean_wire_key}' failed 38.1 x-amz-meta-s3n-bind verification"
             )));
         }
     }
@@ -855,11 +948,12 @@ fn verify_sync_remote_entry_bind(
             endpoint: &http_client.endpoint,
             tenant,
             target_bucket: bucket,
-            clean_key,
+            clean_key: clean_wire_key,
             master_key,
             is_recovery_only: false,
             catalog_s3n_bind: entry.s3n_bind.as_deref(),
             inline_s3n_bind: range_bind.as_deref(),
+            recovery_alt_bind_key: None,
         },
         &hdr32,
     )
@@ -894,11 +988,27 @@ pub fn cmd_sync(
     };
     let (session, http_client, tenant) = connect_authenticated_vault_session(args, &bucket, state)?;
     let master_key = Zeroizing::new(session.derive_vault_key()?);
+    let is_siv =
+        session.get_object_path_encryption_mode() == ObjectPathEncryptionMode::EncryptedSiv;
+    let fetch_prefix = if is_siv && !prefix_dir.is_empty() {
+        encrypt_siv_listing_prefix(&master_key, &bucket, &prefix_dir)?
+    } else {
+        prefix_dir.clone()
+    };
 
-    let remote_entries = fetch_sync_manifest_entries(&http_client, &bucket, &prefix_dir)?;
-    let mut remote_map: BTreeMap<String, ManifestEntry> = BTreeMap::new();
+    let remote_entries = fetch_sync_manifest_entries(&http_client, &bucket, &fetch_prefix)?;
+    let mut remote_map: BTreeMap<String, (String, ManifestEntry)> = BTreeMap::new();
     for entry in remote_entries {
-        let norm_key = normalize_object_key(&entry.key);
+        let raw_wire = normalize_object_key(&entry.key).to_string();
+        if raw_wire.is_empty() || is_reserved_vault_sentinel_key(&raw_wire) {
+            continue;
+        }
+        let (logical_key, was_siv) = if is_siv {
+            decode_wire_key_siv_or_cleartext(&master_key, &bucket, &raw_wire)
+        } else {
+            (raw_wire.clone(), false)
+        };
+        let norm_key = normalize_object_key(&logical_key);
         if norm_key.is_empty()
             || norm_key.ends_with('/')
             || is_reserved_vault_sentinel_key(norm_key)
@@ -906,7 +1016,10 @@ pub fn cmd_sync(
         {
             continue;
         }
-        remote_map.insert(norm_key.to_string(), entry);
+        if is_siv && !was_siv {
+            session.record_raw_wire_key_override(&bucket, norm_key, raw_wire.clone());
+        }
+        remote_map.insert(norm_key.to_string(), (raw_wire, entry));
     }
 
     let mut uploaded = 0usize;
@@ -934,13 +1047,14 @@ pub fn cmd_sync(
             expected_remote_keys.insert(remote_key.clone());
 
             let expected_wire_len = expected_v3_wire_len_for_plaintext(*local_len);
-            if let Some(existing) = remote_map.get(&remote_key) {
+            if let Some((wire_key, existing)) = remote_map.get(&remote_key) {
                 let remote_wire = existing.file_length.max(existing.size);
                 if remote_wire == expected_wire_len {
                     verify_sync_remote_entry_bind(
                         &http_client,
                         &tenant,
                         &bucket,
+                        wire_key,
                         existing,
                         &master_key,
                     )?;
@@ -963,9 +1077,9 @@ pub fn cmd_sync(
         }
 
         if delete {
-            for rkey in remote_map.keys() {
+            for (rkey, (wire_key, _)) in &remote_map {
                 if !expected_remote_keys.contains(rkey) {
-                    http_client.delete_object(&bucket, rkey)?;
+                    http_client.delete_object(&bucket, wire_key)?;
                     deleted += 1;
                 }
             }
@@ -978,7 +1092,7 @@ pub fn cmd_sync(
         // S3 -> Local
         let verified_root = ensure_safe_non_symlink_dir(&local_dir)?;
         let mut expected_local_rels = BTreeSet::new();
-        for (rkey, entry) in &remote_map {
+        for (rkey, (wire_key, entry)) in &remote_map {
             let rel_str = if !prefix_dir.is_empty() {
                 let Some(stripped) = rkey.strip_prefix(&prefix_dir) else {
                     continue;
@@ -1006,6 +1120,7 @@ pub fn cmd_sync(
                             &http_client,
                             &tenant,
                             &bucket,
+                            wire_key,
                             entry,
                             &master_key,
                         )?;
@@ -1025,6 +1140,7 @@ pub fn cmd_sync(
                 &http_client,
                 &tenant,
                 &bucket,
+                wire_key,
                 entry,
                 &master_key,
             )?;
@@ -1096,11 +1212,17 @@ pub fn cmd_sync(
     Ok(())
 }
 
-pub fn cmd_versioning(
+#[cfg(test)]
+pub fn cmd_versioning(args: &GlobalArgs, action: &VersioningCommands) -> Result<(), S3nomiError> {
+    cmd_versioning_with_state(args, action, None)
+}
+
+pub fn cmd_versioning_with_state(
     args: &GlobalArgs,
     action: &VersioningCommands,
+    state: Option<&CliStateStore>,
 ) -> Result<(), S3nomiError> {
-    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, state, true, false)?;
     let default_bucket_owned = (!cfg.default_bucket.is_empty()).then(|| cfg.default_bucket.clone());
     let default_bucket = default_bucket_owned.as_deref();
     let http_client = cfg.build_http_client()?;
@@ -1134,9 +1256,15 @@ pub fn cmd_versioning(
     Ok(())
 }
 
-pub fn cmd_manifest(
+#[cfg(test)]
+pub fn cmd_manifest(args: &GlobalArgs, action: &ManifestCommands) -> Result<(), S3nomiError> {
+    cmd_manifest_with_state(args, action, None)
+}
+
+pub fn cmd_manifest_with_state(
     args: &GlobalArgs,
     action: &ManifestCommands,
+    state: Option<&CliStateStore>,
 ) -> Result<(), S3nomiError> {
     match action {
         ManifestCommands::Export {
@@ -1148,7 +1276,7 @@ pub fn cmd_manifest(
             let output_str = output.to_str().ok_or_else(|| {
                 S3nomiError::filesystem_security("Output manifest path contains invalid UTF-8")
             })?;
-            let mut cfg = ResolvedCliConfig::resolve(args, true, !*plain_ndjson)?;
+            let mut cfg = ResolvedCliConfig::resolve_with_state(args, state, true, !*plain_ndjson)?;
             let default_bucket =
                 (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
             let bucket = parse_s3_bucket_only(target.as_deref(), default_bucket)?;
@@ -1219,7 +1347,8 @@ pub fn cmd_manifest(
             let manifest_str = manifest.to_str().ok_or_else(|| {
                 S3nomiError::filesystem_security("Manifest path contains invalid UTF-8")
             })?;
-            let mut cfg = ResolvedCliConfig::resolve(args, false, !*raw_ciphertext)?;
+            let mut cfg =
+                ResolvedCliConfig::resolve_with_state(args, state, false, !*raw_ciphertext)?;
             let effective_bucket = bucket
                 .as_deref()
                 .map(normalize_bucket_name)
@@ -1233,15 +1362,38 @@ pub fn cmd_manifest(
                 .map(str::to_string)
                 .unwrap_or_else(|| cfg.tenant.clone());
             let mut passphrase = Zeroizing::new(std::mem::take(&mut cfg.passphrase));
+            let mut prederived_mk = cfg.prederived_master_key.take();
+            let explicit_pm = args.path_mode.map(|pm| match pm {
+                PathModeArg::Siv => ProfilePathMode::Siv,
+                PathModeArg::Cleartext => ProfilePathMode::Cleartext,
+            });
+            let preferred_pm = explicit_pm.unwrap_or(cfg.path_mode);
             let session = cfg.build_session(None)?;
 
-            let summary = session.mount_offline_manifest_recovery_from_path(
-                manifest_str.to_string(),
-                effective_bucket,
-                effective_tenant,
-                std::mem::take(&mut *passphrase),
-                *raw_ciphertext,
-            )?;
+            let summary = if let Some(mk) = prederived_mk.take() {
+                let mut mk_guard = Zeroizing::new(mk);
+                let res = session.mount_offline_manifest_recovery_with_prederived_key_from_path(
+                    manifest_str.to_string(),
+                    effective_bucket,
+                    effective_tenant,
+                    *mk_guard,
+                    Some(preferred_pm),
+                    *raw_ciphertext,
+                );
+                mk_guard.zeroize();
+                res?
+            } else {
+                session.mount_offline_manifest_recovery_from_path(
+                    manifest_str.to_string(),
+                    effective_bucket,
+                    effective_tenant,
+                    std::mem::take(&mut *passphrase),
+                    *raw_ciphertext,
+                )?
+            };
+            if let Some(pm) = explicit_pm {
+                session.set_object_path_encryption_mode(pm.into());
+            }
             let objs = session.list_objects();
 
             let (downloaded_key, saved_path) = if let Some(ref k) = key {
@@ -1319,15 +1471,19 @@ pub fn cmd_status(
         || args.passphrase_file.is_some()
         || args.passphrase_stdin
         || args.credentials_file.is_some()
+        || args.profile.is_some()
+        || args.kit.is_some()
         || std::env::var_os("S3NOMI_PASSPHRASE").is_some_and(|v| !v.is_empty());
 
-    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, false)?;
     let default_bucket = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
     let bucket = parse_s3_bucket_only(target, default_bucket).unwrap_or_default();
     let http_client = cfg.build_http_client()?;
+    let has_vault_material =
+        cfg.prederived_master_key.is_some() || !cfg.passphrase.is_empty() || has_passphrase_hint;
     let session = cfg.build_session((!bucket.is_empty()).then_some(bucket.as_str()))?;
 
-    let status_res = if !cfg.passphrase.is_empty() || has_passphrase_hint {
+    let status_res = if has_vault_material {
         if session.has_vault_key() {
             session.verify_and_connect()?
         } else {
@@ -1351,7 +1507,8 @@ pub fn cmd_status(
         session.apply_gateway_snapshot(snap);
         rust_lib_s3nomi_app::api::client::ConnectionStatus {
             is_connected: true,
-            message: "Connected (S3 credentials verified; vault passphrase not provided)".to_string(),
+            message: "Connected (S3 credentials verified; vault passphrase not provided)"
+                .to_string(),
             spool_used_bytes: None,
             spool_max_bytes: None,
             pending_uploads: None,
@@ -1385,6 +1542,12 @@ pub fn cmd_status(
     } else {
         None
     };
+    let visual_vault_build_fingerprint = session.visual_vault_and_build_fingerprint();
+    let path_mode = match session.get_object_path_encryption_mode() {
+        ObjectPathEncryptionMode::EncryptedSiv => "siv",
+        ObjectPathEncryptionMode::Cleartext => "cleartext",
+    }
+    .to_string();
 
     emit_advisories_from_client(&http_client);
 
@@ -1411,8 +1574,10 @@ pub fn cmd_status(
         deactivation_reason: adv.deactivation_reason.as_deref().map(scrub),
         lapsed_natural_expiry: session.is_subscription_lapsed_natural_expiry(),
         pending_notices: session.pending_account_notices_count(),
+        path_mode,
         binary_fingerprint,
         vault_fingerprint,
+        visual_vault_build_fingerprint,
     };
 
     if args.json {
@@ -1433,6 +1598,7 @@ pub fn cmd_status(
             }
         );
         println!("Status:              {}", out.message);
+        println!("Path Mode:           {}", out.path_mode);
         println!(
             "Storage Quota:       {} / {} ({} / {} bytes)",
             out.used_display, out.quota_display, out.used_bytes, out.quota_bytes
@@ -1461,12 +1627,24 @@ pub fn cmd_status(
         if let Some(ref vf) = out.vault_fingerprint {
             println!("Vault Fingerprint:   {vf}");
         }
+        if let Some(ref vbf) = out.visual_vault_build_fingerprint {
+            println!("Vault+Build Print:   {vbf}");
+        }
     }
     Ok(())
 }
 
+#[cfg(test)]
 pub fn cmd_notices(args: &GlobalArgs, ack: Option<&str>) -> Result<(), S3nomiError> {
-    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    cmd_notices_with_state(args, ack, None)
+}
+
+pub fn cmd_notices_with_state(
+    args: &GlobalArgs,
+    ack: Option<&str>,
+    state: Option<&CliStateStore>,
+) -> Result<(), S3nomiError> {
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, state, true, false)?;
     let http_client = cfg.build_http_client()?;
     if let Some(notice_id) = ack {
         http_client.acknowledge_account_notice(notice_id)?;

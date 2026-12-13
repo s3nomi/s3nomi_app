@@ -1,7 +1,11 @@
 use super::active_uploads::ActiveUploadRegistration;
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
+use crate::crypto_v3::{
+    decode_wire_key_siv_or_cleartext, encrypt_siv_listing_prefix, encrypt_siv_object_key,
+};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::local_profile::ProfilePathMode;
 use crate::s3_client::{PutObjectResult, S3HttpClient};
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_empty_or_slash_only_key, is_endpoint_secure,
@@ -11,6 +15,80 @@ use crate::s3_utils::{
 };
 use crate::session_core::{BucketCatalogStore, VaultAuthState};
 use zeroize::{Zeroize, Zeroizing};
+
+/// Pre-warms and returns the 256-bit vault master key OUTSIDE any `RwLock` when the session uses
+/// `ProfilePathMode::Siv` and has vault key material configured (`33.2.3`).
+pub(crate) fn session_master_key_if_siv_needed(
+    session: &S3nomiSession,
+) -> Result<Option<Zeroizing<[u8; 32]>>, S3nomiError> {
+    let (path_mode, cached, has_vk) = {
+        let inner = session.read_inner();
+        (
+            inner.vault_auth.path_mode(),
+            inner.vault_auth.cached_derived_key().map(Zeroizing::new),
+            inner.vault_auth.has_vault_key_configured(),
+        )
+    };
+    if path_mode != ProfilePathMode::Siv {
+        return Ok(None);
+    }
+    if let Some(key) = cached {
+        return Ok(Some(key));
+    }
+    if !has_vk {
+        return Ok(None);
+    }
+    Ok(Some(Zeroizing::new(session.derive_vault_key()?)))
+}
+
+/// Resolves the gateway wire key for `clean_key` in `target_bucket` without invoking Argon2id.
+///
+/// - In `Cleartext` mode, for empty keys, or for `.s3nomi-vault-*` sentinels, returns normalized
+///   `clean_key`.
+/// - When `check_override` is `true` in `Siv` mode, preserves any mixed-bucket external cleartext
+///   override stored in `catalog.raw_wire_key_override`.
+/// - Otherwise derives the deterministic SIV wire key using `vault_auth.cached_derived_key()`.
+pub(crate) fn resolve_wire_object_key_in_state(
+    vault_auth: &VaultAuthState,
+    catalog: &BucketCatalogStore,
+    target_bucket: &str,
+    clean_key: &str,
+    check_override: bool,
+    allow_unkeyed_default_fallback: bool,
+) -> Result<String, S3nomiError> {
+    let norm_key = normalize_object_key(clean_key);
+    if norm_key.is_empty()
+        || is_reserved_vault_sentinel_key(norm_key)
+        || vault_auth.path_mode() == ProfilePathMode::Cleartext
+    {
+        return Ok(norm_key.to_string());
+    }
+    let clean_bucket = normalize_bucket_name(target_bucket);
+    if check_override {
+        if let Some(raw) = catalog.raw_wire_key_override(clean_bucket, norm_key) {
+            return Ok(raw.to_string());
+        }
+    }
+    if let Some(mk) = vault_auth.cached_derived_key() {
+        let key_guard = Zeroizing::new(mk);
+        if clean_bucket.is_empty() {
+            return Ok(norm_key.to_string());
+        }
+        return encrypt_siv_object_key(&key_guard, clean_bucket, norm_key);
+    }
+    if allow_unkeyed_default_fallback
+        && !vault_auth.has_vault_key_configured()
+        && !vault_auth.is_path_mode_explicit()
+    {
+        return Ok(norm_key.to_string());
+    }
+    if clean_bucket.is_empty() {
+        return Ok(norm_key.to_string());
+    }
+    Err(S3nomiError::missing_vault_key(
+        "Vault passphrase is required for zero-knowledge encryption/decryption",
+    ))
+}
 
 /// Verifies (and initializes if needed) the per-bucket `.s3nomi-vault-canary.v3` sentinel prior to
 /// object writes when vault canary enforcement is active (`30.12`).
@@ -39,6 +117,7 @@ pub fn commit_uploaded_object_metadata(
     session: &S3nomiSession,
     target_bucket: &str,
     clean_key: String,
+    wire_key: &str,
     payload_len: u64,
     res: PutObjectResult,
 ) -> ObjectMetadata {
@@ -48,14 +127,24 @@ pub fn commit_uploaded_object_metadata(
         let cfg = inner.vault_auth.config();
         let ep = cfg.endpoint.clone();
         let tn = cfg.tenant.clone();
+        if inner.vault_auth.path_mode() == ProfilePathMode::Siv {
+            inner
+                .catalog
+                .remove_raw_wire_key_override(target_bucket, &meta.key);
+        }
         inner.upsert_objects(target_bucket, vec![meta.clone()]);
         (ep, tn)
+    };
+    let effective_bind_key = if wire_key.trim().is_empty() {
+        &meta.key
+    } else {
+        wire_key
     };
     super::vault_epoch::record_object_s3n_bind(
         &endpoint,
         &tenant,
         target_bucket,
-        &meta.key,
+        effective_bind_key,
         meta.s3n_bind.as_deref(),
     );
     meta
@@ -121,6 +210,7 @@ pub struct PreparedUploadTarget {
     pub http_client: S3HttpClient,
     pub target_bucket: String,
     pub clean_key: String,
+    pub wire_key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -192,10 +282,20 @@ pub fn prepare_upload_target(
     )?;
     let (http_client, target_bucket) =
         resolve_upload_client_and_bucket(vault_auth, catalog, bucket)?;
+    let allow_unkeyed_folder_fallback = clean_key.ends_with('/') || !require_vault_key_for_files;
+    let wire_key = resolve_wire_object_key_in_state(
+        vault_auth,
+        catalog,
+        &target_bucket,
+        &clean_key,
+        false,
+        allow_unkeyed_folder_fallback,
+    )?;
     Ok(PreparedUploadTarget {
         http_client,
         target_bucket,
         clean_key,
+        wire_key,
     })
 }
 
@@ -272,6 +372,67 @@ pub fn prepare_download_target_for_mode(
     raw_ciphertext: bool,
     check_catalog_not_found: bool,
 ) -> Result<PreparedDownloadTarget, S3nomiError> {
+    prepare_download_target_for_mode_inner(
+        vault_auth,
+        catalog,
+        key,
+        bucket,
+        raw_ciphertext,
+        check_catalog_not_found,
+        false,
+    )
+    .map(|(target, _)| target)
+}
+
+pub(crate) fn prepare_download_target_for_mode_with_wire(
+    vault_auth: &VaultAuthState,
+    catalog: &BucketCatalogStore,
+    key: &str,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+    check_catalog_not_found: bool,
+) -> Result<(PreparedDownloadTarget, String), S3nomiError> {
+    prepare_download_target_for_mode_inner(
+        vault_auth,
+        catalog,
+        key,
+        bucket,
+        raw_ciphertext,
+        check_catalog_not_found,
+        false,
+    )
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn prepare_download_target_for_mode_preflight(
+    vault_auth: &VaultAuthState,
+    catalog: &BucketCatalogStore,
+    key: &str,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+    check_catalog_not_found: bool,
+) -> Result<PreparedDownloadTarget, S3nomiError> {
+    prepare_download_target_for_mode_inner(
+        vault_auth,
+        catalog,
+        key,
+        bucket,
+        raw_ciphertext,
+        check_catalog_not_found,
+        true,
+    )
+    .map(|(target, _)| target)
+}
+
+fn prepare_download_target_for_mode_inner(
+    vault_auth: &VaultAuthState,
+    catalog: &BucketCatalogStore,
+    key: &str,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+    check_catalog_not_found: bool,
+    allow_deferred_siv_key: bool,
+) -> Result<(PreparedDownloadTarget, String), S3nomiError> {
     let clean_key = validate_single_file_download_key(key)?;
     let target_bucket = catalog.resolve_target_bucket(bucket);
     if !raw_ciphertext
@@ -298,26 +459,52 @@ pub fn prepare_download_target_for_mode(
         .map(|o| o.size_bytes.max(o.file_length))
         .unwrap_or(0);
     let http_client = vault_auth.require_http_client_for_bucket(&target_bucket)?;
-    if let Some(tag) = obj_meta.and_then(|o| o.s3n_bind.as_deref()) {
-        super::vault_epoch::record_object_s3n_bind(
-            &http_client.endpoint,
-            &vault_auth.config().tenant,
-            &target_bucket,
-            &clean_key,
-            Some(tag),
-        );
-    }
     if target_bucket.trim().is_empty() {
         return Err(S3nomiError::invalid_bucket_name(
             "Target bucket cannot be empty",
         ));
     }
-    Ok(PreparedDownloadTarget {
-        http_client,
-        target_bucket,
-        clean_key,
-        expected_size,
-    })
+    let wire_key = if allow_deferred_siv_key
+        && vault_auth.path_mode() == ProfilePathMode::Siv
+        && vault_auth.cached_derived_key().is_none()
+    {
+        catalog
+            .raw_wire_key_override(&target_bucket, &clean_key)
+            .map(str::to_string)
+            .unwrap_or_else(|| clean_key.clone())
+    } else {
+        resolve_wire_object_key_in_state(
+            vault_auth,
+            catalog,
+            &target_bucket,
+            &clean_key,
+            true,
+            raw_ciphertext,
+        )?
+    };
+    if let Some(tag) = obj_meta.and_then(|o| o.s3n_bind.as_deref()) {
+        if !(allow_deferred_siv_key
+            && vault_auth.path_mode() == ProfilePathMode::Siv
+            && vault_auth.cached_derived_key().is_none())
+        {
+            super::vault_epoch::record_object_s3n_bind(
+                &http_client.endpoint,
+                &vault_auth.config().tenant,
+                &target_bucket,
+                &wire_key,
+                Some(tag),
+            );
+        }
+    }
+    Ok((
+        PreparedDownloadTarget {
+            http_client,
+            target_bucket,
+            clean_key,
+            expected_size,
+        },
+        wire_key,
+    ))
 }
 
 /// Zero-happy-path-overhead diagnostic enricher (`29.6`, `29.37`): when an object download fails
@@ -402,6 +589,32 @@ pub fn for_each_gateway_object_page_from_credentials<F>(
 where
     F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
+    for_each_gateway_object_page_from_credentials_with_siv(
+        endpoint,
+        access_key,
+        secret_key,
+        bucket,
+        prefix,
+        ProfilePathMode::Cleartext,
+        None,
+        |metas, _| on_page(metas),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn for_each_gateway_object_page_from_credentials_with_siv<F>(
+    endpoint: &str,
+    access_key: &str,
+    secret_key: &str,
+    bucket: &str,
+    prefix: Option<&str>,
+    path_mode: ProfilePathMode,
+    master_key: Option<&[u8; 32]>,
+    mut on_page: F,
+) -> Result<bool, S3nomiError>
+where
+    F: FnMut(Vec<ObjectMetadata>, Vec<(String, Option<String>)>) -> Result<(), S3nomiError>,
+{
     let clean_bucket = bucket.trim();
     let http_client = S3HttpClient::new(
         endpoint.to_string(),
@@ -426,16 +639,54 @@ where
         return Ok(false);
     }
     let clean_prefix = prefix.map(normalize_listing_prefix).unwrap_or_default();
+    let wire_prefix = match path_mode {
+        ProfilePathMode::Cleartext => clean_prefix,
+        ProfilePathMode::Siv => {
+            if clean_prefix.is_empty() {
+                String::new()
+            } else {
+                let Some(mk) = master_key else {
+                    return Err(S3nomiError::missing_vault_key(
+                        "Vault key is required to encrypt SIV listing prefix",
+                    ));
+                };
+                encrypt_siv_listing_prefix(mk, clean_bucket, &clean_prefix)?
+            }
+        }
+    };
     let capped = http_client.list_objects_paged_capped(
         clean_bucket,
-        &clean_prefix,
+        &wire_prefix,
         Some(crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS),
         |page| {
-            let metas: Vec<ObjectMetadata> = page
-                .into_iter()
-                .filter(|rec| !is_reserved_vault_sentinel_key(&rec.key))
-                .map(|rec| ObjectMetadata {
-                    key: rec.key,
+            let mut metas = Vec::with_capacity(page.len());
+            let mut wire_overrides: Vec<(String, Option<String>)> = Vec::new();
+            for rec in page {
+                if is_reserved_vault_sentinel_key(&rec.key) {
+                    continue;
+                }
+                let wire_key = rec.key;
+                let logical_key = if path_mode == ProfilePathMode::Siv {
+                    if let Some(mk) = master_key {
+                        let (decoded, was_siv) =
+                            decode_wire_key_siv_or_cleartext(mk, clean_bucket, &wire_key);
+                        if is_reserved_vault_sentinel_key(&decoded) {
+                            continue;
+                        }
+                        if was_siv {
+                            wire_overrides.push((decoded.clone(), None));
+                        } else {
+                            wire_overrides.push((decoded.clone(), Some(wire_key)));
+                        }
+                        decoded
+                    } else {
+                        wire_key
+                    }
+                } else {
+                    wire_key
+                };
+                metas.push(ObjectMetadata {
+                    key: logical_key,
                     size_bytes: rec.size_bytes,
                     last_modified_epoch_ms: rec.last_modified,
                     data_map: rec.data_map,
@@ -443,12 +694,12 @@ where
                     file_length: rec.file_length,
                     is_standalone: false,
                     s3n_bind: None,
-                })
-                .collect();
-            if metas.is_empty() {
+                });
+            }
+            if metas.is_empty() && wire_overrides.is_empty() {
                 Ok(())
             } else {
-                on_page(metas)
+                on_page(metas, wire_overrides)
             }
         },
     )?;

@@ -734,6 +734,126 @@ proptest! {
             prop_assert_ne!(mk_a, mk_b);
         }
     }
+
+    #[test]
+    fn prop_path_siv_bijectivity_prefix_preservation_and_tamper_rejection(
+        master_key in any::<[u8; 32]>(),
+        other_master_key in any::<[u8; 32]>(),
+        bucket in arb_valid_bucket(),
+        other_bucket in arb_valid_bucket(),
+        dir1 in "[a-zA-Z0-9._-]{1,12}".prop_filter("not dot or dotdot", |s| !s.contains("..") && s != "."),
+        dir2 in "[a-zA-Z0-9._-]{1,12}".prop_filter("not dot or dotdot", |s| !s.contains("..") && s != "."),
+        leaf in "[a-zA-Z0-9._ -]{1,18}".prop_filter("not dot or dotdot", |s| !s.contains("..") && s != "." && !s.trim().is_empty()),
+        trailing_slash in any::<bool>(),
+        tamper_byte_offset in 0usize..64,
+        tamper_xor in 1u8..=u8::MAX,
+    ) {
+        prop_assume!(dir1 != dir2);
+
+        let folder_prefix = format!("{dir1}/{dir2}");
+        let mut logical_key = format!("{dir1}/{dir2}/{leaf}");
+        if trailing_slash {
+            logical_key.push('/');
+        }
+
+        // 1. Bijectivity & opaque segment invariants (zero `.`, zero whitespace, >= 39 chars).
+        let wire_key = encrypt_siv_object_key(&master_key, &bucket, &logical_key)
+            .expect("encrypt valid logical key");
+        prop_assert!(!wire_key.contains('.'));
+        prop_assert_eq!(wire_key.ends_with('/'), trailing_slash);
+
+        let core_wire = if trailing_slash {
+            &wire_key[..wire_key.len() - 1]
+        } else {
+            &wire_key
+        };
+        let wire_segs: Vec<&str> = core_wire.split('/').collect();
+        prop_assert_eq!(wire_segs.len(), 3);
+        for seg in &wire_segs {
+            prop_assert!(seg.len() >= 39);
+            prop_assert!(seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        }
+
+        let decrypted = decrypt_siv_object_key(&master_key, &bucket, &wire_key)
+            .expect("decrypt encrypted wire key");
+        prop_assert_eq!(&decrypted, &logical_key);
+        prop_assert_eq!(
+            decode_wire_key_siv_or_cleartext(&master_key, &bucket, &wire_key),
+            (logical_key.clone(), true)
+        );
+
+        // 2. Prefix preservation for listing queries.
+        let enc_prefix_no_slash = encrypt_siv_listing_prefix(&master_key, &bucket, &folder_prefix)
+            .expect("encrypt prefix without trailing slash");
+        let enc_prefix_with_slash =
+            encrypt_siv_listing_prefix(&master_key, &bucket, &format!("{folder_prefix}/"))
+                .expect("encrypt prefix with trailing slash");
+        prop_assert_eq!(&enc_prefix_no_slash, &enc_prefix_with_slash);
+        prop_assert!(wire_key.starts_with(&enc_prefix_with_slash));
+        prop_assert_eq!(
+            encrypt_siv_listing_prefix(&master_key, &bucket, "/").expect("root prefix"),
+            ""
+        );
+        prop_assert_eq!(
+            encrypt_siv_listing_prefix(&master_key, &bucket, "   ").expect("ws prefix"),
+            ""
+        );
+
+        // 3. Cross-directory leaf distinctness (`dir1/leaf` vs `dir2/leaf`).
+        let path_a = format!("{dir1}/{leaf}");
+        let path_b = format!("{dir2}/{leaf}");
+        let enc_a = encrypt_siv_object_key(&master_key, &bucket, &path_a).expect("enc_a");
+        let enc_b = encrypt_siv_object_key(&master_key, &bucket, &path_b).expect("enc_b");
+        let leaf_seg_a = enc_a.rsplit('/').next().expect("leaf_a");
+        let leaf_seg_b = enc_b.rsplit('/').next().expect("leaf_b");
+        prop_assert_ne!(leaf_seg_a, leaf_seg_b);
+
+        if bucket != other_bucket {
+            let enc_other_bkt = encrypt_siv_object_key(&master_key, &other_bucket, &path_a)
+                .expect("enc other bucket");
+            prop_assert_ne!(enc_other_bkt, enc_a);
+        }
+        if master_key != other_master_key {
+            prop_assert!(decrypt_siv_object_key(&other_master_key, &bucket, &wire_key).is_err());
+        }
+
+        // 4. Reserved vault sentinels pass through unchanged and decode as `(sentinel, false)`.
+        for sentinel in [
+            crate::s3_utils::VAULT_CANARY_OBJECT_KEY,
+            crate::s3_utils::VAULT_EPOCH_OBJECT_KEY,
+        ] {
+            prop_assert_eq!(
+                encrypt_siv_object_key(&master_key, &bucket, sentinel).expect("encrypt sentinel"),
+                sentinel
+            );
+            prop_assert_eq!(
+                decrypt_siv_object_key(&master_key, &bucket, sentinel).expect("decrypt sentinel"),
+                sentinel
+            );
+            prop_assert_eq!(
+                decode_wire_key_siv_or_cleartext(&master_key, &bucket, sentinel),
+                (sentinel.to_string(), false)
+            );
+        }
+
+        // 5. 1-bit tamper rejection on any encoded segment byte.
+        let last_seg = wire_segs[2];
+        let mut decoded_seg =
+            crate::share_links::decode_base64url_nopad_bounded(last_seg, 1024).expect("decode seg");
+        let flip_idx = tamper_byte_offset % decoded_seg.len();
+        decoded_seg[flip_idx] ^= tamper_xor;
+        let mutated_seg = crate::share_links::encode_base64url_nopad(&decoded_seg).expect("reencode");
+        let tampered_wire = if trailing_slash {
+            format!("{}/{}/{}/", wire_segs[0], wire_segs[1], *mutated_seg)
+        } else {
+            format!("{}/{}/{}", wire_segs[0], wire_segs[1], *mutated_seg)
+        };
+        prop_assert!(decrypt_siv_object_key(&master_key, &bucket, &tampered_wire).is_err());
+        prop_assert_eq!(
+            decode_wire_key_siv_or_cleartext(&master_key, &bucket, &tampered_wire),
+            (tampered_wire, false)
+        );
+    }
 }
 
 #[test]

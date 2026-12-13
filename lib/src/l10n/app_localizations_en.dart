@@ -2685,4 +2685,132 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get unlockWithGuardianSharesButton => 'Unlock with Guardian Shares';
+
+  @override
+  String get keylessOnboardingCardTitle =>
+      'Quick Keyless Vault Setup & Key Rotation';
+
+  @override
+  String get keylessOnboardingCardSubtitle =>
+      'Claim a new vault, pair this device with a 12-character post-quantum code, or apply a rotated S3 key without typing 6 manual fields.';
+
+  @override
+  String get onboardingOptionScanQrTitle => 'Scan Pairing QR';
+
+  @override
+  String get onboardingOptionImportKitTitle =>
+      'Import .s3nomi-kit or Paste Token';
+
+  @override
+  String get onboardingOptionPairCodeTitle => 'Pair via 12-Character Code';
+
+  @override
+  String get onboardingQrInputLabel =>
+      'Claim QR Payload (s3nomi://claim/v1#...)';
+
+  @override
+  String get onboardingQrInputHint => 'Scan or paste s3nomi://claim/v1#...';
+
+  @override
+  String get onboardingPickQrFileButton => 'Load QR SVG / File';
+
+  @override
+  String get onboardingUnlockFromQrButton => 'Verify & Unlock from QR';
+
+  @override
+  String get pasteSetupTokenAndClearClipboardButton =>
+      'Paste Setup Token & Clear Clipboard';
+
+  @override
+  String get clipboardClearedAfterPasteNotice =>
+      'Setup token imported into RAM and cleared from the OS clipboard.';
+
+  @override
+  String get pairingRelayOriginLabel => 'Pairing Relay Origin';
+
+  @override
+  String get pairingRelayOriginHint => 'https://s3nomi.net';
+
+  @override
+  String get startPairingCodeButton => 'Generate 12-Character Pairing Code';
+
+  @override
+  String get cancelPairingCodeButton => 'Cancel Pairing Code';
+
+  @override
+  String pairingCodeInstructions(int seconds) {
+    return 'Enter this 12-character SLOT4-SAS4-PIN4 code on your s3nomi.net /welcome or Key Rotation screen within ${seconds}s. Your local PIN4 never leaves this device.';
+  }
+
+  @override
+  String pairingCodeCountdownLabel(int seconds) {
+    return 'Expires in ${seconds}s — waiting for X-Wing hybrid seal…';
+  }
+
+  @override
+  String get checkPairingCodeNowButton => 'Check Pairing Status Now';
+
+  @override
+  String visualVaultFingerprintLabel(String words) {
+    return 'Vault & Build Fingerprint: $words';
+  }
+
+  @override
+  String get advancedManualEntryToggleTitle =>
+      'Advanced: Manual S3 & Passphrase Entry';
+
+  @override
+  String get advancedManualEntryToggleSubtitle =>
+      'Configure S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase manually.';
+
+  @override
+  String get objectPathEncryptionModeTitle =>
+      'Object Path & Filename Privacy Mode';
+
+  @override
+  String get objectPathModeEncryptedSivLabel =>
+      'Encrypted Paths (Prefix-Preserving SIV — Default)';
+
+  @override
+  String get objectPathModeEncryptedSivSubtitle =>
+      'Encrypts folder and file names deterministically (base64url without extensions) while preserving virtual folders and --require-opaque-keys.';
+
+  @override
+  String get objectPathModeCleartextLabel =>
+      'Cleartext Paths (External S3 CLI Interop)';
+
+  @override
+  String get objectPathModeCleartextSubtitle =>
+      'Keeps S3 object keys readable by external AWS/rclone CLIs. Never place PII or ePHI in cleartext filenames.';
+
+  @override
+  String get rotationAppliedResealPrompt =>
+      'S3 credentials rotated while preserving your Vault Key. Enter your Local Unlock Passphrase to re-seal .s3nomi-profile.v3 atomically.';
+
+  @override
+  String get resealProfileAfterRotationButton =>
+      'Re-Seal Profile with Rotated Key';
+
+  @override
+  String get errorPairingCodeInvalid =>
+      'Invalid 12-character pairing code. Enter all three 4-character groups (e.g. K7M4-9R2W-T8X3).';
+
+  @override
+  String get errorPairingSasMismatch =>
+      'Pairing verification failed (SAS/PIN mismatch or tampered relay ciphertext). Cancel and generate a fresh 12-character code.';
+
+  @override
+  String get errorPairingSlotExpired =>
+      'Pairing code expired or was already consumed (120-second limit). Generate a new 12-character code.';
+
+  @override
+  String get scanOnboardingQrCameraButton => 'Scan QR with Camera';
+
+  @override
+  String get errorCameraPermissionDenied =>
+      'Camera access was denied. Enable camera permission in system settings, or load a QR image/SVG file, paste a setup token, or pair via 12-character code.';
+
+  @override
+  String get errorCameraUnavailable =>
+      'No camera is available on this device or browser policy blocks camera capture. Load a QR file, paste a setup token, or pair via 12-character code.';
 }

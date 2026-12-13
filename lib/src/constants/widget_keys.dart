@@ -652,4 +652,69 @@ abstract final class AppKeys {
     'banner_update_manifest_stale_warning',
   );
   static const Key bannerUpdateCheckError = Key('banner_update_check_error');
+
+  // 3-Way Keyless Onboarding, SLOT4-SAS4-PIN4 Pairing & Path SIV (`33.2`)
+  static const Key cardKeylessOnboarding = Key('card_keyless_onboarding');
+  static const Key btnOnboardingTabScanQr = Key('btn_onboarding_tab_scan_qr');
+  static const Key btnOnboardingTabImportKit = Key(
+    'btn_onboarding_tab_import_kit',
+  );
+  static const Key btnOnboardingTabPairCode = Key(
+    'btn_onboarding_tab_pair_code',
+  );
+  static const Key inputOnboardingQrPayload = Key(
+    'input_onboarding_qr_payload',
+  );
+  static const Key btnPickOnboardingQrFile = Key('btn_pick_onboarding_qr_file');
+  static const Key btnSubmitOnboardingQr = Key('btn_submit_onboarding_qr');
+  static const Key btnPasteSetupTokenAndScrubClipboard = Key(
+    'btn_paste_setup_token_and_scrub_clipboard',
+  );
+  static const Key bannerClipboardScrubbedNotice = Key(
+    'banner_clipboard_scrubbed_notice',
+  );
+  static const Key inputPairRelaySiteOrigin = Key(
+    'input_pair_relay_site_origin',
+  );
+  static const Key btnStartPairingCodeSession = Key(
+    'btn_start_pairing_code_session',
+  );
+  static const Key btnCancelPairingCodeSession = Key(
+    'btn_cancel_pairing_code_session',
+  );
+  static const Key textActivePairingCode = Key('text_active_pairing_code');
+  static const Key textPairingCountdown = Key('text_pairing_countdown');
+  static const Key btnPollPairingSlotNow = Key('btn_poll_pairing_slot_now');
+  static const Key badgeVisualVaultFingerprint = Key(
+    'badge_visual_vault_fingerprint',
+  );
+  static const Key cardAdvancedManualEntry = Key('card_advanced_manual_entry');
+  static const Key btnToggleAdvancedManualEntry = Key(
+    'btn_toggle_advanced_manual_entry',
+  );
+  static const Key selectorConnectionPathEncryptionMode = Key(
+    'selector_connection_path_encryption_mode',
+  );
+  static const Key btnConnectionPathModeSiv = Key(
+    'btn_connection_path_mode_siv',
+  );
+  static const Key btnConnectionPathModeCleartext = Key(
+    'btn_connection_path_mode_cleartext',
+  );
+  static const Key selectorSettingsPathEncryptionMode = Key(
+    'selector_settings_path_encryption_mode',
+  );
+  static const Key btnSettingsPathModeSiv = Key('btn_settings_path_mode_siv');
+  static const Key btnSettingsPathModeCleartext = Key(
+    'btn_settings_path_mode_cleartext',
+  );
+  static const Key bannerResealProfileAfterRotationPrompt = Key(
+    'banner_reseal_profile_after_rotation_prompt',
+  );
+  static const Key btnConfirmResealProfileAfterRotation = Key(
+    'btn_confirm_reseal_profile_after_rotation',
+  );
+  static const Key btnScanOnboardingQrCamera = Key(
+    'btn_scan_onboarding_qr_camera',
+  );
 }

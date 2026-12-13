@@ -2710,4 +2710,133 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get unlockWithGuardianSharesButton =>
       'Разблокировать долями хранителя';
+
+  @override
+  String get keylessOnboardingCardTitle =>
+      'Быстрая бесключевая настройка хранилища и ротация ключей';
+
+  @override
+  String get keylessOnboardingCardSubtitle =>
+      'Получите новое хранилище, свяжите это устройство 12-символьным постквантовым кодом или примените ротированный ключ S3 без ручного ввода 6 полей.';
+
+  @override
+  String get onboardingOptionScanQrTitle => 'Сканировать QR для привязки';
+
+  @override
+  String get onboardingOptionImportKitTitle =>
+      'Импорт .s3nomi-kit или вставка токена';
+
+  @override
+  String get onboardingOptionPairCodeTitle => 'Привязка по 12-символьному коду';
+
+  @override
+  String get onboardingQrInputLabel =>
+      'Данные QR-заявки (s3nomi://claim/v1#...)';
+
+  @override
+  String get onboardingQrInputHint =>
+      'Сканируйте или вставьте s3nomi://claim/v1#...';
+
+  @override
+  String get onboardingPickQrFileButton => 'Загрузить SVG / файл QR';
+
+  @override
+  String get onboardingUnlockFromQrButton => 'Проверить и разблокировать по QR';
+
+  @override
+  String get pasteSetupTokenAndClearClipboardButton =>
+      'Вставить токен настройки и очистить буфер';
+
+  @override
+  String get clipboardClearedAfterPasteNotice =>
+      'Токен настройки импортирован в ОЗУ и удалён из системного буфера обмена.';
+
+  @override
+  String get pairingRelayOriginLabel => 'Источник ретранслятора привязки';
+
+  @override
+  String get pairingRelayOriginHint => 'https://s3nomi.net';
+
+  @override
+  String get startPairingCodeButton => 'Создать 12-символьный код привязки';
+
+  @override
+  String get cancelPairingCodeButton => 'Отменить код привязки';
+
+  @override
+  String pairingCodeInstructions(int seconds) {
+    return 'Введите этот 12-символьный код SLOT4-SAS4-PIN4 на экране s3nomi.net /welcome или ротации ключей в течение $seconds с. Ваш локальный PIN4 никогда не покидает это устройство.';
+  }
+
+  @override
+  String pairingCodeCountdownLabel(int seconds) {
+    return 'Истекает через $seconds с — ожидание гибридного запечатывания X-Wing…';
+  }
+
+  @override
+  String get checkPairingCodeNowButton => 'Проверить статус привязки сейчас';
+
+  @override
+  String visualVaultFingerprintLabel(String words) {
+    return 'Отпечаток хранилища и сборки: $words';
+  }
+
+  @override
+  String get advancedManualEntryToggleTitle =>
+      'Дополнительно: ручной ввод S3 и мастер-фразы';
+
+  @override
+  String get advancedManualEntryToggleSubtitle =>
+      'Настройте вручную конечную точку S3, Tenant ID, Access Key и мастер-фразу Argon2id (64 MiB).';
+
+  @override
+  String get objectPathEncryptionModeTitle =>
+      'Режим приватности путей объектов и имён файлов';
+
+  @override
+  String get objectPathModeEncryptedSivLabel =>
+      'Зашифрованные пути (SIV с сохранением префикса — по умолчанию)';
+
+  @override
+  String get objectPathModeEncryptedSivSubtitle =>
+      'Детерминированно шифрует имена папок и файлов (base64url без расширений), сохраняя виртуальные папки и --require-opaque-keys.';
+
+  @override
+  String get objectPathModeCleartextLabel =>
+      'Открытые пути (совместимость с внешними S3 CLI)';
+
+  @override
+  String get objectPathModeCleartextSubtitle =>
+      'Оставляет ключи объектов S3 читаемыми для внешних утилит AWS/rclone CLI. Никогда не помещайте PII или ePHI в открытые имена файлов.';
+
+  @override
+  String get rotationAppliedResealPrompt =>
+      'Учётные данные S3 ротированы с сохранением ключа хранилища. Введите локальную фразу разблокировки для атомарного перезапечатывания .s3nomi-profile.v3.';
+
+  @override
+  String get resealProfileAfterRotationButton =>
+      'Перезапечатать профиль с новым ключом';
+
+  @override
+  String get errorPairingCodeInvalid =>
+      'Недопустимый 12-символьный код привязки. Введите все три группы по 4 символа (например, K7M4-9R2W-T8X3).';
+
+  @override
+  String get errorPairingSasMismatch =>
+      'Проверка привязки не удалась (несовпадение SAS/PIN или подмена шифротекста ретранслятора). Отмените и создайте новый 12-символьный код.';
+
+  @override
+  String get errorPairingSlotExpired =>
+      'Срок действия кода привязки истёк или он уже использован (лимит 120 секунд). Создайте новый 12-символьный код.';
+
+  @override
+  String get scanOnboardingQrCameraButton => 'Сканировать QR камерой';
+
+  @override
+  String get errorCameraPermissionDenied =>
+      'Доступ к камере отклонён. Включите разрешение камеры в настройках системы или загрузите файл изображения/SVG QR, вставьте токен настройки либо выполните привязку по 12-символьному коду.';
+
+  @override
+  String get errorCameraUnavailable =>
+      'На этом устройстве нет доступной камеры или политика браузера блокирует захват с камеры. Загрузите файл QR, вставьте токен настройки или выполните привязку по 12-символьному коду.';
 }

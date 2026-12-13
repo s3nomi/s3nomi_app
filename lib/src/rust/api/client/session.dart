@@ -17,10 +17,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `decode_guardian_share_or_kit_input`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `install_cli_unlocked_material`, `is_transfer_cancelled`, `list_objects`, `record_raw_wire_key_override`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OpenedShareLink>>
 abstract class OpenedShareLink implements RustOpaqueInterface {
@@ -43,6 +43,13 @@ abstract class OpenedShareLink implements RustOpaqueInterface {
   String suggestedFilename();
 
   BigInt wireSizeBytes();
+}
+
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<PairingRelayHandle>>
+abstract class PairingRelayHandle implements RustOpaqueInterface {
+  void close();
+
+  StartedPairingCodeInfo info();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>
@@ -165,6 +172,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     BigInt? minAgeSecs,
   });
 
+  /// Clears and zeroizes any partially staged `S3G\x01` Guardian shares and optional manifest
+  /// sidecar held inside `S3nomiSession` RAM (`33.2`, `40.2`).
+  void clearStagedGuardianShares();
+
   /// Clears the mandatory Complete Recovery Kit save gate after the user confirms saving their
   /// freshly minted key (`33.1`).
   void confirmRecoveryKitBackupSaved();
@@ -264,6 +275,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required String targetPath,
     required bool overwrite,
   });
+
+  /// Encodes a logical object key (or trailing-slash folder prefix) into the wire object key
+  /// sent over S3 HTTP using the cached in-memory vault key (`33.2.3`).
+  ///
+  /// Never invokes 64 MiB Argon2id on the synchronous FFI thread: returns
+  /// [`S3nomiErrorCode::MissingVaultKey`] if `EncryptedSiv` is active without a cached vault key.
+  String encodeWireObjectKey({required String key, String? bucket});
 
   /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
   /// without exposing the cleartext passphrase to Dart.
@@ -371,6 +389,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// `None` when the key is absent or is the reserved `.s3nomi-vault-canary.v3` marker.
   ObjectMetadata? getObjectMetadata({required String key, String? bucket});
 
+  /// Returns the active object path encryption mode (`EncryptedSiv` or `Cleartext`) (`33.2.3`).
+  ObjectPathEncryptionMode getObjectPathEncryptionMode();
+
   /// Returns a snapshot of Out-of-Band P2P read routing counters (`oob_reads_completed`,
   /// `gateway_spooled_fallbacks`, `gateway_udp_blocked_fallbacks`) (`34.4`).
   OobReadTelemetrySnapshot getOobReadTelemetry();
@@ -398,6 +419,24 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   Future<BigInt> hydratePrefixCoordinates({
     required String prefix,
     String? bucket,
+  });
+
+  /// Decodes a `s3nomi://claim/v1#...`, `s3nomi-kit-v1:...`, or `S3NOMI://GUARDIAN/V1/...` QR
+  /// code directly from an 8-bit grayscale camera frame inside `Zeroizing` memory and imports
+  /// or unlocks the vault (`33.2.2`).
+  Future<UnlockedProfileSummary> importClaimQrLumaFrame({
+    required List<int> luma,
+    required int width,
+    required int height,
+    required VaultUnlockPosture posture,
+  });
+
+  /// Extracts and validates a `s3nomi://claim/v1#...`, `s3nomi-kit-v1:...`,
+  /// `S3NOMI://GUARDIAN/V1/...`, SVG `data-s3nomi-qr`, or single-`<path>` QR SVG payload in
+  /// `Zeroizing` memory and installs or routes it into the session (`33.2.2`).
+  Future<UnlockedProfileSummary> importClaimQrPayload({
+    required String rawQrInput,
+    required VaultUnlockPosture posture,
   });
 
   /// Reads and imports a `.s3nomi-kit` / token file from a symlink-free path (`33.1`).
@@ -548,6 +587,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Returns the most recently observed `x-s3nomi-pending-notices` count for this session (`38.2`).
   int pendingAccountNoticesCount();
 
+  /// Polls `POST <origin>/api/pair/consume` once, returning `Ok(None)` while `202 Accepted` or
+  /// decapsulating/applying `"claim"`, `"conn"`, `"rotate"`, or `GuardianShare` payloads on `200 OK`.
+  Future<PairingConsumeOutcome?> pollAndApplyPairingCode({
+    required PairingRelayHandle handle,
+    required VaultUnlockPosture posture,
+  });
+
   /// Prepares SigV4-signed `DELETE` abort requests for all locally active multipart uploads
   /// matching this session's endpoint (for best-effort Web `pagehide`/`beforeunload` cleanup).
   /// Excludes browser-forbidden Fetch headers (`host`, `content-length`, case-insensitive) and
@@ -594,6 +640,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   Future<bool> removeObject({required String key, String? bucket});
 
+  /// Renders a WCAG 2.1 AAA (`21:1` single-`<path>`) inline SVG QR code for the active
+  /// keyless session's `s3nomi://claim/v1#...` recovery URI (`33.2.2`).
+  String renderActiveClaimQrSvg();
+
   void resetOobReadTelemetry();
 
   AppScreenMode resolveScreenLayout({required double widthDp});
@@ -618,6 +668,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Revokes an active share link via `DELETE /_s3nomi/shares/{share_id}` (`35.3`).
   Future<void> revokeObjectShareLink({required String shareId, String? bucket});
 
+  /// Calls `POST <origin>/account/rotate-key` with the session's current S3 credentials and
+  /// applies the returned `"m": "rotate"` kit in-place while preserving `derived_key`, `vk`,
+  /// `path_mode`, and active bucket (`33.2.2`, `40.2.2`).
+  Future<UnlockedProfileSummary> rotateS3CredentialsViaSite({
+    String? siteOrigin,
+    String? lang,
+  });
+
   /// Writes the canonical Complete Recovery Kit `.s3nomi-kit` JSON atomically with `0600`
   /// permissions (`AtomicPartFile`, `O_NOFOLLOW`, `sync_all`) (`33.1`).
   Future<String> saveCompleteRecoveryKitToPath({
@@ -632,6 +690,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required bool allowLowEntropyTabletPin,
     int? minSecurityEpoch,
     String? customPath,
+  });
+
+  /// Seals a validated claim/conn/rotate kit or Guardian share JSON envelope to a remote
+  /// `SLOT4-SAS4-PIN4` pairing code using hybrid `X25519 + ML-KEM-768` (`X-Wing`) (`33.2.2`, `40.2.2`).
+  Future<void> sealPayloadToRemotePairingCode({
+    String? siteOrigin,
+    required String pairingCode,
+    required List<int> payloadJson,
   });
 
   /// Seals the active unlocked session into `.s3nomi-profile.v3` ciphertext protected by
@@ -677,6 +743,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void setMetricsToken({String? token});
 
+  /// Explicitly configures object path encryption mode (`EncryptedSiv` or `Cleartext`) (`33.2.3`).
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode});
+
   /// Enables or disables opt-in Privacy Proxy Read routing via gateway HTTPS (`38.1.3`).
   void setPrivacyProxyRead({required bool enabled});
 
@@ -693,6 +762,35 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// `s3nomi_srv_{port}` directory (`s3nomi.db` and `spool/`). Used only for explicit sandbox resets
   /// and test suite teardown (`29.9`).
   bool shutdownAndCleanupServer();
+
+  /// Decodes a single `S3NOMI://GUARDIAN/V1/...` or `s3nomi://guardian/v1#...` QR code directly
+  /// from an 8-bit grayscale camera frame inside `Zeroizing` memory and stages it until quorum
+  /// unlocks the vault (`33.2.2`, `40.2`).
+  Future<PairingConsumeOutcome> stageGuardianQrLumaFrameOrUnlock({
+    required List<int> luma,
+    required int width,
+    required int height,
+    required VaultUnlockPosture posture,
+  });
+
+  /// Decodes and MAC-verifies a single `S3G\x01` Guardian share (raw binary, QR URI, fragment URI,
+  /// `.s3nomi-guardian-kit` JSON, or QR SVG) inside `ZeroizeOnDrop` Rust RAM, staging it until
+  /// quorum (`>= threshold`) is met and automatically combining & unlocking the vault (`33.2`, `40.2`).
+  Future<PairingConsumeOutcome> stageGuardianShareOrUnlock({
+    required List<int> rawShareInput,
+    required VaultUnlockPosture posture,
+  });
+
+  /// Returns non-secret progress metadata for any partially staged `S3G\x01` Guardian shares
+  /// held inside `S3nomiSession` `ZeroizeOnDrop` RAM, or `None` when none are staged (`33.2`, `40.2`).
+  GuardianQuorumProgress? stagedGuardianQuorumProgress();
+
+  /// Registers a fresh `SLOT4-SAS4-PIN4` hybrid `X-Wing` (`X25519 + ML-KEM-768`) pairing slot
+  /// on the relay (`POST <origin>/api/pair/init`) with local CSPRNG `pin4` retained strictly
+  /// in zeroizing Rust memory (`33.2.2`, `40.2.2`).
+  Future<(PairingRelayHandle, StartedPairingCodeInfo)> startPairingCodeSession({
+    String? siteOrigin,
+  });
 
   /// Gracefully stops the session's spawned local `s3nomi` daemon while preserving its
   /// Fjall database (`s3nomi.db`), `spool/`, and `credentials.env` across restarts (`29.9`, `29.68`).
@@ -852,6 +950,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
     required bool createCanaryIfEmpty,
   });
+
+  /// Computes the instant (`< 1 µs`) 3-word Visual Vault & Binary Build Fingerprint bound to
+  /// `(vk_or_master_tag, tenant_id, binary_manifest_id)` when unlocked (`33.2.2`).
+  String? visualVaultAndBuildFingerprint();
 
   /// Asynchronously derives and caches the 256-bit Argon2id vault master key on FRB's
   /// background worker pool / Web Worker so the UI thread never blocks on 64 MiB Argon2id.

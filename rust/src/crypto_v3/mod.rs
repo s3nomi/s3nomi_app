@@ -13,6 +13,7 @@ pub mod header;
 pub mod kdf;
 pub mod mlock_secret;
 pub mod object_bind;
+pub mod path_siv;
 pub mod stream_aead;
 pub mod vault_epoch;
 
@@ -23,6 +24,7 @@ pub use header::*;
 pub use kdf::*;
 pub use mlock_secret::*;
 pub use object_bind::*;
+pub use path_siv::*;
 pub use stream_aead::*;
 pub use vault_epoch::*;
 

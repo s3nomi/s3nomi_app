@@ -1,3 +1,4 @@
+use super::context::{resolve_wire_object_key_in_state, session_master_key_if_siv_needed};
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::errors::{S3nomiError, S3nomiErrorCode};
@@ -96,6 +97,35 @@ pub fn collect_datamap_updates_remote(
     pending: &[ObjectMetadata],
     overwritten_datamaps: &HashMap<(String, String), String>,
 ) -> DatamapSyncOutcome {
+    collect_datamap_updates_remote_with_wire_map(
+        http_client,
+        endpoint,
+        target_bucket,
+        pending,
+        overwritten_datamaps,
+        &HashMap::new(),
+    )
+}
+
+fn wire_lookup_key<'a>(
+    logical_key: &'a str,
+    wire_by_logical: &'a HashMap<String, String>,
+) -> &'a str {
+    let clean = normalize_object_key(logical_key);
+    wire_by_logical
+        .get(clean)
+        .map(String::as_str)
+        .unwrap_or(clean)
+}
+
+fn collect_datamap_updates_remote_with_wire_map(
+    http_client: &S3HttpClient,
+    endpoint: &str,
+    target_bucket: &str,
+    pending: &[ObjectMetadata],
+    overwritten_datamaps: &HashMap<(String, String), String>,
+    wire_by_logical: &HashMap<String, String>,
+) -> DatamapSyncOutcome {
     if !http_client.is_configured()
         || !is_endpoint_secure(endpoint)
         || target_bucket.trim().is_empty()
@@ -110,16 +140,17 @@ pub fn collect_datamap_updates_remote(
 
     let wanted_keys: HashSet<String> = pending
         .iter()
-        .map(|obj| normalize_object_key(&obj.key).to_string())
+        .map(|obj| wire_lookup_key(&obj.key, wire_by_logical).to_string())
         .collect();
 
     if let Ok(by_key) = http_client.get_bucket_manifest_for_keys(target_bucket, &wanted_keys) {
         store_head_probe_cursor(endpoint, target_bucket, None);
-        return reconcile_manifest_datamap_by_key(
+        return reconcile_manifest_datamap_by_key_with_wire_map(
             target_bucket,
             pending,
             overwritten_datamaps,
             &by_key,
+            wire_by_logical,
         );
     }
 
@@ -131,14 +162,16 @@ pub fn collect_datamap_updates_remote(
     }
 
     let mut cursor = load_head_probe_cursor(endpoint, target_bucket);
-    let (updates, verified_uncommitted_keys) = collect_datamap_updates_via_head_bounded(
-        http_client,
-        target_bucket,
-        pending,
-        overwritten_datamaps,
-        MAX_HEAD_PROBES_PER_SWEEP,
-        &mut cursor,
-    );
+    let (updates, verified_uncommitted_keys) =
+        collect_datamap_updates_via_head_bounded_with_wire_map(
+            http_client,
+            target_bucket,
+            pending,
+            overwritten_datamaps,
+            MAX_HEAD_PROBES_PER_SWEEP,
+            &mut cursor,
+            wire_by_logical,
+        );
     store_head_probe_cursor(endpoint, target_bucket, cursor);
     DatamapSyncOutcome {
         updates,
@@ -180,19 +213,27 @@ pub fn reconcile_manifest_datamap_entries(
         }
     }
 
-    reconcile_manifest_datamap_by_key(target_bucket, pending, overwritten_datamaps, &by_key)
+    let empty_wire_map = HashMap::new();
+    reconcile_manifest_datamap_by_key_with_wire_map(
+        target_bucket,
+        pending,
+        overwritten_datamaps,
+        &by_key,
+        &empty_wire_map,
+    )
 }
 
-fn reconcile_manifest_datamap_by_key(
+fn reconcile_manifest_datamap_by_key_with_wire_map(
     target_bucket: &str,
     pending: &[ObjectMetadata],
     overwritten_datamaps: &HashMap<(String, String), String>,
     by_key: &HashMap<String, ManifestEntry>,
+    wire_by_logical: &HashMap<String, String>,
 ) -> DatamapSyncOutcome {
     let mut updates = Vec::new();
     let mut resolved_keys = HashSet::new();
     for obj in pending {
-        let lookup_key = normalize_object_key(&obj.key);
+        let lookup_key = wire_lookup_key(&obj.key, wire_by_logical);
         if let Some(entry) = by_key.get(lookup_key) {
             let normalized = normalize_manifest_datamap(&entry.datamap);
             if is_committed_datamap(&normalized) {
@@ -284,6 +325,26 @@ pub fn collect_datamap_updates_via_head_bounded(
     max_probes: usize,
     cursor: &mut Option<HeadProbeCursor>,
 ) -> (Vec<ObjectMetadata>, Vec<String>) {
+    collect_datamap_updates_via_head_bounded_with_wire_map(
+        http_client,
+        current_bucket,
+        pending,
+        overwritten_datamaps,
+        max_probes,
+        cursor,
+        &HashMap::new(),
+    )
+}
+
+fn collect_datamap_updates_via_head_bounded_with_wire_map(
+    http_client: &S3HttpClient,
+    current_bucket: &str,
+    pending: &[ObjectMetadata],
+    overwritten_datamaps: &HashMap<(String, String), String>,
+    max_probes: usize,
+    cursor: &mut Option<HeadProbeCursor>,
+    wire_by_logical: &HashMap<String, String>,
+) -> (Vec<ObjectMetadata>, Vec<String>) {
     let (start, batch) = select_head_probe_batch(pending, max_probes, cursor.as_ref());
     if batch.is_empty() {
         *cursor = None;
@@ -302,7 +363,8 @@ pub fn collect_datamap_updates_via_head_bounded(
         MAX_CONCURRENT_HEADS,
         &http_client.cancel_flag,
         |(batch_idx, obj)| {
-            let res = match http_client.head_object(current_bucket, &obj.key) {
+            let probe_wire_key = wire_lookup_key(&obj.key, wire_by_logical);
+            let res = match http_client.head_object(current_bucket, probe_wire_key) {
                 Ok(head_res) => {
                     if is_committed_datamap(&head_res.data_map) {
                         let old_dm = overwritten_datamaps
@@ -392,6 +454,17 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
     session: &S3nomiSession,
     bucket: Option<String>,
 ) -> Result<Vec<ObjectMetadata>, S3nomiError> {
+    let needs_siv_warm = {
+        let inner = session.read_inner();
+        let tb = inner.catalog.resolve_target_bucket(bucket.clone());
+        !inner
+            .catalog
+            .pending_datamap_objects_in_bucket(&tb)
+            .is_empty()
+    };
+    if needs_siv_warm {
+        let _ = session_master_key_if_siv_needed(session)?;
+    }
     let (
         http_client,
         endpoint,
@@ -401,6 +474,7 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
         overwritten_datamaps,
         custom_seeds,
         cancel_flag,
+        wire_by_logical,
     ) = {
         let inner = session.read_inner();
         let target_bucket = inner.catalog.resolve_target_bucket(bucket);
@@ -412,6 +486,22 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
             .clone_http_client_for_bucket(&target_bucket);
         let cancel = client.cancel_flag.clone();
         let cfg = inner.vault_auth.config();
+        let mut wire_map = HashMap::with_capacity(pending.len());
+        for obj in &pending {
+            let clean = normalize_object_key(&obj.key);
+            if !clean.is_empty() {
+                if let Ok(wk) = resolve_wire_object_key_in_state(
+                    &inner.vault_auth,
+                    &inner.catalog,
+                    &target_bucket,
+                    clean,
+                    true,
+                    true,
+                ) {
+                    wire_map.insert(clean.to_string(), wk);
+                }
+            }
+        }
         (
             client,
             cfg.endpoint.clone(),
@@ -421,18 +511,20 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
             inner.catalog.overwritten_datamaps().clone(),
             inner.oob_state.custom_bootstrap_seeds().to_vec(),
             cancel,
+            wire_map,
         )
     };
     if target_bucket.trim().is_empty() {
         return Ok(Vec::new());
     }
     super::vault_epoch::maybe_verify_session_bucket_vault_epoch(session, &target_bucket)?;
-    let outcome = collect_datamap_updates_remote(
+    let outcome = collect_datamap_updates_remote_with_wire_map(
         &http_client,
         &endpoint,
         &target_bucket,
         &pending,
         &overwritten_datamaps,
+        &wire_by_logical,
     );
     if !outcome.verified_uncommitted_keys.is_empty() {
         session
@@ -441,11 +533,12 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
     }
     for upd in &outcome.updates {
         if let Some(ref tag) = upd.s3n_bind {
+            let bind_key = wire_lookup_key(&upd.key, &wire_by_logical);
             super::vault_epoch::record_object_s3n_bind(
                 &endpoint,
                 &tenant,
                 &target_bucket,
-                &upd.key,
+                bind_key,
                 Some(tag),
             );
         }
@@ -512,11 +605,20 @@ pub fn session_apply_datamap_updates(
         let tenant = cfg.tenant.clone();
         for u in &updates {
             if let Some(ref tag) = u.s3n_bind {
+                let wire_key = resolve_wire_object_key_in_state(
+                    &inner.vault_auth,
+                    &inner.catalog,
+                    &tb,
+                    &u.key,
+                    true,
+                    true,
+                )
+                .unwrap_or_else(|_| u.key.clone());
                 super::vault_epoch::record_object_s3n_bind(
                     &endpoint,
                     &tenant,
                     &tb,
-                    &u.key,
+                    &wire_key,
                     Some(tag),
                 );
             }

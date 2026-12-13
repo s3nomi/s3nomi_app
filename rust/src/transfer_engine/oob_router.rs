@@ -11,7 +11,8 @@
 
 use super::context::{
     diagnose_object_decryption_error, prepare_download_target_for_mode,
-    validate_single_file_download_key, PreparedDownloadTarget,
+    prepare_download_target_for_mode_with_wire, resolve_wire_object_key_in_state,
+    session_master_key_if_siv_needed, validate_single_file_download_key, PreparedDownloadTarget,
 };
 use super::datamap_sync::resolve_coordinates_with_bind_for_prefix_remote;
 use super::single_transfer::ensure_download_fits_in_memory;
@@ -23,16 +24,19 @@ use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::api::payload::S3nomiPayload;
 use crate::crypto_v3::{
-    try_grow_zeroizing_exact, EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout,
-    ENVELOPE_HEADER_LEN, ENVELOPE_OVERHEAD_LEN, STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
+    decode_wire_key_siv_or_cleartext, encrypt_siv_listing_prefix, try_grow_zeroizing_exact,
+    EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout, ENVELOPE_HEADER_LEN, ENVELOPE_OVERHEAD_LEN,
+    STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::local_profile::ProfilePathMode;
 use crate::oob_read::{ensure_leading_v3_magic, verify_raw_ciphertext_blake3_etag};
 use crate::s3_client::{ResolvedObjectCoordinates, S3HttpClient};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::s3_utils::sanitize_download_filename;
 use crate::s3_utils::{
-    is_committed_datamap, normalize_etag, normalize_listing_prefix, normalize_manifest_datamap,
+    is_committed_datamap, is_reserved_vault_sentinel_key, normalize_etag, normalize_listing_prefix,
+    normalize_manifest_datamap,
 };
 use crate::session_core::OobReadTelemetry;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,6 +101,8 @@ pub enum ObjectReadRoutePlan {
     CommittedOob {
         target_bucket: String,
         clean_key: String,
+        wire_key: String,
+        recovery_alt_bind_key: Option<String>,
         effective_tenant: String,
         coords: RoutedOobCoordinates,
         custom_seeds: Vec<String>,
@@ -108,6 +114,8 @@ pub enum ObjectReadRoutePlan {
     },
     HttpGatewayFallback {
         target: PreparedDownloadTarget,
+        wire_key: String,
+        recovery_alt_bind_key: Option<String>,
         effective_tenant: String,
         expected_etag: Option<String>,
     },
@@ -290,6 +298,7 @@ fn resolve_read_route_for_session_inner(
     record_fallback_telemetry: bool,
 ) -> Result<(ObjectReadRoutePlan, WebObjectReadRouteKind), S3nomiError> {
     let clean_key = validate_single_file_download_key(key)?;
+    let _prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
 
     // Snapshot session state under a brief read lock — zero locks held across network I/O.
     let (
@@ -297,6 +306,8 @@ fn resolve_read_route_for_session_inner(
         is_recovery_raw_only,
         has_vault_key,
         recovery_bucket,
+        recovery_wire_key,
+        recovery_alt_bind_key,
         recovery_coords,
         recovery_s3n_bind,
         recovery_cancel_flag,
@@ -312,7 +323,22 @@ fn resolve_read_route_for_session_inner(
         let is_rec_raw = inner.oob_state.is_recovery_raw_only();
         let has_vk = inner.vault_auth.has_vault_key_configured();
         let target_bucket = inner.catalog.resolve_target_bucket(bucket.clone());
-        let (rec_coords, rec_bind) = if is_rec {
+        let (rec_wire, rec_alt, rec_coords, rec_bind) = if is_rec {
+            let wire_key = resolve_wire_object_key_in_state(
+                &inner.vault_auth,
+                &inner.catalog,
+                &target_bucket,
+                &clean_key,
+                true,
+                true,
+            )?;
+            let alt_bind = if inner.oob_state.recovery_archive_format_label() == Some("sealed_v3")
+                && wire_key != clean_key
+            {
+                Some(clean_key.clone())
+            } else {
+                None
+            };
             let coords = inner
                 .oob_state
                 .lookup_recovery_coordinates(&target_bucket, &clean_key);
@@ -320,9 +346,9 @@ fn resolve_read_route_for_session_inner(
                 .catalog
                 .get_visible_object_in_bucket(&target_bucket, &clean_key)
                 .and_then(|o| o.s3n_bind);
-            (coords, bind)
+            (wire_key, alt_bind, coords, bind)
         } else {
-            (None, None)
+            (String::new(), None, None, None)
         };
         let rec_cancel = inner
             .vault_auth
@@ -339,6 +365,8 @@ fn resolve_read_route_for_session_inner(
                 is_rec_raw,
                 has_vk,
                 target_bucket,
+                rec_wire,
+                rec_alt,
                 rec_coords,
                 rec_bind,
                 rec_cancel,
@@ -350,7 +378,7 @@ fn resolve_read_route_for_session_inner(
                 None,
             )
         } else {
-            let target = prepare_download_target_for_mode(
+            let (target, wire_key) = prepare_download_target_for_mode_with_wire(
                 &inner.vault_auth,
                 &inner.catalog,
                 &clean_key,
@@ -369,6 +397,8 @@ fn resolve_read_route_for_session_inner(
                 false,
                 has_vk,
                 target.target_bucket.clone(),
+                wire_key,
+                None,
                 None,
                 None,
                 target.http_client.cancel_flag.clone(),
@@ -409,6 +439,8 @@ fn resolve_read_route_for_session_inner(
             ObjectReadRoutePlan::CommittedOob {
                 target_bucket: recovery_bucket,
                 clean_key,
+                wire_key: recovery_wire_key,
+                recovery_alt_bind_key,
                 effective_tenant,
                 coords: routed,
                 custom_seeds,
@@ -423,6 +455,7 @@ fn resolve_read_route_for_session_inner(
     let mut target = gateway_prep.ok_or_else(|| {
         S3nomiError::internal("Missing PreparedDownloadTarget in gateway download route")
     })?;
+    let target_wire_key = recovery_wire_key;
     let cached_etag = cached_hydrated
         .as_ref()
         .map(|c| normalize_etag(&c.etag))
@@ -435,6 +468,8 @@ fn resolve_read_route_for_session_inner(
         return Ok((
             ObjectReadRoutePlan::HttpGatewayFallback {
                 target,
+                wire_key: target_wire_key,
+                recovery_alt_bind_key: None,
                 effective_tenant,
                 expected_etag: cached_etag,
             },
@@ -451,6 +486,8 @@ fn resolve_read_route_for_session_inner(
         return Ok((
             ObjectReadRoutePlan::HttpGatewayFallback {
                 target,
+                wire_key: target_wire_key,
+                recovery_alt_bind_key: None,
                 effective_tenant,
                 expected_etag: cached_etag,
             },
@@ -467,7 +504,7 @@ fn resolve_read_route_for_session_inner(
                 &target.http_client.endpoint,
                 &effective_tenant,
                 &target.target_bucket,
-                &target.clean_key,
+                &target_wire_key,
             )
         });
     let existing_committed: Option<RoutedOobCoordinates> = cached_obj
@@ -509,7 +546,7 @@ fn resolve_read_route_for_session_inner(
         if raw_ciphertext && coords.etag.is_none() {
             if let Ok(head) = target
                 .http_client
-                .head_object(&target.target_bucket, &target.clean_key)
+                .head_object(&target.target_bucket, &target_wire_key)
             {
                 let clean_etag = normalize_etag(&head.etag);
                 if !clean_etag.is_empty() {
@@ -548,6 +585,8 @@ fn resolve_read_route_for_session_inner(
             ObjectReadRoutePlan::CommittedOob {
                 target_bucket: target.target_bucket.clone(),
                 clean_key: target.clean_key.clone(),
+                wire_key: target_wire_key,
+                recovery_alt_bind_key: None,
                 effective_tenant,
                 coords,
                 custom_seeds,
@@ -564,7 +603,7 @@ fn resolve_read_route_for_session_inner(
     // `"spooled"` so raw-ciphertext HTTP gateway fallback can still verify single-part BLAKE3 ETag).
     let head = target
         .http_client
-        .head_object(&target.target_bucket, &target.clean_key)?;
+        .head_object(&target.target_bucket, &target_wire_key)?;
     let head_size = head
         .content_length
         .filter(|&len| len > 0)
@@ -610,6 +649,8 @@ fn resolve_read_route_for_session_inner(
         return Ok((
             ObjectReadRoutePlan::HttpGatewayFallback {
                 target,
+                wire_key: target_wire_key,
+                recovery_alt_bind_key: None,
                 effective_tenant,
                 expected_etag: resolved_etag,
             },
@@ -621,7 +662,7 @@ fn resolve_read_route_for_session_inner(
         &target.http_client.endpoint,
         &effective_tenant,
         &target.target_bucket,
-        &target.clean_key,
+        &target_wire_key,
         head_s3n_bind.as_deref(),
     );
     let resolved = ResolvedObjectCoordinates {
@@ -672,6 +713,8 @@ fn resolve_read_route_for_session_inner(
         ObjectReadRoutePlan::CommittedOob {
             target_bucket: target.target_bucket.clone(),
             clean_key: target.clean_key.clone(),
+            wire_key: target_wire_key,
+            recovery_alt_bind_key: None,
             effective_tenant,
             coords,
             custom_seeds,
@@ -693,6 +736,7 @@ pub fn prepare_http_gateway_stream_fallback_for_session(
     raw_ciphertext: bool,
 ) -> Result<(PreparedDownloadTarget, String, Option<String>), S3nomiError> {
     let clean_key = validate_single_file_download_key(key)?;
+    let _prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
     let inner = session.read_inner();
     if inner.oob_state.is_recovery_only() {
         return Err(S3nomiError::out_of_band_udp_blocked(
@@ -712,6 +756,36 @@ pub fn prepare_http_gateway_stream_fallback_for_session(
         .oob_state
         .lookup_hydrated_etag(&target.target_bucket, &target.clean_key);
     Ok((target, effective_tenant, expected_etag))
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn prepare_http_gateway_stream_fallback_with_wire_for_session(
+    session: &S3nomiSession,
+    key: &str,
+    bucket: Option<String>,
+    raw_ciphertext: bool,
+) -> Result<(PreparedDownloadTarget, String, String, Option<String>), S3nomiError> {
+    let clean_key = validate_single_file_download_key(key)?;
+    let _prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let inner = session.read_inner();
+    if inner.oob_state.is_recovery_only() {
+        return Err(S3nomiError::out_of_band_udp_blocked(
+            "Web Out-of-Band downloads in Read-Only Offline Recovery mode must run via WebOobWebrtcClient",
+        ));
+    }
+    let (target, wire_key) = prepare_download_target_for_mode_with_wire(
+        &inner.vault_auth,
+        &inner.catalog,
+        &clean_key,
+        bucket,
+        raw_ciphertext,
+        /* check_catalog_not_found */ false,
+    )?;
+    let effective_tenant = inner.vault_auth.config().tenant.clone();
+    let expected_etag = inner
+        .oob_state
+        .lookup_hydrated_etag(&target.target_bucket, &target.clean_key);
+    Ok((target, wire_key, effective_tenant, expected_etag))
 }
 
 /// Resolves a [`WebObjectReadPlan`] for `web_oob_stream_pump.dart` (`34.4`).
@@ -774,7 +848,16 @@ pub fn hydrate_prefix_coordinates_for_session(
     prefix: &str,
     bucket: Option<String>,
 ) -> Result<usize, S3nomiError> {
-    let (is_recovery, http_client, target_bucket, custom_seeds) = {
+    let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let (
+        http_client,
+        target_bucket,
+        custom_seeds,
+        path_mode,
+        siv_master_key,
+        explicit_mode,
+        tenant,
+    ) = {
         let inner = session.read_inner();
         if inner.oob_state.is_recovery_only() {
             return Ok(0);
@@ -789,25 +872,42 @@ pub fn hydrate_prefix_coordinates_for_session(
         else {
             return Ok(0);
         };
+        let mode = inner.vault_auth.path_mode();
+        let mk =
+            prewarmed_siv_key.or_else(|| inner.vault_auth.cached_derived_key().map(Zeroizing::new));
         (
-            false,
             client,
             target_bucket,
             inner.oob_state.custom_bootstrap_seeds().to_vec(),
+            mode,
+            mk,
+            inner.vault_auth.is_path_mode_explicit(),
+            inner.vault_auth.config().tenant.clone(),
         )
     };
-    let _ = is_recovery;
 
     if !check_oob_bootstrap_available(&http_client.endpoint, &custom_seeds)? {
         return Ok(0);
     }
 
     let clean_prefix = normalize_listing_prefix(prefix);
-    let tenant = session.read_inner().vault_auth.config().tenant.clone();
+    let wire_prefix = if path_mode == ProfilePathMode::Siv {
+        if let Some(ref mk) = siv_master_key {
+            encrypt_siv_listing_prefix(mk, &target_bucket, &clean_prefix)?
+        } else if !clean_prefix.is_empty() && explicit_mode {
+            return Err(S3nomiError::missing_vault_key(
+                "Vault key is required to encrypt SIV prefix coordinates query",
+            ));
+        } else {
+            clean_prefix
+        }
+    } else {
+        clean_prefix
+    };
     let (resolved_map, binds_map) = match resolve_coordinates_with_bind_for_prefix_remote(
         &http_client,
         &target_bucket,
-        &clean_prefix,
+        &wire_prefix,
         None,
     ) {
         Ok(m) => m,
@@ -821,10 +921,36 @@ pub fn hydrate_prefix_coordinates_for_session(
 
     let mut meta_updates: Vec<ObjectMetadata> = Vec::with_capacity(resolved_map.len());
     let mut inner = session.write_inner();
-    for (_, coords) in resolved_map {
+    for (raw_wire_key, mut coords) in resolved_map {
+        let (logical_key, was_siv) = if path_mode == ProfilePathMode::Siv {
+            if let Some(ref mk) = siv_master_key {
+                decode_wire_key_siv_or_cleartext(mk, &target_bucket, &raw_wire_key)
+            } else {
+                (raw_wire_key.clone(), false)
+            }
+        } else {
+            (raw_wire_key.clone(), false)
+        };
+        if is_reserved_vault_sentinel_key(&logical_key) {
+            continue;
+        }
+        if path_mode == ProfilePathMode::Siv && siv_master_key.is_some() {
+            if was_siv {
+                inner
+                    .catalog
+                    .remove_raw_wire_key_override(&target_bucket, &logical_key);
+            } else {
+                inner.catalog.record_raw_wire_key_override(
+                    &target_bucket,
+                    &logical_key,
+                    raw_wire_key.clone(),
+                );
+            }
+        }
+        coords.key = logical_key.clone();
         let existing = inner
             .catalog
-            .get_visible_object_in_bucket(&target_bucket, &coords.key);
+            .get_visible_object_in_bucket(&target_bucket, &logical_key);
         let last_mod = existing
             .as_ref()
             .map(|o| o.last_modified_epoch_ms)
@@ -834,18 +960,18 @@ pub fn hydrate_prefix_coordinates_for_session(
             .map(|o| o.size_bytes)
             .filter(|&s| s > 0)
             .unwrap_or(coords.size_bytes.max(coords.file_length));
-        let entry_bind = binds_map.get(&coords.key).cloned();
+        let entry_bind = binds_map.get(&raw_wire_key).cloned();
         if let Some(ref btag) = entry_bind {
             record_object_s3n_bind(
                 &http_client.endpoint,
                 &tenant,
                 &target_bucket,
-                &coords.key,
+                &raw_wire_key,
                 Some(btag),
             );
         }
         meta_updates.push(ObjectMetadata {
-            key: coords.key.clone(),
+            key: logical_key,
             size_bytes,
             last_modified_epoch_ms: last_mod,
             data_map: coords.data_map.clone(),
@@ -874,6 +1000,25 @@ pub fn stream_raw_gateway_to_resolved_path(
     resolved_target: &std::path::Path,
     overwrite: bool,
 ) -> Result<String, S3nomiError> {
+    stream_raw_gateway_to_resolved_path_with_wire_key(
+        target,
+        &target.clean_key,
+        expected_etag,
+        original_file_path,
+        resolved_target,
+        overwrite,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stream_raw_gateway_to_resolved_path_with_wire_key(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
+    expected_etag: Option<&str>,
+    original_file_path: &std::path::Path,
+    resolved_target: &std::path::Path,
+    overwrite: bool,
+) -> Result<String, S3nomiError> {
     let parent_dir = resolved_target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -883,7 +1028,7 @@ pub fn stream_raw_gateway_to_resolved_path(
 
     target.http_client.stream_raw_object_to_file(
         &target.target_bucket,
-        &target.clean_key,
+        wire_key,
         target.expected_size,
         expected_etag,
         part_file.file_mut()?,
@@ -899,6 +1044,21 @@ pub fn stream_raw_gateway_to_resolved_path(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn stream_raw_gateway_to_downloads_dir(
     target: &PreparedDownloadTarget,
+    expected_etag: Option<&str>,
+    dl_dir: &str,
+) -> Result<String, S3nomiError> {
+    stream_raw_gateway_to_downloads_dir_with_wire_key(
+        target,
+        &target.clean_key,
+        expected_etag,
+        dl_dir,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stream_raw_gateway_to_downloads_dir_with_wire_key(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
     expected_etag: Option<&str>,
     dl_dir: &str,
 ) -> Result<String, S3nomiError> {
@@ -930,7 +1090,7 @@ pub fn stream_raw_gateway_to_downloads_dir(
         crate::fs_security::AtomicPartFile::create_sibling(canonical_dir, &probe_candidate)?;
     target.http_client.stream_raw_object_to_file(
         &target.target_bucket,
-        &target.clean_key,
+        wire_key,
         target.expected_size,
         expected_etag,
         part_file.file_mut()?,
@@ -969,9 +1129,21 @@ pub fn download_raw_gateway_object_to_payload(
     target: &PreparedDownloadTarget,
     expected_etag_hint: Option<&str>,
 ) -> Result<S3nomiPayload, S3nomiError> {
+    download_raw_gateway_object_to_payload_with_wire_key(
+        target,
+        &target.clean_key,
+        expected_etag_hint,
+    )
+}
+
+pub(crate) fn download_raw_gateway_object_to_payload_with_wire_key(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
+    expected_etag_hint: Option<&str>,
+) -> Result<S3nomiPayload, S3nomiError> {
     let (raw_bytes, resp_etag) = target.http_client.get_object_with_etag_and_size_hint(
         &target.target_bucket,
-        &target.clean_key,
+        wire_key,
         target.expected_size,
     )?;
     ensure_download_fits_in_memory(raw_bytes.len() as u64)?;
@@ -998,6 +1170,8 @@ struct WebOobStrictV3State {
     endpoint: String,
     target_bucket: String,
     clean_key: String,
+    wire_key: String,
+    recovery_alt_bind_key: Option<String>,
     effective_tenant: String,
     is_recovery_only: bool,
     catalog_s3n_bind: Option<String>,
@@ -1061,10 +1235,22 @@ impl WebOobStreamProcessorCore {
         expected_etag: Option<String>,
     ) -> Result<Self, S3nomiError> {
         let clean_key = validate_single_file_download_key(key)?;
+        let derived_for_strict = if raw_ciphertext {
+            None
+        } else {
+            let is_rec_raw_only = session.read_inner().oob_state.is_recovery_raw_only();
+            if is_rec_raw_only {
+                return Err(S3nomiError::missing_vault_key(
+                    "This offline recovery session was mounted in passphrase-free Raw Ciphertext mode; use Download Raw Ciphertext or remount with your Tenant ID and Vault Passphrase",
+                ));
+            }
+            Some(Zeroizing::new(session.derive_vault_key()?))
+        };
         let (
             is_recovery_only,
-            is_recovery_raw_only,
             target_bucket,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             endpoint,
             catalog_s3n_bind,
@@ -1079,15 +1265,37 @@ impl WebOobStreamProcessorCore {
             let diag_client = client.is_configured().then(|| Box::new(client));
             let ep = inner.vault_auth.config().endpoint.clone();
             let ten = inner.vault_auth.config().tenant.clone();
+            let is_rec = inner.oob_state.is_recovery_only();
+            let wkey = if raw_ciphertext {
+                clean_key.clone()
+            } else {
+                resolve_wire_object_key_in_state(
+                    &inner.vault_auth,
+                    &inner.catalog,
+                    &tb,
+                    &clean_key,
+                    true,
+                    true,
+                )?
+            };
+            let alt_bind = if is_rec
+                && inner.oob_state.recovery_archive_format_label() == Some("sealed_v3")
+                && wkey != clean_key
+            {
+                Some(clean_key.clone())
+            } else {
+                None
+            };
             let cat_bind = inner
                 .catalog
                 .get_visible_object_in_bucket(&tb, &clean_key)
                 .and_then(|o| o.s3n_bind)
-                .or_else(|| lookup_object_s3n_bind(&ep, &ten, &tb, &clean_key));
+                .or_else(|| lookup_object_s3n_bind(&ep, &ten, &tb, &wkey));
             (
-                inner.oob_state.is_recovery_only(),
-                inner.oob_state.is_recovery_raw_only(),
+                is_rec,
                 tb,
+                wkey,
+                alt_bind,
                 ten,
                 ep,
                 cat_bind,
@@ -1106,12 +1314,11 @@ impl WebOobStreamProcessorCore {
                 wire_hasher: Box::new(blake3::Hasher::new()),
             }
         } else {
-            if is_recovery_raw_only {
-                return Err(S3nomiError::missing_vault_key(
-                    "This offline recovery session was mounted in passphrase-free Raw Ciphertext mode; use Download Raw Ciphertext or remount with your Tenant ID and Vault Passphrase",
-                ));
-            }
-            let derived = Zeroizing::new(session.derive_vault_key()?);
+            let derived = derived_for_strict.ok_or_else(|| {
+                S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                )
+            })?;
             if total_wire_bytes == 0 {
                 return Err(S3nomiError::aead_decryption_failed(format!(
                     "Failed to decrypt '{clean_key}': Empty 0-byte wire payload lacks 48-byte S3N\\x03 authenticated vault envelope"
@@ -1123,6 +1330,8 @@ impl WebOobStreamProcessorCore {
                 endpoint,
                 target_bucket,
                 clean_key,
+                wire_key,
+                recovery_alt_bind_key,
                 effective_tenant,
                 is_recovery_only,
                 catalog_s3n_bind,
@@ -1269,6 +1478,8 @@ impl WebOobStreamProcessorCore {
                     endpoint,
                     target_bucket,
                     clean_key,
+                    wire_key,
+                    recovery_alt_bind_key,
                     effective_tenant,
                     is_recovery_only,
                     catalog_s3n_bind,
@@ -1302,11 +1513,12 @@ impl WebOobStreamProcessorCore {
                                 endpoint,
                                 tenant: effective_tenant,
                                 target_bucket,
-                                clean_key,
+                                clean_key: wire_key,
                                 master_key,
                                 is_recovery_only: *is_recovery_only,
                                 catalog_s3n_bind: catalog_s3n_bind.as_deref(),
                                 inline_s3n_bind: None,
+                                recovery_alt_bind_key: recovery_alt_bind_key.as_deref(),
                             },
                             &hdr32,
                         )?;

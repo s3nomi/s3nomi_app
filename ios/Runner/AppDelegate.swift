@@ -1,3 +1,6 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
 import Darwin
 import Flutter
 import Foundation
@@ -7,6 +10,7 @@ import UniformTypeIdentifiers
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var storageBridge: S3nomiIosStorageBridge?
+  private var qrCameraBridge: S3nomiIosQrCameraBridge?
 
   override func application(
     _ application: UIApplication,
@@ -19,6 +23,9 @@ import UniformTypeIdentifiers
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "S3nomiIosStorageBridge") {
       self.storageBridge = S3nomiIosStorageBridge(registrar: registrar)
+    }
+    if let qrRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "S3nomiIosQrCameraBridge") {
+      self.qrCameraBridge = S3nomiIosQrCameraBridge(registrar: qrRegistrar)
     }
   }
 }
@@ -891,5 +898,308 @@ final class S3nomiSecurityScopedTracker {
     for (_, entry) in snapshot where entry.hasSecurityScope {
       entry.stopAccess(entry.url)
     }
+  }
+}
+
+/// On-demand single-frame iOS QR luminance camera bridge over `com.s3nomi.app/qr_camera`.
+final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+  static let channelName = "com.s3nomi.app/qr_camera"
+  static let methodCaptureQrLumaFrame = "captureQrLumaFrame"
+  static let maxLumaDimension = 1024
+
+  private let channel: FlutterMethodChannel
+  private let sessionControlQueue = DispatchQueue(
+    label: "com.s3nomi.app.ios_qr_camera_control",
+    qos: .userInitiated
+  )
+  private let videoOutputQueue = DispatchQueue(
+    label: "com.s3nomi.app.ios_qr_camera_output",
+    qos: .userInitiated
+  )
+  private let stateLock = NSLock()
+
+  private var pendingResult: FlutterResult?
+  private var frameHandled: Bool = false
+  private var warmupFramesSkipped: Int = 0
+  private var captureSession: AVCaptureSession?
+  private var videoOutput: AVCaptureVideoDataOutput?
+  private var timeoutWorkItem: DispatchWorkItem?
+
+  init(registrar: FlutterPluginRegistrar) {
+    self.channel = FlutterMethodChannel(
+      name: Self.channelName,
+      binaryMessenger: registrar.messenger()
+    )
+    super.init()
+    self.channel.setMethodCallHandler { [weak self] call, result in
+      self?.handle(call, result: result)
+    }
+  }
+
+  deinit {
+    finishPendingWithError(
+      code: "camera_cancelled",
+      message: "QR camera capture cancelled during teardown."
+    )
+    stopAndReleaseSession()
+  }
+
+  private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == Self.methodCaptureQrLumaFrame else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    stateLock.lock()
+    if pendingResult != nil {
+      stateLock.unlock()
+      result(
+        FlutterError(
+          code: "camera_busy",
+          message: "Another QR camera capture is already in progress.",
+          details: nil
+        )
+      )
+      return
+    }
+    pendingResult = result
+    frameHandled = false
+    warmupFramesSkipped = 0
+    stateLock.unlock()
+
+    // Check/request `.video` camera authorization strictly on demand.
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized:
+      sessionControlQueue.async { [weak self] in
+        self?.startSingleFrameCapture()
+      }
+    case .notDetermined:
+      AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+        guard let self = self else { return }
+        if granted {
+          self.sessionControlQueue.async {
+            self.startSingleFrameCapture()
+          }
+        } else {
+          self.finishPendingWithError(
+            code: "camera_permission_denied",
+            message: "Camera permission is required to scan QR codes."
+          )
+        }
+      }
+    case .denied, .restricted:
+      finishPendingWithError(
+        code: "camera_permission_denied",
+        message: "Camera permission is denied or restricted."
+      )
+    @unknown default:
+      finishPendingWithError(
+        code: "camera_permission_denied",
+        message: "Camera permission status is unavailable."
+      )
+    }
+  }
+
+  private func startSingleFrameCapture() {
+    stateLock.lock()
+    let stillActive = pendingResult != nil && !frameHandled
+    stateLock.unlock()
+    guard stillActive else { return }
+
+    let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+      ?? AVCaptureDevice.default(for: .video)
+    guard let captureDevice = device else {
+      finishPendingWithError(
+        code: "camera_unavailable",
+        message: "No video camera is available on this device."
+      )
+      return
+    }
+
+    do {
+      let input = try AVCaptureDeviceInput(device: captureDevice)
+      let session = AVCaptureSession()
+      session.beginConfiguration()
+      if session.canSetSessionPreset(.hd1280x720) {
+        session.sessionPreset = .hd1280x720
+      } else if session.canSetSessionPreset(.vga640x480) {
+        session.sessionPreset = .vga640x480
+      }
+
+      let output = AVCaptureVideoDataOutput()
+      output.alwaysDiscardsLateVideoFrames = true
+      output.videoSettings = [
+        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+      ]
+      guard session.canAddInput(input), session.canAddOutput(output) else {
+        session.commitConfiguration()
+        finishPendingWithError(
+          code: "camera_unavailable",
+          message: "Unable to configure video capture session for QR frame input."
+        )
+        return
+      }
+      session.addInput(input)
+      session.addOutput(output)
+      session.commitConfiguration()
+      output.setSampleBufferDelegate(self, queue: videoOutputQueue)
+
+      let timeout = DispatchWorkItem { [weak self] in
+        self?.finishPendingWithError(
+          code: "camera_timeout",
+          message: "Timed out waiting for a QR camera frame."
+        )
+        self?.stopAndReleaseSession()
+      }
+
+      stateLock.lock()
+      self.captureSession = session
+      self.videoOutput = output
+      self.timeoutWorkItem = timeout
+      stateLock.unlock()
+
+      sessionControlQueue.asyncAfter(deadline: .now() + 10.0, execute: timeout)
+      session.startRunning()
+    } catch {
+      finishPendingWithError(
+        code: "camera_unavailable",
+        message: "Failed opening camera input: \(error.localizedDescription)"
+      )
+      stopAndReleaseSession()
+    }
+  }
+
+  func captureOutput(
+    _ output: AVCaptureOutput,
+    didOutput sampleBuffer: CMSampleBuffer,
+    from connection: AVCaptureConnection
+  ) {
+    stateLock.lock()
+    let shouldProcess = pendingResult != nil && !frameHandled
+    stateLock.unlock()
+    guard shouldProcess else { return }
+
+    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+    guard CVPixelBufferGetPlaneCount(pixelBuffer) >= 1 else { return }
+    let srcW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+    let srcH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+    let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+    guard srcW > 0, srcH > 0, bytesPerRow >= srcW,
+          let baseAddress = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else {
+      return
+    }
+
+    let (outW, outH) = Self.computeScaledDimensions(srcW: srcW, srcH: srcH)
+    let pixelCount = outW * outH
+    var tempLuma = [UInt8](repeating: 0, count: pixelCount)
+    defer {
+      tempLuma.withUnsafeMutableBytes { raw in
+        if let base = raw.baseAddress {
+          memset(base, 0, raw.count)
+        }
+      }
+    }
+
+    let planePtr = baseAddress.assumingMemoryBound(to: UInt8.self)
+    var hasNonZeroPixel = false
+    if outW == srcW && outH == srcH {
+      for y in 0..<outH {
+        let rowStart = planePtr.advanced(by: y * bytesPerRow)
+        let dstOffset = y * outW
+        for x in 0..<outW {
+          let v = rowStart[x]
+          if v != 0 { hasNonZeroPixel = true }
+          tempLuma[dstOffset + x] = v
+        }
+      }
+    } else {
+      for y in 0..<outH {
+        let sy = min(srcH - 1, (y * srcH) / outH)
+        let rowStart = planePtr.advanced(by: sy * bytesPerRow)
+        let dstOffset = y * outW
+        for x in 0..<outW {
+          let sx = min(srcW - 1, (x * srcW) / outW)
+          let v = rowStart[sx]
+          if v != 0 { hasNonZeroPixel = true }
+          tempLuma[dstOffset + x] = v
+        }
+      }
+    }
+
+    stateLock.lock()
+    if !hasNonZeroPixel && warmupFramesSkipped < 2 {
+      warmupFramesSkipped += 1
+      stateLock.unlock()
+      return
+    }
+    guard let callback = pendingResult, !frameHandled else {
+      stateLock.unlock()
+      return
+    }
+    frameHandled = true
+    pendingResult = nil
+    let timeout = timeoutWorkItem
+    timeoutWorkItem = nil
+    stateLock.unlock()
+
+    timeout?.cancel()
+    let lumaData = Data(tempLuma)
+    sessionControlQueue.async { [weak self] in
+      self?.stopAndReleaseSession()
+    }
+    DispatchQueue.main.async {
+      callback([
+        "luma": FlutterStandardTypedData(bytes: lumaData),
+        "width": outW,
+        "height": outH,
+      ])
+    }
+  }
+
+  private func finishPendingWithError(code: String, message: String) {
+    stateLock.lock()
+    let callback = pendingResult
+    pendingResult = nil
+    frameHandled = true
+    let timeout = timeoutWorkItem
+    timeoutWorkItem = nil
+    stateLock.unlock()
+
+    timeout?.cancel()
+    guard let callback = callback else { return }
+    DispatchQueue.main.async {
+      callback(FlutterError(code: code, message: message, details: nil))
+    }
+  }
+
+  private func stopAndReleaseSession() {
+    stateLock.lock()
+    let session = captureSession
+    let output = videoOutput
+    let timeout = timeoutWorkItem
+    captureSession = nil
+    videoOutput = nil
+    timeoutWorkItem = nil
+    stateLock.unlock()
+
+    timeout?.cancel()
+    output?.setSampleBufferDelegate(nil, queue: nil)
+    if let session = session, session.isRunning {
+      session.stopRunning()
+    }
+  }
+
+  private static func computeScaledDimensions(srcW: Int, srcH: Int) -> (Int, Int) {
+    if srcW <= maxLumaDimension && srcH <= maxLumaDimension {
+      return (srcW, srcH)
+    }
+    if srcW >= srcH {
+      let outH = max(1, (srcH * maxLumaDimension) / srcW)
+      return (maxLumaDimension, outH)
+    }
+    let outW = max(1, (srcW * maxLumaDimension) / srcH)
+    return (outW, maxLumaDimension)
   }
 }

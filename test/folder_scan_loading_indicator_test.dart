@@ -18,6 +18,16 @@ import 'test_helpers/test_rust_lib.dart';
 
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettleAsync();
+  }
+}
+
 void main() {
   late MockS3Server mockServer;
 
@@ -273,6 +283,7 @@ void main() {
         setHostState(() {});
         await tester.pumpAndSettle();
 
+        await _expandAdvancedManualEntry(tester);
         final bucketField = tester.widget<TextField>(
           find.byKey(AppKeys.inputBucket),
         );

@@ -2528,4 +2528,121 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get unlockWithGuardianSharesButton => '使用守护者分片解锁';
+
+  @override
+  String get keylessOnboardingCardTitle => '快速无密钥保险库设置与密钥轮换';
+
+  @override
+  String get keylessOnboardingCardSubtitle =>
+      '认领新保险库、使用 12 位后量子配对码配对此设备，或应用已轮换的 S3 密钥，无需手动输入 6 个字段。';
+
+  @override
+  String get onboardingOptionScanQrTitle => '扫描配对二维码';
+
+  @override
+  String get onboardingOptionImportKitTitle => '导入 .s3nomi-kit 或粘贴令牌';
+
+  @override
+  String get onboardingOptionPairCodeTitle => '通过 12 位配对码配对';
+
+  @override
+  String get onboardingQrInputLabel => '认领二维码载荷 (s3nomi://claim/v1#...)';
+
+  @override
+  String get onboardingQrInputHint => '扫描或粘贴 s3nomi://claim/v1#...';
+
+  @override
+  String get onboardingPickQrFileButton => '加载二维码 SVG / 文件';
+
+  @override
+  String get onboardingUnlockFromQrButton => '验证并通过二维码解锁';
+
+  @override
+  String get pasteSetupTokenAndClearClipboardButton => '粘贴设置令牌并清除剪贴板';
+
+  @override
+  String get clipboardClearedAfterPasteNotice => '设置令牌已导入内存并从系统剪贴板清除。';
+
+  @override
+  String get pairingRelayOriginLabel => '配对中继来源';
+
+  @override
+  String get pairingRelayOriginHint => 'https://s3nomi.net';
+
+  @override
+  String get startPairingCodeButton => '生成 12 位配对码';
+
+  @override
+  String get cancelPairingCodeButton => '取消配对码';
+
+  @override
+  String pairingCodeInstructions(int seconds) {
+    return '请在 $seconds 秒内在 s3nomi.net /welcome 或密钥轮换页面输入此 12 位 SLOT4-SAS4-PIN4 配对码。您的本地 PIN4 绝不会离开此设备。';
+  }
+
+  @override
+  String pairingCodeCountdownLabel(int seconds) {
+    return '$seconds 秒后过期 — 正在等待 X-Wing 混合密封…';
+  }
+
+  @override
+  String get checkPairingCodeNowButton => '立即检查配对状态';
+
+  @override
+  String visualVaultFingerprintLabel(String words) {
+    return '保险库与构建指纹：$words';
+  }
+
+  @override
+  String get advancedManualEntryToggleTitle => '高级：手动输入 S3 与口令';
+
+  @override
+  String get advancedManualEntryToggleSubtitle =>
+      '手动配置 S3 端点、Tenant ID、Access Key 以及 64 MiB Argon2id 主口令。';
+
+  @override
+  String get objectPathEncryptionModeTitle => '对象路径与文件名隐私模式';
+
+  @override
+  String get objectPathModeEncryptedSivLabel => '加密路径（保留前缀的 SIV — 默认）';
+
+  @override
+  String get objectPathModeEncryptedSivSubtitle =>
+      '以确定性方式加密文件夹和文件名（无扩展名的 base64url），同时保留虚拟文件夹和 --require-opaque-keys。';
+
+  @override
+  String get objectPathModeCleartextLabel => '明文路径（兼容外部 S3 CLI）';
+
+  @override
+  String get objectPathModeCleartextSubtitle =>
+      '保持 S3 对象键可被外部 AWS/rclone CLI 读取。切勿在明文文件名中放置 PII 或 ePHI。';
+
+  @override
+  String get rotationAppliedResealPrompt =>
+      'S3 凭据已轮换且保留了您的保险库密钥。请输入您的本地解锁口令以原子方式重新密封 .s3nomi-profile.v3。';
+
+  @override
+  String get resealProfileAfterRotationButton => '使用轮换后的密钥重新密封配置';
+
+  @override
+  String get errorPairingCodeInvalid =>
+      '12 位配对码无效。请输入全部三组 4 位字符（例如 K7M4-9R2W-T8X3）。';
+
+  @override
+  String get errorPairingSasMismatch =>
+      '配对验证失败（SAS/PIN 不匹配或中继密文被篡改）。请取消并生成新的 12 位配对码。';
+
+  @override
+  String get errorPairingSlotExpired => '配对码已过期或已被使用（120 秒限制）。请生成新的 12 位配对码。';
+
+  @override
+  String get scanOnboardingQrCameraButton => '使用相机扫描二维码';
+
+  @override
+  String get errorCameraPermissionDenied =>
+      '相机访问权限被拒绝。请在系统设置中启用相机权限，或加载二维码图片/SVG 文件、粘贴设置令牌，或通过 12 位配对码进行配对。';
+
+  @override
+  String get errorCameraUnavailable =>
+      '此设备上没有可用相机，或浏览器策略阻止了相机捕获。请加载二维码文件、粘贴设置令牌，或通过 12 位配对码进行配对。';
 }

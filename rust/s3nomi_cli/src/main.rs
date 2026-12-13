@@ -1,6 +1,7 @@
 mod auth;
 mod cli;
 mod guardian_cmds;
+mod onboarding_cmds;
 mod output;
 mod release_cmds;
 mod share_cmds;
@@ -56,7 +57,7 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
             &state,
         ),
         Commands::Ls { target, versions } => {
-            vault_cmds::cmd_ls(&cli.global, target.as_deref(), *versions)
+            vault_cmds::cmd_ls_with_state(&cli.global, target.as_deref(), *versions, Some(&state))
         }
         Commands::Cp { src, dst } => vault_cmds::cmd_cp(&cli.global, src, dst, &state),
         Commands::Rm {
@@ -85,12 +86,18 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
             *overwrite,
             &state,
         ),
-        Commands::Versioning { action } => vault_cmds::cmd_versioning(&cli.global, action),
-        Commands::Manifest { action } => vault_cmds::cmd_manifest(&cli.global, action),
+        Commands::Versioning { action } => {
+            vault_cmds::cmd_versioning_with_state(&cli.global, action, Some(&state))
+        }
+        Commands::Manifest { action } => {
+            vault_cmds::cmd_manifest_with_state(&cli.global, action, Some(&state))
+        }
         Commands::Status { target } => {
             vault_cmds::cmd_status(&cli.global, target.as_deref(), &state)
         }
-        Commands::Notices { ack } => vault_cmds::cmd_notices(&cli.global, ack.as_deref()),
+        Commands::Notices { ack } => {
+            vault_cmds::cmd_notices_with_state(&cli.global, ack.as_deref(), Some(&state))
+        }
         Commands::Doctor { offline, profile } => {
             release_cmds::cmd_doctor(&cli.global, *offline, profile.as_deref(), &state)
         }
@@ -192,6 +199,67 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
             &state,
         ),
         Commands::Guardian { action } => guardian_cmds::cmd_guardian(&cli.global, action, &state),
+        Commands::Claim {
+            input,
+            bip39_stdin,
+            seal_profile,
+            export_complete_kit,
+            offline,
+            allow_low_entropy_pin,
+            overwrite,
+        } => onboarding_cmds::cmd_claim(
+            &cli.global,
+            input.as_deref(),
+            *bip39_stdin,
+            seal_profile.as_deref(),
+            export_complete_kit.as_deref(),
+            *offline,
+            *allow_low_entropy_pin,
+            *overwrite,
+            &state,
+        ),
+        Commands::Pair {
+            site_origin,
+            timeout_secs,
+            poll_interval_ms,
+            seal_profile,
+            export_complete_kit,
+            offline,
+            allow_low_entropy_pin,
+            overwrite,
+            send_code,
+            send_kit,
+        } => onboarding_cmds::cmd_pair(
+            &cli.global,
+            site_origin.as_deref(),
+            *timeout_secs,
+            *poll_interval_ms,
+            seal_profile.as_deref(),
+            export_complete_kit.as_deref(),
+            *offline,
+            *allow_low_entropy_pin,
+            *overwrite,
+            send_code.as_deref(),
+            send_kit.as_deref(),
+            &state,
+        ),
+        Commands::Rotate {
+            site_origin,
+            lang,
+            save_kit,
+            offline,
+            allow_low_entropy_pin,
+            overwrite,
+        } => onboarding_cmds::cmd_rotate(
+            &cli.global,
+            site_origin.as_deref(),
+            lang,
+            save_kit.as_deref(),
+            *offline,
+            *allow_low_entropy_pin,
+            *overwrite,
+            &state,
+        ),
     }
 }
 

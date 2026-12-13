@@ -15,6 +15,16 @@ import 'test_helpers/mock_s3_server.dart';
 
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettle();
+  }
+}
+
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
@@ -65,6 +75,7 @@ void main() {
     expect(find.textContaining('S3nomi Client'), findsOneWidget);
     expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
     expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
+    await _expandAdvancedManualEntry(tester);
 
     if (useLiveVm) {
       // Leave tenant and bucket blank to verify auto-discovery via ListBuckets + x-s3nomi-tenant-* headers

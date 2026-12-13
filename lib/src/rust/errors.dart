@@ -136,5 +136,14 @@ enum S3nomiErrorCode {
 
   /// Local unlock passphrase failed minimum length/entropy floor for `.s3nomi-profile.v3` (`33.1`).
   weakLocalProfilePassphrase,
+
+  /// Malformed/wrong-length `SLOT4-SAS4-PIN4` pairing code or invalid Crockford Base32 (`33.2`).
+  pairingCodeInvalid,
+
+  /// Constant-time `sas4` verification failed or honeypot/wrong-`pin4` AEAD rejection (`33.2`).
+  pairingSasMismatch,
+
+  /// Expired or already-consumed `120s` pairing slot (`404`/`410`), or already-sealed (`409`) (`33.2`).
+  pairingSlotExpired,
   internal,
 }

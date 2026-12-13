@@ -22,8 +22,9 @@ use super::mint::{
 };
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
-use crate::crypto_v3::ENVELOPE_HEADER_LEN;
+use crate::crypto_v3::{decode_wire_key_siv_or_cleartext, ENVELOPE_HEADER_LEN};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::local_profile::ProfilePathMode;
 use crate::s3_client::retry::{
     read_bounded_error_text, read_bounded_utf8_lossy_checked, RetryDecision,
 };
@@ -35,7 +36,10 @@ use crate::s3_utils::{
     ensure_endpoint_secure_transport, is_committed_datamap, normalize_etag,
     normalize_manifest_datamap, normalize_object_key, uri_encode, validate_object_key,
 };
-use crate::transfer_engine::context::validate_single_file_download_key;
+use crate::transfer_engine::context::{
+    resolve_wire_object_key_in_state, session_master_key_if_siv_needed,
+    validate_single_file_download_key,
+};
 use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicBool;
@@ -529,7 +533,23 @@ pub fn mint_and_register_object_share_link(
         ));
     }
 
-    let (target_bucket, http_client, has_vault_key, cached_obj, cached_hydrated, custom_seeds) = {
+    {
+        let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Share link creation")?;
+    }
+    let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let (
+        target_bucket,
+        wire_key,
+        tenant,
+        http_client,
+        has_vault_key,
+        cached_obj,
+        cached_hydrated,
+        custom_seeds,
+    ) = {
         let inner = session.read_inner();
         inner
             .oob_state
@@ -541,11 +561,20 @@ pub fn mint_and_register_object_share_link(
             ));
         }
         let client = inner.vault_auth.require_http_client_for_bucket(&tb)?;
+        let wk = resolve_wire_object_key_in_state(
+            &inner.vault_auth,
+            &inner.catalog,
+            &tb,
+            &clean_key,
+            true,
+            allow_raw_ciphertext,
+        )?;
+        let ten = inner.vault_auth.config().tenant.clone();
         let has_vk = inner.vault_auth.has_vault_key_configured();
         let obj = inner.catalog.get_visible_object_in_bucket(&tb, &clean_key);
         let hydrated = inner.oob_state.lookup_hydrated_coordinates(&tb, &clean_key);
         let seeds = inner.oob_state.custom_bootstrap_seeds().to_vec();
-        (tb, client, has_vk, obj, hydrated, seeds)
+        (tb, wk, ten, client, has_vk, obj, hydrated, seeds)
     };
     let effective_origin = resolve_share_origin(&http_client.endpoint, share_origin)?;
 
@@ -591,7 +620,7 @@ pub fn mint_and_register_object_share_link(
         Some(c) => c.etag.is_none(),
     };
     if needs_head {
-        let head = http_client.head_object(&target_bucket, &clean_key)?;
+        let head = http_client.head_object(&target_bucket, &wire_key)?;
         let head_size = head
             .content_length
             .filter(|&len| len > 0)
@@ -619,6 +648,13 @@ pub fn mint_and_register_object_share_link(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_ascii_lowercase());
+            crate::transfer_engine::vault_epoch::record_object_s3n_bind(
+                &http_client.endpoint,
+                &tenant,
+                &target_bucket,
+                &wire_key,
+                clean_bind.as_deref(),
+            );
             let resolved_rec = ResolvedObjectCoordinates {
                 key: clean_key.clone(),
                 size_bytes: head_size,
@@ -662,7 +698,9 @@ pub fn mint_and_register_object_share_link(
     })?;
     let _ = validate_standalone_share_eligibility(&mint_coords, None)?;
 
-    let master_key_guard = if has_vault_key {
+    let master_key_guard = if let Some(k) = prewarmed_siv_key {
+        Some(k)
+    } else if has_vault_key {
         Some(Zeroizing::new(session.derive_vault_key()?))
     } else {
         None
@@ -696,7 +734,7 @@ pub fn mint_and_register_object_share_link(
                             let leading = probe_leading_header_via_gateway_range(
                                 &http_client,
                                 &target_bucket,
-                                &clean_key,
+                                &wire_key,
                                 &mint_coords,
                             )?;
                             mint_share_capsule_from_header_probe(
@@ -716,7 +754,7 @@ pub fn mint_and_register_object_share_link(
                         let leading = probe_leading_header_via_gateway_range(
                             &http_client,
                             &target_bucket,
-                            &clean_key,
+                            &wire_key,
                             &mint_coords,
                         )?;
                         mint_share_capsule_from_header_probe(
@@ -736,7 +774,7 @@ pub fn mint_and_register_object_share_link(
                 let leading = probe_leading_header_via_gateway_range(
                     &http_client,
                     &target_bucket,
-                    &clean_key,
+                    &wire_key,
                     &mint_coords,
                 )?;
                 mint_share_capsule_from_header_probe(
@@ -757,7 +795,7 @@ pub fn mint_and_register_object_share_link(
             let leading = probe_leading_header_via_gateway_range(
                 &http_client,
                 &target_bucket,
-                &clean_key,
+                &wire_key,
                 &mint_coords,
             )?;
             mint_share_capsule_from_header_probe(
@@ -775,7 +813,7 @@ pub fn mint_and_register_object_share_link(
 
     let req = CreateShareCapsuleRequest {
         bucket: target_bucket.clone(),
-        key: clean_key.clone(),
+        key: wire_key,
         sealed_capsule: minted.sealed_capsule.clone(),
         ttl_secs,
         max_opens,
@@ -793,7 +831,7 @@ pub fn mint_and_register_object_share_link(
     Ok(MintShareSessionResult {
         share_id: record.share_id,
         bucket: record.bucket,
-        key: record.key,
+        key: clean_key,
         share_url,
         deep_link_url,
         created_at_ms: record.created_at_ms,
@@ -811,7 +849,14 @@ pub fn list_object_share_links_for_session(
     key: Option<&str>,
     bucket: Option<String>,
 ) -> Result<Vec<ShareLinkStatusItem>, S3nomiError> {
-    let (target_bucket, http_client) = {
+    {
+        let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("List share links")?;
+    }
+    let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let (target_bucket, http_client, wire_filter, path_mode, master_key) = {
         let inner = session.read_inner();
         inner
             .oob_state
@@ -823,9 +868,41 @@ pub fn list_object_share_links_for_session(
             ));
         }
         let client = inner.vault_auth.require_http_client_for_bucket(&tb)?;
-        (tb, client)
+        let mode = inner.vault_auth.path_mode();
+        let mk =
+            prewarmed_siv_key.or_else(|| inner.vault_auth.cached_derived_key().map(Zeroizing::new));
+        let wire_key_opt = match key {
+            Some(raw) if !normalize_object_key(raw).is_empty() => {
+                let clean = normalize_object_key(raw);
+                validate_object_key(clean)?;
+                Some(resolve_wire_object_key_in_state(
+                    &inner.vault_auth,
+                    &inner.catalog,
+                    &tb,
+                    clean,
+                    true,
+                    true,
+                )?)
+            }
+            _ => None,
+        };
+        (tb, client, wire_key_opt, mode, mk)
     };
-    list_share_links_with_status(&http_client, &target_bucket, key)
+    let mut items =
+        list_share_links_with_status(&http_client, &target_bucket, wire_filter.as_deref())?;
+    if path_mode == ProfilePathMode::Siv {
+        if let Some(ref mk) = master_key {
+            for item in &mut items {
+                let bkt = if item.bucket.trim().is_empty() {
+                    target_bucket.as_str()
+                } else {
+                    item.bucket.as_str()
+                };
+                item.key = decode_wire_key_siv_or_cleartext(mk, bkt, &item.key).0;
+            }
+        }
+    }
+    Ok(items)
 }
 
 pub fn revoke_object_share_link_for_session(

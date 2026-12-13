@@ -3870,5 +3870,156 @@
   "unlockWithGuardianSharesButton": "Unlock with Guardian Shares",
   "@unlockWithGuardianSharesButton": {
     "description": "Action button label combining a quorum of Guardian shares to unlock the vault in RAM."
+  },
+  "keylessOnboardingCardTitle": "Quick Keyless Vault Setup & Key Rotation",
+  "@keylessOnboardingCardTitle": {
+    "description": "Primary card title for the 3-way keyless vault onboarding and key rotation panel."
+  },
+  "keylessOnboardingCardSubtitle": "Claim a new vault, pair this device with a 12-character post-quantum code, or apply a rotated S3 key without typing 6 manual fields.",
+  "@keylessOnboardingCardSubtitle": {
+    "description": "Subtitle explaining keyless vault claim, 12-character post-quantum pairing, and S3 key rotation options."
+  },
+  "onboardingOptionScanQrTitle": "Scan Pairing QR",
+  "@onboardingOptionScanQrTitle": {
+    "description": "Tab label for onboarding or rotating credentials by scanning a pairing QR code."
+  },
+  "onboardingOptionImportKitTitle": "Import .s3nomi-kit or Paste Token",
+  "@onboardingOptionImportKitTitle": {
+    "description": "Tab label for onboarding by importing a .s3nomi-kit file or pasting a setup token."
+  },
+  "onboardingOptionPairCodeTitle": "Pair via 12-Character Code",
+  "@onboardingOptionPairCodeTitle": {
+    "description": "Tab label for pairing a device using a 12-character SLOT4-SAS4-PIN4 relay code."
+  },
+  "onboardingQrInputLabel": "Claim QR Payload (s3nomi://claim/v1#...)",
+  "@onboardingQrInputLabel": {
+    "description": "Text field label for entering or scanning a s3nomi://claim/v1# URI payload."
+  },
+  "onboardingQrInputHint": "Scan or paste s3nomi://claim/v1#...",
+  "@onboardingQrInputHint": {
+    "description": "Hint text inside the claim QR payload input field."
+  },
+  "onboardingPickQrFileButton": "Load QR SVG / File",
+  "@onboardingPickQrFileButton": {
+    "description": "Button label to load a pairing QR code from an SVG or image file."
+  },
+  "onboardingUnlockFromQrButton": "Verify & Unlock from QR",
+  "@onboardingUnlockFromQrButton": {
+    "description": "Primary action button label to verify a claim QR payload and unlock the vault."
+  },
+  "pasteSetupTokenAndClearClipboardButton": "Paste Setup Token & Clear Clipboard",
+  "@pasteSetupTokenAndClearClipboardButton": {
+    "description": "Button label to paste a setup token from the OS clipboard into RAM and immediately clear the clipboard."
+  },
+  "clipboardClearedAfterPasteNotice": "Setup token imported into RAM and cleared from the OS clipboard.",
+  "@clipboardClearedAfterPasteNotice": {
+    "description": "Confirmation banner text shown after a pasted setup token is scrubbed from the OS clipboard."
+  },
+  "pairingRelayOriginLabel": "Pairing Relay Origin",
+  "@pairingRelayOriginLabel": {
+    "description": "Text field label for configuring the HTTPS origin of the SLOT4-SAS4-PIN4 pairing relay."
+  },
+  "pairingRelayOriginHint": "https://s3nomi.net",
+  "@pairingRelayOriginHint": {
+    "description": "Placeholder hint showing the default s3nomi.net pairing relay HTTPS origin."
+  },
+  "startPairingCodeButton": "Generate 12-Character Pairing Code",
+  "@startPairingCodeButton": {
+    "description": "Action button label to initialize a 12-character SLOT4-SAS4-PIN4 pairing code session."
+  },
+  "cancelPairingCodeButton": "Cancel Pairing Code",
+  "@cancelPairingCodeButton": {
+    "description": "Action button label to cancel an active 12-character pairing code session."
+  },
+  "pairingCodeInstructions": "Enter this 12-character SLOT4-SAS4-PIN4 code on your s3nomi.net /welcome or Key Rotation screen within {seconds}s. Your local PIN4 never leaves this device.",
+  "@pairingCodeInstructions": {
+    "description": "Instructions telling the user where to enter the 12-character SLOT4-SAS4-PIN4 code before expiration while keeping local PIN4 private.",
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "pairingCodeCountdownLabel": "Expires in {seconds}s — waiting for X-Wing hybrid seal…",
+  "@pairingCodeCountdownLabel": {
+    "description": "Live countdown badge showing remaining seconds while waiting for the X-Wing hybrid pairing seal.",
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "checkPairingCodeNowButton": "Check Pairing Status Now",
+  "@checkPairingCodeNowButton": {
+    "description": "Action button label to immediately poll the pairing relay slot for a sealed response."
+  },
+  "visualVaultFingerprintLabel": "Vault & Build Fingerprint: {words}",
+  "@visualVaultFingerprintLabel": {
+    "description": "Label displaying the 3-word deterministic visual vault and binary build fingerprint.",
+    "placeholders": {
+      "words": {
+        "type": "String"
+      }
+    }
+  },
+  "advancedManualEntryToggleTitle": "Advanced: Manual S3 & Passphrase Entry",
+  "@advancedManualEntryToggleTitle": {
+    "description": "Disclosure toggle title expanding or collapsing the manual S3 credentials and passphrase form."
+  },
+  "advancedManualEntryToggleSubtitle": "Configure S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase manually.",
+  "@advancedManualEntryToggleSubtitle": {
+    "description": "Subtitle describing manual configuration of S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase."
+  },
+  "objectPathEncryptionModeTitle": "Object Path & Filename Privacy Mode",
+  "@objectPathEncryptionModeTitle": {
+    "description": "Section heading for choosing between SIV encrypted object paths and cleartext S3 keys."
+  },
+  "objectPathModeEncryptedSivLabel": "Encrypted Paths (Prefix-Preserving SIV — Default)",
+  "@objectPathModeEncryptedSivLabel": {
+    "description": "Option label selecting deterministic prefix-preserving SIV encryption for S3 object paths and filenames."
+  },
+  "objectPathModeEncryptedSivSubtitle": "Encrypts folder and file names deterministically (base64url without extensions) while preserving virtual folders and --require-opaque-keys.",
+  "@objectPathModeEncryptedSivSubtitle": {
+    "description": "Explanation of prefix-preserving SIV path encryption preserving virtual folders and opaque-key enforcement."
+  },
+  "objectPathModeCleartextLabel": "Cleartext Paths (External S3 CLI Interop)",
+  "@objectPathModeCleartextLabel": {
+    "description": "Option label selecting cleartext S3 object paths for interoperability with external S3 CLI tools."
+  },
+  "objectPathModeCleartextSubtitle": "Keeps S3 object keys readable by external AWS/rclone CLIs. Never place PII or ePHI in cleartext filenames.",
+  "@objectPathModeCleartextSubtitle": {
+    "description": "Warning and explanation for cleartext object path mode regarding external AWS/rclone interoperability and PII/ePHI risks."
+  },
+  "rotationAppliedResealPrompt": "S3 credentials rotated while preserving your Vault Key. Enter your Local Unlock Passphrase to re-seal .s3nomi-profile.v3 atomically.",
+  "@rotationAppliedResealPrompt": {
+    "description": "Prompt shown after S3 key rotation asking for the Local Unlock Passphrase to atomically re-seal .s3nomi-profile.v3."
+  },
+  "resealProfileAfterRotationButton": "Re-Seal Profile with Rotated Key",
+  "@resealProfileAfterRotationButton": {
+    "description": "Button label to atomically re-seal the local .s3nomi-profile.v3 file with the rotated S3 credentials."
+  },
+  "errorPairingCodeInvalid": "Invalid 12-character pairing code. Enter all three 4-character groups (e.g. K7M4-9R2W-T8X3).",
+  "@errorPairingCodeInvalid": {
+    "description": "Validation error shown when a pairing code does not match three 4-character groups."
+  },
+  "errorPairingSasMismatch": "Pairing verification failed (SAS/PIN mismatch or tampered relay ciphertext). Cancel and generate a fresh 12-character code.",
+  "@errorPairingSasMismatch": {
+    "description": "Security error shown when pairing SAS/PIN verification or X-Wing AEAD unsealing fails."
+  },
+  "errorPairingSlotExpired": "Pairing code expired or was already consumed (120-second limit). Generate a new 12-character code.",
+  "@errorPairingSlotExpired": {
+    "description": "Error shown when the 120-second pairing slot expired or was already consumed on the relay."
+  },
+  "scanOnboardingQrCameraButton": "Scan QR with Camera",
+  "@scanOnboardingQrCameraButton": {
+    "description": "Button label requesting on-demand camera access to scan a pairing or recovery QR code locally in zeroizing memory."
+  },
+  "errorCameraPermissionDenied": "Camera access was denied. Enable camera permission in system settings, or load a QR image/SVG file, paste a setup token, or pair via 12-character code.",
+  "@errorCameraPermissionDenied": {
+    "description": "Error guidance shown when on-demand camera permission for QR scanning is denied."
+  },
+  "errorCameraUnavailable": "No camera is available on this device or browser policy blocks camera capture. Load a QR file, paste a setup token, or pair via 12-character code.",
+  "@errorCameraUnavailable": {
+    "description": "Error guidance shown when no camera hardware or platform camera bridge is available for QR scanning."
   }
 }

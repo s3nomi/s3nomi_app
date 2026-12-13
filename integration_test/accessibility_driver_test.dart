@@ -26,6 +26,16 @@ double _wcagContrastRatio(Color fg, Color bg) {
   return (brightest + 0.05) / (darkest + 0.05);
 }
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettle();
+  }
+}
+
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
@@ -76,6 +86,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await _expandAdvancedManualEntry(tester);
 
         // Verify endpoint input has accessible label and is a text field
         final endpointSemantics = tester.getSemantics(
@@ -304,6 +315,7 @@ void main() {
       // Check no layout overflows on initial view
       expect(tester.takeException(), isNull);
       expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
+      await _expandAdvancedManualEntry(tester);
 
       // Trigger validation failure and verify no offline fallback demo button appears
       await tester.enterText(

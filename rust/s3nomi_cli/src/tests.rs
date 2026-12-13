@@ -74,6 +74,12 @@ fn test_global_args(endpoint: &str, state_dir: &Path) -> GlobalArgs {
         passphrase_env: None,
         passphrase_file: None,
         passphrase_stdin: false,
+        profile: None,
+        local_passphrase_env: None,
+        local_passphrase_file: None,
+        local_passphrase_stdin: false,
+        kit: None,
+        path_mode: None,
         proxy: None,
         allow_direct_udp_with_proxy: false,
         allow_enterprise_os_roots: false,
@@ -125,7 +131,9 @@ struct MockStore {
 
 impl MockStore {
     fn latest_obj(&self, bucket: &str, key: &str) -> Option<&StoredObj> {
-        self.objects.get(&(bucket.to_string(), key.to_string()))?.last()
+        self.objects
+            .get(&(bucket.to_string(), key.to_string()))?
+            .last()
     }
 }
 
@@ -299,9 +307,12 @@ fn route_mock_request(
     body: &[u8],
 ) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let mut store = store_arc.lock().expect("lock store");
-    store
-        .requests
-        .push((method.to_string(), path.to_string(), query.to_string(), headers.clone()));
+    store.requests.push((
+        method.to_string(),
+        path.to_string(),
+        query.to_string(),
+        headers.clone(),
+    ));
 
     if let Some((st, ct, payload)) = store.static_routes.get(path).cloned() {
         return (st, vec![("Content-Type".into(), ct)], payload);
@@ -320,7 +331,9 @@ fn route_mock_request(
     }
 
     if method == "GET" && path == "/" {
-        let mut xml = String::from("<ListAllMyBucketsResult><Owner><ID>cli-test-tenant</ID></Owner><Buckets>");
+        let mut xml = String::from(
+            "<ListAllMyBucketsResult><Owner><ID>cli-test-tenant</ID></Owner><Buckets>",
+        );
         for b in &store.buckets {
             xml.push_str(&format!("<Bucket><Name>{b}</Name></Bucket>"));
         }
@@ -329,7 +342,10 @@ fn route_mock_request(
         base_hdrs.push(("x-s3nomi-tenant-used-bytes".into(), "4096".into()));
         base_hdrs.push(("x-s3nomi-tenant-quota-bytes".into(), "1073741824".into()));
         base_hdrs.push(("x-s3nomi-tenant-monthly-used-bytes".into(), "2048".into()));
-        base_hdrs.push(("x-s3nomi-tenant-monthly-quota-bytes".into(), "2147483648".into()));
+        base_hdrs.push((
+            "x-s3nomi-tenant-monthly-quota-bytes".into(),
+            "2147483648".into(),
+        ));
         return (200, base_hdrs, xml.into_bytes());
     }
 
@@ -514,7 +530,10 @@ fn route_mock_request(
     let key = percent_decode(key_raw);
 
     if key.is_empty() {
-        if query == "versioning=" || query.split('&').any(|p| p == "versioning" || p == "versioning=")
+        if query == "versioning="
+            || query
+                .split('&')
+                .any(|p| p == "versioning" || p == "versioning=")
         {
             if method == "GET" {
                 let mode = store.versioning.get(&bucket).copied().unwrap_or_default();
@@ -705,7 +724,10 @@ fn route_mock_request(
             };
             base_hdrs.push(("ETag".into(), format!("\"{}\"", obj.etag)));
             base_hdrs.push(("Content-Length".into(), obj.bytes.len().to_string()));
-            base_hdrs.push(("x-amz-meta-batch-offset".into(), obj.batch_offset.to_string()));
+            base_hdrs.push((
+                "x-amz-meta-batch-offset".into(),
+                obj.batch_offset.to_string(),
+            ));
             base_hdrs.push(("x-amz-meta-file-length".into(), obj.file_length.to_string()));
             base_hdrs.push(("x-amz-meta-standalone".into(), obj.standalone.to_string()));
             if obj.datamap != "spooled" {
@@ -750,7 +772,10 @@ fn route_mock_request(
                 store.full_get_count += 1;
             }
             base_hdrs.push(("ETag".into(), format!("\"{}\"", obj.etag)));
-            base_hdrs.push(("x-amz-meta-batch-offset".into(), obj.batch_offset.to_string()));
+            base_hdrs.push((
+                "x-amz-meta-batch-offset".into(),
+                obj.batch_offset.to_string(),
+            ));
             base_hdrs.push(("x-amz-meta-file-length".into(), obj.file_length.to_string()));
             base_hdrs.push(("x-amz-meta-standalone".into(), obj.standalone.to_string()));
             if let Some(b) = obj.s3n_bind {
@@ -957,7 +982,9 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
 
     {
         let st = srv.store.lock().expect("lock");
-        let obj = st.latest_obj("vault-cli", "docs/hello.txt").expect("stored obj");
+        let obj = st
+            .latest_obj("vault-cli", "docs/hello.txt")
+            .expect("stored obj");
         assert!(obj.standalone);
         assert!(obj.s3n_bind.is_some());
         assert!(obj.bytes.starts_with(b"S3N\x03"));
@@ -1021,7 +1048,9 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
         &state,
     )
     .expect("cmd_get raw");
-    assert!(std::fs::read(&out_raw).expect("read raw").starts_with(b"S3N\x03"));
+    assert!(std::fs::read(&out_raw)
+        .expect("read raw")
+        .starts_with(b"S3N\x03"));
 
     // 4. ls + ls --versions
     crate::vault_cmds::cmd_ls(&args, Some("s3://vault-cli/"), false).expect("cmd_ls");
@@ -1173,7 +1202,8 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
     .expect("sync download without trailing slash");
 
     // Modify local file so length differs: `overwrite = false` must refuse to clobber, `overwrite = true` replaces.
-    std::fs::write(sync_dst.join("one.txt"), b"locally modified longer payload").expect("modify local");
+    std::fs::write(sync_dst.join("one.txt"), b"locally modified longer payload")
+        .expect("modify local");
     let no_overwrite_err = crate::vault_cmds::cmd_sync(
         &args,
         "s3://vault-cli/synced",
@@ -1276,8 +1306,9 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
     assert!(!scrubbed.contains('\r'));
     assert!(!scrubbed.contains('\n'));
 
-    let diag_proxy =
-        crate::output::scrub_diagnostic_inline("socks5h://proxyuser:TopSecretPass123@127.0.0.1:9050");
+    let diag_proxy = crate::output::scrub_diagnostic_inline(
+        "socks5h://proxyuser:TopSecretPass123@127.0.0.1:9050",
+    );
     assert!(
         !diag_proxy.contains("TopSecretPass123"),
         "proxy password must be redacted in diagnostics: {diag_proxy}"
@@ -1366,11 +1397,7 @@ fn test_proxy_override_opsec_warning_and_parsers() {
 fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     use rust_lib_s3nomi_app::errors::S3nomiErrorCode;
     use rust_lib_s3nomi_app::guardian_recovery::{
-        decode_guardian_share_input, GuardianClaimPayloadV1, GuardianKitFileV1,
-    };
-    use rust_lib_s3nomi_app::s3_client::ManifestEntry;
-    use rust_lib_s3nomi_app::transfer_engine::{
-        export_manifest_entries_to_bytes, ManifestArchiveFormat,
+        decode_guardian_share_input, GuardianClaimPayloadV1, GuardianKitFileV1, GuardianPathMode,
     };
 
     let tmp = TempDirGuard::new("guardian_cli");
@@ -1405,7 +1432,8 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     .expect("write creds");
     args.credentials_file = Some(cred_file);
 
-    // Upload an object so vault canary, vault epoch, and encrypted payload exist on MockServer.
+    // Upload an object in SIV mode so vault canary, vault epoch, and SIV-encrypted path/payload exist on MockServer.
+    args.path_mode = Some(crate::cli::PathModeArg::Siv);
     let secret_doc = tmp.path().join("will.txt");
     std::fs::write(&secret_doc, b"Confidential estate instructions 40.1").expect("write doc");
     crate::vault_cmds::cmd_put(
@@ -1422,33 +1450,70 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     )
     .expect("put object");
 
-    // Derive the exact vk to double-check manifest encryption and build a committed offline manifest.
+    // Verify SIV wire encryption on MockServer and mark committed DataMap so remote manifest export includes it.
+    let siv_wire_key = {
+        use rust_lib_s3nomi_app::s3_utils::is_reserved_vault_sentinel_key;
+        let mut store = srv.store.lock().expect("lock store");
+        assert!(
+            !store
+                .objects
+                .contains_key(&("vault-cli".to_string(), "estate/will.txt".to_string())),
+            "SIV upload must never store plaintext object key on gateway"
+        );
+        let wire_key = store
+            .objects
+            .keys()
+            .find(|(b, k)| b == "vault-cli" && !is_reserved_vault_sentinel_key(k))
+            .map(|(_, k)| k.clone())
+            .expect("SIV wire object stored");
+        assert!(!wire_key.contains("estate") && !wire_key.contains("will.txt"));
+        if let Some(versions) = store
+            .objects
+            .get_mut(&("vault-cli".to_string(), wire_key.clone()))
+        {
+            if let Some(obj) = versions.last_mut() {
+                obj.datamap = "autonomi://guardian010203".to_string();
+                obj.standalone = true;
+                obj.batch_offset = 0;
+                obj.file_length = obj.bytes.len() as u64;
+            }
+        }
+        wire_key
+    };
+
+    // Derive the exact vk to verify claim key fidelity and export the real remote SIV bucket manifests.
     let vk = rust_lib_s3nomi_app::crypto_v3::derive_key_from_passphrase_sync(
         "guardian-passphrase-40-1",
         "cli-test-tenant",
     )
     .expect("derive vk");
-    let (inner_manifest, _) = export_manifest_entries_to_bytes(
-        vec![ManifestEntry {
-            key: "estate/will.txt".to_string(),
-            size: 85,
-            etag: "a".repeat(64),
-            datamap: "autonomi://guardian010203".to_string(),
-            batch_offset: 0,
-            file_length: 85,
-            created_at: "2026-12-01T00:00:00Z".to_string(),
-            version_id: None,
-            is_latest: Some(true),
-            standalone: true,
-            s3n_bind: None,
-        }],
-        ManifestArchiveFormat::SealedV3,
-        Some(vk),
-        None,
-    )
-    .expect("export inner manifest");
     let manifest_path = tmp.path().join("vault.s3nomi-manifest.v3");
-    std::fs::write(&manifest_path, &inner_manifest).expect("write inner manifest");
+    crate::vault_cmds::cmd_manifest_with_state(
+        &args,
+        &ManifestCommands::Export {
+            target: Some("s3://vault-cli".to_string()),
+            output: manifest_path.clone(),
+            plain_ndjson: false,
+            overwrite: false,
+        },
+        Some(&state),
+    )
+    .expect("export remote SIV SealedV3 manifest");
+    let ndjson_manifest_path = tmp.path().join("vault_siv.ndjson");
+    crate::vault_cmds::cmd_manifest_with_state(
+        &args,
+        &ManifestCommands::Export {
+            target: Some("s3://vault-cli".to_string()),
+            output: ndjson_manifest_path.clone(),
+            plain_ndjson: true,
+            overwrite: false,
+        },
+        Some(&state),
+    )
+    .expect("export remote SIV PlainNdjson manifest");
+    let ndjson_text = std::fs::read_to_string(&ndjson_manifest_path).expect("read ndjson");
+    assert!(ndjson_text.contains(&siv_wire_key));
+    assert!(!ndjson_text.contains("estate/will.txt"));
 
     let guardian_dir = tmp.path().join("guardian_cards");
     crate::guardian_cmds::cmd_guardian(
@@ -1456,7 +1521,6 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
         &crate::cli::GuardianCommands::Mint {
             vault_key_hex: None,
             vault_key_file: None,
-            path_mode: crate::cli::GuardianPathModeArg::Siv,
             threshold: 2,
             total: 3,
             manifest: Some(manifest_path),
@@ -1466,6 +1530,7 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
         &state,
     )
     .expect("guardian mint");
+    args.path_mode = None;
 
     let s1 = guardian_dir.join("share-1.s3nomi-guardian");
     let s2 = guardian_dir.join("share-2.s3nomi-guardian");
@@ -1499,7 +1564,8 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     assert!(parsed_kit2.sealed_manifest_b64.is_some());
 
     // Combine Share #1 + QR URI of Share #3 -> write 0600 claim JSON.
-    let s3_card = decode_guardian_share_input(&std::fs::read(&s3).expect("read s3")).expect("decode s3");
+    let s3_card =
+        decode_guardian_share_input(&std::fs::read(&s3).expect("read s3")).expect("decode s3");
     let recovered_claim_path = tmp.path().join("recovered_claim.json");
     crate::guardian_cmds::cmd_guardian(
         &args,
@@ -1531,6 +1597,7 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     assert_eq!(rec_claim.access_key, "CLI_TEST_AK");
     assert_eq!(rec_claim.secret_key, "CLI_TEST_SK");
     assert_eq!(rec_claim.vault_key, vk);
+    assert_eq!(rec_claim.path_mode, GuardianPathMode::Siv);
 
     // Duplicate share fails with GuardianDuplicateShare.
     let dup_err = crate::guardian_cmds::cmd_guardian(
@@ -1559,6 +1626,12 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
         passphrase_env: None,
         passphrase_file: None,
         passphrase_stdin: false,
+        profile: None,
+        local_passphrase_env: None,
+        local_passphrase_file: None,
+        local_passphrase_stdin: false,
+        kit: None,
+        path_mode: None,
         proxy: None,
         allow_direct_udp_with_proxy: false,
         allow_enterprise_os_roots: false,
@@ -1586,7 +1659,8 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
         b"Confidential estate instructions 40.1"
     );
 
-    // Offline manifest rescue via Share #1 + Kit #2 unseals K_rec-wrapped manifest offline!
+    // Offline manifest rescue via Share #1 + Kit #2 unseals K_rec-wrapped manifest offline in SIV mode
+    // WITHOUT passing --path-mode!
     crate::guardian_cmds::cmd_guardian(
         &bare_args,
         &crate::cli::GuardianCommands::Rescue {
@@ -1601,6 +1675,112 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
         &state,
     )
     .expect("offline guardian rescue --list");
+
+    // Also verify SIV-keyed PlainNdjson sealed manifest decodes wire keys to logical keys automatically
+    // via claim.path_mode == GuardianPathMode::Siv (even when --path-mode is omitted).
+    let ndjson_raw = std::fs::read(&ndjson_manifest_path).expect("read ndjson");
+    let c1 = decode_guardian_share_input(&std::fs::read(&s1).expect("s1")).expect("c1");
+    let c2 = decode_guardian_share_input(&std::fs::read(&s2).expect("s2")).expect("c2");
+    let (comb_claim, k_rec) =
+        rust_lib_s3nomi_app::guardian_recovery::combine_guardian_shares(&[c1, c2]).expect("comb");
+    let sealed_ndjson =
+        rust_lib_s3nomi_app::guardian_recovery::seal_manifest_for_guardian_set(&k_rec, &ndjson_raw)
+            .expect("seal ndjson");
+    let (ndjson_sess, ndjson_imp) =
+        rust_lib_s3nomi_app::guardian_recovery::mount_guardian_offline_manifest_session(
+            &comb_claim,
+            &k_rec,
+            &sealed_ndjson,
+        )
+        .expect("mount SIV PlainNdjson guardian session");
+    assert_eq!(
+        ndjson_sess.get_object_path_encryption_mode(),
+        rust_lib_s3nomi_app::api::client::ObjectPathEncryptionMode::EncryptedSiv
+    );
+    assert!(ndjson_imp.detected_siv_keys);
+    assert!(ndjson_sess
+        .list_objects()
+        .iter()
+        .any(|o| o.key == "estate/will.txt"));
+    let sealed_ndjson_path = tmp.path().join("sealed_siv_ndjson.v3");
+    std::fs::write(&sealed_ndjson_path, &sealed_ndjson).expect("write sealed ndjson");
+    crate::guardian_cmds::cmd_guardian(
+        &bare_args,
+        &crate::cli::GuardianCommands::Rescue {
+            shares: vec![s1.display().to_string(), s2.display().to_string()],
+            sealed_manifest: Some(sealed_ndjson_path),
+            list: true,
+            key: None,
+            output: None,
+            overwrite: false,
+            verify_gateway: true,
+        },
+        &state,
+    )
+    .expect("offline guardian rescue with PlainNdjson SIV manifest and --verify-gateway");
+
+    // Verify `guardian mint` inherits Cleartext from `--kit` when `--path-mode` is omitted,
+    // and defaults to SIV when neither `--path-mode`, `--kit`, nor `--profile` is passed.
+    let clear_kit = rust_lib_s3nomi_app::local_profile::ParsedRecoveryKitV1 {
+        mode: rust_lib_s3nomi_app::local_profile::KitMode::Claim,
+        endpoint: srv.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "vault-cli".to_string(),
+        access_key: "CLI_TEST_AK".to_string(),
+        secret_key: "CLI_TEST_SK".to_string(),
+        vault_key: Some(vk),
+        path_mode: rust_lib_s3nomi_app::local_profile::ProfilePathMode::Cleartext,
+    };
+    let clear_kit_path = tmp.path().join("clear.s3nomi-kit");
+    std::fs::write(
+        &clear_kit_path,
+        clear_kit.to_canonical_json_bytes().expect("clear kit"),
+    )
+    .expect("write clear kit");
+    let kit_mint_args = GlobalArgs {
+        kit: Some(clear_kit_path),
+        path_mode: None,
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+    let clear_guard_dir = tmp.path().join("guardian_clear_kit");
+    crate::guardian_cmds::cmd_guardian(
+        &kit_mint_args,
+        &crate::cli::GuardianCommands::Mint {
+            vault_key_hex: None,
+            vault_key_file: None,
+            threshold: 2,
+            total: 3,
+            manifest: None,
+            out_dir: clear_guard_dir.clone(),
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("guardian mint inheriting cleartext from --kit");
+    let cg1 = decode_guardian_share_input(
+        &std::fs::read(clear_guard_dir.join("share-1.s3nomi-guardian")).expect("cg1"),
+    )
+    .expect("cg1");
+    let cg2 = decode_guardian_share_input(
+        &std::fs::read(clear_guard_dir.join("share-2.s3nomi-guardian")).expect("cg2"),
+    )
+    .expect("cg2");
+    let (clear_claim, _) =
+        rust_lib_s3nomi_app::guardian_recovery::combine_guardian_shares(&[cg1, cg2])
+            .expect("combine clear");
+    assert_eq!(
+        clear_claim.path_mode,
+        rust_lib_s3nomi_app::guardian_recovery::GuardianPathMode::Cleartext
+    );
+    let clear_live_sess =
+        rust_lib_s3nomi_app::guardian_recovery::build_recovered_live_session_from_claim(
+            &clear_claim,
+        )
+        .expect("build clear live session");
+    assert_eq!(
+        clear_live_sess.get_object_path_encryption_mode(),
+        rust_lib_s3nomi_app::api::client::ObjectPathEncryptionMode::Cleartext
+    );
 
     // Multibyte UTF-8 straddling byte index 21 and unrecognized URI schemes fail cleanly
     // without UTF-8 slicing panics or leaking secret tokens in scrubbed diagnostics.
@@ -1642,5 +1822,851 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     assert!(
         !crate::output::scrub_error(&s3_card.qr_uri).contains(&s3_card.qr_uri[21..]),
         "scrub_error must redact S3NOMI://GUARDIAN/V1/<BASE32> share payloads"
+    );
+}
+
+#[allow(clippy::type_complexity)]
+struct MockRelayServer {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    rotated_calls: Arc<Mutex<Vec<serde_json::Value>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl MockRelayServer {
+    fn start(
+        rotate_ak: String,
+        rotate_sk: String,
+        expected_tenant: String,
+        expected_s3_endpoint: String,
+    ) -> Self {
+        #[derive(Clone)]
+        struct SealedSlotBlob {
+            sender_x25519_pk: String,
+            mlkem768_ct: String,
+            ciphertext: String,
+        }
+        #[derive(Clone)]
+        struct RelaySlotEntry {
+            consume_token: String,
+            app_x25519_pk: String,
+            app_mlkem768_ek: String,
+            sealed: Option<SealedSlotBlob>,
+        }
+        #[derive(Default)]
+        struct RelayState {
+            next_idx: usize,
+            slots: BTreeMap<String, RelaySlotEntry>,
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind relay");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let st_bg = Arc::new(Mutex::new(RelayState::default()));
+        let rot_log = Arc::new(Mutex::new(Vec::new()));
+        let rot_bg = Arc::clone(&rot_log);
+
+        let slot_ids = ["K7M4", "M8N5", "P9Q2", "R3T7"];
+
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                        let mut req_line = String::new();
+                        if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let mut parts = req_line.split_whitespace();
+                        let method = parts.next().unwrap_or("").to_string();
+                        let target = parts.next().unwrap_or("/").to_string();
+                        let mut content_len = 0usize;
+                        let mut hdrs = BTreeMap::new();
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                break;
+                            }
+                            let tr = line.trim_end_matches(['\r', '\n']);
+                            if tr.is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = tr.split_once(':') {
+                                let kl = k.trim().to_ascii_lowercase();
+                                let vv = v.trim().to_string();
+                                if kl == "content-length" {
+                                    content_len = vv.parse().unwrap_or(0);
+                                }
+                                hdrs.insert(kl, vv);
+                            }
+                        }
+                        let mut body = vec![0u8; content_len];
+                        if content_len > 0 {
+                            let _ = reader.read_exact(&mut body);
+                        }
+
+                        let (code, status_txt, resp_body) = if method == "POST"
+                            && target == "/api/pair/init"
+                        {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("json init");
+                            let mut st = st_bg.lock().expect("lock relay");
+                            let idx = st.next_idx;
+                            st.next_idx += 1;
+                            let sid = slot_ids[idx % slot_ids.len()].to_string();
+                            let tok = format!("tok_cli_{idx}");
+                            st.slots.insert(
+                                sid.clone(),
+                                RelaySlotEntry {
+                                    consume_token: tok.clone(),
+                                    app_x25519_pk: req["app_x25519_pk"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    app_mlkem768_ek: req["app_mlkem768_ek"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    sealed: None,
+                                },
+                            );
+                            (
+                                200,
+                                "OK",
+                                serde_json::json!({
+                                    "slot_id": sid,
+                                    "consume_token": tok,
+                                    "expires_in": 120
+                                })
+                                .to_string(),
+                            )
+                        } else if method == "GET" && target.starts_with("/api/pair/lookup?slot=") {
+                            let sid = target.trim_start_matches("/api/pair/lookup?slot=");
+                            let st = st_bg.lock().expect("lock relay");
+                            if let Some(entry) = st.slots.get(sid) {
+                                (
+                                    200,
+                                    "OK",
+                                    serde_json::json!({
+                                        "slot_id": sid,
+                                        "app_x25519_pk": entry.app_x25519_pk,
+                                        "app_mlkem768_ek": entry.app_mlkem768_ek
+                                    })
+                                    .to_string(),
+                                )
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/api/pair/seal" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("json seal");
+                            let sid = req["slot_id"].as_str().unwrap_or("");
+                            let mut st = st_bg.lock().expect("lock relay");
+                            if let Some(entry) = st.slots.get_mut(sid) {
+                                entry.sealed = Some(SealedSlotBlob {
+                                    sender_x25519_pk: req["sender_x25519_pk"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    mlkem768_ct: req["mlkem768_ct"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    ciphertext: req["ciphertext"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                });
+                                (200, "OK", r#"{"ok":true}"#.to_string())
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/api/pair/consume" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("json consume");
+                            let sid = req["slot_id"].as_str().unwrap_or("");
+                            let mut st = st_bg.lock().expect("lock relay");
+                            if let Some(entry) = st.slots.get(sid).cloned() {
+                                if req["consume_token"].as_str()
+                                    != Some(entry.consume_token.as_str())
+                                {
+                                    (403, "Forbidden", "{}".to_string())
+                                } else if let Some(blob) = entry.sealed {
+                                    st.slots.remove(sid);
+                                    (
+                                        200,
+                                        "OK",
+                                        serde_json::json!({
+                                            "sender_x25519_pk": blob.sender_x25519_pk,
+                                            "mlkem768_ct": blob.mlkem768_ct,
+                                            "ciphertext": blob.ciphertext
+                                        })
+                                        .to_string(),
+                                    )
+                                } else {
+                                    (202, "Accepted", r#"{"status":"pending"}"#.to_string())
+                                }
+                            } else {
+                                (404, "Not Found", "{}".to_string())
+                            }
+                        } else if method == "POST" && target == "/account/rotate-key" {
+                            let req: serde_json::Value =
+                                serde_json::from_slice(&body).expect("json rotate");
+                            rot_bg.lock().expect("lock rot").push(req);
+                            (
+                                200,
+                                "OK",
+                                serde_json::json!({
+                                    "tenant_id": expected_tenant,
+                                    "bucket": "",
+                                    "access_key": rotate_ak,
+                                    "secret_key": rotate_sk,
+                                    "endpoint_url": expected_s3_endpoint,
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (404, "Not Found", "{}".to_string())
+                        };
+                        let raw = format!(
+                            "HTTP/1.1 {code} {status_txt}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = stream.write_all(raw.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            addr,
+            stop,
+            rotated_calls: rot_log,
+            handle: Some(handle),
+        }
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+impl Drop for MockRelayServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[test]
+fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
+    use rust_lib_s3nomi_app::api::client::{
+        ObjectPathEncryptionMode, S3nomiSession, VaultUnlockPosture,
+    };
+    use rust_lib_s3nomi_app::errors::S3nomiErrorCode;
+    use rust_lib_s3nomi_app::local_profile::{
+        KitMode, ParsedRecoveryKitV1, ProfilePathMode, SEALED_PROFILE_MAGIC,
+    };
+
+    let tmp = TempDirGuard::new("claim_cli");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["vault-cli".to_string()],
+        ..Default::default()
+    });
+
+    let vk = [0x61u8; 32];
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "vault-cli".to_string(),
+        access_key: "CLI_TEST_AK".to_string(),
+        secret_key: "CLI_TEST_SK".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let claim_path = tmp.path().join("vault.s3nomi-kit");
+    std::fs::write(
+        &claim_path,
+        claim_kit.to_canonical_json_bytes().expect("claim bytes"),
+    )
+    .expect("write claim");
+
+    let lp_file = tmp.path().join("local_pin.txt");
+    std::fs::write(&lp_file, "correct-local-unlock-phrase-99\n").expect("write lp");
+
+    let prof_path = tmp.path().join("device.s3nomi-profile.v3");
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.endpoint = None;
+    args.tenant = None;
+    args.bucket = None;
+    args.access_key = None;
+    args.local_passphrase_file = Some(lp_file.clone());
+
+    // 1. Claim from `.s3nomi-kit` -> initialize canary + seal 0600 binary `.s3nomi-profile.v3`.
+    crate::onboarding_cmds::cmd_claim(
+        &args,
+        Some(&claim_path.display().to_string()),
+        false,
+        Some(&prof_path),
+        None,
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_claim .s3nomi-kit");
+
+    let raw_prof = std::fs::read(&prof_path).expect("read sealed profile");
+    assert!(raw_prof.starts_with(&SEALED_PROFILE_MAGIC));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&prof_path)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    assert!(
+        srv.store
+            .lock()
+            .expect("lock")
+            .latest_obj("vault-cli", ".s3nomi-vault-canary.v3")
+            .is_some(),
+        "claim without --offline must initialize .s3nomi-vault-canary.v3"
+    );
+    assert_eq!(
+        state.lookup_profile_tenant(&prof_path).as_deref(),
+        Some("cli-test-tenant")
+    );
+
+    // 2. Claim via s3nomi-kit-v1: token AND s3nomi://claim/v1# QR SVG offline!
+    let token_file = tmp.path().join("token.txt");
+    std::fs::write(&token_file, claim_kit.to_setup_token().expect("token")).expect("write token");
+    let prof_tok = tmp.path().join("tok.s3nomi-profile.v3");
+    crate::onboarding_cmds::cmd_claim(
+        &args,
+        Some(&token_file.display().to_string()),
+        false,
+        Some(&prof_tok),
+        None,
+        true,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_claim token offline");
+
+    let qr_sess =
+        S3nomiSession::new(rust_lib_s3nomi_app::api::client::ConnectionConfig::default_config());
+    qr_sess
+        .import_claim_qr_payload(
+            claim_kit.to_claim_qr_uri().expect("qr").to_string(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("import qr");
+    let svg_file = tmp.path().join("claim_qr.svg");
+    std::fs::write(
+        &svg_file,
+        qr_sess.render_active_claim_qr_svg().expect("svg"),
+    )
+    .expect("write svg");
+    crate::onboarding_cmds::cmd_claim(
+        &args,
+        Some(&svg_file.display().to_string()),
+        false,
+        None,
+        None,
+        true,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_claim SVG offline");
+
+    // 3. Conn setup kit on fresh bucket requires --export-complete-kit before canary init.
+    let mut fresh_buckets = srv.store.lock().expect("lock").buckets.clone();
+    fresh_buckets.push("fresh-conn-bucket".to_string());
+    srv.store.lock().expect("lock").buckets = fresh_buckets;
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: srv.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "fresh-conn-bucket".to_string(),
+        access_key: "CLI_TEST_AK".to_string(),
+        secret_key: "CLI_TEST_SK".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
+    let conn_file = tmp.path().join("conn.kit");
+    std::fs::write(
+        &conn_file,
+        conn_kit.to_canonical_json_bytes().expect("conn"),
+    )
+    .expect("write");
+    let exported_kit = tmp.path().join("exported.s3nomi-kit");
+    crate::onboarding_cmds::cmd_claim(
+        &args,
+        Some(&conn_file.display().to_string()),
+        false,
+        None,
+        Some(&exported_kit),
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_claim conn + --export-complete-kit");
+    assert!(
+        srv.store
+            .lock()
+            .expect("lock")
+            .latest_obj("fresh-conn-bucket", ".s3nomi-vault-canary.v3")
+            .is_some(),
+        "conn + --export-complete-kit must initialize vault canary"
+    );
+
+    // 4. Subsequent --profile commands work without passphrase or --tenant!
+    let mut prof_args = args.clone();
+    prof_args.profile = Some(prof_path.clone());
+    crate::vault_cmds::cmd_status(&prof_args, Some("vault-cli"), &state)
+        .expect("status with --profile");
+
+    // 5. Reject --bip39-stdin + --local-passphrase-stdin collision.
+    let mut stdin_collision = args;
+    stdin_collision.local_passphrase_stdin = true;
+    let col_err = crate::onboarding_cmds::cmd_claim(
+        &stdin_collision,
+        None,
+        true,
+        None,
+        None,
+        true,
+        false,
+        false,
+        &state,
+    )
+    .expect_err("stdin collision must fail");
+    assert_eq!(col_err.code, S3nomiErrorCode::InvalidObjectKey);
+
+    let resolved =
+        crate::auth::ResolvedCliConfig::resolve_with_state(&prof_args, Some(&state), true, true)
+            .expect("resolve --profile");
+    let mut resolved_mut = resolved;
+    let built = resolved_mut
+        .build_session(Some("vault-cli"))
+        .expect("build session");
+    assert_eq!(
+        built.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+}
+
+#[test]
+fn test_cli_pair_send_and_rotate_reseal_profile() {
+    use rust_lib_s3nomi_app::api::client::{ConnectionConfig, S3nomiSession, VaultUnlockPosture};
+    use rust_lib_s3nomi_app::errors::S3nomiErrorCode;
+    use rust_lib_s3nomi_app::local_profile::{KitMode, ParsedRecoveryKitV1, ProfilePathMode};
+
+    let tmp = TempDirGuard::new("pair_rotate_cli");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("state");
+
+    let s3 = MockServer::start(MockStore {
+        buckets: vec!["vault-cli".to_string()],
+        ..Default::default()
+    });
+    let relay = MockRelayServer::start(
+        "AK_ROTATED_SITE".to_string(),
+        "SK_ROTATED_SITE_SECRET".to_string(),
+        "cli-test-tenant".to_string(),
+        s3.url(),
+    );
+
+    let vk = [0x72u8; 32];
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: s3.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "vault-cli".to_string(),
+        access_key: "CLI_TEST_AK".to_string(),
+        secret_key: "CLI_TEST_SK".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let send_kit_path = tmp.path().join("send.s3nomi-kit");
+    std::fs::write(
+        &send_kit_path,
+        claim_kit.to_canonical_json_bytes().expect("send bytes"),
+    )
+    .expect("write send kit");
+
+    // 1. Pairing sender CLI (`cmd_pair --send-code ... --send-kit ...`) against receiver session.
+    let recv_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let (handle, info) = recv_sess
+        .start_pairing_code_session(Some(relay.origin()))
+        .expect("start_pairing_code_session");
+
+    let bare_args = test_global_args(&s3.url(), &state_dir);
+    crate::onboarding_cmds::cmd_pair(
+        &bare_args,
+        Some(&relay.origin()),
+        30,
+        50,
+        None,
+        None,
+        true,
+        false,
+        false,
+        Some(&info.formatted_code),
+        Some(&send_kit_path),
+        &state,
+    )
+    .expect("cmd_pair sender");
+
+    let outcome = recv_sess
+        .poll_and_apply_pairing_code(&handle, VaultUnlockPosture::SealedLocalProfile)
+        .expect("poll")
+        .expect("consumed");
+    assert_eq!(
+        outcome
+            .unlocked_profile
+            .as_ref()
+            .expect("summary")
+            .access_key,
+        "CLI_TEST_AK"
+    );
+
+    // 2. Claim into a sealed `.s3nomi-profile.v3`, then rotate offline via `--kit rotate.kit` and re-seal.
+    let lp_file = tmp.path().join("lp.txt");
+    std::fs::write(&lp_file, "local-profile-rotate-pin\n").expect("write lp");
+    let prof_path = tmp.path().join("rot.s3nomi-profile.v3");
+    let mut prof_args = GlobalArgs {
+        profile: None,
+        local_passphrase_file: Some(lp_file),
+        endpoint: None,
+        region: None,
+        tenant: None,
+        bucket: None,
+        access_key: None,
+        ..test_global_args(&s3.url(), &state_dir)
+    };
+    crate::onboarding_cmds::cmd_claim(
+        &prof_args,
+        Some(&send_kit_path.display().to_string()),
+        false,
+        Some(&prof_path),
+        None,
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("claim + seal profile");
+
+    let off_rot_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Rotate,
+        endpoint: s3.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: String::new(),
+        access_key: "AK_OFFLINE_ROTATED".to_string(),
+        secret_key: "SK_OFFLINE_ROTATED".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Cleartext,
+    };
+    let off_rot_path = tmp.path().join("offline_rotate.kit");
+    std::fs::write(
+        &off_rot_path,
+        off_rot_kit.to_canonical_json_bytes().expect("off rot"),
+    )
+    .expect("write off rot");
+
+    prof_args.profile = Some(prof_path.clone());
+    prof_args.kit = Some(off_rot_path);
+    crate::onboarding_cmds::cmd_rotate(&prof_args, None, "en", None, false, false, false, &state)
+        .expect("cmd_rotate offline kit + reseal profile");
+
+    prof_args.kit = None;
+    let after_off =
+        crate::auth::ResolvedCliConfig::resolve_with_state(&prof_args, Some(&state), true, true)
+            .expect("resolve resealed profile");
+    assert_eq!(after_off.access_key, "AK_OFFLINE_ROTATED");
+    assert_eq!(after_off.secret_key, "SK_OFFLINE_ROTATED");
+    assert_eq!(after_off.path_mode, ProfilePathMode::Siv);
+
+    // 3. Cross-tenant rotation kit fails closed.
+    let mut wrong_rot_kit = off_rot_kit.clone();
+    wrong_rot_kit.tenant = "other-tenant".to_string();
+    let wrong_rot_path = tmp.path().join("wrong_rotate.kit");
+    std::fs::write(
+        &wrong_rot_path,
+        wrong_rot_kit.to_canonical_json_bytes().expect("wrong rot"),
+    )
+    .expect("write wrong rot");
+    prof_args.kit = Some(wrong_rot_path);
+    let tenant_err = crate::onboarding_cmds::cmd_rotate(
+        &prof_args, None, "en", None, true, false, false, &state,
+    )
+    .expect_err("wrong tenant rotation must fail");
+    assert_eq!(tenant_err.code, S3nomiErrorCode::InvalidTenantName);
+
+    // 4. Live `/account/rotate-key` via `--site-origin` updates credentials + re-seals profile.
+    prof_args.kit = None;
+    let saved_kit = tmp.path().join("post_rotate_backup.s3nomi-kit");
+    crate::onboarding_cmds::cmd_rotate(
+        &prof_args,
+        Some(&relay.origin()),
+        "fr",
+        Some(&saved_kit),
+        true,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_rotate live site");
+    assert_eq!(relay.rotated_calls.lock().expect("lock").len(), 1);
+    let after_live =
+        crate::auth::ResolvedCliConfig::resolve_with_state(&prof_args, Some(&state), true, true)
+            .expect("resolve live resealed profile");
+    assert_eq!(after_live.access_key, "AK_ROTATED_SITE");
+    assert_eq!(after_live.secret_key, "SK_ROTATED_SITE_SECRET");
+    assert!(saved_kit.exists());
+}
+
+#[test]
+fn test_cli_siv_path_mode_interop_put_ls_cp_sync_manifest_share_rm_get() {
+    use rust_lib_s3nomi_app::api::client::{
+        ConnectionConfig, ObjectPathEncryptionMode, S3nomiSession,
+    };
+    use rust_lib_s3nomi_app::local_profile::{KitMode, ParsedRecoveryKitV1, ProfilePathMode};
+    use rust_lib_s3nomi_app::s3_utils::is_reserved_vault_sentinel_key;
+
+    let tmp = TempDirGuard::new("siv_cli_interop");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["siv-cli".to_string(), "siv-cli-dest".to_string()],
+        ..Default::default()
+    });
+
+    let vk = [0x83u8; 32];
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "siv-cli".to_string(),
+        access_key: "CLI_TEST_AK".to_string(),
+        secret_key: "CLI_TEST_SK".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let kit_path = tmp.path().join("siv.kit");
+    std::fs::write(&kit_path, claim_kit.to_canonical_json_bytes().expect("kit")).expect("write");
+
+    let args = GlobalArgs {
+        endpoint: None,
+        region: None,
+        tenant: None,
+        bucket: None,
+        access_key: None,
+        kit: Some(kit_path),
+        path_mode: Some(crate::cli::PathModeArg::Siv),
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+
+    // 1. CLI `put` uploads to SIV wire key (never cleartext on mock S3!).
+    let tax_src = tmp.path().join("tax_return.pdf");
+    std::fs::write(&tax_src, b"SIV Tax Return Confidential Payload 2026").expect("write");
+    crate::vault_cmds::cmd_put(
+        &args,
+        &tax_src,
+        "s3://siv-cli/docs/2026/tax_return.pdf",
+        crate::vault_cmds::PutOptions {
+            standalone: true,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("SIV cmd_put");
+
+    {
+        let store = srv.store.lock().expect("lock");
+        let non_sentinel_keys: Vec<&String> = store
+            .objects
+            .keys()
+            .filter(|(b, k)| b == "siv-cli" && !is_reserved_vault_sentinel_key(k))
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(non_sentinel_keys.len(), 1);
+        assert!(!non_sentinel_keys[0].contains("docs"));
+        assert!(!non_sentinel_keys[0].contains("2026"));
+        assert!(!non_sentinel_keys[0].contains("tax_return"));
+    }
+
+    // 2. Interop: GUI `S3nomiSession` unlocked with same Claim Kit reads the CLI-uploaded SIV file!
+    let gui_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    gui_sess
+        .import_kit_or_token_from_bytes(
+            claim_kit.to_canonical_json_bytes().expect("kit").to_vec(),
+            rust_lib_s3nomi_app::api::client::VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("import kit into gui_sess");
+    assert_eq!(
+        gui_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    gui_sess.verify_and_connect().expect("gui verify");
+    gui_sess.sync_from_gateway().expect("gui sync");
+    let listed = gui_sess.list_objects();
+    assert!(listed.iter().any(|o| o.key == "docs/2026/tax_return.pdf"));
+    let dl_gui = gui_sess
+        .download_object_to_payload("docs/2026/tax_return.pdf".to_string())
+        .expect("gui download cli object");
+    assert_eq!(
+        dl_gui.into_bytes(),
+        b"SIV Tax Return Confidential Payload 2026"
+    );
+
+    // 3. CLI `ls`, `ls --versions`, `get`, `cp`, `share create`, `sync`, `manifest export+recover`, `rm`.
+    crate::vault_cmds::cmd_ls_with_state(&args, Some("s3://siv-cli/docs/"), false, Some(&state))
+        .expect("SIV cmd_ls");
+    crate::vault_cmds::cmd_ls_with_state(&args, Some("s3://siv-cli/docs/"), true, Some(&state))
+        .expect("SIV cmd_ls versions");
+
+    let cli_get = tmp.path().join("tax_out.pdf");
+    crate::vault_cmds::cmd_get(
+        &args,
+        "s3://siv-cli/docs/2026/tax_return.pdf",
+        &cli_get,
+        false,
+        true,
+        false,
+        &state,
+    )
+    .expect("SIV cmd_get");
+    assert_eq!(
+        std::fs::read(&cli_get).expect("read"),
+        b"SIV Tax Return Confidential Payload 2026"
+    );
+
+    crate::vault_cmds::cmd_cp(
+        &args,
+        "s3://siv-cli/docs/2026/tax_return.pdf",
+        "s3://siv-cli/archive/tax_copy.pdf",
+        &state,
+    )
+    .expect("SIV cmd_cp");
+
+    crate::share_cmds::cmd_share(
+        &args,
+        &crate::cli::ShareCommands::Create {
+            target: "s3://siv-cli/docs/2026/tax_return.pdf".to_string(),
+            ttl: Some("24h".to_string()),
+            max_opens: Some(1),
+            include_filename: true,
+            raw_ciphertext: false,
+            reupload_standalone: false,
+            web_origin: Some("https://app.s3nomi.net".to_string()),
+        },
+        &state,
+    )
+    .expect("SIV cmd_share create");
+    {
+        let store = srv.store.lock().expect("lock");
+        let share = store.shares.values().next().expect("stored share");
+        let expected_wire = gui_sess
+            .encode_wire_object_key(
+                "docs/2026/tax_return.pdf".to_string(),
+                Some("siv-cli".to_string()),
+            )
+            .expect("wire");
+        assert_eq!(share.key, expected_wire);
+    }
+
+    let sync_local_out = tmp.path().join("sync_dl");
+    crate::vault_cmds::cmd_sync(
+        &args,
+        "s3://siv-cli/docs/",
+        &sync_local_out.display().to_string(),
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("SIV sync download");
+    assert_eq!(
+        std::fs::read(sync_local_out.join("2026/tax_return.pdf")).expect("sync read"),
+        b"SIV Tax Return Confidential Payload 2026"
+    );
+
+    let man_v3 = tmp.path().join("siv.s3nomi-manifest.v3");
+    crate::vault_cmds::cmd_manifest_with_state(
+        &args,
+        &crate::cli::ManifestCommands::Export {
+            target: Some("s3://siv-cli".to_string()),
+            output: man_v3.clone(),
+            plain_ndjson: false,
+            overwrite: false,
+        },
+        Some(&state),
+    )
+    .expect("SIV manifest export");
+    crate::vault_cmds::cmd_manifest_with_state(
+        &args,
+        &crate::cli::ManifestCommands::Recover {
+            manifest: man_v3,
+            bucket: Some("siv-cli".to_string()),
+            tenant: Some("cli-test-tenant".to_string()),
+            raw_ciphertext: false,
+            list: true,
+            key: None,
+            output: None,
+            overwrite: false,
+        },
+        Some(&state),
+    )
+    .expect("SIV manifest recover");
+
+    crate::vault_cmds::cmd_rm(
+        &args,
+        "s3://siv-cli/archive/tax_copy.pdf",
+        false,
+        None,
+        &state,
+    )
+    .expect("SIV cmd_rm single");
+    crate::vault_cmds::cmd_rm(&args, "s3://siv-cli/docs/", true, None, &state)
+        .expect("SIV cmd_rm recursive");
+    assert!(
+        srv.store
+            .lock()
+            .expect("lock")
+            .objects
+            .keys()
+            .filter(|(b, k)| b == "siv-cli" && !is_reserved_vault_sentinel_key(k))
+            .count()
+            == 0,
+        "all non-sentinel SIV objects deleted"
     );
 }

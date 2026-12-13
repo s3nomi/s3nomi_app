@@ -18,9 +18,7 @@ use rust_lib_s3nomi_app::oob_read::OobBootstrapSource;
 use rust_lib_s3nomi_app::s3_client::{
     build_cli_http_client_for_url, extract_cli_transport_security_error, probe_tls13_pq_endpoint,
 };
-use rust_lib_s3nomi_app::s3_utils::{
-    ensure_endpoint_secure_transport, privacy_proxy_read_global,
-};
+use rust_lib_s3nomi_app::s3_utils::{ensure_endpoint_secure_transport, privacy_proxy_read_global};
 use rust_lib_s3nomi_app::transfer_engine::{
     check_oob_bootstrap_available, connect_native_oob_fetcher,
 };
@@ -196,9 +194,9 @@ fn decode_hex_fixed<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], S
 }
 
 fn hash_verified_file(path: &Path, max_bytes: u64) -> Result<(u64, String, [u8; 32]), S3nomiError> {
-    let path_str = path.to_str().ok_or_else(|| {
-        S3nomiError::filesystem_security("File path contains invalid UTF-8")
-    })?;
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| S3nomiError::filesystem_security("File path contains invalid UTF-8"))?;
     let (mut file, total_len) = open_verified_regular_file_read(path_str, max_bytes)?;
     let mut sha = Sha256::new();
     let mut b3 = blake3::Hasher::new();
@@ -230,9 +228,9 @@ fn hash_verified_file(path: &Path, max_bytes: u64) -> Result<(u64, String, [u8; 
 }
 
 fn read_verified_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, S3nomiError> {
-    let path_str = path.to_str().ok_or_else(|| {
-        S3nomiError::filesystem_security("File path contains invalid UTF-8")
-    })?;
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| S3nomiError::filesystem_security("File path contains invalid UTF-8"))?;
     let (mut file, _) = open_verified_regular_file_read(path_str, max_bytes)?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).map_err(|e| {
@@ -241,8 +239,41 @@ fn read_verified_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, S3nomiErr
     Ok(buf)
 }
 
-fn verify_profile_security_epoch(profile_path: &Path) -> Result<u64, S3nomiError> {
+fn verify_profile_security_epoch(
+    profile_path: &Path,
+    min_floor_u32: u32,
+) -> Result<u64, S3nomiError> {
+    use rust_lib_s3nomi_app::local_profile::{
+        COMPILED_SECURITY_EPOCH as PROFILE_COMPILED_EPOCH, SEALED_PROFILE_HEADER_LEN,
+        SEALED_PROFILE_KDF_ARGON2ID_64MIB, SEALED_PROFILE_MAGIC, SEALED_PROFILE_MAX_BYTES,
+        SEALED_PROFILE_VERSION,
+    };
     let raw = read_verified_bytes(profile_path, 1024 * 1024)?;
+    let effective_floor = COMPILED_SECURITY_EPOCH.max(u64::from(min_floor_u32));
+    if raw.starts_with(&SEALED_PROFILE_MAGIC) {
+        if raw.len() > SEALED_PROFILE_MAX_BYTES || raw.len() < SEALED_PROFILE_HEADER_LEN + 18 {
+            return Err(S3nomiError::update_rollback_rejected(format!(
+                "Truncated or oversized .s3nomi-profile.v3 '{}'",
+                profile_path.display()
+            )));
+        }
+        if raw[4] != SEALED_PROFILE_VERSION || raw[5] != SEALED_PROFILE_KDF_ARGON2ID_64MIB {
+            return Err(S3nomiError::update_rollback_rejected(format!(
+                "Unsupported .s3nomi-profile.v3 version/KDF header in '{}'",
+                profile_path.display()
+            )));
+        }
+        let sealed_epoch = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
+        let epoch_u64 = u64::from(sealed_epoch);
+        if epoch_u64 < effective_floor || sealed_epoch > PROFILE_COMPILED_EPOCH {
+            return Err(S3nomiError::update_rollback_rejected(format!(
+                "Profile '{}' security_epoch {sealed_epoch} violates anti-downgrade range {effective_floor}..={PROFILE_COMPILED_EPOCH}",
+                profile_path.display()
+            )));
+        }
+        return Ok(epoch_u64);
+    }
+
     #[derive(Deserialize)]
     struct ProfileDoc {
         #[serde(default)]
@@ -270,9 +301,9 @@ fn verify_profile_security_epoch(profile_path: &Path) -> Result<u64, S3nomiError
             profile_path.display()
         ))
     })?;
-    if epoch < COMPILED_SECURITY_EPOCH {
+    if epoch < effective_floor {
         return Err(S3nomiError::update_rollback_rejected(format!(
-            "Profile '{}' security_epoch {epoch} < COMPILED_SECURITY_EPOCH {COMPILED_SECURITY_EPOCH}",
+            "Profile '{}' security_epoch {epoch} < required floor {effective_floor}",
             profile_path.display()
         )));
     }
@@ -289,14 +320,22 @@ fn run_crypto_kat_self_test() -> Result<(), S3nomiError> {
     let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
     hdr32.copy_from_slice(&sealed[..ENVELOPE_HEADER_LEN]);
 
-    let tag = derive_object_path_bind_tag_hex(&master_key, "doctor-bucket", "kat/object.bin", &hdr32);
+    let tag =
+        derive_object_path_bind_tag_hex(&master_key, "doctor-bucket", "kat/object.bin", &hdr32);
     if !verify_object_path_bind_tag_ct(&master_key, "doctor-bucket", "kat/object.bin", &hdr32, &tag)
     {
         return Err(S3nomiError::internal("KAT s3n-bind verification failed"));
     }
-    if verify_object_path_bind_tag_ct(&master_key, "doctor-bucket", "kat/swapped.bin", &hdr32, &tag)
-    {
-        return Err(S3nomiError::internal("KAT s3n-bind failed to reject swapped key"));
+    if verify_object_path_bind_tag_ct(
+        &master_key,
+        "doctor-bucket",
+        "kat/swapped.bin",
+        &hdr32,
+        &tag,
+    ) {
+        return Err(S3nomiError::internal(
+            "KAT s3n-bind failed to reject swapped key",
+        ));
     }
 
     open_v3_envelope_in_place(&mut sealed, *master_key)?;
@@ -392,7 +431,7 @@ pub fn cmd_doctor(
 
     // 4. Optional .s3nomi-profile.v3 COMPILED_SECURITY_EPOCH check
     if let Some(ppath) = profile_path {
-        match verify_profile_security_epoch(ppath) {
+        match verify_profile_security_epoch(ppath, state.profile_min_security_epoch()) {
             Ok(epoch) => checks.push(DoctorCheckItem {
                 name: "profile_security_epoch".to_string(),
                 status: "ok".to_string(),
@@ -421,7 +460,10 @@ pub fn cmd_doctor(
 
     if !offline {
         // 5. Vault canary / epoch check if credentials are provided
-        let has_ak = args.access_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+        let has_ak = args
+            .access_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
             || std::env::var_os("S3NOMI_ACCESS_KEY").is_some_and(|v| !v.is_empty())
             || args.credentials_file.is_some();
         let has_pass = args.passphrase_env.is_some()
@@ -504,7 +546,10 @@ pub fn cmd_doctor(
             Ok(status) => checks.push(DoctorCheckItem {
                 name: "tls13_x25519mlkem768".to_string(),
                 status: "ok".to_string(),
-                detail: format!("strict PQ TLS 1.3 WebPKI handshake to {} returned HTTP {status}", scrub(&tls_target)),
+                detail: format!(
+                    "strict PQ TLS 1.3 WebPKI handshake to {} returned HTTP {status}",
+                    scrub(&tls_target)
+                ),
             }),
             Err(e) => {
                 all_ok = false;
@@ -521,20 +566,20 @@ pub fn cmd_doctor(
             checks.push(DoctorCheckItem {
                 name: "autonomi_quic_udp".to_string(),
                 status: "skipped".to_string(),
-                detail: "suppressed because --proxy is active without --allow-direct-udp-with-proxy"
-                    .to_string(),
+                detail:
+                    "suppressed because --proxy is active without --allow-direct-udp-with-proxy"
+                        .to_string(),
             });
         } else {
-            match check_oob_bootstrap_available(&tls_target, &args.oob_seed)
-                .and_then(|avail| {
-                    if !avail {
-                        return Err(S3nomiError::out_of_band_udp_blocked(
-                            "No Autonomi QUIC bootstrap peers available",
-                        ));
-                    }
-                    connect_native_oob_fetcher(Some(&tls_target), &args.oob_seed)?;
-                    Ok(())
-                }) {
+            match check_oob_bootstrap_available(&tls_target, &args.oob_seed).and_then(|avail| {
+                if !avail {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "No Autonomi QUIC bootstrap peers available",
+                    ));
+                }
+                connect_native_oob_fetcher(Some(&tls_target), &args.oob_seed)?;
+                Ok(())
+            }) {
                 Ok(()) => checks.push(DoctorCheckItem {
                     name: "autonomi_quic_udp".to_string(),
                     status: "ok".to_string(),
@@ -810,8 +855,12 @@ where
         }
 
         let asset_url = format!("{clean_origin}/{}", rel_path.trim_start_matches('/'));
-        match fetch_no_cache_bounded(&client, is_strict_pq, &asset_url, MAX_WEB_ASSET_DOWNLOAD_BYTES)
-        {
+        match fetch_no_cache_bounded(
+            &client,
+            is_strict_pq,
+            &asset_url,
+            MAX_WEB_ASSET_DOWNLOAD_BYTES,
+        ) {
             Ok((actual_size, actual_sha256, actual_blake3, _)) => {
                 if actual_size != expected.size
                     || actual_sha256 != expected.sha256
@@ -944,9 +993,8 @@ fn generate_signing_keypair_to_file(
     aws_lc_rs::rand::fill(&mut ed_seed[..]).map_err(|_| {
         S3nomiError::internal("CSPRNG failure generating Ed25519 release root seed")
     })?;
-    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..]).map_err(|_| {
-        S3nomiError::internal("Failed deriving Ed25519 keypair from CSPRNG seed")
-    })?;
+    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..])
+        .map_err(|_| S3nomiError::internal("Failed deriving Ed25519 keypair from CSPRNG seed"))?;
     let mut ed_pk = [0u8; ED25519_PUBKEY_LEN];
     ed_pk.copy_from_slice(ed_pair.public_key().as_ref());
 
@@ -1041,10 +1089,8 @@ fn load_signing_keys(
         &parsed.ml_dsa_65_sk_hex,
         "ml_dsa_65_sk_hex",
     )?);
-    let ed_pk = decode_hex_fixed::<ED25519_PUBKEY_LEN>(
-        &parsed.ed25519_pubkey_hex,
-        "ed25519_pubkey_hex",
-    )?;
+    let ed_pk =
+        decode_hex_fixed::<ED25519_PUBKEY_LEN>(&parsed.ed25519_pubkey_hex, "ed25519_pubkey_hex")?;
     let ml_pk = decode_hex_fixed::<ML_DSA_65_PUBKEY_LEN>(
         &parsed.ml_dsa_65_pubkey_hex,
         "ml_dsa_65_pubkey_hex",
@@ -1113,9 +1159,7 @@ fn parse_target_spec(spec: &str) -> Result<(String, ReleaseTargetEntry, PathBuf)
     let filename = archive_path
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or_else(|| {
-            S3nomiError::filesystem_security("Target archive path missing filename")
-        })?
+        .ok_or_else(|| S3nomiError::filesystem_security("Target archive path missing filename"))?
         .to_string();
 
     let (size, sha256, b3) = hash_verified_file(&archive_path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
@@ -1166,11 +1210,20 @@ pub fn cmd_sign_release(
         if args.json {
             print_json(&out).map_err(S3nomiError::internal)?;
         } else {
-            println!("Generated 2-of-2 Ed25519 + ML-DSA-65 signing key: {}", out.key_file);
+            println!(
+                "Generated 2-of-2 Ed25519 + ML-DSA-65 signing key: {}",
+                out.key_file
+            );
             println!("  Ed25519 pubkey:       {}", out.ed25519_pubkey_hex);
-            println!("  ML-DSA-65 BLAKE3:     {}", out.ml_dsa_65_pubkey_blake3_hex);
+            println!(
+                "  ML-DSA-65 BLAKE3:     {}",
+                out.ml_dsa_65_pubkey_blake3_hex
+            );
             println!("  Composite BLAKE3:     {}", out.composite_blake3_hex);
-            println!("  Autonomi Pointer:     {}", out.autonomi_pointer_address_hex);
+            println!(
+                "  Autonomi Pointer:     {}",
+                out.autonomi_pointer_address_hex
+            );
             println!("  Visual Fingerprint:   {}", out.binary_fingerprint);
         }
         return Ok(());
@@ -1318,7 +1371,12 @@ pub fn cmd_sign_release(
 
     sums_lines.sort();
     let sums_body = format!("{}\n", sums_lines.join("\n"));
-    write_atomic_file_with_mode(&verified_out_dir, &sha256sums_path, sums_body.as_bytes(), 0o644)?;
+    write_atomic_file_with_mode(
+        &verified_out_dir,
+        &sha256sums_path,
+        sums_body.as_bytes(),
+        0o644,
+    )?;
 
     let out = SignReleaseOutput {
         version: scrub(&signed.version),
@@ -1373,25 +1431,26 @@ pub fn cmd_self_verify(
     })?;
 
     let binary_fingerprint = three_word_fingerprint(&root.composite_blake3_bytes());
-    let detected_manifest: Option<String> = if let Some(m) = manifest.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(m.to_string())
-    } else if Path::new("release-manifest.v1.json").exists() {
-        Some("release-manifest.v1.json".to_string())
-    } else if Path::new("latest.json").exists() {
-        Some("latest.json".to_string())
-    } else if let Some(dir) = artifacts_dir {
-        let p1 = dir.join("release-manifest.v1.json");
-        let p2 = dir.join("latest.json");
-        if p1.exists() {
-            Some(p1.display().to_string())
-        } else if p2.exists() {
-            Some(p2.display().to_string())
+    let detected_manifest: Option<String> =
+        if let Some(m) = manifest.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(m.to_string())
+        } else if Path::new("release-manifest.v1.json").exists() {
+            Some("release-manifest.v1.json".to_string())
+        } else if Path::new("latest.json").exists() {
+            Some("latest.json".to_string())
+        } else if let Some(dir) = artifacts_dir {
+            let p1 = dir.join("release-manifest.v1.json");
+            let p2 = dir.join("latest.json");
+            if p1.exists() {
+                Some(p1.display().to_string())
+            } else if p2.exists() {
+                Some(p2.display().to_string())
+            } else {
+                None
+            }
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
 
     let mut manifest_version = None;
     let mut manifest_seq = None;
@@ -1402,7 +1461,8 @@ pub fn cmd_self_verify(
         let raw = load_manifest_bytes_from_source(msrc)?;
         let now_unix = (now_unix_millis().max(0) as u64) / 1_000;
         let persisted = export_persisted_updater_max_seq();
-        let verified = verify_release_manifest_bytes_with_root(&raw, &root, persisted, now_unix, false)?;
+        let verified =
+            verify_release_manifest_bytes_with_root(&raw, &root, persisted, now_unix, false)?;
         manifest_version = Some(scrub(&verified.manifest.version));
         manifest_seq = Some(verified.manifest.monotonic_seq);
 
@@ -1415,10 +1475,8 @@ pub fn cmd_self_verify(
                 }
                 witness_disp = Some("skipped_privacy_proxy".to_string());
             } else {
-                let bootstrap = OobBootstrapSource::from_endpoint_and_custom_seeds(
-                    None,
-                    &args.oob_seed,
-                )?;
+                let bootstrap =
+                    OobBootstrapSource::from_endpoint_and_custom_seeds(None, &args.oob_seed)?;
                 let addr = root.autonomi_pointer_address_bytes();
                 match fetch_live_autonomi_pointer_witness(
                     addr,
@@ -1509,11 +1567,13 @@ pub fn cmd_self_verify(
     let shared_lib_verified = if let (Some(so_p), Some(sig_p)) = (eff_so, eff_sig) {
         let (so_size, _, so_b3) = hash_verified_file(&so_p, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
         let sig_bytes = read_verified_bytes(&sig_p, MAX_DETACHED_SIG_READ_BYTES)?;
-        verify_detached_library_digest_with_root(so_size, &so_b3, &sig_bytes, &root).map_err(|e| {
-            S3nomiError::update_signature_invalid(format!(
-                "Detached shared library signature verification failed: {e}"
-            ))
-        })?;
+        verify_detached_library_digest_with_root(so_size, &so_b3, &sig_bytes, &root).map_err(
+            |e| {
+                S3nomiError::update_signature_invalid(format!(
+                    "Detached shared library signature verification failed: {e}"
+                ))
+            },
+        )?;
         Some(scrub(&so_p.display().to_string()))
     } else {
         None
@@ -1543,7 +1603,10 @@ pub fn cmd_self_verify(
             out.compiled_version, out.compiled_monotonic_seq, out.binary_fingerprint
         );
         println!("  Ed25519 root:         {}", out.ed25519_pubkey_hex);
-        println!("  ML-DSA-65 BLAKE3:     {}", out.ml_dsa_65_pubkey_blake3_hex);
+        println!(
+            "  ML-DSA-65 BLAKE3:     {}",
+            out.ml_dsa_65_pubkey_blake3_hex
+        );
         println!("  Composite root B3:    {}", out.root_composite_blake3_hex);
         println!(
             "  Autonomi Pointer:     {}",
@@ -1559,7 +1622,10 @@ pub fn cmd_self_verify(
             );
         }
         if !out.verified_artifacts.is_empty() {
-            println!("  Verified artifacts:   {}", out.verified_artifacts.join(", "));
+            println!(
+                "  Verified artifacts:   {}",
+                out.verified_artifacts.join(", ")
+            );
         }
         if let Some(ref so) = out.shared_lib_verified {
             println!("  Detached .so.sig OK:  {so}");
@@ -1608,7 +1674,10 @@ pub fn cmd_update(
         !(manifest_src.starts_with("https://") || manifest_src.starts_with("http://"));
 
     let outcome = if is_local_manifest {
-        let raw = read_verified_bytes(Path::new(manifest_src), MAX_RELEASE_MANIFEST_JSON_BYTES as u64)?;
+        let raw = read_verified_bytes(
+            Path::new(manifest_src),
+            MAX_RELEASE_MANIFEST_JSON_BYTES as u64,
+        )?;
         let verified =
             verify_release_manifest_bytes_with_root(&raw, &root, persisted_seq, now_unix, false)?;
         let witness_disposition = if privacy_proxy {
@@ -1639,16 +1708,14 @@ pub fn cmd_update(
                 WitnessDisposition::UnverifiedNoUdp
             }
         };
-        let tkey = target_override
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                let cli_key = format!("s3nomi-cli-{}", current_platform_target_key());
-                if verified.manifest.targets.contains_key(&cli_key) {
-                    cli_key
-                } else {
-                    current_platform_target_key().to_string()
-                }
-            });
+        let tkey = target_override.map(str::to_string).unwrap_or_else(|| {
+            let cli_key = format!("s3nomi-cli-{}", current_platform_target_key());
+            if verified.manifest.targets.contains_key(&cli_key) {
+                cli_key
+            } else {
+                current_platform_target_key().to_string()
+            }
+        });
         let target_entry = verified.manifest.targets.get(&tkey).cloned();
         rust_lib_s3nomi_app::updater::UpdateCheckOutcome {
             verified,
@@ -1714,9 +1781,8 @@ pub fn cmd_update(
                 scrub(&outcome.target_key),
                 target_entry.blake3
             );
-            let confirmed = prompt_confirm_tty(
-                "Proceed with staging & verifying update archive? [y/N]: ",
-            )?;
+            let confirmed =
+                prompt_confirm_tty("Proceed with staging & verifying update archive? [y/N]: ")?;
             if !confirmed {
                 return Err(S3nomiError::cancelled());
             }
@@ -1735,9 +1801,8 @@ pub fn cmd_update(
                 .unwrap_or_else(|| Path::new("."));
             parent.join(&target_entry.filename).display().to_string()
         } else {
-            let parsed = url::Url::parse(manifest_src).map_err(|e| {
-                S3nomiError::invalid_endpoint(format!("Invalid manifest URL: {e}"))
-            })?;
+            let parsed = url::Url::parse(manifest_src)
+                .map_err(|e| S3nomiError::invalid_endpoint(format!("Invalid manifest URL: {e}")))?;
             parsed
                 .join(&target_entry.filename)
                 .map_err(|e| {
@@ -1746,7 +1811,8 @@ pub fn cmd_update(
                 .to_string()
         };
 
-        let staged = if archive_source.starts_with("https://") || archive_source.starts_with("http://")
+        let staged = if archive_source.starts_with("https://")
+            || archive_source.starts_with("http://")
         {
             rust_lib_s3nomi_app::updater::validate_manifest_fetch_url(&archive_source)?;
             let (client, is_strict_pq) = build_cli_http_client_for_url(&archive_source)?;
@@ -1784,10 +1850,8 @@ pub fn cmd_update(
                 None,
             )?
         } else {
-            let (file, _) = open_verified_regular_file_read(
-                &archive_source,
-                MAX_LOCAL_ARTIFACT_HASH_BYTES,
-            )?;
+            let (file, _) =
+                open_verified_regular_file_read(&archive_source, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
             stage_and_extract_verified_update_from_reader(
                 file,
                 &outcome.verified,

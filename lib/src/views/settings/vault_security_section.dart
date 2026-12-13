@@ -9,6 +9,7 @@ import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../../widgets/adaptive/adaptive_context.dart';
+import '../connection/keyless_onboarding_card.dart';
 
 /// Upload durability mode (`Fast` vs `Sync`), Privacy Proxy Read (`38.1.3`),
 /// Bucket Versioning selector (`38.2`), Sovereign Recovery Manifest export +
@@ -42,6 +43,10 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   final String? updateCheckError;
   final bool isCheckingForUpdates;
   final VoidCallback? onCheckForUpdates;
+  final ObjectPathEncryptionMode objectPathEncryptionMode;
+  final ValueChanged<ObjectPathEncryptionMode>?
+  onObjectPathEncryptionModeChanged;
+  final String? visualVaultFingerprint;
 
   const SettingsVaultSecuritySection({
     super.key,
@@ -72,6 +77,9 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     this.updateCheckError,
     this.isCheckingForUpdates = false,
     this.onCheckForUpdates,
+    this.objectPathEncryptionMode = ObjectPathEncryptionMode.encryptedSiv,
+    this.onObjectPathEncryptionModeChanged,
+    this.visualVaultFingerprint,
   });
 
   Widget _buildVersioningOption({
@@ -793,10 +801,24 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     final effectiveAttestation =
         releaseAttestationInfo ??
         (isRustFfiReady ? compiledReleaseAttestationInfo() : null);
+    final fingerprintWords = visualVaultFingerprint?.trim();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (fingerprintWords != null && fingerprintWords.isNotEmpty) ...[
+          VisualVaultFingerprintBadge(words: fingerprintWords, style: style),
+          const SizedBox(height: 16),
+        ],
+        ObjectPathEncryptionModeSelector(
+          selectorKey: AppKeys.selectorSettingsPathEncryptionMode,
+          sivOptionKey: AppKeys.btnSettingsPathModeSiv,
+          cleartextOptionKey: AppKeys.btnSettingsPathModeCleartext,
+          selectedMode: objectPathEncryptionMode,
+          isEnabled: onObjectPathEncryptionModeChanged != null,
+          onChanged: onObjectPathEncryptionModeChanged,
+        ),
+        const SizedBox(height: 24),
         Semantics(
           header: true,
           child: Text(

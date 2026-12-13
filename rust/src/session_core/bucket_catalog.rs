@@ -115,6 +115,10 @@ pub struct BucketCatalogStore {
     /// Staged pre-metrics `bucket -> evicted.used_bytes` snapshot captured when `/metrics` is applied
     /// with `objects_listed == false`, promoted into `unverified_evicted_pre_metrics_bytes` on `begin_page_sync`.
     pending_evicted_pre_metrics_bytes: HashMap<String, u64>,
+    /// Mixed-bucket fallback wire keys (`(bucket, logical_key) -> external_cleartext_wire_key`)
+    /// recorded only when a remote gateway listing in `EncryptedSiv` mode yielded a non-SIV
+    /// external object key (`decode_wire_key_siv_or_cleartext` returned `false`) (`33.2.3`).
+    raw_wire_key_overrides: HashMap<(String, String), String>,
 }
 
 impl BucketCatalogStore {
@@ -149,7 +153,45 @@ impl BucketCatalogStore {
             pending_pre_metrics_bytes: HashMap::new(),
             unverified_evicted_pre_metrics_bytes: HashMap::new(),
             pending_evicted_pre_metrics_bytes: HashMap::new(),
+            raw_wire_key_overrides: HashMap::new(),
         }
+    }
+
+    /// Returns any recorded mixed-bucket external cleartext wire key override for
+    /// `(bucket, logical_key)` (`33.2.3`).
+    pub fn raw_wire_key_override(&self, bucket: &str, logical_key: &str) -> Option<&str> {
+        let clean_key = normalize_object_key(logical_key);
+        self.raw_wire_key_overrides
+            .get(&(bucket.to_string(), clean_key.to_string()))
+            .map(String::as_str)
+    }
+
+    /// Records or removes a mixed-bucket external cleartext wire key override for `(bucket, logical_key)`.
+    pub fn record_raw_wire_key_override(
+        &mut self,
+        bucket: &str,
+        logical_key: &str,
+        wire_key: String,
+    ) {
+        let clean_key = normalize_object_key(logical_key).to_string();
+        if bucket.is_empty() || clean_key.is_empty() || is_reserved_vault_sentinel_key(&clean_key) {
+            return;
+        }
+        let map_key = (bucket.to_string(), clean_key);
+        if !self.raw_wire_key_overrides.contains_key(&map_key)
+            && self.raw_wire_key_overrides.len() >= MAX_ACTIVE_BUCKET_OBJECTS
+        {
+            self.raw_wire_key_overrides.clear();
+        }
+        self.raw_wire_key_overrides.insert(map_key, wire_key);
+    }
+
+    /// Removes any mixed-bucket external cleartext override for `(bucket, logical_key)`
+    /// (for instance when a new SIV upload overwrites that logical key).
+    pub fn remove_raw_wire_key_override(&mut self, bucket: &str, logical_key: &str) {
+        let clean_key = normalize_object_key(logical_key);
+        self.raw_wire_key_overrides
+            .remove(&(bucket.to_string(), clean_key.to_string()));
     }
 
     pub fn buckets(&self) -> &[String] {
@@ -665,6 +707,7 @@ impl BucketCatalogStore {
         self.pending_pre_metrics_bytes.clear();
         self.unverified_evicted_pre_metrics_bytes.clear();
         self.pending_evicted_pre_metrics_bytes.clear();
+        self.raw_wire_key_overrides.clear();
         self.sync_seen_keys = None;
         self.sync_bucket.clear();
         self.sync_ingest_capped = false;
@@ -752,6 +795,89 @@ impl BucketCatalogStore {
             self.buckets.push(trimmed_bucket.to_string());
         }
         self.switch_active_bucket(trimmed_bucket.to_string())
+    }
+
+    /// Registers/activates `target_bucket` and clones `target_bucket`'s cached `ObjectMetadata`
+    /// entries (preserving `data_map`, `batch_offset`, `file_length`, `s3n_bind`, `size_bytes`)
+    /// along with `raw_wire_key_overrides` from `src` for derived scoped worker sessions (`33.2`).
+    pub fn clone_scoped_bucket_state_from(
+        &mut self,
+        src: &BucketCatalogStore,
+        target_bucket: &str,
+    ) {
+        let clean_bucket = target_bucket.trim();
+        if !clean_bucket.is_empty() {
+            self.register_and_activate_bucket(clean_bucket);
+            self.objects.clear();
+            self.active_object_index.clear();
+            self.active_sorted_keys.clear();
+            self.sync_seen_keys = None;
+            self.sync_bucket.clear();
+            self.sync_ingest_capped = false;
+            self.sync_staged_new_records.clear();
+            self.evicted_bucket_summaries.remove(clean_bucket);
+            self.post_eviction_local_keys.remove(clean_bucket);
+            self.overwritten_datamaps
+                .retain(|(b, _), _| b != clean_bucket);
+            self.unverified_listed_pending
+                .retain(|(b, _)| b != clean_bucket);
+            self.unverified_pre_metrics_bytes
+                .retain(|(b, _), _| b != clean_bucket);
+            self.pending_pre_metrics_bytes
+                .retain(|(b, _), _| b != clean_bucket);
+            self.unverified_evicted_pre_metrics_bytes
+                .remove(clean_bucket);
+            self.pending_evicted_pre_metrics_bytes.remove(clean_bucket);
+
+            if let Some(src_objects) = src.objects_in_bucket(clean_bucket) {
+                self.objects.reserve(src_objects.len());
+                self.active_object_index.reserve(src_objects.len());
+                for obj in src_objects {
+                    let norm_key = normalize_object_key(&obj.key);
+                    if is_empty_or_slash_only_key(norm_key)
+                        || is_reserved_vault_sentinel_key(norm_key)
+                    {
+                        continue;
+                    }
+                    let mut cloned = obj.clone();
+                    if cloned.key != norm_key {
+                        cloned.key = norm_key.to_string();
+                    }
+                    if let Some(&existing_idx) = self.active_object_index.get(&cloned.key) {
+                        self.objects[existing_idx] = cloned;
+                    } else {
+                        let idx = self.objects.len();
+                        self.active_sorted_keys.insert(cloned.key.clone());
+                        self.active_object_index.insert(cloned.key.clone(), idx);
+                        self.objects.push(cloned);
+                    }
+                }
+            }
+
+            if src.capped_buckets.contains(clean_bucket)
+                || (src.current_bucket == clean_bucket && src.active_bucket_ingest_capped)
+            {
+                self.active_bucket_ingest_capped = true;
+                self.capped_buckets.insert(clean_bucket.to_string());
+            } else {
+                self.active_bucket_ingest_capped = false;
+                self.capped_buckets.remove(clean_bucket);
+            }
+
+            for ((b, k), dm) in &src.overwritten_datamaps {
+                if b == clean_bucket {
+                    self.overwritten_datamaps
+                        .insert((b.clone(), k.clone()), dm.clone());
+                }
+            }
+
+            self.raw_wire_key_overrides
+                .retain(|(b, _), _| b != clean_bucket);
+        }
+
+        for ((bkt, logical_key), wire_key) in &src.raw_wire_key_overrides {
+            self.record_raw_wire_key_override(bkt, logical_key, wire_key.clone());
+        }
     }
 
     pub fn add_remote_buckets<I, S>(&mut self, remote_buckets: I)
@@ -856,6 +982,8 @@ impl BucketCatalogStore {
             .remove(trimmed_bucket);
         self.pending_evicted_pre_metrics_bytes
             .remove(trimmed_bucket);
+        self.raw_wire_key_overrides
+            .retain(|(b, _), _| b != trimmed_bucket);
         if self.sync_seen_keys.is_some() && self.sync_bucket == trimmed_bucket {
             self.sync_bucket = POISONED_SYNC_BUCKET.to_string();
         }
@@ -1338,6 +1466,8 @@ impl BucketCatalogStore {
             .retain(|(b, k), _| b != target_bucket || !clean_keys.contains(k));
         self.pending_pre_metrics_bytes
             .retain(|(b, k), _| b != target_bucket || !clean_keys.contains(k));
+        self.raw_wire_key_overrides
+            .retain(|(b, k), _| b != target_bucket || !clean_keys.contains(k));
         if self.sync_bucket == target_bucket {
             if let Some(seen) = self.sync_seen_keys.as_mut() {
                 seen.retain(|k| !clean_keys.contains(k));
@@ -1472,6 +1602,8 @@ impl BucketCatalogStore {
         self.unverified_pre_metrics_bytes
             .retain(|(b, k), _| b != target_bucket || !k.starts_with(clean_prefix));
         self.pending_pre_metrics_bytes
+            .retain(|(b, k), _| b != target_bucket || !k.starts_with(clean_prefix));
+        self.raw_wire_key_overrides
             .retain(|(b, k), _| b != target_bucket || !k.starts_with(clean_prefix));
         if self.sync_bucket == target_bucket {
             if let Some(seen) = self.sync_seen_keys.as_mut() {
@@ -1795,6 +1927,8 @@ impl BucketCatalogStore {
         self.unverified_listed_pending
             .retain(|(b, k)| b != &active_bucket || keep_key(k));
         self.unverified_pre_metrics_bytes
+            .retain(|(b, k), _| b != &active_bucket || keep_key(k));
+        self.raw_wire_key_overrides
             .retain(|(b, k), _| b != &active_bucket || keep_key(k));
 
         let mut resolved_evicted_unverified = 0u64;

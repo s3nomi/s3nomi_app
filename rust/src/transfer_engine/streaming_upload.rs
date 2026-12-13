@@ -1,7 +1,7 @@
 use super::active_uploads::ActiveUploadRegistration;
 use super::context::{
     commit_uploaded_object_metadata, ensure_session_bucket_vault_verified_for_write,
-    prepare_upload_target, PreparedUploadTarget,
+    prepare_upload_target, session_master_key_if_siv_needed, PreparedUploadTarget,
 };
 use super::vault_epoch::{
     maybe_advance_session_bucket_vault_epoch, record_session_commit_verification_disposition,
@@ -25,6 +25,7 @@ use zeroize::{Zeroize, Zeroizing};
 pub struct CompletedStreamingUpload {
     pub target_bucket: String,
     pub clean_key: String,
+    pub wire_key: String,
     pub total_wire_bytes: u64,
     pub put_result: PutObjectResult,
 }
@@ -33,6 +34,7 @@ struct StreamingUploadInner {
     http_client: S3HttpClient,
     target_bucket: String,
     clean_key: String,
+    wire_key: String,
     is_sync: bool,
     standalone: bool,
     s3n_bind_hex: Option<String>,
@@ -50,7 +52,7 @@ impl Drop for StreamingUploadInner {
             if let Some(ref uid) = self.upload_id {
                 let _ = self.http_client.abort_multipart_upload(
                     &self.target_bucket,
-                    &self.clean_key,
+                    &self.wire_key,
                     uid,
                 );
             }
@@ -117,12 +119,18 @@ impl StreamingUploadCore {
         let encryptor = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
         let clean_bucket = normalize_bucket_name(&target.target_bucket);
         let clean_key = normalize_object_key(&target.clean_key);
+        let norm_wire_key = normalize_object_key(&target.wire_key);
+        let bind_key = if norm_wire_key.is_empty() {
+            clean_key
+        } else {
+            norm_wire_key
+        };
         let s3n_bind_hex =
             (!clean_key.ends_with('/') && !is_reserved_vault_sentinel_key(clean_key)).then(|| {
                 derive_object_path_bind_tag_hex(
                     &key_guard,
                     clean_bucket,
-                    clean_key,
+                    bind_key,
                     encryptor.header_bytes(),
                 )
             });
@@ -132,7 +140,7 @@ impl StreamingUploadCore {
                     .http_client
                     .create_multipart_upload_with_options_and_bind(
                         &target.target_bucket,
-                        &target.clean_key,
+                        bind_key,
                         effective_standalone,
                         s3n_bind_hex.as_deref(),
                     )?,
@@ -144,16 +152,18 @@ impl StreamingUploadCore {
             ActiveUploadRegistration::register(
                 &target.http_client.endpoint,
                 &target.target_bucket,
-                &target.clean_key,
+                bind_key,
                 uid,
             )
         });
 
+        let wire_key_owned = bind_key.to_string();
         Ok(Self {
             inner: Mutex::new(StreamingUploadInner {
                 http_client: target.http_client,
                 target_bucket: target.target_bucket,
                 clean_key: target.clean_key,
+                wire_key: wire_key_owned,
                 is_sync: effective_sync,
                 standalone: effective_standalone,
                 s3n_bind_hex,
@@ -184,7 +194,7 @@ impl StreamingUploadCore {
             if let Some(ref uid) = guard.upload_id {
                 let _ = guard.http_client.abort_multipart_upload(
                     &guard.target_bucket,
-                    &guard.clean_key,
+                    &guard.wire_key,
                     uid,
                 );
             }
@@ -204,7 +214,7 @@ impl StreamingUploadCore {
                 if let Some(ref uid) = guard.upload_id {
                     let _ = guard.http_client.abort_multipart_upload(
                         &guard.target_bucket,
-                        &guard.clean_key,
+                        &guard.wire_key,
                         uid,
                     );
                 }
@@ -228,27 +238,28 @@ impl StreamingUploadCore {
                     .http_client
                     .create_multipart_upload_with_options_and_bind(
                         &guard.target_bucket,
-                        &guard.clean_key,
+                        &guard.wire_key,
                         standalone,
                         bind_tag.as_deref(),
                     )?;
                 guard.active_registration = Some(ActiveUploadRegistration::register(
                     &guard.http_client.endpoint,
                     &guard.target_bucket,
-                    &guard.clean_key,
+                    &guard.wire_key,
                     &uid,
                 ));
                 guard.upload_id = Some(uid);
             } else {
                 let target_bucket = guard.target_bucket.clone();
                 let clean_key = guard.clean_key.clone();
+                let wire_key = guard.wire_key.clone();
                 let is_sync = guard.is_sync;
                 let standalone = guard.standalone;
                 let total_wire = guard.total_wire_bytes;
                 let bind_tag = guard.s3n_bind_hex.clone();
                 let res = guard.http_client.put_object_with_options_and_bind(
                     &target_bucket,
-                    &clean_key,
+                    &wire_key,
                     bytes::Bytes::from(enc_frame),
                     is_sync,
                     standalone,
@@ -262,6 +273,7 @@ impl StreamingUploadCore {
                 return Ok(Some(CompletedStreamingUpload {
                     target_bucket,
                     clean_key,
+                    wire_key,
                     total_wire_bytes: total_wire,
                     put_result,
                 }));
@@ -271,7 +283,7 @@ impl StreamingUploadCore {
         let uid = guard.upload_id.clone().unwrap_or_default();
         let etag = match guard.http_client.upload_part(
             &guard.target_bucket,
-            &guard.clean_key,
+            &guard.wire_key,
             &uid,
             part_number,
             bytes::Bytes::from(enc_frame),
@@ -280,7 +292,7 @@ impl StreamingUploadCore {
             Err(e) => {
                 let _ = guard.http_client.abort_multipart_upload(
                     &guard.target_bucket,
-                    &guard.clean_key,
+                    &guard.wire_key,
                     &uid,
                 );
                 guard.finished_or_aborted = true;
@@ -298,13 +310,14 @@ impl StreamingUploadCore {
 
         let target_bucket = guard.target_bucket.clone();
         let clean_key = guard.clean_key.clone();
+        let wire_key = guard.wire_key.clone();
         let is_sync = guard.is_sync;
         let standalone = guard.standalone;
         let total_wire = guard.total_wire_bytes;
         let parts = guard.completed_parts.clone();
         let complete_res = guard.http_client.complete_multipart_upload_with_options(
             &target_bucket,
-            &clean_key,
+            &wire_key,
             &uid,
             &parts,
             is_sync,
@@ -319,7 +332,7 @@ impl StreamingUploadCore {
             if !crate::s3_client::S3HttpClient::is_indeterminate_commit_error(err) {
                 let _ = guard
                     .http_client
-                    .abort_multipart_upload(&target_bucket, &clean_key, &uid);
+                    .abort_multipart_upload(&target_bucket, &wire_key, &uid);
             }
         }
         guard.finished_or_aborted = true;
@@ -333,6 +346,7 @@ impl StreamingUploadCore {
         Ok(Some(CompletedStreamingUpload {
             target_bucket,
             clean_key,
+            wire_key,
             total_wire_bytes: total_wire,
             put_result,
         }))
@@ -347,7 +361,7 @@ impl StreamingUploadCore {
         let res = if let Some(ref uid) = guard.upload_id {
             guard
                 .http_client
-                .abort_multipart_upload(&guard.target_bucket, &guard.clean_key, uid)
+                .abort_multipart_upload(&guard.target_bucket, &guard.wire_key, uid)
         } else {
             Ok(())
         };
@@ -388,11 +402,15 @@ pub fn session_begin_streaming_upload_with_options(
         .oob_state
         .ensure_not_recovery_only("Streaming upload")?;
     let _ = validate_streaming_upload_request(key, total_plaintext_bytes)?;
+    let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
     let target = {
         let inner = session.read_inner();
         prepare_upload_target(&inner.vault_auth, &inner.catalog, key, bucket, true, true)?
     };
-    let derived_key = Zeroizing::new(session.derive_vault_key()?);
+    let derived_key = match prewarmed_siv_key {
+        Some(k) => k,
+        None => Zeroizing::new(session.derive_vault_key()?),
+    };
     ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
     StreamingUploadCore::begin_with_options(
         target,
@@ -460,6 +478,7 @@ pub fn session_upload_streaming_chunk(
         session,
         &done.target_bucket,
         done.clean_key,
+        &done.wire_key,
         done.total_wire_bytes,
         done.put_result,
     );

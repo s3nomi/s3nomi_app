@@ -209,6 +209,18 @@ abstract final class S3nomiErrorFormatter {
   static bool isWeakLocalProfilePassphrase(Object? error) =>
       codeOf(error) == S3nomiErrorCode.weakLocalProfilePassphrase;
 
+  /// Returns `true` when [error] indicates a malformed or invalid Crockford Base32 `SLOT4-SAS4-PIN4` pairing code (`33.2`).
+  static bool isPairingCodeInvalid(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.pairingCodeInvalid;
+
+  /// Returns `true` when [error] indicates `sas4` verification or `X-Wing` honeypot/wrong-`pin4` AEAD rejection (`33.2`).
+  static bool isPairingSasMismatch(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.pairingSasMismatch;
+
+  /// Returns `true` when [error] indicates an expired, already-consumed, or already-sealed `120s` pairing slot (`33.2`).
+  static bool isPairingSlotExpired(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.pairingSlotExpired;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -290,6 +302,9 @@ abstract final class S3nomiErrorFormatter {
         l10n.errorRecoveryKitBackupRequired,
       S3nomiErrorCode.weakLocalProfilePassphrase =>
         l10n.errorWeakLocalProfilePassphrase,
+      S3nomiErrorCode.pairingCodeInvalid => l10n.errorPairingCodeInvalid,
+      S3nomiErrorCode.pairingSasMismatch => l10n.errorPairingSasMismatch,
+      S3nomiErrorCode.pairingSlotExpired => l10n.errorPairingSlotExpired,
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }

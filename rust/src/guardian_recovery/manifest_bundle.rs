@@ -6,17 +6,20 @@
 //! 16-byte CSPRNG `salt` + 8-byte CSPRNG `base_nonce` inside `EnvelopeHeaderV3` on every seal
 //! (never reusing `[0u8; 12]` across periodic manifest refreshes for an existing Guardian Set).
 
-use super::codec::{decode_guardian_share_input, GuardianClaimPayloadV1, GuardianShareCardV1};
-use crate::api::client::{ConnectionConfig, S3nomiSession};
+use super::codec::{
+    decode_guardian_share_input, GuardianClaimPayloadV1, GuardianPathMode, GuardianShareCardV1,
+};
+use crate::api::client::{ConnectionConfig, ObjectPathEncryptionMode, S3nomiSession};
 use crate::crypto_v3::{
     decrypt_v3_reader_to_writer, try_grow_zeroizing_exact, StreamEncryptorV3,
     DEFAULT_STREAM_CHUNK_SHIFT, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN,
     STREAM_CHUNK_PLAIN_LEN,
 };
 use crate::errors::S3nomiError;
+use crate::local_profile::ProfilePathMode;
 use crate::share_links::{decode_base64url_nopad_bounded, encode_base64url_nopad};
 use crate::transfer_engine::{
-    import_offline_manifest_from_bytes, ImportedOfflineManifest, ManifestArchiveFormat,
+    import_offline_manifest_from_bytes_in_bucket, ImportedOfflineManifest, ManifestArchiveFormat,
     MANIFEST_ARCHIVE_IO_BUF_BYTES, MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES,
 };
 use serde::{Deserialize, Serialize};
@@ -477,8 +480,21 @@ pub fn mount_guardian_offline_manifest_session(
 ) -> Result<(S3nomiSession, ImportedOfflineManifest), S3nomiError> {
     claim.validate()?;
     let inner_manifest = unseal_manifest_from_guardian_set(k_rec, sealed_manifest)?;
-    let imported =
-        import_offline_manifest_from_bytes(&inner_manifest, Some(claim.vault_key), None, None)?;
+    let profile_path_mode = match claim.path_mode {
+        GuardianPathMode::Siv => ProfilePathMode::Siv,
+        GuardianPathMode::Cleartext => ProfilePathMode::Cleartext,
+    };
+    let imported = import_offline_manifest_from_bytes_in_bucket(
+        &inner_manifest,
+        Some(claim.vault_key),
+        if claim.path_mode == GuardianPathMode::Siv {
+            Some(claim.bucket.as_str())
+        } else {
+            None
+        },
+        None,
+        None,
+    )?;
 
     let format_label = match imported.archive_format {
         ManifestArchiveFormat::SealedV3 => "sealed_v3",
@@ -498,8 +514,21 @@ pub fn mount_guardian_offline_manifest_session(
     let session = S3nomiSession::with_derived_key(cfg, claim.vault_key);
     {
         let mut inner = session.write_inner();
+        inner.vault_auth.set_path_mode(profile_path_mode);
         inner.catalog.register_and_activate_bucket(&claim.bucket);
         inner.upsert_objects(&claim.bucket, imported.objects.clone());
+        if profile_path_mode == ProfilePathMode::Siv
+            && imported.archive_format != ManifestArchiveFormat::SealedV3
+            && imported.detected_siv_keys
+        {
+            for (logical_k, wire_k) in &imported.raw_wire_key_overrides {
+                inner.catalog.record_raw_wire_key_override(
+                    &claim.bucket,
+                    logical_k,
+                    wire_k.clone(),
+                );
+            }
+        }
         inner
             .catalog
             .mark_active_bucket_ingest_capped(imported.ingest_capped);
@@ -529,5 +558,10 @@ pub fn build_recovered_live_session_from_claim(
         secret_key: claim.secret_key.clone(),
         passphrase: String::new(),
     };
-    Ok(S3nomiSession::with_derived_key(cfg, claim.vault_key))
+    let session = S3nomiSession::with_derived_key(cfg, claim.vault_key);
+    session.set_object_path_encryption_mode(match claim.path_mode {
+        GuardianPathMode::Siv => ObjectPathEncryptionMode::EncryptedSiv,
+        GuardianPathMode::Cleartext => ObjectPathEncryptionMode::Cleartext,
+    });
+    Ok(session)
 }

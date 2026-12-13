@@ -1,7 +1,12 @@
-use super::context::resolve_upload_client_and_bucket;
+use super::context::{
+    resolve_upload_client_and_bucket, resolve_wire_object_key_in_state,
+    session_master_key_if_siv_needed,
+};
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
+use crate::crypto_v3::encrypt_siv_listing_prefix;
 use crate::errors::S3nomiError;
+use crate::local_profile::ProfilePathMode;
 use crate::s3_client::{run_cancellable_work_queue, S3HttpClient};
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
@@ -9,6 +14,7 @@ use crate::s3_utils::{
     validate_bucket_name,
 };
 use std::collections::{BTreeSet, HashSet};
+use zeroize::Zeroizing;
 
 const MAX_DELETE_WORKERS: usize = 16;
 
@@ -18,9 +24,19 @@ pub fn put_folder_marker_remote(
     target_bucket: &str,
     clean_folder_key: String,
 ) -> Result<ObjectMetadata, S3nomiError> {
+    let wire_key = clean_folder_key.clone();
+    put_folder_marker_remote_with_wire_key(http_client, target_bucket, clean_folder_key, &wire_key)
+}
+
+fn put_folder_marker_remote_with_wire_key(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    clean_folder_key: String,
+    wire_folder_key: &str,
+) -> Result<ObjectMetadata, S3nomiError> {
     let res = http_client.put_object_advanced(
         target_bucket,
-        &clean_folder_key,
+        wire_folder_key,
         bytes::Bytes::new(),
         false,
     )?;
@@ -106,7 +122,14 @@ pub fn session_create_folder(
     bucket: Option<String>,
 ) -> Result<bool, S3nomiError> {
     let clean = validate_and_normalize_folder_key(folder_path)?;
-    let (http_client, target_bucket) = {
+    {
+        let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Folder creation")?;
+    }
+    let _prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let (http_client, target_bucket, wire_folder_key, is_siv) = {
         let inner = session.read_inner();
         inner
             .oob_state
@@ -123,9 +146,29 @@ pub fn session_create_folder(
         {
             return Ok(false);
         }
-        (http_client, target_bucket)
+        let wire_folder = resolve_wire_object_key_in_state(
+            &inner.vault_auth,
+            &inner.catalog,
+            &target_bucket,
+            &clean,
+            false,
+            true,
+        )?;
+        let is_siv = inner.vault_auth.path_mode() == ProfilePathMode::Siv;
+        (http_client, target_bucket, wire_folder, is_siv)
     };
-    let folder_marker = put_folder_marker_remote(&http_client, &target_bucket, clean)?;
+    let folder_marker = put_folder_marker_remote_with_wire_key(
+        &http_client,
+        &target_bucket,
+        clean.clone(),
+        &wire_folder_key,
+    )?;
+    if is_siv {
+        session
+            .write_inner()
+            .catalog
+            .remove_raw_wire_key_override(&target_bucket, &clean);
+    }
     session.add_object_in_bucket(folder_marker, Some(target_bucket.clone()));
     super::vault_epoch::maybe_advance_session_bucket_vault_epoch(session, &target_bucket)?;
     Ok(true)
@@ -136,24 +179,44 @@ pub fn session_delete_remote_objects(
     keys: &[String],
     bucket: Option<String>,
 ) -> Result<(), S3nomiError> {
-    let (http_client, current_bucket) = {
+    {
+        let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Object deletion")?;
+    }
+    if !keys.is_empty() {
+        let _ = session_master_key_if_siv_needed(session)?;
+    }
+    let (http_client, current_bucket, wire_keys) = {
         let inner = session.read_inner();
         inner
             .oob_state
             .ensure_not_recovery_only("Object deletion")?;
         let current_bucket = inner.catalog.resolve_target_bucket(bucket);
-        (
-            inner
-                .vault_auth
-                .require_http_client_for_bucket(&current_bucket)?,
-            current_bucket,
-        )
+        let http_client = inner
+            .vault_auth
+            .require_http_client_for_bucket(&current_bucket)?;
+        let mut wire_keys = Vec::with_capacity(keys.len());
+        for raw in keys {
+            let clean_k = normalize_object_key(raw);
+            if is_empty_or_slash_only_key(clean_k) || is_reserved_vault_sentinel_key(clean_k) {
+                continue;
+            }
+            let wk = resolve_wire_object_key_in_state(
+                &inner.vault_auth,
+                &inner.catalog,
+                &current_bucket,
+                clean_k,
+                true,
+                true,
+            )?;
+            wire_keys.push(wk);
+        }
+        (http_client, current_bucket, wire_keys)
     };
-    delete_remote_objects_batch(&http_client, &current_bucket, keys)?;
-    let had_deletable = keys.iter().any(|k| {
-        let c = normalize_object_key(k);
-        !is_empty_or_slash_only_key(c) && !is_reserved_vault_sentinel_key(c)
-    });
+    delete_remote_objects_batch(&http_client, &current_bucket, &wire_keys)?;
+    let had_deletable = !wire_keys.is_empty();
     if had_deletable {
         super::vault_epoch::maybe_advance_session_bucket_vault_epoch(session, &current_bucket)?;
     }
@@ -212,24 +275,50 @@ pub fn session_delete_folder_remote(
         session.read_inner().vault_auth.require_http_client()?;
         return Ok(());
     };
-    let (http_client, target_bucket, local_keys) = {
+    let _prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let (http_client, target_bucket, wire_prefix, local_keys) = {
         let inner = session.read_inner();
         let (http_client, target_bucket) =
             resolve_upload_client_and_bucket(&inner.vault_auth, &inner.catalog, bucket)?;
-        let local_keys: Vec<String> = inner
-            .catalog
-            .objects_in_bucket(&target_bucket)
-            .map(|objs| {
-                objs.iter()
-                    .filter(|o| o.key.starts_with(&clean))
-                    .map(|o| o.key.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        (http_client, target_bucket, local_keys)
+        let wire_prefix = if inner.vault_auth.path_mode() == ProfilePathMode::Siv {
+            if let Some(mk) = inner.vault_auth.cached_derived_key() {
+                encrypt_siv_listing_prefix(&Zeroizing::new(mk), &target_bucket, &clean)?
+            } else if !inner.vault_auth.has_vault_key_configured()
+                && !inner.vault_auth.is_path_mode_explicit()
+            {
+                clean.clone()
+            } else {
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
+            }
+        } else {
+            clean.clone()
+        };
+        let mut local_wire_keys: Vec<String> = Vec::new();
+        if let Some(objs) = inner.catalog.objects_in_bucket(&target_bucket) {
+            for o in objs {
+                if o.key.starts_with(&clean) {
+                    let wk = resolve_wire_object_key_in_state(
+                        &inner.vault_auth,
+                        &inner.catalog,
+                        &target_bucket,
+                        &o.key,
+                        true,
+                        true,
+                    )?;
+                    local_wire_keys.push(wk);
+                }
+            }
+        }
+        (http_client, target_bucket, wire_prefix, local_wire_keys)
     };
-    let keys_to_delete =
-        collect_folder_keys_for_remote_delete(&http_client, &target_bucket, &clean, local_keys)?;
+    let keys_to_delete = collect_folder_keys_for_remote_delete(
+        &http_client,
+        &target_bucket,
+        &wire_prefix,
+        local_keys,
+    )?;
     delete_remote_objects_batch(&http_client, &target_bucket, &keys_to_delete)?;
     let had_deletable = keys_to_delete.iter().any(|k| {
         let c = normalize_object_key(k);

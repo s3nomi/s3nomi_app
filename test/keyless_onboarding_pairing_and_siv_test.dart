@@ -1,0 +1,2107 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
+import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
+import 'package:s3nomi_app/src/shells/fluent_shell.dart';
+import 'package:s3nomi_app/src/shells/material_shell.dart';
+import 'package:s3nomi_app/src/utils/app_persistence.dart';
+import 'package:s3nomi_app/src/utils/folder_transfer_workers_io.dart';
+import 'package:s3nomi_app/src/utils/qr_camera_bridge.dart';
+import 'package:s3nomi_app/src/utils/theme_colors.dart';
+import 'package:s3nomi_app/src/views/connection/keyless_onboarding_card.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
+import 'package:s3nomi_app/src/views/settings_view.dart';
+import 'package:s3nomi_app/src/widgets/adaptive/adaptive_context.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/async_pump.dart';
+import 'support/s3_mock_server.dart';
+import 'support/test_rust_lib.dart';
+
+class _PairingSlotRecord {
+  final String slotId;
+  final String consumeToken;
+  final String appX25519Pk;
+  final String appMlkem768Ek;
+  final int expiresIn;
+  Map<String, Object?>? sealedPayload;
+  bool consumed = false;
+
+  _PairingSlotRecord({
+    required this.slotId,
+    required this.consumeToken,
+    required this.appX25519Pk,
+    required this.appMlkem768Ek,
+    required this.expiresIn,
+  });
+}
+
+/// Lightweight loopback HTTP relay implementing the `SLOT4-SAS4-PIN4`
+/// `/api/pair/{init,lookup,seal,consume}` protocol (`33.2.2`, `40.2.2`).
+class _LoopbackPairingRelayServer {
+  final HttpServer _server;
+  final Map<String, _PairingSlotRecord> _slots = <String, _PairingSlotRecord>{};
+  int _counter = 0;
+  int defaultExpiresInSecs = 120;
+  bool forceNextConsumeExpired = false;
+
+  _LoopbackPairingRelayServer._(this._server) {
+    _server.listen(_handleRequest);
+  }
+
+  String get origin => 'http://127.0.0.1:${_server.port}';
+
+  static Future<_LoopbackPairingRelayServer> start() async {
+    final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    return _LoopbackPairingRelayServer._(srv);
+  }
+
+  Future<void> stop() => _server.close(force: true);
+
+  String _nextCrockfordSlot() {
+    const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    final n = _counter++;
+    final c0 = alphabet[(n >> 15) & 0x1F];
+    final c1 = alphabet[(n >> 10) & 0x1F];
+    final c2 = alphabet[(n >> 5) & 0x1F];
+    final c3 = alphabet[n & 0x1F];
+    return '$c0$c1$c2$c3';
+  }
+
+  void injectForgedSeal({
+    required String slotId,
+    required String senderX25519PkB64,
+    required String mlkem768CtB64,
+    required String ciphertextB64,
+  }) {
+    final rec = _slots[slotId];
+    if (rec == null) {
+      throw StateError('Unknown pairing slot $slotId');
+    }
+    rec.sealedPayload = <String, Object?>{
+      'sender_x25519_pk': senderX25519PkB64,
+      'mlkem768_ct': mlkem768CtB64,
+      'ciphertext': ciphertextB64,
+    };
+  }
+
+  Future<void> _sendJson(
+    HttpResponse resp,
+    int statusCode,
+    Map<String, Object?> body,
+  ) async {
+    resp.statusCode = statusCode;
+    resp.headers.contentType = ContentType.json;
+    resp.write(jsonEncode(body));
+    await resp.close();
+  }
+
+  Future<void> _handleRequest(HttpRequest req) async {
+    final path = req.uri.path;
+    final bodyStr = await utf8.decoder.bind(req).join();
+    if (req.method == 'POST' && path == '/api/pair/init') {
+      if (req.headers.value('x-s3nomi-claim') != '1') {
+        await _sendJson(req.response, HttpStatus.badRequest, <String, Object?>{
+          'error': 'missing x-s3nomi-claim header',
+        });
+        return;
+      }
+      final parsed = jsonDecode(bodyStr) as Map<String, dynamic>;
+      final slotId = _nextCrockfordSlot();
+      final token = 'tok_${slotId}_$_counter';
+      _slots[slotId] = _PairingSlotRecord(
+        slotId: slotId,
+        consumeToken: token,
+        appX25519Pk: parsed['app_x25519_pk'] as String,
+        appMlkem768Ek: parsed['app_mlkem768_ek'] as String,
+        expiresIn: defaultExpiresInSecs,
+      );
+      await _sendJson(req.response, HttpStatus.ok, <String, Object?>{
+        'slot_id': slotId,
+        'consume_token': token,
+        'expires_in': defaultExpiresInSecs,
+      });
+      return;
+    }
+
+    if (req.method == 'GET' && path == '/api/pair/lookup') {
+      final slotId = (req.uri.queryParameters['slot'] ?? '').toUpperCase();
+      final rec = _slots[slotId];
+      if (rec == null || rec.consumed) {
+        await _sendJson(req.response, HttpStatus.gone, <String, Object?>{
+          'error': 'slot expired or missing',
+        });
+        return;
+      }
+      if (rec.sealedPayload != null) {
+        await _sendJson(req.response, HttpStatus.conflict, <String, Object?>{
+          'error': 'slot already sealed',
+        });
+        return;
+      }
+      await _sendJson(req.response, HttpStatus.ok, <String, Object?>{
+        'slot_id': rec.slotId,
+        'app_x25519_pk': rec.appX25519Pk,
+        'app_mlkem768_ek': rec.appMlkem768Ek,
+      });
+      return;
+    }
+
+    if (req.method == 'POST' && path == '/api/pair/seal') {
+      final parsed = jsonDecode(bodyStr) as Map<String, dynamic>;
+      final slotId = (parsed['slot_id'] as String? ?? '').toUpperCase();
+      final rec = _slots[slotId];
+      if (rec == null || rec.consumed) {
+        await _sendJson(req.response, HttpStatus.gone, <String, Object?>{
+          'error': 'slot expired or missing',
+        });
+        return;
+      }
+      if (rec.sealedPayload != null) {
+        await _sendJson(req.response, HttpStatus.conflict, <String, Object?>{
+          'error': 'slot already sealed',
+        });
+        return;
+      }
+      rec.sealedPayload = <String, Object?>{
+        'sender_x25519_pk': parsed['sender_x25519_pk'] as String,
+        'mlkem768_ct': parsed['mlkem768_ct'] as String,
+        'ciphertext': parsed['ciphertext'] as String,
+      };
+      await _sendJson(req.response, HttpStatus.ok, <String, Object?>{
+        'ok': true,
+      });
+      return;
+    }
+
+    if (req.method == 'POST' && path == '/api/pair/consume') {
+      if (forceNextConsumeExpired) {
+        forceNextConsumeExpired = false;
+        await _sendJson(req.response, HttpStatus.gone, <String, Object?>{
+          'error': 'slot expired',
+        });
+        return;
+      }
+      final parsed = jsonDecode(bodyStr) as Map<String, dynamic>;
+      final slotId = (parsed['slot_id'] as String? ?? '').toUpperCase();
+      final tok = parsed['consume_token'] as String? ?? '';
+      final authHeader = req.headers.value('authorization') ?? '';
+      final rec = _slots[slotId];
+      if (rec == null || rec.consumed) {
+        await _sendJson(req.response, HttpStatus.gone, <String, Object?>{
+          'error': 'slot expired or already consumed',
+        });
+        return;
+      }
+      if (rec.consumeToken != tok ||
+          authHeader != 'Bearer ${rec.consumeToken}') {
+        await _sendJson(req.response, HttpStatus.forbidden, <String, Object?>{
+          'error': 'invalid consume token',
+        });
+        return;
+      }
+      final sealed = rec.sealedPayload;
+      if (sealed == null) {
+        await _sendJson(req.response, HttpStatus.accepted, <String, Object?>{
+          'status': 'pending',
+        });
+        return;
+      }
+      rec.consumed = true;
+      await _sendJson(req.response, HttpStatus.ok, sealed);
+      return;
+    }
+
+    await _sendJson(req.response, HttpStatus.notFound, <String, Object?>{
+      'error': 'not found',
+    });
+  }
+}
+
+List<LocaleStringAttribute> _collectSemanticsLocaleAttributes(
+  SemanticsNode root,
+) {
+  final results = <LocaleStringAttribute>[];
+  void visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    for (final attrStr in <AttributedString>[
+      data.attributedLabel,
+      data.attributedValue,
+      data.attributedHint,
+    ]) {
+      for (final attr in attrStr.attributes) {
+        if (attr is LocaleStringAttribute) {
+          results.add(attr);
+        }
+      }
+    }
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(root);
+  return results;
+}
+
+String _flipLastCrockfordChar(String code) {
+  final last = code[code.length - 1];
+  final replacement = last == 'A' ? 'B' : 'A';
+  return '${code.substring(0, code.length - 1)}$replacement';
+}
+
+Future<S3NomiSession> _createSeededKeylessClaimSession(
+  MockS3Server mockServer, {
+  required String bucket,
+  String tenant = 'keyless-e2e-tenant',
+  String accessKey = 'AKIA_KEYLESS_PRIMARY',
+  String secretKey = 'SK_KEYLESS_PRIMARY',
+  String pathMode = 'siv',
+}) async {
+  mockServer.registerKey(accessKey, secretKey);
+  final seedPhrase = List<String>.filled(24, 'abandon');
+  // Use a deterministic valid 24-word English BIP-39 phrase generated by Rust.
+  final temp = S3NomiSession(
+    config: ConnectionConfig(
+      endpoint: mockServer.endpoint,
+      tenant: tenant,
+      bucket: bucket,
+      accessKey: accessKey,
+      secretKey: secretKey,
+      passphrase: '',
+    ),
+  );
+  // Build deterministic non-zero 32-byte vault key via known valid BIP-39 words.
+  final words = encodeVaultKeyBip39Words(
+    vaultKeyHex:
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  );
+  expect(seedPhrase.length, equals(24));
+  await temp.unlockWithBip39Phrase(
+    endpoint: mockServer.endpoint,
+    tenant: tenant,
+    bucket: bucket,
+    accessKey: accessKey,
+    secretKey: secretKey,
+    bip39Phrase: words.join(' '),
+    posture: VaultUnlockPosture.coldKitOrGuardian,
+  );
+  temp.setObjectPathEncryptionMode(
+    mode: pathMode == 'cleartext'
+        ? ObjectPathEncryptionMode.cleartext
+        : ObjectPathEncryptionMode.encryptedSiv,
+  );
+  await temp.initializeBucketVaultCanary(bucket: bucket);
+  return temp;
+}
+
+void main() {
+  late MockS3Server mockServer;
+  late _LoopbackPairingRelayServer relayServer;
+
+  setUpAll(() async {
+    await initTestRustLib();
+    mockServer = await MockS3Server.start();
+    relayServer = await _LoopbackPairingRelayServer.start();
+  });
+
+  tearDownAll(() async {
+    await relayServer.stop();
+    await mockServer.stop();
+  });
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    AppPersistenceService.debugResetDefaultInstance();
+    AppPersistenceService.debugSetInstance(null);
+    ConnectionView.debugDevServerEnabledOverride = false;
+    ConnectionAuthController.debugCustomSealedProfilePathOverride = null;
+    ConnectionAuthController.debugDisableAutoPairingTimers = false;
+    KeylessOnboardingCard.debugQrFilePickerOverride = null;
+    KeylessOnboardingCard.debugKitFilePickerOverride = null;
+    KeylessOnboardingCard.debugClipboardReadOverride = null;
+    KeylessOnboardingCard.debugClipboardWriteOverride = null;
+    SaveCompleteRecoveryKitGateCard.debugSaveCompleteKitPathOverride = null;
+    relayServer.defaultExpiresInSecs = 120;
+    relayServer.forceNextConsumeExpired = false;
+  });
+
+  tearDown(() {
+    ConnectionView.debugDevServerEnabledOverride = null;
+    ConnectionAuthController.debugCustomSealedProfilePathOverride = null;
+    ConnectionAuthController.debugDisableAutoPairingTimers = false;
+    KeylessOnboardingCard.debugQrFilePickerOverride = null;
+    KeylessOnboardingCard.debugKitFilePickerOverride = null;
+    KeylessOnboardingCard.debugClipboardReadOverride = null;
+    KeylessOnboardingCard.debugClipboardWriteOverride = null;
+    SaveCompleteRecoveryKitGateCard.debugSaveCompleteKitPathOverride = null;
+  });
+
+  group('Keyless Onboarding, SLOT4-SAS4-PIN4 Pairing & SIV Path Mode', () {
+    testWidgets(
+      '3-Way KeylessOnboardingCard + collapsible Advanced Manual card render overflow-free across Material, Cupertino & Fluent at 375dp / 2.0x in EN & AR RTL',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final semanticsHandle = tester.ensureSemantics();
+        try {
+          for (final locale in const [Locale('en'), Locale('ar')]) {
+            for (final designSystem in const [
+              AppDesignSystem.material,
+              AppDesignSystem.cupertino,
+              AppDesignSystem.fluent,
+            ]) {
+              final session = S3NomiSession(
+                config: ConnectionConfig.defaultConfig(),
+              );
+              addTearDown(session.dispose);
+              session.setDesignSystem(system: designSystem);
+              session.setLanguagePreference(
+                preference: locale.languageCode == 'ar'
+                    ? AppLanguagePreference.ar
+                    : AppLanguagePreference.en,
+              );
+
+              Widget buildShell() {
+                return switch (designSystem) {
+                  AppDesignSystem.cupertino => CupertinoShell(
+                    key: UniqueKey(),
+                    session: session,
+                    locale: locale,
+                    onThemeChanged: () {},
+                  ),
+                  AppDesignSystem.fluent => FluentShell(
+                    key: UniqueKey(),
+                    session: session,
+                    locale: locale,
+                    onThemeChanged: () {},
+                  ),
+                  _ => MaterialShell(
+                    key: UniqueKey(),
+                    session: session,
+                    locale: locale,
+                    onThemeChanged: () {},
+                  ),
+                };
+              }
+
+              await tester.pumpWidget(
+                MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(375, 900),
+                    textScaler: TextScaler.linear(2.0),
+                  ),
+                  child: buildShell(),
+                ),
+              );
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 60)),
+              );
+              await tester.pumpAndSettleAsync();
+              expect(
+                tester.takeException(),
+                isNull,
+                reason:
+                    'Zero RenderFlex overflows at 375dp / 2.0x for ${designSystem.name} (${locale.languageCode})',
+              );
+
+              expect(find.byKey(AppKeys.cardKeylessOnboarding), findsOneWidget);
+              expect(
+                find.byKey(AppKeys.selectorConnectionPathEncryptionMode),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.cardAdvancedManualEntry),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+                findsOneWidget,
+              );
+              // Unconfigured defaultConfig() launches start collapsed across all 3 shells.
+              expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
+              expect(find.byKey(AppKeys.btnConnect), findsNothing);
+
+              // Tap targets >= 48x48 dp across all 3 onboarding tabs, path mode options & advanced toggle.
+              for (final key in const [
+                AppKeys.btnOnboardingTabScanQr,
+                AppKeys.btnOnboardingTabImportKit,
+                AppKeys.btnOnboardingTabPairCode,
+                AppKeys.btnConnectionPathModeSiv,
+                AppKeys.btnConnectionPathModeCleartext,
+                AppKeys.btnToggleAdvancedManualEntry,
+              ]) {
+                final sz = tester.getSize(find.byKey(key));
+                expect(
+                  sz.width,
+                  greaterThanOrEqualTo(48.0),
+                  reason: '$key width >= 48dp in ${designSystem.name}',
+                );
+                expect(
+                  sz.height,
+                  greaterThanOrEqualTo(48.0),
+                  reason: '$key height >= 48dp in ${designSystem.name}',
+                );
+              }
+
+              // Switch through all 3 onboarding tabs at 375dp / 2.0x and verify zero overflows.
+              await tester.ensureVisible(
+                find.byKey(AppKeys.btnOnboardingTabImportKit),
+              );
+              await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+              await tester.pumpAndSettleAsync();
+              expect(tester.takeException(), isNull);
+              expect(
+                find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+                findsOneWidget,
+              );
+
+              await tester.ensureVisible(
+                find.byKey(AppKeys.btnOnboardingTabPairCode),
+              );
+              await tester.tap(find.byKey(AppKeys.btnOnboardingTabPairCode));
+              await tester.pumpAndSettleAsync();
+              expect(tester.takeException(), isNull);
+              expect(
+                find.byKey(AppKeys.inputPairRelaySiteOrigin),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.btnStartPairingCodeSession),
+                findsOneWidget,
+              );
+
+              await tester.ensureVisible(
+                find.byKey(AppKeys.btnOnboardingTabScanQr),
+              );
+              await tester.tap(find.byKey(AppKeys.btnOnboardingTabScanQr));
+              await tester.pumpAndSettleAsync();
+              expect(tester.takeException(), isNull);
+
+              // Verify Semantics LocaleStringAttribute matches locale on ConnectionView.
+              final connSem = tester.getSemantics(find.byType(ConnectionView));
+              final attrs = _collectSemanticsLocaleAttributes(connSem);
+              expect(attrs, isNotEmpty);
+              expect(
+                attrs.every(
+                  (a) => a.locale.languageCode == locale.languageCode,
+                ),
+                isTrue,
+                reason:
+                    'All ConnectionView Semantics LocaleStringAttributes must match ${locale.languageCode} on ${designSystem.name}',
+              );
+            }
+          }
+
+          // Also verify es, zh, ru, hi locales render overflow-free at 375dp / 2.0x across all 3 tabs!
+          for (final entry in const <(Locale, AppLanguagePreference)>[
+            (Locale('es'), AppLanguagePreference.es),
+            (Locale('zh'), AppLanguagePreference.zh),
+            (Locale('ru'), AppLanguagePreference.ru),
+            (Locale('hi'), AppLanguagePreference.hi),
+          ]) {
+            final localeSess = S3NomiSession(
+              config: ConnectionConfig.defaultConfig(),
+            );
+            addTearDown(localeSess.dispose);
+            localeSess.setLanguagePreference(preference: entry.$2);
+            await tester.pumpWidget(
+              MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(375, 900),
+                  textScaler: TextScaler.linear(2.0),
+                ),
+                child: MaterialShell(
+                  key: UniqueKey(),
+                  session: localeSess,
+                  locale: entry.$1,
+                  onThemeChanged: () {},
+                ),
+              ),
+            );
+            await tester.pumpAndSettleAsync();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  'Zero RenderFlex overflows at 375dp / 2.0x for ${entry.$1.languageCode}',
+            );
+            for (final tabKey in const [
+              AppKeys.btnOnboardingTabImportKit,
+              AppKeys.btnOnboardingTabPairCode,
+              AppKeys.btnOnboardingTabScanQr,
+            ]) {
+              await tester.ensureVisible(find.byKey(tabKey));
+              await tester.tap(find.byKey(tabKey));
+              await tester.pumpAndSettleAsync();
+              expect(
+                tester.takeException(),
+                isNull,
+                reason:
+                    'Zero RenderFlex overflows on $tabKey for ${entry.$1.languageCode}',
+              );
+            }
+          }
+
+          // Verify collapsible disclosure behavior when initialAdvancedManualExpanded: false
+          final collapsedSess = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(collapsedSess.dispose);
+          final theme = ThemeColors.buildMaterialTheme(
+            getPresetDetails(preset: AppColorPreset.oceanBlue),
+            Brightness.light,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ConnectionView(
+                  session: collapsedSess,
+                  initialAdvancedManualExpanded: false,
+                  onConnected: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          expect(find.byKey(AppKeys.cardKeylessOnboarding), findsOneWidget);
+          expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
+          expect(find.byKey(AppKeys.btnConnect), findsNothing);
+
+          // KeylessOnboardingCard sits above Advanced Manual Entry card.
+          final heroDy = tester
+              .getTopLeft(find.byKey(AppKeys.cardKeylessOnboarding))
+              .dy;
+          final manualDy = tester
+              .getTopLeft(find.byKey(AppKeys.cardAdvancedManualEntry))
+              .dy;
+          expect(heroDy, lessThan(manualDy));
+
+          // Expand Advanced Manual Entry disclosure -> 6 manual fields + btnConnect appear.
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+          );
+          await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.inputEndpoint), findsOneWidget);
+          expect(find.byKey(AppKeys.inputPassphrase), findsOneWidget);
+          expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
+
+          // Collapse again -> hidden cleanly.
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+          );
+          await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
+        } finally {
+          semanticsHandle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'Option A (QR URI & SVG file), Option B (Paste Setup Token & Scrub Clipboard), "m": "conn" split-brain & save gate, and "m": "rotate" re-seal prompt under Posture 2',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const claimBucket = 'keyless-claim-e2e-bkt';
+        final sender = await tester.runAsync(
+          () =>
+              _createSeededKeylessClaimSession(mockServer, bucket: claimBucket),
+        );
+        addTearDown(sender!.dispose);
+        final senderFp = sender.visualVaultAndBuildFingerprint()!;
+        expect(senderFp.split('-').length, equals(3));
+
+        final bundle = sender.exportCompleteRecoveryKitBundle();
+        final qrSvg = sender.renderActiveClaimQrSvg();
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+
+        // 1. Option A: Unlock from s3nomi://claim/v1# QR URI text
+        final qrTextSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(qrTextSession.dispose);
+        var qrTextConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: qrTextSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => qrTextConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputOnboardingQrPayload),
+          bundle.claimQrUri,
+        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnSubmitOnboardingQr));
+        await tester.tap(find.byKey(AppKeys.btnSubmitOnboardingQr));
+        await tester.pumpAndSettleAsync();
+
+        expect(qrTextConnected, equals(1));
+        expect(qrTextSession.hasVaultKey(), isTrue);
+        expect(
+          qrTextSession.visualVaultAndBuildFingerprint(),
+          equals(senderFp),
+        );
+        expect(find.byKey(AppKeys.badgeVisualVaultFingerprint), findsOneWidget);
+        expect(find.textContaining(senderFp), findsOneWidget);
+
+        // 2. Option A: Unlock from picked QR SVG file via readVerifiedLocalSecretFile
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_33_2_qr_svg_'),
+        );
+        addTearDown(() async {
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+        final svgFile = File('${tmpDir!.path}/claim_qr.svg')
+          ..writeAsStringSync(qrSvg);
+        KeylessOnboardingCard.debugQrFilePickerOverride = () async =>
+            svgFile.path;
+
+        final qrSvgSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(qrSvgSession.dispose);
+        var qrSvgConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: qrSvgSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => qrSvgConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.btnPickOnboardingQrFile));
+        await tester.tap(find.byKey(AppKeys.btnPickOnboardingQrFile));
+        await tester.pumpAndSettleAsync();
+        expect(qrSvgConnected, equals(1));
+        expect(qrSvgSession.visualVaultAndBuildFingerprint(), equals(senderFp));
+
+        // 3. Option B: 1-click Paste Setup Token & Scrub Clipboard (immediate overwrite with '')
+        final writtenClipboard = <String>[];
+        String mockClipboard = bundle.setupToken;
+        KeylessOnboardingCard.debugClipboardReadOverride = () async =>
+            mockClipboard;
+        KeylessOnboardingCard.debugClipboardWriteOverride = (text) async {
+          mockClipboard = text;
+          writtenClipboard.add(text);
+        };
+
+        final clipSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(clipSession.dispose);
+        var clipConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: clipSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => clipConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+        );
+        await tester.tap(
+          find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(writtenClipboard, equals(const <String>['']));
+        expect(mockClipboard, isEmpty);
+        expect(
+          find.byKey(AppKeys.bannerClipboardScrubbedNotice),
+          findsOneWidget,
+        );
+        expect(clipConnected, equals(1));
+        expect(clipSession.hasVaultKey(), isTrue);
+
+        // 4. "m": "conn" split-brain canary rejection via Option B clipboard paste
+        final splitBrainConnJson = jsonEncode(<String, Object?>{
+          'v': 1,
+          'm': 'conn',
+          'ep': mockServer.endpoint,
+          'tid': 'keyless-e2e-tenant',
+          'bkt': claimBucket,
+          'ak': 'AKIA_KEYLESS_PRIMARY',
+          'sk': 'SK_KEYLESS_PRIMARY',
+          'pm': 'siv',
+        });
+        mockClipboard = splitBrainConnJson;
+        writtenClipboard.clear();
+        final connSplitSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(connSplitSession.dispose);
+        var connSplitConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: connSplitSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => connSplitConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(
+          find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(writtenClipboard, equals(const <String>['']));
+        expect(connSplitConnected, equals(0));
+        expect(connSplitSession.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining('.s3nomi-vault-canary.v3'),
+          ),
+          findsOneWidget,
+        );
+
+        // 5. "m": "conn" on fresh empty bucket -> mandatory Save Complete Recovery Kit Gate
+        const freshConnBucket = 'fresh-33-2-conn-gate-bkt';
+        mockClipboard = jsonEncode(<String, Object?>{
+          'v': 1,
+          'm': 'conn',
+          'ep': mockServer.endpoint,
+          'tid': 'keyless-e2e-tenant',
+          'bkt': freshConnBucket,
+          'ak': 'AKIA_KEYLESS_PRIMARY',
+          'sk': 'SK_KEYLESS_PRIMARY',
+          'pm': 'siv',
+        });
+        final connGateSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(connGateSession.dispose);
+        var connGateConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: connGateSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => connGateConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(
+          find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(connGateConnected, equals(0));
+        expect(connGateSession.isRecoveryKitBackupRequired(), isTrue);
+        expect(
+          find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved),
+        );
+        await tester.tap(find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved));
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnConfirmAndUnlockUploads),
+        );
+        await tester.tap(find.byKey(AppKeys.btnConfirmAndUnlockUploads));
+        await tester.pumpAndSettleAsync();
+
+        expect(connGateConnected, equals(1));
+        expect(connGateSession.isRecoveryKitBackupRequired(), isFalse);
+        expect(
+          await mockServer.getStoredObjectBytes(
+            freshConnBucket,
+            '.s3nomi-vault-canary.v3',
+          ),
+          isNotNull,
+        );
+
+        // 6. "m": "rotate" under Posture 2 (SealedLocalProfile) preserves derived_key & active bucket
+        //    and triggers 1-tap Re-Seal Prompt updating .s3nomi-profile.v3 on disk!
+        final sealedProfilePath = '${tmpDir.path}/vault.s3nomi-profile.v3';
+        ConnectionAuthController.debugCustomSealedProfilePathOverride =
+            sealedProfilePath;
+        const localPass = 'Local-Sealed-Pass!2026';
+
+        final rotSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(rotSession.dispose);
+        await tester.runAsync(() async {
+          await rotSession.importKitOrTokenFromBytes(
+            kitBytes: utf8.encode(bundle.kitJson),
+            posture: VaultUnlockPosture.sealedLocalProfile,
+          );
+          rotSession.applyGatewaySnapshot(
+            snapshot: const GatewaySnapshot(
+              buckets: <String>[claimBucket, 'active-rotated-bucket'],
+              objects: <ObjectMetadata>[],
+              objectsListed: false,
+              datamapUpdates: <ObjectMetadata>[],
+            ),
+          );
+          expect(
+            rotSession.selectBucket(name: 'active-rotated-bucket'),
+            isTrue,
+          );
+          await rotSession.saveSealedProfileToDisk(
+            localPassphrase: localPass,
+            allowLowEntropyTabletPin: false,
+            customPath: sealedProfilePath,
+          );
+        });
+        final keyHexBeforeRotate = rotSession.exportCachedVaultKeyHex();
+        expect(keyHexBeforeRotate, isNotNull);
+
+        const rotatedAk = 'AKIA_ROTATED_2';
+        const rotatedSk = 'SK_ROTATED_2';
+        mockServer.registerKey(rotatedAk, rotatedSk);
+
+        var rotConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: rotSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => rotConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        mockClipboard = jsonEncode(<String, Object?>{
+          'v': 1,
+          'm': 'rotate',
+          'ep': mockServer.endpoint,
+          'tid': 'keyless-e2e-tenant',
+          'bkt': '',
+          'ak': rotatedAk,
+          'sk': rotatedSk,
+        });
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(
+          find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Derived key & active bucket preserved; prompt surfaced before navigating away!
+        expect(
+          rotSession.exportCachedVaultKeyHex(),
+          equals(keyHexBeforeRotate),
+        );
+        expect(rotSession.currentBucket(), equals('active-rotated-bucket'));
+        expect(rotSession.getConfig().accessKey, equals(rotatedAk));
+        expect(rotConnected, equals(0));
+        expect(
+          find.byKey(AppKeys.bannerResealProfileAfterRotationPrompt),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(AppKeys.btnConfirmResealProfileAfterRotation),
+          findsOneWidget,
+        );
+
+        final resealPassField = find.descendant(
+          of: find.byKey(AppKeys.bannerResealProfileAfterRotationPrompt),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(resealPassField, localPass);
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnConfirmResealProfileAfterRotation),
+        );
+        await tester.tap(
+          find.byKey(AppKeys.btnConfirmResealProfileAfterRotation),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(rotConnected, equals(1));
+        expect(
+          find.byKey(AppKeys.bannerResealProfileAfterRotationPrompt),
+          findsNothing,
+        );
+
+        // Fresh session unsealing .s3nomi-profile.v3 from disk sees rotated AK/SK & preserved bucket!
+        final reloaded = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(reloaded.dispose);
+        final unsealed = await tester.runAsync(
+          () => reloaded.unlockFromNativeSealedProfile(
+            localPassphrase: localPass,
+            tenantHint: 'keyless-e2e-tenant',
+            customPath: sealedProfilePath,
+            verifyOnline: false,
+          ),
+        );
+        expect(unsealed!.accessKey, equals(rotatedAk));
+        expect(unsealed.bucket, equals('active-rotated-bucket'));
+        expect(reloaded.getConfig().secretKey, equals(rotatedSk));
+        expect(reloaded.exportCachedVaultKeyHex(), equals(keyHexBeforeRotate));
+      },
+    );
+
+    testWidgets(
+      'Option C (Pair via 12-Character SLOT4-SAS4-PIN4 Code): live loopback HTTP relay E2E unlock + Visual Fingerprint + wrong-PIN4 honeypot fails closed with errorPairingSasMismatch + clean cancel/expiry',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const pairBucket = 'pair-code-e2e-bkt';
+        final sender = await tester.runAsync(
+          () =>
+              _createSeededKeylessClaimSession(mockServer, bucket: pairBucket),
+        );
+        addTearDown(sender!.dispose);
+        final senderFp = sender.visualVaultAndBuildFingerprint()!;
+        final bundle = sender.exportCompleteRecoveryKitBundle();
+
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+
+        // 1. Live loopback HTTP relay E2E claim pairing
+        final receiver = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(receiver.dispose);
+        var pairConnected = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: receiver,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => pairConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabPairCode),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabPairCode));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputPairRelaySiteOrigin),
+          relayServer.origin,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnStartPairingCodeSession),
+        );
+        await tester.tap(find.byKey(AppKeys.btnStartPairingCodeSession));
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.textActivePairingCode),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final codeText = tester
+            .widget<Text>(find.byKey(AppKeys.textActivePairingCode))
+            .data!;
+        expect(
+          RegExp(r'^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$').hasMatch(codeText),
+          isTrue,
+        );
+        expect(
+          Directionality.of(
+            tester.element(find.byKey(AppKeys.textActivePairingCode)),
+          ),
+          equals(TextDirection.ltr),
+        );
+        expect(find.byKey(AppKeys.textPairingCountdown), findsOneWidget);
+
+        // Poll while unsealed (202 Accepted) -> stays open cleanly
+        await tester.ensureVisible(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.tap(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.pumpAndSettleAsync();
+        expect(pairConnected, equals(0));
+        expect(find.byKey(AppKeys.textActivePairingCode), findsOneWidget);
+
+        // Wrong-PIN4 fails closed on sender before encapsulation with pairingSasMismatch!
+        final tamperedPinCode = _flipLastCrockfordChar(codeText);
+        Object? sasMismatchErr;
+        await tester.runAsync(() async {
+          try {
+            await sender.sealPayloadToRemotePairingCode(
+              siteOrigin: relayServer.origin,
+              pairingCode: tamperedPinCode,
+              payloadJson: utf8.encode(bundle.kitJson),
+            );
+          } catch (e) {
+            sasMismatchErr = e;
+          }
+        });
+        expect(
+          sasMismatchErr,
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.pairingSasMismatch,
+          ),
+        );
+
+        // Legitimate sender seals "m": "claim" to real 12-char code -> receiver polls & unlocks!
+        await tester.runAsync(
+          () => sender.sealPayloadToRemotePairingCode(
+            siteOrigin: relayServer.origin,
+            pairingCode: codeText,
+            payloadJson: utf8.encode(bundle.kitJson),
+          ),
+        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.tap(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.pumpAndSettleAsync();
+
+        expect(pairConnected, equals(1));
+        expect(receiver.hasVaultKey(), isTrue);
+        expect(receiver.visualVaultAndBuildFingerprint(), equals(senderFp));
+        expect(find.byKey(AppKeys.badgeVisualVaultFingerprint), findsOneWidget);
+        expect(find.textContaining(senderFp), findsOneWidget);
+        expect(find.byKey(AppKeys.textActivePairingCode), findsNothing);
+
+        // 2. Rogue relay / forged honeypot ciphertext injection fails closed with localized errorPairingSasMismatch!
+        final honeypotTarget = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(honeypotTarget.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: honeypotTarget,
+                enableAutoPairingPollTimer: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabPairCode),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabPairCode));
+        await tester.pumpAndSettleAsync();
+        await tester.enterText(
+          find.byKey(AppKeys.inputPairRelaySiteOrigin),
+          relayServer.origin,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnStartPairingCodeSession),
+        );
+        await tester.tap(find.byKey(AppKeys.btnStartPairingCodeSession));
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.textActivePairingCode),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final hpCode = tester
+            .widget<Text>(find.byKey(AppKeys.textActivePairingCode))
+            .data!;
+        final slotId = hpCode.split('-').first;
+        // Inject forged non-zero X25519 pk (basepoint 9) + 1088-byte ct + bogus ciphertext into relay!
+        final fakeX25519 = List<int>.filled(32, 0)..[0] = 9;
+        final fakeCt = List<int>.filled(1088, 0x42);
+        final fakeAead = List<int>.filled(64, 0x77);
+        String b64u(List<int> b) => base64UrlEncode(b).replaceAll('=', '');
+        relayServer.injectForgedSeal(
+          slotId: slotId,
+          senderX25519PkB64: b64u(fakeX25519),
+          mlkem768CtB64: b64u(fakeCt),
+          ciphertextB64: b64u(fakeAead),
+        );
+
+        await tester.ensureVisible(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.tap(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.pumpAndSettleAsync();
+
+        expect(honeypotTarget.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.textActivePairingCode), findsNothing);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining('PIN/SAS mismatch'),
+          ),
+          findsOneWidget,
+        );
+
+        // 3. Cancel active pairing slot cleanly & test 410 expired slot error formatting
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnStartPairingCodeSession),
+        );
+        await tester.tap(find.byKey(AppKeys.btnStartPairingCodeSession));
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.textActivePairingCode),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnCancelPairingCodeSession),
+        );
+        await tester.tap(find.byKey(AppKeys.btnCancelPairingCodeSession));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.textActivePairingCode), findsNothing);
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnStartPairingCodeSession),
+        );
+        await tester.tap(find.byKey(AppKeys.btnStartPairingCodeSession));
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.textActivePairingCode),
+        );
+        await tester.pumpAndSettleAsync();
+        relayServer.forceNextConsumeExpired = true;
+        await tester.ensureVisible(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.tap(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.textActivePairingCode), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining(
+              'Pairing slot expired or already consumed',
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        // 4. Non-English locale (`es`) leads with localized S3nomiErrorFormatter summaries
+        final esSess = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(esSess.dispose);
+        esSess.setLanguagePreference(preference: AppLanguagePreference.es);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            locale: const Locale('es'),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: esSess,
+                enableAutoPairingPollTimer: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabPairCode),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabPairCode));
+        await tester.pumpAndSettleAsync();
+        await tester.enterText(
+          find.byKey(AppKeys.inputPairRelaySiteOrigin),
+          relayServer.origin,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnStartPairingCodeSession),
+        );
+        await tester.tap(find.byKey(AppKeys.btnStartPairingCodeSession));
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.textActivePairingCode),
+        );
+        await tester.pumpAndSettleAsync();
+        final esCode = tester
+            .widget<Text>(find.byKey(AppKeys.textActivePairingCode))
+            .data!;
+        final esSlotId = esCode.split('-').first;
+        relayServer.injectForgedSeal(
+          slotId: esSlotId,
+          senderX25519PkB64: b64u(fakeX25519),
+          mlkem768CtB64: b64u(fakeCt),
+          ciphertextB64: b64u(fakeAead),
+        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.tap(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining(
+              AppLocalizationsEs().errorPairingSasMismatch,
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnStartPairingCodeSession),
+        );
+        await tester.tap(find.byKey(AppKeys.btnStartPairingCodeSession));
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.textActivePairingCode),
+        );
+        await tester.pumpAndSettleAsync();
+        relayServer.forceNextConsumeExpired = true;
+        await tester.ensureVisible(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.tap(find.byKey(AppKeys.btnPollPairingSlotNow));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining(
+              AppLocalizationsEs().errorPairingSlotExpired,
+            ),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'ObjectPathEncryptionMode EncryptedSiv vs Cleartext selector (ConnectionView & SettingsView), AppPersistenceService, Isolate Worker SIV propagation, virtual folders, decryption & Sealed Share Capsule display_filename',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // 1. AppPersistenceService leaves unset S3NomiSession constructor defaults untouched!
+        final prefs = InMemoryPreferencesBackend();
+        final persistence = AppPersistenceService(prefs: prefs);
+        AppPersistenceService.debugSetInstance(persistence);
+
+        final unsetDefaultKeyless = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(unsetDefaultKeyless.dispose);
+        expect(
+          unsetDefaultKeyless.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+        final unsetDefaultManual = S3NomiSession(
+          config: mockServer.config(passphrase: 'ManualPassphrase!2026'),
+        );
+        addTearDown(unsetDefaultManual.dispose);
+        expect(
+          unsetDefaultManual.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.cleartext),
+        );
+
+        // When prefKeyObjectPathEncryptionMode is absent in SharedPreferences,
+        // restorePreferencesIntoSession leaves an explicit Cleartext mode untouched
+        // as well as the default keyless EncryptedSiv mode.
+        unsetDefaultManual.setObjectPathEncryptionMode(
+          mode: ObjectPathEncryptionMode.cleartext,
+        );
+        await tester.runAsync(() async {
+          await persistence.restorePreferencesIntoSession(unsetDefaultKeyless);
+          await persistence.restorePreferencesIntoSession(unsetDefaultManual);
+        });
+        expect(
+          unsetDefaultKeyless.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+        expect(
+          unsetDefaultManual.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.cleartext),
+        );
+
+        // 2. Toggle ObjectPathEncryptionMode in ConnectionView and SettingsView
+        const sivBucket = 'siv-e2e-upload-bkt';
+        final session = await tester.runAsync(
+          () => _createSeededKeylessClaimSession(mockServer, bucket: sivBucket),
+        );
+        addTearDown(session!.dispose);
+        await tester.runAsync(() => session.verifyAndConnect());
+
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session,
+                enableAutoPairingPollTimer: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnConnectionPathModeCleartext),
+        );
+        await tester.tap(find.byKey(AppKeys.btnConnectionPathModeCleartext));
+        await tester.pumpAndSettleAsync();
+        expect(
+          session.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.cleartext),
+        );
+        expect(
+          prefs.debugEntries[AppPersistenceService
+              .prefKeyObjectPathEncryptionMode],
+          equals('cleartext'),
+        );
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnConnectionPathModeSiv),
+        );
+        await tester.tap(find.byKey(AppKeys.btnConnectionPathModeSiv));
+        await tester.pumpAndSettleAsync();
+        expect(
+          session.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+        expect(
+          prefs.debugEntries[AppPersistenceService
+              .prefKeyObjectPathEncryptionMode],
+          equals('siv'),
+        );
+
+        // Now verify SettingsView selector + VisualVaultFingerprintBadge
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: SettingsView(session: session)),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.badgeVisualVaultFingerprint), findsOneWidget);
+        expect(
+          find.byKey(AppKeys.selectorSettingsPathEncryptionMode),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSettingsPathModeCleartext),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSettingsPathModeCleartext));
+        await tester.pumpAndSettleAsync();
+        expect(
+          session.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.cleartext),
+        );
+
+        await tester.ensureVisible(find.byKey(AppKeys.btnSettingsPathModeSiv));
+        await tester.tap(find.byKey(AppKeys.btnSettingsPathModeSiv));
+        await tester.pumpAndSettleAsync();
+        expect(
+          session.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+
+        // Persisted 'siv' overrides a manual-passphrase session on restorePreferencesIntoSession.
+        final restoredSivSession = S3NomiSession(
+          config: mockServer.config(
+            bucket: sivBucket,
+            passphrase: 'ManualPassphrase!2026',
+            reset: false,
+          ),
+        );
+        addTearDown(restoredSivSession.dispose);
+        await tester.runAsync(
+          () => persistence.restorePreferencesIntoSession(restoredSivSession),
+        );
+        expect(
+          restoredSivSession.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+
+        // 3. EncryptedSiv upload onto MockS3Server: zero '.' on wire, canary unencrypted,
+        //    virtual folder listing, decrypted download, and 35.3 share display_filename!
+        mockServer.clearRecordedRequests();
+        const logicalKey = 'docs/2026/secret_plan.pdf';
+        final plainBytes = utf8.encode('Top secret 2026 PDF payload bytes');
+        final expectedWireKey = session.encodeWireObjectKey(
+          key: logicalKey,
+          bucket: sivBucket,
+        );
+        expect(expectedWireKey, isNot(equals(logicalKey)));
+        expect(expectedWireKey, isNot(contains('docs')));
+        expect(expectedWireKey, isNot(contains('2026')));
+        expect(expectedWireKey, isNot(contains('secret_plan')));
+        expect(expectedWireKey, isNot(contains('.')));
+        expect('/'.allMatches(expectedWireKey).length, equals(2));
+
+        final meta = await tester.runAsync(
+          () => session.uploadObjectWithOptions(
+            key: logicalKey,
+            rawBytes: plainBytes,
+            isSync: true,
+            standalone: true,
+            bucket: sivBucket,
+          ),
+        );
+        expect(meta!.key, equals(logicalKey));
+
+        final reqs = await tester.runAsync(mockServer.getRecordedRequests);
+        final putPaths = reqs!
+            .where((r) => r.method == 'PUT')
+            .map((r) => r.path)
+            .toList();
+        expect(
+          putPaths.any((p) => p == '/$sivBucket/$expectedWireKey'),
+          isTrue,
+          reason: 'Wire PUT must target encrypted SIV object path',
+        );
+        expect(
+          putPaths.any((p) => p.contains('secret_plan') || p.contains('.pdf')),
+          isFalse,
+        );
+        expect(
+          await mockServer.getStoredObjectBytes(
+            sivBucket,
+            '.s3nomi-vault-canary.v3',
+          ),
+          isNotNull,
+          reason: '.s3nomi-vault-canary.v3 must remain an unencrypted sentinel',
+        );
+
+        // Virtual folder listing works seamlessly via BucketCatalogStore
+        final rootListing = session.listFoldersAndFiles(prefix: '');
+        expect(rootListing.subfolders, contains('docs/'));
+        final docsListing = session.listFoldersAndFiles(prefix: 'docs/');
+        expect(docsListing.subfolders, contains('docs/2026/'));
+        final leafListing = session.listFoldersAndFiles(prefix: 'docs/2026/');
+        expect(leafListing.files.map((f) => f.key), contains(logicalKey));
+
+        // Download & decrypt logical key seamlessly
+        final dlPayload = await tester.runAsync(
+          () => session.downloadObjectToPayload(
+            key: logicalKey,
+            bucket: sivBucket,
+          ),
+        );
+        addTearDown(dlPayload!.dispose);
+        expect(dlPayload.intoBytes(), equals(plainBytes));
+
+        // 35.3 standalone share capsule preserves decrypted display_filename ("secret_plan.pdf")!
+        final createdShare = await tester.runAsync(
+          () => session.createObjectShareLink(
+            key: logicalKey,
+            bucket: sivBucket,
+            includeFilename: true,
+            ttlSecs: BigInt.from(3600),
+            maxOpens: BigInt.from(3),
+            allowRawCiphertext: false,
+          ),
+        );
+        final shareReceiver = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(shareReceiver.dispose);
+        final openedShare = await tester.runAsync(
+          () => shareReceiver.openSharedLinkCapsule(
+            shareUrl: createdShare!.shareUrl,
+          ),
+        );
+        addTearDown(() {
+          if (!openedShare!.isDisposed) openedShare.close();
+        });
+        expect(openedShare!.displayFilename(), equals('secret_plan.pdf'));
+
+        // 4. Background Isolate worker propagation (encryptedSivPaths: true)
+        final workerDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_33_2_worker_siv_'),
+        );
+        addTearDown(() async {
+          if (workerDir != null && workerDir.existsSync()) {
+            workerDir.deleteSync(recursive: true);
+          }
+        });
+        final workerFile = File('${workerDir!.path}/alpha_note.txt')
+          ..writeAsStringSync('Encrypted isolate SIV upload payload');
+        final derivedKeyCopy = Uint8List.fromList(session.deriveVaultKey());
+        final cfg = session.getConfig();
+        const workerLogicalKey = 'nested/alpha_note.txt';
+        final expectedWorkerWireKey = session.encodeWireObjectKey(
+          key: workerLogicalKey,
+          bucket: sivBucket,
+        );
+        expect(expectedWorkerWireKey, isNot(contains('alpha_note')));
+        expect(expectedWorkerWireKey, isNot(contains('.')));
+
+        mockServer.clearRecordedRequests();
+        final receivePort = ReceivePort();
+        final errorPort = ReceivePort();
+        addTearDown(() {
+          receivePort.close();
+          errorPort.close();
+        });
+        final workerArgs = DirectoryUploadWorkerArgs(
+          sendPort: receivePort.sendPort,
+          endpoint: cfg.endpoint,
+          tenant: cfg.tenant,
+          bucket: sivBucket,
+          accessKey: cfg.accessKey,
+          secretKey: cfg.secretKey,
+          derivedKey: derivedKeyCopy,
+          filePaths: <String>[workerFile.path],
+          fileKeys: const <String>[workerLogicalKey],
+          isFastMode: false,
+          encryptedSivPaths: true,
+        );
+        final iso = await tester.runAsync(
+          () => Isolate.spawn(
+            directoryUploadWorkerEntryPoint,
+            workerArgs,
+            onError: errorPort.sendPort,
+          ),
+        );
+        final workerMsgs = <Map>[];
+        await tester.runAsync(() async {
+          await for (final msg in receivePort) {
+            if (msg is Map) {
+              workerMsgs.add(msg);
+              if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+                break;
+              }
+            }
+          }
+        });
+        iso!.kill(priority: Isolate.immediate);
+        derivedKeyCopy.fillRange(0, derivedKeyCopy.length, 0);
+
+        final doneMsg = workerMsgs.firstWhere((m) => m['type'] == 'done');
+        expect(doneMsg['uploadedCount'], equals(1));
+
+        final workerReqs = await tester.runAsync(
+          mockServer.getRecordedRequests,
+        );
+        final workerPutPaths = workerReqs!
+            .where((r) => r.method == 'PUT')
+            .map((r) => r.path)
+            .toList();
+        expect(
+          workerPutPaths.any((p) => p == '/$sivBucket/$expectedWorkerWireKey'),
+          isTrue,
+          reason: 'Background isolate must upload with SIV-encrypted wire key',
+        );
+        expect(workerPutPaths.any((p) => p.contains('alpha_note')), isFalse);
+
+        // Parent session refreshes via Gateway ListObjectsV2 and downloads worker-uploaded SIV object seamlessly
+        await tester.runAsync(() async {
+          session.beginObjectSync();
+          final src = session.objectStreamSource();
+          try {
+            await for (final page in streamGatewayObjects(source: src)) {
+              session.applyObjectPage(page: page);
+            }
+          } finally {
+            if (!src.isDisposed) src.dispose();
+          }
+          session.finishObjectSync(complete: true, streamCapped: false);
+        });
+        final dlWorkerPayload = await tester.runAsync(
+          () => session.downloadObjectToPayload(
+            key: workerLogicalKey,
+            bucket: sivBucket,
+          ),
+        );
+        addTearDown(dlWorkerPayload!.dispose);
+        expect(
+          utf8.decode(dlWorkerPayload.intoBytes()),
+          equals('Encrypted isolate SIV upload payload'),
+        );
+      },
+    );
+
+    testWidgets(
+      'Manual ConnectionView connect with defaultConfig() starts collapsed, preserves displayed EncryptedSiv default without touching selector, and uploads SIV-encrypted objects',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const manualBucket = 'manual-siv-default-bkt';
+        const ak = 'AKIA_MANUAL_SIV_DEFAULT';
+        const sk = 'SK_MANUAL_SIV_DEFAULT';
+        const pass = 'Manual-Siv-Default-Pass!2026';
+        mockServer.registerKey(ak, sk);
+
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+        expect(
+          session.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+
+        var connectedCount = 0;
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session,
+                enableDevServerOverride: false,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => connectedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Fresh defaultConfig() session starts with Advanced Manual Entry collapsed.
+        expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
+        expect(find.byKey(AppKeys.btnConnect), findsNothing);
+
+        // Expand manual entry WITHOUT touching selectorConnectionPathEncryptionMode.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+        );
+        await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputEndpoint),
+          mockServer.endpoint,
+        );
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
+        await tester.enterText(find.byKey(AppKeys.inputBucket), manualBucket);
+        await tester.enterText(find.byKey(AppKeys.inputAccessKey), ak);
+        await tester.enterText(find.byKey(AppKeys.inputSecretKey), sk);
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), pass);
+        await tester.pumpAndSettleAsync();
+
+        // First Connect tap prompts for new-vault canary confirmation.
+        final connectBtn = find.byKey(AppKeys.btnConnect);
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.inputConfirmPassphrase),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputConfirmPassphrase),
+          pass,
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.runAsync(() async {
+          for (var i = 0; i < 60 && connectedCount == 0; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        });
+        await tester.pumpAndSettleAsync();
+
+        expect(connectedCount, equals(1));
+        expect(session.isGatewaySessionActive(), isTrue);
+        expect(
+          session.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+
+        // Uploaded object must be SIV-encrypted on mockServer!
+        mockServer.clearRecordedRequests();
+        const logicalKey = 'manual_docs/q4_budget.pdf';
+        final plainBytes = utf8.encode('Manual connect default SIV payload');
+        final expectedWireKey = session.encodeWireObjectKey(
+          key: logicalKey,
+          bucket: manualBucket,
+        );
+        expect(expectedWireKey, isNot(equals(logicalKey)));
+        expect(expectedWireKey, isNot(contains('manual_docs')));
+        expect(expectedWireKey, isNot(contains('q4_budget')));
+
+        await tester.runAsync(
+          () => session.uploadObjectWithOptions(
+            key: logicalKey,
+            rawBytes: plainBytes,
+            isSync: true,
+            standalone: true,
+            bucket: manualBucket,
+          ),
+        );
+        final reqs = await tester.runAsync(mockServer.getRecordedRequests);
+        final putPaths = reqs!
+            .where((r) => r.method == 'PUT')
+            .map((r) => r.path)
+            .toList();
+        expect(
+          putPaths.any((p) => p == '/$manualBucket/$expectedWireKey'),
+          isTrue,
+        );
+        expect(
+          putPaths.any((p) => p.contains('q4_budget') || p.contains('.pdf')),
+          isFalse,
+        );
+
+        final dl = await tester.runAsync(
+          () => session.downloadObjectToPayload(
+            key: logicalKey,
+            bucket: manualBucket,
+          ),
+        );
+        addTearDown(dl!.dispose);
+        expect(dl.intoBytes(), equals(plainBytes));
+      },
+    );
+
+    testWidgets(
+      'VisualVaultFingerprintBadge isolates 3-word token in LTR while preserving Arabic RTL label layout, and pre-populated manual ConnectionConfig auto-expands across widget updates',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const words = 'alpha-bravo-charlie';
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('ar'),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (ctx, child) => MediaQuery(
+              data: MediaQuery.of(ctx)
+                  .copyWith(textScaler: const TextScaler.linear(2.0)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: VisualVaultFingerprintBadge(
+                    words: words,
+                    style: AdaptiveShellStyle.of(ctx),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(AppKeys.badgeVisualVaultFingerprint), findsOneWidget);
+        expect(find.textContaining(words), findsOneWidget);
+        expect(
+          Directionality.of(
+            tester.element(find.textContaining('بصمة الخزينة')),
+          ),
+          equals(TextDirection.rtl),
+        );
+        expect(
+          Directionality.of(tester.element(find.textContaining(words))),
+          equals(TextDirection.ltr),
+        );
+
+        // Default unconfigured session starts collapsed, while swapping to a pre-populated manual session auto-expands.
+        final emptySession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(emptySession.dispose);
+        final manualSession = S3NomiSession(
+          config: mockServer.config(
+            bucket: 'prepop-expand-bkt',
+            passphrase: 'PrepopulatedManual!2026',
+          ),
+        );
+        addTearDown(manualSession.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: emptySession,
+                enableDevServerOverride: false,
+                enableAutoPairingPollTimer: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
+        expect(find.byKey(AppKeys.btnConnect), findsNothing);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: manualSession,
+                enableDevServerOverride: false,
+                enableAutoPairingPollTimer: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.inputEndpoint), findsOneWidget);
+        expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Option A on-demand camera QR scan requests camera strictly on tap, surfaces permission-denied guidance, decodes grayscale frame in Rust, and scrubs Dart luma buffer',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(900, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // Seed a real keyless vault and render its single-<path> QR SVG to rasterize as a grayscale camera frame.
+        const bucket = 'camera-qr-claim-bkt';
+        final seedSess = await tester.runAsync(
+          () => _createSeededKeylessClaimSession(mockServer, bucket: bucket),
+        );
+        addTearDown(seedSess!.dispose);
+        final svg = seedSess.renderActiveClaimQrSvg();
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+
+        // Rasterize the SVG viewBox & horizontal-run path `M<gx> <gy>h<run>v1h-<run>z` into an 8-bit grayscale frame.
+        final vbMatch = RegExp(r'viewBox="0 0 (\d+) (\d+)"').firstMatch(svg)!;
+        final totalMods = int.parse(vbMatch.group(1)!);
+        const scale = 6;
+        final frameW = totalMods * scale;
+        final frameH = totalMods * scale;
+        final sourceLuma = Uint8List(frameW * frameH)
+          ..fillRange(0, frameW * frameH, 236);
+        final dMatch = RegExp(r'\bd="([^"]+)"').firstMatch(svg)!;
+        for (final runMatch in RegExp(
+          r'M(\d+)\s+(\d+)h(\d+)v1h-\d+z',
+        ).allMatches(dMatch.group(1)!)) {
+          final gx = int.parse(runMatch.group(1)!);
+          final gy = int.parse(runMatch.group(2)!);
+          final run = int.parse(runMatch.group(3)!);
+          for (var py = gy * scale; py < (gy + 1) * scale; py++) {
+            for (var px = gx * scale; px < (gx + run) * scale; px++) {
+              sourceLuma[py * frameW + px] = 18;
+            }
+          }
+        }
+
+        QrCameraBridge.debugIsSupportedOverride = true;
+        addTearDown(() {
+          QrCameraBridge.debugIsSupportedOverride = null;
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(QrCameraBridge.channel, null);
+        });
+
+        var cameraCalls = 0;
+        var denyNext = true;
+        Uint8List? deliveredLuma;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+              expect(call.method, equals('captureQrLumaFrame'));
+              cameraCalls++;
+              if (denyNext) {
+                throw PlatformException(
+                  code: 'camera_permission_denied',
+                  message: 'Denied by user',
+                );
+              }
+              deliveredLuma = Uint8List.fromList(sourceLuma);
+              return <String, Object>{
+                'luma': deliveredLuma!,
+                'width': frameW,
+                'height': frameH,
+              };
+            });
+
+        final targetSess = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(targetSess.dispose);
+        var connected = false;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: targetSess,
+                enableDevServerOverride: false,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => connected = true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Strictly on-demand: mounting ConnectionView must NEVER touch the camera channel.
+        expect(cameraCalls, equals(0));
+        expect(find.byKey(AppKeys.btnScanOnboardingQrCamera), findsOneWidget);
+
+        // 1. User denies camera permission -> localized permission guidance surfaces.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnScanOnboardingQrCamera),
+        );
+        await tester.tap(find.byKey(AppKeys.btnScanOnboardingQrCamera));
+        await tester.pumpAndSettleAsync();
+        expect(cameraCalls, equals(1));
+        expect(connected, isFalse);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining(
+              AppLocalizationsEn().errorCameraPermissionDenied,
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        // 2. User grants camera permission -> grayscale frame decoded in Rust Zeroizing RAM and vault connects.
+        denyNext = false;
+        await tester.tap(find.byKey(AppKeys.btnScanOnboardingQrCamera));
+        await tester.pumpAndSettleAsync();
+        expect(cameraCalls, equals(2));
+        expect(connected, isTrue);
+        expect(targetSess.currentBucket(), equals(bucket));
+        expect(targetSess.hasVaultKey(), isTrue);
+        expect(deliveredLuma, isNotNull);
+
+        // 3. Direct receiver-side QrLumaFrame passed into ConnectionAuthController is zero-scrubbed in-place in `finally`.
+        final scrubSess = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(scrubSess.dispose);
+        final authCtrl = ConnectionAuthController(
+          session: scrubSess,
+          areDevBinariesAvailableOverride: () => false,
+          enableAutoPairingPollTimer: false,
+        );
+        addTearDown(authCtrl.dispose);
+        final receiverLuma = Uint8List.fromList(sourceLuma);
+        expect(receiverLuma.any((b) => b != 0), isTrue);
+        var scrubConnected = false;
+        await tester.runAsync(
+          () => authCtrl.importOnboardingClaimQrLumaFrame(
+            frame: QrLumaFrame(
+              luma: receiverLuma,
+              width: frameW,
+              height: frameH,
+            ),
+            resolveL10n: () => AppLocalizationsEn(),
+            isMounted: () => true,
+            announce: (_) {},
+            onConnected: () => scrubConnected = true,
+          ),
+        );
+        expect(scrubConnected, isTrue);
+        expect(receiverLuma.every((b) => b == 0), isTrue);
+      },
+    );
+  });
+}

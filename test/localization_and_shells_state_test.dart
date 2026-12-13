@@ -20,6 +20,16 @@ import 'support/async_pump.dart';
 import 'support/s3_mock_server.dart';
 import 'support/test_rust_lib.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettleAsync();
+  }
+}
+
 /// Recursively collects all [LocaleStringAttribute] instances from a live
 /// [SemanticsNode] subtree for screen-reader language propagation assertions.
 List<LocaleStringAttribute> _collectSemanticsLocaleAttributes(
@@ -705,6 +715,14 @@ void main() {
                     'Zero overflow at 375dp 2.0x for ${locale.languageCode} on ${shell.name}',
               );
               expect(find.text(l10n.connectionHeaderTitle), findsOneWidget);
+              expect(find.byKey(AppKeys.btnConnect), findsNothing);
+              await _expandAdvancedManualEntry(tester);
+              expect(
+                tester.takeException(),
+                isNull,
+                reason:
+                    'Zero overflow after expanding manual entry at 375dp 2.0x for ${locale.languageCode} on ${shell.name}',
+              );
 
               // Inspect root semantics tree and verify explicit LocaleStringAttribute matches locale!
               final rootSem = tester.getSemantics(find.byType(S3nomiApp));

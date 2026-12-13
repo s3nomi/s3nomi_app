@@ -2,7 +2,9 @@ use super::config::{
     validate_bucket_name, AccountNoticeItem, AppColorPreset, AppDesignSystem,
     AppScreenLayoutPreference, AppScreenMode, AppThemeMode, BucketVaultStatus,
     BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig,
-    ExportedRecoveryKitBundle, UnlockedProfileSummary, UpdateCheckReport, VaultUnlockPosture,
+    ExportedRecoveryKitBundle, GuardianQuorumProgress, ObjectPathEncryptionMode,
+    PairingConsumeOutcome, StartedPairingCodeInfo, UnlockedProfileSummary, UpdateCheckReport,
+    VaultUnlockPosture,
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
@@ -31,8 +33,8 @@ use crate::session_core::{
     probe_or_init_bucket_vault_remote, BucketCatalogStore, KeyDerivationPrep, QuotaTracker,
     SessionOobState, UiPreferences, VaultAuthState,
 };
-use std::collections::HashSet;
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Result of the network phase of a gateway sync, applied to the session afterwards.
@@ -259,6 +261,65 @@ impl OpenedShareLink {
     }
 }
 
+/// Opaque handle holding an active `SLOT4-SAS4-PIN4` hybrid `X-Wing` pairing session strictly
+/// inside zeroizing Rust memory (`33.2.2`, `40.2.2`).
+#[flutter_rust_bridge::frb(opaque)]
+pub struct PairingRelayHandle {
+    active: Mutex<Option<crate::claim_pairing::ActivePairingSession>>,
+    info: StartedPairingCodeInfo,
+}
+
+impl Zeroize for PairingRelayHandle {
+    fn zeroize(&mut self) {
+        if let Ok(mut guard) = self.active.lock() {
+            *guard = None;
+        }
+        self.info.formatted_code.zeroize();
+        self.info.slot_id.zeroize();
+        self.info.site_origin.zeroize();
+        self.info.expires_in_secs = 0;
+    }
+}
+
+impl Drop for PairingRelayHandle {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PairingRelayHandle {}
+
+impl std::fmt::Debug for PairingRelayHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingRelayHandle")
+            .field("slot_id", &self.info.slot_id)
+            .field("site_origin", &self.info.site_origin)
+            .field("expires_in_secs", &self.info.expires_in_secs)
+            .field("formatted_code", &"***REDACTED***")
+            .field(
+                "active",
+                &self.active.lock().ok().is_some_and(|g| g.is_some()),
+            )
+            .finish()
+    }
+}
+
+impl PairingRelayHandle {
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn info(&self) -> StartedPairingCodeInfo {
+        self.info.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn close(&self) {
+        let taken = {
+            let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        drop(taken);
+    }
+}
+
 pub(crate) struct S3nomiSessionInner {
     pub(crate) vault_auth: VaultAuthState,
     pub(crate) catalog: BucketCatalogStore,
@@ -269,6 +330,9 @@ pub(crate) struct S3nomiSessionInner {
     /// Optional session-scoped writable Downloads directory override checked before
     /// the process-global `get_platform_downloads_dir()` fallback (`30.4`).
     pub(crate) downloads_dir_override: Option<String>,
+    /// Transient wire-key overrides collected by `GatewayListSource` during paged S3
+    /// listings and drained per page into `catalog` inside `apply_object_page` (`33.2.3`).
+    pub(crate) pending_list_wire_overrides: super::transfers::WireKeyOverrideMap,
 }
 
 impl Zeroize for S3nomiSessionInner {
@@ -277,6 +341,9 @@ impl Zeroize for S3nomiSessionInner {
         self.oob_state.zeroize();
         if let Some(srv) = self.spawned_server.as_mut() {
             srv.zeroize();
+        }
+        if let Ok(mut pending) = self.pending_list_wire_overrides.lock() {
+            pending.clear();
         }
     }
 }
@@ -470,6 +537,7 @@ impl S3nomiSession {
                 spawned_server: None,
                 fast_mode: true,
                 downloads_dir_override: None,
+                pending_list_wire_overrides: Arc::new(Mutex::new(HashMap::new())),
             }),
             ui_prefs: RwLock::new(UiPreferences::new()),
             latest_commit_disposition_code: std::sync::atomic::AtomicU8::new(0),
@@ -513,7 +581,13 @@ impl S3nomiSession {
         config.passphrase.zeroize();
         let session = Self::new(config);
         session.set_derived_key(derived_key);
-        session.write_inner().vault_auth.mark_as_worker_session();
+        {
+            let mut inner = session.write_inner();
+            inner.vault_auth.mark_as_worker_session();
+            inner
+                .vault_auth
+                .set_path_mode_default(ProfilePathMode::Cleartext);
+        }
         derived_key.zeroize();
         session
     }
@@ -534,6 +608,9 @@ impl S3nomiSession {
             let mut inner = session.write_inner();
             inner.vault_auth.mark_as_worker_scoped_session();
             inner.vault_auth.set_transfer_group_id(transfer_group_id);
+            inner
+                .vault_auth
+                .set_path_mode_default(ProfilePathMode::Cleartext);
         }
         derived_key.zeroize();
         session
@@ -574,11 +651,9 @@ impl S3nomiSession {
                 .vault_auth
                 .copy_cached_secrets_into(&mut dst_inner.vault_auth);
             dst_inner.oob_state = src_inner.oob_state.clone_for_scoped_worker();
-            if !worker_bucket.is_empty() {
-                dst_inner
-                    .catalog
-                    .register_and_activate_bucket(&worker_bucket);
-            }
+            dst_inner
+                .catalog
+                .clone_scoped_bucket_state_from(&src_inner.catalog, &worker_bucket);
             dst_inner.fast_mode = fast_mode;
             dst_inner.downloads_dir_override = downloads_dir_override;
             dst_inner.vault_auth.mark_as_worker_scoped_session();
@@ -595,6 +670,44 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn set_derived_key(&self, derived_key: [u8; 32]) {
         self.write_inner().vault_auth.set_derived_key(derived_key);
+    }
+
+    /// Installs pre-derived master key, optional keyless `vk`, path encryption mode, and unlock
+    /// posture in one zeroizing lock acquisition (used by `s3nomi_cli` to avoid double Argon2id
+    /// derivation after unsealing `.s3nomi-profile.v3`).
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn install_cli_unlocked_material(
+        &self,
+        mut master_key: [u8; 32],
+        mut keyless_vault_key: Option<[u8; 32]>,
+        path_mode: ObjectPathEncryptionMode,
+        posture: VaultUnlockPosture,
+    ) {
+        let mut inner = self.write_inner();
+        let cfg = inner.vault_auth.config().clone();
+        inner.vault_auth.apply_updated_config(
+            cfg,
+            crate::session_core::ConfigChangeDiff {
+                context_changed: false,
+                credentials_changed: false,
+                secret_key_changed: false,
+                next_derived_key: Some(Zeroizing::new(master_key)),
+                next_keyless_vault_key: keyless_vault_key.map(Zeroizing::new),
+            },
+        );
+        inner.vault_auth.set_path_mode(path_mode.into());
+        inner.vault_auth.set_unlock_posture(posture);
+        master_key.zeroize();
+        keyless_vault_key.zeroize();
+    }
+
+    /// CLI/internal helper: records a mixed-bucket external cleartext wire key fallback in the
+    /// session catalog so SIV-mode downloads can still fetch unencrypted external objects (`33.2`).
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn record_raw_wire_key_override(&self, bucket: &str, logical_key: &str, wire_key: String) {
+        self.write_inner()
+            .catalog
+            .record_raw_wire_key_override(bucket, logical_key, wire_key);
     }
 
     /// Returns whether the gateway session is currently active and unlocked (`29.30`, `29.49`).
@@ -643,6 +756,53 @@ impl S3nomiSession {
         Ok(())
     }
 
+    /// Returns the active object path encryption mode (`EncryptedSiv` or `Cleartext`) (`33.2.3`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_object_path_encryption_mode(&self) -> ObjectPathEncryptionMode {
+        self.read_inner().vault_auth.path_mode().into()
+    }
+
+    /// Explicitly configures object path encryption mode (`EncryptedSiv` or `Cleartext`) (`33.2.3`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_object_path_encryption_mode(&self, mode: ObjectPathEncryptionMode) {
+        self.write_inner().vault_auth.set_path_mode(mode.into());
+    }
+
+    /// Encodes a logical object key (or trailing-slash folder prefix) into the wire object key
+    /// sent over S3 HTTP using the cached in-memory vault key (`33.2.3`).
+    ///
+    /// Never invokes 64 MiB Argon2id on the synchronous FFI thread: returns
+    /// [`S3nomiErrorCode::MissingVaultKey`] if `EncryptedSiv` is active without a cached vault key.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn encode_wire_object_key(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<String, S3nomiError> {
+        let clean_key = crate::s3_utils::validate_and_normalize_object_key(&key)?;
+        let inner = self.read_inner();
+        if is_reserved_vault_sentinel_key(&clean_key)
+            || inner.vault_auth.path_mode() == ProfilePathMode::Cleartext
+        {
+            return Ok(clean_key);
+        }
+        let Some(mk) = inner.vault_auth.cached_derived_key() else {
+            return Err(S3nomiError::missing_vault_key(
+                "Vault key must be derived or unlocked in memory before encoding encrypted SIV object keys",
+            ));
+        };
+        let key_guard = Zeroizing::new(mk);
+        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+        if let Some(raw) = inner
+            .catalog
+            .raw_wire_key_override(&target_bucket, &clean_key)
+        {
+            return Ok(raw.to_string());
+        }
+        validate_bucket_name(&target_bucket)?;
+        crate::crypto_v3::encrypt_siv_object_key(&key_guard, &target_bucket, &clean_key)
+    }
+
     /// Locks the zero-knowledge vault in-place (`29.4`, `29.32`): aborts active transfers,
     /// zeroizes `passphrase` and `derived_key` in Rust memory, clears cached object listings,
     /// and marks the gateway session inactive while preserving non-secret profile settings.
@@ -650,6 +810,9 @@ impl S3nomiSession {
     pub fn lock_vault(&self) {
         self.set_latest_commit_verification_disposition_internal(None);
         let mut inner = self.write_inner();
+        if let Ok(mut pending) = inner.pending_list_wire_overrides.lock() {
+            pending.clear();
+        }
         if inner.oob_state.is_recovery_only() {
             inner.exit_recovery_and_restore_profile(true);
             return;
@@ -666,6 +829,9 @@ impl S3nomiSession {
     pub fn forget_credentials(&self) {
         self.set_latest_commit_verification_disposition_internal(None);
         let mut inner = self.write_inner();
+        if let Ok(mut pending) = inner.pending_list_wire_overrides.lock() {
+            pending.clear();
+        }
         if let Some(srv) = inner.spawned_server.as_mut() {
             srv.access_key.zeroize();
             srv.access_key.clear();
@@ -1330,6 +1496,9 @@ impl S3nomiSession {
 
         if diff.context_changed {
             inner.oob_state.exit_recovery_mode();
+            if let Ok(mut pending) = inner.pending_list_wire_overrides.lock() {
+                pending.clear();
+            }
             let matches_local = inner.spawned_server_matches_endpoint(&config.endpoint);
             inner.quota.reset(matches_local);
             if inner.catalog.reset_for_new_context(&trimmed_bucket) {
@@ -1392,7 +1561,8 @@ impl S3nomiSession {
 
     pub fn delete_bucket(&self, name: String) -> Result<bool, S3nomiError> {
         let trimmed = name.trim();
-        let (http_client, local_keys, clean_tenant) = {
+        let _prewarmed_siv_key = crate::transfer_engine::session_master_key_if_siv_needed(self)?;
+        let (http_client, wire_keys, clean_tenant) = {
             let inner = self.read_inner();
             inner
                 .oob_state
@@ -1401,10 +1571,22 @@ impl S3nomiSession {
             let Some(local_keys) = inner.catalog.keys_for_deletable_bucket(trimmed) else {
                 return Ok(false);
             };
+            let mut wire_keys = Vec::with_capacity(local_keys.len());
+            for lk in local_keys {
+                let wk = crate::transfer_engine::resolve_wire_object_key_in_state(
+                    &inner.vault_auth,
+                    &inner.catalog,
+                    trimmed,
+                    &lk,
+                    true,
+                    true,
+                )?;
+                wire_keys.push(wk);
+            }
             let clean_tenant = inner.vault_auth.config().tenant.trim().to_string();
-            (http_client, local_keys, clean_tenant)
+            (http_client, wire_keys, clean_tenant)
         };
-        http_client.delete_all_objects_in_bucket(trimmed, &local_keys)?;
+        http_client.delete_all_objects_in_bucket(trimmed, &wire_keys)?;
         crate::transfer_engine::vault_epoch::clear_bucket_vault_epoch_state(
             &http_client.endpoint,
             &clean_tenant,
@@ -1564,7 +1746,18 @@ impl S3nomiSession {
     ) -> Result<bool, S3nomiError> {
         let clean_key = normalize_object_key(&key).to_string();
         reject_reserved_vault_sentinel_key(&clean_key)?;
-        let (http_client, target_bucket) = {
+        {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Object deletion")?;
+        }
+        let _prewarmed_siv_key = if !is_empty_or_slash_only_key(&clean_key) {
+            crate::transfer_engine::session_master_key_if_siv_needed(self)?
+        } else {
+            None
+        };
+        let (http_client, target_bucket, wire_key) = {
             let inner = self.read_inner();
             inner
                 .oob_state
@@ -1580,9 +1773,17 @@ impl S3nomiSession {
             if is_empty_or_slash_only_key(&clean_key) || !exists {
                 return Ok(false);
             }
-            (http_client, target_bucket)
+            let wire_key = crate::transfer_engine::resolve_wire_object_key_in_state(
+                &inner.vault_auth,
+                &inner.catalog,
+                &target_bucket,
+                &clean_key,
+                true,
+                true,
+            )?;
+            (http_client, target_bucket, wire_key)
         };
-        http_client.delete_object(&target_bucket, &clean_key)?;
+        http_client.delete_object(&target_bucket, &wire_key)?;
         if !is_empty_or_slash_only_key(&clean_key)
             && !crate::s3_utils::is_reserved_vault_sentinel_key(&clean_key)
         {
@@ -1613,6 +1814,7 @@ impl S3nomiSession {
         let meta = self.fetch_gateway_metadata()?;
         self.apply_gateway_snapshot(meta);
         if !self.current_bucket().trim().is_empty() {
+            let _ = crate::transfer_engine::session_master_key_if_siv_needed(self)?;
             let source = self.object_stream_source();
             self.begin_object_sync();
             let res = for_each_gateway_object_page(&source, |page| {
@@ -1734,11 +1936,14 @@ impl S3nomiSession {
     pub fn object_stream_source(&self) -> GatewayListSource {
         let inner = self.read_inner();
         let cfg = inner.vault_auth.config();
-        GatewayListSource::new(
+        GatewayListSource::new_with_siv(
             cfg.endpoint.clone(),
             cfg.access_key.clone(),
             cfg.secret_key.clone(),
             inner.catalog.current_bucket().to_string(),
+            inner.vault_auth.path_mode(),
+            inner.vault_auth.cached_derived_key(),
+            Arc::clone(&inner.pending_list_wire_overrides),
         )
     }
 
@@ -1748,6 +1953,9 @@ impl S3nomiSession {
         let mut inner = self.write_inner();
         if inner.oob_state.is_recovery_only() {
             return;
+        }
+        if let Ok(mut pending) = inner.pending_list_wire_overrides.lock() {
+            pending.clear();
         }
         inner.catalog.begin_page_sync();
     }
@@ -1768,9 +1976,24 @@ impl S3nomiSession {
             catalog,
             quota,
             oob_state,
+            pending_list_wire_overrides,
             ..
         } = &mut *inner;
         let current = catalog.current_bucket().to_string();
+        if let Ok(mut pending) = pending_list_wire_overrides.lock() {
+            for k in &page_keys {
+                if let Some(opt_wire) = pending.remove(&(current.clone(), k.clone())) {
+                    match opt_wire {
+                        Some(raw_wire) => {
+                            catalog.record_raw_wire_key_override(&current, k, raw_wire);
+                        }
+                        None => {
+                            catalog.remove_raw_wire_key_override(&current, k);
+                        }
+                    }
+                }
+            }
+        }
         let count = catalog.merge_gateway_page(page, quota);
         oob_state.reconcile_after_gateway_page_merge(&current, &page_keys, |k| {
             catalog.get_visible_object_in_bucket(&current, k)
@@ -1793,9 +2016,24 @@ impl S3nomiSession {
             catalog,
             quota,
             oob_state,
+            pending_list_wire_overrides,
             ..
         } = &mut *inner;
         let current = catalog.current_bucket().to_string();
+        if let Ok(mut pending) = pending_list_wire_overrides.lock() {
+            for ((bkt, k), opt_wire) in pending.drain() {
+                if bkt == current {
+                    match opt_wire {
+                        Some(raw_wire) => {
+                            catalog.record_raw_wire_key_override(&bkt, &k, raw_wire);
+                        }
+                        None => {
+                            catalog.remove_raw_wire_key_override(&bkt, &k);
+                        }
+                    }
+                }
+            }
+        }
         let count = catalog.finish_page_sync(complete, stream_capped, quota);
         if complete && !stream_capped {
             oob_state.prune_absent_hydrated_keys(&current, |k| {
@@ -2355,6 +2593,7 @@ impl S3nomiSession {
         (
             String,
             String,
+            ProfilePathMode,
             Zeroizing<[u8; 32]>,
             Zeroizing<Vec<u8>>,
             crate::transfer_engine::ManifestExportSummary,
@@ -2362,7 +2601,7 @@ impl S3nomiSession {
         ),
         S3nomiError,
     > {
-        let (http_client, target_bucket, mut clean_tenant) = {
+        let (http_client, target_bucket, mut clean_tenant, path_mode) = {
             let inner = self.read_inner();
             inner
                 .oob_state
@@ -2388,7 +2627,7 @@ impl S3nomiSession {
                 .vault_auth
                 .require_http_client_for_bucket(&target_bucket)?;
             let tenant = inner.vault_auth.config().tenant.trim().to_string();
-            (client, target_bucket, tenant)
+            (client, target_bucket, tenant, inner.vault_auth.path_mode())
         };
 
         if clean_tenant.is_empty() {
@@ -2414,24 +2653,27 @@ impl S3nomiSession {
 
         let derived_key = Zeroizing::new(self.derive_vault_key()?);
         let (sealed_bytes_raw, export_summary) =
-            crate::transfer_engine::export_remote_bucket_manifest_to_bytes(
+            crate::transfer_engine::export_remote_bucket_manifest_to_bytes_with_siv_decode(
                 &http_client,
                 &target_bucket,
                 &crate::s3_client::ManifestQueryOptions::default(),
                 crate::transfer_engine::ManifestArchiveFormat::SealedV3,
                 Some(*derived_key),
+                path_mode == ProfilePathMode::Siv,
             )?;
         let sealed_bytes = Zeroizing::new(sealed_bytes_raw);
 
-        let imported = crate::transfer_engine::import_offline_manifest_from_bytes(
+        let imported = crate::transfer_engine::import_offline_manifest_from_bytes_in_bucket(
             &sealed_bytes,
             Some(*derived_key),
+            Some(&target_bucket),
             None,
             None,
         )?;
         Ok((
             target_bucket,
             clean_tenant,
+            path_mode,
             derived_key,
             sealed_bytes,
             export_summary,
@@ -2444,6 +2686,7 @@ impl S3nomiSession {
         &self,
         target_bucket: &str,
         clean_tenant: String,
+        path_mode: ProfilePathMode,
         derived_key: Zeroizing<[u8; 32]>,
         imported: crate::transfer_engine::ImportedOfflineManifest,
     ) {
@@ -2477,9 +2720,20 @@ impl S3nomiSession {
                 next_keyless_vault_key: None,
             },
         );
+        inner.vault_auth.set_path_mode(path_mode);
 
         inner.catalog.register_and_activate_bucket(target_bucket);
         inner.upsert_objects(target_bucket, imported.objects);
+        if path_mode == ProfilePathMode::Siv
+            && imported.archive_format != crate::transfer_engine::ManifestArchiveFormat::SealedV3
+            && imported.detected_siv_keys
+        {
+            for (logical_k, wire_k) in imported.raw_wire_key_overrides {
+                inner
+                    .catalog
+                    .record_raw_wire_key_override(target_bucket, &logical_k, wire_k);
+            }
+        }
         inner
             .catalog
             .mark_active_bucket_ingest_capped(imported.ingest_capped);
@@ -2496,11 +2750,19 @@ impl S3nomiSession {
     /// (allowed up to `64 MiB` during `lapsed_natural_expiry`), immediately mounts Read-Only
     /// Out-of-Band P2P recovery on this session, and returns the sealed manifest bytes (`38.2`).
     pub fn export_lapsed_manifest_and_mount_oob_recovery(&self) -> Result<Vec<u8>, S3nomiError> {
-        let (target_bucket, clean_tenant, derived_key, mut sealed_bytes, _summary, imported) =
-            self.fetch_and_import_lapsed_manifest()?;
+        let (
+            target_bucket,
+            clean_tenant,
+            path_mode,
+            derived_key,
+            mut sealed_bytes,
+            _summary,
+            imported,
+        ) = self.fetch_and_import_lapsed_manifest()?;
         self.mount_lapsed_recovery_into_session(
             &target_bucket,
             clean_tenant,
+            path_mode,
             derived_key,
             imported,
         );
@@ -2543,8 +2805,15 @@ impl S3nomiSession {
             let mut part_file =
                 crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
 
-            let (target_bucket, clean_tenant, derived_key, sealed_bytes, export_summary, imported) =
-                self.fetch_and_import_lapsed_manifest()?;
+            let (
+                target_bucket,
+                clean_tenant,
+                path_mode,
+                derived_key,
+                sealed_bytes,
+                export_summary,
+                imported,
+            ) = self.fetch_and_import_lapsed_manifest()?;
 
             part_file
                 .file_mut()?
@@ -2559,6 +2828,7 @@ impl S3nomiSession {
             self.mount_lapsed_recovery_into_session(
                 &target_bucket,
                 clean_tenant,
+                path_mode,
                 derived_key,
                 imported,
             );
@@ -2657,8 +2927,14 @@ impl S3nomiSession {
         let mut kit_guard = Zeroizing::new(kit_bytes);
         let parsed = ParsedRecoveryKitV1::parse_bytes(&kit_guard);
         kit_guard.zeroize();
-        let mut kit = parsed?;
+        self.apply_parsed_recovery_kit(parsed?, posture)
+    }
 
+    fn apply_parsed_recovery_kit(
+        &self,
+        mut kit: ParsedRecoveryKitV1,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
         match kit.mode {
             KitMode::Claim => {
                 let vk = Zeroizing::new(kit.vault_key.take().ok_or_else(|| {
@@ -2735,6 +3011,379 @@ impl S3nomiSession {
             }
             KitMode::Rotate => self.apply_rotation_kit(kit, posture),
         }
+    }
+
+    /// Registers a fresh `SLOT4-SAS4-PIN4` hybrid `X-Wing` (`X25519 + ML-KEM-768`) pairing slot
+    /// on the relay (`POST <origin>/api/pair/init`) with local CSPRNG `pin4` retained strictly
+    /// in zeroizing Rust memory (`33.2.2`, `40.2.2`).
+    pub fn start_pairing_code_session(
+        &self,
+        site_origin: Option<String>,
+    ) -> Result<(PairingRelayHandle, StartedPairingCodeInfo), S3nomiError> {
+        let origin = site_origin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::claim_pairing::DEFAULT_PAIRING_SITE_ORIGIN);
+        let allow_roots = self.allow_enterprise_os_roots();
+        let active = crate::claim_pairing::init_pairing_slot_on_relay(origin, allow_roots)?;
+        let mut code_guard = active.formatted_code();
+        let info = StartedPairingCodeInfo {
+            formatted_code: std::mem::take(&mut *code_guard),
+            slot_id: active.slot_id().to_string(),
+            expires_in_secs: active.expires_in_secs(),
+            site_origin: active.site_origin().to_string(),
+        };
+        let handle = PairingRelayHandle {
+            active: Mutex::new(Some(active)),
+            info: info.clone(),
+        };
+        Ok((handle, info))
+    }
+
+    /// Polls `POST <origin>/api/pair/consume` once, returning `Ok(None)` while `202 Accepted` or
+    /// decapsulating/applying `"claim"`, `"conn"`, `"rotate"`, or `GuardianShare` payloads on `200 OK`.
+    pub fn poll_and_apply_pairing_code(
+        &self,
+        handle: &PairingRelayHandle,
+        posture: VaultUnlockPosture,
+    ) -> Result<Option<PairingConsumeOutcome>, S3nomiError> {
+        let active_copy = {
+            let guard = handle.active.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(ref active) = *guard else {
+                return Err(S3nomiError::pairing_slot_expired(
+                    "Pairing slot handle is closed or already consumed",
+                ));
+            };
+            Zeroizing::new(active.clone())
+        };
+        let allow_roots = self.allow_enterprise_os_roots();
+        let Some(mut payload) =
+            crate::claim_pairing::poll_consume_pairing_slot(&active_copy, allow_roots)?
+        else {
+            return Ok(None);
+        };
+        handle.close();
+
+        match &mut payload {
+            crate::claim_pairing::ParsedClaimOrPairingPayloadV1::RecoveryKit(kit) => {
+                let is_rotate = matches!(kit.mode, KitMode::Rotate);
+                let was_sealed_profile = is_rotate
+                    && self.get_unlock_posture() == VaultUnlockPosture::SealedLocalProfile;
+                let effective_posture = if was_sealed_profile {
+                    VaultUnlockPosture::SealedLocalProfile
+                } else {
+                    posture
+                };
+                let summary = self.apply_parsed_recovery_kit(kit.clone(), effective_posture)?;
+                Ok(Some(PairingConsumeOutcome {
+                    unlocked_profile: Some(summary),
+                    guardian_quorum_progress: None,
+                    reseal_profile_recommended: was_sealed_profile,
+                }))
+            }
+            crate::claim_pairing::ParsedClaimOrPairingPayloadV1::GuardianShare {
+                share_bytes,
+                manifest_bytes,
+            } => {
+                let mut taken_share = Zeroizing::new(std::mem::take(share_bytes));
+                let taken_manifest = manifest_bytes
+                    .take()
+                    .filter(|m| !m.is_empty())
+                    .map(Zeroizing::new);
+                let card_res = crate::guardian_recovery::decode_guardian_share_input(&taken_share);
+                taken_share.zeroize();
+                let card = card_res?;
+                let outcome =
+                    self.stage_verified_guardian_card_or_unlock(card, taken_manifest, posture)?;
+                Ok(Some(outcome))
+            }
+        }
+    }
+
+    /// Decodes and MAC-verifies a single `S3G\x01` Guardian share (raw binary, QR URI, fragment URI,
+    /// `.s3nomi-guardian-kit` JSON, or QR SVG) inside `ZeroizeOnDrop` Rust RAM, staging it until
+    /// quorum (`>= threshold`) is met and automatically combining & unlocking the vault (`33.2`, `40.2`).
+    pub fn stage_guardian_share_or_unlock(
+        &self,
+        raw_share_input: Vec<u8>,
+        posture: VaultUnlockPosture,
+    ) -> Result<PairingConsumeOutcome, S3nomiError> {
+        let mut raw_guard = Zeroizing::new(raw_share_input);
+        let decoded_res = decode_guardian_share_or_kit_or_svg_input(&raw_guard);
+        raw_guard.zeroize();
+        let (card, opt_manifest) = decoded_res?;
+        let manifest_guard = opt_manifest.filter(|m| !m.is_empty()).map(Zeroizing::new);
+        self.stage_verified_guardian_card_or_unlock(card, manifest_guard, posture)
+    }
+
+    /// Clears and zeroizes any partially staged `S3G\x01` Guardian shares and optional manifest
+    /// sidecar held inside `S3nomiSession` RAM (`33.2`, `40.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn clear_staged_guardian_shares(&self) {
+        self.write_inner().vault_auth.clear_staged_guardian_shares();
+    }
+
+    /// Returns non-secret progress metadata for any partially staged `S3G\x01` Guardian shares
+    /// held inside `S3nomiSession` `ZeroizeOnDrop` RAM, or `None` when none are staged (`33.2`, `40.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn staged_guardian_quorum_progress(&self) -> Option<GuardianQuorumProgress> {
+        self.read_inner()
+            .vault_auth
+            .staged_guardian_quorum_progress()
+    }
+
+    fn stage_verified_guardian_card_or_unlock(
+        &self,
+        card: crate::guardian_recovery::GuardianShareCardV1,
+        manifest_bytes: Option<Zeroizing<Vec<u8>>>,
+        posture: VaultUnlockPosture,
+    ) -> Result<PairingConsumeOutcome, S3nomiError> {
+        let staged = {
+            let mut inner = self.write_inner();
+            inner
+                .vault_auth
+                .stage_guardian_share(card, manifest_bytes)?
+        };
+        match staged {
+            crate::session_core::StagedGuardianShareStatus::Incomplete(progress) => {
+                Ok(PairingConsumeOutcome {
+                    unlocked_profile: None,
+                    guardian_quorum_progress: Some(progress),
+                    reseal_profile_recommended: false,
+                })
+            }
+            crate::session_core::StagedGuardianShareStatus::ReadyToCombine {
+                cards,
+                mut manifest,
+                progress,
+            } => {
+                if let Some(mut m) = manifest.take() {
+                    m.zeroize();
+                }
+                let summary = self.combine_and_install_guardian_cards(cards, posture)?;
+                Ok(PairingConsumeOutcome {
+                    unlocked_profile: Some(summary),
+                    guardian_quorum_progress: Some(progress),
+                    reseal_profile_recommended: false,
+                })
+            }
+        }
+    }
+
+    /// Extracts and validates a `s3nomi://claim/v1#...`, `s3nomi-kit-v1:...`,
+    /// `S3NOMI://GUARDIAN/V1/...`, SVG `data-s3nomi-qr`, or single-`<path>` QR SVG payload in
+    /// `Zeroizing` memory and installs or routes it into the session (`33.2.2`).
+    pub fn import_claim_qr_payload(
+        &self,
+        raw_qr_input: String,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let mut input_guard = Zeroizing::new(raw_qr_input);
+        let mut primary = crate::claim_pairing::extract_claim_or_guardian_qr_payload(&input_guard)?;
+        let is_guardian = primary
+            .as_bytes()
+            .get(..crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.len())
+            .is_some_and(|p| {
+                p.eq_ignore_ascii_case(crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.as_bytes())
+            })
+            || primary
+                .as_bytes()
+                .get(..crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.len())
+                .is_some_and(|p| {
+                    p.eq_ignore_ascii_case(
+                        crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.as_bytes(),
+                    )
+                });
+        if is_guardian {
+            let mut guardian_inputs: Vec<Vec<u8>> = Vec::new();
+            for tok in input_guard.split_whitespace() {
+                if let Ok(mut candidate) =
+                    crate::claim_pairing::extract_claim_or_guardian_qr_payload(tok)
+                {
+                    let tok_is_guardian = candidate
+                        .as_bytes()
+                        .get(..crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.len())
+                        .is_some_and(|p| {
+                            p.eq_ignore_ascii_case(
+                                crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.as_bytes(),
+                            )
+                        })
+                        || candidate
+                            .as_bytes()
+                            .get(..crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.len())
+                            .is_some_and(|p| {
+                                p.eq_ignore_ascii_case(
+                                    crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX
+                                        .as_bytes(),
+                                )
+                            });
+                    if tok_is_guardian {
+                        guardian_inputs.push(std::mem::take(&mut *candidate).into_bytes());
+                    }
+                }
+            }
+            if guardian_inputs.is_empty() {
+                guardian_inputs.push(std::mem::take(&mut *primary).into_bytes());
+            }
+            input_guard.zeroize();
+            return self.unlock_with_guardian_shares(guardian_inputs, posture);
+        }
+        input_guard.zeroize();
+        self.import_kit_or_token_from_bytes(std::mem::take(&mut *primary).into_bytes(), posture)
+    }
+
+    /// Decodes a `s3nomi://claim/v1#...`, `s3nomi-kit-v1:...`, or `S3NOMI://GUARDIAN/V1/...` QR
+    /// code directly from an 8-bit grayscale camera frame inside `Zeroizing` memory and imports
+    /// or unlocks the vault (`33.2.2`).
+    pub fn import_claim_qr_luma_frame(
+        &self,
+        luma: Vec<u8>,
+        width: u32,
+        height: u32,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let mut luma_guard = Zeroizing::new(luma);
+        let decoded_res =
+            crate::claim_pairing::decode_qr_from_grayscale_frame(&luma_guard, width, height);
+        luma_guard.zeroize();
+        let mut payload = decoded_res?;
+        let payload_str = std::mem::take(&mut *payload);
+        self.import_claim_qr_payload(payload_str, posture)
+    }
+
+    /// Decodes a single `S3NOMI://GUARDIAN/V1/...` or `s3nomi://guardian/v1#...` QR code directly
+    /// from an 8-bit grayscale camera frame inside `Zeroizing` memory and stages it until quorum
+    /// unlocks the vault (`33.2.2`, `40.2`).
+    pub fn stage_guardian_qr_luma_frame_or_unlock(
+        &self,
+        luma: Vec<u8>,
+        width: u32,
+        height: u32,
+        posture: VaultUnlockPosture,
+    ) -> Result<PairingConsumeOutcome, S3nomiError> {
+        let mut luma_guard = Zeroizing::new(luma);
+        let decoded_res =
+            crate::claim_pairing::decode_qr_from_grayscale_frame(&luma_guard, width, height);
+        luma_guard.zeroize();
+        let mut payload = decoded_res?;
+        let payload_bytes = std::mem::take(&mut *payload).into_bytes();
+        self.stage_guardian_share_or_unlock(payload_bytes, posture)
+    }
+
+    /// Renders a WCAG 2.1 AAA (`21:1` single-`<path>`) inline SVG QR code for the active
+    /// keyless session's `s3nomi://claim/v1#...` recovery URI (`33.2.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn render_active_claim_qr_svg(&self) -> Result<String, S3nomiError> {
+        let bundle = self.build_recovery_kit_bundle_internal()?;
+        let mut svg_guard = crate::claim_pairing::render_claim_qr_svg(
+            &bundle.claim_qr_uri,
+            "S3nomi Claim QR Code",
+        )?;
+        Ok(std::mem::take(&mut *svg_guard))
+    }
+
+    /// Computes the instant (`< 1 µs`) 3-word Visual Vault & Binary Build Fingerprint bound to
+    /// `(vk_or_master_tag, tenant_id, binary_manifest_id)` when unlocked (`33.2.2`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn visual_vault_and_build_fingerprint(&self) -> Option<String> {
+        let (mk_opt, keyless_vk, tenant) = {
+            let inner = self.read_inner();
+            (
+                inner.vault_auth.cached_derived_key().map(Zeroizing::new),
+                inner.vault_auth.keyless_vault_key().map(Zeroizing::new),
+                inner.vault_auth.config().tenant.trim().to_string(),
+            )
+        };
+        let mk = mk_opt?;
+        if tenant.is_empty() {
+            return None;
+        }
+        let attest = crate::api::client::config::compiled_release_attestation_info();
+        let build_id = if !attest.root_composite_blake3_hex.trim().is_empty() {
+            attest.root_composite_blake3_hex.as_str()
+        } else {
+            attest.compiled_version.as_str()
+        };
+        Some(
+            crate::claim_pairing::compute_visual_vault_build_fingerprint(
+                &mk,
+                keyless_vk.as_deref(),
+                &tenant,
+                build_id,
+            ),
+        )
+    }
+
+    /// Seals a validated claim/conn/rotate kit or Guardian share JSON envelope to a remote
+    /// `SLOT4-SAS4-PIN4` pairing code using hybrid `X25519 + ML-KEM-768` (`X-Wing`) (`33.2.2`, `40.2.2`).
+    pub fn seal_payload_to_remote_pairing_code(
+        &self,
+        site_origin: Option<String>,
+        pairing_code: String,
+        payload_json: Vec<u8>,
+    ) -> Result<(), S3nomiError> {
+        let code_guard = Zeroizing::new(pairing_code);
+        let mut payload_guard = Zeroizing::new(payload_json);
+        let parsed =
+            crate::claim_pairing::ParsedClaimOrPairingPayloadV1::parse_bytes(&payload_guard)?;
+        payload_guard.zeroize();
+        let origin = site_origin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::claim_pairing::DEFAULT_PAIRING_SITE_ORIGIN);
+        let allow_roots = self.allow_enterprise_os_roots();
+        crate::claim_pairing::seal_claim_or_guardian_to_pairing_code(
+            origin,
+            &code_guard,
+            &parsed,
+            allow_roots,
+        )
+    }
+
+    /// Calls `POST <origin>/account/rotate-key` with the session's current S3 credentials and
+    /// applies the returned `"m": "rotate"` kit in-place while preserving `derived_key`, `vk`,
+    /// `path_mode`, and active bucket (`33.2.2`, `40.2.2`).
+    pub fn rotate_s3_credentials_via_site(
+        &self,
+        site_origin: Option<String>,
+        lang: Option<String>,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let (access_key, secret_key, allow_roots, posture) = {
+            let inner = self.read_inner();
+            inner.oob_state.ensure_not_recovery_only("Key rotation")?;
+            if inner.vault_auth.cached_derived_key().is_none() {
+                return Err(S3nomiError::missing_vault_key(
+                    "Unlock the vault before rotating S3 credentials",
+                ));
+            }
+            let cfg = inner.vault_auth.config();
+            (
+                cfg.access_key.clone(),
+                Zeroizing::new(cfg.secret_key.clone()),
+                self.allow_enterprise_os_roots(),
+                inner.vault_auth.get_unlock_posture(),
+            )
+        };
+        let origin = site_origin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::claim_pairing::DEFAULT_PAIRING_SITE_ORIGIN);
+        let clean_lang = lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("en");
+        let kit = crate::claim_pairing::rotate_account_key_via_site(
+            origin,
+            &access_key,
+            &secret_key,
+            clean_lang,
+            allow_roots,
+        )?;
+        self.apply_rotation_kit(kit, posture)
     }
 
     /// Reads and imports a `.s3nomi-kit` / token file from a symlink-free path (`33.1`).
@@ -2851,8 +3500,24 @@ impl S3nomiSession {
         share_inputs.clear();
         parse_res?;
 
-        let (mut claim, _k_rec) = crate::guardian_recovery::combine_guardian_shares(&cards)?;
+        self.combine_and_install_guardian_cards(cards, posture)
+    }
+
+    fn combine_and_install_guardian_cards(
+        &self,
+        mut cards: Vec<crate::guardian_recovery::GuardianShareCardV1>,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let combine_res = crate::guardian_recovery::combine_guardian_shares(&cards);
+        for card in &mut cards {
+            card.zeroize();
+        }
+        cards.clear();
         drop(cards);
+
+        let (mut claim, mut k_rec) = combine_res?;
+        k_rec.zeroize();
+        drop(k_rec);
 
         let master_key = Zeroizing::new(claim.vault_key);
         let path_mode = match claim.path_mode {
@@ -2867,6 +3532,8 @@ impl S3nomiSession {
             secret_key: std::mem::take(&mut claim.secret_key),
             passphrase: String::new(),
         };
+        drop(claim);
+
         Ok(self.install_unlocked_profile_into_session(
             cfg,
             *master_key,
@@ -3270,6 +3937,7 @@ impl S3nomiSession {
         };
 
         let existing_vk = inner.vault_auth.keyless_vault_key();
+        let preserved_path_mode = inner.vault_auth.path_mode();
         let diff = inner.vault_auth.classify_config_change(&next_cfg);
         let summary_ep = next_cfg.endpoint.clone();
         let summary_tid = next_cfg.tenant.clone();
@@ -3285,7 +3953,7 @@ impl S3nomiSession {
                 next_keyless_vault_key: existing_vk.map(Zeroizing::new),
             },
         );
-        inner.vault_auth.set_path_mode(kit.path_mode);
+        inner.vault_auth.set_path_mode(preserved_path_mode);
         inner.vault_auth.set_unlock_posture(posture);
 
         let requires_recovery_kit_backup = inner.vault_auth.is_recovery_kit_backup_required();
@@ -3296,7 +3964,7 @@ impl S3nomiSession {
             tenant: summary_tid,
             bucket: target_bucket,
             access_key: summary_ak,
-            path_mode: kit.path_mode.into(),
+            path_mode: preserved_path_mode.into(),
             posture,
             requires_recovery_kit_backup,
             vault_fingerprint,
@@ -3423,4 +4091,35 @@ pub(super) fn decode_guardian_share_or_kit_input(
         }
     }
     crate::guardian_recovery::decode_guardian_share_input(raw).map(|card| (card, None))
+}
+
+fn decode_guardian_share_or_kit_or_svg_input(
+    raw: &[u8],
+) -> Result<
+    (
+        crate::guardian_recovery::GuardianShareCardV1,
+        Option<Vec<u8>>,
+    ),
+    S3nomiError,
+> {
+    match decode_guardian_share_or_kit_input(raw) {
+        Ok(res) => Ok(res),
+        Err(orig_err) => {
+            if let Ok(text) = std::str::from_utf8(raw) {
+                let trimmed = text.trim();
+                if trimmed.starts_with('<') {
+                    if let Ok(extracted) =
+                        crate::claim_pairing::extract_claim_or_guardian_qr_payload(trimmed)
+                    {
+                        if let Ok(card) = crate::guardian_recovery::decode_guardian_share_input(
+                            extracted.as_bytes(),
+                        ) {
+                            return Ok((card, None));
+                        }
+                    }
+                }
+            }
+            Err(orig_err)
+        }
+    }
 }

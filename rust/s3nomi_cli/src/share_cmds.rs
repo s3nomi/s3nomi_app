@@ -156,7 +156,8 @@ pub fn cmd_share(
                 None => None,
             };
 
-            let mut cfg = ResolvedCliConfig::resolve(args, true, !*raw_ciphertext)?;
+            let mut cfg =
+                ResolvedCliConfig::resolve_with_state(args, Some(state), true, !*raw_ciphertext)?;
             let default_bucket =
                 (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
             let (bucket, key) = parse_s3_target(target, default_bucket)?;
@@ -174,7 +175,8 @@ pub fn cmd_share(
             }
 
             if *reupload_standalone {
-                let head = http_client.head_object(&bucket, &key)?;
+                let wire_key = session.encode_wire_object_key(key.clone(), Some(bucket.clone()))?;
+                let head = http_client.head_object(&bucket, &wire_key)?;
                 let needs_reupload = !head.is_standalone
                     || head.batch_offset != 0
                     || !rust_lib_s3nomi_app::s3_utils::is_committed_datamap(&head.data_map);
@@ -201,13 +203,8 @@ pub fn cmd_share(
                     }
                     if *raw_ciphertext {
                         let raw_bytes = bytes::Bytes::from(payload.get_data().to_vec());
-                        let _ = http_client.put_object_with_options(
-                            &bucket,
-                            &key,
-                            raw_bytes,
-                            true,
-                            true,
-                        )?;
+                        let _ = http_client
+                            .put_object_with_options(&bucket, &wire_key, raw_bytes, true, true)?;
                     } else {
                         let _ = session.upload_payload_with_options(
                             key.clone(),
@@ -271,16 +268,20 @@ pub fn cmd_share(
             Ok(())
         }
         ShareCommands::Ls { target } => {
-            let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+            let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, false)?;
             let default_bucket =
                 (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
             let (bucket, key_filter) = parse_share_ls_target(target.as_deref(), default_bucket)?;
             let http_client = cfg.build_http_client()?;
             let session = cfg.build_session(Some(&bucket))?;
+            if session.has_vault_key() {
+                let _ = session.derive_vault_key()?;
+            }
             session.select_bucket(bucket.clone());
             session.set_gateway_session_active(true);
 
-            let items = session.list_object_share_links(key_filter.clone(), Some(bucket.clone()))?;
+            let items =
+                session.list_object_share_links(key_filter.clone(), Some(bucket.clone()))?;
             emit_advisories_from_client(&http_client);
 
             let shares: Vec<ShareListEntryOutput> = items
@@ -327,9 +328,8 @@ pub fn cmd_share(
             Ok(())
         }
         ShareCommands::Revoke { share_id } => {
-            let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
-            let bucket_opt =
-                (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.clone());
+            let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, false)?;
+            let bucket_opt = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.clone());
             let http_client = cfg.build_http_client()?;
             let session = cfg.build_session(bucket_opt.as_deref())?;
             session.set_gateway_session_active(true);

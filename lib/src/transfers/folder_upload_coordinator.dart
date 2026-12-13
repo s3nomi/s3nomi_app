@@ -21,6 +21,16 @@ import 'explorer_transfer_controller.dart';
 import 'single_file_transfer_service.dart';
 import 'worker_batch_runner.dart';
 
+bool _resolveSessionEncryptedSivPaths(S3NomiSession session) {
+  if (session.isDisposed) return false;
+  try {
+    return session.getObjectPathEncryptionMode() ==
+        ObjectPathEncryptionMode.encryptedSiv;
+  } on NoSuchMethodError {
+    return false;
+  }
+}
+
 CommitVerificationDisposition? _tryParseWorkerCommitDisposition(Object? raw) {
   if (raw is! String || raw.isEmpty) return null;
   for (final candidate in CommitVerificationDisposition.values) {
@@ -780,6 +790,9 @@ class PosixIsolateUploadSource implements UploadFolderSource {
                         privacyProxyRead: ctx.session.privacyProxyRead(),
                         allowEnterpriseTlsRoots: ctx.session
                             .allowEnterpriseOsRoots(),
+                        encryptedSivPaths: _resolveSessionEncryptedSivPaths(
+                          ctx.session,
+                        ),
                       )
                     : null));
       if (poolRunner != null) {

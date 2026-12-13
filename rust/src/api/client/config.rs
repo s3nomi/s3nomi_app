@@ -545,6 +545,70 @@ impl From<crate::guardian_recovery::GuardianPathMode> for KeylessPathMode {
     }
 }
 
+/// Object path obfuscation mode for gateway & S3 wire object keys (`33.2.3`).
+///
+/// Defaults to [`ObjectPathEncryptionMode::EncryptedSiv`] for fresh app sessions and
+/// Keyless vaults so directory names and filenames never touch the untrusted gateway in plaintext.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectPathEncryptionMode {
+    #[default]
+    EncryptedSiv,
+    Cleartext,
+}
+
+impl From<crate::local_profile::ProfilePathMode> for ObjectPathEncryptionMode {
+    #[inline]
+    fn from(pm: crate::local_profile::ProfilePathMode) -> Self {
+        match pm {
+            crate::local_profile::ProfilePathMode::Siv => Self::EncryptedSiv,
+            crate::local_profile::ProfilePathMode::Cleartext => Self::Cleartext,
+        }
+    }
+}
+
+impl From<ObjectPathEncryptionMode> for crate::local_profile::ProfilePathMode {
+    #[inline]
+    fn from(mode: ObjectPathEncryptionMode) -> Self {
+        match mode {
+            ObjectPathEncryptionMode::EncryptedSiv => Self::Siv,
+            ObjectPathEncryptionMode::Cleartext => Self::Cleartext,
+        }
+    }
+}
+
+/// Non-secret pairing slot summary returned by `S3nomiSession::start_pairing_code_session` (`33.2.2`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartedPairingCodeInfo {
+    pub formatted_code: String,
+    pub slot_id: String,
+    pub expires_in_secs: u64,
+    pub site_origin: String,
+}
+
+/// Non-secret quorum progress when staging `S3G\x01` Family Guardian shares inside
+/// `S3nomiSession` `ZeroizeOnDrop` Rust RAM (`33.2`, `40.2`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct GuardianQuorumProgress {
+    /// Short uppercase 4-hex set fingerprint (e.g. `"A4F9"` from `hex::encode(&set_id[..2]).to_uppercase()`).
+    pub set_code: String,
+    pub collected_shares: u8,
+    pub required_threshold: u8,
+    pub total_shares: u8,
+    pub has_manifest_sidecar: bool,
+}
+
+/// Outcome returned when `S3nomiSession::poll_and_apply_pairing_code` receives a sealed pairing
+/// payload or `stage_guardian_share_or_unlock` stages/combines a Guardian share (`33.2.2`, `40.2.2`).
+///
+/// Secret `S3G\x01` share and manifest bytes stay strictly inside `S3nomiSession` `ZeroizeOnDrop`
+/// Rust memory and never cross FFI into Dart.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairingConsumeOutcome {
+    pub unlocked_profile: Option<UnlockedProfileSummary>,
+    pub guardian_quorum_progress: Option<GuardianQuorumProgress>,
+    pub reseal_profile_recommended: bool,
+}
+
 /// Non-secret summary returned after unlocking a vault via Recovery Kit, BIP-39, Guardian
 /// shares, or `.s3nomi-profile.v3` (`33.1`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

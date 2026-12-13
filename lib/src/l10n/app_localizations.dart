@@ -4208,6 +4208,210 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unlock with Guardian Shares'**
   String get unlockWithGuardianSharesButton;
+
+  /// Primary card title for the 3-way keyless vault onboarding and key rotation panel.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick Keyless Vault Setup & Key Rotation'**
+  String get keylessOnboardingCardTitle;
+
+  /// Subtitle explaining keyless vault claim, 12-character post-quantum pairing, and S3 key rotation options.
+  ///
+  /// In en, this message translates to:
+  /// **'Claim a new vault, pair this device with a 12-character post-quantum code, or apply a rotated S3 key without typing 6 manual fields.'**
+  String get keylessOnboardingCardSubtitle;
+
+  /// Tab label for onboarding or rotating credentials by scanning a pairing QR code.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan Pairing QR'**
+  String get onboardingOptionScanQrTitle;
+
+  /// Tab label for onboarding by importing a .s3nomi-kit file or pasting a setup token.
+  ///
+  /// In en, this message translates to:
+  /// **'Import .s3nomi-kit or Paste Token'**
+  String get onboardingOptionImportKitTitle;
+
+  /// Tab label for pairing a device using a 12-character SLOT4-SAS4-PIN4 relay code.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair via 12-Character Code'**
+  String get onboardingOptionPairCodeTitle;
+
+  /// Text field label for entering or scanning a s3nomi://claim/v1# URI payload.
+  ///
+  /// In en, this message translates to:
+  /// **'Claim QR Payload (s3nomi://claim/v1#...)'**
+  String get onboardingQrInputLabel;
+
+  /// Hint text inside the claim QR payload input field.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan or paste s3nomi://claim/v1#...'**
+  String get onboardingQrInputHint;
+
+  /// Button label to load a pairing QR code from an SVG or image file.
+  ///
+  /// In en, this message translates to:
+  /// **'Load QR SVG / File'**
+  String get onboardingPickQrFileButton;
+
+  /// Primary action button label to verify a claim QR payload and unlock the vault.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify & Unlock from QR'**
+  String get onboardingUnlockFromQrButton;
+
+  /// Button label to paste a setup token from the OS clipboard into RAM and immediately clear the clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste Setup Token & Clear Clipboard'**
+  String get pasteSetupTokenAndClearClipboardButton;
+
+  /// Confirmation banner text shown after a pasted setup token is scrubbed from the OS clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Setup token imported into RAM and cleared from the OS clipboard.'**
+  String get clipboardClearedAfterPasteNotice;
+
+  /// Text field label for configuring the HTTPS origin of the SLOT4-SAS4-PIN4 pairing relay.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing Relay Origin'**
+  String get pairingRelayOriginLabel;
+
+  /// Placeholder hint showing the default s3nomi.net pairing relay HTTPS origin.
+  ///
+  /// In en, this message translates to:
+  /// **'https://s3nomi.net'**
+  String get pairingRelayOriginHint;
+
+  /// Action button label to initialize a 12-character SLOT4-SAS4-PIN4 pairing code session.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate 12-Character Pairing Code'**
+  String get startPairingCodeButton;
+
+  /// Action button label to cancel an active 12-character pairing code session.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel Pairing Code'**
+  String get cancelPairingCodeButton;
+
+  /// Instructions telling the user where to enter the 12-character SLOT4-SAS4-PIN4 code before expiration while keeping local PIN4 private.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter this 12-character SLOT4-SAS4-PIN4 code on your s3nomi.net /welcome or Key Rotation screen within {seconds}s. Your local PIN4 never leaves this device.'**
+  String pairingCodeInstructions(int seconds);
+
+  /// Live countdown badge showing remaining seconds while waiting for the X-Wing hybrid pairing seal.
+  ///
+  /// In en, this message translates to:
+  /// **'Expires in {seconds}s — waiting for X-Wing hybrid seal…'**
+  String pairingCodeCountdownLabel(int seconds);
+
+  /// Action button label to immediately poll the pairing relay slot for a sealed response.
+  ///
+  /// In en, this message translates to:
+  /// **'Check Pairing Status Now'**
+  String get checkPairingCodeNowButton;
+
+  /// Label displaying the 3-word deterministic visual vault and binary build fingerprint.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault & Build Fingerprint: {words}'**
+  String visualVaultFingerprintLabel(String words);
+
+  /// Disclosure toggle title expanding or collapsing the manual S3 credentials and passphrase form.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced: Manual S3 & Passphrase Entry'**
+  String get advancedManualEntryToggleTitle;
+
+  /// Subtitle describing manual configuration of S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase manually.'**
+  String get advancedManualEntryToggleSubtitle;
+
+  /// Section heading for choosing between SIV encrypted object paths and cleartext S3 keys.
+  ///
+  /// In en, this message translates to:
+  /// **'Object Path & Filename Privacy Mode'**
+  String get objectPathEncryptionModeTitle;
+
+  /// Option label selecting deterministic prefix-preserving SIV encryption for S3 object paths and filenames.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypted Paths (Prefix-Preserving SIV — Default)'**
+  String get objectPathModeEncryptedSivLabel;
+
+  /// Explanation of prefix-preserving SIV path encryption preserving virtual folders and opaque-key enforcement.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypts folder and file names deterministically (base64url without extensions) while preserving virtual folders and --require-opaque-keys.'**
+  String get objectPathModeEncryptedSivSubtitle;
+
+  /// Option label selecting cleartext S3 object paths for interoperability with external S3 CLI tools.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleartext Paths (External S3 CLI Interop)'**
+  String get objectPathModeCleartextLabel;
+
+  /// Warning and explanation for cleartext object path mode regarding external AWS/rclone interoperability and PII/ePHI risks.
+  ///
+  /// In en, this message translates to:
+  /// **'Keeps S3 object keys readable by external AWS/rclone CLIs. Never place PII or ePHI in cleartext filenames.'**
+  String get objectPathModeCleartextSubtitle;
+
+  /// Prompt shown after S3 key rotation asking for the Local Unlock Passphrase to atomically re-seal .s3nomi-profile.v3.
+  ///
+  /// In en, this message translates to:
+  /// **'S3 credentials rotated while preserving your Vault Key. Enter your Local Unlock Passphrase to re-seal .s3nomi-profile.v3 atomically.'**
+  String get rotationAppliedResealPrompt;
+
+  /// Button label to atomically re-seal the local .s3nomi-profile.v3 file with the rotated S3 credentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-Seal Profile with Rotated Key'**
+  String get resealProfileAfterRotationButton;
+
+  /// Validation error shown when a pairing code does not match three 4-character groups.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid 12-character pairing code. Enter all three 4-character groups (e.g. K7M4-9R2W-T8X3).'**
+  String get errorPairingCodeInvalid;
+
+  /// Security error shown when pairing SAS/PIN verification or X-Wing AEAD unsealing fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing verification failed (SAS/PIN mismatch or tampered relay ciphertext). Cancel and generate a fresh 12-character code.'**
+  String get errorPairingSasMismatch;
+
+  /// Error shown when the 120-second pairing slot expired or was already consumed on the relay.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing code expired or was already consumed (120-second limit). Generate a new 12-character code.'**
+  String get errorPairingSlotExpired;
+
+  /// Button label requesting on-demand camera access to scan a pairing or recovery QR code locally in zeroizing memory.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan QR with Camera'**
+  String get scanOnboardingQrCameraButton;
+
+  /// Error guidance shown when on-demand camera permission for QR scanning is denied.
+  ///
+  /// In en, this message translates to:
+  /// **'Camera access was denied. Enable camera permission in system settings, or load a QR image/SVG file, paste a setup token, or pair via 12-character code.'**
+  String get errorCameraPermissionDenied;
+
+  /// Error guidance shown when no camera hardware or platform camera bridge is available for QR scanning.
+  ///
+  /// In en, this message translates to:
+  /// **'No camera is available on this device or browser policy blocks camera capture. Load a QR file, paste a setup token, or pair via 12-character code.'**
+  String get errorCameraUnavailable;
 }
 
 class _AppLocalizationsDelegate

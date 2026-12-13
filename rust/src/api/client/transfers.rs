@@ -5,8 +5,11 @@ use super::metrics::ObjectMetadata;
 use super::session::S3nomiSession;
 use crate::api::payload::S3nomiPayload;
 use crate::errors::S3nomiError;
+use crate::local_profile::ProfilePathMode;
+#[cfg(test)]
+use crate::transfer_engine::write_downloaded_payload_to_path as engine_write_payload;
 use crate::transfer_engine::{
-    for_each_gateway_object_page_from_credentials, hydrate_prefix_coordinates_for_session,
+    for_each_gateway_object_page_from_credentials_with_siv, hydrate_prefix_coordinates_for_session,
     session_apply_datamap_updates, session_begin_streaming_download,
     session_begin_streaming_download_mode, session_begin_streaming_upload,
     session_begin_streaming_upload_with_options, session_create_folder, session_delete_folder,
@@ -21,8 +24,8 @@ use crate::transfer_engine::{
     session_upload_payload_with_options, session_upload_streaming_chunk, StreamingDownloadCore,
     StreamingUploadCore,
 };
-#[cfg(test)]
-use crate::transfer_engine::write_downloaded_payload_to_path as engine_write_payload;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use zeroize::Zeroize;
 
 #[cfg(test)]
@@ -31,6 +34,10 @@ pub(crate) use crate::fs_security::validate_windows_normal_component;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[allow(unused_imports)]
 pub(crate) use crate::fs_security::verify_path_no_symlinks as verify_no_symlink_components;
+
+/// Shared map capturing mixed-bucket external cleartext wire keys and clearing stale
+/// overrides for `(bucket, logical_key)` during paged S3 listings (`33.2.3`).
+pub(crate) type WireKeyOverrideMap = Arc<Mutex<HashMap<(String, String), Option<String>>>>;
 
 /// Owned connection details for streaming a bucket listing without borrowing the session.
 /// Marked `#[frb(opaque)]` so `secret_key` remains strictly in Rust memory and is never
@@ -42,6 +49,9 @@ pub struct GatewayListSource {
     pub(crate) access_key: String,
     pub(crate) secret_key: String,
     pub(crate) bucket: String,
+    pub(crate) path_mode: ProfilePathMode,
+    pub(crate) master_key: Option<[u8; 32]>,
+    pub(crate) cleartext_wire_overrides: WireKeyOverrideMap,
     /// `32.14`: set by `stream_gateway_objects` when HTTP pagination halted at
     /// `MAX_ACTIVE_BUCKET_OBJECTS`; shared with every `with_bucket` clone so the
     /// Dart caller can mark the session catalog partial before `finishObjectSync`.
@@ -54,6 +64,11 @@ impl zeroize::Zeroize for GatewayListSource {
         self.access_key.zeroize();
         self.secret_key.zeroize();
         self.bucket.zeroize();
+        if let Some(mk) = self.master_key.as_mut() {
+            mk.zeroize();
+        }
+        self.master_key = None;
+        self.path_mode = ProfilePathMode::Cleartext;
     }
 }
 
@@ -76,6 +91,30 @@ impl GatewayListSource {
             access_key,
             secret_key,
             bucket,
+            path_mode: ProfilePathMode::Cleartext,
+            master_key: None,
+            cleartext_wire_overrides: Arc::new(Mutex::new(HashMap::new())),
+            listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn new_with_siv(
+        endpoint: String,
+        access_key: String,
+        secret_key: String,
+        bucket: String,
+        path_mode: ProfilePathMode,
+        master_key: Option<[u8; 32]>,
+        cleartext_wire_overrides: WireKeyOverrideMap,
+    ) -> Self {
+        Self {
+            endpoint,
+            access_key,
+            secret_key,
+            bucket,
+            path_mode,
+            master_key,
+            cleartext_wire_overrides,
             listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -92,6 +131,9 @@ impl GatewayListSource {
             access_key: self.access_key.clone(),
             secret_key: self.secret_key.clone(),
             bucket,
+            path_mode: self.path_mode,
+            master_key: self.master_key,
+            cleartext_wire_overrides: Arc::clone(&self.cleartext_wire_overrides),
             listing_capped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -130,6 +172,8 @@ impl std::fmt::Debug for GatewayListSource {
             .field("access_key", &self.access_key)
             .field("secret_key", &"***REDACTED***")
             .field("bucket", &self.bucket)
+            .field("path_mode", &self.path_mode)
+            .field("has_master_key", &self.master_key.is_some())
             .finish()
     }
 }
@@ -180,19 +224,33 @@ where
 pub(super) fn for_each_gateway_object_page_with_prefix<F>(
     source: &GatewayListSource,
     prefix: Option<&str>,
-    on_page: F,
+    mut on_page: F,
 ) -> Result<(), S3nomiError>
 where
     F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
     source.set_listing_capped(false);
-    let capped = for_each_gateway_object_page_from_credentials(
+    let target_bucket = source.bucket.trim().to_string();
+    let capped = for_each_gateway_object_page_from_credentials_with_siv(
         &source.endpoint,
         &source.access_key,
         &source.secret_key,
         &source.bucket,
         prefix,
-        on_page,
+        source.path_mode,
+        source.master_key.as_ref(),
+        |metas, wire_overrides| {
+            if !wire_overrides.is_empty() && !target_bucket.is_empty() {
+                let mut guard = source
+                    .cleartext_wire_overrides
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (logical_key, raw_override) in wire_overrides {
+                    guard.insert((target_bucket.clone(), logical_key), raw_override);
+                }
+            }
+            on_page(metas)
+        },
     )?;
     if capped {
         source.set_listing_capped(true);

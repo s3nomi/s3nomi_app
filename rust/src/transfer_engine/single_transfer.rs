@@ -1,14 +1,21 @@
+#[cfg(not(target_arch = "wasm32"))]
+use super::context::prepare_download_target_for_mode_preflight;
 use super::context::{
     commit_uploaded_object_metadata, diagnose_object_decryption_error,
     ensure_session_bucket_vault_verified_for_write, prepare_upload_target,
-    validate_download_target_path_syntax, validate_single_file_download_key, MultipartAbortGuard,
-    PreparedDownloadTarget, PreparedUploadTarget,
+    session_master_key_if_siv_needed, validate_download_target_path_syntax,
+    validate_single_file_download_key, MultipartAbortGuard, PreparedDownloadTarget,
+    PreparedUploadTarget,
 };
 use super::oob_router::{
-    download_raw_gateway_object_to_payload, resolve_read_route_for_session, ObjectReadRoutePlan,
+    download_raw_gateway_object_to_payload_with_wire_key, resolve_read_route_for_session,
+    ObjectReadRoutePlan,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use super::oob_router::{stream_raw_gateway_to_downloads_dir, stream_raw_gateway_to_resolved_path};
+use super::oob_router::{
+    stream_raw_gateway_to_downloads_dir_with_wire_key,
+    stream_raw_gateway_to_resolved_path_with_wire_key,
+};
 use super::vault_epoch::{
     maybe_advance_session_bucket_vault_epoch, record_session_commit_verification_disposition,
     verify_committed_datamap_spot_check, verify_object_s3n_bind_header, ObjectBindCheckContext,
@@ -69,10 +76,11 @@ fn make_oob_header_bind_verifier(
     endpoint: String,
     tenant: String,
     target_bucket: String,
-    clean_key: String,
+    wire_key: String,
     master_key: Zeroizing<[u8; 32]>,
     is_recovery_only: bool,
     catalog_s3n_bind: Option<String>,
+    recovery_alt_bind_key: Option<String>,
 ) -> crate::oob_read::OobHeaderBindVerifier {
     Arc::new(move |hdr32: &[u8; ENVELOPE_HEADER_LEN]| {
         verify_object_s3n_bind_header(
@@ -81,11 +89,12 @@ fn make_oob_header_bind_verifier(
                 endpoint: &endpoint,
                 tenant: &tenant,
                 target_bucket: &target_bucket,
-                clean_key: &clean_key,
+                clean_key: &wire_key,
                 master_key: &master_key,
                 is_recovery_only,
                 catalog_s3n_bind: catalog_s3n_bind.as_deref(),
                 inline_s3n_bind: None,
+                recovery_alt_bind_key: recovery_alt_bind_key.as_deref(),
             },
             hdr32,
         )
@@ -242,7 +251,7 @@ fn finish_prepared_upload(
     let (payload_len, mut res) = upload_encrypted_envelope_with_options_and_bind(
         &target.http_client,
         &target.target_bucket,
-        &target.clean_key,
+        &target.wire_key,
         encrypted_bytes,
         is_sync,
         standalone,
@@ -298,6 +307,7 @@ fn finalize_session_upload_result(
         session,
         &target.target_bucket,
         target.clean_key.clone(),
+        &target.wire_key,
         payload_len,
         res,
     );
@@ -323,6 +333,11 @@ pub fn session_upload_payload_with_options(
     standalone: bool,
     bucket: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
+    {
+        let inner = session.read_inner();
+        inner.oob_state.ensure_not_recovery_only("Object upload")?;
+    }
+    let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
     let target = {
         let inner = session.read_inner();
         inner.oob_state.ensure_not_recovery_only("Object upload")?;
@@ -352,26 +367,24 @@ pub fn session_upload_payload_with_options(
         }
         dst.extend_from_slice(src);
         let bytes = bytes::Bytes::from(dst);
-        let bind = session
-            .derive_vault_key()
-            .ok()
-            .map(Zeroizing::new)
-            .and_then(|k| {
-                derive_v3_bind_tag_if_applicable(
-                    &k,
-                    &target.target_bucket,
-                    &target.clean_key,
-                    &bytes,
-                )
-            });
+        let key_for_bind = match prewarmed_siv_key {
+            Some(k) => Some(k),
+            None => session.derive_vault_key().ok().map(Zeroizing::new),
+        };
+        let bind = key_for_bind.and_then(|k| {
+            derive_v3_bind_tag_if_applicable(&k, &target.target_bucket, &target.wire_key, &bytes)
+        });
         (bytes, bind)
     } else {
-        let derived_key = Zeroizing::new(session.derive_vault_key()?);
+        let derived_key = match prewarmed_siv_key {
+            Some(k) => k,
+            None => Zeroizing::new(session.derive_vault_key()?),
+        };
         let bytes = payload.to_envelope_bytes_with_key(*derived_key)?;
         let bind = derive_v3_bind_tag_if_applicable(
             &derived_key,
             &target.target_bucket,
-            &target.clean_key,
+            &target.wire_key,
             &bytes,
         );
         (bytes, bind)
@@ -406,6 +419,11 @@ pub fn session_upload_object_with_options(
 ) -> Result<ObjectMetadata, S3nomiError> {
     let (target, encrypted, s3n_bind_hex) = {
         let raw = Zeroizing::new(raw_bytes);
+        {
+            let inner = session.read_inner();
+            inner.oob_state.ensure_not_recovery_only("Object upload")?;
+        }
+        let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
         let target = {
             let inner = session.read_inner();
             inner.oob_state.ensure_not_recovery_only("Object upload")?;
@@ -416,12 +434,15 @@ pub fn session_upload_object_with_options(
             drop(raw);
             (bytes::Bytes::new(), None)
         } else {
-            let derived_key = Zeroizing::new(session.derive_vault_key()?);
+            let derived_key = match prewarmed_siv_key {
+                Some(k) => k,
+                None => Zeroizing::new(session.derive_vault_key()?),
+            };
             let sealed = seal_raw_object_bytes(raw, *derived_key)?;
             let b = derive_v3_bind_tag_if_applicable(
                 &derived_key,
                 &target.target_bucket,
-                &target.clean_key,
+                &target.wire_key,
                 &sealed,
             );
             (sealed, b)
@@ -456,6 +477,11 @@ pub fn session_upload_file_from_path_with_options(
     standalone: bool,
     bucket: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
+    {
+        let inner = session.read_inner();
+        inner.oob_state.ensure_not_recovery_only("File upload")?;
+    }
+    let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
     let target = {
         let inner = session.read_inner();
         inner.oob_state.ensure_not_recovery_only("File upload")?;
@@ -469,12 +495,15 @@ pub fn session_upload_file_from_path_with_options(
     #[cfg(target_arch = "wasm32")]
     {
         let payload = S3nomiPayload::from_file(file_path)?;
-        let derived_key = Zeroizing::new(session.derive_vault_key()?);
+        let derived_key = match prewarmed_siv_key {
+            Some(k) => k,
+            None => Zeroizing::new(session.derive_vault_key()?),
+        };
         let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
         let bind = derive_v3_bind_tag_if_applicable(
             &derived_key,
             &target.target_bucket,
-            &target.clean_key,
+            &target.wire_key,
             &encrypted_bytes,
         );
         return finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone, bind);
@@ -488,14 +517,17 @@ pub fn session_upload_file_from_path_with_options(
             file_path,
             MAX_STREAM_UPLOAD_BYTES,
         )?;
-        let derived_key = Zeroizing::new(session.derive_vault_key()?);
+        let derived_key = match prewarmed_siv_key {
+            Some(k) => k,
+            None => Zeroizing::new(session.derive_vault_key()?),
+        };
         if let Some(encrypted_bytes) =
             try_seal_small_file_single_chunk(&mut file, file_path, file_len, *derived_key)?
         {
             let bind = derive_v3_bind_tag_if_applicable(
                 &derived_key,
                 &target.target_bucket,
-                &target.clean_key,
+                &target.wire_key,
                 &encrypted_bytes,
             );
             return finish_prepared_upload(
@@ -514,7 +546,7 @@ pub fn session_upload_file_from_path_with_options(
             file_path,
             &target.http_client,
             &target.target_bucket,
-            &target.clean_key,
+            &target.wire_key,
             *derived_key,
             is_sync,
             standalone,
@@ -837,11 +869,41 @@ pub fn execute_download_to_path<K>(
 where
     K: FnOnce() -> Result<[u8; 32], S3nomiError>,
 {
+    execute_download_to_path_with_wire_key(
+        target,
+        &target.clean_key,
+        effective_tenant,
+        trimmed_target,
+        overwrite,
+        None,
+        derive_key,
+    )
+}
+
+pub(crate) fn execute_download_to_path_with_wire_key<K>(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
+    effective_tenant: &str,
+    trimmed_target: &str,
+    overwrite: bool,
+    recovery_alt_bind_key: Option<&str>,
+    derive_key: K,
+) -> Result<String, S3nomiError>
+where
+    K: FnOnce() -> Result<[u8; 32], S3nomiError>,
+{
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = recovery_alt_bind_key;
         ensure_download_fits_in_memory(target.expected_size)?;
         let derived_key = Zeroizing::new(derive_key()?);
-        let payload = download_object_to_memory_payload(target, effective_tenant, *derived_key)?;
+        let payload = download_object_to_memory_payload_with_wire_key(
+            target,
+            wire_key,
+            effective_tenant,
+            *derived_key,
+            None,
+        )?;
         return write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite);
     }
 
@@ -850,13 +912,15 @@ where
         let resolved_target =
             crate::fs_security::validate_and_prepare_download_target(trimmed_target, overwrite)?;
         let derived_key = Zeroizing::new(derive_key()?);
-        stream_download_to_resolved_path(
+        stream_download_to_resolved_path_with_wire_key(
             target,
+            wire_key,
             effective_tenant,
             *derived_key,
             std::path::Path::new(trimmed_target),
             &resolved_target,
             overwrite,
+            recovery_alt_bind_key,
         )
     }
 }
@@ -890,7 +954,7 @@ pub fn session_download_object_to_path_mode(
         // disconnected so unauthenticated calls keep returning auth/not-found before touching FS.
         let inner = session.read_inner();
         if !inner.oob_state.is_recovery_only() {
-            let _ = super::context::prepare_download_target_for_mode(
+            let _ = prepare_download_target_for_mode_preflight(
                 &inner.vault_auth,
                 &inner.catalog,
                 key,
@@ -908,15 +972,21 @@ pub fn session_download_object_to_path_mode(
     match route {
         ObjectReadRoutePlan::HttpGatewayFallback {
             target,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             expected_etag,
         } => {
             if raw_ciphertext {
                 #[cfg(target_arch = "wasm32")]
                 {
+                    let _ = recovery_alt_bind_key;
                     ensure_download_fits_in_memory(target.expected_size)?;
-                    let payload =
-                        download_raw_gateway_object_to_payload(&target, expected_etag.as_deref())?;
+                    let payload = download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        expected_etag.as_deref(),
+                    )?;
                     return write_downloaded_payload_to_path(
                         payload.get_data(),
                         trimmed_target,
@@ -925,8 +995,10 @@ pub fn session_download_object_to_path_mode(
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    return stream_raw_gateway_to_resolved_path(
+                    let _ = recovery_alt_bind_key;
+                    return stream_raw_gateway_to_resolved_path_with_wire_key(
                         &target,
+                        &wire_key,
                         expected_etag.as_deref(),
                         std::path::Path::new(trimmed_target),
                         &prevalidated_target,
@@ -937,30 +1009,36 @@ pub fn session_download_object_to_path_mode(
 
             #[cfg(target_arch = "wasm32")]
             {
-                return execute_download_to_path(
+                return execute_download_to_path_with_wire_key(
                     &target,
+                    &wire_key,
                     &effective_tenant,
                     trimmed_target,
                     overwrite,
+                    recovery_alt_bind_key.as_deref(),
                     || session.derive_vault_key(),
                 );
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let derived_key = Zeroizing::new(session.derive_vault_key()?);
-                stream_download_to_resolved_path(
+                stream_download_to_resolved_path_with_wire_key(
                     &target,
+                    &wire_key,
                     &effective_tenant,
                     *derived_key,
                     std::path::Path::new(trimmed_target),
                     &prevalidated_target,
                     overwrite,
+                    recovery_alt_bind_key.as_deref(),
                 )
             }
         }
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             coords,
             custom_seeds,
@@ -991,10 +1069,11 @@ pub fn session_download_object_to_path_mode(
                         endpoint_hint.unwrap_or("").to_string(),
                         effective_tenant.clone(),
                         target_bucket.clone(),
-                        clean_key.clone(),
+                        wire_key.clone(),
                         k.clone(),
                         is_recovery_only,
                         coords.s3n_bind.clone(),
+                        recovery_alt_bind_key.clone(),
                     )
                 });
 
@@ -1024,8 +1103,9 @@ pub fn session_download_object_to_path_mode(
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {
-                                stream_raw_gateway_to_resolved_path(
+                                stream_raw_gateway_to_resolved_path_with_wire_key(
                                     &target,
+                                    &wire_key,
                                     coords.etag.as_deref(),
                                     std::path::Path::new(trimmed_target),
                                     &prevalidated_target,
@@ -1037,13 +1117,15 @@ pub fn session_download_object_to_path_mode(
                                         "Vault passphrase is required for zero-knowledge encryption/decryption",
                                     )
                                 })?;
-                                stream_download_to_resolved_path(
+                                stream_download_to_resolved_path_with_wire_key(
                                     &target,
+                                    &wire_key,
                                     &effective_tenant,
                                     *key_guard,
                                     std::path::Path::new(trimmed_target),
                                     &prevalidated_target,
                                     overwrite,
+                                    recovery_alt_bind_key.as_deref(),
                                 )
                             }
                         } else {
@@ -1088,16 +1170,22 @@ pub fn session_download_object_to_path_mode(
                 };
                 telemetry.record_gateway_udp_blocked_fallback();
                 if raw_ciphertext {
+                    let _ = recovery_alt_bind_key;
                     ensure_download_fits_in_memory(target.expected_size)?;
-                    let payload =
-                        download_raw_gateway_object_to_payload(&target, coords.etag.as_deref())?;
+                    let payload = download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        coords.etag.as_deref(),
+                    )?;
                     write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite)
                 } else {
-                    execute_download_to_path(
+                    execute_download_to_path_with_wire_key(
                         &target,
+                        &wire_key,
                         &effective_tenant,
                         trimmed_target,
                         overwrite,
+                        recovery_alt_bind_key.as_deref(),
                         || session.derive_vault_key(),
                     )
                 }
@@ -1117,12 +1205,40 @@ pub fn execute_download_to_downloads_folder<K>(
 where
     K: FnOnce() -> Result<[u8; 32], S3nomiError>,
 {
+    execute_download_to_downloads_folder_with_wire_key(
+        target,
+        &target.clean_key,
+        effective_tenant,
+        dl_dir,
+        None,
+        derive_key,
+    )
+}
+
+pub(crate) fn execute_download_to_downloads_folder_with_wire_key<K>(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
+    effective_tenant: &str,
+    dl_dir: &str,
+    recovery_alt_bind_key: Option<&str>,
+    derive_key: K,
+) -> Result<String, S3nomiError>
+where
+    K: FnOnce() -> Result<[u8; 32], S3nomiError>,
+{
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = recovery_alt_bind_key;
         ensure_download_fits_in_memory(target.expected_size)?;
         let derived_key = Zeroizing::new(derive_key()?);
         let sanitized = sanitize_download_filename(&target.clean_key);
-        let payload = download_object_to_memory_payload(target, effective_tenant, *derived_key)?;
+        let payload = download_object_to_memory_payload_with_wire_key(
+            target,
+            wire_key,
+            effective_tenant,
+            *derived_key,
+            None,
+        )?;
         let candidate = std::path::Path::new(dl_dir).join(&sanitized);
         return write_downloaded_payload_to_path(
             payload.get_data(),
@@ -1134,7 +1250,14 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     {
         let derived_key = Zeroizing::new(derive_key()?);
-        stream_download_to_downloads_dir(target, effective_tenant, *derived_key, dl_dir)
+        stream_download_to_downloads_dir_with_wire_key(
+            target,
+            wire_key,
+            effective_tenant,
+            *derived_key,
+            dl_dir,
+            recovery_alt_bind_key,
+        )
     }
 }
 
@@ -1159,7 +1282,7 @@ pub fn session_download_object_to_downloads_folder_mode(
     {
         let inner = session.read_inner();
         if !inner.oob_state.is_recovery_only() {
-            let _ = super::context::prepare_download_target_for_mode(
+            let _ = prepare_download_target_for_mode_preflight(
                 &inner.vault_auth,
                 &inner.catalog,
                 key,
@@ -1183,16 +1306,22 @@ pub fn session_download_object_to_downloads_folder_mode(
     match route {
         ObjectReadRoutePlan::HttpGatewayFallback {
             target,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             expected_etag,
         } => {
             if raw_ciphertext {
                 #[cfg(target_arch = "wasm32")]
                 {
+                    let _ = recovery_alt_bind_key;
                     ensure_download_fits_in_memory(target.expected_size)?;
                     let sanitized = sanitize_download_filename(&target.clean_key);
-                    let payload =
-                        download_raw_gateway_object_to_payload(&target, expected_etag.as_deref())?;
+                    let payload = download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        expected_etag.as_deref(),
+                    )?;
                     let candidate = std::path::Path::new(&dl_dir).join(&sanitized);
                     return write_downloaded_payload_to_path(
                         payload.get_data(),
@@ -1202,21 +1331,30 @@ pub fn session_download_object_to_downloads_folder_mode(
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    return stream_raw_gateway_to_downloads_dir(
+                    let _ = recovery_alt_bind_key;
+                    return stream_raw_gateway_to_downloads_dir_with_wire_key(
                         &target,
+                        &wire_key,
                         expected_etag.as_deref(),
                         &dl_dir,
                     );
                 }
             }
 
-            execute_download_to_downloads_folder(&target, &effective_tenant, &dl_dir, || {
-                session.derive_vault_key()
-            })
+            execute_download_to_downloads_folder_with_wire_key(
+                &target,
+                &wire_key,
+                &effective_tenant,
+                &dl_dir,
+                recovery_alt_bind_key.as_deref(),
+                || session.derive_vault_key(),
+            )
         }
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             coords,
             custom_seeds,
@@ -1247,10 +1385,11 @@ pub fn session_download_object_to_downloads_folder_mode(
                         endpoint_hint.unwrap_or("").to_string(),
                         effective_tenant.clone(),
                         target_bucket.clone(),
-                        clean_key.clone(),
+                        wire_key.clone(),
                         k.clone(),
                         is_recovery_only,
                         coords.s3n_bind.clone(),
+                        recovery_alt_bind_key.clone(),
                     )
                 });
 
@@ -1282,8 +1421,9 @@ pub fn session_download_object_to_downloads_folder_mode(
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {
-                                stream_raw_gateway_to_downloads_dir(
+                                stream_raw_gateway_to_downloads_dir_with_wire_key(
                                     &target,
+                                    &wire_key,
                                     coords.etag.as_deref(),
                                     &dl_dir,
                                 )
@@ -1293,11 +1433,13 @@ pub fn session_download_object_to_downloads_folder_mode(
                                         "Vault passphrase is required for zero-knowledge encryption/decryption",
                                     )
                                 })?;
-                                stream_download_to_downloads_dir(
+                                stream_download_to_downloads_dir_with_wire_key(
                                     &target,
+                                    &wire_key,
                                     &effective_tenant,
                                     *key_guard,
                                     &dl_dir,
+                                    recovery_alt_bind_key.as_deref(),
                                 )
                             }
                         } else {
@@ -1342,10 +1484,14 @@ pub fn session_download_object_to_downloads_folder_mode(
                 };
                 telemetry.record_gateway_udp_blocked_fallback();
                 if raw_ciphertext {
+                    let _ = recovery_alt_bind_key;
                     ensure_download_fits_in_memory(target.expected_size)?;
                     let sanitized = sanitize_download_filename(&target.clean_key);
-                    let payload =
-                        download_raw_gateway_object_to_payload(&target, coords.etag.as_deref())?;
+                    let payload = download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        coords.etag.as_deref(),
+                    )?;
                     let candidate = std::path::Path::new(&dl_dir).join(&sanitized);
                     write_downloaded_payload_to_path(
                         payload.get_data(),
@@ -1353,10 +1499,12 @@ pub fn session_download_object_to_downloads_folder_mode(
                         false,
                     )
                 } else {
-                    execute_download_to_downloads_folder(
+                    execute_download_to_downloads_folder_with_wire_key(
                         &target,
+                        &wire_key,
                         &effective_tenant,
                         &dl_dir,
+                        recovery_alt_bind_key.as_deref(),
                         || session.derive_vault_key(),
                     )
                 }
@@ -1371,10 +1519,34 @@ pub fn session_download_object_to_downloads_folder_mode(
 pub fn stream_download_to_resolved_path(
     target: &PreparedDownloadTarget,
     effective_tenant: &str,
+    derived_key: [u8; 32],
+    original_file_path: &std::path::Path,
+    resolved_target: &std::path::Path,
+    overwrite: bool,
+) -> Result<String, S3nomiError> {
+    stream_download_to_resolved_path_with_wire_key(
+        target,
+        &target.clean_key,
+        effective_tenant,
+        derived_key,
+        original_file_path,
+        resolved_target,
+        overwrite,
+        None,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stream_download_to_resolved_path_with_wire_key(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
+    effective_tenant: &str,
     mut derived_key: [u8; 32],
     original_file_path: &std::path::Path,
     resolved_target: &std::path::Path,
     overwrite: bool,
+    recovery_alt_bind_key: Option<&str>,
 ) -> Result<String, S3nomiError> {
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
@@ -1390,7 +1562,7 @@ pub fn stream_download_to_resolved_path(
         .http_client
         .stream_v3_object_to_file_verified(
             &target.target_bucket,
-            &target.clean_key,
+            wire_key,
             target.expected_size,
             *key_guard,
             part_file.file_mut()?,
@@ -1401,11 +1573,12 @@ pub fn stream_download_to_resolved_path(
                         endpoint: &target.http_client.endpoint,
                         tenant: effective_tenant,
                         target_bucket: &target.target_bucket,
-                        clean_key: &target.clean_key,
+                        clean_key: wire_key,
                         master_key: &key_guard,
                         is_recovery_only: false,
                         catalog_s3n_bind: None,
                         inline_s3n_bind: resp_bind,
+                        recovery_alt_bind_key,
                     },
                     hdr32,
                 )
@@ -1443,8 +1616,27 @@ pub fn stream_download_to_resolved_path(
 pub fn stream_download_to_downloads_dir(
     target: &PreparedDownloadTarget,
     effective_tenant: &str,
+    derived_key: [u8; 32],
+    dl_dir: &str,
+) -> Result<String, S3nomiError> {
+    stream_download_to_downloads_dir_with_wire_key(
+        target,
+        &target.clean_key,
+        effective_tenant,
+        derived_key,
+        dl_dir,
+        None,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stream_download_to_downloads_dir_with_wire_key(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
+    effective_tenant: &str,
     mut derived_key: [u8; 32],
     dl_dir: &str,
+    recovery_alt_bind_key: Option<&str>,
 ) -> Result<String, S3nomiError> {
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
@@ -1479,7 +1671,7 @@ pub fn stream_download_to_downloads_dir(
         .http_client
         .stream_v3_object_to_file_verified(
             &target.target_bucket,
-            &target.clean_key,
+            wire_key,
             target.expected_size,
             *key_guard,
             part_file.file_mut()?,
@@ -1490,11 +1682,12 @@ pub fn stream_download_to_downloads_dir(
                         endpoint: &target.http_client.endpoint,
                         tenant: effective_tenant,
                         target_bucket: &target.target_bucket,
-                        clean_key: &target.clean_key,
+                        clean_key: wire_key,
                         master_key: &key_guard,
                         is_recovery_only: false,
                         catalog_s3n_bind: None,
                         inline_s3n_bind: resp_bind,
+                        recovery_alt_bind_key,
                     },
                     hdr32,
                 )
@@ -1569,7 +1762,23 @@ pub fn ensure_download_fits_in_memory(wire_size: u64) -> Result<(), S3nomiError>
 pub fn download_object_to_memory_payload(
     target: &PreparedDownloadTarget,
     effective_tenant: &str,
+    derived_key: [u8; 32],
+) -> Result<S3nomiPayload, S3nomiError> {
+    download_object_to_memory_payload_with_wire_key(
+        target,
+        &target.clean_key,
+        effective_tenant,
+        derived_key,
+        None,
+    )
+}
+
+pub(crate) fn download_object_to_memory_payload_with_wire_key(
+    target: &PreparedDownloadTarget,
+    wire_key: &str,
+    effective_tenant: &str,
     mut derived_key: [u8; 32],
+    recovery_alt_bind_key: Option<&str>,
 ) -> Result<S3nomiPayload, S3nomiError> {
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
@@ -1577,7 +1786,7 @@ pub fn download_object_to_memory_payload(
     let (enc_bytes, _etag, resp_s3n_bind) =
         target.http_client.get_object_with_metadata_and_size_hint(
             &target.target_bucket,
-            &target.clean_key,
+            wire_key,
             target.expected_size,
         )?;
     ensure_download_fits_in_memory(enc_bytes.len() as u64)?;
@@ -1598,11 +1807,12 @@ pub fn download_object_to_memory_payload(
                 endpoint: &target.http_client.endpoint,
                 tenant: effective_tenant,
                 target_bucket: &target.target_bucket,
-                clean_key: &target.clean_key,
+                clean_key: wire_key,
                 master_key: &key_guard,
                 is_recovery_only: false,
                 catalog_s3n_bind: None,
                 inline_s3n_bind: resp_s3n_bind.as_deref(),
+                recovery_alt_bind_key,
             },
             &hdr32,
         )?;
@@ -1642,20 +1852,35 @@ pub fn session_download_object_to_payload_mode(
     match route {
         ObjectReadRoutePlan::HttpGatewayFallback {
             target,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             expected_etag,
         } => {
             ensure_download_fits_in_memory(target.expected_size)?;
             if raw_ciphertext {
-                download_raw_gateway_object_to_payload(&target, expected_etag.as_deref())
+                let _ = recovery_alt_bind_key;
+                download_raw_gateway_object_to_payload_with_wire_key(
+                    &target,
+                    &wire_key,
+                    expected_etag.as_deref(),
+                )
             } else {
                 let derived_key = Zeroizing::new(session.derive_vault_key()?);
-                download_object_to_memory_payload(&target, &effective_tenant, *derived_key)
+                download_object_to_memory_payload_with_wire_key(
+                    &target,
+                    &wire_key,
+                    &effective_tenant,
+                    *derived_key,
+                    recovery_alt_bind_key.as_deref(),
+                )
             }
         }
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             coords,
             custom_seeds,
@@ -1697,10 +1922,11 @@ pub fn session_download_object_to_payload_mode(
                         endpoint_hint.unwrap_or("").to_string(),
                         effective_tenant.clone(),
                         target_bucket.clone(),
-                        clean_key.clone(),
+                        wire_key.clone(),
                         k.clone(),
                         is_recovery_only,
                         coords.s3n_bind.clone(),
+                        recovery_alt_bind_key.clone(),
                     )
                 });
 
@@ -1735,8 +1961,9 @@ pub fn session_download_object_to_payload_mode(
                             telemetry.record_gateway_udp_blocked_fallback();
                             ensure_download_fits_in_memory(target.expected_size)?;
                             if raw_ciphertext {
-                                download_raw_gateway_object_to_payload(
+                                download_raw_gateway_object_to_payload_with_wire_key(
                                     &target,
+                                    &wire_key,
                                     coords.etag.as_deref(),
                                 )
                             } else {
@@ -1745,10 +1972,12 @@ pub fn session_download_object_to_payload_mode(
                                         "Vault passphrase is required for zero-knowledge encryption/decryption",
                                     )
                                 })?;
-                                download_object_to_memory_payload(
+                                download_object_to_memory_payload_with_wire_key(
                                     &target,
+                                    &wire_key,
                                     &effective_tenant,
                                     *key_guard,
+                                    recovery_alt_bind_key.as_deref(),
                                 )
                             }
                         } else {
@@ -1795,10 +2024,21 @@ pub fn session_download_object_to_payload_mode(
                 telemetry.record_gateway_udp_blocked_fallback();
                 ensure_download_fits_in_memory(target.expected_size)?;
                 if raw_ciphertext {
-                    download_raw_gateway_object_to_payload(&target, coords.etag.as_deref())
+                    let _ = recovery_alt_bind_key;
+                    download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        coords.etag.as_deref(),
+                    )
                 } else {
                     let derived_key = Zeroizing::new(session.derive_vault_key()?);
-                    download_object_to_memory_payload(&target, &effective_tenant, *derived_key)
+                    download_object_to_memory_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        &effective_tenant,
+                        *derived_key,
+                        recovery_alt_bind_key.as_deref(),
+                    )
                 }
             }
         }
@@ -1811,19 +2051,34 @@ pub fn download_first_chunk_preview(
     target_bucket: &str,
     trimmed_key: &str,
     effective_tenant: &str,
+    derived_key: [u8; 32],
+) -> Result<S3nomiPayload, S3nomiError> {
+    download_first_chunk_preview_with_wire_key(
+        http_client,
+        target_bucket,
+        trimmed_key,
+        trimmed_key,
+        effective_tenant,
+        derived_key,
+        None,
+    )
+}
+
+fn download_first_chunk_preview_with_wire_key(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    trimmed_key: &str,
+    wire_key: &str,
+    effective_tenant: &str,
     mut derived_key: [u8; 32],
+    recovery_alt_bind_key: Option<&str>,
 ) -> Result<S3nomiPayload, S3nomiError> {
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
 
     let end_inclusive = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-    let (range_res, resp_s3n_bind) = http_client.get_object_range_with_bind(
-        target_bucket,
-        trimmed_key,
-        0,
-        end_inclusive,
-        None,
-    )?;
+    let (range_res, resp_s3n_bind) =
+        http_client.get_object_range_with_bind(target_bucket, wire_key, 0, end_inclusive, None)?;
     if !range_res.bytes.is_empty()
         && (range_res.bytes.len() < ENVELOPE_MAGIC_V3.len()
             || range_res.bytes[..ENVELOPE_MAGIC_V3.len()] != ENVELOPE_MAGIC_V3)
@@ -1843,11 +2098,12 @@ pub fn download_first_chunk_preview(
                 endpoint: &http_client.endpoint,
                 tenant: effective_tenant,
                 target_bucket,
-                clean_key: trimmed_key,
+                clean_key: wire_key,
                 master_key: &key_guard,
                 is_recovery_only: false,
                 catalog_s3n_bind: None,
                 inline_s3n_bind: resp_s3n_bind.as_deref(),
+                recovery_alt_bind_key,
             },
             &hdr32,
         )?;
@@ -1887,18 +2143,24 @@ pub fn session_download_first_chunk_preview(
     match route {
         ObjectReadRoutePlan::HttpGatewayFallback {
             target,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             ..
-        } => download_first_chunk_preview(
+        } => download_first_chunk_preview_with_wire_key(
             &target.http_client,
             &target.target_bucket,
             &target.clean_key,
+            &wire_key,
             &effective_tenant,
             *derived_key,
+            recovery_alt_bind_key.as_deref(),
         ),
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
+            wire_key,
+            recovery_alt_bind_key,
             effective_tenant,
             coords,
             custom_seeds,
@@ -1919,10 +2181,11 @@ pub fn session_download_first_chunk_preview(
                     endpoint_hint.unwrap_or("").to_string(),
                     effective_tenant.clone(),
                     target_bucket.clone(),
-                    clean_key.clone(),
+                    wire_key.clone(),
                     derived_key.clone(),
                     is_recovery_only,
                     coords.s3n_bind.clone(),
+                    recovery_alt_bind_key.clone(),
                 ));
                 let oob_res =
                     super::oob_router::connect_native_oob_fetcher(endpoint_hint, &custom_seeds)
@@ -1944,12 +2207,14 @@ pub fn session_download_first_chunk_preview(
                     Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
-                            download_first_chunk_preview(
+                            download_first_chunk_preview_with_wire_key(
                                 &target.http_client,
                                 &target.target_bucket,
                                 &target.clean_key,
+                                &wire_key,
                                 &effective_tenant,
                                 *derived_key,
+                                recovery_alt_bind_key.as_deref(),
                             )
                         } else {
                             Err(e)
@@ -1988,12 +2253,14 @@ pub fn session_download_first_chunk_preview(
                     ));
                 };
                 telemetry.record_gateway_udp_blocked_fallback();
-                download_first_chunk_preview(
+                download_first_chunk_preview_with_wire_key(
                     &target.http_client,
                     &target.target_bucket,
                     &target.clean_key,
+                    &wire_key,
                     &effective_tenant,
                     *derived_key,
+                    recovery_alt_bind_key.as_deref(),
                 )
             }
         }

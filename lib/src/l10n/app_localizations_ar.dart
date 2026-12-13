@@ -2680,4 +2680,132 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get unlockWithGuardianSharesButton => 'فتح القفل بحصص الوصي';
+
+  @override
+  String get keylessOnboardingCardTitle =>
+      'إعداد الخزينة السريع بدون مفاتيح وتدوير المفاتيح';
+
+  @override
+  String get keylessOnboardingCardSubtitle =>
+      'اطلب خزينة جديدة، أو اقرن هذا الجهاز برمز ما بعد الكم من 12 حرفًا، أو طبّق مفتاح S3 مدوَّرًا دون كتابة 6 حقول يدويًا.';
+
+  @override
+  String get onboardingOptionScanQrTitle => 'مسح رمز QR للإقران';
+
+  @override
+  String get onboardingOptionImportKitTitle =>
+      'استيراد .s3nomi-kit أو لصق الرمز';
+
+  @override
+  String get onboardingOptionPairCodeTitle => 'الإقران عبر رمز من 12 حرفًا';
+
+  @override
+  String get onboardingQrInputLabel =>
+      'حمولة QR للمطالبة (s3nomi://claim/v1#...)';
+
+  @override
+  String get onboardingQrInputHint => 'امسح أو الصق s3nomi://claim/v1#...';
+
+  @override
+  String get onboardingPickQrFileButton => 'تحميل ملف / SVG لرمز QR';
+
+  @override
+  String get onboardingUnlockFromQrButton => 'التحقق وفتح القفل من QR';
+
+  @override
+  String get pasteSetupTokenAndClearClipboardButton =>
+      'لصق رمز الإعداد ومسح الحافظة';
+
+  @override
+  String get clipboardClearedAfterPasteNotice =>
+      'تم استيراد رمز الإعداد إلى ذاكرة RAM ومسحه من حافظة النظام.';
+
+  @override
+  String get pairingRelayOriginLabel => 'أصل مرحّل الإقران';
+
+  @override
+  String get pairingRelayOriginHint => 'https://s3nomi.net';
+
+  @override
+  String get startPairingCodeButton => 'إنشاء رمز إقران من 12 حرفًا';
+
+  @override
+  String get cancelPairingCodeButton => 'إلغاء رمز الإقران';
+
+  @override
+  String pairingCodeInstructions(int seconds) {
+    return 'أدخل رمز SLOT4-SAS4-PIN4 المكوّن من 12 حرفًا على شاشة s3nomi.net /welcome أو تدوير المفاتيح خلال $seconds ثانية. لا يغادر رمز PIN4 المحلي هذا الجهاز أبدًا.';
+  }
+
+  @override
+  String pairingCodeCountdownLabel(int seconds) {
+    return 'تنتهي الصلاحية خلال $seconds ث — بانتظار ختم X-Wing الهجين…';
+  }
+
+  @override
+  String get checkPairingCodeNowButton => 'التحقق من حالة الإقران الآن';
+
+  @override
+  String visualVaultFingerprintLabel(String words) {
+    return 'بصمة الخزينة والبناء: $words';
+  }
+
+  @override
+  String get advancedManualEntryToggleTitle =>
+      'متقدم: الإدخال اليدوي لـ S3 وعبارة المرور';
+
+  @override
+  String get advancedManualEntryToggleSubtitle =>
+      'اضبط نقطة نهاية S3 ومعرّف المستأجر (Tenant ID) ومفتاح الوصول (Access Key) وعبارة المرور الرئيسية Argon2id بسعة 64 MiB يدويًا.';
+
+  @override
+  String get objectPathEncryptionModeTitle =>
+      'وضع خصوصية مسارات الكائنات وأسماء الملفات';
+
+  @override
+  String get objectPathModeEncryptedSivLabel =>
+      'مسارات مشفرة (SIV يحافظ على البادئة — الافتراضي)';
+
+  @override
+  String get objectPathModeEncryptedSivSubtitle =>
+      'يشفّر أسماء المجلدات والملفات بشكل حتمي (base64url بدون امتدادات) مع الحفاظ على المجلدات الافتراضية و--require-opaque-keys.';
+
+  @override
+  String get objectPathModeCleartextLabel =>
+      'مسارات بنص واضح (توافق مع أدوات S3 CLI الخارجية)';
+
+  @override
+  String get objectPathModeCleartextSubtitle =>
+      'يبقي مفاتيح كائنات S3 قابلة للقراءة بواسطة أدوات AWS/rclone الخارجية. لا تضع أبدًا بيانات PII أو ePHI في أسماء الملفات النصية الواضحة.';
+
+  @override
+  String get rotationAppliedResealPrompt =>
+      'تم تدوير بيانات اعتماد S3 مع الحفاظ على مفتاح الخزينة. أدخل عبارة فتح القفل المحلية لإعادة ختم .s3nomi-profile.v3 ذريًا.';
+
+  @override
+  String get resealProfileAfterRotationButton =>
+      'إعادة ختم الملف الشخصي بالمفتاح المدوّر';
+
+  @override
+  String get errorPairingCodeInvalid =>
+      'رمز الإقران المكوّن من 12 حرفًا غير صالح. أدخل المجموعات الثلاث المكوّنة من 4 أحرف لكل منها (مثال: K7M4-9R2W-T8X3).';
+
+  @override
+  String get errorPairingSasMismatch =>
+      'فشل التحقق من الإقران (عدم تطابق SAS/PIN أو تلاعب بنص المرحّل المشفر). ألغِ وأنشئ رمزًا جديدًا من 12 حرفًا.';
+
+  @override
+  String get errorPairingSlotExpired =>
+      'انتهت صلاحية رمز الإقران أو تم استهلاكه بالفعل (حد 120 ثانية). أنشئ رمزًا جديدًا من 12 حرفًا.';
+
+  @override
+  String get scanOnboardingQrCameraButton => 'مسح رمز QR بالكاميرا';
+
+  @override
+  String get errorCameraPermissionDenied =>
+      'تم رفض الوصول إلى الكاميرا. فعّل إذن الكاميرا في إعدادات النظام، أو حمّل ملف صورة/SVG لرمز QR، أو الصق رمز الإعداد، أو أقرن عبر رمز مكوّن من 12 حرفًا.';
+
+  @override
+  String get errorCameraUnavailable =>
+      'لا تتوفر كاميرا على هذا الجهاز أو أن سياسة المتصفح تمنع التقاط الكاميرا. حمّل ملف QR، أو الصق رمز الإعداد، أو أقرن عبر رمز مكوّن من 12 حرفًا.';
 }

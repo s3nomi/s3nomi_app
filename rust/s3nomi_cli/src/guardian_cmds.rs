@@ -2,7 +2,7 @@ use crate::auth::{
     ensure_safe_non_symlink_dir, prompt_secret_tty, read_verified_secret_file,
     write_atomic_private_file_with_overwrite, CliStateStore, ResolvedCliConfig,
 };
-use crate::cli::{GlobalArgs, GuardianCommands, GuardianPathModeArg};
+use crate::cli::{GlobalArgs, GuardianCommands, PathModeArg};
 use crate::output::{print_json, scrub, scrub_diagnostic_inline, three_word_fingerprint};
 use rust_lib_s3nomi_app::crypto_v3::{ct_eq_bytes, derive_key_from_passphrase_sync};
 use rust_lib_s3nomi_app::errors::S3nomiError;
@@ -15,6 +15,7 @@ use rust_lib_s3nomi_app::guardian_recovery::{
     GUARDIAN_QR_URI_PREFIX, GUARDIAN_SHARE_MAGIC_V1, MAX_GUARDIAN_KIT_JSON_BYTES,
     MAX_GUARDIAN_MANIFEST_BYTES,
 };
+use rust_lib_s3nomi_app::local_profile::ProfilePathMode;
 use rust_lib_s3nomi_app::s3_utils::{
     ensure_endpoint_secure_transport, validate_bucket_name, validate_tenant_name,
 };
@@ -90,11 +91,11 @@ struct GuardianRescueOutput {
     saved_path: Option<String>,
 }
 
-impl From<GuardianPathModeArg> for GuardianPathMode {
-    fn from(arg: GuardianPathModeArg) -> Self {
+impl From<PathModeArg> for GuardianPathMode {
+    fn from(arg: PathModeArg) -> Self {
         match arg {
-            GuardianPathModeArg::Siv => GuardianPathMode::Siv,
-            GuardianPathModeArg::Cleartext => GuardianPathMode::Cleartext,
+            PathModeArg::Siv => GuardianPathMode::Siv,
+            PathModeArg::Cleartext => GuardianPathMode::Cleartext,
         }
     }
 }
@@ -158,6 +159,10 @@ fn resolve_mint_vault_key(
         }
     }
 
+    if let Some(mk) = cfg.prederived_master_key {
+        return Ok(Zeroizing::new(mk));
+    }
+
     if cfg.passphrase.trim().is_empty() && std::io::stdin().is_terminal() {
         let prompted = prompt_secret_tty("Vault Passphrase: ")?;
         cfg.passphrase = prompted.to_string();
@@ -199,10 +204,8 @@ fn load_single_share_or_kit(
         ));
     }
 
-    let (mut file, _) =
-        open_verified_regular_file_read(arg, MAX_GUARDIAN_KIT_JSON_BYTES as u64).map_err(|e| {
-            S3nomiError::new(e.code, scrub_diagnostic_inline(&e.message))
-        })?;
+    let (mut file, _) = open_verified_regular_file_read(arg, MAX_GUARDIAN_KIT_JSON_BYTES as u64)
+        .map_err(|e| S3nomiError::new(e.code, scrub_diagnostic_inline(&e.message)))?;
     let mut raw = Zeroizing::new(Vec::new());
     file.read_to_end(&mut raw).map_err(|e| {
         let safe_arg = scrub_diagnostic_inline(arg);
@@ -254,14 +257,13 @@ pub fn cmd_guardian(
         GuardianCommands::Mint {
             vault_key_hex,
             vault_key_file,
-            path_mode,
             threshold,
             total,
             manifest,
             out_dir,
             overwrite,
         } => {
-            let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+            let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, false)?;
             if cfg.tenant.trim().is_empty() {
                 return Err(S3nomiError::invalid_tenant_name(
                     "Tenant ID is required for guardian mint (pass --tenant or S3NOMI_TENANT)",
@@ -287,6 +289,16 @@ pub fn cmd_guardian(
                 vault_key_file.as_deref(),
             )?;
 
+            let effective_path_mode: GuardianPathMode = if let Some(pm) = args.path_mode {
+                pm.into()
+            } else if args.profile.is_some() || args.kit.is_some() {
+                match cfg.path_mode {
+                    ProfilePathMode::Siv => GuardianPathMode::Siv,
+                    ProfilePathMode::Cleartext => GuardianPathMode::Cleartext,
+                }
+            } else {
+                GuardianPathMode::Siv
+            };
             let claim = GuardianClaimPayloadV1 {
                 endpoint: endpoint.clone(),
                 tenant: tenant.clone(),
@@ -294,7 +306,7 @@ pub fn cmd_guardian(
                 access_key: cfg.access_key.clone(),
                 secret_key: cfg.secret_key.clone(),
                 vault_key: *vk,
-                path_mode: (*path_mode).into(),
+                path_mode: effective_path_mode,
             };
             claim.validate()?;
 
@@ -525,13 +537,20 @@ pub fn cmd_guardian(
 
             let (cards, kit_sealed_manifest) = load_share_inputs(shares)?;
             let (claim, k_rec) = combine_guardian_shares(&cards)?;
+            let effective_claim = {
+                let mut updated = claim.clone();
+                if let Some(pm) = args.path_mode {
+                    updated.path_mode = pm.into();
+                }
+                updated
+            };
             let first_card = cards
                 .first()
                 .ok_or_else(|| S3nomiError::guardian_insufficient_shares("No shares supplied"))?;
             let set_badge = first_card.set_badge.clone();
             let threshold = first_card.threshold;
             let total = first_card.total;
-            let fp = vault_fingerprint_from_key(&claim.vault_key);
+            let fp = vault_fingerprint_from_key(&effective_claim.vault_key);
 
             let explicit_sealed: Option<Zeroizing<Vec<u8>>> = match sealed_manifest.as_deref() {
                 Some(path) => {
@@ -560,8 +579,12 @@ pub fn cmd_guardian(
             let mut gateway_verified = None;
             let (mode_label, objects_meta, downloaded_key, saved_path) =
                 if let Some(ref sealed_bytes) = explicit_sealed {
-                    let (session, imported) =
-                        mount_guardian_offline_manifest_session(&claim, &k_rec, sealed_bytes)?;
+                    let (session, imported) = mount_guardian_offline_manifest_session(
+                        &effective_claim,
+                        &k_rec,
+                        sealed_bytes,
+                    )?;
+                    let listed_objects = imported.objects;
                     if !args.oob_seed.is_empty() {
                         session.set_custom_oob_bootstrap_seeds(args.oob_seed.clone())?;
                     }
@@ -587,26 +610,32 @@ pub fn cmd_guardian(
                     };
 
                     if *verify_gateway {
-                        let live = build_recovered_live_session_from_claim(&claim)?;
+                        let live = build_recovered_live_session_from_claim(&effective_claim)?;
+                        if !args.oob_seed.is_empty() {
+                            live.set_custom_oob_bootstrap_seeds(args.oob_seed.clone())?;
+                        }
                         live.verify_and_connect()?;
-                        live.verify_active_bucket_vault_epoch(Some(claim.bucket.clone()))?;
+                        live.verify_active_bucket_vault_epoch(Some(
+                            effective_claim.bucket.clone(),
+                        ))?;
                         state.save_vault_epoch()?;
                         gateway_verified = Some(true);
                     }
 
                     (
                         "offline_manifest_oob".to_string(),
-                        imported.objects,
+                        listed_objects,
                         dl_key,
                         dl_path,
                     )
                 } else {
-                    let session = build_recovered_live_session_from_claim(&claim)?;
+                    let session = build_recovered_live_session_from_claim(&effective_claim)?;
                     if !args.oob_seed.is_empty() {
                         session.set_custom_oob_bootstrap_seeds(args.oob_seed.clone())?;
                     }
                     session.verify_and_connect()?;
-                    session.verify_active_bucket_vault_epoch(Some(claim.bucket.clone()))?;
+                    session
+                        .verify_active_bucket_vault_epoch(Some(effective_claim.bucket.clone()))?;
                     state.save_vault_epoch()?;
                     gateway_verified = Some(true);
 
@@ -623,7 +652,7 @@ pub fn cmd_guardian(
                             k.clone(),
                             out_str.to_string(),
                             *overwrite,
-                            Some(claim.bucket.clone()),
+                            Some(effective_claim.bucket.clone()),
                             false,
                         )?;
                         (Some(scrub(k)), Some(scrub(&saved)))
@@ -654,10 +683,10 @@ pub fn cmd_guardian(
                 set_badge,
                 threshold,
                 total,
-                endpoint: scrub(&claim.endpoint),
-                tenant: scrub(&claim.tenant),
-                bucket: scrub(&claim.bucket),
-                path_mode: claim.path_mode.as_wire_str().to_string(),
+                endpoint: scrub(&effective_claim.endpoint),
+                tenant: scrub(&effective_claim.tenant),
+                bucket: scrub(&effective_claim.bucket),
+                path_mode: effective_claim.path_mode.as_wire_str().to_string(),
                 vault_fingerprint: fp,
                 gateway_verified,
                 object_count: items.len(),

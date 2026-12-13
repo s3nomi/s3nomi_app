@@ -14,6 +14,16 @@ import 'test_helpers/spawned_server_driver_helper.dart';
 
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
+Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
+  if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
+    await tester.ensureVisible(
+      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+    );
+    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.pumpAndSettle();
+  }
+}
+
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
@@ -134,6 +144,7 @@ void main() {
 
         await tester.pumpWidget(S3nomiApp(session: session));
         await tester.pumpAndSettle();
+        await _expandAdvancedManualEntry(tester);
 
         // 1. Empty passphrase & Unreachable / Invalid Gateway handling in ConnectionView
         final endpointField = find.byKey(AppKeys.inputEndpoint);

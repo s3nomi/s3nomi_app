@@ -49,6 +49,7 @@ Future<void> _runWebUploadWorkerSlice({
   required bool Function() shouldStop,
   bool privacyProxyRead = false,
   bool allowEnterpriseTlsRoots = false,
+  bool encryptedSivPaths = false,
 }) {
   return runUploadWorkerBatchSlice(
     sendMessage: sendMessage,
@@ -66,6 +67,7 @@ Future<void> _runWebUploadWorkerSlice({
     workerId: workerId,
     privacyProxyRead: privacyProxyRead,
     allowEnterpriseTlsRoots: allowEnterpriseTlsRoots,
+    encryptedSivPaths: encryptedSivPaths,
     shouldStop: shouldStop,
     workerLogLabel: 'Directory upload web worker',
     initRustLib: () => RustLib.init(),
@@ -120,6 +122,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) {
       workerId: args.workerId,
       privacyProxyRead: args.privacyProxyRead,
       allowEnterpriseTlsRoots: args.allowEnterpriseTlsRoots,
+      encryptedSivPaths: args.encryptedSivPaths,
       shouldStop: args.shouldStop ?? () => false,
     ),
   );
@@ -145,6 +148,7 @@ Future<bool> runDirectoryUploadIsolatePool({
   onMessage,
   bool privacyProxyRead = false,
   bool allowEnterpriseTlsRoots = false,
+  bool encryptedSivPaths = false,
 }) {
   final controller = StreamController<Map<dynamic, dynamic>>();
   final groupId = nextTransferGroupId('web_upload_grp');
@@ -199,6 +203,7 @@ Future<bool> runDirectoryUploadIsolatePool({
               workerId: workerId,
               privacyProxyRead: privacyProxyRead,
               allowEnterpriseTlsRoots: allowEnterpriseTlsRoots,
+              encryptedSivPaths: encryptedSivPaths,
               shouldStop: () => controller.isClosed || shouldStopWorker(),
             ),
           );
