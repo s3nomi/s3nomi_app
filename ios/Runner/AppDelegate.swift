@@ -61,6 +61,9 @@ final class S3nomiIosStorageBridge: NSObject,
   private var activeExportDirs: Set<String> = []
   private var activeBackgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
   private var pendingPickerMode: PendingPickerMode?
+  private var secretScreenProtectionEnabled: Bool = false
+  private var privacyOverlayViews: [ObjectIdentifier: UIVisualEffectView] = [:]
+  private var lifecycleObservers: [NSObjectProtocol] = []
 
   init(registrar: FlutterPluginRegistrar) {
     self.registrar = registrar
@@ -73,12 +76,45 @@ final class S3nomiIosStorageBridge: NSObject,
     self.channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
     }
+    let center = NotificationCenter.default
+    let resignObserver = center.addObserver(
+      forName: UIApplication.willResignActiveNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.installPrivacyBlurOverlayIfProtected()
+    }
+    let activeObserver = center.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.removePrivacyBlurOverlay()
+    }
+    self.lifecycleObservers = [resignObserver, activeObserver]
     self.ioQueue.async { [weak self] in
       self?.sweepStaleExportStagingDirectories()
+      _ = Self.preparePrivateVaultDirectory()
     }
   }
 
   deinit {
+    for observer in lifecycleObservers {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    lifecycleObservers.removeAll()
+    let overlays = Array(privacyOverlayViews.values)
+    privacyOverlayViews.removeAll()
+    if !overlays.isEmpty {
+      if Thread.isMainThread {
+        overlays.forEach { $0.removeFromSuperview() }
+      } else {
+        DispatchQueue.main.async {
+          overlays.forEach { $0.removeFromSuperview() }
+        }
+      }
+    }
+
     stateLock.lock()
     let streams = openExportStreams
     openExportStreams.removeAll()
@@ -113,6 +149,12 @@ final class S3nomiIosStorageBridge: NSObject,
     switch call.method {
     case "getAppDownloadsDir":
       handleGetAppDownloadsDir(result: result)
+    case "getPrivateVaultDir":
+      handleGetPrivateVaultDir(result: result)
+    case "excludePathFromBackup":
+      handleExcludePathFromBackup(args: args, result: result)
+    case "setSecretScreenProtection":
+      handleSetSecretScreenProtection(args: args, result: result)
     case "beginBackgroundTransferTask":
       handleBeginBackgroundTransferTask(args: args, result: result)
     case "endBackgroundTransferTask":
@@ -240,9 +282,52 @@ final class S3nomiIosStorageBridge: NSObject,
     url.resolvingSymlinksInPath()
   }
 
+  @discardableResult
+  static func applyPrivateVaultFileProtection(_ url: URL) -> Bool {
+    let resolved = url.resolvingSymlinksInPath()
+    var targetURL = resolved
+    var resourceValues = URLResourceValues()
+    resourceValues.isExcludedFromBackup = true
+    var excludedOk = false
+    do {
+      try targetURL.setResourceValues(resourceValues)
+      excludedOk = true
+    } catch {
+      excludedOk = false
+    }
+    try? FileManager.default.setAttributes(
+      [.protectionKey: FileProtectionType.complete],
+      ofItemAtPath: resolved.path
+    )
+    return excludedOk
+  }
+
+  @discardableResult
+  static func preparePrivateVaultDirectory(fileManager: FileManager = .default) -> URL? {
+    guard let appSupportURL = fileManager.urls(
+      for: .applicationSupportDirectory,
+      in: .userDomainMask
+    ).first else {
+      return nil
+    }
+    let resolvedBase = resolveCanonicalDirectoryURL(appSupportURL)
+    let vaultURL = resolvedBase.appendingPathComponent("s3nomi", isDirectory: true)
+    try? fileManager.createDirectory(
+      at: vaultURL,
+      withIntermediateDirectories: true,
+      attributes: [
+        .posixPermissions: 0o700,
+        .protectionKey: FileProtectionType.complete,
+      ]
+    )
+    applyPrivateVaultFileProtection(vaultURL)
+    return vaultURL
+  }
+
   private func handleGetAppDownloadsDir(result: @escaping FlutterResult) {
     ioQueue.async { [weak self] in
       self?.sweepStaleExportStagingDirectories()
+      _ = Self.preparePrivateVaultDirectory()
       guard let docURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
         DispatchQueue.main.async { result(nil) }
         return
@@ -256,6 +341,125 @@ final class S3nomiIosStorageBridge: NSObject,
       DispatchQueue.main.async {
         result(resolved.path)
       }
+    }
+  }
+
+  private func handleGetPrivateVaultDir(result: @escaping FlutterResult) {
+    ioQueue.async {
+      let vaultPath = Self.preparePrivateVaultDirectory()?.path
+      DispatchQueue.main.async {
+        result(vaultPath)
+      }
+    }
+  }
+
+  private func handleExcludePathFromBackup(
+    args: [String: Any],
+    result: @escaping FlutterResult
+  ) {
+    guard let rawPath = (args["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !rawPath.isEmpty
+    else {
+      result(false)
+      return
+    }
+    ioQueue.async {
+      var st = stat()
+      guard lstat(rawPath, &st) == 0, (st.st_mode & S_IFMT) != S_IFLNK else {
+        DispatchQueue.main.async { result(false) }
+        return
+      }
+      let targetURL = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath()
+      let ok = Self.applyPrivateVaultFileProtection(targetURL)
+      DispatchQueue.main.async {
+        result(ok)
+      }
+    }
+  }
+
+  private func handleSetSecretScreenProtection(
+    args: [String: Any],
+    result: @escaping FlutterResult
+  ) {
+    let enabled = (args["enabled"] as? Bool) ?? false
+    stateLock.lock()
+    secretScreenProtectionEnabled = enabled
+    stateLock.unlock()
+    if !enabled {
+      removePrivacyBlurOverlay()
+    }
+    if Thread.isMainThread {
+      result(true)
+    } else {
+      DispatchQueue.main.async {
+        result(true)
+      }
+    }
+  }
+
+  private func activeKeyWindowsForPrivacyOverlay() -> [UIWindow] {
+    let scenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .filter {
+        $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+      }
+    var windows: [UIWindow] = []
+    for scene in scenes {
+      let keyWindows = scene.windows.filter { $0.isKeyWindow }
+      if !keyWindows.isEmpty {
+        windows.append(contentsOf: keyWindows)
+      } else if let firstWindow = scene.windows.first {
+        windows.append(firstWindow)
+      }
+    }
+    if windows.isEmpty, let fallbackWindow = registrar?.viewController?.view.window {
+      windows.append(fallbackWindow)
+    }
+    return windows
+  }
+
+  private func installPrivacyBlurOverlayIfProtected() {
+    let work = { [weak self] in
+      guard let self = self else { return }
+      self.stateLock.lock()
+      let isProtected = self.secretScreenProtectionEnabled
+      self.stateLock.unlock()
+      guard isProtected else { return }
+
+      for window in self.activeKeyWindowsForPrivacyOverlay() {
+        let key = ObjectIdentifier(window)
+        if let existing = self.privacyOverlayViews[key], existing.superview === window {
+          window.bringSubviewToFront(existing)
+          continue
+        }
+        let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+        blurView.frame = window.bounds
+        blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        blurView.isAccessibilityElement = false
+        window.addSubview(blurView)
+        window.bringSubviewToFront(blurView)
+        self.privacyOverlayViews[key] = blurView
+      }
+    }
+    if Thread.isMainThread {
+      work()
+    } else {
+      DispatchQueue.main.async(execute: work)
+    }
+  }
+
+  private func removePrivacyBlurOverlay() {
+    let work = { [weak self] in
+      guard let self = self else { return }
+      for (_, view) in self.privacyOverlayViews {
+        view.removeFromSuperview()
+      }
+      self.privacyOverlayViews.removeAll()
+    }
+    if Thread.isMainThread {
+      work()
+    } else {
+      DispatchQueue.main.async(execute: work)
     }
   }
 

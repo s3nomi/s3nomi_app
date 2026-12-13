@@ -349,6 +349,7 @@ impl ZeroizeOnDrop for MintedGuardianSetInternal {}
 pub struct MintedGuardianSetHandle {
     inner: Mutex<Option<MintedGuardianSetInternal>>,
     summary: MintedGuardianSetSummary,
+    last_save_non_persistent_acl: std::sync::atomic::AtomicBool,
 }
 
 impl Zeroize for MintedGuardianSetHandle {
@@ -363,6 +364,8 @@ impl Zeroize for MintedGuardianSetHandle {
         self.summary.total = 0;
         self.summary.includes_manifest_snapshot = false;
         self.summary.manifest_object_count = 0;
+        self.last_save_non_persistent_acl
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -419,6 +422,14 @@ impl MintedGuardianSetHandle {
     #[flutter_rust_bridge::frb(sync)]
     pub fn summary(&self) -> MintedGuardianSetSummary {
         self.summary.clone()
+    }
+
+    /// Returns `true` when the most recent `save_share_*_to_path` export on this handle landed on
+    /// a `FAT32`/`exFAT` or other non-ACL volume (`PrivateAclDisposition::NonPersistentAclVolume`) (`42.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn last_save_non_persistent_acl_volume(&self) -> bool {
+        self.last_save_non_persistent_acl
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Renders a printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet for `share_index` (`1..=total`)
@@ -517,6 +528,12 @@ impl MintedGuardianSetHandle {
                 })?;
             part_file.sync_and_close()?;
             part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            let disp =
+                crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
+            self.last_save_non_persistent_acl.store(
+                disp == crate::fs_security::PrivateAclDisposition::NonPersistentAclVolume,
+                std::sync::atomic::Ordering::Release,
+            );
             Ok(resolved_target.to_string_lossy().to_string())
         }
     }
@@ -571,6 +588,12 @@ impl MintedGuardianSetHandle {
             })?;
             part_file.sync_and_close()?;
             part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            let disp =
+                crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
+            self.last_save_non_persistent_acl.store(
+                disp == crate::fs_security::PrivateAclDisposition::NonPersistentAclVolume,
+                std::sync::atomic::Ordering::Release,
+            );
             Ok(resolved_target.to_string_lossy().to_string())
         }
     }
@@ -622,12 +645,17 @@ pub struct S3nomiSession {
     /// Lock-free atomic `CommitVerificationDisposition` code (`0 = None`, `1..=4 = Some(...)`)
     /// so `#[frb(sync)]` UI reads/toggles never contend behind `inner` write locks (`38.1`).
     pub(super) latest_commit_disposition_code: std::sync::atomic::AtomicU8,
+    /// Records whether the most recent local private kit, profile, or manifest export landed on a
+    /// `FAT32`/`exFAT` volume lacking persistent OS user ACLs (`42.1`).
+    pub(super) last_private_save_non_persistent_acl: std::sync::atomic::AtomicBool,
 }
 
 impl Zeroize for S3nomiSession {
     fn zeroize(&mut self) {
         self.latest_commit_disposition_code
             .store(0, std::sync::atomic::Ordering::Release);
+        self.last_private_save_non_persistent_acl
+            .store(false, std::sync::atomic::Ordering::Release);
         self.write_inner().zeroize();
     }
 }
@@ -806,6 +834,49 @@ impl S3nomiSession {
             }),
             ui_prefs: RwLock::new(UiPreferences::new()),
             latest_commit_disposition_code: std::sync::atomic::AtomicU8::new(0),
+            last_private_save_non_persistent_acl: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_private_save_acl_disposition(
+        &self,
+        disp: crate::fs_security::PrivateAclDisposition,
+    ) {
+        self.last_private_save_non_persistent_acl.store(
+            disp == crate::fs_security::PrivateAclDisposition::NonPersistentAclVolume,
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Returns `true` when the most recent private kit, sealed profile, or manifest save on this
+    /// session targeted a `FAT32`/`exFAT` or other non-ACL volume (`42.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn last_private_save_non_persistent_acl_volume(&self) -> bool {
+        self.last_private_save_non_persistent_acl
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Probes whether `dir_path` behaves case-insensitively (`Windows`, `macOS`, `iOS`, or a
+    /// Linux-mounted `FAT32`/`exFAT`/SMB share) for pre-flight batch collision detection (`42.1`).
+    pub fn probe_local_directory_case_insensitive(dir_path: String) -> Result<bool, S3nomiError> {
+        let trimmed = dir_path.trim();
+        if trimmed.is_empty() {
+            return Err(S3nomiError::filesystem_security(
+                "Directory path for case-sensitivity probe cannot be empty",
+            ));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = trimmed;
+            Ok(true)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Ok(crate::fs_security::probe_directory_case_insensitive(
+                std::path::Path::new(trimmed),
+            ))
         }
     }
 
@@ -3088,6 +3159,9 @@ impl S3nomiSession {
                 })?;
             part_file.sync_and_close()?;
             part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            let disp =
+                crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
+            self.record_private_save_acl_disposition(disp);
             drop(sealed_bytes);
 
             self.mount_lapsed_recovery_into_session(
@@ -3514,6 +3588,7 @@ impl S3nomiSession {
                 sealed_manifest_bytes,
             })),
             summary: summary.clone(),
+            last_save_non_persistent_acl: std::sync::atomic::AtomicBool::new(false),
         };
         Ok((handle, summary))
     }
@@ -4170,6 +4245,9 @@ impl S3nomiSession {
                 })?;
             part_file.sync_and_close()?;
             part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            let disp =
+                crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
+            self.record_private_save_acl_disposition(disp);
             Ok(resolved_target.to_string_lossy().to_string())
         }
     }
@@ -4257,7 +4335,11 @@ impl S3nomiSession {
                 min_security_epoch,
             )?);
             let target = crate::fs_security::resolve_sealed_profile_target(custom_path.as_deref())?;
-            crate::fs_security::write_sealed_profile_atomic(&target, &sealed_bytes)?;
+            let (_, disp) = crate::fs_security::write_sealed_profile_atomic_with_disposition(
+                &target,
+                &sealed_bytes,
+            )?;
+            self.record_private_save_acl_disposition(disp);
             Ok(target.to_string_lossy().to_string())
         }
     }

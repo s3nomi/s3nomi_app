@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -68,6 +69,7 @@ class MainActivity : FlutterFragmentActivity() {
         qrCameraChannel?.setMethodCallHandler(null); qrCameraChannel = null
         clearExpirationNotifierIfOwned()
         transferKeepalive.releaseAll()
+        window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         safHandler.cleanupOnEngineDetach()
         qrCameraHandler.cleanupOnEngineDetach()
         super.cleanUpFlutterEngine(flutterEngine)
@@ -86,6 +88,10 @@ class MainActivity : FlutterFragmentActivity() {
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getAppDownloadsDir" -> safHandler.getAppDownloadsDir(result)
+            "setSecretScreenProtection" -> {
+                if (call.argument<Boolean>("enabled") == true) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                result.success(true)
+            }
             "beginBackgroundTransfer" -> result.success(transferKeepalive.acquire(call.argument<String>("reason")))
             "endBackgroundTransfer" -> result.success(transferKeepalive.release(call.argument<Int>("tokenId")))
             "createDocument" -> launchCreateDocumentPicker(call, result)

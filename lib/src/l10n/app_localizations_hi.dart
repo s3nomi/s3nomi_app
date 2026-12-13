@@ -3061,4 +3061,8 @@ class AppLocalizationsHi extends AppLocalizations {
   ) {
     return 'सेट $setBadge • कार्ड #$shareIndex / $total ($total-में-से-$threshold)';
   }
+
+  @override
+  String get nonPersistentAclVolumeWarning =>
+      'यह फ़ाइल FAT32/exFAT या गैर-ACL वॉल्यूम पर सहेजी गई है जो OS उपयोगकर्ता अनुमतियाँ लागू नहीं करता। इस रिमूवेबल ड्राइव को भौतिक रूप से सुरक्षित रखें।';
 }

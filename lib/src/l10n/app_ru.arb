@@ -762,5 +762,6 @@
   "familySharesHeldSectionSubtitle": "Храните непрозрачные карты .s3nomi-guardian родственников в локальном хранилище с правами 0600, помеченные только псевдонимом и Набором #XXXX.",
   "heldGuardianNicknameLabel": "Псевдоним родственника (напр., Бабушка Роза)",
   "importHeldGuardianShareButton": "Сохранить карту .s3nomi-guardian родственника",
-  "heldGuardianShareCardSubtitle": "Набор {setBadge} • Карта #{shareIndex} из {total} ({threshold} из {total})"
+  "heldGuardianShareCardSubtitle": "Набор {setBadge} • Карта #{shareIndex} из {total} ({threshold} из {total})",
+  "nonPersistentAclVolumeWarning": "Сохранено на том FAT32/exFAT без поддержки прав доступа пользователей ОС (ACL). Храните этот съёмный носитель в физически защищённом месте."
 }

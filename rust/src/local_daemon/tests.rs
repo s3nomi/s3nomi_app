@@ -229,3 +229,41 @@ fn test_staged_launcher_validates_rejects_symlinks_retries_onboard_and_reaps_ear
 
     let _ = std::fs::remove_dir_all(&sandbox);
 }
+
+#[test]
+fn windows_daemon_missing_binary_error_guides_wsl2_docker_and_remote_gateway() {
+    for bin_name in ["onboard", "s3nomi"] {
+        let msg = super::discovery::windows_local_daemon_guidance_message(bin_name);
+        assert!(msg.contains(&format!("Cannot find '{bin_name}'")));
+        assert!(msg.contains("Linux/Unix"));
+        assert!(msg.contains("WSL2"));
+        assert!(msg.contains("Docker"));
+        assert!(msg.contains("https://127.0.0.1:"));
+        assert!(msg.contains("https://s3.s3nomi.net"));
+    }
+
+    #[cfg(windows)]
+    {
+        let proc_env = DaemonEnvConfig::from_process_env();
+        assert!(
+            proc_env.sibling_roots.is_empty(),
+            "Windows DaemonEnvConfig should not probe sibling Unix source trees by default"
+        );
+
+        let sandbox = TempTestDir::new("win_daemon_guidance");
+        let port = allocate_ephemeral_port();
+        let herm = DaemonEnvConfig::hermetic(sandbox.path().to_path_buf());
+        let err = start_local_s3nomi_gateway_with_env(
+            port,
+            "win-tenant".to_string(),
+            "win-bucket".to_string(),
+            &herm,
+        )
+        .expect_err("hermetic Windows daemon launch without binaries must return guidance");
+        assert_eq!(err.code, S3nomiErrorCode::LocalDaemon);
+        assert!(err.message.contains("Cannot find 'onboard'"));
+        assert!(err.message.contains("WSL2"));
+        assert!(err.message.contains("Docker"));
+        assert!(err.message.contains("https://s3.s3nomi.net"));
+    }
+}

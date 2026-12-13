@@ -4325,5 +4325,9 @@
         "type": "int"
       }
     }
+  },
+  "nonPersistentAclVolumeWarning": "Saved onto a FAT32/exFAT or non-ACL volume that does not enforce OS user permissions. Keep this removable drive physically secured.",
+  "@nonPersistentAclVolumeWarning": {
+    "description": "Security warning banner shown after writing sensitive local files to a FAT32, exFAT, or non-ACL volume that cannot persist OS user permissions."
   }
 }

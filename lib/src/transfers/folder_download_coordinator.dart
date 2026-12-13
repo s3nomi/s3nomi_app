@@ -9,6 +9,7 @@ import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
+import '../utils/path_collision_guard.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
@@ -85,6 +86,36 @@ class FolderDownloadRunOutcome {
 /// `AndroidSafTreeDownloadSink`, `WebDirectoryOrZipDownloadSink`).
 abstract interface class DownloadFolderSink {
   Future<FolderDownloadRunOutcome?> execute(FolderDownloadExecutionContext ctx);
+}
+
+void _ensureNoFolderBatchCollisions(
+  String normalizedPrefix,
+  DiscoveredFolderDownloadObjects discovered, {
+  required bool caseInsensitive,
+}) {
+  PathCollisionGuard.ensureNoBatchKeyedDownloadCollisions(
+    <({String key, String relPath, bool isDirectory})>[
+      for (final obj in discovered.filesToDownload)
+        (
+          key: obj.key,
+          relPath: obj.key.startsWith(normalizedPrefix)
+              ? obj.key.substring(normalizedPrefix.length)
+              : obj.key,
+          isDirectory: false,
+        ),
+      for (final dirRel in discovered.emptySubdirs)
+        (
+          key: dirRel.startsWith(normalizedPrefix)
+              ? dirRel
+              : '$normalizedPrefix$dirRel',
+          relPath: dirRel.startsWith(normalizedPrefix)
+              ? dirRel.substring(normalizedPrefix.length)
+              : dirRel,
+          isDirectory: true,
+        ),
+    ],
+    caseInsensitive: caseInsensitive,
+  );
 }
 
 Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
@@ -403,7 +434,23 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
       }
 
       final caseInsensitiveFs =
-          kIsWeb || defaultTargetPlatform != TargetPlatform.linux;
+          await PathCollisionGuard.resolveDirectoryCaseInsensitive(
+            dirPath: selectedDir,
+            probeDirectory: RustLib.instance.initialized
+                ? (dirPath) async {
+                    try {
+                      return await S3NomiSession.probeLocalDirectoryCaseInsensitive(
+                        dirPath: dirPath,
+                      );
+                    } catch (_) {
+                      return false;
+                    }
+                  }
+                : null,
+          );
+      if (!ctx.isMounted || !ctx.isSameBucket) {
+        return null;
+      }
       final cleanPrefixForName = s3SanitizeDownloadPathForOs(
         relPath: normalizedPrefix,
         osName: defaultTargetPlatform.name,
@@ -427,6 +474,12 @@ class PosixDirectoryDownloadSink implements DownloadFolderSink {
       if (discovered == null || !ctx.isMounted || !ctx.isSameBucket) {
         return null;
       }
+
+      _ensureNoFolderBatchCollisions(
+        normalizedPrefix,
+        discovered,
+        caseInsensitive: caseInsensitiveFs,
+      );
 
       final relByKey = <String, String>{};
       final usedLocalPaths = <String>{};
@@ -535,6 +588,16 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
     final discovered = await ctx.discoverObjects();
     if (discovered == null || !ctx.isMounted || !ctx.isSameBucket) return null;
 
+    final caseInsensitiveSaf =
+        PathCollisionGuard.isDefaultCaseInsensitivePlatform(
+          platformOverride: TargetPlatform.android,
+        );
+    _ensureNoFolderBatchCollisions(
+      normalizedPrefix,
+      discovered,
+      caseInsensitive: caseInsensitiveSaf,
+    );
+
     final folderDirName = s3SanitizeLocalSegment(
       discovered.rawFolderDirName,
       fallback: 'downloaded_folder',
@@ -563,7 +626,7 @@ class AndroidSafTreeDownloadSink implements DownloadFolderSink {
       relByKey[o.key] = deduplicateCleanRelativeDownloadPath(
         cleanRel,
         usedSafPaths,
-        caseInsensitive: true,
+        caseInsensitive: caseInsensitiveSaf,
       );
     }
     final relPaths = [
@@ -675,6 +738,15 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
           !ctx.isSameBucket) {
         return null;
       }
+      final caseInsensitiveWeb =
+          PathCollisionGuard.isDefaultCaseInsensitivePlatform(
+            isWebOverride: true,
+          );
+      _ensureNoFolderBatchCollisions(
+        normalizedPrefix,
+        discovered,
+        caseInsensitive: caseInsensitiveWeb,
+      );
       if (discovered.filesToDownload.isNotEmpty &&
           !ctx.session.isDisposed &&
           !ctx.session.isOobRecoveryOnly()) {
@@ -713,7 +785,7 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
         final dedupedRel = deduplicateCleanRelativeDownloadPath(
           cleanRel,
           usedWebPaths,
-          caseInsensitive: true,
+          caseInsensitive: caseInsensitiveWeb,
         );
         webFiles.add(
           WebFolderFileEntry(

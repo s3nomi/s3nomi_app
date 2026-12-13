@@ -473,8 +473,11 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
         "self-verify --shared-lib must fail closed when <so>.sig is missing"
     );
 
-    // 4. update --manifest <local> --yes
+    // 4. update --manifest <local> --apply --install-target <live_bin> --yes
     let staging_dir = tmp.path().join("staging");
+    let install_target = tmp.path().join("installed_s3nomi_cli_bin");
+    std::fs::write(&install_target, b"previous-cli-binary-bytes")
+        .expect("write initial install_target binary");
     let upd_ok = Command::new(cli_bin())
         .env("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON", &debug_root_env)
         .args([
@@ -488,6 +491,9 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
                 .to_string(),
             "--staging-dir",
             &staging_dir.display().to_string(),
+            "--apply",
+            "--install-target",
+            &install_target.display().to_string(),
             "--yes",
             "--json",
         ])
@@ -503,6 +509,22 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
     assert_eq!(upd_json["latest_version"], "0.2.0");
     assert_eq!(upd_json["latest_monotonic_seq"], 2);
     assert!(upd_json["inner_binary_path"].as_str().is_some());
+    assert_eq!(
+        upd_json["applied_binary_path"].as_str(),
+        Some(install_target.display().to_string().as_str())
+    );
+    let aside_path =
+        std::path::PathBuf::from(upd_json["renamed_aside_old_binary_path"].as_str().expect(
+            "renamed_aside_old_binary_path must be populated when --apply replaces existing target",
+        ));
+    assert_eq!(
+        std::fs::read(&aside_path).expect("read renamed-aside old binary"),
+        b"previous-cli-binary-bytes"
+    );
+    assert_ne!(
+        std::fs::read(&install_target).expect("read swapped install_target"),
+        b"previous-cli-binary-bytes"
+    );
 
     // Local-manifest `update --require-p2p-witness` with `--proxy` active must fail closed!
     let proxy_witness_conflict = Command::new(cli_bin())

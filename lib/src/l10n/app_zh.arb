@@ -762,5 +762,6 @@
   "familySharesHeldSectionSubtitle": "将亲友的不透明 .s3nomi-guardian 卡片保存在 0600 权限本地存储中，仅标注昵称和集合 #XXXX。",
   "heldGuardianNicknameLabel": "亲友昵称（例如：外婆 Rose）",
   "importHeldGuardianShareButton": "保存亲友的 .s3nomi-guardian 卡片",
-  "heldGuardianShareCardSubtitle": "集合 {setBadge} • 第 #{shareIndex} / {total} 张卡片 ({threshold}-of-{total})"
+  "heldGuardianShareCardSubtitle": "集合 {setBadge} • 第 #{shareIndex} / {total} 张卡片 ({threshold}-of-{total})",
+  "nonPersistentAclVolumeWarning": "已保存到不支持操作系统用户权限（ACL）的 FAT32/exFAT 卷。请妥善保管此移动存储设备。"
 }

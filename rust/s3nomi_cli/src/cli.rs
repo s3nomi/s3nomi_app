@@ -350,6 +350,12 @@ pub enum Commands {
         /// Check manifest + witness only without staging or extracting archive
         #[arg(long)]
         check_only: bool,
+        /// Atomically replace the installed CLI binary in-place via same-directory `<name>.s3nomi-old.<pid>` rename-aside swap
+        #[arg(long)]
+        apply: bool,
+        /// Optional target binary path for `--apply` (defaults to the running `s3nomi-cli` executable)
+        #[arg(long, value_name = "BIN_PATH")]
+        install_target: Option<PathBuf>,
         /// Confirm staging & extraction non-interactively
         #[arg(long, short = 'y')]
         yes: bool,

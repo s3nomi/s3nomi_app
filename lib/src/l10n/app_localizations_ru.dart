@@ -3077,4 +3077,8 @@ class AppLocalizationsRu extends AppLocalizations {
   ) {
     return 'Набор $setBadge • Карта #$shareIndex из $total ($threshold из $total)';
   }
+
+  @override
+  String get nonPersistentAclVolumeWarning =>
+      'Сохранено на том FAT32/exFAT без поддержки прав доступа пользователей ОС (ACL). Храните этот съёмный носитель в физически защищённом месте.';
 }

@@ -21,6 +21,7 @@ import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart'
     show isRustFfiReady, s3SanitizeBridgeFilename;
+import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../connection/vault_posture_panels.dart';
 
@@ -373,6 +374,9 @@ class GuardianSetupWizardDialog extends StatefulWidget {
   final bool isCupertino;
   final bool isFluent;
 
+  @visibleForTesting
+  static bool? debugNonPersistentAclVolumeOverride;
+
   const GuardianSetupWizardDialog({
     super.key,
     required this.session,
@@ -405,6 +409,7 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
   MintedGuardianSetSummary? _mintedSummary;
   String? _errorText;
   String? _feedbackText;
+  bool _nonPersistentAclWarning = false;
 
   @override
   void dispose() {
@@ -453,6 +458,7 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
       _isMinting = true;
       _errorText = null;
       _feedbackText = null;
+      _nonPersistentAclWarning = false;
       _mintedSummary = null;
     });
     _disposeMintedHandle();
@@ -659,18 +665,24 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
       _isExporting = true;
       _errorText = null;
       _feedbackText = null;
+      _nonPersistentAclWarning = false;
     });
 
     try {
       final savedTarget = await performExport(handle, summary);
       if (!mounted || _didClose) return;
       final hasSaved = savedTarget != null && savedTarget.trim().isNotEmpty;
+      final warnNonAcl =
+          hasSaved &&
+          (GuardianSetupWizardDialog.debugNonPersistentAclVolumeOverride ??
+              (!handle.isDisposed && handle.lastSaveNonPersistentAclVolume()));
       setState(() {
         _isExporting = false;
         if (hasSaved) {
           _feedbackText = savedTarget == suggestedFilename
               ? suggestedFilename
               : '$suggestedFilename • $savedTarget';
+          _nonPersistentAclWarning = warnNonAcl;
         }
       });
       if (hasSaved) {
@@ -1378,6 +1390,37 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
             isError: false,
           ),
         ],
+        if (_nonPersistentAclWarning) ...[
+          const SizedBox(height: 10),
+          Semantics(
+            liveRegion: true,
+            child: Container(
+              key: AppKeys.bannerNonPersistentAclWarning,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: style.isDark
+                    ? const Color(0xFF2B210B)
+                    : const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: style.isDark
+                      ? const Color(0xFFFBBF24)
+                      : const Color(0xFFB45309),
+                ),
+              ),
+              child: Text(
+                l10n.nonPersistentAclVolumeWarning,
+                softWrap: true,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: style.fontFamily,
+                  color: style.warningForeground,
+                ),
+              ),
+            ),
+          ),
+        ],
         if (_mintedSummary != null && _mintedHandle != null)
           _buildMintedSetSection(
             context: context,
@@ -1401,30 +1444,33 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
     final useFluent =
         style.isFluent && AdaptiveShellStyle.canPresentFluentModal(context);
 
-    return _buildAdaptiveDialogFrame(
-      context: context,
-      style: style,
-      useFluent: useFluent,
-      dialogKey: AppKeys.dialogGuardianSetupWizard,
-      maxWidth: 560,
-      header: _buildDialogHeaderRow(
+    return SecretScreenProtectionScope(
+      enabled: _mintedSummary != null && _mintedHandle != null,
+      child: _buildAdaptiveDialogFrame(
         context: context,
         style: style,
         useFluent: useFluent,
-        title: l10n.guardianWizardTitle,
-        closeButtonKey: AppKeys.btnCloseGuardianSetupWizard,
+        dialogKey: AppKeys.dialogGuardianSetupWizard,
+        maxWidth: 560,
+        header: _buildDialogHeaderRow(
+          context: context,
+          style: style,
+          useFluent: useFluent,
+          title: l10n.guardianWizardTitle,
+          closeButtonKey: AppKeys.btnCloseGuardianSetupWizard,
+          onClose: _closeOnce,
+        ),
+        body: _buildBody(
+          context: context,
+          l10n: l10n,
+          style: style,
+          useFluent: useFluent,
+        ),
         onClose: _closeOnce,
+        onDidPop: (popped) {
+          if (popped) _didClose = true;
+        },
       ),
-      body: _buildBody(
-        context: context,
-        l10n: l10n,
-        style: style,
-        useFluent: useFluent,
-      ),
-      onClose: _closeOnce,
-      onDidPop: (popped) {
-        if (popped) _didClose = true;
-      },
     );
   }
 }
@@ -1564,69 +1610,75 @@ class _GuardianShareQrPreviewDialogState
         style.isFluent && AdaptiveShellStyle.canPresentFluentModal(context);
     final fg = style.isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
 
-    return _buildAdaptiveDialogFrame(
-      context: context,
-      style: style,
-      useFluent: useFluent,
-      maxWidth: 380,
-      header: _buildDialogHeaderRow(
+    return SecretScreenProtectionScope(
+      enabled: true,
+      child: _buildAdaptiveDialogFrame(
         context: context,
         style: style,
         useFluent: useFluent,
-        title: widget.title,
+        maxWidth: 380,
+        header: _buildDialogHeaderRow(
+          context: context,
+          style: style,
+          useFluent: useFluent,
+          title: widget.title,
+          onClose: _closeOnce,
+        ),
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Text(
+                widget.setBadge,
+                style: TextStyle(
+                  fontFamily: style.monoFontFamily,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                  color: fg,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 240,
+                  maxHeight: 240,
+                ),
+                child: Semantics(
+                  image: true,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    '${widget.title} ${widget.setBadge}',
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFFFF),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF000000),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: AspectRatio(
+                      aspectRatio: 1.0,
+                      child: CustomPaint(
+                        painter: _GuardianQrSvgPainter(widget.parsedQr),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
         onClose: _closeOnce,
+        onDidPop: (popped) {
+          if (popped) _didClose = true;
+        },
       ),
-      body: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Directionality(
-            textDirection: TextDirection.ltr,
-            child: Text(
-              widget.setBadge,
-              style: TextStyle(
-                fontFamily: style.monoFontFamily,
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
-                color: fg,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 240, maxHeight: 240),
-              child: Semantics(
-                image: true,
-                attributedLabel: AppAccessibility.attributed(
-                  context,
-                  '${widget.title} ${widget.setBadge}',
-                ),
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFFFFF),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: const Color(0xFF000000),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: AspectRatio(
-                    aspectRatio: 1.0,
-                    child: CustomPaint(
-                      painter: _GuardianQrSvgPainter(widget.parsedQr),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-      onClose: _closeOnce,
-      onDidPop: (popped) {
-        if (popped) _didClose = true;
-      },
     );
   }
 }

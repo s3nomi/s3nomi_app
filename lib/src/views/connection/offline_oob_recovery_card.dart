@@ -18,6 +18,7 @@ import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Unlock key source selectable inside [OfflineOobRecoveryCard] (`33.1`).
@@ -1856,6 +1857,20 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
     );
   }
 
+  bool get _shouldProtectOfflineRecoverySecrets {
+    if (_rawCiphertextOnly) return false;
+    switch (_unlockMethod) {
+      case OfflineRecoveryUnlockMethod.passphrase:
+        return _isPassphraseVisible;
+      case OfflineRecoveryUnlockMethod.sealedProfile:
+        return _isLocalPassphraseVisible;
+      case OfflineRecoveryUnlockMethod.recoveryKit:
+      case OfflineRecoveryUnlockMethod.bip39:
+      case OfflineRecoveryUnlockMethod.guardian:
+        return true;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -1863,196 +1878,204 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
       isCupertino: widget.isCupertino,
       isFluent: widget.isFluent,
     );
+    final Widget dialogChild;
     if (widget.isCupertino) {
-      return _buildCupertinoDialog(context, l10n, style);
-    }
-    if (widget.isFluent && AdaptiveShellStyle.canPresentFluentModal(context)) {
-      return _buildFluentDialog(context, l10n, style);
-    }
-    final theme = Theme.of(context);
-    final errFg = style.errorForeground;
-    final accentColor = style.isDark
-        ? const Color(0xFFBAE6FD)
-        : const Color(0xFF0C4A6E);
+      dialogChild = _buildCupertinoDialog(context, l10n, style);
+    } else if (widget.isFluent &&
+        AdaptiveShellStyle.canPresentFluentModal(context)) {
+      dialogChild = _buildFluentDialog(context, l10n, style);
+    } else {
+      final theme = Theme.of(context);
+      final errFg = style.errorForeground;
+      final accentColor = style.isDark
+          ? const Color(0xFFBAE6FD)
+          : const Color(0xFF0C4A6E);
 
-    return Dialog(
-      key: AppKeys.dialogOfflineOobRecovery,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(widget.isFluent ? 8 : 16),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    l10n.offlineOobRecoveryCardTitle,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.bold,
+      dialogChild = Dialog(
+        key: AppKeys.dialogOfflineOobRecovery,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(widget.isFluent ? 8 : 16),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      l10n.offlineOobRecoveryCardTitle,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  l10n.offlineOobRecoveryCardSubtitle,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                _buildAdaptiveActionButton(
-                  context: context,
-                  style: style,
-                  buttonKey: AppKeys.btnPickOfflineRecoveryManifest,
-                  label: l10n.selectRecoveryManifestButton,
-                  materialIcon: Icons.file_open_outlined,
-                  cupertinoIcon: cupertino.CupertinoIcons.doc_text,
-                  fluentIcon: fluent.FluentIcons.open_file,
-                  accentColor: accentColor,
-                  onPressed: _isMounting ? null : _handlePickArchive,
-                ),
-                if (_pickedArchive != null) ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   Text(
-                    l10n.selectedRecoveryManifestLabel(
-                      _pickedArchive!.fileName,
-                    ),
+                    l10n.offlineOobRecoveryCardSubtitle,
                     style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: theme.colorScheme.primary,
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
-                ],
-                const SizedBox(height: 12),
-                Card(
-                  elevation: 0,
-                  margin: EdgeInsets.zero,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(color: theme.colorScheme.outlineVariant),
+                  const SizedBox(height: 16),
+                  _buildAdaptiveActionButton(
+                    context: context,
+                    style: style,
+                    buttonKey: AppKeys.btnPickOfflineRecoveryManifest,
+                    label: l10n.selectRecoveryManifestButton,
+                    materialIcon: Icons.file_open_outlined,
+                    cupertinoIcon: cupertino.CupertinoIcons.doc_text,
+                    fluentIcon: fluent.FluentIcons.open_file,
+                    accentColor: accentColor,
+                    onPressed: _isMounting ? null : _handlePickArchive,
                   ),
-                  child: SwitchListTile.adaptive(
-                    key: AppKeys.switchOfflineRecoveryRawOnly,
-                    title: Text(
-                      l10n.offlineRecoveryRawOnlyToggleTitle,
-                      style: theme.textTheme.bodyMedium?.copyWith(
+                  if (_pickedArchive != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      l10n.selectedRecoveryManifestLabel(
+                        _pickedArchive!.fileName,
+                      ),
+                      style: theme.textTheme.bodySmall?.copyWith(
                         fontWeight: FontWeight.w600,
+                        color: theme.colorScheme.primary,
                       ),
-                    ),
-                    subtitle: Text(
-                      l10n.offlineRecoveryRawOnlyToggleSubtitle,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    value: _rawCiphertextOnly,
-                    onChanged: _isMounting
-                        ? null
-                        : (enabled) {
-                            setState(() {
-                              _rawCiphertextOnly = enabled;
-                              _errorMessage = null;
-                            });
-                          },
-                  ),
-                ),
-                const SizedBox(height: 14),
-                _buildAdaptiveTextField(
-                  context: context,
-                  style: style,
-                  fieldKey: AppKeys.inputOfflineRecoveryBucket,
-                  controller: _bucketCtrl,
-                  enabled: !_isMounting,
-                  labelText: l10n.defaultBucketLabel,
-                  semanticLabel: l10n.defaultBucketSemantic,
-                  prefixIcon: Icons.folder_outlined,
-                  textInputAction: TextInputAction.next,
-                ),
-                const SizedBox(height: 12),
-                _buildAdaptiveTextField(
-                  context: context,
-                  style: style,
-                  fieldKey: AppKeys.inputOfflineRecoveryTenant,
-                  controller: _tenantCtrl,
-                  enabled: !_isMounting && !_rawCiphertextOnly,
-                  labelText: l10n.tenantIdLabel,
-                  semanticLabel: l10n.tenantIdSemantic,
-                  prefixIcon: Icons.person_outline,
-                  textInputAction: TextInputAction.next,
-                ),
-                if (!_rawCiphertextOnly) ...[
-                  const SizedBox(height: 14),
-                  _buildMethodSelector(context, l10n, style, accentColor),
-                  const SizedBox(height: 12),
-                  _buildSelectedKeySourceInputs(
-                    context,
-                    l10n,
-                    style,
-                    accentColor,
-                  ),
-                ],
-                const SizedBox(height: 12),
-                _buildAdaptiveTextField(
-                  context: context,
-                  style: style,
-                  fieldKey: AppKeys.inputOfflineRecoveryBootstrapSeeds,
-                  controller: _seedsCtrl,
-                  enabled: !_isMounting,
-                  minLines: 2,
-                  maxLines: 3,
-                  labelText: l10n.customOobBootstrapFieldLabel,
-                  hintText: l10n.customOobBootstrapFieldHint,
-                  semanticLabel: l10n.customOobBootstrapFieldLabel,
-                  prefixIcon: Icons.hub_outlined,
-                ),
-                if (_errorMessage != null) ...[
-                  const SizedBox(height: 12),
-                  _buildErrorCallout(errFg),
-                ],
-                const SizedBox(height: 18),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    TextButton(
-                      key: AppKeys.btnCancelOfflineOobRecovery,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(88, 48),
-                      ),
-                      onPressed: _isMounting
-                          ? null
-                          : () => Navigator.of(context).pop(),
-                      child: Text(l10n.cancelButton),
-                    ),
-                    FilledButton.icon(
-                      key: AppKeys.btnMountOfflineOobRecovery,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(140, 48),
-                      ),
-                      onPressed: _isMounting ? null : _handleMount,
-                      icon: _isMounting
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.shield_outlined, size: 18),
-                      label: Text(l10n.openOfflineOobRecoveryButton),
                     ),
                   ],
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Card(
+                    elevation: 0,
+                    margin: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(color: theme.colorScheme.outlineVariant),
+                    ),
+                    child: SwitchListTile.adaptive(
+                      key: AppKeys.switchOfflineRecoveryRawOnly,
+                      title: Text(
+                        l10n.offlineRecoveryRawOnlyToggleTitle,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: Text(
+                        l10n.offlineRecoveryRawOnlyToggleSubtitle,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      value: _rawCiphertextOnly,
+                      onChanged: _isMounting
+                          ? null
+                          : (enabled) {
+                              setState(() {
+                                _rawCiphertextOnly = enabled;
+                                _errorMessage = null;
+                              });
+                            },
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _buildAdaptiveTextField(
+                    context: context,
+                    style: style,
+                    fieldKey: AppKeys.inputOfflineRecoveryBucket,
+                    controller: _bucketCtrl,
+                    enabled: !_isMounting,
+                    labelText: l10n.defaultBucketLabel,
+                    semanticLabel: l10n.defaultBucketSemantic,
+                    prefixIcon: Icons.folder_outlined,
+                    textInputAction: TextInputAction.next,
+                  ),
+                  const SizedBox(height: 12),
+                  _buildAdaptiveTextField(
+                    context: context,
+                    style: style,
+                    fieldKey: AppKeys.inputOfflineRecoveryTenant,
+                    controller: _tenantCtrl,
+                    enabled: !_isMounting && !_rawCiphertextOnly,
+                    labelText: l10n.tenantIdLabel,
+                    semanticLabel: l10n.tenantIdSemantic,
+                    prefixIcon: Icons.person_outline,
+                    textInputAction: TextInputAction.next,
+                  ),
+                  if (!_rawCiphertextOnly) ...[
+                    const SizedBox(height: 14),
+                    _buildMethodSelector(context, l10n, style, accentColor),
+                    const SizedBox(height: 12),
+                    _buildSelectedKeySourceInputs(
+                      context,
+                      l10n,
+                      style,
+                      accentColor,
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  _buildAdaptiveTextField(
+                    context: context,
+                    style: style,
+                    fieldKey: AppKeys.inputOfflineRecoveryBootstrapSeeds,
+                    controller: _seedsCtrl,
+                    enabled: !_isMounting,
+                    minLines: 2,
+                    maxLines: 3,
+                    labelText: l10n.customOobBootstrapFieldLabel,
+                    hintText: l10n.customOobBootstrapFieldHint,
+                    semanticLabel: l10n.customOobBootstrapFieldLabel,
+                    prefixIcon: Icons.hub_outlined,
+                  ),
+                  if (_errorMessage != null) ...[
+                    const SizedBox(height: 12),
+                    _buildErrorCallout(errFg),
+                  ],
+                  const SizedBox(height: 18),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      TextButton(
+                        key: AppKeys.btnCancelOfflineOobRecovery,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(88, 48),
+                        ),
+                        onPressed: _isMounting
+                            ? null
+                            : () => Navigator.of(context).pop(),
+                        child: Text(l10n.cancelButton),
+                      ),
+                      FilledButton.icon(
+                        key: AppKeys.btnMountOfflineOobRecovery,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(140, 48),
+                        ),
+                        onPressed: _isMounting ? null : _handleMount,
+                        icon: _isMounting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.shield_outlined, size: 18),
+                        label: Text(l10n.openOfflineOobRecoveryButton),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
+      );
+    }
+    return SecretScreenProtectionScope(
+      enabled: _shouldProtectOfflineRecoverySecrets,
+      child: dialogChild,
     );
   }
 }

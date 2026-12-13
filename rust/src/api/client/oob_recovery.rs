@@ -415,6 +415,11 @@ impl S3nomiSession {
                         || self.derive_vault_key(),
                     ) {
                         Ok((saved_path, summary)) => {
+                            let disp =
+                                crate::fs_security::enforce_private_file_security_after_commit(
+                                    std::path::Path::new(&saved_path),
+                                )?;
+                            self.record_private_save_acl_disposition(disp);
                             return Ok(RecoveryManifestExportResult {
                                 saved_path,
                                 exported_entries: summary.exported_entries as u64,
@@ -456,6 +461,11 @@ impl S3nomiSession {
                                 Some(cancel_flag.as_ref()),
                                 || self.derive_vault_key(),
                             )?;
+                            let disp =
+                                crate::fs_security::enforce_private_file_security_after_commit(
+                                    std::path::Path::new(&saved_path),
+                                )?;
+                            self.record_private_save_acl_disposition(disp);
                             return Ok(RecoveryManifestExportResult {
                                 saved_path,
                                 exported_entries: summary.exported_entries as u64,
@@ -481,6 +491,10 @@ impl S3nomiSession {
                 Some(cancel_flag.as_ref()),
                 || self.derive_vault_key(),
             )?;
+            let disp = crate::fs_security::enforce_private_file_security_after_commit(
+                std::path::Path::new(&saved_path),
+            )?;
+            self.record_private_save_acl_disposition(disp);
             Ok(RecoveryManifestExportResult {
                 saved_path,
                 exported_entries: summary.exported_entries as u64,

@@ -762,5 +762,6 @@
   "familySharesHeldSectionSubtitle": "احفظ بطاقات .s3nomi-guardian المبهمة لأفراد العائلة في تخزين محلي بصلاحية 0600 موسومة باللقب والمجموعة #XXXX فقط.",
   "heldGuardianNicknameLabel": "لقب القريب (مثل الجدة روز)",
   "importHeldGuardianShareButton": "حفظ بطاقة .s3nomi-guardian للقريب",
-  "heldGuardianShareCardSubtitle": "المجموعة {setBadge} • البطاقة #{shareIndex} من {total} ({threshold} من {total})"
+  "heldGuardianShareCardSubtitle": "المجموعة {setBadge} • البطاقة #{shareIndex} من {total} ({threshold} من {total})",
+  "nonPersistentAclVolumeWarning": "تم الحفظ على وحدة تخزين FAT32/exFAT لا تطبق أذونات مستخدمي نظام التشغيل (ACL). احتفظ بوسيط التخزين القابل للإزالة في مكان آمن مادياً."
 }

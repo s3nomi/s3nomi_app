@@ -6,8 +6,12 @@ use rust_lib_s3nomi_app::api::client::{
 };
 use rust_lib_s3nomi_app::crypto_v3::derive_master_key_from_vault_key;
 use rust_lib_s3nomi_app::errors::S3nomiError;
+#[cfg(windows)]
+use rust_lib_s3nomi_app::fs_security::win32_security;
 use rust_lib_s3nomi_app::fs_security::{
+    canonicalize_long_path_safe, enforce_private_file_security_after_commit,
     open_verified_regular_file_read, validate_and_prepare_download_target, AtomicPartFile,
+    PrivateAclDisposition,
 };
 use rust_lib_s3nomi_app::local_profile::{
     unseal_profile_bytes, KitMode, ParsedRecoveryKitV1, ProfilePathMode, COMPILED_SECURITY_EPOCH,
@@ -158,7 +162,7 @@ impl CliStateStore {
     }
 
     fn canonical_profile_key(path: &Path) -> String {
-        std::fs::canonicalize(path)
+        canonicalize_long_path_safe(path)
             .unwrap_or_else(|_| path.to_path_buf())
             .to_string_lossy()
             .to_string()
@@ -388,13 +392,23 @@ pub fn ensure_safe_non_symlink_dir(dir: &Path) -> Result<PathBuf, S3nomiError> {
             dir.display()
         ))
     })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    let is_reparse = {
+        #[cfg(windows)]
+        {
+            win32_security::is_windows_reparse_point_metadata(&meta)
+        }
+        #[cfg(not(windows))]
+        {
+            meta.file_type().is_symlink()
+        }
+    };
+    if is_reparse || !meta.file_type().is_dir() {
         return Err(S3nomiError::filesystem_security(format!(
             "Refusing symlink or non-directory '{}'",
             dir.display()
         )));
     }
-    let canonical = std::fs::canonicalize(dir).map_err(|e| {
+    let canonical = canonicalize_long_path_safe(dir).map_err(|e| {
         S3nomiError::filesystem_security(format!(
             "Failed canonicalizing directory '{}': {e}",
             dir.display()
@@ -436,21 +450,28 @@ pub fn write_atomic_file_with_mode_and_overwrite(
     let _ = unix_mode;
     part.sync_and_close()?;
     part.commit_to_target(&resolved, target_path, overwrite)?;
-    #[cfg(unix)]
-    {
-        // `commit_to_target(..., true)` preserves an existing target's permissions by default;
-        // re-enforce `unix_mode` on the committed regular file FD (`O_NOFOLLOW`) so overwriting
-        // an existing `0644` file via `--keygen --overwrite` always restores strict `0600` mode.
-        use std::os::unix::fs::PermissionsExt;
-        let (committed_f, _) = open_verified_regular_file_read(target_str, u64::MAX)?;
-        committed_f
-            .set_permissions(std::fs::Permissions::from_mode(unix_mode))
-            .map_err(|e| {
-                S3nomiError::filesystem_security(format!(
-                    "Failed enforcing {:04o} permissions on committed '{}': {e}",
-                    unix_mode, target_str
-                ))
-            })?;
+    if unix_mode == 0o600 {
+        let disposition = enforce_private_file_security_after_commit(&resolved)?;
+        if disposition == PrivateAclDisposition::NonPersistentAclVolume {
+            eprintln!(
+                "WARNING [OpSec]: Private file '{}' resides on a non-ACL volume (FAT32/exFAT); OS user isolation is unavailable on this drive",
+                scrub(target_str)
+            );
+        }
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (committed_f, _) = open_verified_regular_file_read(target_str, u64::MAX)?;
+            committed_f
+                .set_permissions(std::fs::Permissions::from_mode(unix_mode))
+                .map_err(|e| {
+                    S3nomiError::filesystem_security(format!(
+                        "Failed enforcing {:04o} permissions on committed '{}': {e}",
+                        unix_mode, target_str
+                    ))
+                })?;
+        }
     }
     Ok(())
 }
@@ -512,6 +533,22 @@ pub fn read_verified_secret_file(
                     scrub(&path.display().to_string()),
                     meta.mode() & 0o777
                 );
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        let raw_handle = file.as_raw_handle();
+        let safe_label = scrub(&path.display().to_string());
+        match win32_security::query_volume_acl_disposition(raw_handle, &safe_label)? {
+            PrivateAclDisposition::NonPersistentAclVolume => {
+                eprintln!(
+                    "WARNING [OpSec]: Secret file '{safe_label}' resides on a non-ACL volume (FAT32/exFAT); OS user ACL verification is unavailable"
+                );
+            }
+            PrivateAclDisposition::Enforced => {
+                win32_security::verify_win32_owner_only_dacl_on_handle(raw_handle, &safe_label)?;
             }
         }
     }

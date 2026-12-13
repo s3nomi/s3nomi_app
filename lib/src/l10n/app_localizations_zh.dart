@@ -2860,4 +2860,8 @@ class AppLocalizationsZh extends AppLocalizations {
   ) {
     return '集合 $setBadge • 第 #$shareIndex / $total 张卡片 ($threshold-of-$total)';
   }
+
+  @override
+  String get nonPersistentAclVolumeWarning =>
+      '已保存到不支持操作系统用户权限（ACL）的 FAT32/exFAT 卷。请妥善保管此移动存储设备。';
 }

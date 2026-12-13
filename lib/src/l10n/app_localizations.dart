@@ -4761,6 +4761,12 @@ abstract class AppLocalizations {
     int total,
     int threshold,
   );
+
+  /// Security warning banner shown after writing sensitive local files to a FAT32, exFAT, or non-ACL volume that cannot persist OS user permissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved onto a FAT32/exFAT or non-ACL volume that does not enforce OS user permissions. Keep this removable drive physically secured.'**
+  String get nonPersistentAclVolumeWarning;
 }
 
 class _AppLocalizationsDelegate

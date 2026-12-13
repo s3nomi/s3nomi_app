@@ -19,6 +19,7 @@ import '../../utils/platform_io.dart';
 import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
+import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import 'connection_auth_controller.dart';
 import 'vault_posture_panels.dart';
@@ -1826,171 +1827,178 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
         ? cupertino.CupertinoIcons.person_2_fill
         : (useFluent ? fluent.FluentIcons.people : Icons.group_outlined);
 
-    return Semantics(
-      container: true,
-      explicitChildNodes: true,
-      child: Container(
-        key: AppKeys.sheetGuardianRecovery,
-        padding: const EdgeInsets.all(16),
-        child: SingleChildScrollView(
-          child: ListenableBuilder(
-            listenable: widget.controller,
-            builder: (context, _) {
-              final isBusy = widget.controller.isBusy;
-              final stagedProgress =
-                  widget.controller.stagedGuardianQuorumProgress;
-              final activePairingInfo = widget.controller.activePairingInfo;
-              final controllerError =
-                  (_selectedWorkflow != GuardianRecoveryWorkflow.helperSend &&
-                      !widget.controller.isSuccess &&
-                      widget.controller.statusMessage != null)
-                  ? widget.controller.statusMessage
-                  : null;
-              final recoveryError = _localRecoveryError ?? controllerError;
+    return SecretScreenProtectionScope(
+      enabled: true,
+      child: Semantics(
+        container: true,
+        explicitChildNodes: true,
+        child: Container(
+          key: AppKeys.sheetGuardianRecovery,
+          padding: const EdgeInsets.all(16),
+          child: SingleChildScrollView(
+            child: ListenableBuilder(
+              listenable: widget.controller,
+              builder: (context, _) {
+                final isBusy = widget.controller.isBusy;
+                final stagedProgress =
+                    widget.controller.stagedGuardianQuorumProgress;
+                final activePairingInfo = widget.controller.activePairingInfo;
+                final controllerError =
+                    (_selectedWorkflow != GuardianRecoveryWorkflow.helperSend &&
+                        !widget.controller.isSuccess &&
+                        widget.controller.statusMessage != null)
+                    ? widget.controller.statusMessage
+                    : null;
+                final recoveryError = _localRecoveryError ?? controllerError;
 
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Icon(shieldIcon, size: 24, color: heroIconColor),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Semantics(
-                              header: true,
-                              child: Text(
-                                l10n.guardianRecoverySheetTitle,
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Icon(
+                            shieldIcon,
+                            size: 24,
+                            color: heroIconColor,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Semantics(
+                                header: true,
+                                child: Text(
+                                  l10n.guardianRecoverySheetTitle,
+                                  softWrap: true,
+                                  style: TextStyle(
+                                    fontFamily: style.fontFamily,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                    color: headerFg,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                l10n.guardianRecoverySheetSubtitle,
                                 softWrap: true,
                                 style: TextStyle(
                                   fontFamily: style.fontFamily,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: headerFg,
+                                  fontSize: 12.5,
+                                  color: style.mutedTextColor,
                                 ),
                               ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              l10n.guardianRecoverySheetSubtitle,
-                              softWrap: true,
-                              style: TextStyle(
-                                fontFamily: style.fontFamily,
-                                fontSize: 12.5,
-                                color: style.mutedTextColor,
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      _buildCloseButton(
-                        context: context,
-                        l10n: l10n,
-                        style: style,
-                        useFluent: useFluent,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  _buildWorkflowTab(
-                    context: context,
-                    style: style,
-                    useFluent: useFluent,
-                    tabKey: AppKeys.btnGuardianWorkflowPhoneCall,
-                    workflow: GuardianRecoveryWorkflow.phoneCall,
-                    label: l10n.guardianWorkflowPhoneCallTab,
-                    materialIcon: Icons.phonelink_lock_outlined,
-                    cupertinoIcon:
-                        cupertino.CupertinoIcons.device_phone_portrait,
-                    fluentIcon: fluent.FluentIcons.devices3,
-                  ),
-                  const SizedBox(height: 8),
-                  _buildWorkflowTab(
-                    context: context,
-                    style: style,
-                    useFluent: useFluent,
-                    tabKey: AppKeys.btnGuardianWorkflowOfflineScan,
-                    workflow: GuardianRecoveryWorkflow.offlineScan,
-                    label: l10n.guardianWorkflowOfflineScanTab,
-                    materialIcon: Icons.qr_code_scanner_outlined,
-                    cupertinoIcon: cupertino.CupertinoIcons.qrcode_viewfinder,
-                    fluentIcon: fluent.FluentIcons.q_r_code,
-                  ),
-                  const SizedBox(height: 8),
-                  _buildWorkflowTab(
-                    context: context,
-                    style: style,
-                    useFluent: useFluent,
-                    tabKey: AppKeys.btnGuardianWorkflowHelperSend,
-                    workflow: GuardianRecoveryWorkflow.helperSend,
-                    label: l10n.guardianWorkflowHelperSendTab,
-                    materialIcon: Icons.send_outlined,
-                    cupertinoIcon: cupertino.CupertinoIcons.paperplane,
-                    fluentIcon: fluent.FluentIcons.send,
-                  ),
-                  if (_selectedWorkflow !=
-                          GuardianRecoveryWorkflow.helperSend &&
-                      stagedProgress != null) ...[
+                        const SizedBox(width: 6),
+                        _buildCloseButton(
+                          context: context,
+                          l10n: l10n,
+                          style: style,
+                          useFluent: useFluent,
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 14),
-                    _buildQuorumProgressBadge(
+                    _buildWorkflowTab(
                       context: context,
-                      l10n: l10n,
                       style: style,
                       useFluent: useFluent,
-                      progress: stagedProgress,
-                      activePairingInfo: activePairingInfo,
-                      isBusy: isBusy,
+                      tabKey: AppKeys.btnGuardianWorkflowPhoneCall,
+                      workflow: GuardianRecoveryWorkflow.phoneCall,
+                      label: l10n.guardianWorkflowPhoneCallTab,
+                      materialIcon: Icons.phonelink_lock_outlined,
+                      cupertinoIcon:
+                          cupertino.CupertinoIcons.device_phone_portrait,
+                      fluentIcon: fluent.FluentIcons.devices3,
                     ),
-                  ],
-                  const SizedBox(height: 14),
-                  switch (_selectedWorkflow) {
-                    GuardianRecoveryWorkflow.phoneCall =>
-                      _buildPhoneCallWorkflow(
-                        context: context,
-                        l10n: l10n,
-                        style: style,
-                        useFluent: useFluent,
-                        isBusy: isBusy,
-                      ),
-                    GuardianRecoveryWorkflow.offlineScan =>
-                      _buildOfflineScanWorkflow(
-                        context: context,
-                        l10n: l10n,
-                        style: style,
-                        useFluent: useFluent,
-                        isBusy: isBusy,
-                        stagedProgress: stagedProgress,
-                      ),
-                    GuardianRecoveryWorkflow.helperSend =>
-                      _buildHelperSendWorkflow(
-                        context: context,
-                        l10n: l10n,
-                        style: style,
-                        useFluent: useFluent,
-                        isBusy: isBusy,
-                      ),
-                  },
-                  if (_selectedWorkflow !=
-                          GuardianRecoveryWorkflow.helperSend &&
-                      recoveryError != null) ...[
-                    const SizedBox(height: 12),
-                    _buildStatusCallout(
+                    const SizedBox(height: 8),
+                    _buildWorkflowTab(
+                      context: context,
                       style: style,
-                      message: recoveryError,
-                      isSuccess: false,
+                      useFluent: useFluent,
+                      tabKey: AppKeys.btnGuardianWorkflowOfflineScan,
+                      workflow: GuardianRecoveryWorkflow.offlineScan,
+                      label: l10n.guardianWorkflowOfflineScanTab,
+                      materialIcon: Icons.qr_code_scanner_outlined,
+                      cupertinoIcon: cupertino.CupertinoIcons.qrcode_viewfinder,
+                      fluentIcon: fluent.FluentIcons.q_r_code,
                     ),
+                    const SizedBox(height: 8),
+                    _buildWorkflowTab(
+                      context: context,
+                      style: style,
+                      useFluent: useFluent,
+                      tabKey: AppKeys.btnGuardianWorkflowHelperSend,
+                      workflow: GuardianRecoveryWorkflow.helperSend,
+                      label: l10n.guardianWorkflowHelperSendTab,
+                      materialIcon: Icons.send_outlined,
+                      cupertinoIcon: cupertino.CupertinoIcons.paperplane,
+                      fluentIcon: fluent.FluentIcons.send,
+                    ),
+                    if (_selectedWorkflow !=
+                            GuardianRecoveryWorkflow.helperSend &&
+                        stagedProgress != null) ...[
+                      const SizedBox(height: 14),
+                      _buildQuorumProgressBadge(
+                        context: context,
+                        l10n: l10n,
+                        style: style,
+                        useFluent: useFluent,
+                        progress: stagedProgress,
+                        activePairingInfo: activePairingInfo,
+                        isBusy: isBusy,
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    switch (_selectedWorkflow) {
+                      GuardianRecoveryWorkflow.phoneCall =>
+                        _buildPhoneCallWorkflow(
+                          context: context,
+                          l10n: l10n,
+                          style: style,
+                          useFluent: useFluent,
+                          isBusy: isBusy,
+                        ),
+                      GuardianRecoveryWorkflow.offlineScan =>
+                        _buildOfflineScanWorkflow(
+                          context: context,
+                          l10n: l10n,
+                          style: style,
+                          useFluent: useFluent,
+                          isBusy: isBusy,
+                          stagedProgress: stagedProgress,
+                        ),
+                      GuardianRecoveryWorkflow.helperSend =>
+                        _buildHelperSendWorkflow(
+                          context: context,
+                          l10n: l10n,
+                          style: style,
+                          useFluent: useFluent,
+                          isBusy: isBusy,
+                        ),
+                    },
+                    if (_selectedWorkflow !=
+                            GuardianRecoveryWorkflow.helperSend &&
+                        recoveryError != null) ...[
+                      const SizedBox(height: 12),
+                      _buildStatusCallout(
+                        style: style,
+                        message: recoveryError,
+                        isSuccess: false,
+                      ),
+                    ],
                   ],
-                ],
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
       ),

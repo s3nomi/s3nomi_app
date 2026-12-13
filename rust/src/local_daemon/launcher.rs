@@ -592,14 +592,32 @@ pub fn start_local_s3nomi_gateway_with_env(
         }
 
         let onboard_bin = find_s3nomi_binary_with_env("onboard", env).ok_or_else(|| {
-            S3nomiError::local_daemon(
-                "Cannot find 'onboard' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)",
-            )
+            #[cfg(windows)]
+            {
+                S3nomiError::local_daemon(super::discovery::windows_local_daemon_guidance_message(
+                    "onboard",
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                S3nomiError::local_daemon(
+                    "Cannot find 'onboard' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)",
+                )
+            }
         })?;
         let s3nomi_bin = find_s3nomi_binary_with_env("s3nomi", env).ok_or_else(|| {
-            S3nomiError::local_daemon(
-                "Cannot find 's3nomi' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)",
-            )
+            #[cfg(windows)]
+            {
+                S3nomiError::local_daemon(super::discovery::windows_local_daemon_guidance_message(
+                    "s3nomi",
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                S3nomiError::local_daemon(
+                    "Cannot find 's3nomi' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)",
+                )
+            }
         })?;
 
         let sandbox = prepare_sandbox_dirs(&req)?;

@@ -19,6 +19,7 @@ import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import 'vault_posture_panels.dart';
 
@@ -577,68 +578,71 @@ class _ResealProfileAfterRotationBannerState
         ? cupertino.CupertinoIcons.arrow_2_circlepath
         : (useFluent ? fluent.FluentIcons.sync : Icons.sync_lock_outlined);
 
-    return Semantics(
-      container: true,
-      liveRegion: true,
-      attributedLabel: AppAccessibility.attributed(
-        context,
-        l10n.rotationAppliedResealPrompt,
-      ),
-      child: buildAdaptivePostureCard(
-        context: context,
-        style: style,
-        useFluent: useFluent,
-        cardKey: AppKeys.bannerResealProfileAfterRotationPrompt,
-        padding: const EdgeInsets.all(14),
-        backgroundColor: warnBg,
-        borderColor: warnBorder,
-        borderWidth: 1.5,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(iconData, color: warnFg, size: 22),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    l10n.rotationAppliedResealPrompt,
-                    softWrap: true,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: warnFg,
-                      fontFamily: style.fontFamily,
+    return SecretScreenProtectionScope(
+      enabled: !_obscurePass,
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        attributedLabel: AppAccessibility.attributed(
+          context,
+          l10n.rotationAppliedResealPrompt,
+        ),
+        child: buildAdaptivePostureCard(
+          context: context,
+          style: style,
+          useFluent: useFluent,
+          cardKey: AppKeys.bannerResealProfileAfterRotationPrompt,
+          padding: const EdgeInsets.all(14),
+          backgroundColor: warnBg,
+          borderColor: warnBorder,
+          borderWidth: 1.5,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(iconData, color: warnFg, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      l10n.rotationAppliedResealPrompt,
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: warnFg,
+                        fontFamily: style.fontFamily,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _buildPassphraseInput(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              l10n: l10n,
-            ),
-            const SizedBox(height: 10),
-            buildAdaptivePostureButton(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              buttonKey: AppKeys.btnConfirmResealProfileAfterRotation,
-              label: l10n.resealProfileAfterRotationButton,
-              materialIcon: Icons.save_outlined,
-              cupertinoIcon: cupertino.CupertinoIcons.lock_shield,
-              fluentIcon: fluent.FluentIcons.save,
-              onPressed: widget.isBusy
-                  ? null
-                  : () => unawaited(_submitReseal()),
-              primary: true,
-              fullWidth: true,
-            ),
-          ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              _buildPassphraseInput(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                l10n: l10n,
+              ),
+              const SizedBox(height: 10),
+              buildAdaptivePostureButton(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                buttonKey: AppKeys.btnConfirmResealProfileAfterRotation,
+                label: l10n.resealProfileAfterRotationButton,
+                materialIcon: Icons.save_outlined,
+                cupertinoIcon: cupertino.CupertinoIcons.lock_shield,
+                fluentIcon: fluent.FluentIcons.save,
+                onPressed: widget.isBusy
+                    ? null
+                    : () => unawaited(_submitReseal()),
+                primary: true,
+                fullWidth: true,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -716,6 +720,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
   static const String _defaultPairingSiteOrigin = 'https://s3nomi.net';
 
   late KeylessOnboardingOption _selectedOption;
+  bool _hasQrPayloadText = false;
   final TextEditingController _qrPayloadCtrl = TextEditingController();
   final TextEditingController _kitTokenCtrl = TextEditingController();
   final TextEditingController _bip39Ctrl = TextEditingController();
@@ -729,6 +734,14 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     _selectedOption = widget.activePairingInfo != null
         ? KeylessOnboardingOption.pairCode
         : KeylessOnboardingOption.scanQr;
+    _qrPayloadCtrl.addListener(_onQrPayloadChanged);
+  }
+
+  void _onQrPayloadChanged() {
+    final hasText = _qrPayloadCtrl.text.trim().isNotEmpty;
+    if (hasText != _hasQrPayloadText && mounted) {
+      setState(() => _hasQrPayloadText = hasText);
+    }
   }
 
   @override
@@ -742,6 +755,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
 
   @override
   void dispose() {
+    _qrPayloadCtrl.removeListener(_onQrPayloadChanged);
     _qrPayloadCtrl.dispose();
     _kitTokenCtrl.dispose();
     _bip39Ctrl.dispose();
@@ -1866,105 +1880,113 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     final heroIcon = style.isCupertino
         ? cupertino.CupertinoIcons.bolt_fill
         : (useFluent ? fluent.FluentIcons.rocket : Icons.key_outlined);
+    final protectScreen = switch (_selectedOption) {
+      KeylessOnboardingOption.pairCode => widget.activePairingInfo != null,
+      KeylessOnboardingOption.importKit => true,
+      KeylessOnboardingOption.scanQr => _hasQrPayloadText,
+    };
 
-    return buildAdaptivePostureCard(
-      context: context,
-      style: style,
-      useFluent: useFluent,
-      cardKey: AppKeys.cardKeylessOnboarding,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(heroIcon, size: 22, color: iconColor),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Semantics(
-                  header: true,
-                  child: Text(
-                    l10n.keylessOnboardingCardTitle,
-                    softWrap: true,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: headerFg,
-                      fontFamily: style.fontFamily,
+    return SecretScreenProtectionScope(
+      enabled: protectScreen,
+      child: buildAdaptivePostureCard(
+        context: context,
+        style: style,
+        useFluent: useFluent,
+        cardKey: AppKeys.cardKeylessOnboarding,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(heroIcon, size: 22, color: iconColor),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      l10n.keylessOnboardingCardTitle,
+                      softWrap: true,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: headerFg,
+                        fontFamily: style.fontFamily,
+                      ),
                     ),
                   ),
                 ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              l10n.keylessOnboardingCardSubtitle,
+              softWrap: true,
+              style: TextStyle(
+                fontFamily: style.fontFamily,
+                fontSize: 12.5,
+                color: style.mutedTextColor,
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            l10n.keylessOnboardingCardSubtitle,
-            softWrap: true,
-            style: TextStyle(
-              fontFamily: style.fontFamily,
-              fontSize: 12.5,
-              color: style.mutedTextColor,
             ),
-          ),
-          const SizedBox(height: 14),
-          _buildOptionTab(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            tabKey: AppKeys.btnOnboardingTabScanQr,
-            option: KeylessOnboardingOption.scanQr,
-            label: l10n.onboardingOptionScanQrTitle,
-            materialIcon: Icons.qr_code_scanner_outlined,
-            cupertinoIcon: cupertino.CupertinoIcons.qrcode_viewfinder,
-            fluentIcon: fluent.FluentIcons.q_r_code,
-          ),
-          const SizedBox(height: 8),
-          _buildOptionTab(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            tabKey: AppKeys.btnOnboardingTabImportKit,
-            option: KeylessOnboardingOption.importKit,
-            label: l10n.onboardingOptionImportKitTitle,
-            materialIcon: Icons.vpn_key_outlined,
-            cupertinoIcon: cupertino.CupertinoIcons.doc_on_clipboard,
-            fluentIcon: fluent.FluentIcons.permissions,
-          ),
-          const SizedBox(height: 8),
-          _buildOptionTab(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            tabKey: AppKeys.btnOnboardingTabPairCode,
-            option: KeylessOnboardingOption.pairCode,
-            label: l10n.onboardingOptionPairCodeTitle,
-            materialIcon: Icons.phonelink_lock_outlined,
-            cupertinoIcon: cupertino.CupertinoIcons.device_phone_portrait,
-            fluentIcon: fluent.FluentIcons.devices3,
-          ),
-          const SizedBox(height: 14),
-          switch (_selectedOption) {
-            KeylessOnboardingOption.scanQr => _buildScanQrBody(
+            const SizedBox(height: 14),
+            _buildOptionTab(
               context: context,
-              l10n: l10n,
               style: style,
               useFluent: useFluent,
+              tabKey: AppKeys.btnOnboardingTabScanQr,
+              option: KeylessOnboardingOption.scanQr,
+              label: l10n.onboardingOptionScanQrTitle,
+              materialIcon: Icons.qr_code_scanner_outlined,
+              cupertinoIcon: cupertino.CupertinoIcons.qrcode_viewfinder,
+              fluentIcon: fluent.FluentIcons.q_r_code,
             ),
-            KeylessOnboardingOption.importKit => _buildImportKitBody(
+            const SizedBox(height: 8),
+            _buildOptionTab(
               context: context,
-              l10n: l10n,
               style: style,
               useFluent: useFluent,
+              tabKey: AppKeys.btnOnboardingTabImportKit,
+              option: KeylessOnboardingOption.importKit,
+              label: l10n.onboardingOptionImportKitTitle,
+              materialIcon: Icons.vpn_key_outlined,
+              cupertinoIcon: cupertino.CupertinoIcons.doc_on_clipboard,
+              fluentIcon: fluent.FluentIcons.permissions,
             ),
-            KeylessOnboardingOption.pairCode => _buildPairCodeBody(
+            const SizedBox(height: 8),
+            _buildOptionTab(
               context: context,
-              l10n: l10n,
               style: style,
               useFluent: useFluent,
+              tabKey: AppKeys.btnOnboardingTabPairCode,
+              option: KeylessOnboardingOption.pairCode,
+              label: l10n.onboardingOptionPairCodeTitle,
+              materialIcon: Icons.phonelink_lock_outlined,
+              cupertinoIcon: cupertino.CupertinoIcons.device_phone_portrait,
+              fluentIcon: fluent.FluentIcons.devices3,
             ),
-          },
-        ],
+            const SizedBox(height: 14),
+            switch (_selectedOption) {
+              KeylessOnboardingOption.scanQr => _buildScanQrBody(
+                context: context,
+                l10n: l10n,
+                style: style,
+                useFluent: useFluent,
+              ),
+              KeylessOnboardingOption.importKit => _buildImportKitBody(
+                context: context,
+                l10n: l10n,
+                style: style,
+                useFluent: useFluent,
+              ),
+              KeylessOnboardingOption.pairCode => _buildPairCodeBody(
+                context: context,
+                l10n: l10n,
+                style: style,
+                useFluent: useFluent,
+              ),
+            },
+          ],
+        ),
       ),
     );
   }

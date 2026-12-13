@@ -1,12 +1,137 @@
 pub mod downloads_dir;
 pub use downloads_dir::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod collision_guard;
+#[cfg(not(target_arch = "wasm32"))]
+pub use collision_guard::*;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod win32_security;
+#[cfg(not(target_arch = "wasm32"))]
+pub use win32_security::PrivateAclDisposition;
+
 use crate::errors::S3nomiError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::errors::S3nomiErrorCode;
 
 #[cfg(all(not(target_arch = "wasm32"), windows))]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = win32_security::FILE_FLAG_OPEN_REPARSE_POINT;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn is_symlink_or_reparse_metadata(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        win32_security::is_windows_reparse_point_metadata(meta)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// Canonicalizes `path` safely for >260-character Windows paths without retaining unnecessary `\\?\`
+/// verbatim prefixes where not needed (`dunce::canonicalize`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn canonicalize_long_path_safe(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    dunce::canonicalize(path)
+}
+
+/// Simplifies Windows `\\?\` UNC/drive verbatim prefixes where safe (`dunce::simplified`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn simplify_verbatim_path(path: &std::path::Path) -> std::path::PathBuf {
+    dunce::simplified(path).to_path_buf()
+}
+
+/// Apple extended attribute name marking directories and secret files excluded from Time Machine
+/// and iCloud backups (`NSURLIsExcludedFromBackupKey` / `CSBackupSetItemExcluded`).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub const APPLE_BACKUP_EXCLUDE_XATTR_NAME: &str = "com.apple.metadata:com_apple_backup_excludeItem";
+
+/// Standard 61-byte binary property list (`bplist00`) payload (`"com.apple.backupd"`) stored in
+/// [`APPLE_BACKUP_EXCLUDE_XATTR_NAME`].
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub const APPLE_BACKUP_EXCLUDE_PLIST_BYTES: [u8; 61] = [
+    b'b', b'p', b'l', b'i', b's', b't', b'0', b'0', 0x5f, 0x10, 0x11, b'c', b'o', b'm', b'.', b'a',
+    b'p', b'p', b'l', b'e', b'.', b'b', b'a', b'c', b'k', b'u', b'p', b'd', 0x08, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1c,
+];
+
+/// Best-effort marks an open file descriptor excluded from Time Machine / iCloud backups on Apple.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn apply_apple_backup_exclusion_xattr_to_fd(file: &std::fs::File) {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+
+    let Ok(name_c) = CString::new(APPLE_BACKUP_EXCLUDE_XATTR_NAME) else {
+        return;
+    };
+    unsafe {
+        let _ = libc::fsetxattr(
+            file.as_raw_fd(),
+            name_c.as_ptr(),
+            APPLE_BACKUP_EXCLUDE_PLIST_BYTES.as_ptr().cast(),
+            APPLE_BACKUP_EXCLUDE_PLIST_BYTES.len(),
+            0,
+            0,
+        );
+    }
+}
+
+/// Best-effort marks `path` (without following symlinks) excluded from Time Machine / iCloud
+/// backups on Apple platforms.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn apply_apple_backup_exclusion_xattr_to_path(path: &std::path::Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (Ok(path_c), Ok(name_c)) = (
+        CString::new(path.as_os_str().as_bytes()),
+        CString::new(APPLE_BACKUP_EXCLUDE_XATTR_NAME),
+    ) else {
+        return;
+    };
+    unsafe {
+        let _ = libc::setxattr(
+            path_c.as_ptr(),
+            name_c.as_ptr(),
+            APPLE_BACKUP_EXCLUDE_PLIST_BYTES.as_ptr().cast(),
+            APPLE_BACKUP_EXCLUDE_PLIST_BYTES.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        );
+    }
+}
+
+/// Returns `true` when `path` carries [`APPLE_BACKUP_EXCLUDE_XATTR_NAME`] with the expected
+/// `com.apple.backupd` binary plist payload (checked without following symlinks).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn has_apple_backup_exclusion_xattr(path: &std::path::Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (Ok(path_c), Ok(name_c)) = (
+        CString::new(path.as_os_str().as_bytes()),
+        CString::new(APPLE_BACKUP_EXCLUDE_XATTR_NAME),
+    ) else {
+        return false;
+    };
+    let mut buf = [0u8; 128];
+    let n = unsafe {
+        libc::getxattr(
+            path_c.as_ptr(),
+            name_c.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    n == APPLE_BACKUP_EXCLUDE_PLIST_BYTES.len() as isize
+        && &buf[..APPLE_BACKUP_EXCLUDE_PLIST_BYTES.len()] == &APPLE_BACKUP_EXCLUDE_PLIST_BYTES
+}
 
 /// Returns `true` if `s` contains any C0/C1 control character (`0x00..=0x1F`, `0x7F`,
 /// `U+0080..=U+009F`), Unicode bidirectional override/isolate/mark formatting codepoint
@@ -713,7 +838,7 @@ fn verify_path_no_symlinks_with_mode(
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() {
+                        if is_symlink_or_reparse_metadata(&meta) {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing to follow symlink at '{}'",
                                 cur.display()
@@ -848,7 +973,7 @@ fn prepare_canonical_parent_and_leaf_with_mode(
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() {
+                        if is_symlink_or_reparse_metadata(&meta) {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing to follow symlink at '{}'",
                                 cur.display()
@@ -875,7 +1000,7 @@ fn prepare_canonical_parent_and_leaf_with_mode(
                                 cur.display()
                             ))
                         })?;
-                        if meta.file_type().is_symlink() {
+                        if is_symlink_or_reparse_metadata(&meta) {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing to follow symlink at '{}'",
                                 cur.display()
@@ -985,7 +1110,7 @@ fn validate_and_prepare_download_target_with_mode(
 
     if !overwrite {
         match std::fs::symlink_metadata(&resolved_target) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if is_symlink_or_reparse_metadata(&meta) => {
                 return Err(S3nomiError::filesystem_security(format!(
                     "Path traversal error: refusing to follow symlink at '{}'",
                     file_path.display()
@@ -1000,7 +1125,7 @@ fn validate_and_prepare_download_target_with_mode(
             Err(_) => {}
         }
     } else if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
-        if existing_meta.file_type().is_symlink() {
+        if is_symlink_or_reparse_metadata(&existing_meta) {
             return Err(S3nomiError::filesystem_security(format!(
                 "Path traversal error: refusing to follow symlink at '{}'",
                 file_path.display()
@@ -1026,8 +1151,44 @@ fn open_nofollow_read_fd(
     display_label: &str,
     require_current_uid: bool,
 ) -> Result<(std::fs::File, std::fs::Metadata), S3nomiError> {
-    #[cfg(not(unix))]
+    if is_symlink_or_reparse_metadata(pre_meta) {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Path traversal error: refusing to follow symlink at '{display_label}'"
+        )));
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = require_current_uid;
+
+    #[cfg(windows)]
+    let pre_ident = {
+        use std::os::windows::io::AsRawHandle;
+        let handle = match win32_security::open_handle_reparse_safe(
+            path,
+            win32_security::FILE_READ_ATTRIBUTES,
+            win32_security::FILE_SHARE_ALL,
+        ) {
+            Ok(h) => h,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(S3nomiError::not_found(format!(
+                    "File does not exist: {display_label}"
+                )));
+            }
+            Err(ref e) if is_os_symlink_open_error(e) => {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: refusing to follow symlink at '{display_label}': {e}"
+                )));
+            }
+            Err(e) => {
+                return Err(S3nomiError::internal(format!(
+                    "Failed to inspect file {display_label}: {e}"
+                )));
+            }
+        };
+        win32_security::query_handle_identity_and_verify_no_reparse(
+            handle.as_raw_handle(),
+            display_label,
+        )?
+    };
 
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -1064,7 +1225,7 @@ fn open_nofollow_read_fd(
     let fd_meta = file.metadata().map_err(|e| {
         S3nomiError::internal(format!("Failed to read metadata for {display_label}: {e}"))
     })?;
-    if fd_meta.file_type().is_symlink() {
+    if is_symlink_or_reparse_metadata(&fd_meta) {
         return Err(S3nomiError::filesystem_security(format!(
             "Path traversal error: refusing to follow symlink at '{display_label}'"
         )));
@@ -1093,8 +1254,30 @@ fn open_nofollow_read_fd(
             }
         }
     }
-    #[cfg(not(unix))]
-    let _ = pre_meta;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        let fd_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+            file.as_raw_handle(),
+            display_label,
+        )?;
+        if fd_ident.is_directory() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path is not a regular file: {display_label}"
+            )));
+        }
+        if !fd_ident.matches_identity(&pre_ident) {
+            return Err(S3nomiError::filesystem_security(format!(
+                "File changed concurrently during open (TOCTOU detected): {display_label}"
+            )));
+        }
+        if require_current_uid {
+            win32_security::verify_win32_owner_only_dacl_on_handle(
+                file.as_raw_handle(),
+                display_label,
+            )?;
+        }
+    }
 
     Ok((file, fd_meta))
 }
@@ -1187,7 +1370,7 @@ fn open_verified_regular_file_read_with_mode(
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() {
+                        if is_symlink_or_reparse_metadata(&meta) {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing to follow symlink at '{}'",
                                 cur.display()
@@ -1239,7 +1422,7 @@ fn open_verified_regular_file_read_with_mode(
             )));
         }
     };
-    if metadata.file_type().is_symlink() {
+    if is_symlink_or_reparse_metadata(&metadata) {
         return Err(S3nomiError::filesystem_security(format!(
             "Path traversal error: refusing to follow symlink at '{raw_label}'"
         )));
@@ -1269,7 +1452,8 @@ fn open_verified_regular_file_read_with_mode(
 }
 
 /// Creates a brand-new regular file exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW` / `0600` on Unix,
-/// `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and verifies post-open `fd.metadata()`.
+/// `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT | share_mode(0) | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`
+/// + Protected Owner-Only NTFS DACL on Windows) and verifies post-open handle metadata/reparse state.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_verified_file_write_nofollow(
     path: &std::path::Path,
@@ -1285,14 +1469,17 @@ pub fn open_verified_file_write_nofollow(
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        opts.access_mode(win32_security::PRIVATE_FILE_CREATE_ACCESS)
+            .share_mode(0)
+            .attributes(win32_security::FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
 
     let file = match opts.open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             if let Ok(existing) = std::fs::symlink_metadata(path) {
-                if existing.file_type().is_symlink() {
+                if is_symlink_or_reparse_metadata(&existing) {
                     return Err(S3nomiError::filesystem_security(format!(
                         "Path traversal error: refusing to follow symlink at '{}'",
                         display_target.display()
@@ -1335,7 +1522,7 @@ pub fn open_verified_file_write_nofollow(
             )));
         }
     };
-    if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+    if is_symlink_or_reparse_metadata(&fd_meta) || !fd_meta.file_type().is_file() {
         drop(file);
         let _ = std::fs::remove_file(path);
         return Err(S3nomiError::filesystem_security(format!(
@@ -1348,15 +1535,31 @@ pub fn open_verified_file_write_nofollow(
         use std::os::unix::fs::PermissionsExt;
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        let label = display_target.display().to_string();
+        if let Err(e) = win32_security::apply_win32_owner_only_dacl_on_handle(
+            file.as_raw_handle(),
+            false,
+            true,
+            &label,
+        ) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+    }
     Ok(file)
 }
 
 /// Securely creates/replaces a local S3nomi daemon state file (`credentials.env`, `server.pid`,
-/// `server.log`) with `0600` permissions, rejecting symlinks, non-regular files, and foreign UIDs.
+/// `server.log`) with `0600` (or Protected Owner-Only NTFS DACL) permissions, rejecting symlinks,
+/// non-regular files, and foreign UIDs/owners.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_secure_daemon_file_write(path: &std::path::Path) -> Result<std::fs::File, S3nomiError> {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse_metadata(&meta) {
             return Err(S3nomiError::filesystem_security(format!(
                 "Security error: refusing to write to symlink {}",
                 path.display()
@@ -1381,6 +1584,22 @@ pub fn open_secure_daemon_file_write(path: &std::path::Path) -> Result<std::fs::
                 )));
             }
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            let label = path.display().to_string();
+            let handle = win32_security::open_handle_reparse_safe(
+                path,
+                win32_security::READ_CONTROL | win32_security::FILE_READ_ATTRIBUTES,
+                win32_security::FILE_SHARE_ALL,
+            )
+            .map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Security error: failed inspecting server file {label}: {e}"
+                ))
+            })?;
+            win32_security::verify_win32_owner_only_dacl_on_handle(handle.as_raw_handle(), &label)?;
+        }
         let _ = std::fs::remove_file(path);
     }
 
@@ -1398,8 +1617,8 @@ pub fn open_secure_daemon_file_write(path: &std::path::Path) -> Result<std::fs::
 }
 
 /// Securely reads up to `max_bytes` of a local S3nomi daemon state file (`credentials.env`,
-/// `server.pid`) using `O_NOFOLLOW` + `(dev, ino)` + UID ownership + `0o022` mode + bounded
-/// pre-allocation size verification.
+/// `server.pid`) using `O_NOFOLLOW` + `(dev, ino)` / 128-bit `FileIdInfo` + owner + `0o022`/NTFS
+/// DACL + bounded pre-allocation size verification.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_secure_daemon_file_to_string(
     path: &std::path::Path,
@@ -1418,7 +1637,7 @@ pub fn read_secure_daemon_file_to_string(
             S3nomiError::local_daemon(format!("Failed to inspect {display_str}: {e}"))
         }
     })?;
-    if meta.file_type().is_symlink() {
+    if is_symlink_or_reparse_metadata(&meta) {
         return Err(S3nomiError::filesystem_security(format!(
             "Security error: refusing to read symlink {display_str}"
         )));
@@ -1468,6 +1687,11 @@ pub fn read_secure_daemon_file_to_string(
                 "Security error: {display_str} has unsafe group/world-writable mode {fd_mode:04o}"
             )));
         }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        win32_security::verify_win32_owner_only_dacl_on_handle(file.as_raw_handle(), &display_str)?;
     }
     if fd_meta.len() > max_bytes {
         return Err(S3nomiError::object_too_large_for_buffer(format!(
@@ -1684,7 +1908,8 @@ pub fn commit_part_file_without_hard_link(
                 || err.raw_os_error() == Some(libc::EEXIST)
             {
                 if let Ok(existing) = std::fs::symlink_metadata(resolved_target) {
-                    if existing.file_type().is_symlink() || !existing.file_type().is_file() {
+                    if is_symlink_or_reparse_metadata(&existing) || !existing.file_type().is_file()
+                    {
                         let _ = std::fs::remove_file(temp_path);
                         return Err(S3nomiError::filesystem_security(format!(
                             "Path traversal error: refusing non-regular or symlink target '{}'",
@@ -1707,6 +1932,43 @@ pub fn commit_part_file_without_hard_link(
                     original_file_path.display()
                 )));
             }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        match win32_security::move_file_win32_write_through(temp_path, resolved_target, false) {
+            Ok(()) => return Ok(()),
+            Err(ref err)
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    || matches!(err.raw_os_error(), Some(80 | 183)) =>
+            {
+                if let Ok(existing) = std::fs::symlink_metadata(resolved_target) {
+                    if is_symlink_or_reparse_metadata(&existing) || !existing.file_type().is_file()
+                    {
+                        let _ = std::fs::remove_file(temp_path);
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: refusing non-regular or symlink target '{}'",
+                            original_file_path.display()
+                        )));
+                    }
+                }
+                if remove_part_on_already_exists {
+                    let _ = std::fs::remove_file(temp_path);
+                }
+                return Err(S3nomiError::already_exists(format!(
+                    "Refusing to overwrite existing file: {}",
+                    original_file_path.display()
+                )));
+            }
+            Err(ref err) if is_os_symlink_open_error(err) => {
+                let _ = std::fs::remove_file(temp_path);
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: refusing to follow symlink at '{}': {err}",
+                    original_file_path.display()
+                )));
+            }
+            Err(_) => {}
         }
     }
 
@@ -1750,7 +2012,7 @@ pub fn commit_part_file_to_target_with_system_root(
 ) -> Result<(), S3nomiError> {
     match std::fs::symlink_metadata(temp_path) {
         Ok(temp_meta) => {
-            if temp_meta.file_type().is_symlink() || !temp_meta.file_type().is_file() {
+            if is_symlink_or_reparse_metadata(&temp_meta) || !temp_meta.file_type().is_file() {
                 if !temp_meta.file_type().is_dir() {
                     let _ = std::fs::remove_file(temp_path);
                 }
@@ -1786,7 +2048,7 @@ pub fn commit_part_file_to_target_with_system_root(
 
     if !overwrite {
         match std::fs::symlink_metadata(resolved_target) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if is_symlink_or_reparse_metadata(&meta) => {
                 let _ = std::fs::remove_file(temp_path);
                 return Err(S3nomiError::filesystem_security(format!(
                     "Path traversal error: refusing to follow symlink at '{}'",
@@ -1845,7 +2107,7 @@ pub fn commit_part_file_to_target_with_system_root(
     }
 
     if let Ok(target_meta) = std::fs::symlink_metadata(resolved_target) {
-        if target_meta.file_type().is_symlink() {
+        if is_symlink_or_reparse_metadata(&target_meta) {
             let _ = std::fs::remove_file(temp_path);
             return Err(S3nomiError::filesystem_security(format!(
                 "Path traversal error: refusing to follow symlink at '{}'",
@@ -1865,7 +2127,13 @@ pub fn commit_part_file_to_target_with_system_root(
         }
     }
 
-    if let Err(e) = std::fs::rename(temp_path, resolved_target) {
+    #[cfg(windows)]
+    let rename_res =
+        win32_security::move_file_win32_write_through(temp_path, resolved_target, true);
+    #[cfg(not(windows))]
+    let rename_res = std::fs::rename(temp_path, resolved_target);
+
+    if let Err(e) = rename_res {
         let _ = std::fs::remove_file(temp_path);
         return Err(S3nomiError::internal(format!(
             "Failed to write to {}: {e}",
@@ -1887,14 +2155,19 @@ pub struct AtomicPartFile {
     temp_dev_ino: (u64, u64),
     #[cfg(unix)]
     parent_dev_ino: (u64, u64),
+    #[cfg(windows)]
+    temp_identity: win32_security::WinFileIdentity,
+    #[cfg(windows)]
+    parent_identity: win32_security::WinFileIdentity,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AtomicPartFile {
-    /// Creates a new `0600` sibling `.s3nomi.part` file inside `parent_dir`, anchoring the
-    /// directory with `O_DIRECTORY | O_NOFOLLOW` + `(st_dev, st_ino)` checks on Unix so a
-    /// mid-flight symlink swap of `parent_dir` after `prepare_canonical_parent_and_leaf` can
-    /// never create `.s3nomi.part` inside an external directory.
+    /// Creates a new `0600` (or exclusive `share_mode(0)` + Protected Owner-Only NTFS DACL)
+    /// sibling `.s3nomi.part` file inside `parent_dir`, anchoring the directory identity
+    /// (`(st_dev, st_ino)` on Unix, 128-bit `FileIdInfo` on Windows) so a mid-flight symlink or
+    /// junction swap of `parent_dir` after `prepare_canonical_parent_and_leaf` can never create
+    /// `.s3nomi.part` inside an external directory.
     pub fn create_sibling(
         parent_dir: &std::path::Path,
         display_target: &std::path::Path,
@@ -1911,12 +2184,20 @@ impl AtomicPartFile {
                 parent_dir.display()
             ))
         })?;
-        if pre_parent_meta.file_type().is_symlink() || !pre_parent_meta.file_type().is_dir() {
+        if is_symlink_or_reparse_metadata(&pre_parent_meta) || !pre_parent_meta.file_type().is_dir()
+        {
             return Err(S3nomiError::filesystem_security(format!(
                 "Path traversal error: refusing symlink or non-directory staging parent '{}'",
                 parent_dir.display()
             )));
         }
+
+        #[cfg(windows)]
+        let parent_identity = win32_security::query_path_identity_and_verify_no_reparse(
+            parent_dir,
+            Some(true),
+            &parent_dir.display().to_string(),
+        )?;
 
         #[cfg(unix)]
         let (parent_dir_guard, parent_dev_ino) = {
@@ -2091,7 +2372,53 @@ impl AtomicPartFile {
                 });
             }
 
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            match open_verified_file_write_nofollow(&temp_path, display_target) {
+                Ok(temp_file) => {
+                    use std::os::windows::io::AsRawHandle;
+                    let temp_identity =
+                        match win32_security::query_handle_identity_and_verify_no_reparse(
+                            temp_file.as_raw_handle(),
+                            &display_target.display().to_string(),
+                        ) {
+                            Ok(id) => id,
+                            Err(e) => {
+                                drop(temp_file);
+                                let _ = std::fs::remove_file(&temp_path);
+                                return Err(e);
+                            }
+                        };
+                    let post_parent_ok = win32_security::query_path_identity_and_verify_no_reparse(
+                        parent_dir,
+                        Some(true),
+                        &parent_dir.display().to_string(),
+                    )
+                    .is_ok_and(|cur_pid| cur_pid.matches_identity(&parent_identity));
+                    if !post_parent_ok {
+                        drop(temp_file);
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: staging parent directory changed concurrently (TOCTOU detected) for '{}'",
+                            display_target.display()
+                        )));
+                    }
+                    return Ok(Self {
+                        temp_path,
+                        display_target: display_target.to_path_buf(),
+                        file: Some(temp_file),
+                        committed: false,
+                        temp_identity,
+                        parent_identity,
+                    });
+                }
+                Err(e) if e.code == S3nomiErrorCode::AlreadyExists && attempt < 7 => continue,
+                Err(e) if e.code == S3nomiErrorCode::FilesystemSecurity => return Err(e),
+                Err(e) => {
+                    return Err(S3nomiError::internal(e.message));
+                }
+            }
+
+            #[cfg(not(any(unix, windows)))]
             match open_verified_file_write_nofollow(&temp_path, display_target) {
                 Ok(temp_file) => {
                     let post_parent_ok = std::fs::symlink_metadata(parent_dir)
@@ -2183,6 +2510,59 @@ impl AtomicPartFile {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn verify_staging_identity_before_commit(
+        &self,
+        resolved_target: &std::path::Path,
+        original_file_path: &std::path::Path,
+    ) -> Result<(), S3nomiError> {
+        let orig_label = original_file_path.display().to_string();
+        if let Some(target_parent) = resolved_target.parent() {
+            let pmeta = std::fs::symlink_metadata(target_parent).map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Path traversal error: failed to inspect parent directory for '{orig_label}': {e}"
+                ))
+            })?;
+            if is_symlink_or_reparse_metadata(&pmeta) || !pmeta.file_type().is_dir() {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: parent directory changed to symlink/reparse or non-directory for '{orig_label}'"
+                )));
+            }
+            let current_parent_ident = win32_security::query_path_identity_and_verify_no_reparse(
+                target_parent,
+                Some(true),
+                &orig_label,
+            )?;
+            if !current_parent_ident.matches_identity(&self.parent_identity) {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: parent directory changed concurrently (TOCTOU detected) for '{orig_label}'"
+                )));
+            }
+        }
+
+        let tmeta = std::fs::symlink_metadata(&self.temp_path).map_err(|e| {
+            S3nomiError::filesystem_security(format!(
+                "Path traversal error: staged .part file missing or replaced for '{orig_label}': {e}"
+            ))
+        })?;
+        if is_symlink_or_reparse_metadata(&tmeta) || !tmeta.file_type().is_file() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: staged .part file for '{orig_label}' was replaced with symlink/reparse or non-regular file"
+            )));
+        }
+        let current_temp_ident = win32_security::query_path_identity_and_verify_no_reparse(
+            &self.temp_path,
+            Some(false),
+            &orig_label,
+        )?;
+        if !current_temp_ident.matches_identity(&self.temp_identity) {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: staged .part file changed concurrently (TOCTOU detected) for '{orig_label}'"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn path(&self) -> &std::path::Path {
         &self.temp_path
     }
@@ -2227,7 +2607,7 @@ impl AtomicPartFile {
         system_fs_root: Option<&std::path::Path>,
     ) -> Result<(), S3nomiError> {
         self.sync_and_close()?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         self.verify_staging_identity_before_commit(resolved_target, original_file_path)?;
         commit_part_file_to_target_with_system_root(
             &self.temp_path,
@@ -2249,7 +2629,7 @@ impl AtomicPartFile {
         resolved_candidate: &std::path::Path,
     ) -> Result<(), S3nomiError> {
         self.sync_and_close()?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         self.verify_staging_identity_before_commit(resolved_candidate, resolved_candidate)?;
         match commit_part_file_to_target(
             &self.temp_path,
@@ -2294,6 +2674,30 @@ impl Drop for AtomicPartFile {
                         return;
                     }
                 } else {
+                    return;
+                }
+            }
+            #[cfg(windows)]
+            {
+                let label = self.display_target.display().to_string();
+                if let Some(parent) = self.temp_path.parent() {
+                    let same_parent = win32_security::query_path_identity_and_verify_no_reparse(
+                        parent,
+                        Some(true),
+                        &label,
+                    )
+                    .is_ok_and(|pid| pid.matches_identity(&self.parent_identity));
+                    if !same_parent {
+                        return;
+                    }
+                }
+                let same_temp = win32_security::query_path_identity_and_verify_no_reparse(
+                    &self.temp_path,
+                    Some(false),
+                    &label,
+                )
+                .is_ok_and(|tid| tid.matches_identity(&self.temp_identity));
+                if !same_temp {
                     return;
                 }
             }
@@ -2401,7 +2805,7 @@ pub fn sweep_stale_part_files_at_with_system_root(
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() {
+                        if is_symlink_or_reparse_metadata(&meta) {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing symlink in sweep directory '{}'",
                                 cur.display()
@@ -2751,7 +3155,7 @@ fn sweep_visit_entries(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => continue,
         };
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse_metadata(&meta) {
             continue;
         }
         if !is_s3nomi_part_filename(name_str) {
@@ -2871,11 +3275,41 @@ fn validate_sealed_profile_path_syntax(path: &std::path::Path) -> Result<&str, S
     Ok(raw)
 }
 
-/// Resolves the app-private `s3nomi` configuration directory (`33.1`, `40.2`).
+/// Resolves the app-private Apple (`iOS` / `macOS`) `Library/Application Support/s3nomi`
+/// directory from injected OS base candidates, normalizing `/var -> /private/var` and rejecting
+/// user-exposed `Documents/` roots (`42.1.6`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_apple_app_private_s3nomi_dir_from_dirs(
+    data_local_dir: Option<std::path::PathBuf>,
+    config_dir: Option<std::path::PathBuf>,
+    home_dir: Option<std::path::PathBuf>,
+    darwin_fs_root: &std::path::Path,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    let base = data_local_dir
+        .or(config_dir)
+        .or_else(|| home_dir.map(|h| h.join("Library").join("Application Support")))
+        .ok_or_else(|| {
+            S3nomiError::filesystem_security(
+                "Unable to resolve Apple Application Support app-private directory",
+            )
+        })?;
+    if base
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(n) if n == "Documents"))
+    {
+        return Err(S3nomiError::filesystem_security(
+            "Security error: app-private Apple configuration directory must reside under Application Support, never Documents",
+        ));
+    }
+    let joined = base.join("s3nomi");
+    Ok(normalize_darwin_system_root_path(&joined, darwin_fs_root))
+}
+
+/// Resolves the app-private `s3nomi` configuration directory (`33.1`, `40.2`, `42.1.6`).
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_app_private_s3nomi_dir() -> Result<std::path::PathBuf, S3nomiError> {
     #[cfg(target_os = "android")]
-    let base_dir: Option<std::path::PathBuf> = {
+    {
         let mut found = None;
         if let Ok(cmdline) = std::fs::read("/proc/self/cmdline") {
             let euid = unsafe { libc::geteuid() };
@@ -2889,25 +3323,40 @@ fn resolve_app_private_s3nomi_dir() -> Result<std::path::PathBuf, S3nomiError> {
                 found = dl_dir.parent().map(std::path::Path::to_path_buf);
             }
         }
-        found
+        let base_dir: Option<std::path::PathBuf> = found
             .or_else(dirs::config_dir)
+            .or_else(dirs::data_local_dir);
+        let base = base_dir.ok_or_else(|| {
+            S3nomiError::filesystem_security(
+                "Unable to resolve app-private configuration directory",
+            )
+        })?;
+        return Ok(normalize_platform_system_root_path(&base.join("s3nomi")));
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        resolve_apple_app_private_s3nomi_dir_from_dirs(
+            dirs::data_local_dir(),
+            dirs::config_dir(),
+            dirs::home_dir(),
+            std::path::Path::new("/"),
+        )
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+    {
+        let base_dir: Option<std::path::PathBuf> = dirs::config_dir()
             .or_else(dirs::data_local_dir)
-    };
+            .or_else(dirs::home_dir);
 
-    #[cfg(target_os = "ios")]
-    let base_dir: Option<std::path::PathBuf> = dirs::data_local_dir()
-        .or_else(dirs::config_dir)
-        .or_else(|| dirs::home_dir().map(|h| h.join("Library").join("Application Support")));
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let base_dir: Option<std::path::PathBuf> = dirs::config_dir()
-        .or_else(dirs::data_local_dir)
-        .or_else(dirs::home_dir);
-
-    let base = base_dir.ok_or_else(|| {
-        S3nomiError::filesystem_security("Unable to resolve app-private configuration directory")
-    })?;
-    Ok(normalize_platform_system_root_path(&base.join("s3nomi")))
+        let base = base_dir.ok_or_else(|| {
+            S3nomiError::filesystem_security(
+                "Unable to resolve app-private configuration directory",
+            )
+        })?;
+        Ok(normalize_platform_system_root_path(&base.join("s3nomi")))
+    }
 }
 
 /// Resolves the app-private `.s3nomi-profile.v3` path inside a dedicated `s3nomi` config directory (`33.1`).
@@ -2967,7 +3416,7 @@ fn validate_dir_path_components_no_symlinks(
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        if is_symlink_or_reparse_metadata(&meta) || !meta.file_type().is_dir() {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing symlink or non-directory component '{}'",
                                 cur.display()
@@ -3074,7 +3523,7 @@ fn ensure_secure_private_parent_dir(parent: &std::path::Path) -> Result<(), S3no
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        if is_symlink_or_reparse_metadata(&meta) || !meta.file_type().is_dir() {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing symlink or non-directory component '{}'",
                                 cur.display()
@@ -3117,13 +3566,28 @@ fn ensure_secure_private_parent_dir(parent: &std::path::Path) -> Result<(), S3no
                                 cur.display()
                             ))
                         })?;
-                        if created_meta.file_type().is_symlink()
+                        if is_symlink_or_reparse_metadata(&created_meta)
                             || !created_meta.file_type().is_dir()
                         {
                             return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: created component '{}' is not a real directory",
                                 cur.display()
                             )));
+                        }
+                        #[cfg(windows)]
+                        {
+                            let disposition = win32_security::apply_win32_owner_only_dacl_to_path(
+                                &cur,
+                                true,
+                                true,
+                                &cur.display().to_string(),
+                            )?;
+                            if disposition == PrivateAclDisposition::NonPersistentAclVolume {
+                                eprintln!(
+                                    "WARNING [OpSec]: App-private directory '{}' resides on a non-ACL volume (FAT32/exFAT); OS user isolation is not enforced by hardware",
+                                    cur.display()
+                                );
+                            }
                         }
                     }
                     Err(ref e) if is_os_symlink_open_error(e) => {
@@ -3142,17 +3606,80 @@ fn ensure_secure_private_parent_dir(parent: &std::path::Path) -> Result<(), S3no
             }
         }
     }
+    #[cfg(windows)]
+    {
+        if normalized
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| matches!(n, "s3nomi" | HELD_GUARDIAN_SHARES_DIR_NAME))
+        {
+            let _ = win32_security::apply_win32_owner_only_dacl_to_path(
+                &normalized,
+                true,
+                true,
+                &normalized.display().to_string(),
+            )?;
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    apply_apple_backup_exclusion_xattr_to_path(&normalized);
     Ok(())
 }
 
+/// Tightens an existing/committed private secret file (`0600` on Unix, Protected Owner-Only NTFS
+/// DACL + `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` on Windows, and Time Machine / iCloud backup
+/// exclusion `xattr` on Apple), failing closed on symlinks/reparse points or NTFS ACL failures
+/// while returning [`PrivateAclDisposition::NonPersistentAclVolume`] for FAT32/exFAT exports.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_private_file_atomic(
+pub fn enforce_private_file_security_after_commit(
+    path: &std::path::Path,
+) -> Result<PrivateAclDisposition, S3nomiError> {
+    let display_str = path.display().to_string();
+    let meta = std::fs::symlink_metadata(path).map_err(|e| {
+        S3nomiError::filesystem_security(format!(
+            "Failed inspecting committed private file '{display_str}': {e}"
+        ))
+    })?;
+    if is_symlink_or_reparse_metadata(&meta) || !meta.is_file() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Path traversal error: committed private file '{display_str}' is a symlink or non-regular file"
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (fd, _fd_meta) = open_nofollow_read_fd(path, &meta, &display_str, false)?;
+        fd.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed enforcing 0600 permissions on private file '{display_str}': {e}"
+                ))
+            })?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        apply_apple_backup_exclusion_xattr_to_fd(&fd);
+        Ok(PrivateAclDisposition::Enforced)
+    }
+
+    #[cfg(windows)]
+    {
+        win32_security::apply_win32_owner_only_dacl_to_path(path, false, true, &display_str)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(PrivateAclDisposition::Enforced)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_private_file_atomic_with_disposition(
     normalized_target: &std::path::Path,
     raw_display_label: &str,
     bytes: &[u8],
     max_bytes: u64,
     kind_label: &str,
-) -> Result<String, S3nomiError> {
+) -> Result<(String, PrivateAclDisposition), S3nomiError> {
     use std::io::Write;
 
     if (bytes.len() as u64) > max_bytes {
@@ -3181,23 +3708,32 @@ fn write_private_file_atomic(
     })?;
     part_file.sync_and_close()?;
     part_file.commit_to_target(&resolved_target, normalized_target, true)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::symlink_metadata(&resolved_target) {
-            if !meta.file_type().is_symlink() && meta.is_file() {
-                if let Ok((fd, _)) = open_nofollow_read_fd(
-                    &resolved_target,
-                    &meta,
-                    &resolved_target.to_string_lossy(),
-                    false,
-                ) {
-                    let _ = fd.set_permissions(std::fs::Permissions::from_mode(0o600));
-                }
-            }
-        }
+    let disposition = enforce_private_file_security_after_commit(&resolved_target)?;
+    if disposition == PrivateAclDisposition::NonPersistentAclVolume {
+        eprintln!(
+            "WARNING [OpSec]: {kind_label} '{}' was written to a non-ACL volume (FAT32/exFAT); OS user ACL isolation is unavailable on this drive",
+            resolved_target.display()
+        );
     }
-    Ok(resolved_target.to_string_lossy().to_string())
+    Ok((resolved_target.to_string_lossy().to_string(), disposition))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_private_file_atomic(
+    normalized_target: &std::path::Path,
+    raw_display_label: &str,
+    bytes: &[u8],
+    max_bytes: u64,
+    kind_label: &str,
+) -> Result<String, S3nomiError> {
+    write_private_file_atomic_with_disposition(
+        normalized_target,
+        raw_display_label,
+        bytes,
+        max_bytes,
+        kind_label,
+    )
+    .map(|(saved, _)| saved)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3264,7 +3800,7 @@ fn secure_delete_verified_regular_file(
             )));
         }
     };
-    if pre_meta.file_type().is_symlink() {
+    if is_symlink_or_reparse_metadata(&pre_meta) {
         return Err(S3nomiError::filesystem_security(format!(
             "Path traversal error: refusing to delete symlink '{display_label}'"
         )));
@@ -3274,6 +3810,13 @@ fn secure_delete_verified_regular_file(
             "Path is not a regular file: {display_label}"
         )));
     }
+
+    #[cfg(windows)]
+    let pre_ident = win32_security::query_path_identity_and_verify_no_reparse(
+        normalized,
+        Some(false),
+        display_label,
+    )?;
 
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true).write(true);
@@ -3308,7 +3851,7 @@ fn secure_delete_verified_regular_file(
             "Failed reading metadata for '{display_label}': {e}"
         ))
     })?;
-    if fd_meta.file_type().is_symlink() || !fd_meta.is_file() {
+    if is_symlink_or_reparse_metadata(&fd_meta) || !fd_meta.is_file() {
         return Err(S3nomiError::filesystem_security(format!(
             "Path traversal error: '{display_label}' is not a regular file"
         )));
@@ -3317,6 +3860,19 @@ fn secure_delete_verified_regular_file(
     {
         use std::os::unix::fs::MetadataExt;
         if fd_meta.dev() != pre_meta.dev() || fd_meta.ino() != pre_meta.ino() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "File changed concurrently during secure deletion (TOCTOU detected): {display_label}"
+            )));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        let fd_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+            file.as_raw_handle(),
+            display_label,
+        )?;
+        if !fd_ident.matches_identity(&pre_ident) {
             return Err(S3nomiError::filesystem_security(format!(
                 "File changed concurrently during secure deletion (TOCTOU detected): {display_label}"
             )));
@@ -3354,21 +3910,31 @@ fn secure_delete_verified_regular_file(
     }
 }
 
-/// Atomically writes sealed `.s3nomi-profile.v3` bytes via `AtomicPartFile` (`0600`, `O_NOFOLLOW`, `sync_all()`) (`33.1`).
+/// Atomically writes sealed `.s3nomi-profile.v3` bytes via `AtomicPartFile` (`0600`, `O_NOFOLLOW`, `sync_all()`),
+/// returning both the saved path and [`PrivateAclDisposition`] (`33.1`, `42.1`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn write_sealed_profile_atomic(
+pub fn write_sealed_profile_atomic_with_disposition(
     target: &std::path::Path,
     bytes: &[u8],
-) -> Result<String, S3nomiError> {
+) -> Result<(String, PrivateAclDisposition), S3nomiError> {
     let normalized = normalize_platform_system_root_path(target);
     let raw = validate_sealed_profile_path_syntax(&normalized)?;
-    write_private_file_atomic(
+    write_private_file_atomic_with_disposition(
         &normalized,
         raw,
         bytes,
         SEALED_PROFILE_MAX_BYTES,
         "sealed profile",
     )
+}
+
+/// Atomically writes sealed `.s3nomi-profile.v3` bytes via `AtomicPartFile` (`0600`, `O_NOFOLLOW`, `sync_all()`) (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_sealed_profile_atomic(
+    target: &std::path::Path,
+    bytes: &[u8],
+) -> Result<String, S3nomiError> {
+    write_sealed_profile_atomic_with_disposition(target, bytes).map(|(saved, _)| saved)
 }
 
 /// Reads sealed `.s3nomi-profile.v3` bytes via `open_verified_regular_file_read` (`O_NOFOLLOW`, max `64 KiB`) (`33.1`).
@@ -3381,7 +3947,7 @@ pub fn read_sealed_profile_bytes(
     read_verified_bounded_regular_file(&normalized, raw, SEALED_PROFILE_MAX_BYTES, "sealed profile")
 }
 
-/// Returns `true` when `target` exists as a symlink-free regular `.s3nomi-profile.v3` file (`33.1`).
+/// Returns `true` when `target` exists as a symlink/reparse-free regular `.s3nomi-profile.v3` file (`33.1`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sealed_profile_exists(target: &std::path::Path) -> bool {
     let normalized = normalize_platform_system_root_path(target);
@@ -3391,7 +3957,8 @@ pub fn sealed_profile_exists(target: &std::path::Path) -> bool {
     if verify_path_no_symlinks(&normalized, true).is_err() {
         return false;
     }
-    std::fs::symlink_metadata(&normalized).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    std::fs::symlink_metadata(&normalized)
+        .is_ok_and(|m| m.is_file() && !is_symlink_or_reparse_metadata(&m))
 }
 
 /// Securely zero-overwrites, syncs, and removes a `.s3nomi-profile.v3` file without following symlinks (`33.1`).
@@ -3471,7 +4038,7 @@ pub fn list_held_guardian_share_ids(custom_dir: Option<&str>) -> Result<Vec<Stri
             )));
         }
     };
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if is_symlink_or_reparse_metadata(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(S3nomiError::filesystem_security(format!(
             "Path traversal error: '{}' is not a real directory",
             dir.display()
@@ -3518,7 +4085,7 @@ pub fn list_held_guardian_share_ids(custom_dir: Option<&str>) -> Result<Vec<Stri
                 ))
             }
         })?;
-        if entry_meta.file_type().is_symlink() || !entry_meta.is_file() {
+        if is_symlink_or_reparse_metadata(&entry_meta) || !entry_meta.is_file() {
             return Err(S3nomiError::filesystem_security(format!(
                 "Path traversal error: refusing symlink or non-regular held guardian entry '{}'",
                 entry_path.display()
@@ -4559,6 +5126,210 @@ mod tests {
                 .code,
             S3nomiErrorCode::FilesystemSecurity
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn apple_private_app_dir_resolves_application_support_and_rejects_documents() {
+        let sandbox = unique_test_sandbox("apple_app_support_dir");
+        let app_support = sandbox.join("Users/alice/Library/Application Support");
+        std::fs::create_dir_all(&app_support).unwrap();
+        let resolved = resolve_apple_app_private_s3nomi_dir_from_dirs(
+            Some(app_support.clone()),
+            None,
+            None,
+            &sandbox,
+        )
+        .unwrap();
+        assert_eq!(resolved, app_support.join("s3nomi"));
+
+        let fallback_home = sandbox.join("Users/bob");
+        let fallback_resolved = resolve_apple_app_private_s3nomi_dir_from_dirs(
+            None,
+            None,
+            Some(fallback_home.clone()),
+            &sandbox,
+        )
+        .unwrap();
+        assert_eq!(
+            fallback_resolved,
+            fallback_home
+                .join("Library")
+                .join("Application Support")
+                .join("s3nomi")
+        );
+
+        let docs_err = resolve_apple_app_private_s3nomi_dir_from_dirs(
+            Some(sandbox.join("Container/Documents")),
+            None,
+            None,
+            &sandbox,
+        )
+        .expect_err("app-private config dir must never resolve inside user-exposed Documents/");
+        assert_eq!(docs_err.code, S3nomiErrorCode::FilesystemSecurity);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perm_file = sandbox.join("overly_open_secret.s3nomi-kit");
+            std::fs::write(&perm_file, b"secret-kit").unwrap();
+            std::fs::set_permissions(&perm_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                enforce_private_file_security_after_commit(&perm_file).unwrap(),
+                PrivateAclDisposition::Enforced
+            );
+            let tight_mode = std::fs::symlink_metadata(&perm_file)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(tight_mode, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_backup_exclusion_xattr_applied_to_private_dir_and_sealed_profile() {
+        let sandbox = unique_test_sandbox("macos_backup_xattr");
+        let cfg_dir = sandbox.join("Application Support").join("s3nomi");
+        let profile_path = cfg_dir.join(SEALED_PROFILE_FILENAME);
+        let written_str =
+            write_sealed_profile_atomic(&profile_path, b"sealed-profile-macos-test").unwrap();
+        let written_path = std::path::Path::new(&written_str);
+
+        assert!(
+            has_apple_backup_exclusion_xattr(&cfg_dir),
+            "app-private macOS directory must carry backup exclusion xattr"
+        );
+        assert!(
+            has_apple_backup_exclusion_xattr(written_path),
+            "sealed profile file on macOS must carry backup exclusion xattr"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ntfs_owner_only_dacl_exclusive_part_and_junction_rejection() {
+        use std::io::Write;
+        use std::os::windows::io::AsRawHandle;
+
+        let sandbox = unique_test_sandbox("win32_ntfs_guards");
+        let real_sub = sandbox.join("real_target_dir");
+        std::fs::create_dir_all(&real_sub).unwrap();
+        let outside_secret = real_sub.join("secret.s3nomi-profile.v3");
+        std::fs::write(&outside_secret, b"secret-data").unwrap();
+
+        let cfg_dir = sandbox.join("app_data").join("s3nomi");
+        let profile_path = cfg_dir.join(SEALED_PROFILE_FILENAME);
+        let written_str =
+            write_sealed_profile_atomic(&profile_path, b"sealed-profile-win32-test").unwrap();
+        let written_path = std::path::Path::new(&written_str);
+
+        let dir_handle = win32_security::open_handle_reparse_safe(
+            &cfg_dir,
+            win32_security::READ_CONTROL | win32_security::FILE_READ_ATTRIBUTES,
+            win32_security::FILE_SHARE_ALL,
+        )
+        .unwrap();
+        assert!(
+            win32_security::is_win32_dacl_protected_on_handle(
+                dir_handle.as_raw_handle(),
+                "cfg_dir"
+            )
+            .unwrap(),
+            "private s3nomi directory must set SE_DACL_PROTECTED"
+        );
+        win32_security::verify_win32_owner_only_dacl_on_handle(
+            dir_handle.as_raw_handle(),
+            "cfg_dir",
+        )
+        .unwrap();
+
+        let prof_handle = win32_security::open_handle_reparse_safe(
+            written_path,
+            win32_security::READ_CONTROL | win32_security::FILE_READ_ATTRIBUTES,
+            win32_security::FILE_SHARE_ALL,
+        )
+        .unwrap();
+        assert!(win32_security::is_win32_dacl_protected_on_handle(
+            prof_handle.as_raw_handle(),
+            "sealed_profile"
+        )
+        .unwrap());
+        win32_security::verify_win32_owner_only_dacl_on_handle(
+            prof_handle.as_raw_handle(),
+            "sealed_profile",
+        )
+        .unwrap();
+        assert!(win32_security::is_win32_not_content_indexed_on_handle(
+            prof_handle.as_raw_handle()
+        )
+        .unwrap());
+
+        let part_target = sandbox.join("secret_export.s3nomi-kit");
+        let mut part = AtomicPartFile::create_sibling(&sandbox, &part_target).unwrap();
+        part.file_mut()
+            .unwrap()
+            .write_all(b"half-decrypted")
+            .unwrap();
+        let open_err = std::fs::File::open(part.path())
+            .expect_err("concurrent open of in-flight .s3nomi.part must fail under share_mode(0)");
+        assert_eq!(open_err.raw_os_error(), Some(32));
+        drop(part);
+
+        let daemon_file = sandbox.join("credentials.env");
+        let mut df = open_secure_daemon_file_write(&daemon_file).unwrap();
+        df.write_all(b"AWS_ACCESS_KEY_ID=\"TEST\"\n").unwrap();
+        df.sync_all().unwrap();
+        drop(df);
+        assert!(read_secure_daemon_file_to_string(&daemon_file, 4096)
+            .unwrap()
+            .contains("TEST"));
+
+        let icacls_status = std::process::Command::new("icacls")
+            .arg(&daemon_file)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .status()
+            .expect("invoke icacls");
+        assert!(icacls_status.success(), "icacls /grant Everyone failed");
+        let unsafe_err = read_secure_daemon_file_to_string(&daemon_file, 4096)
+            .expect_err("world-readable NTFS DACL must fail closed");
+        assert_eq!(unsafe_err.code, S3nomiErrorCode::FilesystemSecurity);
+
+        assert_eq!(
+            enforce_private_file_security_after_commit(&daemon_file).unwrap(),
+            PrivateAclDisposition::Enforced
+        );
+        assert!(read_secure_daemon_file_to_string(&daemon_file, 4096)
+            .unwrap()
+            .contains("TEST"));
+
+        let junction_dir = sandbox.join("evil_junction");
+        let mklink_status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_dir)
+            .arg(&real_sub)
+            .status()
+            .expect("invoke cmd /C mklink /J");
+        assert!(mklink_status.success(), "mklink /J failed");
+
+        let junction_file = junction_dir.join("secret.s3nomi-profile.v3");
+        let read_err = open_verified_regular_file_read(&junction_file.to_string_lossy(), 4096)
+            .expect_err("NTFS junction read must fail closed");
+        assert_eq!(read_err.code, S3nomiErrorCode::FilesystemSecurity);
+
+        let write_err = validate_and_prepare_download_target(
+            &junction_dir.join("clobber.bin").to_string_lossy(),
+            true,
+        )
+        .expect_err("NTFS junction download target must fail closed");
+        assert_eq!(write_err.code, S3nomiErrorCode::FilesystemSecurity);
+
+        let _ = std::fs::remove_dir(&junction_dir);
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 }
 

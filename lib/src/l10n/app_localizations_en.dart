@@ -3041,4 +3041,8 @@ class AppLocalizationsEn extends AppLocalizations {
   ) {
     return 'Set $setBadge • Card #$shareIndex of $total ($threshold-of-$total)';
   }
+
+  @override
+  String get nonPersistentAclVolumeWarning =>
+      'Saved onto a FAT32/exFAT or non-ACL volume that does not enforce OS user permissions. Keep this removable drive physically secured.';
 }

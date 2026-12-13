@@ -13,9 +13,13 @@
 //!   and never auto-executes or silently overwrites the running binary.
 
 use crate::errors::S3nomiError;
+#[cfg(not(windows))]
+use crate::fs_security::open_verified_regular_file_read;
+#[cfg(windows)]
+use crate::fs_security::win32_security;
 use crate::fs_security::{
     contains_unsafe_path_control_or_bidi, normalize_platform_system_root_path,
-    open_verified_regular_file_read, validate_windows_normal_component, AtomicPartFile,
+    validate_windows_normal_component, verify_path_no_symlinks, AtomicPartFile,
 };
 use crate::updater::manifest::{
     decode_fixed_lower_hex, ReleaseTargetEntry, COMPILED_MONOTONIC_SEQ,
@@ -430,6 +434,13 @@ fn verify_private_dir_ownership_and_perms(
             dir.display()
         )));
     }
+    #[cfg(windows)]
+    if win32_security::is_windows_reparse_point_metadata(meta) {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Refusing Windows reparse/junction staging dir '{}'",
+            dir.display()
+        )));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -469,8 +480,20 @@ fn verify_private_dir_ownership_and_perms(
                 )));
             }
         }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        crate::fs_security::apply_apple_backup_exclusion_xattr_to_path(dir);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = newly_created;
+        let _ = win32_security::apply_win32_owner_only_dacl_to_path(
+            dir,
+            true,
+            true,
+            &dir.display().to_string(),
+        )?;
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (dir, newly_created);
     }
@@ -478,7 +501,8 @@ fn verify_private_dir_ownership_and_perms(
 }
 
 /// Flushes `AtomicPartFile` via `sync_all()` and obtains a read-only `File` handle bound strictly
-/// to the SAME verified `(dev, ino)` inode without path re-open TOCTOU on Linux (`/proc/self/fd`).
+/// to the SAME verified inode (`(dev, ino)` on Unix via `/proc/self/fd`, or 128-bit `FileIdInfo`
+/// with exclusive `share_mode(0)` reopen on Windows after closing the write handle).
 fn sync_and_open_verified_read_same_inode(
     part: &mut AtomicPartFile,
     max_bytes: u64,
@@ -505,60 +529,115 @@ fn sync_and_open_verified_read_same_inode(
         )));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(windows)]
     {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::MetadataExt;
-        let orig_dev_ino = (orig_meta.dev(), orig_meta.ino());
-        let raw_fd = part.file_mut()?.as_raw_fd();
-        let proc_fd_path = format!("/proc/self/fd/{raw_fd}");
-        match std::fs::File::open(&proc_fd_path) {
-            Ok(read_file) => {
-                let read_meta = read_file.metadata().map_err(|e| {
-                    S3nomiError::filesystem_security(format!(
-                        "Failed to stat reopened staged FD: {e}"
-                    ))
-                })?;
-                if read_meta.file_type().is_symlink()
-                    || !read_meta.file_type().is_file()
-                    || (read_meta.dev(), read_meta.ino()) != orig_dev_ino
-                {
-                    return Err(S3nomiError::filesystem_security(
-                        "Staged update file inode changed concurrently (TOCTOU detected)",
-                    ));
-                }
-                return Ok(read_file);
-            }
-            Err(e)
-                if matches!(
-                    e.raw_os_error(),
-                    Some(libc::ENOENT | libc::ENOTDIR | libc::EACCES)
-                ) => {}
-            Err(e) => {
-                return Err(S3nomiError::filesystem_security(format!(
-                    "Failed to open staged update file descriptor: {e}"
-                )));
-            }
-        }
-    }
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
 
-    let part_path_str = part.path().to_str().ok_or_else(|| {
-        S3nomiError::filesystem_security("Staged update file path is not valid UTF-8")
-    })?;
-    let (read_file, _) = open_verified_regular_file_read(part_path_str, max_bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
+        let orig_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+            part.file_mut()?.as_raw_handle(),
+            "staged update file",
+        )?;
+        // Release the exclusive write handle (`share_mode(0)`) before reopening with `share_mode(0)`
+        // and verifying identical 128-bit NTFS FileID.
+        part.sync_and_close()?;
+
+        let read_file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(win32_security::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(part.path())
+            .map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed reopening staged update file exclusively: {e}"
+                ))
+            })?;
         let read_meta = read_file.metadata().map_err(|e| {
-            S3nomiError::filesystem_security(format!("Failed to stat staged update file: {e}"))
+            S3nomiError::filesystem_security(format!(
+                "Failed inspecting reopened staged update file: {e}"
+            ))
         })?;
-        if (read_meta.dev(), read_meta.ino()) != (orig_meta.dev(), orig_meta.ino()) {
+        if win32_security::is_windows_reparse_point_metadata(&read_meta)
+            || !read_meta.file_type().is_file()
+        {
             return Err(S3nomiError::filesystem_security(
-                "Staged update file inode mismatch (TOCTOU detected)",
+                "Staged update file became symlink/reparse or non-regular file (TOCTOU detected)",
             ));
         }
+        if read_meta.len() > max_bytes {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Staged update file exceeds {max_bytes} byte limit"
+            )));
+        }
+        let read_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+            read_file.as_raw_handle(),
+            "staged update read handle",
+        )?;
+        if !read_ident.matches_identity(&orig_ident) {
+            return Err(S3nomiError::filesystem_security(
+                "Staged update file FileID mismatch (TOCTOU detected)",
+            ));
+        }
+        Ok(read_file)
     }
-    Ok(read_file)
+
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::MetadataExt;
+            let orig_dev_ino = (orig_meta.dev(), orig_meta.ino());
+            let raw_fd = part.file_mut()?.as_raw_fd();
+            let proc_fd_path = format!("/proc/self/fd/{raw_fd}");
+            match std::fs::File::open(&proc_fd_path) {
+                Ok(read_file) => {
+                    let read_meta = read_file.metadata().map_err(|e| {
+                        S3nomiError::filesystem_security(format!(
+                            "Failed to stat reopened staged FD: {e}"
+                        ))
+                    })?;
+                    if read_meta.file_type().is_symlink()
+                        || !read_meta.file_type().is_file()
+                        || (read_meta.dev(), read_meta.ino()) != orig_dev_ino
+                    {
+                        return Err(S3nomiError::filesystem_security(
+                            "Staged update file inode changed concurrently (TOCTOU detected)",
+                        ));
+                    }
+                    return Ok(read_file);
+                }
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::ENOENT | libc::ENOTDIR | libc::EACCES)
+                    ) => {}
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed to open staged update file descriptor: {e}"
+                    )));
+                }
+            }
+        }
+
+        let part_path_str = part.path().to_str().ok_or_else(|| {
+            S3nomiError::filesystem_security("Staged update file path is not valid UTF-8")
+        })?;
+        let (read_file, _) = open_verified_regular_file_read(part_path_str, max_bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let read_meta = read_file.metadata().map_err(|e| {
+                S3nomiError::filesystem_security(format!("Failed to stat staged update file: {e}"))
+            })?;
+            if (read_meta.dev(), read_meta.ino()) != (orig_meta.dev(), orig_meta.ino()) {
+                return Err(S3nomiError::filesystem_security(
+                    "Staged update file inode mismatch (TOCTOU detected)",
+                ));
+            }
+        }
+        Ok(read_file)
+    }
 }
 
 fn verify_archive_fd_digests(
@@ -735,7 +814,17 @@ impl ExtractionTracker {
             cur.push(seg);
             match std::fs::symlink_metadata(&cur) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    let is_reparse = {
+                        #[cfg(windows)]
+                        {
+                            win32_security::is_windows_reparse_point_metadata(&meta)
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            meta.file_type().is_symlink()
+                        }
+                    };
+                    if is_reparse || !meta.file_type().is_dir() {
                         return Err(S3nomiError::update_archive_tampered(format!(
                             "Refusing symlink or non-directory inside staging extract tree '{}'",
                             cur.display()
@@ -901,6 +990,7 @@ impl ExtractionTracker {
                     "Extracted inner binary '{canonical}' BLAKE3 mismatch against signed manifest"
                 )));
             }
+            drop(read_fd);
             self.verified_inner_binary_path = Some(dest_path.clone());
             self.verified_inner_binary_blake3_hex = Some(hex::encode(actual_b3.as_bytes()));
         } else {
@@ -1262,4 +1352,473 @@ pub fn stage_and_extract_verified_update_bytes(
         staging_root,
         allowed_rel_paths,
     )
+}
+
+fn is_cross_device_move_error(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(libc::EXDEV) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(17)) {
+        // ERROR_NOT_SAME_DEVICE
+        return true;
+    }
+    let _ = err;
+    false
+}
+
+fn move_file_preserving_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        win32_security::move_file_win32_write_through(src, dst, false)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(src, dst)
+    }
+}
+
+fn rollback_aside_binary(aside: &Path, live_target: &Path) {
+    #[cfg(windows)]
+    let _ = win32_security::move_file_win32_write_through(aside, live_target, true);
+    #[cfg(not(windows))]
+    let _ = std::fs::rename(aside, live_target);
+}
+
+fn copy_verified_binary_into_sibling_part(
+    staged_src: &Path,
+    live_parent: &Path,
+    live_target: &Path,
+) -> Result<(), S3nomiError> {
+    let mut part = AtomicPartFile::create_sibling(live_parent, live_target)?;
+    let mut src_file = std::fs::OpenOptions::new()
+        .read(true)
+        .open(staged_src)
+        .map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed reading staged binary '{}': {e}",
+                staged_src.display()
+            ))
+        })?;
+    let mut buf = [0u8; IO_COPY_CHUNK_BYTES];
+    loop {
+        let n = src_file.read(&mut buf).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed streaming staged binary '{}': {e}",
+                staged_src.display()
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        part.file_mut()?.write_all(&buf[..n]).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed writing staged binary replacement '{}': {e}",
+                live_target.display()
+            ))
+        })?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        part.file_mut()?
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed setting executable permissions on '{}': {e}",
+                    live_target.display()
+                ))
+            })?;
+    }
+    part.sync_and_close()?;
+    part.commit_to_target(live_target, live_target, false)?;
+    let _ = std::fs::remove_file(staged_src);
+    Ok(())
+}
+
+/// Atomically installs a verified `staged_src` binary into `live_target`, safely handling locked
+/// running `.exe` / `.dll` images on Windows (and live binaries on Unix) by first renaming any
+/// existing `live_target` aside in the same directory to `<filename>.s3nomi-old.<pid>` and
+/// rolling back the rename-aside backup if placing `staged_src` into `live_target` fails (`42.1.4`).
+///
+/// Returns `Ok(Some(aside_path))` when an existing binary was moved aside, or `Ok(None)` when
+/// `live_target` did not previously exist.
+pub fn install_verified_binary_with_rename_aside(
+    staged_src: &Path,
+    live_target: &Path,
+) -> Result<Option<PathBuf>, S3nomiError> {
+    if staged_src.as_os_str().is_empty() || live_target.as_os_str().is_empty() {
+        return Err(S3nomiError::filesystem_security(
+            "Binary swap source and target paths cannot be empty",
+        ));
+    }
+    verify_path_no_symlinks(staged_src, true)?;
+    verify_path_no_symlinks(live_target, true)?;
+
+    let staged_meta = std::fs::symlink_metadata(staged_src).map_err(|e| {
+        S3nomiError::filesystem_security(format!(
+            "Failed inspecting staged binary '{}': {e}",
+            staged_src.display()
+        ))
+    })?;
+    let staged_is_reparse = {
+        #[cfg(windows)]
+        {
+            win32_security::is_windows_reparse_point_metadata(&staged_meta)
+        }
+        #[cfg(not(windows))]
+        {
+            staged_meta.file_type().is_symlink()
+        }
+    };
+    if staged_is_reparse || !staged_meta.file_type().is_file() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Refusing symlink or non-regular staged binary '{}'",
+            staged_src.display()
+        )));
+    }
+
+    let live_parent = live_target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            S3nomiError::filesystem_security(format!(
+                "Target binary '{}' must have a parent directory",
+                live_target.display()
+            ))
+        })?;
+    let file_name = live_target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            S3nomiError::filesystem_security(format!(
+                "Target binary '{}' filename must be valid UTF-8",
+                live_target.display()
+            ))
+        })?;
+
+    let existing_meta = match std::fs::symlink_metadata(live_target) {
+        Ok(meta) => {
+            let is_reparse = {
+                #[cfg(windows)]
+                {
+                    win32_security::is_windows_reparse_point_metadata(&meta)
+                }
+                #[cfg(not(windows))]
+                {
+                    meta.file_type().is_symlink()
+                }
+            };
+            if is_reparse || !meta.file_type().is_file() {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Refusing symlink or non-regular live binary target '{}'",
+                    live_target.display()
+                )));
+            }
+            Some(meta)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Failed inspecting live binary target '{}': {e}",
+                live_target.display()
+            )));
+        }
+    };
+
+    let pid = std::process::id();
+    let aside_path = if existing_meta.is_some() {
+        let mut chosen: Option<PathBuf> = None;
+        for attempt in 0u32..16 {
+            let cand = if attempt == 0 {
+                live_parent.join(format!("{file_name}.s3nomi-old.{pid}"))
+            } else {
+                live_parent.join(format!("{file_name}.s3nomi-old.{pid}.{attempt}"))
+            };
+            match std::fs::symlink_metadata(&cand) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    chosen = Some(cand);
+                    break;
+                }
+                _ => continue,
+            }
+        }
+        let aside = chosen.ok_or_else(|| {
+            S3nomiError::internal(format!(
+                "Unable to allocate unique rename-aside filename for '{}'",
+                live_target.display()
+            ))
+        })?;
+        move_file_preserving_exclusive(live_target, &aside).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed renaming live binary '{}' aside to '{}': {e}",
+                live_target.display(),
+                aside.display()
+            ))
+        })?;
+        Some(aside)
+    } else {
+        None
+    };
+
+    let install_res: Result<(), S3nomiError> =
+        match move_file_preserving_exclusive(staged_src, live_target) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Some(ref prev_meta) = existing_meta {
+                        let prev_mode = prev_meta.permissions().mode() & 0o777;
+                        let _ = std::fs::set_permissions(
+                            live_target,
+                            std::fs::Permissions::from_mode(prev_mode | 0o700),
+                        );
+                    } else {
+                        let _ = std::fs::set_permissions(
+                            live_target,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Err(ref e) if is_cross_device_move_error(e) => {
+                copy_verified_binary_into_sibling_part(staged_src, live_parent, live_target)
+            }
+            Err(e) => Err(S3nomiError::internal(format!(
+                "Failed installing staged binary '{}' to '{}': {e}",
+                staged_src.display(),
+                live_target.display()
+            ))),
+        };
+
+    if let Err(err) = install_res {
+        if let Some(ref aside) = aside_path {
+            rollback_aside_binary(aside, live_target);
+        }
+        return Err(err);
+    }
+
+    Ok(aside_path)
+}
+
+fn parse_old_update_binary_pid(file_name: &str) -> Option<u32> {
+    let idx = file_name.find(".s3nomi-old.")?;
+    let suffix = &file_name[idx + ".s3nomi-old.".len()..];
+    let pid_part = suffix.split('.').next()?;
+    let pid: u32 = pid_part.parse().ok()?;
+    if pid == 0 {
+        None
+    } else {
+        Some(pid)
+    }
+}
+
+fn is_pid_alive_for_update_sweep(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return true;
+    }
+
+    #[cfg(unix)]
+    {
+        if pid > i32::MAX as u32 {
+            return true;
+        }
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            return true;
+        }
+        let err = std::io::Error::last_os_error();
+        err.raw_os_error() != Some(libc::ESRCH)
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x0000_1000;
+        const STILL_ACTIVE: u32 = 259;
+        const WAIT_OBJECT_0: u32 = 0;
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_INVALID_PARAMETER: i32 = 87;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_process_id: u32,
+            ) -> *mut c_void;
+            fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+            fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+
+        let mut handle =
+            unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let mut query_limited = true;
+        if handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(ERROR_INVALID_PARAMETER) => return false,
+                Some(ERROR_ACCESS_DENIED) => {
+                    query_limited = false;
+                    handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+                    if handle.is_null() {
+                        let err2 = std::io::Error::last_os_error();
+                        return err2.raw_os_error() != Some(ERROR_INVALID_PARAMETER);
+                    }
+                }
+                _ => return true,
+            }
+        }
+        let alive = {
+            let wait_res = unsafe { WaitForSingleObject(handle, 0) };
+            if wait_res == WAIT_OBJECT_0 {
+                false
+            } else if query_limited {
+                let mut exit_code: u32 = 0;
+                if unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0 {
+                    exit_code == STILL_ACTIVE
+                } else {
+                    true
+                }
+            } else {
+                // WAIT_TIMEOUT (process did not exit within 0ms) -> still running.
+                true
+            }
+        };
+        unsafe {
+            CloseHandle(handle);
+        }
+        alive
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+/// Best-effort cleanup of stale `<binary>.s3nomi-old.<pid>` backups left behind after an
+/// in-place self-update, preserving any file whose owning PID is still alive (`std::process::id()`,
+/// `kill(pid, 0)` on Unix, `OpenProcess`/`GetExitCodeProcess` on Windows) or still write/image-locked
+/// (`PermissionDenied` / `ERROR_SHARING_VIOLATION`). Returns count removed (`42.1.4`).
+pub fn sweep_stale_old_update_binaries(dir: &Path) -> usize {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
+        return 0;
+    };
+    let dir_is_reparse = {
+        #[cfg(windows)]
+        {
+            win32_security::is_windows_reparse_point_metadata(&dir_meta)
+        }
+        #[cfg(not(windows))]
+        {
+            dir_meta.file_type().is_symlink()
+        }
+    };
+    if dir_is_reparse || !dir_meta.is_dir() {
+        return 0;
+    }
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry_res in entries.take(4_096) {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        let Some(pid) = parse_old_update_binary_pid(name_str) else {
+            continue;
+        };
+        if is_pid_alive_for_update_sweep(pid) {
+            continue;
+        }
+        let entry_path = dir.join(&file_name);
+        let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        let entry_is_reparse = {
+            #[cfg(windows)]
+            {
+                win32_security::is_windows_reparse_point_metadata(&meta)
+            }
+            #[cfg(not(windows))]
+            {
+                meta.file_type().is_symlink()
+            }
+        };
+        if entry_is_reparse || !meta.is_file() {
+            continue;
+        }
+        if std::fs::remove_file(&entry_path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+#[cfg(test)]
+mod rename_aside_tests {
+    use super::*;
+
+    #[test]
+    fn rename_aside_binary_swap_rollback_and_stale_pid_sweep() {
+        let sandbox =
+            std::env::temp_dir().join(format!("s3nomi_rename_aside_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).expect("mkdir");
+
+        let bin_dir = sandbox.join("bin");
+        let stage_dir = sandbox.join("stage");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        std::fs::create_dir_all(&stage_dir).expect("mkdir stage");
+
+        let live_bin = bin_dir.join("s3nomi-cli.exe");
+        let staged_v2 = stage_dir.join("s3nomi-cli.exe");
+        std::fs::write(&live_bin, b"binary-v1-image").expect("write v1");
+        std::fs::write(&staged_v2, b"binary-v2-image").expect("write v2");
+
+        let aside = install_verified_binary_with_rename_aside(&staged_v2, &live_bin)
+            .expect("rename-aside swap succeeds")
+            .expect("old binary moved aside");
+        assert_eq!(
+            std::fs::read(&live_bin).expect("read v2"),
+            b"binary-v2-image"
+        );
+        assert_eq!(
+            std::fs::read(&aside).expect("read aside"),
+            b"binary-v1-image"
+        );
+        assert!(!staged_v2.exists());
+
+        // Live current process PID `.s3nomi-old.<my_pid>` must NOT be swept while alive.
+        assert_eq!(sweep_stale_old_update_binaries(&bin_dir), 0);
+        assert!(aside.exists());
+
+        // Dead synthetic PID leftover MUST be swept.
+        let dead_pid_old = bin_dir.join("s3nomi-cli.exe.s3nomi-old.99999999");
+        std::fs::write(&dead_pid_old, b"dead-pid-old").expect("write dead pid file");
+        assert_eq!(sweep_stale_old_update_binaries(&bin_dir), 1);
+        assert!(!dead_pid_old.exists());
+        assert!(aside.exists(), "live current PID backup must remain");
+
+        // Rollback when staged source disappears (or fails verification): directory as staged_src fails
+        // before touching live_bin; verify missing staged_src fails cleanly while preserving live_bin.
+        let missing_stage = stage_dir.join("nonexistent-v3.exe");
+        assert!(install_verified_binary_with_rename_aside(&missing_stage, &live_bin).is_err());
+        assert_eq!(
+            std::fs::read(&live_bin).expect("read v2"),
+            b"binary-v2-image"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
 }

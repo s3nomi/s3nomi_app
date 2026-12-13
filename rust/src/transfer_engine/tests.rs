@@ -1912,6 +1912,32 @@ fn test_remote_and_catalog_manifest_export_streaming_page0_fallbacks_and_canary_
     assert_eq!(reimported.objects[4].key, "file_04.bin");
     assert_eq!(reimported.objects[4].batch_offset, 1_024);
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&remote_sealed_path, std::fs::Permissions::from_mode(0o644))
+            .expect("weaken manifest permissions to 0644");
+        let _ = export_remote_bucket_manifest_to_path(
+            &client,
+            "b-remote",
+            &ManifestQueryOptions::default(),
+            ManifestArchiveFormat::SealedV3,
+            &remote_sealed_path.to_string_lossy(),
+            true,
+            || Ok(TEST_KEY),
+        )
+        .expect("overwrite remote SealedV3 export");
+        let mode = std::fs::symlink_metadata(&remote_sealed_path)
+            .expect("stat overwritten manifest")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "overwriting an existing .s3nomi-manifest.v3 must re-tighten permissions to 0600"
+        );
+    }
+
     // 3. Page-0 HTTP `400 InvalidArgument` (without `"format"` in body) & HTTP `501` fall back to
     //    paginated JSON with zero corrupted bytes in `writer`.
     for reject_status in [400u16, 501u16] {

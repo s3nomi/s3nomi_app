@@ -375,6 +375,36 @@ jobs:
           fi
           echo "S3NOMI_SHA256_CLI=${S3NOMI_SHA256_CLI}"
 
+      - name: Execute native Rust non-Unix security & CLI tests (${{ matrix.target }})
+        if: matrix.target == 'windows' || matrix.target == 'macos'
+        shell: bash
+        env:
+          S3NOMI_DIR: /nonexistent/s3nomi
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --locked --no-default-features fs_security
+          cargo test --manifest-path rust/Cargo.toml --locked --no-default-features mlock_secret
+          cargo test --manifest-path rust/Cargo.toml --locked --no-default-features updater
+          cargo test --manifest-path rust/Cargo.toml --locked -p s3nomi_loader_verify
+          cargo test --manifest-path rust/Cargo.toml --locked -p s3nomi_cli
+
+      - name: Verify Apple Info.plist syntax & iOS USB file-sharing isolation
+        if: matrix.target == 'ios' || matrix.target == 'macos'
+        shell: bash
+        run: |
+          plutil -lint ios/Runner/Info.plist macos/Runner/Info.plist
+          python3 - <<'PY'
+          import plistlib
+          with open("ios/Runner/Info.plist", "rb") as fh:
+              ios_plist = plistlib.load(fh)
+          assert ios_plist.get("UIFileSharingEnabled") is False, (
+              f"Expected UIFileSharingEnabled == False, got {ios_plist.get('UIFileSharingEnabled')!r}"
+          )
+          assert ios_plist.get("LSSupportsOpeningDocumentsInPlace") is False, (
+              f"Expected LSSupportsOpeningDocumentsInPlace == False, got {ios_plist.get('LSSupportsOpeningDocumentsInPlace')!r}"
+          )
+          print("ios/Runner/Info.plist USB isolation verified (UIFileSharingEnabled=False, LSSupportsOpeningDocumentsInPlace=False)")
+          PY
+
       - name: Verify Linux release self-test & headless bundle smoke suite
         if: matrix.target == 'linux'
         shell: bash
@@ -428,6 +458,10 @@ jobs:
           echo "${OUT}"
           printf '%s\n' "${OUT}" | grep -Fq "mitigations=ok"
           printf '%s\n' "${OUT}" | grep -Fq "image_load_policy=strict"
+          if S3NOMI_REQUIRE_SIGNED_LIBS=1 ./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test; then
+            echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 and rust_lib_s3nomi_app.dll.sig is absent" >&2
+            exit 1
+          fi
 
       - name: Verify Web COI Service Worker, manifest & WASM cap on Web release
         if: matrix.target == 'web'

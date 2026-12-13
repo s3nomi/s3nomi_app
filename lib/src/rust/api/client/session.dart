@@ -17,7 +17,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards_with_optional_manifest`, `combine_and_install_guardian_cards`, `compute_held_guardian_share_id`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `decode_held_guardian_record_bytes`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `resolve_pairing_site_origin`, `seal_verified_guardian_card_to_pairing_code`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `try_decode_guardian_fridge_svg`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `with_card_and_manifest`, `write_inner`, `write_ui_prefs`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards_with_optional_manifest`, `combine_and_install_guardian_cards`, `compute_held_guardian_share_id`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `decode_held_guardian_record_bytes`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `record_private_save_acl_disposition`, `remove_keys`, `remove_prefix`, `resolve_pairing_site_origin`, `seal_verified_guardian_card_to_pairing_code`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `try_decode_guardian_fridge_svg`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `with_card_and_manifest`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DecodedHeldGuardianRecord`, `HeldGuardianRecordV1`, `MintedGuardianSetInternal`, `S3nomiSessionInner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `install_cli_unlocked_material`, `is_transfer_cancelled`, `list_objects`, `record_raw_wire_key_override`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -75,6 +75,10 @@ abstract class MintedGuardianSetHandle implements RustOpaqueInterface {
     required int shareIndex,
     required bool includeManifestIfAvailable,
   });
+
+  /// Returns `true` when the most recent `save_share_*_to_path` export on this handle landed on
+  /// a `FAT32`/`exFAT` or other non-ACL volume (`PrivateAclDisposition::NonPersistentAclVolume`) (`42.1`).
+  bool lastSaveNonPersistentAclVolume();
 
   /// Renders a printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet for `share_index` (`1..=total`)
   /// containing zero plaintext `tid`, `bkt`, `ep`, `ak`, `sk`, or `vk` (`40.2`).
@@ -601,6 +605,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Returns whether per-bucket vault canary verification is active on this session (`29.5`, `29.34`).
   bool isVaultCanaryEnforcementActive();
 
+  /// Returns `true` when the most recent private kit, sealed profile, or manifest save on this
+  /// session targeted a `FAT32`/`exFAT` or other non-ACL volume (`42.1`).
+  bool lastPrivateSaveNonPersistentAclVolume();
+
   /// Returns the most recent `Verify-on-Commit` disposition recorded on this session (`38.1`).
   CommitVerificationDisposition? latestCommitVerificationDisposition();
 
@@ -733,6 +741,15 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// verified vault canary / encrypted object (`VerifiedExistingVault`) or is a brand-new vault
   /// requiring double-entry passphrase confirmation (`UninitializedEmptyVault`).
   Future<BucketVaultStatus> probeBucketVaultStatus();
+
+  /// Probes whether `dir_path` behaves case-insensitively (`Windows`, `macOS`, `iOS`, or a
+  /// Linux-mounted `FAT32`/`exFAT`/SMB share) for pre-flight batch collision detection (`42.1`).
+  static Future<bool> probeLocalDirectoryCaseInsensitive({
+    required String dirPath,
+  }) => RustLib.instance.api
+      .crateApiClientSessionS3NomiSessionProbeLocalDirectoryCaseInsensitive(
+        dirPath: dirPath,
+      );
 
   /// Reads, authenticates, and decrypts the next chunk (`<= 8 MiB`) from an active
   /// `StreamingDownloadSession`, returning `Ok(None)` after the final authenticated frame.

@@ -3036,4 +3036,8 @@ class AppLocalizationsAr extends AppLocalizations {
   ) {
     return 'المجموعة $setBadge • البطاقة #$shareIndex من $total ($threshold من $total)';
   }
+
+  @override
+  String get nonPersistentAclVolumeWarning =>
+      'تم الحفظ على وحدة تخزين FAT32/exFAT لا تطبق أذونات مستخدمي نظام التشغيل (ACL). احتفظ بوسيط التخزين القابل للإزالة في مكان آمن مادياً.';
 }

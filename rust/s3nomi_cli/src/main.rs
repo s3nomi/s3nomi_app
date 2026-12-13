@@ -184,6 +184,8 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
             archive_url,
             require_p2p_witness,
             check_only,
+            apply,
+            install_target,
             yes,
         } => release_cmds::cmd_update(
             &cli.global,
@@ -194,6 +196,8 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
                 archive_url_override: archive_url.as_deref(),
                 require_p2p_witness: *require_p2p_witness,
                 check_only: *check_only,
+                apply: *apply,
+                install_target: install_target.as_deref(),
                 yes: *yes,
             },
             &state,
@@ -264,6 +268,12 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
 }
 
 fn main() -> ExitCode {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let _ = rust_lib_s3nomi_app::updater::sweep_stale_old_update_binaries(exe_dir);
+        }
+    }
+
     let cli = Cli::parse();
     let json_mode = cli.global.json;
     match dispatch(cli) {

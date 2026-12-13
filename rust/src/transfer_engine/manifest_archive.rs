@@ -881,6 +881,7 @@ where
     drop(master_key_guard);
     part_file.sync_and_close()?;
     part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+    let _ = crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
     Ok((resolved_target.to_string_lossy().to_string(), summary))
 }
 
@@ -967,6 +968,7 @@ where
     drop(master_key_guard);
     part_file.sync_and_close()?;
     part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+    let _ = crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
     Ok((resolved_target.to_string_lossy().to_string(), summary))
 }
 

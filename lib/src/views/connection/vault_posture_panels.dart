@@ -19,6 +19,7 @@ import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show s3SanitizeBridgeFilename;
+import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Adaptive Tri-Shell action button honoring WCAG AAA contrast (`>= 7.0:1`),
@@ -1008,140 +1009,143 @@ class _ColdRecoveryKitPosturePanelState
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 10, left: 6, right: 6, bottom: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          buildAdaptivePostureTextField(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            fieldKey: AppKeys.inputColdRecoveryKitToken,
-            controller: _kitTokenCtrl,
-            enabled: !widget.isBusy,
-            minLines: 1,
-            maxLines: 3,
-            labelText: l10n.importColdRecoveryKitButton,
-            hintText: 's3nomi-kit-v1:... / s3nomi://claim/v1#...',
-            materialIcon: Icons.qr_code_2_outlined,
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              buildActionBtn(
-                key: AppKeys.btnImportColdRecoveryKit,
-                label: l10n.importColdRecoveryKitButton,
-                materialIcon: Icons.vpn_key_outlined,
+    return SecretScreenProtectionScope(
+      enabled: true,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10, left: 6, right: 6, bottom: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            buildAdaptivePostureTextField(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              fieldKey: AppKeys.inputColdRecoveryKitToken,
+              controller: _kitTokenCtrl,
+              enabled: !widget.isBusy,
+              minLines: 1,
+              maxLines: 3,
+              labelText: l10n.importColdRecoveryKitButton,
+              hintText: 's3nomi-kit-v1:... / s3nomi://claim/v1#...',
+              materialIcon: Icons.qr_code_2_outlined,
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                buildActionBtn(
+                  key: AppKeys.btnImportColdRecoveryKit,
+                  label: l10n.importColdRecoveryKitButton,
+                  materialIcon: Icons.vpn_key_outlined,
+                  cupertinoIcon: cupertino.CupertinoIcons.lock_open,
+                  fluentIcon: fluent.FluentIcons.permissions,
+                  onPressed: widget.isBusy ? null : _handleImportButtonPressed,
+                  primary: true,
+                ),
+                buildActionBtn(
+                  key: AppKeys.btnPickColdRecoveryKitFile,
+                  label: l10n.pickColdRecoveryKitFileButton,
+                  materialIcon: Icons.file_open_outlined,
+                  cupertinoIcon: cupertino.CupertinoIcons.doc_text,
+                  fluentIcon: fluent.FluentIcons.open_file,
+                  onPressed: widget.isBusy ? null : _handlePickAndImportFile,
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            buildAdaptivePostureTextField(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              fieldKey: AppKeys.inputColdBip39Phrase,
+              controller: _bip39Ctrl,
+              enabled: !widget.isBusy,
+              minLines: 2,
+              maxLines: 3,
+              labelText: l10n.bip39RecoveryPhraseLabel,
+              hintText: l10n.bip39RecoveryPhraseHint,
+              materialIcon: Icons.format_list_numbered_outlined,
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: buildActionBtn(
+                key: AppKeys.btnUnlockWithBip39,
+                label: l10n.offlineRecoveryMethodBip39,
+                materialIcon: Icons.lock_open_outlined,
                 cupertinoIcon: cupertino.CupertinoIcons.lock_open,
-                fluentIcon: fluent.FluentIcons.permissions,
-                onPressed: widget.isBusy ? null : _handleImportButtonPressed,
-                primary: true,
+                fluentIcon: fluent.FluentIcons.unlock,
+                onPressed: widget.isBusy ? null : _handleUnlockBip39,
               ),
-              buildActionBtn(
-                key: AppKeys.btnPickColdRecoveryKitFile,
-                label: l10n.pickColdRecoveryKitFileButton,
-                materialIcon: Icons.file_open_outlined,
-                cupertinoIcon: cupertino.CupertinoIcons.doc_text,
-                fluentIcon: fluent.FluentIcons.open_file,
-                onPressed: widget.isBusy ? null : _handlePickAndImportFile,
+            ),
+            const SizedBox(height: 14),
+            Container(height: 1, color: dividerColor),
+            const SizedBox(height: 12),
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.postureGuardianSharesSectionTitle,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: headerColor,
+                  fontFamily: style.fontFamily,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: buildActionBtn(
+                key: AppKeys.btnPickColdGuardianShares,
+                label: l10n.pickColdGuardianSharesButton,
+                materialIcon: Icons.group_outlined,
+                cupertinoIcon: cupertino.CupertinoIcons.person_2_fill,
+                fluentIcon: fluent.FluentIcons.people,
+                onPressed: widget.isBusy ? null : _handlePickGuardianShares,
+              ),
+            ),
+            if (_pickedGuardianFileNames.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                _pickedGuardianFileNames.join(', '),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: style.mutedTextColor,
+                  fontFamily: style.fontFamily,
+                ),
               ),
             ],
-          ),
-          const SizedBox(height: 14),
-          buildAdaptivePostureTextField(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            fieldKey: AppKeys.inputColdBip39Phrase,
-            controller: _bip39Ctrl,
-            enabled: !widget.isBusy,
-            minLines: 2,
-            maxLines: 3,
-            labelText: l10n.bip39RecoveryPhraseLabel,
-            hintText: l10n.bip39RecoveryPhraseHint,
-            materialIcon: Icons.format_list_numbered_outlined,
-          ),
-          const SizedBox(height: 10),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: buildActionBtn(
-              key: AppKeys.btnUnlockWithBip39,
-              label: l10n.offlineRecoveryMethodBip39,
-              materialIcon: Icons.lock_open_outlined,
-              cupertinoIcon: cupertino.CupertinoIcons.lock_open,
-              fluentIcon: fluent.FluentIcons.unlock,
-              onPressed: widget.isBusy ? null : _handleUnlockBip39,
+            const SizedBox(height: 10),
+            buildAdaptivePostureTextField(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              fieldKey: AppKeys.inputColdGuardianShares,
+              controller: _guardianSharesCtrl,
+              enabled: !widget.isBusy,
+              minLines: 2,
+              maxLines: 4,
+              labelText: l10n.coldGuardianSharesInputLabel,
+              hintText: l10n.coldGuardianSharesInputHint,
+              materialIcon: Icons.shield_outlined,
             ),
-          ),
-          const SizedBox(height: 14),
-          Container(height: 1, color: dividerColor),
-          const SizedBox(height: 12),
-          Semantics(
-            header: true,
-            child: Text(
-              l10n.postureGuardianSharesSectionTitle,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: headerColor,
-                fontFamily: style.fontFamily,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: buildActionBtn(
-              key: AppKeys.btnPickColdGuardianShares,
-              label: l10n.pickColdGuardianSharesButton,
-              materialIcon: Icons.group_outlined,
-              cupertinoIcon: cupertino.CupertinoIcons.person_2_fill,
-              fluentIcon: fluent.FluentIcons.people,
-              onPressed: widget.isBusy ? null : _handlePickGuardianShares,
-            ),
-          ),
-          if (_pickedGuardianFileNames.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              _pickedGuardianFileNames.join(', '),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: style.mutedTextColor,
-                fontFamily: style.fontFamily,
+            const SizedBox(height: 10),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: buildActionBtn(
+                key: AppKeys.btnUnlockColdGuardianShares,
+                label: l10n.unlockWithGuardianSharesButton,
+                materialIcon: Icons.verified_user_outlined,
+                cupertinoIcon: cupertino.CupertinoIcons.checkmark_shield,
+                fluentIcon: fluent.FluentIcons.shield,
+                onPressed: widget.isBusy ? null : _handleUnlockGuardianShares,
               ),
             ),
           ],
-          const SizedBox(height: 10),
-          buildAdaptivePostureTextField(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            fieldKey: AppKeys.inputColdGuardianShares,
-            controller: _guardianSharesCtrl,
-            enabled: !widget.isBusy,
-            minLines: 2,
-            maxLines: 4,
-            labelText: l10n.coldGuardianSharesInputLabel,
-            hintText: l10n.coldGuardianSharesInputHint,
-            materialIcon: Icons.shield_outlined,
-          ),
-          const SizedBox(height: 10),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: buildActionBtn(
-              key: AppKeys.btnUnlockColdGuardianShares,
-              label: l10n.unlockWithGuardianSharesButton,
-              materialIcon: Icons.verified_user_outlined,
-              cupertinoIcon: cupertino.CupertinoIcons.checkmark_shield,
-              fluentIcon: fluent.FluentIcons.shield,
-              onPressed: widget.isBusy ? null : _handleUnlockGuardianShares,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1253,48 +1257,81 @@ class _SealedLocalProfilePosturePanelState
         ? cupertino.CupertinoIcons.shield
         : (useFluent ? fluent.FluentIcons.shield : Icons.security_outlined);
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 10, left: 6, right: 6, bottom: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          buildAdaptivePostureTextField(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            fieldKey: AppKeys.inputLocalUnlockPassphrase,
-            controller: _localPassCtrl,
-            enabled: !widget.isBusy,
-            obscureText: !_showLocalPass,
-            labelText: l10n.localUnlockPassphraseLabel,
-            hintText: l10n.localUnlockPassphraseHint,
-            materialIcon: Icons.password_outlined,
-            toggleKey: AppKeys.btnToggleLocalUnlockPassphraseVisibility,
-            onToggleVisibility: () =>
-                setState(() => _showLocalPass = !_showLocalPass),
-            toggleTooltip: _showLocalPass
-                ? l10n.hidePassphraseTooltip
-                : l10n.showPassphraseTooltip,
-          ),
-          const SizedBox(height: 8),
-          buildAdaptivePostureSwitchRow(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            switchKey: AppKeys.switchAllowLowEntropyTabletPin,
-            title: l10n.allowLowEntropyTabletPinSwitchLabel,
-            value: widget.allowLowEntropyTabletPin,
-            onChanged: widget.isBusy
-                ? null
-                : widget.onAllowLowEntropyTabletPinChanged,
-          ),
-          if (widget.allowLowEntropyTabletPin ||
-              widget.lowEntropyPinWarningActive) ...[
-            const SizedBox(height: 6),
-            Semantics(
-              liveRegion: true,
-              child: Container(
-                key: AppKeys.bannerLowEntropyTabletPinWarning,
+    return SecretScreenProtectionScope(
+      enabled: _showLocalPass,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10, left: 6, right: 6, bottom: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            buildAdaptivePostureTextField(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              fieldKey: AppKeys.inputLocalUnlockPassphrase,
+              controller: _localPassCtrl,
+              enabled: !widget.isBusy,
+              obscureText: !_showLocalPass,
+              labelText: l10n.localUnlockPassphraseLabel,
+              hintText: l10n.localUnlockPassphraseHint,
+              materialIcon: Icons.password_outlined,
+              toggleKey: AppKeys.btnToggleLocalUnlockPassphraseVisibility,
+              onToggleVisibility: () =>
+                  setState(() => _showLocalPass = !_showLocalPass),
+              toggleTooltip: _showLocalPass
+                  ? l10n.hidePassphraseTooltip
+                  : l10n.showPassphraseTooltip,
+            ),
+            const SizedBox(height: 8),
+            buildAdaptivePostureSwitchRow(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              switchKey: AppKeys.switchAllowLowEntropyTabletPin,
+              title: l10n.allowLowEntropyTabletPinSwitchLabel,
+              value: widget.allowLowEntropyTabletPin,
+              onChanged: widget.isBusy
+                  ? null
+                  : widget.onAllowLowEntropyTabletPinChanged,
+            ),
+            if (widget.allowLowEntropyTabletPin ||
+                widget.lowEntropyPinWarningActive) ...[
+              const SizedBox(height: 6),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  key: AppKeys.bannerLowEntropyTabletPinWarning,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: warnBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: warnBorder),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(warnIcon, color: warnFg, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          l10n.lowEntropyTabletPinWarning,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: warnFg,
+                            fontFamily: style.fontFamily,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (isWebEnv) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: AppKeys.bannerWebSealedProfileDisclosure,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: warnBg,
@@ -1304,11 +1341,11 @@ class _SealedLocalProfilePosturePanelState
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(warnIcon, color: warnFg, size: 18),
+                    Icon(shieldIcon, color: warnFg, size: 18),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        l10n.lowEntropyTabletPinWarning,
+                        l10n.webSealedProfileOptInDisclosure,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -1320,109 +1357,79 @@ class _SealedLocalProfilePosturePanelState
                   ],
                 ),
               ),
-            ),
-          ],
-          if (isWebEnv) ...[
-            const SizedBox(height: 8),
-            Container(
-              key: AppKeys.bannerWebSealedProfileDisclosure,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: warnBg,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: warnBorder),
+              const SizedBox(height: 6),
+              buildAdaptivePostureSwitchRow(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                switchKey: AppKeys.switchWebSealedProfileOptIn,
+                title: l10n.webSealedProfileOptInSwitchLabel,
+                value: widget.webSealedProfileConsent,
+                onChanged: widget.isBusy
+                    ? null
+                    : widget.onWebSealedProfileConsentChanged,
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(shieldIcon, color: warnFg, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      l10n.webSealedProfileOptInDisclosure,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: warnFg,
-                        fontFamily: style.fontFamily,
-                      ),
+            ],
+            const SizedBox(height: 10),
+            ListenableBuilder(
+              listenable: Listenable.merge(<Listenable>[
+                _hasPassText,
+                widget.canSaveSealedProfileListenable,
+              ]),
+              builder: (context, _) {
+                final hasPass = _hasPassText.value;
+                final canSave =
+                    !widget.isBusy &&
+                    hasPass &&
+                    widget.canSaveSealedProfileListenable.value;
+                final canUnlock = !widget.isBusy && hasPass;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    buildAdaptivePostureButton(
+                      context: context,
+                      style: style,
+                      useFluent: useFluent,
+                      buttonKey: AppKeys.btnUnlockSealedLocalProfile,
+                      label: l10n.unlockSealedLocalProfileButton,
+                      materialIcon: Icons.lock_open_outlined,
+                      cupertinoIcon: cupertino.CupertinoIcons.lock_open,
+                      fluentIcon: fluent.FluentIcons.unlock,
+                      onPressed: canUnlock ? _handleUnlock : null,
+                      primary: true,
                     ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 6),
-            buildAdaptivePostureSwitchRow(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              switchKey: AppKeys.switchWebSealedProfileOptIn,
-              title: l10n.webSealedProfileOptInSwitchLabel,
-              value: widget.webSealedProfileConsent,
-              onChanged: widget.isBusy
-                  ? null
-                  : widget.onWebSealedProfileConsentChanged,
+                    buildAdaptivePostureButton(
+                      context: context,
+                      style: style,
+                      useFluent: useFluent,
+                      buttonKey: AppKeys.btnSaveSealedLocalProfile,
+                      label: l10n.saveSealedLocalProfileButton,
+                      materialIcon: Icons.save_outlined,
+                      cupertinoIcon: cupertino.CupertinoIcons.tray_arrow_down,
+                      fluentIcon: fluent.FluentIcons.save,
+                      onPressed: canSave ? _handleSave : null,
+                    ),
+                    buildAdaptivePostureButton(
+                      context: context,
+                      style: style,
+                      useFluent: useFluent,
+                      buttonKey: AppKeys.btnDeleteSealedLocalProfile,
+                      label: l10n.deleteSealedLocalProfileButton,
+                      materialIcon: Icons.delete_outline,
+                      cupertinoIcon: cupertino.CupertinoIcons.trash,
+                      fluentIcon: fluent.FluentIcons.delete,
+                      onPressed: widget.isBusy
+                          ? null
+                          : () => unawaited(widget.onWipeSealedLocalProfile()),
+                      destructive: true,
+                    ),
+                  ],
+                );
+              },
             ),
           ],
-          const SizedBox(height: 10),
-          ListenableBuilder(
-            listenable: Listenable.merge(<Listenable>[
-              _hasPassText,
-              widget.canSaveSealedProfileListenable,
-            ]),
-            builder: (context, _) {
-              final hasPass = _hasPassText.value;
-              final canSave =
-                  !widget.isBusy &&
-                  hasPass &&
-                  widget.canSaveSealedProfileListenable.value;
-              final canUnlock = !widget.isBusy && hasPass;
-              return Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  buildAdaptivePostureButton(
-                    context: context,
-                    style: style,
-                    useFluent: useFluent,
-                    buttonKey: AppKeys.btnUnlockSealedLocalProfile,
-                    label: l10n.unlockSealedLocalProfileButton,
-                    materialIcon: Icons.lock_open_outlined,
-                    cupertinoIcon: cupertino.CupertinoIcons.lock_open,
-                    fluentIcon: fluent.FluentIcons.unlock,
-                    onPressed: canUnlock ? _handleUnlock : null,
-                    primary: true,
-                  ),
-                  buildAdaptivePostureButton(
-                    context: context,
-                    style: style,
-                    useFluent: useFluent,
-                    buttonKey: AppKeys.btnSaveSealedLocalProfile,
-                    label: l10n.saveSealedLocalProfileButton,
-                    materialIcon: Icons.save_outlined,
-                    cupertinoIcon: cupertino.CupertinoIcons.tray_arrow_down,
-                    fluentIcon: fluent.FluentIcons.save,
-                    onPressed: canSave ? _handleSave : null,
-                  ),
-                  buildAdaptivePostureButton(
-                    context: context,
-                    style: style,
-                    useFluent: useFluent,
-                    buttonKey: AppKeys.btnDeleteSealedLocalProfile,
-                    label: l10n.deleteSealedLocalProfileButton,
-                    materialIcon: Icons.delete_outline,
-                    cupertinoIcon: cupertino.CupertinoIcons.trash,
-                    fluentIcon: fluent.FluentIcons.delete,
-                    onPressed: widget.isBusy
-                        ? null
-                        : () => unawaited(widget.onWipeSealedLocalProfile()),
-                    destructive: true,
-                  ),
-                ],
-              );
-            },
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1434,6 +1441,9 @@ class SaveCompleteRecoveryKitGateCard extends StatefulWidget {
   @visibleForTesting
   static Future<String?> Function(String suggestedName)?
   debugSaveCompleteKitPathOverride;
+
+  @visibleForTesting
+  static bool? debugNonPersistentAclVolumeOverride;
 
   final S3NomiSession session;
   final bool isBusy;
@@ -1461,6 +1471,15 @@ class _SaveCompleteRecoveryKitGateCardState
   List<String>? _words;
   String? _gateFeedback;
   bool _gateFeedbackIsError = false;
+  bool _nonPersistentAclWarning = false;
+
+  bool _resolveNonPersistentAclWarning() {
+    final forced =
+        SaveCompleteRecoveryKitGateCard.debugNonPersistentAclVolumeOverride;
+    if (forced != null) return forced;
+    if (widget.session.isDisposed) return false;
+    return widget.session.lastPrivateSaveNonPersistentAclVolume();
+  }
 
   Future<void> _downloadCompleteKit() async {
     if (_isExporting || widget.isBusy || widget.session.isDisposed) return;
@@ -1469,6 +1488,7 @@ class _SaveCompleteRecoveryKitGateCardState
       _isExporting = true;
       _gateFeedback = null;
       _gateFeedbackIsError = false;
+      _nonPersistentAclWarning = false;
     });
     try {
       final rawBucket = widget.session.currentBucket().trim();
@@ -1486,10 +1506,12 @@ class _SaveCompleteRecoveryKitGateCardState
             targetPath: targetPath.trim(),
             overwrite: true,
           );
+          final warnNonAcl = _resolveNonPersistentAclWarning();
           if (mounted) {
             setState(() {
               _gateFeedback = savedPath;
               _gateFeedbackIsError = false;
+              _nonPersistentAclWarning = warnNonAcl;
             });
           }
         }
@@ -1552,10 +1574,12 @@ class _SaveCompleteRecoveryKitGateCardState
           targetPath: '$cleanDir$sep$suggestedName',
           overwrite: true,
         );
+        final warnNonAcl = _resolveNonPersistentAclWarning();
         if (mounted) {
           setState(() {
             _gateFeedback = savedPath;
             _gateFeedbackIsError = false;
+            _nonPersistentAclWarning = warnNonAcl;
           });
         }
       }
@@ -1718,160 +1742,188 @@ class _SaveCompleteRecoveryKitGateCardState
       );
     }
 
-    return buildAdaptivePostureCard(
-      context: context,
-      style: style,
-      useFluent: useFluent,
-      cardKey: AppKeys.cardSaveCompleteRecoveryKitGate,
-      padding: const EdgeInsets.all(16.0),
-      backgroundColor: warnBg,
-      borderColor: warnBorder,
-      borderWidth: 1.5,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(shieldIcon, color: warnFg, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Semantics(
-                  header: true,
-                  liveRegion: true,
+    return SecretScreenProtectionScope(
+      enabled: true,
+      child: buildAdaptivePostureCard(
+        context: context,
+        style: style,
+        useFluent: useFluent,
+        cardKey: AppKeys.cardSaveCompleteRecoveryKitGate,
+        padding: const EdgeInsets.all(16.0),
+        backgroundColor: warnBg,
+        borderColor: warnBorder,
+        borderWidth: 1.5,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(shieldIcon, color: warnFg, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    liveRegion: true,
+                    child: Text(
+                      l10n.saveCompleteRecoveryKitGateTitle,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: warnFg,
+                        fontFamily: style.fontFamily,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              l10n.saveCompleteRecoveryKitGateBody,
+              style: TextStyle(
+                fontSize: 13,
+                color: warnFg,
+                fontFamily: style.fontFamily,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                buildAdaptivePostureButton(
+                  context: context,
+                  style: style,
+                  useFluent: useFluent,
+                  buttonKey: AppKeys.btnDownloadCompleteRecoveryKit,
+                  label: l10n.downloadCompleteRecoveryKitButton,
+                  materialIcon: Icons.download_outlined,
+                  cupertinoIcon: cupertino.CupertinoIcons.cloud_download,
+                  fluentIcon: fluent.FluentIcons.download,
+                  onPressed: (_isExporting || widget.isBusy)
+                      ? null
+                      : _downloadCompleteKit,
+                  primary: true,
+                ),
+                buildAdaptivePostureButton(
+                  context: context,
+                  style: style,
+                  useFluent: useFluent,
+                  buttonKey: AppKeys.btnShowBip39RecoveryWords,
+                  label: l10n.showBip39RecoveryWordsButton,
+                  materialIcon: Icons.visibility_outlined,
+                  cupertinoIcon: cupertino.CupertinoIcons.eye,
+                  fluentIcon: fluent.FluentIcons.view,
+                  onPressed: widget.isBusy ? null : _toggleBip39Words,
+                ),
+              ],
+            ),
+            if (_showBip39Words && _words != null) ...[
+              const SizedBox(height: 12),
+              Directionality(
+                textDirection: TextDirection.ltr,
+                child: Container(
+                  key: AppKeys.cardBip39RecoveryWordsList,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: wordSurfaceBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: wordBorder),
+                  ),
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      for (var i = 0; i < _words!.length; i++)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: wordChipBg,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '${i + 1}. ${_words![i]}',
+                            style: TextStyle(
+                              fontFamily: style.monoFontFamily,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: wordTextFg,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (_gateFeedback != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _gateFeedback!,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: style.fontFamily,
+                  color: _gateFeedbackIsError
+                      ? style.errorForeground
+                      : style.successForeground,
+                ),
+              ),
+            ],
+            if (_nonPersistentAclWarning) ...[
+              const SizedBox(height: 10),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  key: AppKeys.bannerNonPersistentAclWarning,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: warnBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: warnBorder),
+                  ),
                   child: Text(
-                    l10n.saveCompleteRecoveryKitGateTitle,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: warnFg,
+                    l10n.nonPersistentAclVolumeWarning,
+                    softWrap: true,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                       fontFamily: style.fontFamily,
+                      color: warnFg,
                     ),
                   ),
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            l10n.saveCompleteRecoveryKitGateBody,
-            style: TextStyle(
-              fontSize: 13,
-              color: warnFg,
-              fontFamily: style.fontFamily,
-            ),
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              buildAdaptivePostureButton(
-                context: context,
-                style: style,
-                useFluent: useFluent,
-                buttonKey: AppKeys.btnDownloadCompleteRecoveryKit,
-                label: l10n.downloadCompleteRecoveryKitButton,
-                materialIcon: Icons.download_outlined,
-                cupertinoIcon: cupertino.CupertinoIcons.cloud_download,
-                fluentIcon: fluent.FluentIcons.download,
-                onPressed: (_isExporting || widget.isBusy)
-                    ? null
-                    : _downloadCompleteKit,
-                primary: true,
-              ),
-              buildAdaptivePostureButton(
-                context: context,
-                style: style,
-                useFluent: useFluent,
-                buttonKey: AppKeys.btnShowBip39RecoveryWords,
-                label: l10n.showBip39RecoveryWordsButton,
-                materialIcon: Icons.visibility_outlined,
-                cupertinoIcon: cupertino.CupertinoIcons.eye,
-                fluentIcon: fluent.FluentIcons.view,
-                onPressed: widget.isBusy ? null : _toggleBip39Words,
-              ),
-            ],
-          ),
-          if (_showBip39Words && _words != null) ...[
             const SizedBox(height: 12),
-            Directionality(
-              textDirection: TextDirection.ltr,
-              child: Container(
-                key: AppKeys.cardBip39RecoveryWordsList,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: wordSurfaceBg,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: wordBorder),
-                ),
-                child: Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    for (var i = 0; i < _words!.length; i++)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: wordChipBg,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '${i + 1}. ${_words![i]}',
-                          style: TextStyle(
-                            fontFamily: style.monoFontFamily,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: wordTextFg,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-          if (_gateFeedback != null) ...[
+            buildConfirmCheckbox(),
             const SizedBox(height: 10),
-            Text(
-              _gateFeedback!,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                fontFamily: style.fontFamily,
-                color: _gateFeedbackIsError
-                    ? style.errorForeground
-                    : style.successForeground,
-              ),
+            buildAdaptivePostureButton(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              buttonKey: AppKeys.btnConfirmAndUnlockUploads,
+              label: l10n.confirmAndUnlockUploadsButton,
+              materialIcon: Icons.verified_user_outlined,
+              cupertinoIcon: cupertino.CupertinoIcons.checkmark_shield,
+              fluentIcon: fluent.FluentIcons.shield,
+              onPressed: (_confirmedSaved && !widget.isBusy)
+                  ? () {
+                      setState(() {
+                        _showBip39Words = false;
+                        _words = null;
+                      });
+                      unawaited(widget.onConfirmAndUnlock());
+                    }
+                  : null,
+              primary: true,
+              fullWidth: true,
             ),
           ],
-          const SizedBox(height: 12),
-          buildConfirmCheckbox(),
-          const SizedBox(height: 10),
-          buildAdaptivePostureButton(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            buttonKey: AppKeys.btnConfirmAndUnlockUploads,
-            label: l10n.confirmAndUnlockUploadsButton,
-            materialIcon: Icons.verified_user_outlined,
-            cupertinoIcon: cupertino.CupertinoIcons.checkmark_shield,
-            fluentIcon: fluent.FluentIcons.shield,
-            onPressed: (_confirmedSaved && !widget.isBusy)
-                ? () {
-                    setState(() {
-                      _showBip39Words = false;
-                      _words = null;
-                    });
-                    unawaited(widget.onConfirmAndUnlock());
-                  }
-                : null,
-            primary: true,
-            fullWidth: true,
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -959,6 +959,14 @@ fn verify_sync_remote_entry_bind(
     )
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SyncOptions {
+    pub delete: bool,
+    pub standalone: bool,
+    pub overwrite: bool,
+    pub case_insensitive_override: Option<bool>,
+}
+
 pub fn cmd_sync(
     args: &GlobalArgs,
     src: &str,
@@ -968,6 +976,33 @@ pub fn cmd_sync(
     overwrite: bool,
     state: &CliStateStore,
 ) -> Result<(), S3nomiError> {
+    cmd_sync_with_options(
+        args,
+        src,
+        dst,
+        SyncOptions {
+            delete,
+            standalone,
+            overwrite,
+            case_insensitive_override: None,
+        },
+        state,
+    )
+}
+
+pub(crate) fn cmd_sync_with_options(
+    args: &GlobalArgs,
+    src: &str,
+    dst: &str,
+    opts: SyncOptions,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    let SyncOptions {
+        delete,
+        standalone,
+        overwrite,
+        case_insensitive_override,
+    } = opts;
     let src_is_s3 = src.trim().starts_with("s3://");
     let dst_is_s3 = dst.trim().starts_with("s3://");
     if src_is_s3 == dst_is_s3 {
@@ -1091,7 +1126,7 @@ pub fn cmd_sync(
     } else {
         // S3 -> Local
         let verified_root = ensure_safe_non_symlink_dir(&local_dir)?;
-        let mut expected_local_rels = BTreeSet::new();
+        let mut download_plan = Vec::new();
         for (rkey, (wire_key, entry)) in &remote_map {
             let rel_str = if !prefix_dir.is_empty() {
                 let Some(stripped) = rkey.strip_prefix(&prefix_dir) else {
@@ -1102,6 +1137,19 @@ pub fn cmd_sync(
                 rkey.as_str()
             };
             let rel_path = validate_safe_rel_components(rel_str)?;
+            download_plan.push((rkey, wire_key, entry, rel_str, rel_path));
+        }
+
+        let case_insensitive = case_insensitive_override.unwrap_or_else(|| {
+            rust_lib_s3nomi_app::fs_security::probe_directory_case_insensitive(&verified_root)
+        });
+        rust_lib_s3nomi_app::fs_security::ensure_no_batch_download_path_collisions(
+            download_plan.iter().map(|(_, _, _, rel_str, _)| *rel_str),
+            case_insensitive,
+        )?;
+
+        let mut expected_local_rels = BTreeSet::new();
+        for (rkey, wire_key, entry, rel_str, rel_path) in download_plan {
             let canonical_rel = rel_str.to_string();
             expected_local_rels.insert(canonical_rel);
 

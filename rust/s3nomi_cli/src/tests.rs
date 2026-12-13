@@ -47,6 +47,16 @@ impl TempDirGuard {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
+        #[cfg(windows)]
+        {
+            let _ =
+                rust_lib_s3nomi_app::fs_security::win32_security::apply_win32_owner_only_dacl_to_path(
+                    &dir,
+                    true,
+                    true,
+                    &dir.display().to_string(),
+                );
+        }
         Self(dir)
     }
 
@@ -2669,4 +2679,297 @@ fn test_cli_siv_path_mode_interop_put_ls_cp_sync_manifest_share_rm_get() {
             == 0,
         "all non-sentinel SIV objects deleted"
     );
+}
+
+#[test]
+fn sync_download_preflight_rejects_nfc_nfd_and_case_collisions_before_get() {
+    let tmp = TempDirGuard::new("sync_collision_preflight");
+    let state_dir = tmp.path().join("state");
+    let payload_file = tmp.path().join("sample.bin");
+    std::fs::write(&payload_file, b"collision-preflight-payload").expect("write payload");
+
+    let mut store = MockStore::default();
+    store.buckets.push("vault-collision".to_string());
+    let srv = MockServer::start(store);
+
+    let cred_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &cred_file,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-collision",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK",
+            "passphrase": "collision-preflight-vault-secret"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod creds");
+    }
+
+    let args = GlobalArgs {
+        bucket: Some("vault-collision".to_string()),
+        credentials_file: Some(cred_file),
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let put_opts = crate::vault_cmds::PutOptions {
+        standalone: false,
+        sync: false,
+        verify_on_commit: false,
+        overwrite: false,
+    };
+
+    // 1. Unicode NFC vs NFD colliding object keys under `nfc_prefix/`.
+    crate::vault_cmds::cmd_put(
+        &args,
+        &payload_file,
+        "s3://vault-collision/nfc_prefix/caf\u{00e9}.txt",
+        put_opts,
+        &state,
+    )
+    .expect("put NFC key");
+    crate::vault_cmds::cmd_put(
+        &args,
+        &payload_file,
+        "s3://vault-collision/nfc_prefix/cafe\u{0301}.txt",
+        put_opts,
+        &state,
+    )
+    .expect("put NFD key");
+
+    // 2. Case-only colliding object keys under `case_prefix/`.
+    crate::vault_cmds::cmd_put(
+        &args,
+        &payload_file,
+        "s3://vault-collision/case_prefix/Report.pdf",
+        put_opts,
+        &state,
+    )
+    .expect("put Report.pdf");
+    crate::vault_cmds::cmd_put(
+        &args,
+        &payload_file,
+        "s3://vault-collision/case_prefix/report.pdf",
+        put_opts,
+        &state,
+    )
+    .expect("put report.pdf");
+
+    srv.store.lock().expect("lock").full_get_count = 0;
+
+    let nfc_dst = tmp.path().join("nfc_dst");
+    let nfc_err = crate::vault_cmds::cmd_sync(
+        &args,
+        "s3://vault-collision/nfc_prefix/",
+        &nfc_dst.display().to_string(),
+        false,
+        false,
+        true,
+        &state,
+    )
+    .expect_err("sync download must fail closed on NFC/NFD collision before any GET");
+    assert_eq!(
+        nfc_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::FilesystemSecurity
+    );
+    assert!(nfc_err.message.contains("caf\u{00e9}.txt"));
+    assert!(nfc_err.message.contains("cafe\u{0301}.txt"));
+    assert_eq!(srv.store.lock().expect("lock").full_get_count, 0);
+    assert_eq!(
+        std::fs::read_dir(&nfc_dst).expect("read nfc_dst").count(),
+        0,
+        "zero files must be written when NFC/NFD collision preflight aborts"
+    );
+
+    let case_dst = tmp.path().join("case_dst");
+    let case_err = crate::vault_cmds::cmd_sync_with_options(
+        &args,
+        "s3://vault-collision/case_prefix/",
+        &case_dst.display().to_string(),
+        crate::vault_cmds::SyncOptions {
+            delete: false,
+            standalone: false,
+            overwrite: true,
+            case_insensitive_override: Some(true),
+        },
+        &state,
+    )
+    .expect_err("sync download must fail closed on case-folding collision before any GET");
+    assert_eq!(
+        case_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::FilesystemSecurity
+    );
+    assert!(case_err.message.contains("Report.pdf"));
+    assert!(case_err.message.contains("report.pdf"));
+    assert_eq!(srv.store.lock().expect("lock").full_get_count, 0);
+    assert_eq!(
+        std::fs::read_dir(&case_dst).expect("read case_dst").count(),
+        0,
+        "zero files must be written when case collision preflight aborts"
+    );
+}
+
+#[test]
+fn private_overwrite_enforces_strict_owner_permissions_and_rejects_unsafe_windows_dacl() {
+    let tmp = TempDirGuard::new("private_overwrite_tighten");
+    let key_out = tmp.path().join("release_signing_key.json");
+    std::fs::write(&key_out, b"{\"stale\":\"permissive\"}").expect("seed stale file");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_out, std::fs::Permissions::from_mode(0o644))
+            .expect("set permissive 0644");
+    }
+
+    let empty_targets: Vec<String> = Vec::new();
+    let sign_args = GlobalArgs {
+        json: true,
+        ..test_global_args("https://s3.s3nomi.net", tmp.path())
+    };
+    crate::release_cmds::cmd_sign_release(
+        &sign_args,
+        Some(&key_out),
+        None,
+        Some(1),
+        Some(1),
+        None,
+        None,
+        Some(90),
+        None,
+        &empty_targets,
+        None,
+        None,
+        None,
+        false,
+        tmp.path(),
+        true,
+    )
+    .expect("--keygen --overwrite must tighten permissive target");
+
+    let read_back = crate::auth::read_verified_secret_file(&key_out, 64 * 1024)
+        .expect("tightened signing key must read cleanly");
+    assert!(read_back.contains("s3nomi-release-signing-key-v1"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::symlink_metadata(&key_out)
+            .expect("stat key_out")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "--keygen --overwrite must enforce 0600 on previously 0644 file"
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        use rust_lib_s3nomi_app::fs_security::win32_security;
+        use std::os::windows::io::AsRawHandle;
+
+        let handle = win32_security::open_handle_reparse_safe(
+            &key_out,
+            win32_security::READ_CONTROL | win32_security::FILE_READ_ATTRIBUTES,
+            win32_security::FILE_SHARE_ALL,
+        )
+        .expect("open tightened key handle");
+        assert!(win32_security::is_win32_dacl_protected_on_handle(
+            handle.as_raw_handle(),
+            "key_out"
+        )
+        .expect("query protected dacl"));
+        win32_security::verify_win32_owner_only_dacl_on_handle(handle.as_raw_handle(), "key_out")
+            .expect("tightened NTFS DACL must exclude non-owners");
+        drop(handle);
+
+        let icacls_status = std::process::Command::new("icacls")
+            .arg(&key_out)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .status()
+            .expect("run icacls");
+        assert!(icacls_status.success(), "icacls /grant Everyone failed");
+
+        let err = crate::auth::read_verified_secret_file(&key_out, 64 * 1024)
+            .expect_err("read_verified_secret_file must fail closed on world-readable NTFS ACL");
+        assert_eq!(
+            err.code,
+            rust_lib_s3nomi_app::errors::S3nomiErrorCode::FilesystemSecurity
+        );
+
+        // Re-tighten, then grant read to NT AUTHORITY\INTERACTIVE (*S-1-5-4) — must ALSO fail
+        // closed under the strict owner/SYSTEM/Administrators SID allowlist!
+        let _ =
+            rust_lib_s3nomi_app::fs_security::enforce_private_file_security_after_commit(&key_out)
+                .expect("re-tighten key_out");
+        let interactive_status = std::process::Command::new("icacls")
+            .arg(&key_out)
+            .args(["/grant", "*S-1-5-4:(R)"])
+            .status()
+            .expect("run icacls interactive");
+        assert!(
+            interactive_status.success(),
+            "icacls /grant INTERACTIVE failed"
+        );
+        let interactive_err = crate::auth::read_verified_secret_file(&key_out, 64 * 1024)
+            .expect_err("non-allowlisted INTERACTIVE SID must fail closed");
+        assert_eq!(
+            interactive_err.code,
+            rust_lib_s3nomi_app::errors::S3nomiErrorCode::FilesystemSecurity
+        );
+
+        // Re-tighten, then re-enable DACL inheritance (`/inheritance:e`, clearing SE_DACL_PROTECTED)
+        // — must ALSO fail closed!
+        let _ =
+            rust_lib_s3nomi_app::fs_security::enforce_private_file_security_after_commit(&key_out)
+                .expect("re-tighten key_out before inheritance check");
+        let inh_status = std::process::Command::new("icacls")
+            .arg(&key_out)
+            .arg("/inheritance:e")
+            .status()
+            .expect("run icacls inheritance:e");
+        assert!(inh_status.success(), "icacls /inheritance:e failed");
+        let unprotected_err = crate::auth::read_verified_secret_file(&key_out, 64 * 1024)
+            .expect_err("unprotected DACL without SE_DACL_PROTECTED must fail closed");
+        assert_eq!(
+            unprotected_err.code,
+            rust_lib_s3nomi_app::errors::S3nomiErrorCode::FilesystemSecurity
+        );
+    }
+}
+
+#[test]
+fn cli_apply_staged_binary_swap_and_stale_old_sweep() {
+    let tmp = TempDirGuard::new("cli_binary_swap");
+    let live_exe = tmp.path().join("s3nomi-cli.exe");
+    let staged_exe = tmp.path().join("staged_s3nomi-cli.exe");
+    std::fs::write(&live_exe, b"old-cli-image").expect("write live");
+    std::fs::write(&staged_exe, b"new-cli-image").expect("write staged");
+
+    let aside = crate::release_cmds::apply_staged_cli_binary_swap(&staged_exe, &live_exe)
+        .expect("apply binary swap")
+        .expect("old binary moved aside");
+    assert_eq!(
+        std::fs::read(&live_exe).expect("read new"),
+        b"new-cli-image"
+    );
+    assert_eq!(std::fs::read(&aside).expect("read aside"), b"old-cli-image");
+
+    let stale_dead = tmp.path().join("s3nomi-cli.exe.s3nomi-old.99999998");
+    std::fs::write(&stale_dead, b"stale-old").expect("write stale");
+    let swept = rust_lib_s3nomi_app::updater::sweep_stale_old_update_binaries(tmp.path());
+    assert_eq!(swept, 1);
+    assert!(!stale_dead.exists());
+    assert!(aside.exists());
 }

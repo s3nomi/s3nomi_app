@@ -37,7 +37,7 @@ class MainFlutterWindow: NSWindow {
       name: "com.s3nomi.app/apple_storage",
       binaryMessenger: controller.engine.binaryMessenger
     )
-    channel.setMethodCallHandler { call, result in
+    channel.setMethodCallHandler { [weak self] call, result in
       let args = (call.arguments as? [String: Any]) ?? [:]
       switch call.method {
       case "getAppDownloadsDir":
@@ -51,6 +51,36 @@ class MainFlutterWindow: NSWindow {
             DispatchQueue.main.async {
               result(nil)
             }
+          }
+        }
+      case "setSecretScreenProtection":
+        let enabled = (args["enabled"] as? Bool) ?? false
+        let applyWindowSharing = { [weak self] in
+          self?.sharingType = enabled ? .none : .readOnly
+          result(true)
+        }
+        if Thread.isMainThread {
+          applyWindowSharing()
+        } else {
+          DispatchQueue.main.async(execute: applyWindowSharing)
+        }
+      case "excludePathFromBackup":
+        guard let rawPath = (args["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty
+        else {
+          result(false)
+          return
+        }
+        ioQueue.async {
+          var st = stat()
+          guard lstat(rawPath, &st) == 0, (st.st_mode & S_IFMT) != S_IFLNK else {
+            DispatchQueue.main.async { result(false) }
+            return
+          }
+          let resolved = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath()
+          let ok = Self.excludeURLFromBackup(resolved)
+          DispatchQueue.main.async {
+            result(ok)
           }
         }
       case "keychainWrite":
@@ -77,6 +107,19 @@ class MainFlutterWindow: NSWindow {
       attributes: nil
     )
     return resolved
+  }
+
+  @discardableResult
+  static func excludeURLFromBackup(_ url: URL) -> Bool {
+    var targetURL = url.resolvingSymlinksInPath()
+    var resourceValues = URLResourceValues()
+    resourceValues.isExcludedFromBackup = true
+    do {
+      try targetURL.setResourceValues(resourceValues)
+      return true
+    } catch {
+      return false
+    }
   }
 
   static func withSecurityScopedDirectory<T>(

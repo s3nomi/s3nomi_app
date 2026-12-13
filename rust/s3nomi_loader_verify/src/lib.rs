@@ -622,20 +622,31 @@ fn pread_exact_slice(fd: i32, buf: &mut [u8], offset: u64) -> Result<usize, Load
     }
 }
 
-#[cfg(unix)]
-fn verify_detached_lib_fd_unix(lib_fd: i32, sig_fd: i32) -> Result<(), LoaderVerifyError> {
-    if lib_fd < 0 || sig_fd < 0 || lib_fd == sig_fd {
-        return Err(LoaderVerifyError::InvalidFd(
-            "Invalid or aliased file descriptors".to_string(),
+fn verify_detached_lib_readers_with_root<FLib, FSig>(
+    expected_lib_size: u64,
+    expected_sig_size: u64,
+    mut read_lib_at: FLib,
+    mut read_sig_at: FSig,
+    root: &ReleaseRootPubkey,
+) -> Result<(), LoaderVerifyError>
+where
+    FLib: FnMut(u64, &mut [u8]) -> Result<usize, LoaderVerifyError>,
+    FSig: FnMut(u64, &mut [u8]) -> Result<usize, LoaderVerifyError>,
+{
+    if expected_sig_size == 0 {
+        return Err(LoaderVerifyError::OversizedOrEmptySignature(
+            "Detached signature file is empty".to_string(),
         ));
     }
-    let root = resolve_loader_root_pubkey()?;
-    let expected_lib_size = fstat_regular_size(lib_fd, false)?;
-    let expected_sig_size = fstat_regular_size(sig_fd, true)?;
     if expected_sig_size > MAX_DETACHED_LIB_SIG_BYTES as u64 {
         return Err(LoaderVerifyError::OversizedOrEmptySignature(format!(
             "Detached signature exceeds {MAX_DETACHED_LIB_SIG_BYTES} bytes"
         )));
+    }
+    if expected_lib_size == 0 {
+        return Err(LoaderVerifyError::EmptyOrIo(
+            "Shared library file is empty".to_string(),
+        ));
     }
 
     let mut sig_buf = Vec::new();
@@ -647,7 +658,7 @@ fn verify_detached_lib_fd_unix(lib_fd: i32, sig_fd: i32) -> Result<(), LoaderVer
     let mut sig_offset = 0u64;
     while sig_buf.len() < max_sig_read {
         let want = chunk.len().min(max_sig_read - sig_buf.len());
-        let n = pread_exact_slice(sig_fd, &mut chunk[..want], sig_offset)?;
+        let n = read_sig_at(sig_offset, &mut chunk[..want])?;
         if n == 0 {
             break;
         }
@@ -669,7 +680,7 @@ fn verify_detached_lib_fd_unix(lib_fd: i32, sig_fd: i32) -> Result<(), LoaderVer
     let mut lib_buf = vec![0u8; 64 * 1024];
     let mut lib_offset = 0u64;
     loop {
-        let n = pread_exact_slice(lib_fd, &mut lib_buf, lib_offset)?;
+        let n = read_lib_at(lib_offset, &mut lib_buf)?;
         if n == 0 {
             break;
         }
@@ -690,7 +701,274 @@ fn verify_detached_lib_fd_unix(lib_fd: i32, sig_fd: i32) -> Result<(), LoaderVer
     }
 
     let digest = hasher.finalize();
-    verify_detached_library_digest_with_root(lib_offset, digest.as_bytes(), &sig_buf, &root)
+    verify_detached_library_digest_with_root(lib_offset, digest.as_bytes(), &sig_buf, root)
+}
+
+#[cfg(unix)]
+fn verify_detached_lib_fd_unix(lib_fd: i32, sig_fd: i32) -> Result<(), LoaderVerifyError> {
+    if lib_fd < 0 || sig_fd < 0 || lib_fd == sig_fd {
+        return Err(LoaderVerifyError::InvalidFd(
+            "Invalid or aliased file descriptors".to_string(),
+        ));
+    }
+    let root = resolve_loader_root_pubkey()?;
+    let expected_lib_size = fstat_regular_size(lib_fd, false)?;
+    let expected_sig_size = fstat_regular_size(sig_fd, true)?;
+    verify_detached_lib_readers_with_root(
+        expected_lib_size,
+        expected_sig_size,
+        |offset, buf| pread_exact_slice(lib_fd, buf, offset),
+        |offset, buf| pread_exact_slice(sig_fd, buf, offset),
+        &root,
+    )
+}
+
+#[cfg(windows)]
+mod win32_handle_verify {
+    use super::*;
+    use std::ffi::c_void;
+
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const FILE_TYPE_DISK: u32 = 1;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const FILE_BEGIN: u32 = 0;
+    const FILE_CURRENT: u32 = 1;
+    const ERROR_HANDLE_EOF: i32 = 38;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Filetime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct ByHandleFileInformation {
+        dw_file_attributes: u32,
+        ft_creation_time: Filetime,
+        ft_last_access_time: Filetime,
+        ft_last_write_time: Filetime,
+        dw_volume_serial_number: u32,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        n_number_of_links: u32,
+        n_file_index_high: u32,
+        n_file_index_low: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct OverlappedOffset {
+        offset: u32,
+        offset_high: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union OverlappedPos {
+        pos: OverlappedOffset,
+        pointer: *mut c_void,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        anonymous: OverlappedPos,
+        h_event: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileType(h_file: *mut c_void) -> u32;
+        fn GetFileInformationByHandle(
+            h_file: *mut c_void,
+            lp_file_information: *mut ByHandleFileInformation,
+        ) -> i32;
+        fn SetFilePointerEx(
+            h_file: *mut c_void,
+            li_distance_to_move: i64,
+            lp_new_file_pointer: *mut i64,
+            dw_move_method: u32,
+        ) -> i32;
+        fn ReadFile(
+            h_file: *mut c_void,
+            lp_buffer: *mut u8,
+            n_number_of_bytes_to_read: u32,
+            lp_number_of_bytes_read: *mut u32,
+            lp_overlapped: *mut Overlapped,
+        ) -> i32;
+    }
+
+    struct RestoreFilePointerGuard {
+        handle: *mut c_void,
+        saved_pos: Option<i64>,
+    }
+
+    impl RestoreFilePointerGuard {
+        fn capture(handle: *mut c_void) -> Self {
+            let mut pos: i64 = 0;
+            let ok = unsafe { SetFilePointerEx(handle, 0, &mut pos, FILE_CURRENT) };
+            Self {
+                handle,
+                saved_pos: (ok != 0).then_some(pos),
+            }
+        }
+    }
+
+    impl Drop for RestoreFilePointerGuard {
+        fn drop(&mut self) {
+            if let Some(pos) = self.saved_pos {
+                unsafe {
+                    let _ = SetFilePointerEx(self.handle, pos, std::ptr::null_mut(), FILE_BEGIN);
+                }
+            }
+        }
+    }
+
+    fn validate_raw_handle(raw: isize) -> Result<*mut c_void, LoaderVerifyError> {
+        if raw == 0 || raw == INVALID_HANDLE_VALUE {
+            return Err(LoaderVerifyError::InvalidFd(
+                "Null or INVALID_HANDLE_VALUE Windows handle".to_string(),
+            ));
+        }
+        Ok(raw as *mut c_void)
+    }
+
+    fn query_disk_handle_info(
+        handle: *mut c_void,
+        is_sig: bool,
+    ) -> Result<(u64, (u32, u32, u32)), LoaderVerifyError> {
+        if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+            return Err(LoaderVerifyError::InvalidFd(
+                "Windows handle does not refer to an on-disk regular file".to_string(),
+            ));
+        }
+        let mut info = ByHandleFileInformation::default();
+        if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(LoaderVerifyError::InvalidFd(format!(
+                "GetFileInformationByHandle failed: {err}"
+            )));
+        }
+        if (info.dw_file_attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+            != 0
+        {
+            return Err(LoaderVerifyError::InvalidFd(
+                "Windows handle refers to a directory or reparse point".to_string(),
+            ));
+        }
+        let size = ((info.n_file_size_high as u64) << 32) | (info.n_file_size_low as u64);
+        if size == 0 {
+            if is_sig {
+                return Err(LoaderVerifyError::OversizedOrEmptySignature(
+                    "Detached signature file is empty".to_string(),
+                ));
+            }
+            return Err(LoaderVerifyError::EmptyOrIo(
+                "Shared library file is empty".to_string(),
+            ));
+        }
+        Ok((
+            size,
+            (
+                info.dw_volume_serial_number,
+                info.n_file_index_high,
+                info.n_file_index_low,
+            ),
+        ))
+    }
+
+    fn read_at_offset(
+        handle: *mut c_void,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> Result<usize, LoaderVerifyError> {
+        let to_read = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        let mut overlapped = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            anonymous: OverlappedPos {
+                pos: OverlappedOffset {
+                    offset: offset as u32,
+                    offset_high: (offset >> 32) as u32,
+                },
+            },
+            h_event: std::ptr::null_mut(),
+        };
+        let mut bytes_read: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                buf.as_mut_ptr(),
+                to_read,
+                &mut bytes_read,
+                &mut overlapped,
+            )
+        };
+        if ok != 0 {
+            return Ok(bytes_read as usize);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_HANDLE_EOF) {
+            return Ok(bytes_read as usize);
+        }
+        Err(LoaderVerifyError::EmptyOrIo(format!(
+            "ReadFile failed: {err}"
+        )))
+    }
+
+    pub(super) fn verify_detached_lib_handle_win32(
+        lib_handle: isize,
+        sig_handle: isize,
+    ) -> Result<(), LoaderVerifyError> {
+        if lib_handle == sig_handle {
+            return Err(LoaderVerifyError::InvalidFd(
+                "Aliased library and signature handles".to_string(),
+            ));
+        }
+        let lib_h = validate_raw_handle(lib_handle)?;
+        let sig_h = validate_raw_handle(sig_handle)?;
+        let root = resolve_loader_root_pubkey()?;
+
+        let (expected_lib_size, lib_id) = query_disk_handle_info(lib_h, false)?;
+        let (expected_sig_size, sig_id) = query_disk_handle_info(sig_h, true)?;
+        if lib_id == sig_id {
+            return Err(LoaderVerifyError::InvalidFd(
+                "Aliased library and signature file handles".to_string(),
+            ));
+        }
+
+        let _lib_ptr_guard = RestoreFilePointerGuard::capture(lib_h);
+        let _sig_ptr_guard = RestoreFilePointerGuard::capture(sig_h);
+        verify_detached_lib_readers_with_root(
+            expected_lib_size,
+            expected_sig_size,
+            |offset, buf| read_at_offset(lib_h, buf, offset),
+            |offset, buf| read_at_offset(sig_h, buf, offset),
+            &root,
+        )
+    }
+}
+
+/// C-ABI detached signature verifier for an already-opened shared library Win32 `HANDLE`
+/// (`lib_handle`) and signature JSON `HANDLE` (`sig_handle`), validating `FILE_TYPE_DISK`,
+/// rejecting directories/reparse points and aliased handles, reading via explicit `OVERLAPPED`
+/// 64-bit offsets while restoring caller file pointers, and verifying `2-of-2` `Ed25519 + ML-DSA-65`
+/// signatures against [`resolve_loader_root_pubkey`]. Never unwinds across the FFI boundary (`42.1.4`).
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn s3nomi_verify_detached_lib_handle(lib_handle: isize, sig_handle: isize) -> i32 {
+    let outcome = std::panic::catch_unwind(|| {
+        match win32_handle_verify::verify_detached_lib_handle_win32(lib_handle, sig_handle) {
+            Ok(()) => LOADER_VERIFY_OK,
+            Err(e) => e.as_c_code(),
+        }
+    });
+    outcome.unwrap_or(LOADER_VERIFY_ERR_INTERNAL)
 }
 
 /// C-ABI detached signature verifier for an already-opened shared library FD (`lib_fd`) and
@@ -912,6 +1190,138 @@ mod tests {
             verify_detached_library_bytes_with_root(lib_bytes, &extra_sig_bytes, &root),
             Err(LoaderVerifyError::MalformedInput(_))
         ));
+
+        std::env::remove_var("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detached_lib_readers_helper_streams_chunks_and_enforces_size_invariants() {
+        let (root, ed_seed, ml_sk) = make_test_keypair();
+        let lib_bytes = vec![0x5Au8; 100 * 1024 + 137];
+        let sig = sign_detached_library_bytes(&lib_bytes, &ed_seed, &ml_sk).expect("sign");
+        let sig_bytes = serde_json::to_vec(&sig).expect("json");
+
+        let read_slice = |data: &[u8], offset: u64, dst: &mut [u8]| -> usize {
+            let start = usize::try_from(offset).unwrap_or(data.len());
+            if start >= data.len() {
+                return 0;
+            }
+            // Deliberately clamp to short chunks (701 bytes) to exercise streaming re-assembly.
+            let n = dst.len().min(701).min(data.len() - start);
+            dst[..n].copy_from_slice(&data[start..start + n]);
+            n
+        };
+
+        verify_detached_lib_readers_with_root(
+            lib_bytes.len() as u64,
+            sig_bytes.len() as u64,
+            |off, dst| Ok(read_slice(&lib_bytes, off, dst)),
+            |off, dst| Ok(read_slice(&sig_bytes, off, dst)),
+            &root,
+        )
+        .expect("chunked reader verification succeeds");
+
+        let truncated_err = verify_detached_lib_readers_with_root(
+            (lib_bytes.len() + 10) as u64,
+            sig_bytes.len() as u64,
+            |off, dst| Ok(read_slice(&lib_bytes, off, dst)),
+            |off, dst| Ok(read_slice(&sig_bytes, off, dst)),
+            &root,
+        )
+        .expect_err("truncated stream must fail closed");
+        assert_eq!(truncated_err.as_c_code(), LOADER_VERIFY_ERR_EMPTY_OR_IO);
+
+        let grown_err = verify_detached_lib_readers_with_root(
+            (lib_bytes.len() - 1) as u64,
+            sig_bytes.len() as u64,
+            |off, dst| Ok(read_slice(&lib_bytes, off, dst)),
+            |off, dst| Ok(read_slice(&sig_bytes, off, dst)),
+            &root,
+        )
+        .expect_err("grown stream must fail closed");
+        assert_eq!(grown_err.as_c_code(), LOADER_VERIFY_ERR_EMPTY_OR_IO);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verify_detached_lib_handle_preserves_offsets_and_rejects_bad_inputs() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::os::windows::io::AsRawHandle;
+
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let (root, ed_seed, ml_sk) = make_test_keypair();
+        let debug_root_json = serde_json::json!({
+            "ed25519_pubkey_hex": root.ed25519_pubkey_hex(),
+            "ml_dsa_65_pubkey_hex": root.ml_dsa_65_pubkey_hex(),
+        })
+        .to_string();
+        std::env::set_var("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON", &debug_root_json);
+
+        let dir = std::env::temp_dir().join(format!("s3nomi_lv_win_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let lib_path = dir.join("rust_lib_s3nomi_app.dll");
+        let sig_path = dir.join("rust_lib_s3nomi_app.dll.sig");
+        let lib_bytes = b"PE-synthetic-dll-payload-0123456789abcdef";
+        std::fs::write(&lib_path, lib_bytes).expect("write dll");
+        let sig = sign_detached_library_bytes(lib_bytes, &ed_seed, &ml_sk).expect("sign");
+        std::fs::write(&sig_path, serde_json::to_vec(&sig).expect("json")).expect("write sig");
+
+        let mut lib_file = std::fs::File::open(&lib_path).expect("open dll");
+        let mut sig_file = std::fs::File::open(&sig_path).expect("open sig");
+        lib_file.seek(SeekFrom::Start(7)).expect("seek lib");
+        sig_file.seek(SeekFrom::Start(5)).expect("seek sig");
+
+        let lib_h = lib_file.as_raw_handle() as isize;
+        let sig_h = sig_file.as_raw_handle() as isize;
+        assert_eq!(
+            s3nomi_verify_detached_lib_handle(lib_h, sig_h),
+            LOADER_VERIFY_OK
+        );
+        assert_eq!(lib_file.stream_position().expect("pos"), 7);
+        assert_eq!(sig_file.stream_position().expect("pos"), 5);
+
+        assert_eq!(
+            s3nomi_verify_detached_lib_handle(-1, sig_h),
+            LOADER_VERIFY_ERR_INVALID_FD
+        );
+        assert_eq!(
+            s3nomi_verify_detached_lib_handle(0, sig_h),
+            LOADER_VERIFY_ERR_INVALID_FD
+        );
+        assert_eq!(
+            s3nomi_verify_detached_lib_handle(lib_h, lib_h),
+            LOADER_VERIFY_ERR_INVALID_FD
+        );
+
+        let dup_lib_file = std::fs::File::open(&lib_path).expect("open dup dll");
+        assert_eq!(
+            s3nomi_verify_detached_lib_handle(lib_h, dup_lib_file.as_raw_handle() as isize),
+            LOADER_VERIFY_ERR_INVALID_FD
+        );
+
+        let big_sig_path = dir.join("big.dll.sig");
+        let mut big_f = std::fs::File::create(&big_sig_path).expect("create big sig");
+        big_f
+            .write_all(&vec![b' '; MAX_DETACHED_LIB_SIG_BYTES + 1])
+            .expect("write big");
+        let big_read = std::fs::File::open(&big_sig_path).expect("open big");
+        assert_eq!(
+            s3nomi_verify_detached_lib_handle(lib_h, big_read.as_raw_handle() as isize),
+            LOADER_VERIFY_ERR_OVERSIZED_OR_EMPTY_SIG
+        );
+
+        let empty_lib_path = dir.join("empty.dll");
+        std::fs::write(&empty_lib_path, b"").expect("write empty");
+        let empty_f = std::fs::File::open(&empty_lib_path).expect("open empty");
+        assert_eq!(
+            s3nomi_verify_detached_lib_handle(empty_f.as_raw_handle() as isize, sig_h),
+            LOADER_VERIFY_ERR_EMPTY_OR_IO
+        );
 
         std::env::remove_var("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON");
         let _ = std::fs::remove_dir_all(&dir);

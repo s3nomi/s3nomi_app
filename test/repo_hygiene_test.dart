@@ -1929,6 +1929,30 @@ void main() {
         );
       }
 
+      for (final targetOs in const <String>['windows', 'macos']) {
+        final matchingSteps = smokeSteps.where((s) {
+          final run = '${s['run'] ?? ''}';
+          final cond = '${s['if'] ?? ''}'.toLowerCase();
+          return run.contains('cargo test') &&
+              (cond.isEmpty || cond.contains(targetOs));
+        }).toList();
+        final combinedRun = matchingSteps
+            .map((s) => '${s['run'] ?? ''}')
+            .join('\n');
+        for (final suite in const <String>[
+          'fs_security',
+          'mlock_secret',
+          's3nomi_loader_verify',
+        ]) {
+          expect(
+            combinedRun,
+            contains(suite),
+            reason:
+                'release-smoke-builds must run Rust $suite security tests on $targetOs',
+          );
+        }
+      }
+
       final devScript = File('tool/dev.sh');
       expect(devScript.existsSync(), isTrue);
       final devScriptRaw = devScript.readAsStringSync();
@@ -3282,6 +3306,12 @@ mod tests {
       expect(manifest, contains('>true</longPathAware>'));
       expect(manifest, contains('>UTF-8</activeCodePage>'));
 
+      final cliManifestFile = File('rust/s3nomi_cli/s3nomi-cli.exe.manifest');
+      expect(cliManifestFile.existsSync(), isTrue);
+      final cliManifest = cliManifestFile.readAsStringSync();
+      expect(cliManifest, contains('<longPathAware'));
+      expect(cliManifest, contains('UTF-8'));
+
       final icoFile = File('windows/runner/resources/app_icon.ico');
       expect(icoFile.existsSync(), isTrue);
       expect(
@@ -3558,11 +3588,12 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(iosPlist, isNot(contains('ITSEncryptionExportComplianceCode')));
       expect(macPlist, isNot(contains('ITSEncryptionExportComplianceCode')));
       expect(
-        RegExp(r'<key>UIFileSharingEnabled</key>\s*<true/>').hasMatch(iosPlist),
+        RegExp(r'<key>UIFileSharingEnabled</key>\s*<false/>')
+            .hasMatch(iosPlist),
         isTrue,
       );
       expect(
-        RegExp(r'<key>LSSupportsOpeningDocumentsInPlace</key>\s*<true/>')
+        RegExp(r'<key>LSSupportsOpeningDocumentsInPlace</key>\s*<false/>')
             .hasMatch(iosPlist),
         isTrue,
       );
@@ -3990,15 +4021,17 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(winMainSelfTestSrc, contains('SetDefaultDllDirectories'));
       expect(
         winMainSelfTestSrc,
-        contains('PROCESS_MITIGATION_IMAGE_LOAD_POLICY'),
+        contains('LOAD_LIBRARY_SEARCH_APPLICATION_DIR'),
       );
       expect(
         winMainSelfTestSrc,
-        contains('PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY'),
+        contains('PROCESS_MITIGATION_IMAGE_LOAD_POLICY'),
       );
+      expect(winMainSelfTestSrc, isNot(contains('MicrosoftSignedOnly')));
       expect(winMainSelfTestSrc, contains('GetProcessMitigationPolicy'));
       expect(winMainSelfTestSrc, contains('FILE_FLAG_OPEN_REPARSE_POINT'));
       expect(winMainSelfTestSrc, contains('WinVerifyTrust'));
+      expect(winMainSelfTestSrc, contains('s3nomi_verify_detached_lib_handle'));
       expect(
         winMainSelfTestSrc,
         contains(

@@ -112,12 +112,17 @@ impl DaemonEnvConfig {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DEFAULT_HEALTH_RETRIES);
 
+            #[cfg(windows)]
+            let sibling_roots = Vec::new();
+            #[cfg(not(windows))]
+            let sibling_roots = vec![PathBuf::from("../s3nomi"), PathBuf::from("../../s3nomi")];
+
             Self {
                 disabled_bins,
                 bin_overrides,
                 s3nomi_dir,
                 exe_extension: std::env::consts::EXE_EXTENSION.to_string(),
-                sibling_roots: vec![PathBuf::from("../s3nomi"), PathBuf::from("../../s3nomi")],
+                sibling_roots,
                 temp_dir: std::env::temp_dir(),
                 metrics_token,
                 health_retries,
@@ -282,6 +287,14 @@ pub fn are_local_s3nomi_dev_binaries_available_with_env(env: &DaemonEnvConfig) -
             && find_s3nomi_binary_with_env("s3nomi", env)
                 .is_some_and(|p| is_regular_executable_file(&p))
     }
+}
+
+/// Actionable Windows operator guidance when native Win32 local daemon binaries are absent
+/// (`s3nomi` server is Linux/Unix-only; WSL2, Docker, or remote `https://s3.s3nomi.net` supported) (`42.1.4`).
+pub fn windows_local_daemon_guidance_message(missing_bin: &str) -> String {
+    format!(
+        "Cannot find '{missing_bin}' binary. The s3nomi server daemon runs on Linux/Unix (not native Win32). On Windows, run `s3nomi` inside WSL2 or Docker (e.g. https://127.0.0.1:9000 or http://127.0.0.1:9000), or connect directly to a remote gateway such as https://s3.s3nomi.net."
+    )
 }
 
 pub fn is_local_s3nomi_running_with_env(port: u16, env: &DaemonEnvConfig) -> bool {

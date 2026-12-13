@@ -27,4 +27,15 @@ pub use transfers::*;
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static STARTUP_OLD_BINARY_SWEEP: std::sync::Once = std::sync::Once::new();
+        STARTUP_OLD_BINARY_SWEEP.call_once(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let _ = crate::updater::sweep_stale_old_update_binaries(dir);
+                }
+            }
+        });
+    }
 }

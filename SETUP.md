@@ -50,6 +50,7 @@ brew install cmake ninja
 ### Windows
 1. Install [Visual Studio 2022](https://visualstudio.microsoft.com/) with the **"Desktop development with C++"** workload selected.
 2. Ensure CMake, Ninja, and Python 3 are available in `PATH`.
+3. `s3nomi-cli.exe` embeds [`rust/s3nomi_cli/s3nomi-cli.exe.manifest`](rust/s3nomi_cli/s3nomi-cli.exe.manifest) (`<longPathAware>true</longPathAware>` + `<activeCodePage>UTF-8</activeCodePage>`) via [`rust/s3nomi_cli/build.rs`](rust/s3nomi_cli/build.rs), and [`windows/runner/main.cpp`](windows/runner/main.cpp) enforces `SetDefaultDllDirectories` + write-locked (`FILE_SHARE_READ`) detached `rust_lib_s3nomi_app.dll.sig` (`Ed25519 + ML-DSA-65`) verification via `s3nomi_verify_detached_lib_handle` (when `S3NOMI_REQUIRE_SIGNED_LIBS=1` or `.sig` is present).
 
 ---
 
@@ -163,7 +164,7 @@ flutter run -d windows
 ```
 
 ### Darwin App Store Connect & TestFlight Export Compliance (iOS / macOS)
-Because `s3nomi_app` compiles custom non-OS Rust payload cryptography (`ChaCha20-Poly1305`, `Argon2id`, and `BLAKE3` under `rust/src/crypto_v3/`), both [`ios/Runner/Info.plist`](ios/Runner/Info.plist) and [`macos/Runner/Info.plist`](macos/Runner/Info.plist) declare `ITSAppUsesNonExemptEncryption = true` (`<true/>`) and intentionally omit `ITSEncryptionExportComplianceCode` from source control.
+Because `s3nomi_app` compiles custom non-OS Rust payload cryptography (`ChaCha20-Poly1305`, `Argon2id`, and `BLAKE3` under `rust/src/crypto_v3/`), both [`ios/Runner/Info.plist`](ios/Runner/Info.plist) and [`macos/Runner/Info.plist`](macos/Runner/Info.plist) declare `ITSAppUsesNonExemptEncryption = true` (`<true/>`) and intentionally omit `ITSEncryptionExportComplianceCode` from source control. [`ios/Runner/Info.plist`](ios/Runner/Info.plist) also sets `UIFileSharingEnabled = false` and `LSSupportsOpeningDocumentsInPlace = false`, keeping private vault/profile/guardian files isolated under `Library/Application Support/s3nomi/` (`NSFileProtectionComplete` + `NSURLIsExcludedFromBackupKey = true` + `com.apple.metadata:com_apple_backup_excludeItem` backup exclusion).
 
 Before submitting commercial or TestFlight builds to App Store Connect:
 1. Complete your distribution entity's U.S. BIS encryption self-classification / Encryption Registration Number (ERN) / notification requirements under ECCN `5D002` (15 C.F.R. § 740.17(b) / § 742.15(b) / § 740.13(e); see [`COMPLIANCE.md`](COMPLIANCE.md)).
@@ -302,3 +303,8 @@ flutter test -d linux integration_test/live_driver_walkthrough_test.dart
 ### 8. `chrono` Removal & `cargo audit --deny warnings` Cleanliness (`31.11`)
 - **Background:** `chrono` (and transitive `iana-time-zone` / `num-traits`) were removed from `rust/Cargo.toml` and `rust/Cargo.lock` to remediate `RUSTSEC-2026-0543` and replaced with the zero-dependency Howard Hinnant UTC/RFC 3339 module [`rust/src/utc_time.rs`](rust/src/utc_time.rs).
 - **Remedy:** Keep `chrono` absent from `rust/Cargo.toml` (enforced by [`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)) and run `./tool/dev.sh ci --skip-wasm` (or `cargo audit --deny warnings` inside `rust/`).
+
+### 9. Windows Local Daemon (`WSL2` / Docker), `FAT32`/`exFAT` Exports & Case/NFC Collisions
+- **Windows `local_daemon` Guidance:** The `s3nomi` gateway/devnet server binary is Linux/Unix-only; on Windows, `rust/src/local_daemon/` surfaces `windows_local_daemon_guidance_message` directing local-sandbox operators to run `s3nomi` inside **WSL2** or **Docker** (bound to `127.0.0.1`) or connect to a remote `https://s3.s3nomi.net` endpoint.
+- **`FAT32` / `exFAT` Removable Media Warning:** Exporting `.s3nomi-kit` or `.s3nomi-guardian` files to NTFS/ReFS applies Protected Owner-Only DACLs (`SE_DACL_PROTECTED`, stripping `Users` / `Authenticated Users` / `Everyone`) and `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`; exporting onto `FAT32` / `exFAT` USB drives (`FILE_PERSISTENT_ACLS == 0`) returns `PrivateAclDisposition::NonPersistentAclVolume` so the UI/CLI warns that the target volume lacks OS user ACLs.
+- **Running-`.exe` Updates & Case/NFC Download Collisions:** Windows self-updates swap live binaries via `<filename>.s3nomi-old.<pid>` rename-aside (`rust/src/updater/extract.rs`), and multi-file downloads (`FolderDownloadCoordinator` across POSIX/Android SAF/Web and `s3nomi-cli sync`) fail closed pre-flight when two S3 keys collapse under Unicode NFC + case-folding on case-insensitive destinations (`Windows`, `macOS`, `iOS`, `Android`, `Web`, and probed case-insensitive mounts).

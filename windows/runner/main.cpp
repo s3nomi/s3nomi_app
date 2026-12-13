@@ -17,6 +17,11 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+extern "C" {
+std::int32_t s3nomi_verify_detached_lib_handle(std::intptr_t lib_handle,
+                                               std::intptr_t sig_handle);
+}
+
 namespace {
 
 bool IsWin32EnvTruthy(const wchar_t* name) {
@@ -97,23 +102,6 @@ bool HardenProcessDllLoading(DWORD* out_failed_error,
     return false;
   }
 
-  if (IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_SIGNED_DLLS")) {
-    PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sig_policy{};
-    sig_policy.MicrosoftSignedOnly = 1;
-    if (!::SetProcessMitigationPolicy(ProcessSignaturePolicy,
-                                      &sig_policy,
-                                      sizeof(sig_policy))) {
-      if (out_failed_error != nullptr) {
-        *out_failed_error = ::GetLastError();
-      }
-      if (out_failed_step != nullptr) {
-        *out_failed_step =
-            L"SetProcessMitigationPolicy(ProcessSignaturePolicy)";
-      }
-      return false;
-    }
-  }
-
   return true;
 }
 
@@ -157,24 +145,6 @@ bool VerifyActiveProcessMitigations(const wchar_t** out_failed_check,
       *out_failed_error = ERROR_INVALID_STATE;
     }
     return false;
-  }
-
-  if (IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_SIGNED_DLLS")) {
-    PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY queried_sig_policy{};
-    if (!::GetProcessMitigationPolicy(::GetCurrentProcess(),
-                                      ProcessSignaturePolicy,
-                                      &queried_sig_policy,
-                                      sizeof(queried_sig_policy)) ||
-        queried_sig_policy.MicrosoftSignedOnly != 1) {
-      if (out_failed_check != nullptr) {
-        *out_failed_check =
-            L"GetProcessMitigationPolicy(ProcessSignaturePolicy)";
-      }
-      if (out_failed_error != nullptr) {
-        *out_failed_error = ::GetLastError();
-      }
-      return false;
-    }
   }
 
   return true;
@@ -264,9 +234,10 @@ bool ResolveExecutablePath(std::wstring* out_path) {
   }
 }
 
-// Opens `rust_lib_s3nomi_app.dll` with `FILE_SHARE_READ | FILE_FLAG_OPEN_REPARSE_POINT`
-// (rejecting NTFS symlinks/junctions and holding a kernel write-deny share lock across
-// Authenticode verification and `LoadLibraryExW`), verifies `frb_get_rust_content_hash`,
+// Opens `rust_lib_s3nomi_app.dll` (and optional/required `rust_lib_s3nomi_app.dll.sig`)
+// with `FILE_SHARE_READ | FILE_FLAG_OPEN_REPARSE_POINT` (rejecting NTFS symlinks/junctions
+// and holding kernel write-deny share locks across 2-of-2 Ed25519 + ML-DSA-65 verification,
+// optional Authenticode verification, and `LoadLibraryExW`), verifies `frb_get_rust_content_hash`,
 // and either keeps the module pinned in memory for Dart FFI (`keep_loaded = true`) or
 // unloads cleanly for `--s3nomi-self-test` (`keep_loaded = false`).
 bool LoadAndVerifyBundledRustDll(bool keep_loaded,
@@ -320,24 +291,75 @@ bool LoadAndVerifyBundledRustDll(bool keep_loaded,
     return false;
   }
 
-  const bool require_authenticode =
+  const std::wstring sig_path = dll_path + L".sig";
+  const bool require_detached_pq_sig =
       IsWin32EnvTruthy(L"S3NOMI_REQUIRE_SIGNED_LIBS") ||
-      IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_AUTHENTICODE");
-  LONG trust_status = ERROR_SUCCESS;
-  if (!VerifyDllAuthenticodeWithLockedHandle(
-          dll_path, locked_dll.get(), require_authenticode, &trust_status)) {
-    std::fwprintf(
-        stderr,
-        L"s3nomi loader failed: Authenticode verification rejected '%ls' (status=0x%08lx)\n",
-        dll_path.c_str(), static_cast<unsigned long>(trust_status));
-    return false;
+      IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_SIGNED_DLLS");
+  ScopedWinHandle locked_sig(::CreateFileW(
+      sig_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+  if (!locked_sig.valid()) {
+    const DWORD sig_err = ::GetLastError();
+    if (require_detached_pq_sig || sig_err != ERROR_FILE_NOT_FOUND) {
+      std::fwprintf(
+          stderr,
+          L"s3nomi loader failed: CreateFileW('%ls') error %lu\n",
+          sig_path.c_str(), sig_err);
+      return false;
+    }
+  } else {
+    BY_HANDLE_FILE_INFORMATION sig_info{};
+    if (!::GetFileInformationByHandle(locked_sig.get(), &sig_info)) {
+      std::fwprintf(
+          stderr,
+          L"s3nomi loader failed: GetFileInformationByHandle('%ls') error %lu\n",
+          sig_path.c_str(), ::GetLastError());
+      return false;
+    }
+    if ((sig_info.dwFileAttributes &
+         (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+      std::fwprintf(
+          stderr,
+          L"s3nomi loader failed: '%ls' is a directory or NTFS reparse point (attrs=0x%lx)\n",
+          sig_path.c_str(), sig_info.dwFileAttributes);
+      return false;
+    }
+    if (sig_info.nFileSizeHigh == 0 && sig_info.nFileSizeLow == 0) {
+      std::fwprintf(stderr,
+                    L"s3nomi loader failed: '%ls' is empty\n",
+                    sig_path.c_str());
+      return false;
+    }
+    const std::int32_t verify_rc = s3nomi_verify_detached_lib_handle(
+        reinterpret_cast<std::intptr_t>(locked_dll.get()),
+        reinterpret_cast<std::intptr_t>(locked_sig.get()));
+    if (verify_rc != 0) {
+      std::fwprintf(
+          stderr,
+          L"s3nomi loader failed: 2-of-2 detached signature verification failed for '%ls' (code=%d)\n",
+          dll_path.c_str(), static_cast<int>(verify_rc));
+      return false;
+    }
+  }
+
+  if (IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_AUTHENTICODE")) {
+    LONG trust_status = ERROR_SUCCESS;
+    if (!VerifyDllAuthenticodeWithLockedHandle(
+            dll_path, locked_dll.get(), true, &trust_status)) {
+      std::fwprintf(
+          stderr,
+          L"s3nomi loader failed: Authenticode verification rejected '%ls' (status=0x%08lx)\n",
+          dll_path.c_str(), static_cast<unsigned long>(trust_status));
+      return false;
+    }
   }
 
   HMODULE module = ::LoadLibraryExW(
       dll_path.c_str(), nullptr,
       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-  // Safe to release the explicit file lock once mapped into the process address space.
+  // Safe to release the explicit file locks once mapped into the process address space.
   locked_dll.reset();
+  locked_sig.reset();
   if (module == nullptr) {
     std::fwprintf(
         stderr,

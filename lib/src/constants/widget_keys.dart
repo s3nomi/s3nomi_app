@@ -838,6 +838,11 @@ abstract final class AppKeys {
     'btn_import_held_guardian_share_file',
   );
 
+  // Non-Persistent ACL Volume Warning (`42.1`)
+  static const Key bannerNonPersistentAclWarning = Key(
+    'banner_non_persistent_acl_warning',
+  );
+
   static Key btnExportGuardianShareFile(int index) =>
       ValueKey<String>('btn_export_guardian_share_file_$index');
   static Key btnPreviewGuardianShareQr(int index) =>

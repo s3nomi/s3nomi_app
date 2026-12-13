@@ -762,5 +762,6 @@
   "familySharesHeldSectionSubtitle": "Guarda tarjetas opacas .s3nomi-guardian de familiares en almacenamiento local 0600 etiquetadas solo por apodo y Conjunto #XXXX.",
   "heldGuardianNicknameLabel": "Apodo del familiar (p. ej., Abuela Rosa)",
   "importHeldGuardianShareButton": "Guardar tarjeta .s3nomi-guardian del familiar",
-  "heldGuardianShareCardSubtitle": "Conjunto {setBadge} • Tarjeta #{shareIndex} de {total} ({threshold} de {total})"
+  "heldGuardianShareCardSubtitle": "Conjunto {setBadge} • Tarjeta #{shareIndex} de {total} ({threshold} de {total})",
+  "nonPersistentAclVolumeWarning": "Guardado en un volumen FAT32/exFAT sin permisos ACL del sistema operativo. Mantenga esta unidad extraíble físicamente protegida."
 }

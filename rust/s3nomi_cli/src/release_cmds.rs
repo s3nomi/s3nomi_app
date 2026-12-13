@@ -168,6 +168,8 @@ struct UpdateOutput {
     staged_dir: Option<String>,
     extracted_dir: Option<String>,
     inner_binary_path: Option<String>,
+    applied_binary_path: Option<String>,
+    renamed_aside_old_binary_path: Option<String>,
 }
 
 fn witness_label(d: WitnessDisposition) -> &'static str {
@@ -1642,6 +1644,8 @@ pub struct UpdateCommandOptions<'a> {
     pub archive_url_override: Option<&'a str>,
     pub require_p2p_witness: bool,
     pub check_only: bool,
+    pub apply: bool,
+    pub install_target: Option<&'a Path>,
     pub yes: bool,
 }
 
@@ -1657,8 +1661,15 @@ pub fn cmd_update(
         archive_url_override,
         require_p2p_witness,
         check_only,
+        apply,
+        install_target,
         yes,
     } = opts;
+    if check_only && apply {
+        return Err(S3nomiError::internal(
+            "--check-only and --apply cannot be combined",
+        ));
+    }
     let root = resolve_loader_root_pubkey().map_err(|e| {
         S3nomiError::update_signature_invalid(format!("Compiled root pubkey invalid: {e}"))
     })?;
@@ -1764,6 +1775,8 @@ pub fn cmd_update(
     let mut staged_dir_out = None;
     let mut extracted_dir_out = None;
     let mut inner_binary_out = None;
+    let mut applied_binary_out = None;
+    let mut renamed_aside_out = None;
 
     if !check_only && outcome.verified.update_available {
         let target_entry = outcome.target_entry.as_ref().ok_or_else(|| {
@@ -1867,6 +1880,25 @@ pub fn cmd_update(
             .inner_binary_path
             .as_ref()
             .map(|p| scrub(&p.display().to_string()));
+
+        if apply {
+            let staged_bin = staged.inner_binary_path.as_ref().ok_or_else(|| {
+                S3nomiError::update_archive_tampered(
+                    "Cannot --apply update: verified archive did not declare an inner_binary_blake3 executable",
+                )
+            })?;
+            let live_target = match install_target {
+                Some(t) => t.to_path_buf(),
+                None => std::env::current_exe().map_err(|e| {
+                    S3nomiError::filesystem_security(format!(
+                        "Failed resolving running CLI executable path for --apply: {e}"
+                    ))
+                })?,
+            };
+            let old_aside = apply_staged_cli_binary_swap(staged_bin, &live_target)?;
+            applied_binary_out = Some(scrub(&live_target.display().to_string()));
+            renamed_aside_out = old_aside.map(|p| scrub(&p.display().to_string()));
+        }
     }
 
     let out = UpdateOutput {
@@ -1883,6 +1915,8 @@ pub fn cmd_update(
         staged_dir: staged_dir_out,
         extracted_dir: extracted_dir_out,
         inner_binary_path: inner_binary_out,
+        applied_binary_path: applied_binary_out,
+        renamed_aside_old_binary_path: renamed_aside_out,
     };
 
     if args.json {
@@ -1909,7 +1943,23 @@ pub fn cmd_update(
         if let Some(ref bin) = out.inner_binary_path {
             println!("Verified inner binary: {bin}");
         }
+        if let Some(ref applied) = out.applied_binary_path {
+            println!("Applied binary swap: {applied}");
+        }
         println!("Codeberg mirror: {CODEBERG_RELEASES_MIRROR_URL}");
     }
     Ok(())
+}
+
+/// Replaces `live_target` with a verified `staged_binary` via same-directory rename-aside
+/// (`<filename>.s3nomi-old.<pid>`), preventing Windows `ERROR_SHARING_VIOLATION` when upgrading
+/// a live running `s3nomi-cli.exe` binary (`42.1.4`).
+pub fn apply_staged_cli_binary_swap(
+    staged_binary: &Path,
+    live_target: &Path,
+) -> Result<Option<PathBuf>, S3nomiError> {
+    rust_lib_s3nomi_app::updater::install_verified_binary_with_rename_aside(
+        staged_binary,
+        live_target,
+    )
 }
