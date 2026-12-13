@@ -493,8 +493,8 @@ abstract final class AppleStorageBridge {
     } catch (_) {}
   }
 
-  /// Stores a UTF-8 secret in Apple `Security.framework` Keychain (`kSecClassGenericPassword`,
-  /// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on iOS).
+  /// Legacy OS Keychain storage is permanently disabled (`33.1`); scrubs any legacy
+  /// entry for [account] and throws [UnsupportedError].
   static Future<void> keychainWrite({
     required String account,
     required String value,
@@ -502,12 +502,13 @@ abstract final class AppleStorageBridge {
       const AppleKeychainChannelBridge(channel: channel)
           .writeSecret(account: account, value: value);
 
-  /// Reads a UTF-8 secret from Apple `Security.framework` Keychain (`null` if absent).
+  /// Legacy OS Keychain reads are disabled (`33.1`); scrubs any legacy entry for
+  /// [account] and always returns `null`.
   static Future<String?> keychainRead({required String account}) =>
       const AppleKeychainChannelBridge(channel: channel)
           .readSecret(account: account);
 
-  /// Deletes a secret from Apple `Security.framework` Keychain.
+  /// Deletes any legacy secret entry from Apple `Security.framework` Keychain.
   static Future<bool> keychainDelete({required String account}) =>
       const AppleKeychainChannelBridge(channel: channel)
           .deleteSecret(account: account);

@@ -1,7 +1,8 @@
 use super::config::{
     validate_bucket_name, AccountNoticeItem, AppColorPreset, AppDesignSystem,
     AppScreenLayoutPreference, AppScreenMode, AppThemeMode, BucketVaultStatus,
-    BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig, UpdateCheckReport,
+    BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig,
+    ExportedRecoveryKitBundle, UnlockedProfileSummary, UpdateCheckReport, VaultUnlockPosture,
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
@@ -13,12 +14,18 @@ use super::metrics::{
 };
 use super::oob_recovery::RecoveryManifestExportResult;
 use super::transfers::{for_each_gateway_object_page, GatewayListSource};
-use crate::errors::S3nomiError;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::fs_security::validate_downloads_dir_path;
+use crate::local_profile::kit_codec::validate_s3_credential_pair;
+use crate::local_profile::{
+    compute_vault_fingerprint, seal_profile_bytes, unseal_profile_bytes, KitMode,
+    ParsedRecoveryKitV1, ProfilePathMode, SealedProfilePayload, COMPILED_SECURITY_EPOCH,
+};
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
-    is_empty_or_slash_only_key, normalize_bucket_name, normalize_object_key,
-    reject_reserved_vault_sentinel_key, validate_tenant_name,
+    ensure_endpoint_secure_transport, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
+    is_vault_canary_key, normalize_bucket_name, normalize_object_key,
+    reject_reserved_vault_sentinel_key, validate_tenant_name, VAULT_CANARY_OBJECT_KEY,
 };
 use crate::session_core::{
     probe_or_init_bucket_vault_remote, BucketCatalogStore, KeyDerivationPrep, QuotaTracker,
@@ -406,6 +413,7 @@ impl S3nomiSessionInner {
                 cfg,
                 crate::session_core::ConfigChangeDiff {
                     next_derived_key: None,
+                    next_keyless_vault_key: None,
                     ..diff
                 },
             );
@@ -919,6 +927,9 @@ impl S3nomiSession {
             inner
                 .oob_state
                 .ensure_not_recovery_only("Bucket vault verification")?;
+            if create_canary_if_empty {
+                inner.vault_auth.ensure_recovery_kit_backup_not_pending()?;
+            }
             inner.vault_auth.enable_vault_canary_guard();
             if inner.vault_auth.is_http_client_configured()
                 && !inner.vault_auth.has_vault_key_configured()
@@ -1035,13 +1046,17 @@ impl S3nomiSession {
         // buckets, initialize the canary immediately; unmaterialized lazy buckets stay lazy until
         // first object write or explicit `initialize_bucket_vault_canary()`.
         if !active_bucket_for_canary.is_empty() {
-            let is_materialized_remotely = remote_bucket_set.contains(&active_bucket_for_canary);
+            let create_canary_if_empty = remote_bucket_set.contains(&active_bucket_for_canary)
+                && !self
+                    .read_inner()
+                    .vault_auth
+                    .is_recovery_kit_backup_required();
             self.verify_or_init_bucket_vault_internal(
                 &preflight.http_client,
                 &active_bucket_for_canary,
                 &preflight.effective_tenant,
                 *derived_key,
-                is_materialized_remotely,
+                create_canary_if_empty,
             )?;
             crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
                 self,
@@ -2456,8 +2471,10 @@ impl S3nomiSession {
             recovery_cfg,
             crate::session_core::ConfigChangeDiff {
                 context_changed: true,
+                credentials_changed: true,
                 secret_key_changed: true,
                 next_derived_key: Some(derived_key),
+                next_keyless_vault_key: None,
             },
         );
 
@@ -2591,4 +2608,819 @@ impl S3nomiSession {
             Ok(outcome.into())
         }
     }
+
+    /// Returns the active local vault unlock posture (`33.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_unlock_posture(&self) -> VaultUnlockPosture {
+        self.read_inner().vault_auth.get_unlock_posture()
+    }
+
+    /// Updates the local vault unlock posture in-place (`33.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_unlock_posture(&self, posture: VaultUnlockPosture) {
+        self.write_inner().vault_auth.set_unlock_posture(posture);
+    }
+
+    /// Returns `true` when `"m": "conn"` minted a fresh 256-bit vault key that must still be
+    /// exported and confirmed before uploads or vault canary writes are permitted (`33.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_recovery_kit_backup_required(&self) -> bool {
+        self.read_inner()
+            .vault_auth
+            .is_recovery_kit_backup_required()
+    }
+
+    /// Clears the mandatory Complete Recovery Kit save gate after the user confirms saving their
+    /// freshly minted key (`33.1`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn confirm_recovery_kit_backup_saved(&self) {
+        self.write_inner()
+            .vault_auth
+            .confirm_recovery_kit_backup_saved();
+    }
+
+    /// Imports a canonical `.s3nomi-kit` JSON file, `s3nomi-kit-v1:` token, or `s3nomi://claim/v1#`
+    /// QR URI from bytes (zeroizing the input buffer immediately) (`33.1`).
+    ///
+    /// - `"claim"`: installs endpoint/tenant/bucket/S3 creds + keyless `vk` (`derived_key = BLAKE3(vk, tenant)`).
+    /// - `"conn"`: probes `HEAD /.s3nomi-vault-canary.v3` + leading objects BEFORE minting any key; fails
+    ///   closed with `ConnKitCanaryAlreadyExists` if the vault already exists remotely, otherwise mints a
+    ///   fresh CSPRNG 256-bit `vk` and sets `requires_recovery_kit_backup = true`.
+    /// - `"rotate"`: rotates S3 `ak`/`sk` on an already-unlocked vault with matching `(endpoint, tenant)`
+    ///   while preserving `derived_key`, `keyless_vault_key`, `verified_vault_buckets`,
+    ///   `vault_canary_guard_enabled`, and `current_bucket()`.
+    pub fn import_kit_or_token_from_bytes(
+        &self,
+        kit_bytes: Vec<u8>,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let mut kit_guard = Zeroizing::new(kit_bytes);
+        let parsed = ParsedRecoveryKitV1::parse_bytes(&kit_guard);
+        kit_guard.zeroize();
+        let mut kit = parsed?;
+
+        match kit.mode {
+            KitMode::Claim => {
+                let vk = Zeroizing::new(kit.vault_key.take().ok_or_else(|| {
+                    S3nomiError::missing_vault_key(
+                        "Complete Recovery Kit (\"claim\") must contain a 256-bit vault key (vk)",
+                    )
+                })?);
+                let master_key = Zeroizing::new(
+                    crate::crypto_v3::derive_master_key_from_vault_key(&vk, &kit.tenant)?,
+                );
+                let cfg = ConnectionConfig {
+                    endpoint: std::mem::take(&mut kit.endpoint),
+                    tenant: std::mem::take(&mut kit.tenant),
+                    bucket: std::mem::take(&mut kit.bucket),
+                    access_key: std::mem::take(&mut kit.access_key),
+                    secret_key: std::mem::take(&mut kit.secret_key),
+                    passphrase: String::new(),
+                };
+                Ok(self.install_unlocked_profile_into_session(
+                    cfg,
+                    *master_key,
+                    Some(*vk),
+                    kit.path_mode,
+                    posture,
+                    false,
+                    false,
+                    false,
+                ))
+            }
+            KitMode::Conn => {
+                probe_conn_kit_no_existing_canary(
+                    &kit.endpoint,
+                    &kit.bucket,
+                    &kit.access_key,
+                    &kit.secret_key,
+                )?;
+                let mut vk = Zeroizing::new([0u8; 32]);
+                for _ in 0..8 {
+                    getrandom::getrandom(&mut *vk).map_err(|e| {
+                        S3nomiError::internal(format!(
+                            "OS CSPRNG failed minting keyless vault key: {e}"
+                        ))
+                    })?;
+                    if !crate::crypto_v3::ct_eq_bytes(&vk, &[0u8; 32]) {
+                        break;
+                    }
+                }
+                if crate::crypto_v3::ct_eq_bytes(&vk, &[0u8; 32]) {
+                    return Err(S3nomiError::internal(
+                        "OS CSPRNG yielded an all-zero vault key",
+                    ));
+                }
+                let master_key = Zeroizing::new(
+                    crate::crypto_v3::derive_master_key_from_vault_key(&vk, &kit.tenant)?,
+                );
+                let cfg = ConnectionConfig {
+                    endpoint: std::mem::take(&mut kit.endpoint),
+                    tenant: std::mem::take(&mut kit.tenant),
+                    bucket: std::mem::take(&mut kit.bucket),
+                    access_key: std::mem::take(&mut kit.access_key),
+                    secret_key: std::mem::take(&mut kit.secret_key),
+                    passphrase: String::new(),
+                };
+                Ok(self.install_unlocked_profile_into_session(
+                    cfg,
+                    *master_key,
+                    Some(*vk),
+                    kit.path_mode,
+                    posture,
+                    true,
+                    false,
+                    false,
+                ))
+            }
+            KitMode::Rotate => self.apply_rotation_kit(kit, posture),
+        }
+    }
+
+    /// Reads and imports a `.s3nomi-kit` / token file from a symlink-free path (`33.1`).
+    pub fn import_kit_from_path(
+        &self,
+        kit_path: String,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (kit_path, posture);
+            Err(S3nomiError::internal(
+                "Local filesystem kit import is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Read;
+            let trimmed = kit_path.trim();
+            if trimmed.is_empty() {
+                return Err(S3nomiError::filesystem_security(
+                    "Recovery kit file path cannot be empty",
+                ));
+            }
+            let max_bytes = (crate::local_profile::MAX_KIT_INPUT_BYTES + 1) as u64;
+            let (file, _) =
+                crate::fs_security::open_verified_regular_file_read(trimmed, max_bytes)?;
+            let mut buf = Zeroizing::new(Vec::new());
+            file.take(max_bytes).read_to_end(&mut buf).map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed reading recovery kit file '{trimmed}': {e}"
+                ))
+            })?;
+            if buf.len() > crate::local_profile::MAX_KIT_INPUT_BYTES {
+                return Err(S3nomiError::object_too_large_for_buffer(format!(
+                    "Recovery kit file exceeds {}-byte limit",
+                    crate::local_profile::MAX_KIT_INPUT_BYTES
+                )));
+            }
+            let raw = std::mem::take(&mut *buf);
+            self.import_kit_or_token_from_bytes(raw, posture)
+        }
+    }
+
+    /// Unlocks a keyless vault session directly from its 24-word English BIP-39 recovery phrase (`33.1`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn unlock_with_bip39_phrase(
+        &self,
+        endpoint: String,
+        tenant: String,
+        bucket: String,
+        access_key: String,
+        secret_key: String,
+        bip39_phrase: String,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let mut secret_guard = Zeroizing::new(secret_key);
+        let phrase_guard = Zeroizing::new(bip39_phrase);
+
+        let clean_ep = endpoint.trim().to_string();
+        ensure_endpoint_secure_transport(&clean_ep)?;
+        let clean_tenant = tenant.trim().to_string();
+        validate_tenant_name(&clean_tenant)?;
+        let clean_bucket = normalize_bucket_name(&bucket).to_string();
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(&clean_bucket)?;
+        }
+        let clean_ak = access_key.trim().to_string();
+        validate_s3_credential_pair(&clean_ak, &secret_guard)?;
+
+        let vk = crate::crypto_v3::decode_bip39_24_words(&phrase_guard)?;
+        let master_key = Zeroizing::new(crate::crypto_v3::derive_master_key_from_vault_key(
+            &vk,
+            &clean_tenant,
+        )?);
+        let cfg = ConnectionConfig {
+            endpoint: clean_ep,
+            tenant: clean_tenant,
+            bucket: clean_bucket,
+            access_key: clean_ak,
+            secret_key: std::mem::take(&mut *secret_guard),
+            passphrase: String::new(),
+        };
+        Ok(self.install_unlocked_profile_into_session(
+            cfg,
+            *master_key,
+            Some(*vk),
+            ProfilePathMode::Siv,
+            posture,
+            false,
+            false,
+            false,
+        ))
+    }
+
+    /// Combines a `T`-of-`N` quorum of `S3G\x01` Guardian shares (raw binary, QR URI, fragment URI,
+    /// or `.s3nomi-guardian-kit` JSON) and installs the recovered live vault session (`33.1`).
+    pub fn unlock_with_guardian_shares(
+        &self,
+        mut share_inputs: Vec<Vec<u8>>,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let mut cards = Vec::with_capacity(share_inputs.len());
+        let parse_res = (|| -> Result<(), S3nomiError> {
+            for raw in &share_inputs {
+                let (card, _) = decode_guardian_share_or_kit_input(raw)?;
+                cards.push(card);
+            }
+            Ok(())
+        })();
+        for item in &mut share_inputs {
+            item.zeroize();
+        }
+        share_inputs.clear();
+        parse_res?;
+
+        let (mut claim, _k_rec) = crate::guardian_recovery::combine_guardian_shares(&cards)?;
+        drop(cards);
+
+        let master_key = Zeroizing::new(claim.vault_key);
+        let path_mode = match claim.path_mode {
+            crate::guardian_recovery::GuardianPathMode::Siv => ProfilePathMode::Siv,
+            crate::guardian_recovery::GuardianPathMode::Cleartext => ProfilePathMode::Cleartext,
+        };
+        let cfg = ConnectionConfig {
+            endpoint: std::mem::take(&mut claim.endpoint),
+            tenant: std::mem::take(&mut claim.tenant),
+            bucket: std::mem::take(&mut claim.bucket),
+            access_key: std::mem::take(&mut claim.access_key),
+            secret_key: std::mem::take(&mut claim.secret_key),
+            passphrase: String::new(),
+        };
+        Ok(self.install_unlocked_profile_into_session(
+            cfg,
+            *master_key,
+            None,
+            path_mode,
+            posture,
+            false,
+            false,
+            false,
+        ))
+    }
+
+    /// Exports the session's Complete Recovery Kit (`kit_json`, `setup_token`, `claim_qr_uri`,
+    /// 24-word English BIP-39 phrase, and non-secret `vault_fingerprint`) (`33.1`).
+    ///
+    /// Fails closed unless the active session holds a keyless 256-bit `vault_key` (`vk`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn export_complete_recovery_kit_bundle(
+        &self,
+    ) -> Result<ExportedRecoveryKitBundle, S3nomiError> {
+        self.build_recovery_kit_bundle_internal()
+    }
+
+    /// Writes the canonical Complete Recovery Kit `.s3nomi-kit` JSON atomically with `0600`
+    /// permissions (`AtomicPartFile`, `O_NOFOLLOW`, `sync_all`) (`33.1`).
+    pub fn save_complete_recovery_kit_to_path(
+        &self,
+        target_path: String,
+        overwrite: bool,
+    ) -> Result<String, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (target_path, overwrite);
+            Err(S3nomiError::internal(
+                "Local recovery kit export is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Write;
+            let trimmed = target_path.trim();
+            if trimmed.is_empty() {
+                return Err(S3nomiError::filesystem_security(
+                    "Recovery kit destination path cannot be empty",
+                ));
+            }
+            let bundle = self.build_recovery_kit_bundle_internal()?;
+            let resolved_target =
+                crate::fs_security::validate_and_prepare_download_target(trimmed, overwrite)?;
+            let file_path = std::path::Path::new(trimmed);
+            let parent_dir = resolved_target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut part_file =
+                crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
+            part_file
+                .file_mut()?
+                .write_all(bundle.kit_json.as_bytes())
+                .map_err(|e| {
+                    S3nomiError::filesystem_security(format!(
+                        "Failed writing recovery kit file '{}': {e}",
+                        resolved_target.display()
+                    ))
+                })?;
+            part_file.sync_and_close()?;
+            part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+            Ok(resolved_target.to_string_lossy().to_string())
+        }
+    }
+
+    /// Seals the active unlocked session into `.s3nomi-profile.v3` ciphertext protected by
+    /// `local_passphrase` (`64 MiB` Argon2id + `ChaCha20-Poly1305` + `COMPILED_SECURITY_EPOCH` AAD) (`33.1`).
+    pub fn seal_session_to_profile_bytes(
+        &self,
+        local_passphrase: String,
+        allow_low_entropy_tablet_pin: bool,
+        min_security_epoch: Option<u32>,
+    ) -> Result<Vec<u8>, S3nomiError> {
+        let pass_guard = Zeroizing::new(local_passphrase);
+        if min_security_epoch.is_some_and(|floor| floor > COMPILED_SECURITY_EPOCH) {
+            return Err(S3nomiError::profile_security_epoch_downgrade(format!(
+                "Binary COMPILED_SECURITY_EPOCH ({COMPILED_SECURITY_EPOCH}) is older than required floor ({})",
+                min_security_epoch.unwrap_or(0)
+            )));
+        }
+
+        // Derive master key BEFORE acquiring any lock if passphrase-configured.
+        let master_key = Zeroizing::new(self.derive_vault_key()?);
+        let payload = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Sealing local vault profile")?;
+            let cfg = inner.vault_auth.config();
+            let active_bucket = {
+                let b = inner.catalog.current_bucket().trim();
+                if b.is_empty() {
+                    cfg.bucket.trim().to_string()
+                } else {
+                    b.to_string()
+                }
+            };
+            SealedProfilePayload {
+                endpoint: cfg.endpoint.trim().to_string(),
+                tenant: cfg.tenant.trim().to_string(),
+                bucket: active_bucket,
+                access_key: cfg.access_key.trim().to_string(),
+                secret_key: cfg.secret_key.clone(),
+                vault_key: inner.vault_auth.keyless_vault_key(),
+                master_key: *master_key,
+                path_mode: inner.vault_auth.path_mode(),
+            }
+        };
+
+        let mut sealed = seal_profile_bytes(
+            &payload,
+            &pass_guard,
+            allow_low_entropy_tablet_pin,
+            None,
+            min_security_epoch,
+        )?;
+        Ok(std::mem::take(&mut *sealed))
+    }
+
+    /// Seals the active unlocked session and writes `.s3nomi-profile.v3` atomically with `0600`
+    /// permissions (`0700` symlink-free app config dir) (`33.1`).
+    pub fn save_sealed_profile_to_disk(
+        &self,
+        local_passphrase: String,
+        allow_low_entropy_tablet_pin: bool,
+        min_security_epoch: Option<u32>,
+        custom_path: Option<String>,
+    ) -> Result<String, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                local_passphrase,
+                allow_low_entropy_tablet_pin,
+                min_security_epoch,
+                custom_path,
+            );
+            Err(S3nomiError::internal(
+                "Native sealed profile disk storage is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let sealed_bytes = Zeroizing::new(self.seal_session_to_profile_bytes(
+                local_passphrase,
+                allow_low_entropy_tablet_pin,
+                min_security_epoch,
+            )?);
+            let target = crate::fs_security::resolve_sealed_profile_target(custom_path.as_deref())?;
+            crate::fs_security::write_sealed_profile_atomic(&target, &sealed_bytes)?;
+            Ok(target.to_string_lossy().to_string())
+        }
+    }
+
+    /// Unseals `.s3nomi-profile.v3` bytes using `local_passphrase` + `tenant_hint`, checks
+    /// `COMPILED_SECURITY_EPOCH` / `min_allowed_security_epoch`, installs the unlocked profile into
+    /// the session, and optionally runs `verify_and_connect()` when `verify_online == true` (`33.1`).
+    pub fn unlock_from_sealed_profile_bytes(
+        &self,
+        profile_bytes: Vec<u8>,
+        local_passphrase: String,
+        tenant_hint: String,
+        min_allowed_security_epoch: Option<u32>,
+        verify_online: bool,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let profile_guard = Zeroizing::new(profile_bytes);
+        let pass_guard = Zeroizing::new(local_passphrase);
+
+        let mut unsealed = unseal_profile_bytes(
+            &profile_guard,
+            &pass_guard,
+            &tenant_hint,
+            None,
+            min_allowed_security_epoch,
+        )?;
+        let low_entropy_pin_warning =
+            crate::local_profile::validate_local_profile_passphrase(&pass_guard, true)
+                .unwrap_or(false);
+        let upgraded_security_epoch = unsealed.sealed_epoch < COMPILED_SECURITY_EPOCH;
+        let payload = &mut unsealed.payload;
+        let master_key = Zeroizing::new(payload.master_key);
+        let vk = payload.vault_key.take();
+        let path_mode = payload.path_mode;
+        let cfg = ConnectionConfig {
+            endpoint: std::mem::take(&mut payload.endpoint),
+            tenant: std::mem::take(&mut payload.tenant),
+            bucket: std::mem::take(&mut payload.bucket),
+            access_key: std::mem::take(&mut payload.access_key),
+            secret_key: std::mem::take(&mut payload.secret_key),
+            passphrase: String::new(),
+        };
+        let mut summary = self.install_unlocked_profile_into_session(
+            cfg,
+            *master_key,
+            vk,
+            path_mode,
+            VaultUnlockPosture::SealedLocalProfile,
+            false,
+            upgraded_security_epoch,
+            low_entropy_pin_warning,
+        );
+        if verify_online {
+            let _ = self.verify_and_connect()?;
+            summary.bucket = self.current_bucket();
+            summary.tenant = self.get_config().tenant.clone();
+        }
+        Ok(summary)
+    }
+
+    /// Reads, verifies, and unlocks the native `.s3nomi-profile.v3` file on disk (`0600`, symlink-free),
+    /// transparently re-sealing if `sealed_epoch < COMPILED_SECURITY_EPOCH` (`33.1`).
+    pub fn unlock_from_native_sealed_profile(
+        &self,
+        local_passphrase: String,
+        tenant_hint: String,
+        min_allowed_security_epoch: Option<u32>,
+        custom_path: Option<String>,
+        verify_online: bool,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                local_passphrase,
+                tenant_hint,
+                min_allowed_security_epoch,
+                custom_path,
+                verify_online,
+            );
+            Err(S3nomiError::internal(
+                "Native sealed profile disk storage is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let target = crate::fs_security::resolve_sealed_profile_target(custom_path.as_deref())?;
+            let profile_bytes = crate::fs_security::read_sealed_profile_bytes(&target)?;
+            let pass_guard = Zeroizing::new(local_passphrase);
+            let mut unsealed = unseal_profile_bytes(
+                &profile_bytes,
+                &pass_guard,
+                &tenant_hint,
+                None,
+                min_allowed_security_epoch,
+            )?;
+            let low_entropy_pin_warning =
+                crate::local_profile::validate_local_profile_passphrase(&pass_guard, true)
+                    .unwrap_or(false);
+            let upgraded_security_epoch = unsealed.sealed_epoch < COMPILED_SECURITY_EPOCH;
+            if upgraded_security_epoch {
+                let re_sealed =
+                    seal_profile_bytes(&unsealed.payload, &pass_guard, true, None, None)?;
+                crate::fs_security::write_sealed_profile_atomic(&target, &re_sealed)?;
+            }
+
+            let payload = &mut unsealed.payload;
+            let master_key = Zeroizing::new(payload.master_key);
+            let vk = payload.vault_key.take();
+            let path_mode = payload.path_mode;
+            let cfg = ConnectionConfig {
+                endpoint: std::mem::take(&mut payload.endpoint),
+                tenant: std::mem::take(&mut payload.tenant),
+                bucket: std::mem::take(&mut payload.bucket),
+                access_key: std::mem::take(&mut payload.access_key),
+                secret_key: std::mem::take(&mut payload.secret_key),
+                passphrase: String::new(),
+            };
+            let mut summary = self.install_unlocked_profile_into_session(
+                cfg,
+                *master_key,
+                vk,
+                path_mode,
+                VaultUnlockPosture::SealedLocalProfile,
+                false,
+                upgraded_security_epoch,
+                low_entropy_pin_warning,
+            );
+            if verify_online {
+                let _ = self.verify_and_connect()?;
+                summary.bucket = self.current_bucket();
+                summary.tenant = self.get_config().tenant.clone();
+            }
+            Ok(summary)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_unlocked_profile_into_session(
+        &self,
+        mut cfg: ConnectionConfig,
+        mut master_key: [u8; 32],
+        mut keyless_vault_key: Option<[u8; 32]>,
+        path_mode: ProfilePathMode,
+        posture: VaultUnlockPosture,
+        requires_recovery_kit_backup: bool,
+        upgraded_security_epoch: bool,
+        low_entropy_pin_warning: bool,
+    ) -> UnlockedProfileSummary {
+        let vault_fingerprint = compute_vault_fingerprint(&master_key);
+        let clean_bucket = normalize_bucket_name(&cfg.bucket).to_string();
+        cfg.bucket = clean_bucket.clone();
+
+        let summary_ep = cfg.endpoint.clone();
+        let summary_tid = cfg.tenant.clone();
+        let summary_ak = cfg.access_key.clone();
+
+        {
+            let mut inner = self.write_inner();
+            inner.oob_state.exit_recovery_mode();
+            let matches_local = inner.spawned_server_matches_endpoint(&cfg.endpoint);
+            inner.quota.reset(matches_local);
+            let _ = inner.catalog.reset_for_new_context(&clean_bucket);
+            let diff = crate::session_core::ConfigChangeDiff {
+                context_changed: true,
+                secret_key_changed: true,
+                credentials_changed: true,
+                next_derived_key: Some(Zeroizing::new(master_key)),
+                next_keyless_vault_key: keyless_vault_key.map(Zeroizing::new),
+            };
+            inner.vault_auth.apply_updated_config(cfg, diff);
+            inner.vault_auth.set_path_mode(path_mode);
+            inner.vault_auth.set_unlock_posture(posture);
+            inner
+                .vault_auth
+                .set_recovery_kit_backup_required(requires_recovery_kit_backup);
+        }
+
+        master_key.zeroize();
+        keyless_vault_key.zeroize();
+
+        UnlockedProfileSummary {
+            endpoint: summary_ep,
+            tenant: summary_tid,
+            bucket: clean_bucket,
+            access_key: summary_ak,
+            path_mode: path_mode.into(),
+            posture,
+            requires_recovery_kit_backup,
+            vault_fingerprint,
+            upgraded_security_epoch,
+            low_entropy_pin_warning,
+        }
+    }
+
+    fn apply_rotation_kit(
+        &self,
+        mut kit: ParsedRecoveryKitV1,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let mut inner = self.write_inner();
+        inner.oob_state.ensure_not_recovery_only("Key rotation")?;
+        let master_key = match inner.vault_auth.prepare_key_derivation() {
+            Ok(KeyDerivationPrep::Cached(k)) => Zeroizing::new(k),
+            _ => {
+                return Err(S3nomiError::missing_vault_key(
+                    "Unlock the vault before importing a credential rotation kit (\"rotate\")",
+                ));
+            }
+        };
+
+        let cur_cfg = inner.vault_auth.config().clone();
+        if cur_cfg.endpoint.trim().trim_end_matches('/')
+            != kit.endpoint.trim().trim_end_matches('/')
+        {
+            return Err(S3nomiError::invalid_endpoint(
+                "Rotation kit endpoint does not match the active vault session",
+            ));
+        }
+        if cur_cfg.tenant.trim() != kit.tenant.trim() || cur_cfg.tenant.trim().is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Rotation kit tenant does not match the active vault session",
+            ));
+        }
+
+        let clean_kit_bucket = normalize_bucket_name(&kit.bucket).to_string();
+        let target_bucket = if !clean_kit_bucket.is_empty() {
+            inner
+                .catalog
+                .register_and_activate_bucket(&clean_kit_bucket);
+            clean_kit_bucket
+        } else {
+            let cur_bkt = inner.catalog.current_bucket().trim().to_string();
+            if cur_bkt.is_empty() {
+                cur_cfg.bucket.trim().to_string()
+            } else {
+                cur_bkt
+            }
+        };
+
+        let next_cfg = ConnectionConfig {
+            endpoint: cur_cfg.endpoint.clone(),
+            tenant: cur_cfg.tenant.clone(),
+            bucket: target_bucket.clone(),
+            access_key: std::mem::take(&mut kit.access_key),
+            secret_key: std::mem::take(&mut kit.secret_key),
+            passphrase: cur_cfg.passphrase.clone(),
+        };
+
+        let existing_vk = inner.vault_auth.keyless_vault_key();
+        let diff = inner.vault_auth.classify_config_change(&next_cfg);
+        let summary_ep = next_cfg.endpoint.clone();
+        let summary_tid = next_cfg.tenant.clone();
+        let summary_ak = next_cfg.access_key.clone();
+
+        inner.vault_auth.apply_updated_config(
+            next_cfg,
+            crate::session_core::ConfigChangeDiff {
+                context_changed: false,
+                credentials_changed: true,
+                secret_key_changed: diff.secret_key_changed,
+                next_derived_key: Some(Zeroizing::new(*master_key)),
+                next_keyless_vault_key: existing_vk.map(Zeroizing::new),
+            },
+        );
+        inner.vault_auth.set_path_mode(kit.path_mode);
+        inner.vault_auth.set_unlock_posture(posture);
+
+        let requires_recovery_kit_backup = inner.vault_auth.is_recovery_kit_backup_required();
+        let vault_fingerprint = compute_vault_fingerprint(&master_key);
+
+        Ok(UnlockedProfileSummary {
+            endpoint: summary_ep,
+            tenant: summary_tid,
+            bucket: target_bucket,
+            access_key: summary_ak,
+            path_mode: kit.path_mode.into(),
+            posture,
+            requires_recovery_kit_backup,
+            vault_fingerprint,
+            upgraded_security_epoch: false,
+            low_entropy_pin_warning: false,
+        })
+    }
+
+    fn build_recovery_kit_bundle_internal(&self) -> Result<ExportedRecoveryKitBundle, S3nomiError> {
+        let (cfg, vk, path_mode) = {
+            let inner = self.read_inner();
+            inner
+                .oob_state
+                .ensure_not_recovery_only("Exporting Complete Recovery Kit")?;
+            let vk = inner.vault_auth.keyless_vault_key().ok_or_else(|| {
+                S3nomiError::missing_vault_key(
+                    "Session does not hold a keyless 256-bit vault key (vk); Complete Recovery Kit export is unavailable for passphrase-only sessions",
+                )
+            })?;
+            let mut cfg = inner.vault_auth.config().clone();
+            let cur_bkt = inner.catalog.current_bucket().trim();
+            if !cur_bkt.is_empty() {
+                cfg.bucket = cur_bkt.to_string();
+            }
+            (cfg, Zeroizing::new(vk), inner.vault_auth.path_mode())
+        };
+
+        let active_bucket = cfg.bucket.trim().to_string();
+        if active_bucket.is_empty() {
+            return Err(S3nomiError::invalid_bucket_name(
+                "A bucket name is required to export a Complete Recovery Kit",
+            ));
+        }
+        let master_key = Zeroizing::new(crate::crypto_v3::derive_master_key_from_vault_key(
+            &vk,
+            &cfg.tenant,
+        )?);
+
+        let kit = ParsedRecoveryKitV1 {
+            mode: KitMode::Claim,
+            endpoint: cfg.endpoint.trim().to_string(),
+            tenant: cfg.tenant.trim().to_string(),
+            bucket: active_bucket,
+            access_key: cfg.access_key.trim().to_string(),
+            secret_key: cfg.secret_key.clone(),
+            vault_key: Some(*vk),
+            path_mode,
+        };
+        let kit_json_bytes = kit.to_canonical_json_bytes()?;
+        let kit_json = String::from_utf8(kit_json_bytes.to_vec()).map_err(|_| {
+            S3nomiError::internal("Recovery kit JSON serialization produced non-UTF-8 bytes")
+        })?;
+        let mut setup_token_guard = kit.to_setup_token()?;
+        let mut claim_qr_guard = kit.to_claim_qr_uri()?;
+        let word_guards = crate::crypto_v3::encode_bip39_24_words(&vk)?;
+        let bip39_words = word_guards
+            .into_iter()
+            .map(|mut w| std::mem::take(&mut *w))
+            .collect();
+        let vault_fingerprint = compute_vault_fingerprint(&master_key);
+
+        Ok(ExportedRecoveryKitBundle {
+            kit_json,
+            setup_token: std::mem::take(&mut *setup_token_guard),
+            claim_qr_uri: std::mem::take(&mut *claim_qr_guard),
+            bip39_words,
+            vault_fingerprint,
+        })
+    }
+}
+
+fn probe_conn_kit_no_existing_canary(
+    endpoint: &str,
+    bucket: &str,
+    access_key: &str,
+    secret_key: &str,
+) -> Result<(), S3nomiError> {
+    let probe_client = S3HttpClient::new(
+        endpoint.to_string(),
+        access_key.to_string(),
+        secret_key.to_string(),
+    );
+    match probe_client.head_object(bucket, VAULT_CANARY_OBJECT_KEY) {
+        Ok(_) => {
+            return Err(S3nomiError::conn_kit_canary_already_exists(format!(
+                "Bucket '{bucket}' already has a {VAULT_CANARY_OBJECT_KEY} sentinel; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
+            )));
+        }
+        Err(err) if err.code == S3nomiErrorCode::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
+    let page = probe_client.list_objects_page(bucket, None, 16)?;
+    let has_existing_vault_objects = page.objects.iter().any(|obj| {
+        is_vault_canary_key(&obj.key)
+            || (!is_reserved_vault_sentinel_key(&obj.key)
+                && !obj.key.ends_with('/')
+                && obj.size_bytes >= crate::crypto_v3::ENVELOPE_OVERHEAD_LEN as u64)
+    });
+    if has_existing_vault_objects {
+        return Err(S3nomiError::conn_kit_canary_already_exists(format!(
+            "Bucket '{bucket}' already contains encrypted vault objects; import your Complete Recovery Kit (\"claim\") or 24-word BIP-39 phrase instead"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn decode_guardian_share_or_kit_input(
+    raw: &[u8],
+) -> Result<
+    (
+        crate::guardian_recovery::GuardianShareCardV1,
+        Option<Vec<u8>>,
+    ),
+    S3nomiError,
+> {
+    if let Ok(card) = crate::guardian_recovery::decode_guardian_share_input(raw) {
+        return Ok((card, None));
+    }
+    if let Ok(text) = std::str::from_utf8(raw) {
+        if text.trim_start().starts_with('{') {
+            let kit = crate::guardian_recovery::GuardianKitFileV1::from_json_bytes(raw)?;
+            return kit.decode_and_verify();
+        }
+    }
+    crate::guardian_recovery::decode_guardian_share_input(raw).map(|card| (card, None))
 }

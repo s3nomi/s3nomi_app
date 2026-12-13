@@ -2558,4 +2558,156 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get errorGuardianInsufficientShares =>
       'Недостаточно действительных фрагментов хранителей для достижения требуемого порога восстановления.';
+
+  @override
+  String get errorProfileSecurityEpochDowngrade =>
+      'Этот запечатанный локальный профиль сейфа создан в более новой эпохе безопасности S3nomi. Открытие в старой версии заблокировано для защиты от атак отката — обновите S3nomi для разблокировки.';
+
+  @override
+  String get errorConnKitCanaryAlreadyExists =>
+      'Этот бакет сейфа уже инициализирован ключом шифрования, а файл только для подключения (.s3nomi-kit \"conn\") не содержит ключа сейфа. Импортируйте полный набор восстановления, фразу из 24 слов, 2 из 3 карт семейного хранителя или мастер-фразу.';
+
+  @override
+  String get errorRecoveryKitBackupRequired =>
+      'Загрузки заблокированы, пока вы не сохраните и не подтвердите полный набор восстановления или фразу из 24 слов для этого нового ключа сейфа.';
+
+  @override
+  String get errorWeakLocalProfilePassphrase =>
+      'Локальная фраза разблокировки слишком слабая (числовые ПИН-коды и короткие пароли быстро взламываются офлайн). Введите не менее 12 символов с высокой энтропией или сгенерируйте фразу из нескольких слов.';
+
+  @override
+  String get vaultPostureSectionTitle =>
+      'Локальный режим безопасности сейфа (без связки ключей ОС)';
+
+  @override
+  String get vaultPostureColdKitTitle =>
+      'Холодный набор восстановления / разблокировка хранителем';
+
+  @override
+  String get vaultPostureColdKitSubtitle =>
+      'Разблокировка из офлайн-файла .s3nomi-kit, фразы из 24 слов или 2 из 3 карт хранителя. Ключи находятся строго в RAM (ноль секретов на диске).';
+
+  @override
+  String get vaultPostureSealedProfileTitle =>
+      'Запечатанный локальный профиль (.s3nomi-profile.v3)';
+
+  @override
+  String get vaultPostureSealedProfileSubtitle =>
+      'Шифрует учётные данные и ключ сейфа на диске локальной фразой разблокировки Argon2id (64 MiB) и эпохой безопасности с защитой от отката.';
+
+  @override
+  String get vaultPostureEphemeralTitle => 'Только эфемерный сеанс (амнезия)';
+
+  @override
+  String get vaultPostureEphemeralSubtitle =>
+      'Хранит учётные данные и ключ сейфа строго в энергозависимой RAM только на время этого сеанса. Ни один секретный байт не попадает на диск или в OS Keychain.';
+
+  @override
+  String get localUnlockPassphraseLabel => 'Локальная фраза разблокировки';
+
+  @override
+  String get localUnlockPassphraseHint =>
+      'Не менее 12 символов (избегайте ПИН-кодов из 4–6 цифр)';
+
+  @override
+  String get saveSealedLocalProfileButton => 'Запечатать и сохранить профиль';
+
+  @override
+  String get unlockSealedLocalProfileButton => 'Разблокировать профиль';
+
+  @override
+  String get deleteSealedLocalProfileButton => 'Стереть запечатанный профиль';
+
+  @override
+  String get importColdRecoveryKitButton => 'Импорт .s3nomi-kit / токена';
+
+  @override
+  String get webSealedProfileOptInDisclosure =>
+      'Предупреждение о хранилище браузера: сохранение запечатанного профиля в хранилище браузера защищает секреты с помощью Argon2id (64 MiB), однако любой, кто скопирует ваш локальный профиль браузера, сможет попытаться подобрать фразу офлайн. Используйте локальную фразу разблокировки с высокой энтропией.';
+
+  @override
+  String get lowEntropyTabletPinWarning =>
+      'Предупреждение о физической краже: локальные ПИН-коды с низкой энтропией могут быть взломаны офлайн при краже планшета. Держите наготове смену ключей в 1 клик на случай кражи устройства.';
+
+  @override
+  String get saveCompleteRecoveryKitGateTitle =>
+      'Сохраните полный набор восстановления перед загрузкой';
+
+  @override
+  String get saveCompleteRecoveryKitGateBody =>
+      'Импортированный файл подключения (\"conn\") не содержал ключа шифрования, поэтому S3nomi сгенерировал новый 256-битный ключ сейфа в RAM. Скачайте полный набор восстановления или запишите фразу из 24 слов сейчас — загрузки заблокированы до подтверждения.';
+
+  @override
+  String get downloadCompleteRecoveryKitButton => 'Скачать полный .s3nomi-kit';
+
+  @override
+  String get showBip39RecoveryWordsButton =>
+      'Показать фразу восстановления (24 слова)';
+
+  @override
+  String get confirmRecoveryKitSavedCheckbox =>
+      'Я сохранил полный набор восстановления или фразу из 24 слов офлайн';
+
+  @override
+  String get confirmAndUnlockUploadsButton =>
+      'Подтвердить копию и разблокировать загрузки';
+
+  @override
+  String get offlineRecoveryUnlockMethodLabel => 'Офлайн-источник ключа';
+
+  @override
+  String get offlineRecoveryMethodPassphrase => 'Мастер-фраза';
+
+  @override
+  String get offlineRecoveryMethodKit =>
+      'Набор восстановления (.s3nomi-kit / токен)';
+
+  @override
+  String get offlineRecoveryMethodBip39 => 'Фраза BIP-39 из 24 слов';
+
+  @override
+  String get offlineRecoveryMethodSealedProfile =>
+      'Запечатанный профиль (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineRecoveryMethodGuardian => '2 из 3 карт семейного хранителя';
+
+  @override
+  String get bip39RecoveryPhraseLabel =>
+      'Фраза восстановления BIP-39 из 24 слов';
+
+  @override
+  String get bip39RecoveryPhraseHint =>
+      'Введите все 24 английских слова в нижнем регистре через пробел';
+
+  @override
+  String get pickColdRecoveryKitFileButton => 'Выбрать файл .s3nomi-kit';
+
+  @override
+  String get allowLowEntropyTabletPinSwitchLabel =>
+      'Разрешить короткий ПИН-код для выделенного планшета (ниже защита от офлайн-кражи)';
+
+  @override
+  String get webSealedProfileOptInSwitchLabel =>
+      'Я принимаю риски кражи профиля браузера — включить локальный запечатанный профиль';
+
+  @override
+  String get postureGuardianSharesSectionTitle =>
+      '2 из 3 карт семейного хранителя (.s3nomi-guardian)';
+
+  @override
+  String get pickColdGuardianSharesButton =>
+      'Выбрать файлы долей хранителя (.s3nomi-guardian)';
+
+  @override
+  String get coldGuardianSharesInputLabel =>
+      'URI долей хранителя или JSON набора';
+
+  @override
+  String get coldGuardianSharesInputHint =>
+      'Вставьте 2 и более строк S3NOMI://GUARDIAN/V1/...';
+
+  @override
+  String get unlockWithGuardianSharesButton =>
+      'Разблокировать долями хранителя';
 }

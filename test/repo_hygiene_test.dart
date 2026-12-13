@@ -2511,6 +2511,8 @@ mod tests {
         mainDart,
         contains('RustLib.init(externalLibrary: webExternalLib)'),
       );
+      expect(mainDart, contains('scrubLegacyKeychainSecrets'));
+      expect(mainDart, isNot(contains('hydrateKeychainSecretsIntoSession')));
       for (final loaderPath in const <String>[
         'lib/src/utils/csp_rust_lib_loader.dart',
         'lib/src/utils/csp_rust_lib_loader_io.dart',
@@ -3329,6 +3331,21 @@ mod tests {
           .readAsStringSync();
       expect(keychainRs, contains('com.s3nomi.app.Secret'));
       expect(keychainRs, contains('com.s3nomi.app:{clean}'));
+      expect(keychainRs, contains('secret_password_clearv_sync'));
+      expect(keychainRs, contains('CredDeleteW'));
+      for (final forbiddenWriteRead in <String>[
+        'CredWriteW',
+        'CredReadW',
+        'secret_password_store',
+        'secret_password_lookup',
+      ]) {
+        expect(
+          keychainRs,
+          isNot(contains(forbiddenWriteRead)),
+          reason:
+              'rust/src/api/client/keychain.rs must be wipe-only and not contain $forbiddenWriteRead',
+        );
+      }
       expect(keychainRs, isNot(contains('com.autonomi')));
 
       final licenseMit = File('LICENSE-MIT').readAsStringSync();
@@ -3866,21 +3883,25 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       ).readAsStringSync();
       expect(webDownloadsSrc, contains('pumpStreamingDownloadToSink('));
 
-      // Verify Darwin S3nomiKeychainHandler, Apple storage bridges, & Android ActivityResultContracts/SAF/Keystore boundaries
+      // Verify Darwin S3nomiKeychainHandler (wipe-only legacy scrubber), Apple storage bridges, & Android ActivityResultContracts/SAF/Keystore boundaries
       final swiftHandlerSrc = File('ios/Runner/S3nomiKeychainHandler.swift')
           .readAsStringSync();
       expect(swiftHandlerSrc, contains('com.s3nomi.app.keychain'));
       expect(swiftHandlerSrc, contains('queue.async'));
       expect(swiftHandlerSrc, contains('DispatchQueue.main.async'));
-      expect(swiftHandlerSrc, contains('#if os(iOS)'));
-      expect(
-        swiftHandlerSrc,
-        contains('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly'),
-      );
-      expect(swiftHandlerSrc, contains('SecItemUpdate'));
-      expect(swiftHandlerSrc, contains('SecItemAdd'));
-      expect(swiftHandlerSrc, contains('SecItemCopyMatching'));
       expect(swiftHandlerSrc, contains('SecItemDelete'));
+      for (final forbiddenSecWriteRead in <String>[
+        'SecItemAdd',
+        'SecItemUpdate',
+        'SecItemCopyMatching',
+      ]) {
+        expect(
+          swiftHandlerSrc,
+          isNot(contains(forbiddenSecWriteRead)),
+          reason:
+              'S3nomiKeychainHandler.swift must be wipe-only and not contain $forbiddenSecWriteRead',
+        );
+      }
 
       final iosAppDelegate = File('ios/Runner/AppDelegate.swift')
           .readAsStringSync();
@@ -3947,8 +3968,9 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(keystoreHandlerSrc, contains('package com.s3nomi.app'));
       expect(keystoreHandlerSrc, contains('com.s3nomi.app.keystore_master_v1'));
       expect(keystoreHandlerSrc, contains('com.s3nomi.app.keystore_blobs_v1'));
-      expect(keystoreHandlerSrc, contains('AES/GCM/NoPadding'));
       expect(keystoreHandlerSrc, contains('plain.fill(0)'));
+      expect(keystoreHandlerSrc, isNot(contains('Cipher.ENCRYPT_MODE')));
+      expect(keystoreHandlerSrc, isNot(contains('Cipher.DECRYPT_MODE')));
 
       // Verify headless --s3nomi-self-test runners and non-stub native test suites (41.2)
       final linuxMainSelfTestSrc = File('linux/runner/main.cc')
@@ -4004,9 +4026,8 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       }
 
       expect(swiftHandlerSrc, contains('protocol S3nomiKeychainStore'));
-      final winCmakeSrc = File(
-        'windows/runner/CMakeLists.txt',
-      ).readAsStringSync();
+      final winCmakeSrc = File('windows/runner/CMakeLists.txt')
+          .readAsStringSync();
       expect(winCmakeSrc, contains('"shell32.lib"'));
       expect(winCmakeSrc, contains('"wintrust.lib"'));
 
@@ -4040,7 +4061,6 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       ).readAsStringSync();
       expect(keystoreUnitTestSrc, contains('@Test'));
       expect(keystoreUnitTestSrc, contains('AndroidKeystoreHandler'));
-      expect(keystoreUnitTestSrc, contains('StubIvCipher'));
     });
 
     test('Legacy template shims, SQLite docs, removed FFI/offline-sandbox APIs, and retired client-side DRM vault artifacts are absent', () {

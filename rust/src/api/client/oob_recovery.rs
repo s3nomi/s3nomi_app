@@ -3,9 +3,15 @@
 //! Recovery Manifest Export, and Read-Only Gateway-Offline Sovereign Recovery (`34.4`).
 
 use super::config::{validate_bucket_name, ConnectionConfig};
-use super::session::S3nomiSession;
-use crate::crypto_v3::{derive_key_from_passphrase_sync, ENVELOPE_MAGIC_V3};
+use super::session::{decode_guardian_share_or_kit_input, S3nomiSession};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::crypto_v3::ENVELOPE_HEADER_LEN;
+use crate::crypto_v3::{
+    decode_bip39_24_words, derive_key_from_passphrase_sync, derive_master_key_from_vault_key,
+    ENVELOPE_MAGIC_V3,
+};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::local_profile::{unseal_profile_bytes, ParsedRecoveryKitV1};
 use crate::s3_client::{ManifestEntry, ManifestQueryOptions};
 use crate::s3_utils::{normalize_bucket_name, sanitize_download_filename, validate_tenant_name};
 use crate::session_core::ConfigChangeDiff;
@@ -17,7 +23,7 @@ use crate::transfer_engine::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transfer_engine::{
     export_manifest_entries_to_path, export_remote_bucket_manifest_to_path,
-    import_offline_manifest_from_path,
+    import_offline_manifest_from_path, MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES,
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -96,6 +102,40 @@ pub struct OfflineManifestRecoverySummary {
     pub archive_format: String,
     pub raw_ciphertext_only: bool,
     pub ingest_capped: bool,
+}
+
+/// Multi-source key material accepted by `mount_offline_manifest_recovery_with_material_*` (`33.1`):
+/// Master Passphrase, `.s3nomi-kit`/`s3nomi-kit-v1:` token, 24-word English BIP-39 phrase + Tenant ID,
+/// `.s3nomi-profile.v3` + Local Unlock Passphrase, or `T`-of-`N` `S3G\x01` Guardian shares/kits.
+///
+/// Derives `Zeroize, ZeroizeOnDrop, Default` and redacts all secrets in `fmt::Debug`.
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct OfflineRecoveryKeyMaterial {
+    pub passphrase: String,
+    pub kit_or_token_bytes: Vec<u8>,
+    pub bip39_phrase: String,
+    pub sealed_profile_bytes: Vec<u8>,
+    pub local_profile_passphrase: String,
+    pub guardian_share_inputs: Vec<Vec<u8>>,
+}
+
+impl std::fmt::Debug for OfflineRecoveryKeyMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfflineRecoveryKeyMaterial")
+            .field("has_passphrase", &!self.passphrase.trim().is_empty())
+            .field("kit_or_token_bytes_len", &self.kit_or_token_bytes.len())
+            .field("has_bip39_phrase", &!self.bip39_phrase.trim().is_empty())
+            .field("sealed_profile_bytes_len", &self.sealed_profile_bytes.len())
+            .field(
+                "has_local_profile_passphrase",
+                &!self.local_profile_passphrase.trim().is_empty(),
+            )
+            .field(
+                "guardian_share_inputs_count",
+                &self.guardian_share_inputs.len(),
+            )
+            .finish()
+    }
 }
 
 /// Opaque FRB handle wrapping [`WebOobStreamProcessorCore`] so the 256-bit `master_key` never leaves
@@ -741,8 +781,10 @@ impl S3nomiSession {
             recovery_cfg,
             ConfigChangeDiff {
                 context_changed: true,
+                credentials_changed: true,
                 secret_key_changed: true,
                 next_derived_key: derived_key,
+                next_keyless_vault_key: None,
             },
         );
 
@@ -768,4 +810,520 @@ impl S3nomiSession {
             ingest_capped,
         }
     }
+
+    /// Keyless/passphrase-unified offline Read-Only Recovery mount from a local path (`O_NOFOLLOW`) (`33.1`).
+    ///
+    /// Accepts any of the five recovery key sources in [`OfflineRecoveryKeyMaterial`] and automatically
+    /// unseals both `master_key`-sealed `.s3nomi-manifest.v3` archives and `K_rec`-sealed Guardian
+    /// manifest sidecars (or `.s3nomi-guardian-kit` JSON bundles).
+    pub fn mount_offline_manifest_recovery_with_material_from_path(
+        &self,
+        archive_path: String,
+        bucket_name: String,
+        tenant_id: String,
+        mut material: OfflineRecoveryKeyMaterial,
+        raw_ciphertext_only: bool,
+    ) -> Result<OfflineManifestRecoverySummary, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                archive_path,
+                bucket_name,
+                tenant_id,
+                &mut material,
+                raw_ciphertext_only,
+            );
+            material.zeroize();
+            Err(S3nomiError::internal(
+                "Filesystem path manifest import is unavailable on Web; use mountOfflineManifestRecoveryWithMaterialFromBytes",
+            ))
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Read;
+            let clean_bucket = resolve_recovery_bucket_name(&bucket_name)?;
+            let clean_tenant = tenant_id.trim().to_string();
+            let trimmed_path = archive_path.trim();
+            if trimmed_path.is_empty() {
+                if !material.guardian_share_inputs.is_empty() {
+                    let res = self.mount_offline_manifest_recovery_with_material_from_bytes(
+                        Vec::new(),
+                        clean_bucket,
+                        clean_tenant,
+                        material,
+                        raw_ciphertext_only,
+                    );
+                    return res;
+                }
+                material.zeroize();
+                return Err(S3nomiError::filesystem_security(
+                    "Offline recovery archive path cannot be empty",
+                ));
+            }
+
+            let (file_len, hdr, is_sealed_v3, maybe_json) = {
+                let (probe_file, file_len) = crate::fs_security::open_verified_regular_file_read(
+                    trimmed_path,
+                    MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES,
+                )?;
+                let mut hdr_buf = [0u8; 32];
+                let n = (&probe_file).take(32).read(&mut hdr_buf).unwrap_or(0);
+                let slice = &hdr_buf[..n];
+                let is_v3 = n >= 4 && slice[..4] == ENVELOPE_MAGIC_V3;
+                let starts_brace = slice
+                    .iter()
+                    .copied()
+                    .find(|b| !b.is_ascii_whitespace())
+                    .is_some_and(|b| b == b'{');
+                (file_len, n, is_v3, starts_brace)
+            };
+            let _ = hdr;
+
+            let need_vault_key = is_sealed_v3 || !raw_ciphertext_only;
+            let resolved = resolve_offline_material(&material, &clean_tenant, need_vault_key);
+            material.zeroize();
+            let resolved = resolved?;
+
+            let (effective_tenant, imported, retain_key) = match resolved {
+                ResolvedOfflineMaterial::Guardian {
+                    effective_tenant,
+                    master_key,
+                    fallback_vk_key,
+                    k_rec,
+                    ..
+                } => {
+                    let (imp, used_key) = if maybe_json
+                        && file_len <= crate::guardian_recovery::MAX_GUARDIAN_KIT_JSON_BYTES as u64
+                    {
+                        let (mut kit_file, _) =
+                            crate::fs_security::open_verified_regular_file_read(
+                                trimmed_path,
+                                crate::guardian_recovery::MAX_GUARDIAN_KIT_JSON_BYTES as u64,
+                            )?;
+                        let mut raw_json = Zeroizing::new(Vec::new());
+                        kit_file.read_to_end(&mut raw_json).map_err(|e| {
+                            S3nomiError::filesystem_security(format!(
+                                "Failed reading guardian kit archive '{trimmed_path}': {e}"
+                            ))
+                        })?;
+                        import_guardian_archive_bytes(
+                            &raw_json,
+                            *master_key,
+                            fallback_vk_key.as_deref().copied(),
+                            &k_rec,
+                            &[],
+                        )?
+                    } else if is_sealed_v3
+                        && file_len
+                            <= (crate::guardian_recovery::MAX_GUARDIAN_MANIFEST_BYTES
+                                + ENVELOPE_HEADER_LEN
+                                + 256) as u64
+                    {
+                        let (mut stream_file, _) =
+                            crate::fs_security::open_verified_regular_file_read(
+                                trimmed_path,
+                                MAX_OFFLINE_MANIFEST_ARCHIVE_BYTES,
+                            )?;
+                        let mut unsealed_inner = Zeroizing::new(Vec::new());
+                        if crate::guardian_recovery::unseal_manifest_reader_from_guardian_set(
+                            &k_rec,
+                            &mut stream_file,
+                            &mut *unsealed_inner,
+                            Some(file_len),
+                        )
+                        .is_ok()
+                        {
+                            import_manifest_bytes_with_fallback(
+                                &unsealed_inner,
+                                *master_key,
+                                fallback_vk_key.as_deref().copied(),
+                            )?
+                        } else {
+                            import_manifest_path_with_fallback(
+                                trimmed_path,
+                                *master_key,
+                                fallback_vk_key.as_deref().copied(),
+                            )?
+                        }
+                    } else {
+                        import_manifest_path_with_fallback(
+                            trimmed_path,
+                            *master_key,
+                            fallback_vk_key.as_deref().copied(),
+                        )?
+                    };
+                    let keep = if raw_ciphertext_only {
+                        None
+                    } else {
+                        Some(used_key)
+                    };
+                    (effective_tenant, imp, keep)
+                }
+                ResolvedOfflineMaterial::Direct {
+                    effective_tenant,
+                    master_key,
+                } => {
+                    let imported = import_offline_manifest_from_path(
+                        trimmed_path,
+                        Some(*master_key),
+                        None,
+                        None,
+                    )?;
+                    let keep = if raw_ciphertext_only {
+                        None
+                    } else {
+                        Some(master_key)
+                    };
+                    (effective_tenant, imported, keep)
+                }
+                ResolvedOfflineMaterial::NoneProvided { effective_tenant } => {
+                    let imported =
+                        import_offline_manifest_from_path(trimmed_path, None, None, None)?;
+                    (effective_tenant, imported, None)
+                }
+            };
+
+            Ok(self.commit_mounted_offline_recovery(
+                clean_bucket,
+                effective_tenant,
+                raw_ciphertext_only,
+                retain_key,
+                imported,
+            ))
+        }
+    }
+
+    /// Keyless/passphrase-unified offline Read-Only Recovery mount from memory bytes (`33.1`).
+    ///
+    /// Supports all five unlock credential forms in [`OfflineRecoveryKeyMaterial`] and automatically
+    /// handles `master_key`-sealed `.s3nomi-manifest.v3` archives, `K_rec`-sealed guardian manifest
+    /// sidecars, and `.s3nomi-guardian-kit` JSON payloads. Zeroizes input buffers on return/error.
+    pub fn mount_offline_manifest_recovery_with_material_from_bytes(
+        &self,
+        archive_bytes: Vec<u8>,
+        bucket_name: String,
+        tenant_id: String,
+        mut material: OfflineRecoveryKeyMaterial,
+        raw_ciphertext_only: bool,
+    ) -> Result<OfflineManifestRecoverySummary, S3nomiError> {
+        let mut archive_guard = Zeroizing::new(archive_bytes);
+        let clean_bucket = resolve_recovery_bucket_name(&bucket_name)?;
+        let clean_tenant = tenant_id.trim().to_string();
+
+        let is_sealed_v3 = archive_guard.len() >= 4 && archive_guard[..4] == ENVELOPE_MAGIC_V3;
+        let has_sidecar_guardian = !material.guardian_share_inputs.is_empty();
+        let need_vault_key = is_sealed_v3 || !raw_ciphertext_only || has_sidecar_guardian;
+
+        let resolved = resolve_offline_material(&material, &clean_tenant, need_vault_key);
+        material.zeroize();
+        let resolved = match resolved {
+            Ok(r) => r,
+            Err(e) => {
+                archive_guard.zeroize();
+                return Err(e);
+            }
+        };
+
+        let (effective_tenant, imported, retain_key) = match resolved {
+            ResolvedOfflineMaterial::Guardian {
+                effective_tenant,
+                master_key,
+                fallback_vk_key,
+                k_rec,
+                sidecar_manifests,
+            } => {
+                let res = import_guardian_archive_bytes(
+                    &archive_guard,
+                    *master_key,
+                    fallback_vk_key.as_deref().copied(),
+                    &k_rec,
+                    &sidecar_manifests,
+                );
+                archive_guard.zeroize();
+                let (imp, used_key) = res?;
+                let keep = if raw_ciphertext_only {
+                    None
+                } else {
+                    Some(used_key)
+                };
+                (effective_tenant, imp, keep)
+            }
+            ResolvedOfflineMaterial::Direct {
+                effective_tenant,
+                master_key,
+            } => {
+                let res = import_offline_manifest_from_bytes(
+                    &archive_guard,
+                    Some(*master_key),
+                    None,
+                    None,
+                );
+                archive_guard.zeroize();
+                let imported = res?;
+                let keep = if raw_ciphertext_only {
+                    None
+                } else {
+                    Some(master_key)
+                };
+                (effective_tenant, imported, keep)
+            }
+            ResolvedOfflineMaterial::NoneProvided { effective_tenant } => {
+                let res = import_offline_manifest_from_bytes(&archive_guard, None, None, None);
+                archive_guard.zeroize();
+                let imported = res?;
+                (effective_tenant, imported, None)
+            }
+        };
+
+        Ok(self.commit_mounted_offline_recovery(
+            clean_bucket,
+            effective_tenant,
+            raw_ciphertext_only,
+            retain_key,
+            imported,
+        ))
+    }
+}
+
+enum ResolvedOfflineMaterial {
+    Guardian {
+        effective_tenant: String,
+        master_key: Zeroizing<[u8; 32]>,
+        fallback_vk_key: Option<Zeroizing<[u8; 32]>>,
+        k_rec: Zeroizing<[u8; 32]>,
+        sidecar_manifests: Vec<Vec<u8>>,
+    },
+    Direct {
+        effective_tenant: String,
+        master_key: Zeroizing<[u8; 32]>,
+    },
+    NoneProvided {
+        effective_tenant: String,
+    },
+}
+
+fn resolve_offline_material(
+    material: &OfflineRecoveryKeyMaterial,
+    clean_tenant: &str,
+    need_vault_key: bool,
+) -> Result<ResolvedOfflineMaterial, S3nomiError> {
+    if !material.guardian_share_inputs.is_empty() {
+        let mut cards = Vec::with_capacity(material.guardian_share_inputs.len());
+        let mut sidecars = Vec::new();
+        for raw in &material.guardian_share_inputs {
+            let (card, opt_manifest) = decode_guardian_share_or_kit_input(raw)?;
+            cards.push(card);
+            if let Some(m) = opt_manifest {
+                sidecars.push(m);
+            }
+        }
+        let (claim, k_rec) = crate::guardian_recovery::combine_guardian_shares(&cards)?;
+        if !clean_tenant.is_empty() && clean_tenant != claim.tenant.trim() {
+            return Err(S3nomiError::vault_tenant_mismatch(format!(
+                "Guardian shares belong to tenant '{}', not '{clean_tenant}'",
+                claim.tenant
+            )));
+        }
+        let effective_tenant = if clean_tenant.is_empty() {
+            claim.tenant.trim().to_string()
+        } else {
+            clean_tenant.to_string()
+        };
+        let fallback_vk_key = if !effective_tenant.is_empty() {
+            Some(Zeroizing::new(derive_master_key_from_vault_key(
+                &claim.vault_key,
+                &effective_tenant,
+            )?))
+        } else {
+            None
+        };
+        return Ok(ResolvedOfflineMaterial::Guardian {
+            effective_tenant,
+            master_key: Zeroizing::new(claim.vault_key),
+            fallback_vk_key,
+            k_rec,
+            sidecar_manifests: sidecars,
+        });
+    }
+
+    if !material.sealed_profile_bytes.is_empty() {
+        if clean_tenant.is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required to unseal .s3nomi-profile.v3 for offline recovery",
+            ));
+        }
+        validate_tenant_name(clean_tenant)?;
+        let unsealed = unseal_profile_bytes(
+            &material.sealed_profile_bytes,
+            &material.local_profile_passphrase,
+            clean_tenant,
+            None,
+            None,
+        )?;
+        return Ok(ResolvedOfflineMaterial::Direct {
+            effective_tenant: unsealed.payload.tenant.clone(),
+            master_key: Zeroizing::new(unsealed.payload.master_key),
+        });
+    }
+
+    if !material.kit_or_token_bytes.is_empty() {
+        let kit = ParsedRecoveryKitV1::parse_bytes(&material.kit_or_token_bytes)?;
+        let vk = kit.vault_key.ok_or_else(|| {
+            S3nomiError::missing_vault_key(
+                "Offline recovery requires a Complete Recovery Kit (\"claim\") containing vault key (vk)",
+            )
+        })?;
+        if !clean_tenant.is_empty() && clean_tenant != kit.tenant.trim() {
+            return Err(S3nomiError::vault_tenant_mismatch(format!(
+                "Recovery kit belongs to tenant '{}', not '{clean_tenant}'",
+                kit.tenant
+            )));
+        }
+        let effective_tenant = if clean_tenant.is_empty() {
+            kit.tenant.trim().to_string()
+        } else {
+            clean_tenant.to_string()
+        };
+        let master_key = Zeroizing::new(derive_master_key_from_vault_key(&vk, &effective_tenant)?);
+        return Ok(ResolvedOfflineMaterial::Direct {
+            effective_tenant,
+            master_key,
+        });
+    }
+
+    if !material.bip39_phrase.trim().is_empty() {
+        if clean_tenant.is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required with 24-word BIP-39 phrase for domain-separated key derivation",
+            ));
+        }
+        validate_tenant_name(clean_tenant)?;
+        let vk = decode_bip39_24_words(&material.bip39_phrase)?;
+        let master_key = Zeroizing::new(derive_master_key_from_vault_key(&vk, clean_tenant)?);
+        return Ok(ResolvedOfflineMaterial::Direct {
+            effective_tenant: clean_tenant.to_string(),
+            master_key,
+        });
+    }
+
+    if !material.passphrase.trim().is_empty() {
+        if clean_tenant.is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required for domain-separated Argon2id key derivation",
+            ));
+        }
+        validate_tenant_name(clean_tenant)?;
+        // CRITICAL: Pass `material.passphrase.as_str()` verbatim without `.trim()`!
+        let master_key = Zeroizing::new(derive_key_from_passphrase_sync(
+            material.passphrase.as_str(),
+            clean_tenant,
+        )?);
+        return Ok(ResolvedOfflineMaterial::Direct {
+            effective_tenant: clean_tenant.to_string(),
+            master_key,
+        });
+    }
+
+    if need_vault_key {
+        return Err(S3nomiError::missing_vault_key(
+            "Passphrase, Recovery Kit, BIP-39 phrase, Sealed Profile, or Guardian Shares required to unseal .s3nomi-manifest.v3 or decrypt S3N\\x03 vault files",
+        ));
+    }
+    if !clean_tenant.is_empty() {
+        validate_tenant_name(clean_tenant)?;
+    }
+    Ok(ResolvedOfflineMaterial::NoneProvided {
+        effective_tenant: clean_tenant.to_string(),
+    })
+}
+
+fn import_manifest_bytes_with_fallback(
+    bytes: &[u8],
+    primary_key: [u8; 32],
+    fallback_vk_key: Option<[u8; 32]>,
+) -> Result<(ImportedOfflineManifest, Zeroizing<[u8; 32]>), S3nomiError> {
+    match import_offline_manifest_from_bytes(bytes, Some(primary_key), None, None) {
+        Ok(imp) => Ok((imp, Zeroizing::new(primary_key))),
+        Err(err)
+            if matches!(
+                err.code,
+                S3nomiErrorCode::AeadDecryptionFailed | S3nomiErrorCode::VaultPassphraseMismatch
+            ) =>
+        {
+            if let Some(fb) = fallback_vk_key {
+                let imp = import_offline_manifest_from_bytes(bytes, Some(fb), None, None)?;
+                return Ok((imp, Zeroizing::new(fb)));
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_manifest_path_with_fallback(
+    path: &str,
+    primary_key: [u8; 32],
+    fallback_vk_key: Option<[u8; 32]>,
+) -> Result<(ImportedOfflineManifest, Zeroizing<[u8; 32]>), S3nomiError> {
+    match import_offline_manifest_from_path(path, Some(primary_key), None, None) {
+        Ok(imp) => Ok((imp, Zeroizing::new(primary_key))),
+        Err(err)
+            if matches!(
+                err.code,
+                S3nomiErrorCode::AeadDecryptionFailed | S3nomiErrorCode::VaultPassphraseMismatch
+            ) =>
+        {
+            if let Some(fb) = fallback_vk_key {
+                let imp = import_offline_manifest_from_path(path, Some(fb), None, None)?;
+                return Ok((imp, Zeroizing::new(fb)));
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn import_guardian_archive_bytes(
+    archive_bytes: &[u8],
+    master_key: [u8; 32],
+    fallback_vk_key: Option<[u8; 32]>,
+    k_rec: &[u8; 32],
+    sidecar_manifests: &[Vec<u8>],
+) -> Result<(ImportedOfflineManifest, Zeroizing<[u8; 32]>), S3nomiError> {
+    let source_wire: Zeroizing<Vec<u8>> = if archive_bytes.is_empty() {
+        let Some(sidecar) = sidecar_manifests.first() else {
+            return Err(S3nomiError::missing_vault_key(
+                "No offline manifest archive or embedded Guardian sealed_manifest_b64 was provided",
+            ));
+        };
+        crate::guardian_recovery::unseal_manifest_from_guardian_set(k_rec, sidecar)?
+    } else if archive_bytes
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| b == b'{')
+    {
+        let kit = crate::guardian_recovery::GuardianKitFileV1::from_json_bytes(archive_bytes)?;
+        let (_card, opt_manifest) = kit.decode_and_verify()?;
+        let Some(sealed) = opt_manifest else {
+            return Err(S3nomiError::guardian_share_corrupt(
+                "Guardian kit JSON does not include sealed_manifest_b64",
+            ));
+        };
+        crate::guardian_recovery::unseal_manifest_from_guardian_set(k_rec, &sealed)?
+    } else if archive_bytes.len() >= 4 && archive_bytes[..4] == ENVELOPE_MAGIC_V3 {
+        if let Ok(inner) =
+            crate::guardian_recovery::unseal_manifest_from_guardian_set(k_rec, archive_bytes)
+        {
+            inner
+        } else {
+            return import_manifest_bytes_with_fallback(archive_bytes, master_key, fallback_vk_key);
+        }
+    } else {
+        return import_manifest_bytes_with_fallback(archive_bytes, master_key, fallback_vk_key);
+    };
+
+    import_manifest_bytes_with_fallback(&source_wire, master_key, fallback_vk_key)
 }

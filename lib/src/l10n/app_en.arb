@@ -3706,5 +3706,169 @@
   "errorGuardianInsufficientShares": "Not enough valid guardian recovery shares to reach the required recovery threshold.",
   "@errorGuardianInsufficientShares": {
     "description": "Error summary when fewer distinct valid guardian recovery shares than the set threshold are provided for Shamir secret reconstruction."
+  },
+  "errorProfileSecurityEpochDowngrade": "This sealed local vault profile was created by a newer security epoch of S3nomi. Refusing to open on an older binary to block downgrade attacks—update S3nomi to unlock.",
+  "@errorProfileSecurityEpochDowngrade": {
+    "description": "Error summary when a sealed .s3nomi-profile.v3 carries a newer COMPILED_SECURITY_EPOCH than the running S3nomi binary."
+  },
+  "errorConnKitCanaryAlreadyExists": "This vault bucket is already initialized with an encryption key, and a connection-only (.s3nomi-kit \"conn\") file carries no Vault Key. Import your full Recovery Kit, 24-word recovery phrase, 2-of-3 Family Guardian cards, or Master Passphrase.",
+  "@errorConnKitCanaryAlreadyExists": {
+    "description": "Error summary when importing a connection-only \"conn\" .s3nomi-kit on a bucket that already contains an initialized .s3nomi-vault-canary.v3."
+  },
+  "errorRecoveryKitBackupRequired": "Uploads are locked until you save and confirm your complete Recovery Kit or 24-word recovery phrase for this newly minted Vault Key.",
+  "@errorRecoveryKitBackupRequired": {
+    "description": "Error summary blocking uploads until the user saves and confirms their complete Recovery Kit or 24-word phrase for a newly minted Vault Key."
+  },
+  "errorWeakLocalProfilePassphrase": "Local Unlock Passphrase is too weak (numeric PINs and short passwords crack rapidly offline). Enter at least 12 characters with strong entropy or generate a multi-word passphrase.",
+  "@errorWeakLocalProfilePassphrase": {
+    "description": "Validation error shown when the Local Unlock Passphrase for a sealed profile fails the 12-character and entropy floor."
+  },
+  "vaultPostureSectionTitle": "Local Vault Security Posture (Zero OS Keychain)",
+  "@vaultPostureSectionTitle": {
+    "description": "Section title for the Local Vault Security Posture selector replacing legacy OS Keychain persistence."
+  },
+  "vaultPostureColdKitTitle": "Cold Recovery Kit / Guardian Unlock",
+  "@vaultPostureColdKitTitle": {
+    "description": "Radio option title for Cold Recovery Kit or Guardian unlock posture with keys kept strictly in RAM."
+  },
+  "vaultPostureColdKitSubtitle": "Unlock from an offline .s3nomi-kit file, 24-word phrase, or 2-of-3 Guardian cards. Keys live strictly in RAM (zero disk secrets).",
+  "@vaultPostureColdKitSubtitle": {
+    "description": "Subtitle describing Cold Recovery Kit / Guardian unlock using offline .s3nomi-kit files, 24-word phrases, or 2-of-3 Guardian cards."
+  },
+  "vaultPostureSealedProfileTitle": "Sealed Local Profile (.s3nomi-profile.v3)",
+  "@vaultPostureSealedProfileTitle": {
+    "description": "Radio option title for the Argon2id-encrypted .s3nomi-profile.v3 sealed local profile posture."
+  },
+  "vaultPostureSealedProfileSubtitle": "Encrypts credentials and Vault Key on disk under a 64 MiB Argon2id Local Unlock Passphrase and anti-downgrade security epoch.",
+  "@vaultPostureSealedProfileSubtitle": {
+    "description": "Subtitle explaining 64 MiB Argon2id encryption and anti-downgrade security epoch binding for .s3nomi-profile.v3."
+  },
+  "vaultPostureEphemeralTitle": "Ephemeral Session Only (Amnesic)",
+  "@vaultPostureEphemeralTitle": {
+    "description": "Radio option title for Ephemeral Session Only (Amnesic) posture with zero persistent disk secrets."
+  },
+  "vaultPostureEphemeralSubtitle": "Holds credentials and Vault Key strictly in volatile RAM for this session only. Zero secret bytes touch disk or OS Keychain.",
+  "@vaultPostureEphemeralSubtitle": {
+    "description": "Subtitle explaining that Ephemeral Session Only mode keeps credentials and Vault Key strictly in volatile RAM."
+  },
+  "localUnlockPassphraseLabel": "Local Unlock Passphrase",
+  "@localUnlockPassphraseLabel": {
+    "description": "Input field label for the Local Unlock Passphrase used to seal or unseal a .s3nomi-profile.v3 file."
+  },
+  "localUnlockPassphraseHint": "At least 12 characters (avoid 4–6 digit PINs)",
+  "@localUnlockPassphraseHint": {
+    "description": "Input hint encouraging at least 12 characters and discouraging 4-6 digit numeric PINs for Local Unlock Passphrase."
+  },
+  "saveSealedLocalProfileButton": "Seal & Save Local Profile",
+  "@saveSealedLocalProfileButton": {
+    "description": "Button label to encrypt and save the active session into a sealed .s3nomi-profile.v3 file."
+  },
+  "unlockSealedLocalProfileButton": "Unlock Sealed Profile",
+  "@unlockSealedLocalProfileButton": {
+    "description": "Button label to decrypt and unlock a saved .s3nomi-profile.v3 local profile."
+  },
+  "deleteSealedLocalProfileButton": "Wipe Sealed Local Profile",
+  "@deleteSealedLocalProfileButton": {
+    "description": "Button label to securely wipe and delete a stored .s3nomi-profile.v3 local profile."
+  },
+  "importColdRecoveryKitButton": "Import .s3nomi-kit / Token",
+  "@importColdRecoveryKitButton": {
+    "description": "Button label to import an offline .s3nomi-kit file or s3nomi-kit-v1 token under Cold Recovery Kit unlock."
+  },
+  "webSealedProfileOptInDisclosure": "Browser storage warning: Saving a sealed profile in browser storage protects secrets with 64 MiB Argon2id, but anyone who copies your local browser profile can attempt offline passphrase cracking. Use a high-entropy Local Unlock Passphrase.",
+  "@webSealedProfileOptInDisclosure": {
+    "description": "Disclosure warning shown on Web before opting in to saving a sealed profile in browser storage."
+  },
+  "lowEntropyTabletPinWarning": "Physical theft warning: Low-entropy local PINs can be cracked offline if this tablet is stolen. Keep 1-click stolen-device key rotation ready.",
+  "@lowEntropyTabletPinWarning": {
+    "description": "Warning banner advising that low-entropy local PINs on a tablet can be cracked offline if stolen and recommending stolen-device key rotation."
+  },
+  "saveCompleteRecoveryKitGateTitle": "Save Your Complete Recovery Kit Before Uploading",
+  "@saveCompleteRecoveryKitGateTitle": {
+    "description": "Blocking modal/card title requiring backup of a newly minted Vault Key after importing a connection-only \"conn\" kit."
+  },
+  "saveCompleteRecoveryKitGateBody": "Your imported connection file (\"conn\") contained no encryption key, so S3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.",
+  "@saveCompleteRecoveryKitGateBody": {
+    "description": "Explanation inside the recovery-kit backup gate warning that the imported \"conn\" file lacked an encryption key and uploads remain locked until backed up."
+  },
+  "downloadCompleteRecoveryKitButton": "Download Complete .s3nomi-kit",
+  "@downloadCompleteRecoveryKitButton": {
+    "description": "Action button label to download the complete \"claim\" .s3nomi-kit file containing the newly minted Vault Key."
+  },
+  "showBip39RecoveryWordsButton": "Show 24-Word Recovery Phrase",
+  "@showBip39RecoveryWordsButton": {
+    "description": "Action button label to reveal the 24-word BIP-39 recovery phrase for manual offline backup."
+  },
+  "confirmRecoveryKitSavedCheckbox": "I have saved my complete Recovery Kit or 24-word phrase offline",
+  "@confirmRecoveryKitSavedCheckbox": {
+    "description": "Checkbox label confirming the user has saved their complete Recovery Kit or 24-word phrase offline."
+  },
+  "confirmAndUnlockUploadsButton": "Confirm Backup & Unlock Uploads",
+  "@confirmAndUnlockUploadsButton": {
+    "description": "Primary button label confirming offline backup and unlocking uploads for the newly initialized vault."
+  },
+  "offlineRecoveryUnlockMethodLabel": "Offline Key Source",
+  "@offlineRecoveryUnlockMethodLabel": {
+    "description": "Selector label on the Offline OOB Recovery card choosing how to supply the vault decryption key."
+  },
+  "offlineRecoveryMethodPassphrase": "Master Passphrase",
+  "@offlineRecoveryMethodPassphrase": {
+    "description": "Offline key source option selecting Master Passphrase unlock."
+  },
+  "offlineRecoveryMethodKit": "Recovery Kit (.s3nomi-kit / Token)",
+  "@offlineRecoveryMethodKit": {
+    "description": "Offline key source option selecting a .s3nomi-kit file or token."
+  },
+  "offlineRecoveryMethodBip39": "24-Word BIP-39 Phrase",
+  "@offlineRecoveryMethodBip39": {
+    "description": "Offline key source option selecting a 24-word BIP-39 recovery phrase."
+  },
+  "offlineRecoveryMethodSealedProfile": "Sealed Profile (.s3nomi-profile.v3)",
+  "@offlineRecoveryMethodSealedProfile": {
+    "description": "Offline key source option selecting a sealed .s3nomi-profile.v3 file."
+  },
+  "offlineRecoveryMethodGuardian": "2-of-3 Family Guardian Cards",
+  "@offlineRecoveryMethodGuardian": {
+    "description": "Offline key source option selecting 2-of-3 Family Guardian share cards."
+  },
+  "bip39RecoveryPhraseLabel": "24-Word BIP-39 Recovery Phrase",
+  "@bip39RecoveryPhraseLabel": {
+    "description": "Input field label for entering a 24-word BIP-39 recovery phrase."
+  },
+  "bip39RecoveryPhraseHint": "Enter all 24 lowercase English words separated by spaces",
+  "@bip39RecoveryPhraseHint": {
+    "description": "Input field hint instructing the user to enter 24 lowercase English BIP-39 words separated by spaces."
+  },
+  "pickColdRecoveryKitFileButton": "Select .s3nomi-kit File",
+  "@pickColdRecoveryKitFileButton": {
+    "description": "Button label to open a file picker for selecting a local .s3nomi-kit recovery kit file."
+  },
+  "allowLowEntropyTabletPinSwitchLabel": "Allow Short Dedicated-Tablet PIN (Lower Offline Theft Resistance)",
+  "@allowLowEntropyTabletPinSwitchLabel": {
+    "description": "Toggle switch label opting into a shorter lower-entropy local PIN on a dedicated home tablet."
+  },
+  "webSealedProfileOptInSwitchLabel": "I Accept Browser-Profile Theft Risks — Enable Local Sealed Profile",
+  "@webSealedProfileOptInSwitchLabel": {
+    "description": "Consent switch label on Web acknowledging offline browser-profile copy risks before enabling a sealed local profile."
+  },
+  "postureGuardianSharesSectionTitle": "2-of-3 Family Guardian Cards (.s3nomi-guardian)",
+  "@postureGuardianSharesSectionTitle": {
+    "description": "Subsection heading inside Cold Recovery Kit posture for unlocking with a quorum of Family Guardian share cards."
+  },
+  "pickColdGuardianSharesButton": "Select Guardian Share Files (.s3nomi-guardian)",
+  "@pickColdGuardianSharesButton": {
+    "description": "Button label to select two or more local .s3nomi-guardian or .s3nomi-guardian-kit share files."
+  },
+  "coldGuardianSharesInputLabel": "Guardian Share URIs or Kit JSON",
+  "@coldGuardianSharesInputLabel": {
+    "description": "Text field label for pasting two or more S3NOMI://GUARDIAN/V1 share URIs or guardian kit JSON."
+  },
+  "coldGuardianSharesInputHint": "Paste 2+ S3NOMI://GUARDIAN/V1/... lines",
+  "@coldGuardianSharesInputHint": {
+    "description": "Hint text inside the Cold Recovery posture guardian shares input field."
+  },
+  "unlockWithGuardianSharesButton": "Unlock with Guardian Shares",
+  "@unlockWithGuardianSharesButton": {
+    "description": "Action button label combining a quorum of Guardian shares to unlock the vault in RAM."
   }
 }

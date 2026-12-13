@@ -764,7 +764,8 @@ abstract final class AndroidSafBridge {
     } catch (_) {}
   }
 
-  /// Encrypts and stores a UTF-8 secret using a 256-bit `AndroidKeyStore` AES-GCM master key.
+  /// Legacy Android Keystore storage is permanently disabled (`33.1`); scrubs any legacy
+  /// entry for [account] and throws [UnsupportedError].
   static Future<void> keystoreWrite({
     required String account,
     required String value,
@@ -772,12 +773,13 @@ abstract final class AndroidSafBridge {
       const AndroidKeystoreChannelBridge(channel: channel)
           .writeSecret(account: account, value: value);
 
-  /// Reads and decrypts a secret protected by `AndroidKeyStore` (`null` if absent).
+  /// Legacy Android Keystore reads are disabled (`33.1`); scrubs any legacy entry for
+  /// [account] and always returns `null`.
   static Future<String?> keystoreRead({required String account}) =>
       const AndroidKeystoreChannelBridge(channel: channel)
           .readSecret(account: account);
 
-  /// Removes an encrypted secret entry from Android's keystore-backed store.
+  /// Removes any legacy encrypted secret entry from Android's keystore-backed store.
   static Future<bool> keystoreDelete({required String account}) =>
       const AndroidKeystoreChannelBridge(channel: channel)
           .deleteSecret(account: account);

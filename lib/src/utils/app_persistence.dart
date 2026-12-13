@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -11,10 +12,11 @@ import 'keychain_bridge.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart' show isRustFfiReady;
 
-/// Abstract key-value store for **non-sensitive** UI & connection profile preferences.
+/// Abstract key-value store for **non-sensitive** UI & connection profile preferences
+/// (plus explicit opt-in AEAD-sealed `.s3nomi-profile.v3` ciphertext on Web).
 ///
-/// Secrets (`access_key`, `secret_key`, `passphrase`, `derived_key`) MUST NEVER be
-/// passed to [PreferencesBackend].
+/// Cleartext secrets (`access_key`, `secret_key`, `passphrase`, `derived_key`) MUST NEVER
+/// be passed to [PreferencesBackend].
 abstract interface class PreferencesBackend {
   Future<String?> getString(String key);
   Future<void> setString(String key, String value);
@@ -24,7 +26,7 @@ abstract interface class PreferencesBackend {
 }
 
 /// In-memory [PreferencesBackend] used for isolated tests or when `SharedPreferences`
-/// platform channels are unregistered in legacy widget tests.
+/// platform channels are unregistered in headless widget tests.
 class InMemoryPreferencesBackend implements PreferencesBackend {
   final Map<String, Object> _entries = <String, Object>{};
 
@@ -127,23 +129,35 @@ class SharedPreferencesBackend implements PreferencesBackend {
   }
 }
 
-/// Abstract OS keychain backend for opt-in secret storage (`Keychain` on macOS/iOS,
-/// `AndroidKeyStore` on Android, `libsecret` on Linux, `Credential Locker` on Windows;
-/// strictly unsupported on Web so secrets never touch `localStorage`).
+/// Abstract wipe-only legacy OS Keychain backend (`33.1`).
+///
+/// Secret storage (`isSupported`) is disabled across all platforms; [deleteSecret]
+/// scrubs any legacy pre-`33.1` entries when [isScrubberSupported] is `true`.
 abstract interface class KeychainBackend {
   bool get isSupported;
+  bool get isScrubberSupported;
   Future<void> writeSecret(String account, String value);
   Future<String?> readSecret(String account);
   Future<bool> deleteSecret(String account);
 }
 
-/// Test-only in-memory [KeychainBackend] for deterministic unit & widget tests.
+/// Test-only in-memory [KeychainBackend] for deterministic unit & widget tests (`33.1`).
 class InMemoryKeychainBackend implements KeychainBackend {
   @override
   final bool isSupported;
+  @override
+  final bool isScrubberSupported;
   final Map<String, String> _secrets = <String, String>{};
 
-  InMemoryKeychainBackend({this.isSupported = true});
+  InMemoryKeychainBackend({
+    this.isSupported = false,
+    bool? isScrubberSupported,
+    Map<String, String>? initialLegacySecrets,
+  }) : isScrubberSupported = isScrubberSupported ?? true {
+    if (initialLegacySecrets != null && initialLegacySecrets.isNotEmpty) {
+      _secrets.addAll(initialLegacySecrets);
+    }
+  }
 
   @visibleForTesting
   Map<String, String> get debugSecrets =>
@@ -152,7 +166,7 @@ class InMemoryKeychainBackend implements KeychainBackend {
   @override
   Future<void> writeSecret(String account, String value) async {
     if (!isSupported) {
-      throw UnsupportedError('Keychain backend is marked unsupported');
+      throw UnsupportedError('OS Keychain secret storage is disabled (33.1)');
     }
     _secrets[account] = value;
   }
@@ -165,12 +179,12 @@ class InMemoryKeychainBackend implements KeychainBackend {
 
   @override
   Future<bool> deleteSecret(String account) async {
-    if (!isSupported) return false;
+    if (!isSupported && !isScrubberSupported) return false;
     return _secrets.remove(account) != null;
   }
 }
 
-/// Production OS Keychain dispatcher across macOS, iOS, Android, Linux, Windows, and Web.
+/// Production wipe-only OS Keychain scrubber across macOS, iOS, Android, Linux, Windows, and Web (`33.1`).
 class PlatformOsKeychainBackend implements KeychainBackend {
   final NativeKeychainBridge androidBridge;
   final NativeKeychainBridge appleBridge;
@@ -183,18 +197,21 @@ class PlatformOsKeychainBackend implements KeychainBackend {
   });
 
   @override
-  bool get isSupported {
+  bool get isSupported => false;
+
+  @override
+  bool get isScrubberSupported {
     if (kIsWeb) return false;
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
-        return androidBridge.isSupported;
+        return androidBridge.isScrubberSupported;
       case TargetPlatform.iOS:
       case TargetPlatform.macOS:
-        return appleBridge.isSupported;
+        return appleBridge.isScrubberSupported;
       case TargetPlatform.linux:
       case TargetPlatform.windows:
         try {
-          return desktopBridge.isSupported;
+          return desktopBridge.isScrubberSupported;
         } catch (_) {
           return false;
         }
@@ -287,6 +304,11 @@ class PersistedPreferenceSnapshot {
   final bool privacyProxyRead;
   final bool rememberCredentials;
   final bool rememberVaultKey;
+  final VaultUnlockPosture vaultUnlockPosture;
+  final int? maxSeenSecurityEpoch;
+  final bool securityEpochDowngradeDetected;
+  final bool webSealedProfileConsent;
+  final bool hasWebSealedProfile;
   final String? vaultEpochStateJson;
   final BigInt? persistedUpdaterMaxSeenSeq;
 
@@ -302,59 +324,22 @@ class PersistedPreferenceSnapshot {
     required this.fastMode,
     this.allowEnterpriseOsRoots = false,
     this.privacyProxyRead = false,
-    required this.rememberCredentials,
-    required this.rememberVaultKey,
+    this.rememberCredentials = false,
+    this.rememberVaultKey = false,
+    this.vaultUnlockPosture = VaultUnlockPosture.ephemeralRamOnly,
+    this.maxSeenSecurityEpoch,
+    this.securityEpochDowngradeDetected = false,
+    this.webSealedProfileConsent = false,
+    this.hasWebSealedProfile = false,
     this.vaultEpochStateJson,
     this.persistedUpdaterMaxSeenSeq,
   });
 }
 
-class KeychainHydrationResult {
-  final PersistedPreferenceSnapshot snapshot;
-  final String accessKey;
-  final String secretKey;
-  final String? vaultKeyHex;
-  final bool importedVaultKey;
-  final bool timedOut;
-  final bool hadError;
-  final bool invalidatedCredentials;
-  final bool invalidatedVaultKey;
-
-  const KeychainHydrationResult({
-    required this.snapshot,
-    this.accessKey = '',
-    this.secretKey = '',
-    this.vaultKeyHex,
-    this.importedVaultKey = false,
-    this.timedOut = false,
-    this.hadError = false,
-    this.invalidatedCredentials = false,
-    this.invalidatedVaultKey = false,
-  });
-
-  bool get hasCredentials => accessKey.isNotEmpty && secretKey.isNotEmpty;
-}
-
-class KeychainHydrationEvent {
-  final S3NomiSession session;
-  final KeychainHydrationResult result;
-  final int generation;
-  final int hydrationSequence;
-  final int startCredentialsInvalidationEpoch;
-  final int startVaultKeyInvalidationEpoch;
-
-  const KeychainHydrationEvent({
-    required this.session,
-    required this.result,
-    required this.generation,
-    this.hydrationSequence = 0,
-    this.startCredentialsInvalidationEpoch = 0,
-    this.startVaultKeyInvalidationEpoch = 0,
-  });
-}
-
-/// Manages persistence of non-sensitive connection/UI preferences (`SharedPreferences`)
-/// and explicit opt-in OS Keychain secrets (`29.4`).
+/// Manages persistence of non-sensitive connection/UI preferences (`SharedPreferences`),
+/// local vault unlock posture, monotonic `SECURITY_EPOCH` anti-downgrade floors,
+/// explicit opt-in Web `.s3nomi-profile.v3` AEAD blobs, and wipe-only scrubbing of
+/// legacy pre-`33.1` OS Keychain entries.
 class AppPersistenceService {
   static const String prefKeyEndpoint = 's3nomi.pref.endpoint';
   static const String prefKeyTenant = 's3nomi.pref.tenant';
@@ -372,6 +357,16 @@ class AppPersistenceService {
       's3nomi.pref.remember_credentials';
   static const String prefKeyRememberVaultKey =
       's3nomi.pref.remember_vault_key';
+  static const String prefKeyVaultUnlockPosture =
+      's3nomi.pref.vault_unlock_posture';
+  static const String prefKeyMaxSeenSecurityEpoch =
+      's3nomi.pref.max_seen_security_epoch';
+  static const String prefKeySecurityEpochDowngradeDetected =
+      's3nomi.pref.security_epoch_downgrade_detected';
+  static const String prefKeyWebOptInSealedProfileB64 =
+      's3nomi.web.opt_in_sealed_profile_b64';
+  static const String prefKeyWebSealedProfileConsent =
+      's3nomi.web.sealed_profile_consent';
   static const String prefKeyCustomOobBootstrapSeeds =
       's3nomi.pref.custom_oob_bootstrap_seeds';
   static const String prefKeyVaultEpochState = 's3nomi_vault_epoch_state_v1';
@@ -381,6 +376,14 @@ class AppPersistenceService {
   static const String keychainAccountS3Credentials = 's3_credentials_v1';
   static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
   static const Duration defaultKeychainHydrationTimeout = Duration(seconds: 4);
+  static const List<int> sealedProfileMagic = <int>[
+    0x53,
+    0x33,
+    0x50,
+    0x46,
+    0x03,
+  ];
+  static const int _minSealedProfileEnvelopeBytes = 58;
 
   static AppPersistenceService _defaultInstance = AppPersistenceService();
   static AppPersistenceService? _debugOverride;
@@ -401,37 +404,26 @@ class AppPersistenceService {
   final PreferencesBackend _prefs;
   final KeychainBackend _keychain;
   final bool _forceWebMode;
-  final ValueNotifier<bool> _isHydratingKeychainNotifier = ValueNotifier<bool>(
-    false,
-  );
-  final ValueNotifier<KeychainHydrationEvent?> _hydrationEventNotifier =
-      ValueNotifier<KeychainHydrationEvent?>(null);
-  int _activeHydrationCount = 0;
-  int _hydrationGeneration = 0;
-  int _nextHydrationSequence = 0;
-  int _credentialsInvalidationEpoch = 0;
-  int _vaultKeyInvalidationEpoch = 0;
-  final Expando<int> _sessionCredentialsInvalidationEpochs = Expando<int>(
-    's3nomiCredentialsInvalidationEpoch',
-  );
-  final Expando<int> _sessionVaultKeyInvalidationEpochs = Expando<int>(
-    's3nomiVaultKeyInvalidationEpoch',
-  );
-  Future<void>? _pendingRememberPrefsWrite;
+  final ValueNotifier<bool> _isScrubbingLegacyKeychainNotifier =
+      ValueNotifier<bool>(false);
+  int _activeScrubCount = 0;
+  Future<void>? _pendingLegacyPrefsWrite;
   Future<void>? _pendingVaultEpochWrite;
   Future<void>? _pendingUpdaterSeqWrite;
-  bool? _knownRememberCredentials;
-  bool? _knownRememberVaultKey;
-  int _rememberPrefsEpoch = 0;
+  Future<void>? _pendingSecurityEpochWrite;
 
+  ValueListenable<bool> get isScrubbingLegacyKeychainListenable =>
+      _isScrubbingLegacyKeychainNotifier;
+  bool get isScrubbingLegacyKeychain =>
+      _isScrubbingLegacyKeychainNotifier.value;
+
+  /// Legacy alias kept so existing UI progress banners bind uniformly while
+  /// scrubbing pre-`33.1` OS Keychain entries (`33.1`).
   ValueListenable<bool> get isHydratingKeychainListenable =>
-      _isHydratingKeychainNotifier;
-  bool get isHydratingKeychain => _isHydratingKeychainNotifier.value;
-  ValueListenable<KeychainHydrationEvent?> get hydrationEventListenable =>
-      _hydrationEventNotifier;
-  int get currentHydrationSequence => _nextHydrationSequence;
-  int get credentialsInvalidationEpoch => _credentialsInvalidationEpoch;
-  int get vaultKeyInvalidationEpoch => _vaultKeyInvalidationEpoch;
+      _isScrubbingLegacyKeychainNotifier;
+  bool get isHydratingKeychain => _isScrubbingLegacyKeychainNotifier.value;
+
+  bool get isWebEnvironment => _forceWebMode || kIsWeb;
 
   Future<void> _enqueueVaultEpochWrite(Future<void> Function() writeFn) {
     final prior = _pendingVaultEpochWrite;
@@ -479,8 +471,8 @@ class AppPersistenceService {
     return next;
   }
 
-  Future<void> _enqueueRememberPrefsWrite(Future<void> Function() writeFn) {
-    final prior = _pendingRememberPrefsWrite;
+  Future<void> _enqueueLegacyPrefsWrite(Future<void> Function() writeFn) {
+    final prior = _pendingLegacyPrefsWrite;
     late final Future<void> next;
     Future<void> runWrite() async {
       if (prior != null) {
@@ -491,14 +483,37 @@ class AppPersistenceService {
       try {
         await writeFn();
       } finally {
-        if (identical(_pendingRememberPrefsWrite, next)) {
-          _pendingRememberPrefsWrite = null;
+        if (identical(_pendingLegacyPrefsWrite, next)) {
+          _pendingLegacyPrefsWrite = null;
         }
       }
     }
 
     next = runWrite();
-    _pendingRememberPrefsWrite = next;
+    _pendingLegacyPrefsWrite = next;
+    return next;
+  }
+
+  Future<void> _enqueueSecurityEpochWrite(Future<void> Function() writeFn) {
+    final prior = _pendingSecurityEpochWrite;
+    late final Future<void> next;
+    Future<void> runWrite() async {
+      if (prior != null) {
+        try {
+          await prior;
+        } catch (_) {}
+      }
+      try {
+        await writeFn();
+      } finally {
+        if (identical(_pendingSecurityEpochWrite, next)) {
+          _pendingSecurityEpochWrite = null;
+        }
+      }
+    }
+
+    next = runWrite();
+    _pendingSecurityEpochWrite = next;
     return next;
   }
 
@@ -510,14 +525,13 @@ class AppPersistenceService {
        _keychain = keychain ?? const PlatformOsKeychainBackend(),
        _forceWebMode = forceWebMode ?? kIsWeb;
 
-  bool isOsKeychainSupported() {
-    if (_forceWebMode) return false;
-    return _keychain.isSupported;
-  }
+  /// OS Keychain secret storage is permanently disabled in `33.1`.
+  bool isOsKeychainSupported() => false;
 
-  static String _normalizeEndpointKey(String endpoint) {
-    return endpoint.trim().replaceAll(RegExp(r'/+$'), '');
-  }
+  /// Returns `true` when the platform provides a wipe-only scrubber for legacy
+  /// pre-`33.1` OS Keychain / Keystore entries.
+  bool isLegacyKeychainScrubberSupported() =>
+      !_forceWebMode && _keychain.isScrubberSupported;
 
   static String _sanitizePersistedEndpoint(String? raw) {
     final fallback = ConnectionConfig.defaultConfig().endpoint;
@@ -570,25 +584,35 @@ class AppPersistenceService {
     return fallback;
   }
 
+  static bool _hasValidSealedProfileHeader(Uint8List bytes) {
+    if (bytes.length < _minSealedProfileEnvelopeBytes) {
+      return false;
+    }
+    for (var i = 0; i < sealedProfileMagic.length; i++) {
+      if (bytes[i] != sealedProfileMagic[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _awaitPendingPreferenceWrites() async {
+    for (final pending in <Future<void>?>[
+      _pendingLegacyPrefsWrite,
+      _pendingVaultEpochWrite,
+      _pendingUpdaterSeqWrite,
+      _pendingSecurityEpochWrite,
+    ]) {
+      if (pending != null) {
+        try {
+          await pending;
+        } catch (_) {}
+      }
+    }
+  }
+
   Future<PersistedPreferenceSnapshot> loadSnapshot() async {
-    final pendingWrite = _pendingRememberPrefsWrite;
-    if (pendingWrite != null) {
-      try {
-        await pendingWrite;
-      } catch (_) {}
-    }
-    final pendingEpochWrite = _pendingVaultEpochWrite;
-    if (pendingEpochWrite != null) {
-      try {
-        await pendingEpochWrite;
-      } catch (_) {}
-    }
-    final pendingUpdaterSeqWrite = _pendingUpdaterSeqWrite;
-    if (pendingUpdaterSeqWrite != null) {
-      try {
-        await pendingUpdaterSeqWrite;
-      } catch (_) {}
-    }
+    await _awaitPendingPreferenceWrites();
     final endpoint = _sanitizePersistedEndpoint(
       await _prefs.getString(prefKeyEndpoint),
     );
@@ -628,6 +652,27 @@ class AppPersistenceService {
         await _prefs.getBool(prefKeyAllowEnterpriseOsRoots) ?? false;
     final privacyProxyRead =
         await _prefs.getBool(prefKeyPrivacyProxyRead) ?? false;
+    final vaultUnlockPosture = _parseEnumByName(
+      VaultUnlockPosture.values,
+      await _prefs.getString(prefKeyVaultUnlockPosture),
+      VaultUnlockPosture.ephemeralRamOnly,
+    );
+    final rawSecurityEpoch = await _prefs.getString(
+      prefKeyMaxSeenSecurityEpoch,
+    );
+    final parsedSecurityEpoch = rawSecurityEpoch == null
+        ? null
+        : int.tryParse(rawSecurityEpoch.trim());
+    final maxSeenSecurityEpoch =
+        (parsedSecurityEpoch != null && parsedSecurityEpoch > 0)
+        ? parsedSecurityEpoch
+        : null;
+    final securityEpochDowngradeDetected =
+        await _prefs.getBool(prefKeySecurityEpochDowngradeDetected) ?? false;
+    final webSealedProfileConsent =
+        await _prefs.getBool(prefKeyWebSealedProfileConsent) ?? false;
+    final hasWebSealedProfile = await hasWebOptInSealedProfile();
+
     final vaultEpochStateJson = await _prefs.getString(prefKeyVaultEpochState);
     final rawUpdaterSeq = await _prefs.getString(prefKeyUpdaterMaxSeenSeq);
     final parsedUpdaterSeq = rawUpdaterSeq == null
@@ -637,20 +682,6 @@ class AppPersistenceService {
         (parsedUpdaterSeq != null && parsedUpdaterSeq >= BigInt.zero)
         ? parsedUpdaterSeq
         : null;
-
-    final keychainSupported = isOsKeychainSupported();
-    final readEpoch = _rememberPrefsEpoch;
-    final rememberCreds =
-        keychainSupported &&
-        (await _prefs.getBool(prefKeyRememberCredentials) ?? false);
-    final rememberVault =
-        keychainSupported &&
-        rememberCreds &&
-        (await _prefs.getBool(prefKeyRememberVaultKey) ?? false);
-    if (_rememberPrefsEpoch == readEpoch) {
-      _knownRememberCredentials = rememberCreds;
-      _knownRememberVaultKey = rememberVault;
-    }
 
     return PersistedPreferenceSnapshot(
       endpoint: endpoint,
@@ -664,8 +695,13 @@ class AppPersistenceService {
       fastMode: fastMode,
       allowEnterpriseOsRoots: allowEnterpriseOsRoots,
       privacyProxyRead: privacyProxyRead,
-      rememberCredentials: rememberCreds,
-      rememberVaultKey: rememberVault,
+      rememberCredentials: false,
+      rememberVaultKey: false,
+      vaultUnlockPosture: vaultUnlockPosture,
+      maxSeenSecurityEpoch: maxSeenSecurityEpoch,
+      securityEpochDowngradeDetected: securityEpochDowngradeDetected,
+      webSealedProfileConsent: webSealedProfileConsent,
+      hasWebSealedProfile: hasWebSealedProfile,
       vaultEpochStateJson: vaultEpochStateJson,
       persistedUpdaterMaxSeenSeq: persistedUpdaterMaxSeenSeq,
     );
@@ -686,6 +722,11 @@ class AppPersistenceService {
     session.setFastMode(enabled: snap.fastMode);
     session.setAllowEnterpriseOsRoots(allow: snap.allowEnterpriseOsRoots);
     session.setPrivacyProxyRead(enabled: snap.privacyProxyRead);
+    try {
+      session.setUnlockPosture(posture: snap.vaultUnlockPosture);
+    } on NoSuchMethodError {
+      // Minimal test session mocks may not implement 33.1 posture methods.
+    }
     session.updateConfig(
       config: ConnectionConfig(
         endpoint: snap.endpoint,
@@ -696,16 +737,16 @@ class AppPersistenceService {
         passphrase: '',
       ),
     );
-    // Restored profile remains unverified/inactive until the user clicks Connect (`29.30`).
+    // Restored profile remains unverified/inactive until the user unlocks or connects (`29.30`).
     session.setGatewaySessionActive(active: false);
   }
 
-  /// Restores non-sensitive UI & connection profile preferences from `SharedPreferences`
-  /// into [session] without invoking any OS Keychain / D-Bus calls (`31.11`).
+  /// Restores non-sensitive UI, vault posture, anti-downgrade epoch, and connection
+  /// profile preferences from `SharedPreferences` into [session] (`31.11`, `33.1`).
   Future<PersistedPreferenceSnapshot> restorePreferencesIntoSession(
     S3NomiSession session,
   ) async {
-    final snap = await loadSnapshot();
+    var snap = await loadSnapshot();
     applyPreferencesSnapshotToSession(session, snap);
     final rawSeeds = await _prefs.getString(prefKeyCustomOobBootstrapSeeds);
     if (rawSeeds != null && rawSeeds.trim().isNotEmpty && !session.isDisposed) {
@@ -748,7 +789,155 @@ class AppPersistenceService {
         );
       }
     }
+
+    if (!session.isDisposed && isRustFfiReady) {
+      final compiledEpoch = getCompiledSecurityEpoch();
+      final persistedEpoch = snap.maxSeenSecurityEpoch ?? 0;
+      if (persistedEpoch > compiledEpoch) {
+        await setSecurityEpochDowngradeDetected(true);
+        snap = await loadSnapshot();
+      }
+    }
     return snap;
+  }
+
+  /// Monotonically updates and returns the persisted `.s3nomi-profile.v3`
+  /// `SECURITY_EPOCH` floor (`max(persisted, compiledEpoch)`).
+  Future<int> updateMaxSeenSecurityEpoch({int? epochOverride}) {
+    final int? candidate;
+    if (epochOverride != null) {
+      candidate = epochOverride;
+    } else if (isRustFfiReady) {
+      candidate = getCompiledSecurityEpoch();
+    } else {
+      candidate = null;
+    }
+    if (candidate == null || candidate <= 0) {
+      return Future<int>.value(0);
+    }
+    final int targetEpoch = candidate;
+    late final Future<int> op;
+    op =
+        _enqueueSecurityEpochWrite(() async {
+          final existingRaw = await _prefs.getString(
+            prefKeyMaxSeenSecurityEpoch,
+          );
+          final existing = existingRaw == null
+              ? null
+              : int.tryParse(existingRaw.trim());
+          final monotonic = (existing != null && existing > targetEpoch)
+              ? existing
+              : targetEpoch;
+          await _prefs.setString(
+            prefKeyMaxSeenSecurityEpoch,
+            monotonic.toString(),
+          );
+        }).then((_) async {
+          final raw = await _prefs.getString(prefKeyMaxSeenSecurityEpoch);
+          return int.tryParse((raw ?? '').trim()) ?? targetEpoch;
+        });
+    return op;
+  }
+
+  /// Returns the persisted `minAllowedSecurityEpoch` floor for unsealing
+  /// `.s3nomi-profile.v3` without prematurely bumping to
+  /// `COMPILED_SECURITY_EPOCH` before transparent epoch migration completes.
+  Future<int?> getPersistedMinAllowedUnlockEpoch() async {
+    await _awaitPendingPreferenceWrites();
+    final raw = await _prefs.getString(prefKeyMaxSeenSecurityEpoch);
+    final persisted = raw == null ? 0 : (int.tryParse(raw.trim()) ?? 0);
+    return persisted > 0 ? persisted : null;
+  }
+
+  /// Returns the effective `minSecurityEpoch` floor for sealing
+  /// `.s3nomi-profile.v3` (`max(persistedMaxEpoch, compiledEpoch)`).
+  Future<int?> getEffectiveMinSecurityEpoch() async {
+    final persisted = await getPersistedMinAllowedUnlockEpoch() ?? 0;
+    final compiled = isRustFfiReady ? getCompiledSecurityEpoch() : 0;
+    final effective = math.max(persisted, compiled);
+    return effective > 0 ? effective : null;
+  }
+
+  Future<void> setSecurityEpochDowngradeDetected(bool detected) {
+    return _enqueueSecurityEpochWrite(() async {
+      await _prefs.setBool(prefKeySecurityEpochDowngradeDetected, detected);
+    });
+  }
+
+  Future<void> persistVaultUnlockPosture(VaultUnlockPosture posture) async {
+    await _prefs.setString(prefKeyVaultUnlockPosture, posture.name);
+  }
+
+  Future<void> setWebSealedProfileConsent(bool consented) async {
+    await _prefs.setBool(prefKeyWebSealedProfileConsent, consented);
+    if (!consented) {
+      await _prefs.remove(prefKeyWebOptInSealedProfileB64);
+    }
+  }
+
+  /// Stores strictly AEAD-sealed `.s3nomi-profile.v3` (`S3PF\x03`) ciphertext on Web
+  /// when the user has explicitly opted in (`33.1`). Never accepts cleartext payloads.
+  Future<void> saveWebOptInSealedProfileBytes(Uint8List profileBytes) async {
+    final consented =
+        await _prefs.getBool(prefKeyWebSealedProfileConsent) ?? false;
+    if (!consented) {
+      throw StateError(
+        'Explicit user opt-in consent is required before saving a sealed profile in browser storage',
+      );
+    }
+    if (!_hasValidSealedProfileHeader(profileBytes)) {
+      throw ArgumentError(
+        'Refusing to store non-S3PFv3 or truncated profile payload in browser storage',
+      );
+    }
+    await _prefs.setString(
+      prefKeyWebOptInSealedProfileB64,
+      base64Encode(profileBytes),
+    );
+  }
+
+  Future<Uint8List?> loadWebOptInSealedProfileBytes() async {
+    final consented =
+        await _prefs.getBool(prefKeyWebSealedProfileConsent) ?? false;
+    if (!consented) return null;
+    final raw = await _prefs.getString(prefKeyWebOptInSealedProfileB64);
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = Uint8List.fromList(base64Decode(raw.trim()));
+      if (!_hasValidSealedProfileHeader(decoded)) {
+        decoded.fillRange(0, decoded.length, 0);
+        return null;
+      }
+      return decoded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> hasWebOptInSealedProfile() async {
+    final bytes = await loadWebOptInSealedProfileBytes();
+    if (bytes == null) return false;
+    bytes.fillRange(0, bytes.length, 0);
+    return true;
+  }
+
+  /// Deletes any Web opt-in sealed profile ciphertext and native `.s3nomi-profile.v3`
+  /// file on disk (`33.1`).
+  Future<bool> wipeSealedLocalProfile({String? customPath}) async {
+    final hadWeb = await hasWebOptInSealedProfile();
+    await _prefs.remove(prefKeyWebOptInSealedProfileB64);
+    await _prefs.setBool(prefKeyWebSealedProfileConsent, false);
+    var deletedNative = false;
+    if (!isWebEnvironment && isRustFfiReady) {
+      try {
+        deletedNative = await deleteNativeSealedProfile(customPath: customPath);
+      } catch (e) {
+        debugPrint(
+          'AppPersistenceService.wipeSealedLocalProfile native delete warning: $e',
+        );
+      }
+    }
+    return hadWeb || deletedNative;
   }
 
   /// Monotonically persists the highest verified release `monotonic_seq` floor
@@ -824,299 +1013,71 @@ class AppPersistenceService {
     }
   }
 
-  /// Asynchronously hydrates opt-in OS Keychain credentials and derived vault key
-  /// into [session] under a bounded [timeout], notifying listeners cleanly on completion
-  /// or timeout without blocking `runApp()` (`31.11`).
-  Future<KeychainHydrationResult> hydrateKeychainSecretsIntoSession(
-    S3NomiSession session, {
-    PersistedPreferenceSnapshot? snapshot,
+  /// Non-blocking wipe-only scrubber removing legacy pre-`33.1` secrets
+  /// (`s3_credentials_v1` and `vault_derived_key_v1`) from the OS Keychain / Keystore
+  /// and resetting legacy remember-toggle preferences (`33.1`).
+  ///
+  /// Never reads or imports any secrets into [S3NomiSession].
+  Future<int> scrubLegacyKeychainSecrets({
     Duration timeout = defaultKeychainHydrationTimeout,
   }) async {
-    final hydrationSequence = ++_nextHydrationSequence;
-    final startCredsEpoch = _credentialsInvalidationEpoch;
-    final startVaultEpoch = _vaultKeyInvalidationEpoch;
-    final startSessionCredsEpoch =
-        _sessionCredentialsInvalidationEpochs[session] ?? 0;
-    final startSessionVaultEpoch =
-        _sessionVaultKeyInvalidationEpochs[session] ?? 0;
-
-    bool isCredentialsInvalidated() =>
-        _credentialsInvalidationEpoch != startCredsEpoch ||
-        (_sessionCredentialsInvalidationEpochs[session] ?? 0) !=
-            startSessionCredsEpoch;
-
-    bool isVaultKeyInvalidated() =>
-        isCredentialsInvalidated() ||
-        _vaultKeyInvalidationEpoch != startVaultEpoch ||
-        (_sessionVaultKeyInvalidationEpochs[session] ?? 0) !=
-            startSessionVaultEpoch;
-
-    var snap = snapshot ?? await loadSnapshot();
-    if (snapshot != null) {
-      final keychainOk = isOsKeychainSupported();
-      final effectiveCreds =
-          keychainOk &&
-          !isCredentialsInvalidated() &&
-          (_knownRememberCredentials ?? snap.rememberCredentials);
-      final effectiveVault =
-          effectiveCreds &&
-          !isVaultKeyInvalidated() &&
-          (_knownRememberVaultKey ?? snap.rememberVaultKey);
-      if (effectiveCreds != snap.rememberCredentials ||
-          effectiveVault != snap.rememberVaultKey) {
-        snap = PersistedPreferenceSnapshot(
-          endpoint: snap.endpoint,
-          tenant: snap.tenant,
-          bucket: snap.bucket,
-          designSystem: snap.designSystem,
-          themeMode: snap.themeMode,
-          colorPreset: snap.colorPreset,
-          screenLayoutPref: snap.screenLayoutPref,
-          languagePreference: snap.languagePreference,
-          fastMode: snap.fastMode,
-          allowEnterpriseOsRoots: snap.allowEnterpriseOsRoots,
-          privacyProxyRead: snap.privacyProxyRead,
-          rememberCredentials: effectiveCreds,
-          rememberVaultKey: effectiveVault,
-          vaultEpochStateJson: snap.vaultEpochStateJson,
-          persistedUpdaterMaxSeenSeq: snap.persistedUpdaterMaxSeenSeq,
-        );
-      }
+    final scrubberSupported = isLegacyKeychainScrubberSupported();
+    if (scrubberSupported) {
+      _activeScrubCount++;
+      _isScrubbingLegacyKeychainNotifier.value = true;
     }
-
-    if (session.isDisposed ||
-        !isOsKeychainSupported() ||
-        !snap.rememberCredentials ||
-        isCredentialsInvalidated()) {
-      return KeychainHydrationResult(
-        snapshot: snap,
-        invalidatedCredentials: isCredentialsInvalidated(),
-        invalidatedVaultKey: isVaultKeyInvalidated(),
-      );
-    }
-
-    _activeHydrationCount++;
-    _isHydratingKeychainNotifier.value = true;
-
-    var restoredAccessKey = '';
-    var restoredSecretKey = '';
-    String? restoredVaultKeyHex;
-    var importedVaultKey = false;
-    var timedOut = false;
-    var hadError = false;
-    final sw = Stopwatch()..start();
-
-    Future<String?> readBounded(String account) {
-      final remaining = timeout - sw.elapsed;
-      if (remaining <= Duration.zero) {
-        return Future<String?>.error(
-          TimeoutException('OS Keychain lookup timed out', timeout),
-        );
-      }
-      return _keychain.readSecret(account).timeout(remaining);
-    }
-
-    Future<void> deleteBestEffort(String account) async {
-      final remaining = timeout - sw.elapsed;
-      if (remaining <= Duration.zero) return;
-      try {
-        await _keychain.deleteSecret(account).timeout(remaining);
-      } catch (_) {}
-    }
-
+    var scrubbed = 0;
     try {
-      final rawCreds = await readBounded(keychainAccountS3Credentials);
-      if (!isCredentialsInvalidated() &&
-          rawCreds != null &&
-          rawCreds.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(rawCreds);
-          if (decoded is Map) {
-            final savedEndpoint = _normalizeEndpointKey(
-              '${decoded['endpoint'] ?? ''}',
-            );
-            final ak = '${decoded['accessKey'] ?? ''}'.trim();
-            final sk = '${decoded['secretKey'] ?? ''}'.trim();
-            if (isEndpointSecure(endpoint: savedEndpoint) &&
-                savedEndpoint == _normalizeEndpointKey(snap.endpoint) &&
-                ak.isNotEmpty &&
-                sk.isNotEmpty) {
-              restoredAccessKey = ak;
-              restoredSecretKey = sk;
-            } else if (!isEndpointSecure(endpoint: savedEndpoint)) {
-              await deleteBestEffort(keychainAccountS3Credentials);
-              await deleteBestEffort(keychainAccountVaultDerivedKey);
-            }
-          }
-        } catch (_) {
-          await deleteBestEffort(keychainAccountS3Credentials);
-        }
+      await _enqueueLegacyPrefsWrite(() async {
+        await _prefs.setBool(prefKeyRememberCredentials, false);
+        await _prefs.setBool(prefKeyRememberVaultKey, false);
+      });
+      if (!scrubberSupported) {
+        return 0;
       }
 
-      if (snap.rememberVaultKey &&
-          !isVaultKeyInvalidated() &&
-          restoredAccessKey.isNotEmpty &&
-          restoredSecretKey.isNotEmpty &&
-          snap.tenant.isNotEmpty) {
+      final sw = Stopwatch()..start();
+
+      Future<bool> deleteBounded(String account) async {
+        final remaining = timeout - sw.elapsed;
+        if (remaining <= Duration.zero) {
+          return false;
+        }
         try {
-          final rawVault = await readBounded(keychainAccountVaultDerivedKey);
-          if (!isVaultKeyInvalidated() &&
-              rawVault != null &&
-              rawVault.isNotEmpty) {
-            try {
-              final decoded = jsonDecode(rawVault);
-              if (decoded is Map) {
-                final savedEndpoint = _normalizeEndpointKey(
-                  '${decoded['endpoint'] ?? ''}',
-                );
-                final savedTenant = '${decoded['tenant'] ?? ''}'.trim();
-                final keyHex = '${decoded['derivedKeyHex'] ?? ''}'.trim();
-                if (savedEndpoint == _normalizeEndpointKey(snap.endpoint) &&
-                    savedTenant == snap.tenant &&
-                    keyHex.length == 64) {
-                  restoredVaultKeyHex = keyHex;
-                } else {
-                  await deleteBestEffort(keychainAccountVaultDerivedKey);
-                }
-              }
-            } catch (_) {
-              await deleteBestEffort(keychainAccountVaultDerivedKey);
-            }
-          }
-        } on TimeoutException {
-          timedOut = true;
+          return await _keychain.deleteSecret(account).timeout(remaining);
         } catch (e) {
-          hadError = true;
           debugPrint(
-            'AppPersistenceService.hydrateKeychainSecretsIntoSession vault key error: $e',
+            'AppPersistenceService.scrubLegacyKeychainSecrets($account) error: $e',
           );
+          return false;
         }
       }
-    } on TimeoutException {
-      timedOut = true;
-    } catch (e) {
-      hadError = true;
-      debugPrint(
-        'AppPersistenceService.hydrateKeychainSecretsIntoSession error: $e',
-      );
+
+      if (await deleteBounded(keychainAccountS3Credentials)) {
+        scrubbed++;
+      }
+      if (await deleteBounded(keychainAccountVaultDerivedKey)) {
+        scrubbed++;
+      }
     } finally {
-      if (isCredentialsInvalidated()) {
-        restoredAccessKey = '';
-        restoredSecretKey = '';
-      }
-      if (isVaultKeyInvalidated()) {
-        restoredVaultKeyHex = null;
-      }
-
-      if (!isCredentialsInvalidated() &&
-          !session.isDisposed &&
-          !session.isGatewaySessionActive() &&
-          restoredAccessKey.isNotEmpty &&
-          restoredSecretKey.isNotEmpty) {
-        final curCfg = session.getConfig();
-        final sameEndpoint =
-            _normalizeEndpointKey(curCfg.endpoint) ==
-            _normalizeEndpointKey(snap.endpoint);
-        final sameTenant = curCfg.tenant.trim() == snap.tenant;
-        if (sameEndpoint &&
-            sameTenant &&
-            curCfg.accessKey.trim().isEmpty &&
-            curCfg.secretKey.trim().isEmpty) {
-          session.updateConfig(
-            config: ConnectionConfig(
-              endpoint: curCfg.endpoint,
-              tenant: curCfg.tenant,
-              bucket: curCfg.bucket,
-              accessKey: restoredAccessKey,
-              secretKey: restoredSecretKey,
-              passphrase: curCfg.passphrase,
-            ),
-          );
-          if (!isVaultKeyInvalidated() &&
-              restoredVaultKeyHex != null &&
-              curCfg.passphrase.trim().isEmpty &&
-              !session.hasVaultKey()) {
-            session.importVaultKeyHex(hexKey: restoredVaultKeyHex);
-            importedVaultKey = true;
-          }
-          session.setGatewaySessionActive(active: false);
+      if (scrubberSupported) {
+        if (_activeScrubCount > 0) {
+          _activeScrubCount--;
         }
+        _isScrubbingLegacyKeychainNotifier.value = _activeScrubCount > 0;
       }
-
-      if (_activeHydrationCount > 0) {
-        _activeHydrationCount--;
-      }
-      _isHydratingKeychainNotifier.value = _activeHydrationCount > 0;
     }
-
-    final finalCredsInvalidated = isCredentialsInvalidated();
-    final finalVaultInvalidated = isVaultKeyInvalidated();
-    if (finalCredsInvalidated) {
-      restoredAccessKey = '';
-      restoredSecretKey = '';
-    }
-    if (finalVaultInvalidated) {
-      restoredVaultKeyHex = null;
-      importedVaultKey = false;
-    }
-    final effectiveSnapshot = (finalCredsInvalidated || finalVaultInvalidated)
-        ? PersistedPreferenceSnapshot(
-            endpoint: snap.endpoint,
-            tenant: snap.tenant,
-            bucket: snap.bucket,
-            designSystem: snap.designSystem,
-            themeMode: snap.themeMode,
-            colorPreset: snap.colorPreset,
-            screenLayoutPref: snap.screenLayoutPref,
-            languagePreference: snap.languagePreference,
-            fastMode: snap.fastMode,
-            allowEnterpriseOsRoots: snap.allowEnterpriseOsRoots,
-            privacyProxyRead: snap.privacyProxyRead,
-            rememberCredentials: finalCredsInvalidated
-                ? false
-                : snap.rememberCredentials,
-            rememberVaultKey: (finalCredsInvalidated || finalVaultInvalidated)
-                ? false
-                : snap.rememberVaultKey,
-            vaultEpochStateJson: snap.vaultEpochStateJson,
-            persistedUpdaterMaxSeenSeq: snap.persistedUpdaterMaxSeenSeq,
-          )
-        : snap;
-
-    final result = KeychainHydrationResult(
-      snapshot: effectiveSnapshot,
-      accessKey: restoredAccessKey,
-      secretKey: restoredSecretKey,
-      vaultKeyHex: restoredVaultKeyHex,
-      importedVaultKey: importedVaultKey,
-      timedOut: timedOut,
-      hadError: hadError,
-      invalidatedCredentials: finalCredsInvalidated,
-      invalidatedVaultKey: finalVaultInvalidated,
-    );
-    _hydrationEventNotifier.value = KeychainHydrationEvent(
-      session: session,
-      result: result,
-      generation: ++_hydrationGeneration,
-      hydrationSequence: hydrationSequence,
-      startCredentialsInvalidationEpoch: startCredsEpoch,
-      startVaultKeyInvalidationEpoch: startVaultEpoch,
-    );
-    return result;
+    return scrubbed;
   }
 
-  /// Restores non-sensitive preferences and (on native OS Keychains when opted in)
-  /// saved S3 credentials + tenant-bound 256-bit vault key into [session] on startup.
+  /// Restores non-sensitive preferences into [session] and scrubs any legacy
+  /// OS Keychain entries without ever importing secrets into [session] (`33.1`).
   Future<PersistedPreferenceSnapshot> restoreIntoSession(
     S3NomiSession session, {
     Duration keychainTimeout = defaultKeychainHydrationTimeout,
   }) async {
     final snap = await restorePreferencesIntoSession(session);
-    await hydrateKeychainSecretsIntoSession(
-      session,
-      snapshot: snap,
-      timeout: keychainTimeout,
-    );
+    await scrubLegacyKeychainSecrets(timeout: keychainTimeout);
     return snap;
   }
 
@@ -1146,42 +1107,22 @@ class AppPersistenceService {
     await _prefs.setString(prefKeyBucket, clean);
   }
 
+  /// Legacy toggle setter retained strictly to scrub any stale OS Keychain entries
+  /// and force `rememberCredentials`/`rememberVaultKey` preferences to `false` (`33.1`).
   Future<void> setRememberToggles({
     required bool rememberCredentials,
     required bool rememberVaultKey,
   }) async {
-    final keychainOk = isOsKeychainSupported();
-    final effCreds = keychainOk && rememberCredentials;
-    final effVault = effCreds && rememberVaultKey;
-    _rememberPrefsEpoch++;
-    _knownRememberCredentials = effCreds;
-    _knownRememberVaultKey = effVault;
-    if (!effCreds) {
-      _credentialsInvalidationEpoch++;
-      _vaultKeyInvalidationEpoch++;
-    } else if (!effVault) {
-      _vaultKeyInvalidationEpoch++;
-    }
-    await _enqueueRememberPrefsWrite(() async {
-      await _prefs.setBool(prefKeyRememberCredentials, effCreds);
-      await _prefs.setBool(prefKeyRememberVaultKey, effVault);
-    });
-    if (!effCreds) {
-      if (keychainOk) {
-        await _keychain.deleteSecret(keychainAccountS3Credentials);
-        await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
-      }
-    } else if (!effVault && keychainOk) {
-      await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
-    }
+    await scrubLegacyKeychainSecrets();
   }
 
-  /// Persists non-sensitive connection profile + UI preferences on successful gateway
-  /// authentication, and writes/prunes OS Keychain secrets strictly per user opt-in.
+  /// Persists non-sensitive connection profile, active [VaultUnlockPosture],
+  /// monotonic `SECURITY_EPOCH`, and UI preferences on successful gateway
+  /// authentication while scrubbing any legacy OS Keychain entries (`33.1`).
   Future<void> persistConnectionSuccess({
     required S3NomiSession session,
-    required bool rememberCredentials,
-    required bool rememberVaultKey,
+    bool rememberCredentials = false,
+    bool rememberVaultKey = false,
   }) async {
     final cfg = session.getConfig();
     final activeBucket = session.currentBucket().trim().isNotEmpty
@@ -1197,115 +1138,41 @@ class AppPersistenceService {
       prefKeyBucket,
       _sanitizePersistedBucket(activeBucket),
     );
+    var posture = VaultUnlockPosture.ephemeralRamOnly;
+    try {
+      posture = session.getUnlockPosture();
+    } on NoSuchMethodError {
+      // Minimal test session mocks may not implement 33.1 posture methods.
+    }
+    await persistVaultUnlockPosture(posture);
     await persistUiPreferencesFromSession(session);
     await persistVaultEpochState();
-
-    final keychainOk = isOsKeychainSupported();
-    final effCreds = keychainOk && rememberCredentials;
-    final effVault = effCreds && rememberVaultKey;
-    _rememberPrefsEpoch++;
-    _knownRememberCredentials = effCreds;
-    _knownRememberVaultKey = effVault;
-    if (!effCreds) {
-      _credentialsInvalidationEpoch++;
-      _vaultKeyInvalidationEpoch++;
-      _sessionCredentialsInvalidationEpochs[session] =
-          (_sessionCredentialsInvalidationEpochs[session] ?? 0) + 1;
-      _sessionVaultKeyInvalidationEpochs[session] =
-          (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
-    } else if (!effVault) {
-      _vaultKeyInvalidationEpoch++;
-      _sessionVaultKeyInvalidationEpochs[session] =
-          (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
-    }
-    await _enqueueRememberPrefsWrite(() async {
-      await _prefs.setBool(prefKeyRememberCredentials, effCreds);
-      await _prefs.setBool(prefKeyRememberVaultKey, effVault);
-    });
-
-    if (!keychainOk) return;
-
-    if (effCreds &&
-        isEndpointSecure(endpoint: cfg.endpoint) &&
-        cfg.accessKey.trim().isNotEmpty &&
-        cfg.secretKey.trim().isNotEmpty) {
-      final credsJson = jsonEncode(<String, String>{
-        'endpoint': _normalizeEndpointKey(cfg.endpoint),
-        'accessKey': cfg.accessKey.trim(),
-        'secretKey': cfg.secretKey.trim(),
-      });
-      try {
-        await _keychain.writeSecret(keychainAccountS3Credentials, credsJson);
-      } catch (e) {
-        debugPrint('Failed writing S3 credentials to OS Keychain: $e');
-      }
-    } else {
-      await _keychain.deleteSecret(keychainAccountS3Credentials);
-      await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
-      return;
-    }
-
-    if (effVault && cfg.tenant.trim().isNotEmpty) {
-      final keyHex = session.exportCachedVaultKeyHex();
-      if (keyHex != null && keyHex.length == 64) {
-        final vaultJson = jsonEncode(<String, String>{
-          'endpoint': _normalizeEndpointKey(cfg.endpoint),
-          'tenant': cfg.tenant.trim(),
-          'derivedKeyHex': keyHex,
-        });
-        try {
-          await _keychain.writeSecret(
-            keychainAccountVaultDerivedKey,
-            vaultJson,
-          );
-        } catch (e) {
-          debugPrint('Failed writing derived vault key to OS Keychain: $e');
-        }
-      }
-    } else {
-      await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
-    }
+    await updateMaxSeenSecurityEpoch();
+    await scrubLegacyKeychainSecrets();
   }
 
-  /// Locks the vault immediately (`session.lockVault()`) and removes any persisted
-  /// derived vault key from the OS Keychain so the master passphrase is required again.
+  /// Locks the vault immediately (`session.lockVault()`) and scrubs legacy OS
+  /// Keychain vault entries (`33.1`).
   Future<void> lockVault(S3NomiSession session) async {
-    _rememberPrefsEpoch++;
-    _knownRememberVaultKey = false;
-    _vaultKeyInvalidationEpoch++;
-    _sessionVaultKeyInvalidationEpochs[session] =
-        (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
     session.lockVault();
     scrubPlatformOobWebCaches();
-    await _enqueueRememberPrefsWrite(() async {
+    await _enqueueLegacyPrefsWrite(() async {
       await _prefs.setBool(prefKeyRememberVaultKey, false);
     });
-    if (isOsKeychainSupported()) {
-      await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
+    if (isLegacyKeychainScrubberSupported()) {
+      try {
+        await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
+      } catch (e) {
+        debugPrint('AppPersistenceService.lockVault scrub warning: $e');
+      }
     }
   }
 
   /// Zeroizes all S3 credentials + vault key in memory (`session.forgetCredentials()`)
-  /// and deletes all saved secrets from the OS Keychain.
+  /// and scrubs all legacy secrets from the OS Keychain (`33.1`).
   Future<void> forgetAllCredentials(S3NomiSession session) async {
-    _rememberPrefsEpoch++;
-    _knownRememberCredentials = false;
-    _knownRememberVaultKey = false;
-    _credentialsInvalidationEpoch++;
-    _vaultKeyInvalidationEpoch++;
-    _sessionCredentialsInvalidationEpochs[session] =
-        (_sessionCredentialsInvalidationEpochs[session] ?? 0) + 1;
-    _sessionVaultKeyInvalidationEpochs[session] =
-        (_sessionVaultKeyInvalidationEpochs[session] ?? 0) + 1;
     session.forgetCredentials();
     scrubPlatformOobWebCaches();
-    await _enqueueRememberPrefsWrite(() async {
-      await _prefs.setBool(prefKeyRememberCredentials, false);
-      await _prefs.setBool(prefKeyRememberVaultKey, false);
-    });
-    if (isOsKeychainSupported()) {
-      await _keychain.deleteSecret(keychainAccountS3Credentials);
-      await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
-    }
+    await scrubLegacyKeychainSecrets();
   }
 }

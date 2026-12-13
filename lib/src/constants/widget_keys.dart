@@ -73,6 +73,82 @@ abstract final class AppKeys {
   static const Key btnLockVault = Key('btn_lock_vault');
   static const Key btnForgetCredentials = Key('btn_forget_credentials');
 
+  // Local Vault Security Postures, Sealed Profiles & Recovery Kit Gate (`33.1`)
+  static const Key bannerSecurityEpochDowngrade = Key(
+    'banner_security_epoch_downgrade',
+  );
+  static const Key btnDismissSecurityEpochDowngrade = Key(
+    'btn_dismiss_security_epoch_downgrade',
+  );
+  static const Key radioPostureColdKit = Key('radio_posture_cold_kit');
+  static const Key radioPostureSealedProfile = Key(
+    'radio_posture_sealed_profile',
+  );
+  static const Key radioPostureEphemeral = Key('radio_posture_ephemeral');
+  static const Key btnImportColdRecoveryKit = Key(
+    'btn_import_cold_recovery_kit',
+  );
+  static const Key btnPickColdRecoveryKitFile = Key(
+    'btn_pick_cold_recovery_kit_file',
+  );
+  static const Key inputColdRecoveryKitToken = Key(
+    'input_cold_recovery_kit_token',
+  );
+  static const Key inputColdBip39Phrase = Key('input_cold_bip39_phrase');
+  static const Key btnUnlockWithBip39 = Key('btn_unlock_with_bip39');
+  static const Key btnPickColdGuardianShares = Key(
+    'btn_pick_cold_guardian_shares',
+  );
+  static const Key inputColdGuardianShares = Key('input_cold_guardian_shares');
+  static const Key btnUnlockColdGuardianShares = Key(
+    'btn_unlock_cold_guardian_shares',
+  );
+  static const Key inputLocalUnlockPassphrase = Key(
+    'input_local_unlock_passphrase',
+  );
+  static const Key btnToggleLocalUnlockPassphraseVisibility = Key(
+    'btn_toggle_local_unlock_passphrase_visibility',
+  );
+  static const Key switchAllowLowEntropyTabletPin = Key(
+    'switch_allow_low_entropy_tablet_pin',
+  );
+  static const Key bannerLowEntropyTabletPinWarning = Key(
+    'banner_low_entropy_tablet_pin_warning',
+  );
+  static const Key switchWebSealedProfileOptIn = Key(
+    'switch_web_sealed_profile_opt_in',
+  );
+  static const Key bannerWebSealedProfileDisclosure = Key(
+    'banner_web_sealed_profile_disclosure',
+  );
+  static const Key btnUnlockSealedLocalProfile = Key(
+    'btn_unlock_sealed_local_profile',
+  );
+  static const Key btnSaveSealedLocalProfile = Key(
+    'btn_save_sealed_local_profile',
+  );
+  static const Key btnDeleteSealedLocalProfile = Key(
+    'btn_delete_sealed_local_profile',
+  );
+  static const Key cardSaveCompleteRecoveryKitGate = Key(
+    'card_save_complete_recovery_kit_gate',
+  );
+  static const Key btnDownloadCompleteRecoveryKit = Key(
+    'btn_download_complete_recovery_kit',
+  );
+  static const Key btnShowBip39RecoveryWords = Key(
+    'btn_show_bip39_recovery_words',
+  );
+  static const Key cardBip39RecoveryWordsList = Key(
+    'card_bip39_recovery_words_list',
+  );
+  static const Key checkboxConfirmRecoveryKitSaved = Key(
+    'checkbox_confirm_recovery_kit_saved',
+  );
+  static const Key btnConfirmAndUnlockUploads = Key(
+    'btn_confirm_and_unlock_uploads',
+  );
+
   // ── Storage Explorer ───────────────────────────────────────────────────────
   static const Key focusStorageExplorer = Key('focus_storage_explorer');
   static const Key viewStorageExplorer = Key('view_storage_explorer');
@@ -366,6 +442,44 @@ abstract final class AppKeys {
   );
   static const Key btnMountOfflineOobRecovery = Key(
     'btn_mount_offline_oob_recovery',
+  );
+  static const Key selectorOfflineRecoveryMethod = Key(
+    'selector_offline_recovery_method',
+  );
+  static const Key btnOfflineMethodPassphrase = Key(
+    'btn_offline_method_passphrase',
+  );
+  static const Key btnOfflineMethodKit = Key('btn_offline_method_kit');
+  static const Key btnOfflineMethodBip39 = Key('btn_offline_method_bip39');
+  static const Key btnOfflineMethodSealedProfile = Key(
+    'btn_offline_method_sealed_profile',
+  );
+  static const Key btnOfflineMethodGuardian = Key(
+    'btn_offline_method_guardian',
+  );
+  static const Key btnPickOfflineRecoveryKit = Key(
+    'btn_pick_offline_recovery_kit',
+  );
+  static const Key inputOfflineRecoveryKitToken = Key(
+    'input_offline_recovery_kit_token',
+  );
+  static const Key inputOfflineRecoveryBip39 = Key(
+    'input_offline_recovery_bip39',
+  );
+  static const Key btnPickOfflineRecoverySealedProfile = Key(
+    'btn_pick_offline_recovery_sealed_profile',
+  );
+  static const Key inputOfflineRecoveryLocalPassphrase = Key(
+    'input_offline_recovery_local_passphrase',
+  );
+  static const Key btnToggleOfflineRecoveryLocalPassphraseVisibility = Key(
+    'btn_toggle_offline_recovery_local_passphrase_visibility',
+  );
+  static const Key btnPickOfflineRecoveryGuardianShares = Key(
+    'btn_pick_offline_recovery_guardian_shares',
+  );
+  static const Key inputOfflineRecoveryGuardianShares = Key(
+    'input_offline_recovery_guardian_shares',
   );
 
   // Share Links, Upload Standalone Opt-In & Zero-Browser P2P Receiver (`35.3`)

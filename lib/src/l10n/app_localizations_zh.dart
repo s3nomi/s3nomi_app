@@ -2393,4 +2393,139 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorGuardianInsufficientShares => '有效的守护者恢复分片数量不足，未达到所需的恢复阈值。';
+
+  @override
+  String get errorProfileSecurityEpochDowngrade =>
+      '此密封本地保险库配置文件由更新安全纪元的 S3nomi 创建。为阻止降级攻击，拒绝在旧版二进制程序中打开——请更新 S3nomi 后再解锁。';
+
+  @override
+  String get errorConnKitCanaryAlreadyExists =>
+      '此保险库存储桶已使用加密密钥初始化，而仅连接文件（.s3nomi-kit \"conn\"）不包含保险库密钥。请导入完整恢复套件、24 词恢复短语、2-of-3 家庭守护者卡片或主口令。';
+
+  @override
+  String get errorRecoveryKitBackupRequired =>
+      '在您保存并确认此新生成的保险库密钥的完整恢复套件或 24 词恢复短语之前，上传功能将保持锁定。';
+
+  @override
+  String get errorWeakLocalProfilePassphrase =>
+      '本地解锁口令过弱（数字 PIN 和短密码在离线状态下极易被破解）。请输入至少 12 个高熵字符或生成多词口令。';
+
+  @override
+  String get vaultPostureSectionTitle => '本地保险库安全策略（零系统钥匙串）';
+
+  @override
+  String get vaultPostureColdKitTitle => '冷恢复套件 / 守护者解锁';
+
+  @override
+  String get vaultPostureColdKitSubtitle =>
+      '通过离线 .s3nomi-kit 文件、24 词短语或 2-of-3 守护者卡片解锁。密钥仅驻留在 RAM 中（磁盘零秘密）。';
+
+  @override
+  String get vaultPostureSealedProfileTitle => '密封本地配置文件 (.s3nomi-profile.v3)';
+
+  @override
+  String get vaultPostureSealedProfileSubtitle =>
+      '使用 64 MiB Argon2id 本地解锁口令和防降级安全纪元在磁盘上加密凭据与保险库密钥。';
+
+  @override
+  String get vaultPostureEphemeralTitle => '仅临时会话（无记忆模式）';
+
+  @override
+  String get vaultPostureEphemeralSubtitle =>
+      '仅在当前会话期间将凭据和保险库密钥严格保存在易失性 RAM 中。零密钥字节写入磁盘或 OS Keychain。';
+
+  @override
+  String get localUnlockPassphraseLabel => '本地解锁口令';
+
+  @override
+  String get localUnlockPassphraseHint => '至少 12 个字符（避免使用 4–6 位数字 PIN）';
+
+  @override
+  String get saveSealedLocalProfileButton => '密封并保存本地配置';
+
+  @override
+  String get unlockSealedLocalProfileButton => '解锁密封配置';
+
+  @override
+  String get deleteSealedLocalProfileButton => '擦除密封本地配置';
+
+  @override
+  String get importColdRecoveryKitButton => '导入 .s3nomi-kit / 令牌';
+
+  @override
+  String get webSealedProfileOptInDisclosure =>
+      '浏览器存储警告：在浏览器存储中保存密封配置文件会使用 64 MiB Argon2id 保护密钥，但任何复制您本地浏览器配置文件的人都可以尝试离线破解口令。请使用高熵本地解锁口令。';
+
+  @override
+  String get lowEntropyTabletPinWarning =>
+      '物理失窃警告：如果此平板电脑被盗，低熵本地 PIN 可能会在离线状态下被破解。请随时准备好一键失窃设备密钥轮换。';
+
+  @override
+  String get saveCompleteRecoveryKitGateTitle => '上传前请保存您的完整恢复套件';
+
+  @override
+  String get saveCompleteRecoveryKitGateBody =>
+      '您导入的连接文件（\"conn\"）不包含加密密钥，因此 S3nomi 在 RAM 中新生成了一个 256 位保险库密钥。请立即下载完整恢复套件或记录 24 词恢复短语——确认前上传功能将保持锁定。';
+
+  @override
+  String get downloadCompleteRecoveryKitButton => '下载完整 .s3nomi-kit';
+
+  @override
+  String get showBip39RecoveryWordsButton => '显示 24 词恢复短语';
+
+  @override
+  String get confirmRecoveryKitSavedCheckbox => '我已离线保存完整恢复套件或 24 词短语';
+
+  @override
+  String get confirmAndUnlockUploadsButton => '确认备份并解锁上传';
+
+  @override
+  String get offlineRecoveryUnlockMethodLabel => '离线密钥来源';
+
+  @override
+  String get offlineRecoveryMethodPassphrase => '主口令';
+
+  @override
+  String get offlineRecoveryMethodKit => '恢复套件 (.s3nomi-kit / 令牌)';
+
+  @override
+  String get offlineRecoveryMethodBip39 => '24 词 BIP-39 短语';
+
+  @override
+  String get offlineRecoveryMethodSealedProfile => '密封配置 (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineRecoveryMethodGuardian => '2-of-3 家庭守护者卡片';
+
+  @override
+  String get bip39RecoveryPhraseLabel => '24 词 BIP-39 恢复短语';
+
+  @override
+  String get bip39RecoveryPhraseHint => '输入全部 24 个小写英文单词，以空格分隔';
+
+  @override
+  String get pickColdRecoveryKitFileButton => '选择 .s3nomi-kit 文件';
+
+  @override
+  String get allowLowEntropyTabletPinSwitchLabel => '允许专用平板使用短 PIN（离线防盗强度较低）';
+
+  @override
+  String get webSealedProfileOptInSwitchLabel => '我接受浏览器配置文件被盗风险 — 启用本地密封配置文件';
+
+  @override
+  String get postureGuardianSharesSectionTitle =>
+      '2-of-3 家庭守护者卡片 (.s3nomi-guardian)';
+
+  @override
+  String get pickColdGuardianSharesButton => '选择守护者分片文件 (.s3nomi-guardian)';
+
+  @override
+  String get coldGuardianSharesInputLabel => '守护者分片 URI 或套件 JSON';
+
+  @override
+  String get coldGuardianSharesInputHint =>
+      '粘贴 2 行或更多 S3NOMI://GUARDIAN/V1/...';
+
+  @override
+  String get unlockWithGuardianSharesButton => '使用守护者分片解锁';
 }

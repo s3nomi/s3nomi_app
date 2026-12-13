@@ -1311,3 +1311,165 @@ mod updater_extract_adversarial_tests {
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_sealed_profile_0600_under_umask_000_symlink_rejection_and_epoch_anti_downgrade() {
+    use crate::crypto_v3::derive_master_key_from_vault_key;
+    use crate::local_profile::{
+        seal_profile_bytes_with_epoch, unseal_profile_bytes_with_epoch, ProfilePathMode,
+        SealedProfilePayload, COMPILED_SECURITY_EPOCH,
+    };
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let sandbox = unique_adversarial_sandbox("sealed_profile_adv");
+    let cfg_dir = sandbox.join("app_cfg").join("s3nomi");
+    let profile_path = cfg_dir.join(SEALED_PROFILE_FILENAME);
+
+    let vk = [0x6Bu8; 32];
+    let tid = "adv-tenant";
+    let mk = derive_master_key_from_vault_key(&vk, tid).expect("mk");
+    let payload = SealedProfilePayload {
+        endpoint: "https://s3.s3nomi.net".to_string(),
+        tenant: tid.to_string(),
+        bucket: "vault-adv".to_string(),
+        access_key: "AKIA_ADV".to_string(),
+        secret_key: "SK_ADV_SECRET".to_string(),
+        vault_key: Some(vk),
+        master_key: mk,
+        path_mode: ProfilePathMode::Siv,
+    };
+    let pass = "CorrectHorseBatteryStaple!99";
+    let sealed_epoch1 =
+        seal_profile_bytes_with_epoch(&payload, pass, false, None, None, COMPILED_SECURITY_EPOCH)
+            .expect("seal epoch 1");
+
+    // 1. Atomic write creates 0700 parent dir and 0600 profile even under umask(0o000).
+    #[cfg(unix)]
+    let _umask = UmaskDropGuard::set(0o000);
+    let written_str =
+        write_sealed_profile_atomic(&profile_path, &sealed_epoch1).expect("atomic write");
+    #[cfg(unix)]
+    drop(_umask);
+
+    let written_path = std::path::Path::new(&written_str);
+    assert!(sealed_profile_exists(written_path));
+    #[cfg(unix)]
+    {
+        let dir_mode = std::fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(written_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700, "newly created app config dir must be 0700");
+        assert_eq!(
+            file_mode, 0o600,
+            ".s3nomi-profile.v3 must be 0600 under umask(000)"
+        );
+    }
+
+    // 2. Reading back via O_NOFOLLOW unseals cleanly; secure delete scrubs & removes.
+    let disk_bytes = read_sealed_profile_bytes(written_path).expect("read sealed profile");
+    assert_eq!(disk_bytes.as_slice(), sealed_epoch1.as_slice());
+    let unsealed = unseal_profile_bytes_with_epoch(
+        &disk_bytes,
+        pass,
+        tid,
+        None,
+        None,
+        COMPILED_SECURITY_EPOCH,
+    )
+    .expect("unseal disk bytes");
+    assert_eq!(unsealed.payload, payload);
+
+    // 3. Epoch-2 profile rejected by Epoch-1 binary before Argon2id; header-epoch tamper rejected by AEAD.
+    let sealed_epoch2 =
+        seal_profile_bytes_with_epoch(&payload, pass, false, None, None, 2).expect("seal e2");
+    write_sealed_profile_atomic(&profile_path, &sealed_epoch2).expect("write epoch 2");
+    let e2_disk = read_sealed_profile_bytes(written_path).expect("read epoch 2");
+    assert_eq!(
+        unseal_profile_bytes_with_epoch(&e2_disk, pass, tid, None, None, 1)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ProfileSecurityEpochDowngrade
+    );
+
+    let mut tampered = e2_disk.to_vec();
+    tampered[8..12].copy_from_slice(&1u32.to_be_bytes());
+    write_sealed_profile_atomic(&profile_path, &tampered).expect("write tampered");
+    let tampered_disk = read_sealed_profile_bytes(written_path).expect("read tampered");
+    assert_eq!(
+        unseal_profile_bytes_with_epoch(&tampered_disk, pass, tid, None, None, 1)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::AeadDecryptionFailed
+    );
+
+    assert!(secure_delete_sealed_profile(written_path).expect("secure delete"));
+    assert!(!sealed_profile_exists(written_path));
+    assert!(!secure_delete_sealed_profile(written_path).expect("delete missing returns false"));
+
+    // 4. Symlink rejection across read, write, and delete (preserving victim target).
+    #[cfg(unix)]
+    {
+        let victim = sandbox.join("victim.txt");
+        std::fs::write(&victim, b"DO_NOT_TOUCH").unwrap();
+
+        let leaf_sym = cfg_dir.join("sym_profile.v3");
+        symlink(&victim, &leaf_sym).unwrap();
+        assert!(!sealed_profile_exists(&leaf_sym));
+        assert_eq!(
+            write_sealed_profile_atomic(&leaf_sym, &sealed_epoch1)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(
+            read_sealed_profile_bytes(&leaf_sym).unwrap_err().code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(
+            secure_delete_sealed_profile(&leaf_sym).unwrap_err().code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(std::fs::read(&victim).unwrap(), b"DO_NOT_TOUCH");
+
+        let outside_dir = sandbox.join("outside_dir");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let dir_sym = sandbox.join("dir_sym");
+        symlink(&outside_dir, &dir_sym).unwrap();
+        let via_dir_sym = dir_sym.join(".s3nomi-profile.v3");
+        assert_eq!(
+            write_sealed_profile_atomic(&via_dir_sym, &sealed_epoch1)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(
+            read_sealed_profile_bytes(&via_dir_sym).unwrap_err().code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(
+            secure_delete_sealed_profile(&via_dir_sym).unwrap_err().code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+    }
+
+    // 5. Oversized file (> 64 KiB) rejected cleanly.
+    let oversized = vec![0xABu8; (SEALED_PROFILE_MAX_BYTES as usize) + 1];
+    assert_eq!(
+        write_sealed_profile_atomic(&profile_path, &oversized)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ObjectTooLargeForBuffer
+    );
+    std::fs::write(&profile_path, &oversized).unwrap();
+    assert_eq!(
+        read_sealed_profile_bytes(&profile_path).unwrap_err().code,
+        S3nomiErrorCode::ObjectTooLargeForBuffer
+    );
+
+    let _ = std::fs::remove_dir_all(&sandbox);
+}

@@ -17,7 +17,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `decode_guardian_share_or_kit_input`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -165,6 +165,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     BigInt? minAgeSecs,
   });
 
+  /// Clears the mandatory Complete Recovery Kit save gate after the user confirms saving their
+  /// freshly minted key (`33.1`).
+  void confirmRecoveryKitBackupSaved();
+
   Future<bool> createFolder({required String folderPath, String? bucket});
 
   /// Mints a zero-knowledge `S3S\x01` share capsule for a standalone-committed (`is_standalone &&
@@ -292,6 +296,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// for opt-in OS Keychain storage (`None` if not yet derived).
   String? exportCachedVaultKeyHex();
 
+  /// Exports the session's Complete Recovery Kit (`kit_json`, `setup_token`, `claim_qr_uri`,
+  /// 24-word English BIP-39 phrase, and non-secret `vault_fingerprint`) (`33.1`).
+  ///
+  /// Fails closed unless the active session holds a keyless 256-bit `vault_key` (`vk`).
+  ExportedRecoveryKitBundle exportCompleteRecoveryKitBundle();
+
   /// Pulls the active bucket's sealed `.s3nomi-manifest.v3` via `GET /_s3nomi/manifest/{bucket}`
   /// (allowed up to `64 MiB` during `lapsed_natural_expiry`), immediately mounts Read-Only
   /// Out-of-Band P2P recovery on this session, and returns the sealed manifest bytes (`38.2`).
@@ -373,6 +383,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   AppThemeMode getThemeMode();
 
+  /// Returns the active local vault unlock posture (`33.1`).
+  VaultUnlockPosture getUnlockPosture();
+
   /// Returns `true` if the Argon2id vault master key has already been derived and cached
   /// in memory for the current `(passphrase, tenant)` configuration.
   bool hasCachedVaultKey();
@@ -385,6 +398,27 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   Future<BigInt> hydratePrefixCoordinates({
     required String prefix,
     String? bucket,
+  });
+
+  /// Reads and imports a `.s3nomi-kit` / token file from a symlink-free path (`33.1`).
+  Future<UnlockedProfileSummary> importKitFromPath({
+    required String kitPath,
+    required VaultUnlockPosture posture,
+  });
+
+  /// Imports a canonical `.s3nomi-kit` JSON file, `s3nomi-kit-v1:` token, or `s3nomi://claim/v1#`
+  /// QR URI from bytes (zeroizing the input buffer immediately) (`33.1`).
+  ///
+  /// - `"claim"`: installs endpoint/tenant/bucket/S3 creds + keyless `vk` (`derived_key = BLAKE3(vk, tenant)`).
+  /// - `"conn"`: probes `HEAD /.s3nomi-vault-canary.v3` + leading objects BEFORE minting any key; fails
+  ///   closed with `ConnKitCanaryAlreadyExists` if the vault already exists remotely, otherwise mints a
+  ///   fresh CSPRNG 256-bit `vk` and sets `requires_recovery_kit_backup = true`.
+  /// - `"rotate"`: rotates S3 `ak`/`sk` on an already-unlocked vault with matching `(endpoint, tenant)`
+  ///   while preserving `derived_key`, `keyless_vault_key`, `verified_vault_buckets`,
+  ///   `vault_canary_guard_enabled`, and `current_bucket()`.
+  Future<UnlockedProfileSummary> importKitOrTokenFromBytes({
+    required List<int> kitBytes,
+    required VaultUnlockPosture posture,
   });
 
   /// Imports a 64-character hex-encoded 256-bit vault key from the OS Keychain, zeroizing
@@ -410,6 +444,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   /// `true` when this session is mounted in passphrase-free Raw Ciphertext Offline Recovery mode (`34.4`).
   bool isOobRecoveryRawOnly();
+
+  /// Returns `true` when `"m": "conn"` minted a fresh 256-bit vault key that must still be
+  /// exported and confirmed before uploads or vault canary writes are permitted (`33.1`).
+  bool isRecoveryKitBackupRequired();
 
   /// Returns `true` when the gateway signalled `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
   bool isSubscriptionLapsedNaturalExpiry();
@@ -460,6 +498,34 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required String bucketName,
     required String tenantId,
     required String passphrase,
+    required bool rawCiphertextOnly,
+  });
+
+  /// Keyless/passphrase-unified offline Read-Only Recovery mount from memory bytes (`33.1`).
+  ///
+  /// Supports all five unlock credential forms in [`OfflineRecoveryKeyMaterial`] and automatically
+  /// handles `master_key`-sealed `.s3nomi-manifest.v3` archives, `K_rec`-sealed guardian manifest
+  /// sidecars, and `.s3nomi-guardian-kit` JSON payloads. Zeroizes input buffers on return/error.
+  Future<OfflineManifestRecoverySummary>
+  mountOfflineManifestRecoveryWithMaterialFromBytes({
+    required List<int> archiveBytes,
+    required String bucketName,
+    required String tenantId,
+    required OfflineRecoveryKeyMaterial material,
+    required bool rawCiphertextOnly,
+  });
+
+  /// Keyless/passphrase-unified offline Read-Only Recovery mount from a local path (`O_NOFOLLOW`) (`33.1`).
+  ///
+  /// Accepts any of the five recovery key sources in [`OfflineRecoveryKeyMaterial`] and automatically
+  /// unseals both `master_key`-sealed `.s3nomi-manifest.v3` archives and `K_rec`-sealed Guardian
+  /// manifest sidecars (or `.s3nomi-guardian-kit` JSON bundles).
+  Future<OfflineManifestRecoverySummary>
+  mountOfflineManifestRecoveryWithMaterialFromPath({
+    required String archivePath,
+    required String bucketName,
+    required String tenantId,
+    required OfflineRecoveryKeyMaterial material,
     required bool rawCiphertextOnly,
   });
 
@@ -552,6 +618,30 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Revokes an active share link via `DELETE /_s3nomi/shares/{share_id}` (`35.3`).
   Future<void> revokeObjectShareLink({required String shareId, String? bucket});
 
+  /// Writes the canonical Complete Recovery Kit `.s3nomi-kit` JSON atomically with `0600`
+  /// permissions (`AtomicPartFile`, `O_NOFOLLOW`, `sync_all`) (`33.1`).
+  Future<String> saveCompleteRecoveryKitToPath({
+    required String targetPath,
+    required bool overwrite,
+  });
+
+  /// Seals the active unlocked session and writes `.s3nomi-profile.v3` atomically with `0600`
+  /// permissions (`0700` symlink-free app config dir) (`33.1`).
+  Future<String> saveSealedProfileToDisk({
+    required String localPassphrase,
+    required bool allowLowEntropyTabletPin,
+    int? minSecurityEpoch,
+    String? customPath,
+  });
+
+  /// Seals the active unlocked session into `.s3nomi-profile.v3` ciphertext protected by
+  /// `local_passphrase` (`64 MiB` Argon2id + `ChaCha20-Poly1305` + `COMPILED_SECURITY_EPOCH` AAD) (`33.1`).
+  Future<Uint8List> sealSessionToProfileBytes({
+    required String localPassphrase,
+    required bool allowLowEntropyTabletPin,
+    int? minSecurityEpoch,
+  });
+
   bool selectBucket({required String name});
 
   /// Updates the active bucket's versioning mode via `PUT /{bucket}?versioning=` (`38.2`).
@@ -596,6 +686,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void setThemeMode({required AppThemeMode mode});
 
+  /// Updates the local vault unlock posture in-place (`33.1`).
+  void setUnlockPosture({required VaultUnlockPosture posture});
+
   /// Explicitly stops the session's spawned local server AND permanently deletes its temporary
   /// `s3nomi_srv_{port}` directory (`s3nomi.db` and `spool/`). Used only for explicit sandbox resets
   /// and test suite teardown (`29.9`).
@@ -604,6 +697,45 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Gracefully stops the session's spawned local `s3nomi` daemon while preserving its
   /// Fjall database (`s3nomi.db`), `spool/`, and `credentials.env` across restarts (`29.9`, `29.68`).
   bool stopSpawnedServer();
+
+  /// Reads, verifies, and unlocks the native `.s3nomi-profile.v3` file on disk (`0600`, symlink-free),
+  /// transparently re-sealing if `sealed_epoch < COMPILED_SECURITY_EPOCH` (`33.1`).
+  Future<UnlockedProfileSummary> unlockFromNativeSealedProfile({
+    required String localPassphrase,
+    required String tenantHint,
+    int? minAllowedSecurityEpoch,
+    String? customPath,
+    required bool verifyOnline,
+  });
+
+  /// Unseals `.s3nomi-profile.v3` bytes using `local_passphrase` + `tenant_hint`, checks
+  /// `COMPILED_SECURITY_EPOCH` / `min_allowed_security_epoch`, installs the unlocked profile into
+  /// the session, and optionally runs `verify_and_connect()` when `verify_online == true` (`33.1`).
+  Future<UnlockedProfileSummary> unlockFromSealedProfileBytes({
+    required List<int> profileBytes,
+    required String localPassphrase,
+    required String tenantHint,
+    int? minAllowedSecurityEpoch,
+    required bool verifyOnline,
+  });
+
+  /// Unlocks a keyless vault session directly from its 24-word English BIP-39 recovery phrase (`33.1`).
+  Future<UnlockedProfileSummary> unlockWithBip39Phrase({
+    required String endpoint,
+    required String tenant,
+    required String bucket,
+    required String accessKey,
+    required String secretKey,
+    required String bip39Phrase,
+    required VaultUnlockPosture posture,
+  });
+
+  /// Combines a `T`-of-`N` quorum of `S3G\x01` Guardian shares (raw binary, QR URI, fragment URI,
+  /// or `.s3nomi-guardian-kit` JSON) and installs the recovered live vault session (`33.1`).
+  Future<UnlockedProfileSummary> unlockWithGuardianShares({
+    required List<Uint8List> shareInputs,
+    required VaultUnlockPosture posture,
+  });
 
   void updateConfig({required ConnectionConfig config});
 

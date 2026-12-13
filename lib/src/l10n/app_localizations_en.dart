@@ -2539,4 +2539,150 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorGuardianInsufficientShares =>
       'Not enough valid guardian recovery shares to reach the required recovery threshold.';
+
+  @override
+  String get errorProfileSecurityEpochDowngrade =>
+      'This sealed local vault profile was created by a newer security epoch of S3nomi. Refusing to open on an older binary to block downgrade attacks—update S3nomi to unlock.';
+
+  @override
+  String get errorConnKitCanaryAlreadyExists =>
+      'This vault bucket is already initialized with an encryption key, and a connection-only (.s3nomi-kit \"conn\") file carries no Vault Key. Import your full Recovery Kit, 24-word recovery phrase, 2-of-3 Family Guardian cards, or Master Passphrase.';
+
+  @override
+  String get errorRecoveryKitBackupRequired =>
+      'Uploads are locked until you save and confirm your complete Recovery Kit or 24-word recovery phrase for this newly minted Vault Key.';
+
+  @override
+  String get errorWeakLocalProfilePassphrase =>
+      'Local Unlock Passphrase is too weak (numeric PINs and short passwords crack rapidly offline). Enter at least 12 characters with strong entropy or generate a multi-word passphrase.';
+
+  @override
+  String get vaultPostureSectionTitle =>
+      'Local Vault Security Posture (Zero OS Keychain)';
+
+  @override
+  String get vaultPostureColdKitTitle => 'Cold Recovery Kit / Guardian Unlock';
+
+  @override
+  String get vaultPostureColdKitSubtitle =>
+      'Unlock from an offline .s3nomi-kit file, 24-word phrase, or 2-of-3 Guardian cards. Keys live strictly in RAM (zero disk secrets).';
+
+  @override
+  String get vaultPostureSealedProfileTitle =>
+      'Sealed Local Profile (.s3nomi-profile.v3)';
+
+  @override
+  String get vaultPostureSealedProfileSubtitle =>
+      'Encrypts credentials and Vault Key on disk under a 64 MiB Argon2id Local Unlock Passphrase and anti-downgrade security epoch.';
+
+  @override
+  String get vaultPostureEphemeralTitle => 'Ephemeral Session Only (Amnesic)';
+
+  @override
+  String get vaultPostureEphemeralSubtitle =>
+      'Holds credentials and Vault Key strictly in volatile RAM for this session only. Zero secret bytes touch disk or OS Keychain.';
+
+  @override
+  String get localUnlockPassphraseLabel => 'Local Unlock Passphrase';
+
+  @override
+  String get localUnlockPassphraseHint =>
+      'At least 12 characters (avoid 4–6 digit PINs)';
+
+  @override
+  String get saveSealedLocalProfileButton => 'Seal & Save Local Profile';
+
+  @override
+  String get unlockSealedLocalProfileButton => 'Unlock Sealed Profile';
+
+  @override
+  String get deleteSealedLocalProfileButton => 'Wipe Sealed Local Profile';
+
+  @override
+  String get importColdRecoveryKitButton => 'Import .s3nomi-kit / Token';
+
+  @override
+  String get webSealedProfileOptInDisclosure =>
+      'Browser storage warning: Saving a sealed profile in browser storage protects secrets with 64 MiB Argon2id, but anyone who copies your local browser profile can attempt offline passphrase cracking. Use a high-entropy Local Unlock Passphrase.';
+
+  @override
+  String get lowEntropyTabletPinWarning =>
+      'Physical theft warning: Low-entropy local PINs can be cracked offline if this tablet is stolen. Keep 1-click stolen-device key rotation ready.';
+
+  @override
+  String get saveCompleteRecoveryKitGateTitle =>
+      'Save Your Complete Recovery Kit Before Uploading';
+
+  @override
+  String get saveCompleteRecoveryKitGateBody =>
+      'Your imported connection file (\"conn\") contained no encryption key, so S3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.';
+
+  @override
+  String get downloadCompleteRecoveryKitButton =>
+      'Download Complete .s3nomi-kit';
+
+  @override
+  String get showBip39RecoveryWordsButton => 'Show 24-Word Recovery Phrase';
+
+  @override
+  String get confirmRecoveryKitSavedCheckbox =>
+      'I have saved my complete Recovery Kit or 24-word phrase offline';
+
+  @override
+  String get confirmAndUnlockUploadsButton => 'Confirm Backup & Unlock Uploads';
+
+  @override
+  String get offlineRecoveryUnlockMethodLabel => 'Offline Key Source';
+
+  @override
+  String get offlineRecoveryMethodPassphrase => 'Master Passphrase';
+
+  @override
+  String get offlineRecoveryMethodKit => 'Recovery Kit (.s3nomi-kit / Token)';
+
+  @override
+  String get offlineRecoveryMethodBip39 => '24-Word BIP-39 Phrase';
+
+  @override
+  String get offlineRecoveryMethodSealedProfile =>
+      'Sealed Profile (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineRecoveryMethodGuardian => '2-of-3 Family Guardian Cards';
+
+  @override
+  String get bip39RecoveryPhraseLabel => '24-Word BIP-39 Recovery Phrase';
+
+  @override
+  String get bip39RecoveryPhraseHint =>
+      'Enter all 24 lowercase English words separated by spaces';
+
+  @override
+  String get pickColdRecoveryKitFileButton => 'Select .s3nomi-kit File';
+
+  @override
+  String get allowLowEntropyTabletPinSwitchLabel =>
+      'Allow Short Dedicated-Tablet PIN (Lower Offline Theft Resistance)';
+
+  @override
+  String get webSealedProfileOptInSwitchLabel =>
+      'I Accept Browser-Profile Theft Risks — Enable Local Sealed Profile';
+
+  @override
+  String get postureGuardianSharesSectionTitle =>
+      '2-of-3 Family Guardian Cards (.s3nomi-guardian)';
+
+  @override
+  String get pickColdGuardianSharesButton =>
+      'Select Guardian Share Files (.s3nomi-guardian)';
+
+  @override
+  String get coldGuardianSharesInputLabel => 'Guardian Share URIs or Kit JSON';
+
+  @override
+  String get coldGuardianSharesInputHint =>
+      'Paste 2+ S3NOMI://GUARDIAN/V1/... lines';
+
+  @override
+  String get unlockWithGuardianSharesButton => 'Unlock with Guardian Shares';
 }

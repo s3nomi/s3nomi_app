@@ -24,21 +24,10 @@ final class RunnerTests: XCTestCase {
     super.tearDown()
   }
 
-  func testKeychainWriteReadOverwriteAndDeleteRoundtrip() {
+  func testKeychainWipeOnlyScrubReadRefusalAndDelete() {
     let account = "vault.tenant.key"
-    let initialSecret = "  alpha-secret-🔒-\t\n  "
-    let updatedSecret = "  beta-updated-secret  "
 
-    // Missing item read returns nil and delete returns false.
-    let missingReadExp = expectation(description: "missing read")
-    handler.read(args: ["account": account]) { result in
-      XCTAssertTrue(Thread.isMainThread)
-      XCTAssertNil(result as? FlutterError)
-      XCTAssertNil(result)
-      missingReadExp.fulfill()
-    }
-    wait(for: [missingReadExp], timeout: 5.0)
-
+    // Missing item delete returns false.
     let missingDeleteExp = expectation(description: "missing delete")
     handler.delete(args: ["account": account]) { result in
       XCTAssertTrue(Thread.isMainThread)
@@ -47,99 +36,83 @@ final class RunnerTests: XCTestCase {
     }
     wait(for: [missingDeleteExp], timeout: 5.0)
 
-    // Initial write misses update (errSecItemNotFound) and falls back to add.
-    let writeExp = expectation(description: "initial write")
-    handler.write(args: ["account": account, "value": initialSecret]) { result in
-      XCTAssertTrue(Thread.isMainThread)
-      XCTAssertNil(result as? FlutterError)
-      XCTAssertEqual(result as? Bool, true)
-      writeExp.fulfill()
-    }
-    wait(for: [writeExp], timeout: 5.0)
-    XCTAssertEqual(fakeStore.updateCalls, 1)
-    XCTAssertEqual(fakeStore.addCalls, 1)
-    XCTAssertEqual(
-      fakeStore.lastAddAttributes?[kSecAttrAccessible as String] as? String,
-      kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
-    )
-
-    let readExp = expectation(description: "initial read")
+    // Pre-seeded legacy entry is scrubbed on read and returns nil.
+    fakeStore.seedRawData(service: testService, account: account, data: Data("legacy-secret".utf8))
+    XCTAssertTrue(fakeStore.itemExists(service: testService, account: account))
+    let readExp = expectation(description: "wipe-only read scrubs legacy")
     handler.read(args: ["account": account]) { result in
       XCTAssertTrue(Thread.isMainThread)
-      XCTAssertEqual(result as? String, initialSecret)
+      XCTAssertNil(result as? FlutterError)
+      XCTAssertNil(result)
       readExp.fulfill()
     }
     wait(for: [readExp], timeout: 5.0)
+    XCTAssertFalse(fakeStore.itemExists(service: testService, account: account))
+    XCTAssertEqual(fakeStore.deleteCalls, 2)
 
-    // Overwrite succeeds directly via update without calling add.
-    let overwriteExp = expectation(description: "overwrite write")
-    handler.write(args: ["account": account, "value": updatedSecret]) { result in
+    // Write rejects with keychain_storage_disabled, writes nothing, and best-effort scrubs legacy entry.
+    fakeStore.seedRawData(service: testService, account: account, data: Data("legacy-secret-2".utf8))
+    let writeExp = expectation(description: "write disabled")
+    handler.write(args: ["account": account, "value": "blocked-secret"]) { result in
       XCTAssertTrue(Thread.isMainThread)
-      XCTAssertNil(result as? FlutterError)
-      XCTAssertEqual(result as? Bool, true)
-      overwriteExp.fulfill()
+      let err = result as? FlutterError
+      XCTAssertEqual(err?.code, "keychain_storage_disabled")
+      writeExp.fulfill()
     }
-    wait(for: [overwriteExp], timeout: 5.0)
-    XCTAssertEqual(fakeStore.updateCalls, 2)
-    XCTAssertEqual(fakeStore.addCalls, 1)
-    XCTAssertEqual(
-      fakeStore.lastUpdateAttributes?[kSecAttrAccessible as String] as? String,
-      kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
-    )
+    wait(for: [writeExp], timeout: 5.0)
+    XCTAssertFalse(fakeStore.itemExists(service: testService, account: account))
 
-    let readUpdatedExp = expectation(description: "read updated")
-    handler.read(args: ["account": account]) { result in
-      XCTAssertTrue(Thread.isMainThread)
-      XCTAssertEqual(result as? String, updatedSecret)
-      readUpdatedExp.fulfill()
-    }
-    wait(for: [readUpdatedExp], timeout: 5.0)
-
-    // Delete removes item and subsequent reads return nil.
-    let deleteExp = expectation(description: "delete existing")
+    // Explicit delete returns true for pre-seeded legacy item and false afterwards.
+    fakeStore.seedRawData(service: testService, account: account, data: Data("legacy-secret-3".utf8))
+    let deleteExp = expectation(description: "delete existing legacy item")
     handler.delete(args: ["account": account]) { result in
       XCTAssertTrue(Thread.isMainThread)
       XCTAssertEqual(result as? Bool, true)
       deleteExp.fulfill()
     }
     wait(for: [deleteExp], timeout: 5.0)
+    XCTAssertFalse(fakeStore.itemExists(service: testService, account: account))
 
-    let readAfterDeleteExp = expectation(description: "read after delete")
-    handler.read(args: ["account": account]) { result in
+    let repeatDeleteExp = expectation(description: "repeat delete returns false")
+    handler.delete(args: ["account": account]) { result in
       XCTAssertTrue(Thread.isMainThread)
-      XCTAssertNil(result)
-      readAfterDeleteExp.fulfill()
+      XCTAssertEqual(result as? Bool, false)
+      repeatDeleteExp.fulfill()
     }
-    wait(for: [readAfterDeleteExp], timeout: 5.0)
+    wait(for: [repeatDeleteExp], timeout: 5.0)
   }
 
   func testKeychainMethodCallRoutingErrorPropagationAndInvalidArgs() {
     let account = "routing-account"
-    let writeArgs: [String: Any] = ["account": account, "value": "routed-secret"]
+    fakeStore.seedRawData(service: testService, account: account, data: Data("legacy-routed".utf8))
 
-    let writeExp = expectation(description: "handle write")
+    let writeArgs: [String: Any] = ["account": account, "value": "routed-secret"]
+    let writeExp = expectation(description: "handle write disabled")
     let handledWrite = handler.handle(
       FlutterMethodCall(methodName: "keychainWrite", arguments: writeArgs),
       args: writeArgs
     ) { result in
-      XCTAssertEqual(result as? Bool, true)
+      XCTAssertEqual((result as? FlutterError)?.code, "keychain_storage_disabled")
       writeExp.fulfill()
     }
     XCTAssertTrue(handledWrite)
     wait(for: [writeExp], timeout: 5.0)
+    XCTAssertFalse(fakeStore.itemExists(service: testService, account: account))
 
+    fakeStore.seedRawData(service: testService, account: account, data: Data("legacy-routed-2".utf8))
     let readArgs: [String: Any] = ["account": account]
-    let readExp = expectation(description: "handle read")
+    let readExp = expectation(description: "handle read scrubs and returns nil")
     let handledRead = handler.handle(
       FlutterMethodCall(methodName: "keychainRead", arguments: readArgs),
       args: readArgs
     ) { result in
-      XCTAssertEqual(result as? String, "routed-secret")
+      XCTAssertNil(result)
       readExp.fulfill()
     }
     XCTAssertTrue(handledRead)
     wait(for: [readExp], timeout: 5.0)
 
+    fakeStore.seedRawData(service: testService, account: account, data: Data("legacy-routed-3".utf8))
     let deleteExp = expectation(description: "handle delete")
     let handledDelete = handler.handle(
       FlutterMethodCall(methodName: "keychainDelete", arguments: readArgs),
@@ -159,7 +132,7 @@ final class RunnerTests: XCTestCase {
     }
     XCTAssertFalse(handledUnknown)
 
-    // Invalid / whitespace-only account or missing value must reject with invalid_args.
+    // Invalid / whitespace-only account rejects with invalid_args across write/read/delete.
     let invalidWriteExp = expectation(description: "invalid write")
     handler.write(args: ["account": "   ", "value": "x"]) { result in
       XCTAssertEqual((result as? FlutterError)?.code, "invalid_args")
@@ -167,36 +140,14 @@ final class RunnerTests: XCTestCase {
     }
     wait(for: [invalidWriteExp], timeout: 5.0)
 
-    let missingValueExp = expectation(description: "missing value write")
-    handler.write(args: ["account": "valid"]) { result in
+    let invalidReadExp = expectation(description: "invalid read")
+    handler.read(args: ["account": "   "]) { result in
       XCTAssertEqual((result as? FlutterError)?.code, "invalid_args")
-      missingValueExp.fulfill()
+      invalidReadExp.fulfill()
     }
-    wait(for: [missingValueExp], timeout: 5.0)
+    wait(for: [invalidReadExp], timeout: 5.0)
 
-    // OSStatus failure propagation across write, read, and delete.
-    fakeStore.forcedUpdateStatus = errSecInteractionNotAllowed
-    let failWriteExp = expectation(description: "failed write status")
-    handler.write(args: ["account": "err-acct", "value": "secret"]) { result in
-      let err = result as? FlutterError
-      XCTAssertEqual(err?.code, "keychain_write_failed")
-      XCTAssertTrue(err?.message?.contains("\(errSecInteractionNotAllowed)") == true)
-      failWriteExp.fulfill()
-    }
-    wait(for: [failWriteExp], timeout: 5.0)
-    fakeStore.forcedUpdateStatus = nil
-
-    fakeStore.forcedCopyStatus = errSecAuthFailed
-    let failReadExp = expectation(description: "failed read status")
-    handler.read(args: ["account": "err-acct"]) { result in
-      let err = result as? FlutterError
-      XCTAssertEqual(err?.code, "keychain_read_failed")
-      XCTAssertTrue(err?.message?.contains("\(errSecAuthFailed)") == true)
-      failReadExp.fulfill()
-    }
-    wait(for: [failReadExp], timeout: 5.0)
-    fakeStore.forcedCopyStatus = nil
-
+    // OSStatus failure propagation on delete.
     fakeStore.forcedDeleteStatus = errSecMissingEntitlement
     let failDeleteExp = expectation(description: "failed delete status")
     handler.delete(args: ["account": "err-acct"]) { result in
@@ -207,52 +158,34 @@ final class RunnerTests: XCTestCase {
     }
     wait(for: [failDeleteExp], timeout: 5.0)
     fakeStore.forcedDeleteStatus = nil
-
-    // Non-UTF-8 raw data returned from keychain fails closed as keychain_read_failed.
-    fakeStore.seedRawData(service: testService, account: "bad-utf8", data: Data([0xFF, 0xFE, 0x80]))
-    let invalidUtf8Exp = expectation(description: "invalid utf8 read")
-    handler.read(args: ["account": "bad-utf8"]) { result in
-      XCTAssertEqual((result as? FlutterError)?.code, "keychain_read_failed")
-      invalidUtf8Exp.fulfill()
-    }
-    wait(for: [invalidUtf8Exp], timeout: 5.0)
   }
 
   func testKeychainConcurrentSerialQueueThreadSafety() {
     let iterations = 24
     var expectations: [XCTestExpectation] = []
     for idx in 0..<iterations {
-      expectations.append(expectation(description: "concurrent op \(idx)"))
+      let account = "concurrent-\(idx % 4)"
+      fakeStore.seedRawData(service: testService, account: account, data: Data("legacy-\(idx)".utf8))
+      expectations.append(expectation(description: "concurrent delete \(idx)"))
     }
 
     let targetHandler = self.handler!
     for idx in 0..<iterations {
       let exp = expectations[idx]
       let account = "concurrent-\(idx % 4)"
-      let value = "payload-\(idx)"
       DispatchQueue.global(qos: .userInitiated).async {
-        targetHandler.write(args: ["account": account, "value": value]) { result in
+        targetHandler.delete(args: ["account": account]) { result in
           XCTAssertTrue(Thread.isMainThread)
           XCTAssertNil(result as? FlutterError)
-          XCTAssertEqual(result as? Bool, true)
+          XCTAssertNotNil(result as? Bool)
           exp.fulfill()
         }
       }
     }
     wait(for: expectations, timeout: 10.0)
     XCTAssertFalse(fakeStore.concurrentOverlapDetected)
-
     for slot in 0..<4 {
-      let account = "concurrent-\(slot)"
-      let readExp = expectation(description: "verify slot \(slot)")
-      targetHandler.read(args: ["account": account]) { result in
-        XCTAssertTrue(Thread.isMainThread)
-        let str = result as? String
-        XCTAssertNotNil(str)
-        XCTAssertTrue(str?.hasPrefix("payload-") == true)
-        readExp.fulfill()
-      }
-      wait(for: [readExp], timeout: 5.0)
+      XCTAssertFalse(fakeStore.itemExists(service: testService, account: "concurrent-\(slot)"))
     }
   }
 
@@ -368,16 +301,8 @@ private final class FakeKeychainStore: S3nomiKeychainStore {
   private let reentrancyGuard = NSLock()
   private var items: [KeychainKey: Data] = [:]
 
-  var updateCalls = 0
-  var addCalls = 0
-  var copyMatchingCalls = 0
   var deleteCalls = 0
   var concurrentOverlapDetected = false
-  var lastUpdateAttributes: [String: Any]?
-  var lastAddAttributes: [String: Any]?
-  var forcedUpdateStatus: OSStatus?
-  var forcedAddStatus: OSStatus?
-  var forcedCopyStatus: OSStatus?
   var forcedDeleteStatus: OSStatus?
 
   private func withSingleWriterGuard<T>(_ body: () -> T) -> T {
@@ -395,73 +320,9 @@ private final class FakeKeychainStore: S3nomiKeychainStore {
     }
   }
 
-  func update(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus {
+  func itemExists(service: String, account: String) -> Bool {
     withSingleWriterGuard {
-      updateCalls += 1
-      guard let q = query as? [String: Any],
-            let attrs = attributesToUpdate as? [String: Any],
-            let service = q[kSecAttrService as String] as? String,
-            let account = q[kSecAttrAccount as String] as? String,
-            let data = attrs[kSecValueData as String] as? Data
-      else {
-        return errSecParam
-      }
-      lastUpdateAttributes = attrs
-      if let forced = forcedUpdateStatus {
-        return forced
-      }
-      let key = KeychainKey(service: service, account: account)
-      guard items[key] != nil else {
-        return errSecItemNotFound
-      }
-      items[key] = data
-      return errSecSuccess
-    }
-  }
-
-  func add(_ attributes: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
-    withSingleWriterGuard {
-      addCalls += 1
-      guard let attrs = attributes as? [String: Any],
-            let service = attrs[kSecAttrService as String] as? String,
-            let account = attrs[kSecAttrAccount as String] as? String,
-            let data = attrs[kSecValueData as String] as? Data
-      else {
-        return errSecParam
-      }
-      lastAddAttributes = attrs
-      if let forced = forcedAddStatus {
-        return forced
-      }
-      let key = KeychainKey(service: service, account: account)
-      if items[key] != nil {
-        return errSecDuplicateItem
-      }
-      items[key] = data
-      return errSecSuccess
-    }
-  }
-
-  func copyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
-    withSingleWriterGuard {
-      copyMatchingCalls += 1
-      guard let q = query as? [String: Any],
-            let service = q[kSecAttrService as String] as? String,
-            let account = q[kSecAttrAccount as String] as? String
-      else {
-        return errSecParam
-      }
-      if let forced = forcedCopyStatus {
-        return forced
-      }
-      let key = KeychainKey(service: service, account: account)
-      guard let data = items[key] else {
-        return errSecItemNotFound
-      }
-      if (q[kSecReturnData as String] as? Bool) == true {
-        result?.pointee = data as CFData
-      }
-      return errSecSuccess
+      items[KeychainKey(service: service, account: account)] != nil
     }
   }
 

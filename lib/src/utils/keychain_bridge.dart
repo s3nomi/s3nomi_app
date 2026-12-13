@@ -4,21 +4,25 @@ import 'package:flutter/services.dart';
 import '../rust/api/client.dart'
     show
         desktopKeychainDelete,
-        desktopKeychainRead,
-        desktopKeychainWrite,
+        desktopKeychainScrubLegacy,
+        isDesktopLegacyKeychainScrubberSupported,
         isDesktopOsKeychainSupported;
 
-/// Platform-agnostic native OS Keychain / Keystore bridge contract, decoupled
-/// from file-picker and document-stream storage bridges.
+/// Platform-agnostic wipe-only legacy OS Keychain / Keystore scrubber contract (`33.1`),
+/// decoupled from file-picker and document-stream storage bridges.
+///
+/// OS Keychain secret storage (`writeSecret` / `readSecret`) is permanently disabled so
+/// S3 credentials and vault keys never enter macOS Keychain, iOS Keychain, Android Keystore,
+/// Linux `libsecret`, or Windows Credential Manager.
 abstract interface class NativeKeychainBridge {
   bool get isSupported;
+  bool get isScrubberSupported;
   Future<void> writeSecret({required String account, required String value});
   Future<String?> readSecret({required String account});
   Future<bool> deleteSecret({required String account});
 }
 
-/// Android `AndroidKeyStore` AES-256-GCM secret store bridge over
-/// `com.s3nomi.app/storage`.
+/// Android wipe-only legacy Keystore scrubber over `com.s3nomi.app/storage` (`33.1`).
 class AndroidKeystoreChannelBridge implements NativeKeychainBridge {
   static const MethodChannel defaultChannel = MethodChannel(
     'com.s3nomi.app/storage',
@@ -29,7 +33,10 @@ class AndroidKeystoreChannelBridge implements NativeKeychainBridge {
   const AndroidKeystoreChannelBridge({this.channel = defaultChannel});
 
   @override
-  bool get isSupported =>
+  bool get isSupported => false;
+
+  @override
+  bool get isScrubberSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   @override
@@ -37,17 +44,18 @@ class AndroidKeystoreChannelBridge implements NativeKeychainBridge {
     required String account,
     required String value,
   }) async {
-    await channel.invokeMethod<bool>('keystoreWrite', <String, Object?>{
-      'account': account,
-      'value': value,
-    });
+    try {
+      await deleteSecret(account: account);
+    } catch (_) {}
+    throw UnsupportedError('OS Keychain secret storage is disabled (33.1)');
   }
 
   @override
   Future<String?> readSecret({required String account}) async {
-    return await channel.invokeMethod<String>('keystoreRead', <String, Object?>{
-      'account': account,
-    });
+    try {
+      await deleteSecret(account: account);
+    } catch (_) {}
+    return null;
   }
 
   @override
@@ -60,8 +68,8 @@ class AndroidKeystoreChannelBridge implements NativeKeychainBridge {
   }
 }
 
-/// Apple `Security.framework` Keychain bridge (`kSecClassGenericPassword`) over
-/// `com.s3nomi.app/apple_storage` for iOS and macOS.
+/// Apple wipe-only legacy `Security.framework` Keychain scrubber over
+/// `com.s3nomi.app/apple_storage` for iOS and macOS (`33.1`).
 class AppleKeychainChannelBridge implements NativeKeychainBridge {
   static const MethodChannel defaultChannel = MethodChannel(
     'com.s3nomi.app/apple_storage',
@@ -72,7 +80,10 @@ class AppleKeychainChannelBridge implements NativeKeychainBridge {
   const AppleKeychainChannelBridge({this.channel = defaultChannel});
 
   @override
-  bool get isSupported =>
+  bool get isSupported => false;
+
+  @override
+  bool get isScrubberSupported =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.iOS ||
           defaultTargetPlatform == TargetPlatform.macOS);
@@ -82,17 +93,18 @@ class AppleKeychainChannelBridge implements NativeKeychainBridge {
     required String account,
     required String value,
   }) async {
-    await channel.invokeMethod<bool>('keychainWrite', <String, Object?>{
-      'account': account,
-      'value': value,
-    });
+    try {
+      await deleteSecret(account: account);
+    } catch (_) {}
+    throw UnsupportedError('OS Keychain secret storage is disabled (33.1)');
   }
 
   @override
   Future<String?> readSecret({required String account}) async {
-    return await channel.invokeMethod<String>('keychainRead', <String, Object?>{
-      'account': account,
-    });
+    try {
+      await deleteSecret(account: account);
+    } catch (_) {}
+    return null;
   }
 
   @override
@@ -105,8 +117,8 @@ class AppleKeychainChannelBridge implements NativeKeychainBridge {
   }
 }
 
-/// Desktop OS Keychain FFI bridge (`libsecret` on Linux, Credential Locker on
-/// Windows) backed by Rust `keyring`.
+/// Desktop wipe-only legacy OS Keychain FFI scrubber (`libsecret` on Linux,
+/// `CredDeleteW` on Windows) backed by Rust (`33.1`).
 class DesktopRustKeychainBridge implements NativeKeychainBridge {
   const DesktopRustKeychainBridge();
 
@@ -125,20 +137,44 @@ class DesktopRustKeychainBridge implements NativeKeychainBridge {
   }
 
   @override
+  bool get isScrubberSupported {
+    if (kIsWeb) return false;
+    if (defaultTargetPlatform != TargetPlatform.linux &&
+        defaultTargetPlatform != TargetPlatform.windows) {
+      return false;
+    }
+    try {
+      return isDesktopLegacyKeychainScrubberSupported();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<void> writeSecret({
     required String account,
     required String value,
   }) async {
-    await desktopKeychainWrite(account: account, secret: value);
+    try {
+      await deleteSecret(account: account);
+    } catch (_) {}
+    throw UnsupportedError('OS Keychain secret storage is disabled (33.1)');
   }
 
   @override
   Future<String?> readSecret({required String account}) async {
-    return await desktopKeychainRead(account: account);
+    try {
+      await deleteSecret(account: account);
+    } catch (_) {}
+    return null;
   }
 
   @override
   Future<bool> deleteSecret({required String account}) async {
     return await desktopKeychainDelete(account: account);
   }
+
+  /// Scrubs all legacy `s3nomi` credentials (`s3_credentials_v1` and `vault_derived_key_v1`)
+  /// from the desktop OS keychain and returns the deleted count (`0..=2`).
+  Future<int> scrubAllLegacy() => desktopKeychainScrubLegacy();
 }

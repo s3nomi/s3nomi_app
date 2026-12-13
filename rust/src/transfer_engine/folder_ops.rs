@@ -111,6 +111,7 @@ pub fn session_create_folder(
         inner
             .oob_state
             .ensure_not_recovery_only("Folder creation")?;
+        inner.vault_auth.ensure_recovery_kit_backup_not_pending()?;
         let (http_client, target_bucket) =
             resolve_upload_client_and_bucket(&inner.vault_auth, &inner.catalog, bucket)?;
         // `O(1)` point lookup (`32.13`): replaces the `O(N)` `objs.iter().any(...)` full-vector

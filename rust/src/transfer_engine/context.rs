@@ -25,6 +25,10 @@ pub fn ensure_session_bucket_vault_verified_for_write(
             .vault_auth
             .should_verify_bucket_vault_for_write(clean_bucket)
     {
+        session
+            .read_inner()
+            .vault_auth
+            .ensure_recovery_kit_backup_not_pending()?;
         let _ = session.verify_bucket_vault(Some(clean_bucket.to_string()), true)?;
     }
     Ok(())
@@ -138,6 +142,7 @@ pub fn prepare_upload_auth(
 ) -> Result<String, S3nomiError> {
     let clean_key = validate_and_normalize_object_key(key)?;
     reject_reserved_vault_sentinel_key(&clean_key)?;
+    vault_auth.ensure_recovery_kit_backup_not_pending()?;
     if reject_folder_marker && clean_key.ends_with('/') {
         return Err(S3nomiError::invalid_object_key(
             "Folder markers should be created with createFolder",

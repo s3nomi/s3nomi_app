@@ -239,6 +239,16 @@ function parseDynamicBindingContract() {
   const funcIds = {
     initApp: requireId(primaryMap, 'primary', 'crate__api__client__init_app'),
     sessionNew: requireId(syncMap, 'sync', 'crate__api__client__session__S3NomiSession_new'),
+    lockVault: requireId(
+      syncMap,
+      'sync',
+      'crate__api__client__session__S3NomiSession_lock_vault',
+    ),
+    forgetCredentials: requireId(
+      syncMap,
+      'sync',
+      'crate__api__client__session__S3NomiSession_forget_credentials',
+    ),
     initVaultCanary: requireId(
       primaryMap,
       'primary',
@@ -281,6 +291,150 @@ function parseDynamicBindingContract() {
     ),
   };
 
+  const dartFrbPath = path.join(REPO_ROOT, 'lib', 'src', 'rust', 'frb_generated.dart');
+  const dartFrbSrc = fs.existsSync(dartFrbPath) ? fs.readFileSync(dartFrbPath, 'utf8') : '';
+
+  const inspectOptionalContractFn = (fnSuffix) => {
+    let foundWireName = null;
+    let foundId = null;
+    let isSync = false;
+    for (const [wireName, id] of primaryMap.entries()) {
+      if (wireName.endsWith(`_${fnSuffix}`) || wireName.endsWith(`__${fnSuffix}`)) {
+        foundWireName = wireName;
+        foundId = id;
+        isSync = false;
+        break;
+      }
+    }
+    if (foundWireName === null) {
+      for (const [wireName, id] of syncMap.entries()) {
+        if (wireName.endsWith(`_${fnSuffix}`) || wireName.endsWith(`__${fnSuffix}`)) {
+          foundWireName = wireName;
+          foundId = id;
+          isSync = true;
+          break;
+        }
+      }
+    }
+    if (foundWireName === null || !Number.isInteger(foundId)) {
+      return null;
+    }
+
+    const implMarker = `fn wire__${foundWireName}_impl(`;
+    const implStart = frbSrc.indexOf(implMarker);
+    if (implStart < 0) {
+      return null;
+    }
+    const nextImpl = frbSrc.indexOf('\nfn ', implStart + 1);
+    const nextSection = frbSrc.indexOf('\n// Section:', implStart + 1);
+    const implEnd = Math.min(
+      nextImpl >= 0 ? nextImpl : frbSrc.length,
+      nextSection >= 0 ? nextSection : frbSrc.length,
+    );
+    const implSlice = frbSrc.slice(implStart, implEnd);
+
+    const params = [];
+    const sseParamRe = /let\s+api_([a-zA-Z0-9_]+)\s*=\s*</g;
+    let dm;
+    while ((dm = sseParamRe.exec(implSlice)) !== null) {
+      const name = dm[1];
+      let depth = 1;
+      let idx = dm.index + dm[0].length;
+      while (idx < implSlice.length && depth > 0) {
+        const ch = implSlice[idx];
+        if (ch === '<') depth += 1;
+        else if (ch === '>' && implSlice[idx - 1] !== '-') depth -= 1;
+        idx += 1;
+      }
+      if (depth === 0) {
+        const typeRaw = implSlice.slice(dm.index + dm[0].length, idx - 1);
+        const after = implSlice.slice(idx);
+        if (/^\s*::\s*sse_decode\s*\(/.test(after)) {
+          params.push({
+            name,
+            rustType: typeRaw.replace(/\s+/g, ''),
+          });
+        }
+      }
+    }
+    const hasTypedErr = implSlice.includes('crate::errors::S3nomiError');
+    const debugNameMatch = implSlice.match(/debug_name:\s*"([^"]+)"/);
+    const expectedDebugName = debugNameMatch ? debugNameMatch[1] : null;
+
+    let returnKind = 'unknown';
+    let dartImplSlice = '';
+    const funcIdMatch = new RegExp(`\\bfuncId:\\s*${foundId}\\b`).exec(dartFrbSrc);
+    if (funcIdMatch) {
+      const implStartDart = dartFrbSrc.lastIndexOf('@override', funcIdMatch.index);
+      const nextOverrideDart = dartFrbSrc.indexOf('\n  @override', funcIdMatch.index);
+      const sliceStart = implStartDart >= 0 ? implStartDart : Math.max(0, funcIdMatch.index - 800);
+      const sliceEnd = nextOverrideDart >= 0 ? nextOverrideDart : funcIdMatch.index + 1200;
+      const candidate = dartFrbSrc.slice(sliceStart, sliceEnd);
+      if (
+        (!expectedDebugName || candidate.includes(`debugName: "${expectedDebugName}"`)) &&
+        candidate.includes('handler.execute')
+      ) {
+        dartImplSlice = candidate;
+      }
+    }
+    if (!dartImplSlice && expectedDebugName) {
+      const dbgIdx = dartFrbSrc.indexOf(`debugName: "${expectedDebugName}"`);
+      if (dbgIdx >= 0) {
+        const implStartDart = dartFrbSrc.lastIndexOf('@override', dbgIdx);
+        if (implStartDart >= 0) {
+          dartImplSlice = dartFrbSrc.slice(implStartDart, dbgIdx + 200);
+        }
+      }
+    }
+    if (dartImplSlice) {
+      const decMatch = dartImplSlice.match(/decodeSuccessData:\s*([a-zA-Z0-9_]+)/);
+      if (decMatch) {
+        const decName = decMatch[1];
+        if (decName === 'sse_decode_list_prim_u_8_strict') returnKind = 'bytes';
+        else if (decName === 'sse_decode_unit') returnKind = 'unit';
+        else if (decName === 'sse_decode_bool') returnKind = 'bool';
+        else if (decName === 'sse_decode_unlocked_profile_summary') {
+          returnKind = 'unlocked_profile_summary';
+        } else if (decName.includes('RustOpaque') && decName.includes('S3nomiSession')) {
+          returnKind = 'opaque_session';
+        }
+      }
+    }
+    return {
+      wireName: foundWireName,
+      funcId: foundId,
+      isSync,
+      hasTypedErr,
+      params,
+      returnKind,
+    };
+  };
+
+  const sealProfileFn = inspectOptionalContractFn('seal_session_to_profile_bytes');
+  const unlockProfileFn = inspectOptionalContractFn('unlock_from_sealed_profile_bytes');
+
+  let compiledSecurityEpoch = null;
+  const rustSrcDir = path.join(REPO_ROOT, 'rust', 'src');
+  if (fs.existsSync(rustSrcDir)) {
+    const stack = [rustSrcDir];
+    while (stack.length > 0 && compiledSecurityEpoch === null) {
+      const dir = stack.pop();
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.isFile() && entry.name.endsWith('.rs')) {
+          const src = fs.readFileSync(full, 'utf8');
+          const m = src.match(/pub\s+const\s+COMPILED_SECURITY_EPOCH\s*:\s*u(?:32|64)\s*=\s*(\d+)\s*;/);
+          if (m) {
+            compiledSecurityEpoch = Number.parseInt(m[1], 10);
+            break;
+          }
+        }
+      }
+    }
+  }
+
   const dartErrorsPath = path.join(REPO_ROOT, 'lib', 'src', 'rust', 'errors.dart');
   const dartErrorsSrc = fs.readFileSync(dartErrorsPath, 'utf8');
   const enumMatch = dartErrorsSrc.match(/enum\s+S3nomiErrorCode\s*\{([\s\S]*?)\}/);
@@ -297,11 +451,37 @@ function parseDynamicBindingContract() {
   variants.forEach((name, idx) => {
     errorCodes[name] = idx;
   });
-  for (const requiredVariant of ['aeadDecryptionFailed', 'vaultPassphraseMismatch']) {
-    if (!Number.isInteger(errorCodes[requiredVariant])) {
-      throw new Error(`Missing S3nomiErrorCode.${requiredVariant} in ${dartErrorsPath}`);
+  const rustErrorsPath = path.join(REPO_ROOT, 'rust', 'src', 'errors.rs');
+  if (fs.existsSync(rustErrorsPath)) {
+    const rustErrorsSrc = fs.readFileSync(rustErrorsPath, 'utf8');
+    const rustEnumMatch = rustErrorsSrc.match(/pub enum S3nomiErrorCode\s*\{([\s\S]*?)\}/);
+    if (rustEnumMatch) {
+      const rustVariants = rustEnumMatch[1]
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/[^\n]*/g, '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      rustVariants.forEach((name, idx) => {
+        if (!Number.isInteger(errorCodes[name])) {
+          errorCodes[name] = idx;
+        }
+        const lowerCamel = name.charAt(0).toLowerCase() + name.slice(1);
+        if (!Number.isInteger(errorCodes[lowerCamel])) {
+          errorCodes[lowerCamel] = idx;
+        }
+      });
     }
   }
+
+  const sealedProfile =
+    sealProfileFn && unlockProfileFn
+      ? {
+          sealFn: sealProfileFn,
+          unlockFn: unlockProfileFn,
+          compiledSecurityEpoch,
+        }
+      : null;
 
   // Mirror `S3NOMI_OOB_RUST_CONTENT_HASH` (`fnv1a_32_step` in `rust/s3nomi_oob_wasm/src/lib.rs`).
   const oobLibRsPath = path.join(REPO_ROOT, 'rust', 's3nomi_oob_wasm', 'src', 'lib.rs');
@@ -332,7 +512,13 @@ function parseDynamicBindingContract() {
   }
   const expectedOobHash = oobHashU32 | 0;
 
-  return { frbContentHash, funcIds, errorCodes, expectedOobHash };
+  for (const requiredVariant of ['aeadDecryptionFailed', 'vaultPassphraseMismatch']) {
+    if (!Number.isInteger(errorCodes[requiredVariant])) {
+      throw new Error(`Missing S3nomiErrorCode.${requiredVariant} in ${dartErrorsPath}`);
+    }
+  }
+
+  return { frbContentHash, funcIds, errorCodes, expectedOobHash, sealedProfile };
 }
 
 function findExecutable(candidates) {
@@ -2090,7 +2276,7 @@ async function runSuiteA({ driver, originA, originB, originC, originD }) {
  * Browser-side function serialized and executed for Suite (b) inside Origin A (`__wasm_e2e.html`).
  */
 async function browserSuiteB(s3Endpoint, contract) {
-  const { frbContentHash, funcIds, errorCodes } = contract;
+  const { frbContentHash, funcIds, errorCodes, sealedProfile } = contract;
   const wrongPassCodeAead = errorCodes.aeadDecryptionFailed;
   const wrongPassCodeCanary = errorCodes.vaultPassphraseMismatch;
 
@@ -2147,6 +2333,19 @@ async function browserSuiteB(s3Endpoint, contract) {
       this._ensure(4);
       new DataView(this.buf.buffer, this.len, 4).setInt32(0, v, true);
       this.len += 4;
+    }
+    u32(v) {
+      this._ensure(4);
+      new DataView(this.buf.buffer, this.len, 4).setUint32(0, v >>> 0, true);
+      this.len += 4;
+    }
+    optU32(v) {
+      if (v === null || v === undefined) {
+        this.bool(false);
+      } else {
+        this.bool(true);
+        this.u32(v);
+      }
     }
     usize(v) {
       this._ensure(8);
@@ -2225,6 +2424,9 @@ async function browserSuiteB(s3Endpoint, contract) {
     readStr() {
       return decoder.decode(this.readBytes());
     }
+    readOptStr() {
+      return this.readBool() ? this.readStr() : null;
+    }
     readOpaque() {
       const ptr = this.readUsize();
       const extSize = this.readI32();
@@ -2246,6 +2448,21 @@ async function browserSuiteB(s3Endpoint, contract) {
         batchOffset: Number(this.readU64()),
         fileLength: Number(this.readU64()),
         isStandalone: this.readBool(),
+        s3NBind: this.readOptStr(),
+      };
+    }
+    readUnlockedProfileSummary() {
+      return {
+        endpoint: this.readStr(),
+        tenant: this.readStr(),
+        bucket: this.readStr(),
+        accessKey: this.readStr(),
+        pathMode: this.readI32(),
+        posture: this.readI32(),
+        requiresRecoveryKitBackup: this.readBool(),
+        vaultFingerprint: this.readStr(),
+        upgradedSecurityEpoch: this.readBool(),
+        lowEntropyPinWarning: this.readBool(),
       };
     }
     assertEnd() {
@@ -2379,6 +2596,75 @@ async function browserSuiteB(s3Endpoint, contract) {
     passphrase: 'Correct-Horse-Battery-Staple!2026#ZK',
   };
 
+  const forbiddenStorageMarkers = [
+    'secretkey',
+    'passphrase',
+    'vaultkey',
+    'derivedkey',
+    's3_credentials_v1',
+    'vault_derived_key_v1',
+    goodCfg.secretKey.toLowerCase(),
+    goodCfg.passphrase.toLowerCase(),
+    'wrong-passphrase!2026',
+  ];
+
+  async function assertZeroSecretWebStorage(stageLabel) {
+    const findings = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i) || '';
+      const v = window.localStorage.getItem(k) || '';
+      const combined = `${k}=${v}`.toLowerCase();
+      for (const marker of forbiddenStorageMarkers) {
+        if (combined.includes(marker)) {
+          findings.push(`localStorage[${k}] matched ${marker}`);
+        }
+      }
+    }
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const k = window.sessionStorage.key(i) || '';
+      const v = window.sessionStorage.getItem(k) || '';
+      const combined = `${k}=${v}`.toLowerCase();
+      for (const marker of forbiddenStorageMarkers) {
+        if (combined.includes(marker)) {
+          findings.push(`sessionStorage[${k}] matched ${marker}`);
+        }
+      }
+    }
+    const cookieStr = String(document.cookie || '');
+    const cookieLower = cookieStr.toLowerCase();
+    for (const marker of forbiddenStorageMarkers) {
+      if (cookieLower.includes(marker)) {
+        findings.push(`document.cookie matched ${marker}`);
+      }
+    }
+    let indexedDbCount = 0;
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+      const dbs = await indexedDB.databases();
+      indexedDbCount = dbs.length;
+      for (const db of dbs) {
+        const dbName = String(db?.name || '').toLowerCase();
+        for (const marker of forbiddenStorageMarkers) {
+          if (dbName.includes(marker)) {
+            findings.push(`indexedDB(${db?.name}) matched ${marker}`);
+          }
+        }
+      }
+    }
+    if (findings.length > 0) {
+      throw new Error(
+        `Zero-secret browser storage violation at ${stageLabel}: ${findings.join('; ')}`,
+      );
+    }
+    return {
+      stage: stageLabel,
+      localStorageLen: window.localStorage.length,
+      sessionStorageLen: window.sessionStorage.length,
+      cookieLen: cookieStr.length,
+      indexedDbCount,
+    };
+  }
+  const storageAuditStages = [];
+
   // 2. Create `S3NomiSession`
   window.__s3nomiSuiteBStage = 'new_session';
   const session = callSync(
@@ -2387,6 +2673,7 @@ async function browserSuiteB(s3Endpoint, contract) {
     (r) => r.readOpaque(),
     false,
   );
+  storageAuditStages.push(await assertZeroSecretWebStorage('after_session_new'));
 
   const borrowSession = (s) => {
     window.wasm_bindgen.rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
@@ -2531,6 +2818,7 @@ async function browserSuiteB(s3Endpoint, contract) {
         throw new Error(`Plaintext mismatch at byte ${i}: ${decrypted[i]} !== ${plaintext[i]}`);
       }
     }
+    storageAuditStages.push(await assertZeroSecretWebStorage('after_upload_and_download'));
 
     // 7. Wrong-passphrase AEAD rejection (`verify_bucket_vault` + `begin_streaming_download`)
     trace('wrong_passphrase');
@@ -2589,6 +2877,303 @@ async function browserSuiteB(s3Endpoint, contract) {
       }
     }
 
+    // 8. Optional `.s3nomi-profile.v3` `S3PF\x03` header & `COMPILED_SECURITY_EPOCH` anti-downgrade check
+    let sealedProfileResult = { checked: false };
+    if (sealedProfile && sealedProfile.sealFn && sealedProfile.unlockFn) {
+      trace('sealed_profile_epoch_antidowngrade');
+      if (sealedProfile.sealFn.returnKind !== 'bytes') {
+        throw new Error(
+          `Expected sealFn returnKind 'bytes', got '${sealedProfile.sealFn.returnKind}'`,
+        );
+      }
+      if (sealedProfile.unlockFn.returnKind === 'unknown') {
+        throw new Error('Could not resolve unlockFn returnKind from generated Dart FRB bindings');
+      }
+      const invokeContractFn = async (fnSpec, values) => {
+        const requireArg = (key, paramName) => {
+          if (!(key in values) || values[key] === undefined || values[key] === null) {
+            throw new Error(
+              `Missing required contract value '${key}' for parameter '${paramName}' (${fnSpec.wireName})`,
+            );
+          }
+          return values[key];
+        };
+        const encode = (w) => {
+          for (const p of fnSpec.params) {
+            const paramName = p.name.replace(/^api_/, '');
+            if (p.rustType.includes('S3nomiSession')) {
+              w.usize(borrowSession(session));
+            } else if (p.rustType === 'Vec<u8>') {
+              if (paramName === 'profile_bytes') {
+                w.bytes(requireArg('profileBytes', p.name));
+              } else {
+                throw new Error(`Unsupported Vec<u8> contract parameter '${p.name}' (${fnSpec.wireName})`);
+              }
+            } else if (p.rustType === 'String') {
+              if (paramName === 'local_passphrase') {
+                w.str(requireArg('localPassphrase', p.name));
+              } else if (paramName === 'tenant_hint') {
+                w.str(requireArg('tenantHint', p.name));
+              } else {
+                throw new Error(`Unsupported String contract parameter '${p.name}' (${fnSpec.wireName})`);
+              }
+            } else if (p.rustType === 'Option<String>') {
+              if (paramName === 'local_passphrase') {
+                w.optStr(values.localPassphrase ?? null);
+              } else if (paramName === 'tenant_hint') {
+                w.optStr(values.tenantHint ?? null);
+              } else {
+                throw new Error(
+                  `Unsupported Option<String> contract parameter '${p.name}' (${fnSpec.wireName})`,
+                );
+              }
+            } else if (p.rustType === 'u32') {
+              if (paramName === 'min_security_epoch') {
+                w.u32(requireArg('minSecurityEpoch', p.name));
+              } else if (paramName === 'min_allowed_security_epoch') {
+                w.u32(requireArg('minAllowedSecurityEpoch', p.name));
+              } else {
+                throw new Error(`Unsupported u32 contract parameter '${p.name}' (${fnSpec.wireName})`);
+              }
+            } else if (p.rustType === 'Option<u32>') {
+              if (paramName === 'min_security_epoch') {
+                w.optU32(values.minSecurityEpoch ?? null);
+              } else if (paramName === 'min_allowed_security_epoch') {
+                w.optU32(values.minAllowedSecurityEpoch ?? null);
+              } else {
+                throw new Error(
+                  `Unsupported Option<u32> contract parameter '${p.name}' (${fnSpec.wireName})`,
+                );
+              }
+            } else if (p.rustType === 'u64') {
+              if (paramName === 'min_security_epoch') {
+                w.usize(requireArg('minSecurityEpoch', p.name));
+              } else if (paramName === 'min_allowed_security_epoch') {
+                w.usize(requireArg('minAllowedSecurityEpoch', p.name));
+              } else {
+                throw new Error(`Unsupported u64 contract parameter '${p.name}' (${fnSpec.wireName})`);
+              }
+            } else if (p.rustType === 'Option<u64>') {
+              let epochVal;
+              if (paramName === 'min_security_epoch') {
+                epochVal = values.minSecurityEpoch;
+              } else if (paramName === 'min_allowed_security_epoch') {
+                epochVal = values.minAllowedSecurityEpoch;
+              } else {
+                throw new Error(
+                  `Unsupported Option<u64> contract parameter '${p.name}' (${fnSpec.wireName})`,
+                );
+              }
+              if (epochVal === null || epochVal === undefined) {
+                w.bool(false);
+              } else {
+                w.bool(true);
+                w.usize(epochVal);
+              }
+            } else if (p.rustType === 'bool') {
+              if (paramName === 'allow_low_entropy_tablet_pin') {
+                w.bool(Boolean(values.allowLowEntropyTabletPin ?? false));
+              } else if (paramName === 'verify_online') {
+                w.bool(Boolean(values.verifyOnline ?? false));
+              } else {
+                throw new Error(`Unsupported bool contract parameter '${p.name}' (${fnSpec.wireName})`);
+              }
+            } else {
+              throw new Error(`Unsupported contract parameter type ${p.rustType} (${p.name})`);
+            }
+          }
+        };
+        const decode = (r) => {
+          if (fnSpec.returnKind === 'bytes') return r.readBytes();
+          if (fnSpec.returnKind === 'unit') return undefined;
+          if (fnSpec.returnKind === 'bool') return r.readBool();
+          if (fnSpec.returnKind === 'opaque_session') return r.readOpaque();
+          if (fnSpec.returnKind === 'unlocked_profile_summary') {
+            return r.readUnlockedProfileSummary();
+          }
+          throw new Error(`Unsupported contract returnKind: ${fnSpec.returnKind} (${fnSpec.wireName})`);
+        };
+        if (fnSpec.isSync) {
+          return callSync(fnSpec.funcId, encode, decode, fnSpec.hasTypedErr);
+        }
+        return await callAsync(fnSpec.funcId, encode, decode, fnSpec.hasTypedErr);
+      };
+
+      const localProfilePassphrase = 'Strong-Local-Profile-Passphrase!2026#ZK';
+      const sealedProfileBytes = await invokeContractFn(sealedProfile.sealFn, {
+        localPassphrase: localProfilePassphrase,
+        allowLowEntropyTabletPin: false,
+        minSecurityEpoch: null,
+      });
+      if (!(sealedProfileBytes instanceof Uint8Array) || sealedProfileBytes.length < 16) {
+        throw new Error(
+          `Expected S3PF\\x03 sealed profile bytes >= 16 B, got ${sealedProfileBytes?.length}`,
+        );
+      }
+      const hdrMagic = String.fromCharCode(
+        sealedProfileBytes[0],
+        sealedProfileBytes[1],
+        sealedProfileBytes[2],
+        sealedProfileBytes[3],
+      );
+      const hdrDv = new DataView(
+        sealedProfileBytes.buffer,
+        sealedProfileBytes.byteOffset,
+        sealedProfileBytes.byteLength,
+      );
+      const hdrVersionBe = hdrDv.getUint32(4, false);
+      const hdrVersionByte = sealedProfileBytes[4];
+      const compiledSecurityEpoch = hdrDv.getUint32(8, false);
+      if (hdrMagic !== 'S3PF') {
+        throw new Error(`Expected S3PF magic in sealed profile header, got ${hdrMagic}`);
+      }
+      if (hdrVersionBe !== 3 && hdrVersionByte !== 3) {
+        throw new Error(
+          `Expected S3PF version == 3, got be=${hdrVersionBe} byte4=${hdrVersionByte}`,
+        );
+      }
+      if (compiledSecurityEpoch < 1) {
+        throw new Error(
+          `Expected COMPILED_SECURITY_EPOCH >= 1 at bytes 8..12, got ${compiledSecurityEpoch}`,
+        );
+      }
+      if (
+        Number.isInteger(sealedProfile.compiledSecurityEpoch) &&
+        compiledSecurityEpoch !== sealedProfile.compiledSecurityEpoch
+      ) {
+        throw new Error(
+          `Header security_epoch ${compiledSecurityEpoch} != compiled ${sealedProfile.compiledSecurityEpoch}`,
+        );
+      }
+
+      const unlockedOk = await invokeContractFn(sealedProfile.unlockFn, {
+        profileBytes: sealedProfileBytes,
+        localPassphrase: localProfilePassphrase,
+        tenantHint: goodCfg.tenant,
+        minAllowedSecurityEpoch: compiledSecurityEpoch,
+        verifyOnline: false,
+      });
+      if (
+        sealedProfile.unlockFn.returnKind === 'opaque_session' &&
+        unlockedOk &&
+        unlockedOk.ptr !== undefined
+      ) {
+        window.wasm_bindgen.rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+          Number(unlockedOk.ptr),
+        );
+      } else if (sealedProfile.unlockFn.returnKind === 'unlocked_profile_summary') {
+        if (
+          !unlockedOk ||
+          unlockedOk.endpoint !== goodCfg.endpoint ||
+          unlockedOk.tenant !== goodCfg.tenant ||
+          unlockedOk.bucket !== goodCfg.bucket ||
+          unlockedOk.accessKey !== goodCfg.accessKey ||
+          unlockedOk.posture !== 1 ||
+          unlockedOk.upgradedSecurityEpoch !== false ||
+          !unlockedOk.vaultFingerprint
+        ) {
+          throw new Error(
+            `Unexpected UnlockedProfileSummary from sealed profile unlock: ${JSON.stringify(unlockedOk)}`,
+          );
+        }
+      }
+
+      const expectedDowngradeCode = errorCodes.profileSecurityEpochDowngrade;
+      if (!Number.isInteger(expectedDowngradeCode)) {
+        throw new Error('Missing S3nomiErrorCode.profileSecurityEpochDowngrade in binding contract');
+      }
+
+      // (i) Mutate hdr[8..12] (`security_epoch_be`) to COMPILED_SECURITY_EPOCH + 1
+      const bumpedEpochProfile = new Uint8Array(sealedProfileBytes);
+      new DataView(
+        bumpedEpochProfile.buffer,
+        bumpedEpochProfile.byteOffset,
+        bumpedEpochProfile.byteLength,
+      ).setUint32(8, compiledSecurityEpoch + 1, false);
+      let headerMutatedDowngradeCode = null;
+      try {
+        const badUnlocked = await invokeContractFn(sealedProfile.unlockFn, {
+          profileBytes: bumpedEpochProfile,
+          localPassphrase: localProfilePassphrase,
+          tenantHint: goodCfg.tenant,
+          minAllowedSecurityEpoch: compiledSecurityEpoch,
+          verifyOnline: false,
+        });
+        if (
+          sealedProfile.unlockFn.returnKind === 'opaque_session' &&
+          badUnlocked &&
+          badUnlocked.ptr !== undefined
+        ) {
+          window.wasm_bindgen.rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            Number(badUnlocked.ptr),
+          );
+        }
+        throw new Error(
+          'Expected hdr[8..12] COMPILED_SECURITY_EPOCH + 1 to reject with ProfileSecurityEpochDowngrade',
+        );
+      } catch (err) {
+        headerMutatedDowngradeCode = err.s3nomiCode;
+        if (headerMutatedDowngradeCode !== expectedDowngradeCode) {
+          throw new Error(
+            `Expected ProfileSecurityEpochDowngrade (${expectedDowngradeCode}) on hdr[8..12] bump, got ${err.message}`,
+          );
+        }
+      }
+
+      // (ii) Pass min_allowed_security_epoch = COMPILED_SECURITY_EPOCH + 1 against unmodified profile
+      let minAllowedDowngradeCode = null;
+      try {
+        const badUnlocked2 = await invokeContractFn(sealedProfile.unlockFn, {
+          profileBytes: sealedProfileBytes,
+          localPassphrase: localProfilePassphrase,
+          tenantHint: goodCfg.tenant,
+          minAllowedSecurityEpoch: compiledSecurityEpoch + 1,
+          verifyOnline: false,
+        });
+        if (
+          sealedProfile.unlockFn.returnKind === 'opaque_session' &&
+          badUnlocked2 &&
+          badUnlocked2.ptr !== undefined
+        ) {
+          window.wasm_bindgen.rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            Number(badUnlocked2.ptr),
+          );
+        }
+        throw new Error(
+          'Expected min_allowed_security_epoch = COMPILED_SECURITY_EPOCH + 1 to reject with ProfileSecurityEpochDowngrade',
+        );
+      } catch (err) {
+        minAllowedDowngradeCode = err.s3nomiCode;
+        if (minAllowedDowngradeCode !== expectedDowngradeCode) {
+          throw new Error(
+            `Expected ProfileSecurityEpochDowngrade (${expectedDowngradeCode}) on min_allowed bump, got ${err.message}`,
+          );
+        }
+      }
+
+      sealedProfileResult = {
+        checked: true,
+        profileBytesLen: sealedProfileBytes.length,
+        compiledSecurityEpoch,
+        headerMutatedDowngradeCode,
+        minAllowedDowngradeCode,
+      };
+    }
+
+    // 9. Verify `lockVault` and `forgetCredentials` leave zero secrets in Web Storage / cookies / IndexedDB
+    trace('lock_vault');
+    callSync(funcIds.lockVault, (w) => w.usize(borrowSession(session)), () => undefined, false);
+    storageAuditStages.push(await assertZeroSecretWebStorage('after_lock_vault'));
+
+    trace('forget_credentials');
+    callSync(
+      funcIds.forgetCredentials,
+      (w) => w.usize(borrowSession(session)),
+      () => undefined,
+      false,
+    );
+    storageAuditStages.push(await assertZeroSecretWebStorage('after_forget_credentials'));
+
     return {
       workersSpawned,
       contentHash,
@@ -2598,6 +3183,8 @@ async function browserSuiteB(s3Endpoint, contract) {
       decryptedBytes: totalDecrypted,
       canaryRejectedCode,
       downloadRejectedCode,
+      storageAuditStages,
+      sealedProfileResult,
     };
   } catch (err) {
     primaryErr = err;
@@ -2773,6 +3360,55 @@ async function runSuiteB({ driver, originA, s3Mock, contract }) {
     rangeGet,
     'Expected streaming Range 206 Partial Content GET /e2e-bucket/docs/secret-report.bin',
   );
+
+  assert.ok(
+    Array.isArray(result.storageAuditStages) && result.storageAuditStages.length >= 4,
+    `Expected >= 4 zero-secret web storage audit stages, got ${JSON.stringify(result.storageAuditStages)}`,
+  );
+  for (const st of result.storageAuditStages) {
+    assert.equal(
+      st.localStorageLen,
+      0,
+      `Expected empty window.localStorage at ${st.stage}, got ${st.localStorageLen}`,
+    );
+    assert.equal(
+      st.sessionStorageLen,
+      0,
+      `Expected empty window.sessionStorage at ${st.stage}, got ${st.sessionStorageLen}`,
+    );
+    assert.equal(
+      st.cookieLen,
+      0,
+      `Expected empty document.cookie at ${st.stage}, got ${st.cookieLen}`,
+    );
+    assert.equal(
+      st.indexedDbCount,
+      0,
+      `Expected zero indexedDB databases by default at ${st.stage}, got ${st.indexedDbCount}`,
+    );
+  }
+
+  if (contract.sealedProfile) {
+    assert.equal(
+      result.sealedProfileResult?.checked,
+      true,
+      'Expected sealed profile anti-downgrade check to execute when FRB profile bindings exist',
+    );
+    assert.ok(
+      result.sealedProfileResult.compiledSecurityEpoch >= 1,
+      `Expected COMPILED_SECURITY_EPOCH >= 1, got ${result.sealedProfileResult.compiledSecurityEpoch}`,
+    );
+    assert.equal(
+      result.sealedProfileResult.headerMutatedDowngradeCode,
+      contract.errorCodes.profileSecurityEpochDowngrade,
+      'Expected hdr[8..12] COMPILED_SECURITY_EPOCH+1 mutation to reject with ProfileSecurityEpochDowngrade',
+    );
+    assert.equal(
+      result.sealedProfileResult.minAllowedDowngradeCode,
+      contract.errorCodes.profileSecurityEpochDowngrade,
+      'Expected min_allowed_security_epoch = COMPILED_SECURITY_EPOCH+1 to reject with ProfileSecurityEpochDowngrade',
+    );
+  }
 
   return result;
 }

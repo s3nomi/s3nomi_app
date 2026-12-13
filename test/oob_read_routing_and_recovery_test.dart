@@ -113,6 +113,9 @@ void main() {
     ConnectionView.debugDevServerEnabledOverride = false;
     SettingsView.debugSaveManifestPathPicker = null;
     OfflineOobRecoveryCard.debugArchivePickerOverride = null;
+    OfflineOobRecoveryCard.debugKitPickerOverride = null;
+    OfflineOobRecoveryCard.debugSealedProfilePickerOverride = null;
+    OfflineOobRecoveryCard.debugGuardianSharesPickerOverride = null;
     AppPersistenceService.debugSetInstance(
       AppPersistenceService(
         prefs: InMemoryPreferencesBackend(),
@@ -126,6 +129,9 @@ void main() {
     ConnectionView.debugDevServerEnabledOverride = null;
     SettingsView.debugSaveManifestPathPicker = null;
     OfflineOobRecoveryCard.debugArchivePickerOverride = null;
+    OfflineOobRecoveryCard.debugKitPickerOverride = null;
+    OfflineOobRecoveryCard.debugSealedProfilePickerOverride = null;
+    OfflineOobRecoveryCard.debugGuardianSharesPickerOverride = null;
     AppPersistenceService.debugSetInstance(null);
   });
 
@@ -1071,5 +1077,370 @@ void main() {
         expect(restoredCfg.secretKey, equals('SECRET_SAVED_KEY'));
       },
     );
+
+    testWidgets(
+      'OfflineOobRecoveryCard 5-option Offline Key Source selector unseals .s3nomi-manifest.v3 via Recovery Kit token, 24-word BIP-39, and .s3nomi-profile.v3 + Local Passphrase, and renders Guardian selector without overflow',
+      (tester) async {
+        const tenant = 'keyless-oob-tenant';
+        const bucket = 'keyless-oob-vault';
+        const localPassphrase = 'OfflineSealPass!2026';
+        final seededHex = List<String>.filled(64, 'a').join();
+        final seededWords = encodeVaultKeyBip39Words(vaultKeyHex: seededHex);
+
+        mockServer.registerKey('AKIA_MOCK_TEST', 'SECRET_MOCK_TEST_KEY');
+        final exporter = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: '',
+          ),
+        );
+        addTearDown(exporter.dispose);
+
+        await tester.runAsync(() async {
+          await exporter.unlockWithBip39Phrase(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            bip39Phrase: seededWords.join(' '),
+            posture: VaultUnlockPosture.coldKitOrGuardian,
+          );
+        });
+        exporter.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          exporter,
+          ObjectMetadata(
+            key: 'keyless/recovery_note.txt',
+            sizeBytes: BigInt.from(1024),
+            dataMap: 'autonomi://{"chunks":["chunk-keyless-1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(1072),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        final manifestExport = await tester.runAsync(
+          () => exporter.exportBucketRecoveryManifestToBytes(
+            format: RecoveryManifestExportFormat.sealedV3,
+            bucket: bucket,
+          ),
+        );
+        expect(manifestExport, isNotNull);
+        expect(manifestExport!.sealedV3, isTrue);
+        expect(manifestExport.exportedEntries, equals(BigInt.one));
+        final manifestBytes = Uint8List.fromList(manifestExport.archiveBytes);
+
+        final bundle = exporter.exportCompleteRecoveryKitBundle();
+        expect(bundle.setupToken, startsWith('s3nomi-kit-v1:'));
+        expect(bundle.bip39Words.length, equals(24));
+
+        final sealedProfileBytes = await tester.runAsync(
+          () => exporter.sealSessionToProfileBytes(
+            localPassphrase: localPassphrase,
+            allowLowEntropyTabletPin: false,
+          ),
+        );
+        expect(sealedProfileBytes, isNotNull);
+        addTearDown(
+          () => sealedProfileBytes!.fillRange(0, sealedProfileBytes.length, 0),
+        );
+
+        OfflineOobRecoveryCard.debugArchivePickerOverride = () async =>
+            PickedOfflineRecoveryArchive(
+              fileName: '$bucket.s3nomi-manifest.v3',
+              bytes: Uint8List.fromList(manifestBytes),
+            );
+        OfflineOobRecoveryCard.debugSealedProfilePickerOverride = () async =>
+            PickedOfflineRecoveryArchive(
+              fileName: 'vault.s3nomi-profile.v3',
+              bytes: Uint8List.fromList(sealedProfileBytes!),
+            );
+
+        final offlineSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(offlineSession.dispose);
+
+        var mountedNotified = false;
+        await tester.pumpWidget(
+          _TestMaterialHarness(
+            child: ConnectionView(
+              session: offlineSession,
+              onConnected: () {},
+              onOfflineRecoveryMounted: () {
+                mountedNotified = true;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+
+        Future<void> openRecoveryDialog({bool pickManifest = true}) async {
+          ScaffoldMessenger.of(tester.element(find.byType(ConnectionView)))
+              .clearSnackBars();
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog),
+          );
+          await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
+          await tester.pumpAndSettleAsync();
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(AppKeys.dialogOfflineOobRecovery), findsOneWidget);
+
+          if (pickManifest) {
+            await tester.ensureVisible(
+              find.byKey(AppKeys.btnPickOfflineRecoveryManifest),
+            );
+            await tester.tap(
+              find.byKey(AppKeys.btnPickOfflineRecoveryManifest),
+            );
+            await tester.pumpAndSettleAsync();
+          }
+        }
+
+        Future<void> mountAndAssertUnsealed() async {
+          mountedNotified = false;
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnMountOfflineOobRecovery),
+          );
+          await tester.tap(find.byKey(AppKeys.btnMountOfflineOobRecovery));
+          await tester.pumpUntilWidgetFound(
+            find.byType(SnackBar),
+            maxIterations: 120,
+          );
+          await tester.pumpAndSettleAsync();
+          expect(tester.takeException(), isNull);
+          expect(mountedNotified, isTrue);
+          expect(offlineSession.isOobRecoveryOnly(), isTrue);
+          final recoveredMeta = offlineSession.getObjectMetadata(
+            key: 'keyless/recovery_note.txt',
+          );
+          expect(recoveredMeta, isNotNull);
+          expect(
+            recoveredMeta!.dataMap,
+            equals('autonomi://{"chunks":["chunk-keyless-1"]}'),
+          );
+
+          offlineSession.exitOfflineManifestRecovery();
+          expect(offlineSession.isOobRecoveryOnly(), isFalse);
+          expect(offlineSession.hasVaultKey(), isFalse);
+        }
+
+        // (a) Verify all 5 selector options and unseal .s3nomi-manifest.v3 via Recovery Kit setup token.
+        await openRecoveryDialog();
+        expect(
+          find.byKey(AppKeys.selectorOfflineRecoveryMethod),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.btnOfflineMethodPassphrase), findsOneWidget);
+        expect(find.byKey(AppKeys.btnOfflineMethodKit), findsOneWidget);
+        expect(find.byKey(AppKeys.btnOfflineMethodBip39), findsOneWidget);
+        expect(
+          find.byKey(AppKeys.btnOfflineMethodSealedProfile),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.btnOfflineMethodGuardian), findsOneWidget);
+
+        await tester.ensureVisible(find.byKey(AppKeys.btnOfflineMethodKit));
+        await tester.tap(find.byKey(AppKeys.btnOfflineMethodKit));
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.inputOfflineRecoveryKitToken),
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputOfflineRecoveryKitToken),
+          bundle.setupToken,
+        );
+        await tester.pumpAndSettleAsync();
+        await mountAndAssertUnsealed();
+
+        // (b) Unseal .s3nomi-manifest.v3 via 24-word BIP-39 phrase + Tenant ID.
+        await openRecoveryDialog();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.inputOfflineRecoveryTenant),
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputOfflineRecoveryTenant),
+          tenant,
+        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnOfflineMethodBip39));
+        await tester.tap(find.byKey(AppKeys.btnOfflineMethodBip39));
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.inputOfflineRecoveryBip39),
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputOfflineRecoveryBip39),
+          bundle.bip39Words.join(' '),
+        );
+        await tester.pumpAndSettleAsync();
+        await mountAndAssertUnsealed();
+
+        // (c) Unseal .s3nomi-manifest.v3 via picked .s3nomi-profile.v3 + Local Unlock Passphrase + Tenant ID.
+        await openRecoveryDialog();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.inputOfflineRecoveryTenant),
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputOfflineRecoveryTenant),
+          tenant,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOfflineMethodSealedProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOfflineMethodSealedProfile));
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnPickOfflineRecoverySealedProfile),
+        );
+        await tester.tap(
+          find.byKey(AppKeys.btnPickOfflineRecoverySealedProfile),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.text('vault.s3nomi-profile.v3'), findsOneWidget);
+        await tester.ensureVisible(
+          find.byKey(AppKeys.inputOfflineRecoveryLocalPassphrase),
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputOfflineRecoveryLocalPassphrase),
+          localPassphrase,
+        );
+        await tester.pumpAndSettleAsync();
+        await mountAndAssertUnsealed();
+
+        // (d) Guardian selector displays share picker & shares input cleanly without overflow.
+        await openRecoveryDialog(pickManifest: false);
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOfflineMethodGuardian),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOfflineMethodGuardian));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.btnPickOfflineRecoveryGuardianShares),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(AppKeys.inputOfflineRecoveryGuardianShares),
+          findsOneWidget,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnPickOfflineRecoveryGuardianShares),
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.inputOfflineRecoveryGuardianShares),
+        );
+        expect(tester.takeException(), isNull);
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnCancelOfflineOobRecovery),
+        );
+        await tester.tap(find.byKey(AppKeys.btnCancelOfflineOobRecovery));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.dialogOfflineOobRecovery), findsNothing);
+      },
+    );
+
+    for (final design in const [
+      AppDesignSystem.material,
+      AppDesignSystem.cupertino,
+      AppDesignSystem.fluent,
+    ]) {
+      testWidgets(
+        'OfflineOobRecoveryCard 5-option selector renders cleanly across ${design.name} at 375dp / 2.0x in AR RTL without overflow',
+        (tester) async {
+          tester.view.devicePixelRatio = 1.0;
+          tester.view.physicalSize = const Size(375, 812);
+          tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+            tester.platformDispatcher.clearTextScaleFactorTestValue();
+          });
+
+          final session = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(session.dispose);
+          session.setDesignSystem(system: design);
+          session.setThemeMode(mode: AppThemeMode.dark);
+
+          final Widget shellWidget = switch (design) {
+            AppDesignSystem.cupertino => CupertinoShell(
+              session: session,
+              onThemeChanged: () {},
+              locale: const Locale('ar'),
+            ),
+            AppDesignSystem.fluent => FluentShell(
+              session: session,
+              onThemeChanged: () {},
+              locale: const Locale('ar'),
+            ),
+            _ => MaterialShell(
+              session: session,
+              onThemeChanged: () {},
+              locale: const Locale('ar'),
+            ),
+          };
+
+          await tester.pumpWidget(shellWidget);
+          await tester.pumpAndSettleAsync();
+          expect(tester.takeException(), isNull);
+
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog),
+          );
+          await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
+          await tester.pumpAndSettleAsync();
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(AppKeys.dialogOfflineOobRecovery), findsOneWidget);
+          expect(
+            find.byKey(AppKeys.selectorOfflineRecoveryMethod),
+            findsOneWidget,
+          );
+
+          for (final methodKey in const [
+            AppKeys.btnOfflineMethodPassphrase,
+            AppKeys.btnOfflineMethodKit,
+            AppKeys.btnOfflineMethodBip39,
+            AppKeys.btnOfflineMethodSealedProfile,
+            AppKeys.btnOfflineMethodGuardian,
+          ]) {
+            final finder = find.byKey(methodKey);
+            expect(finder, findsOneWidget);
+            expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
+            await tester.ensureVisible(finder);
+            await tester.tap(finder);
+            await tester.pumpAndSettleAsync();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  '5-option OOB selector must not overflow at 375dp / 2.0x AR RTL (${design.name}, $methodKey)',
+            );
+          }
+
+          expect(
+            find.byKey(AppKeys.btnPickOfflineRecoveryGuardianShares),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(AppKeys.inputOfflineRecoveryGuardianShares),
+            findsOneWidget,
+          );
+
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnCancelOfflineOobRecovery),
+          );
+          await tester.tap(find.byKey(AppKeys.btnCancelOfflineOobRecovery));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.dialogOfflineOobRecovery), findsNothing);
+        },
+      );
+    }
   });
 }

@@ -193,6 +193,22 @@ abstract final class S3nomiErrorFormatter {
   static bool isGuardianInsufficientShares(Object? error) =>
       codeOf(error) == S3nomiErrorCode.guardianInsufficientShares;
 
+  /// Returns `true` when [error] indicates a sealed `.s3nomi-profile.v3` security epoch downgrade or future-epoch incompatibility (`33.1`).
+  static bool isProfileSecurityEpochDowngrade(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.profileSecurityEpochDowngrade;
+
+  /// Returns `true` when [error] indicates `"m": "conn"` detected an existing `.s3nomi-vault-canary.v3` (`33.1`).
+  static bool isConnKitCanaryAlreadyExists(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.connKitCanaryAlreadyExists;
+
+  /// Returns `true` when [error] indicates uploads are locked until Complete Recovery Kit backup is confirmed (`33.1`).
+  static bool isRecoveryKitBackupRequired(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.recoveryKitBackupRequired;
+
+  /// Returns `true` when [error] indicates the Local Unlock Passphrase failed the minimum length/entropy floor (`33.1`).
+  static bool isWeakLocalProfilePassphrase(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.weakLocalProfilePassphrase;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -266,6 +282,14 @@ abstract final class S3nomiErrorFormatter {
         l10n.errorGuardianDuplicateShare,
       S3nomiErrorCode.guardianInsufficientShares =>
         l10n.errorGuardianInsufficientShares,
+      S3nomiErrorCode.profileSecurityEpochDowngrade =>
+        l10n.errorProfileSecurityEpochDowngrade,
+      S3nomiErrorCode.connKitCanaryAlreadyExists =>
+        l10n.errorConnKitCanaryAlreadyExists,
+      S3nomiErrorCode.recoveryKitBackupRequired =>
+        l10n.errorRecoveryKitBackupRequired,
+      S3nomiErrorCode.weakLocalProfilePassphrase =>
+        l10n.errorWeakLocalProfilePassphrase,
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }

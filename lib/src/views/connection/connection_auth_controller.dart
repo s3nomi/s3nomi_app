@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,12 +8,17 @@ import '../../rust/api/client.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/multipart_housekeeping.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import 'vault_session_actions.dart';
 
 /// Encapsulates form controllers, scoped per-field validation caches, vault
-/// canary confirmation state, local dev-server lifecycle, and Keychain toggles
+/// canary confirmation state, local dev-server lifecycle, local vault postures,
+/// `.s3nomi-profile.v3` sealing/unlocking, and `"m": "conn"` backup gate state
 /// for `ConnectionView` without triggering full-form rebuilds on keystrokes.
 class ConnectionAuthController extends ChangeNotifier {
+  @visibleForTesting
+  static String? debugCustomSealedProfilePathOverride;
+
   S3NomiSession _activeSession;
   final bool Function()? _devBinariesProbe;
   late final AppPersistenceService _persistence;
@@ -35,35 +39,26 @@ class ConnectionAuthController extends ChangeNotifier {
   );
   final ValueNotifier<bool> _canPreservePrederivedKeyNotifier =
       ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _canSaveSealedProfileNotifier = ValueNotifier<bool>(
+    false,
+  );
   final ValueNotifier<bool> _hasTrackedServerNotifier = ValueNotifier<bool>(
     false,
   );
-  final ValueNotifier<bool> _isHydratingKeychainNotifier = ValueNotifier<bool>(
-    false,
-  );
+  final ValueNotifier<bool> _isScrubbingLegacyKeychainNotifier =
+      ValueNotifier<bool>(false);
   final ValueNotifier<bool> _hasGeneratedPassphraseNotifier =
       ValueNotifier<bool>(false);
 
   int _sessionEpoch = 0;
-  int _persistenceToggleEpoch = 0;
-  int _lastHandledHydrationGeneration = 0;
-  int _invalidatedUpToHydrationSequence = 0;
-  int _hydrationToggleSyncSuppressedUpToSequence = 0;
-  bool _userModifiedPersistenceToggles = false;
+  int _persistenceSyncEpoch = 0;
+  int _sealedProfileProbeEpoch = 0;
+  bool _userModifiedPosture = false;
   Future<void>? _pendingToggleSync;
 
-  String _baselineEndpoint = '';
-  String _baselineTenant = '';
-  String _baselineAccessKey = '';
-  String _baselineSecretKey = '';
   String _baselinePassphrase = '';
-  bool _dirtyEndpoint = false;
-  bool _dirtyTenant = false;
-  bool _dirtyAccessKey = false;
-  bool _dirtySecretKey = false;
   bool _dirtyPassphrase = false;
   bool _isApplyingProgrammaticText = false;
-  bool _vaultInvalidatedByUser = false;
 
   bool _isConnecting = false;
   bool _isStartingServer = false;
@@ -78,8 +73,15 @@ class ConnectionAuthController extends ChangeNotifier {
   bool _isSubscriptionLapsedRescueAvailable = false;
   String _lapsedContextSignature = '';
   String _lastSyncedBucket = '';
-  bool _rememberCredentials = false;
-  bool _rememberVaultKey = false;
+
+  VaultUnlockPosture _unlockPosture = VaultUnlockPosture.ephemeralRamOnly;
+  bool _allowLowEntropyTabletPin = false;
+  bool _lowEntropyPinWarningActive = false;
+  bool _webSealedProfileConsent = false;
+  bool _hasSavedSealedProfile = false;
+  bool _securityEpochDowngradeDetected = false;
+  bool _awaitingRecoveryKitBackup = false;
+
   bool _devBinariesAvailable = false;
   bool _isDisposed = false;
 
@@ -100,6 +102,36 @@ class ConnectionAuthController extends ChangeNotifier {
   @visibleForTesting
   int debugPassphrasePqEstimateCalls = 0;
 
+  static VaultUnlockPosture _safeGetUnlockPosture(S3NomiSession s) {
+    if (s.isDisposed) return VaultUnlockPosture.ephemeralRamOnly;
+    try {
+      return s.getUnlockPosture();
+    } on NoSuchMethodError {
+      return VaultUnlockPosture.ephemeralRamOnly;
+    }
+  }
+
+  static void _safeSetUnlockPosture(
+    S3NomiSession s,
+    VaultUnlockPosture posture,
+  ) {
+    if (s.isDisposed) return;
+    try {
+      s.setUnlockPosture(posture: posture);
+    } on NoSuchMethodError {
+      // Minimal test session mocks may not implement 33.1 posture methods.
+    }
+  }
+
+  static bool _safeIsRecoveryKitBackupRequired(S3NomiSession s) {
+    if (s.isDisposed) return false;
+    try {
+      return s.isRecoveryKitBackupRequired();
+    } on NoSuchMethodError {
+      return false;
+    }
+  }
+
   ConnectionAuthController({
     required S3NomiSession session,
     bool Function()? areDevBinariesAvailableOverride,
@@ -111,11 +143,12 @@ class ConnectionAuthController extends ChangeNotifier {
     _lastSyncedBucket = cfg.bucket.isNotEmpty
         ? cfg.bucket
         : _activeSession.currentBucket();
-    _baselineEndpoint = cfg.endpoint;
-    _baselineTenant = cfg.tenant;
-    _baselineAccessKey = cfg.accessKey;
-    _baselineSecretKey = cfg.secretKey;
     _baselinePassphrase = cfg.passphrase;
+    _unlockPosture = _safeGetUnlockPosture(_activeSession);
+    _awaitingRecoveryKitBackup = _safeIsRecoveryKitBackupRequired(
+      _activeSession,
+    );
+
     endpointCtrl = TextEditingController(text: cfg.endpoint);
     tenantCtrl = TextEditingController(text: cfg.tenant);
     bucketCtrl = TextEditingController(text: _lastSyncedBucket);
@@ -134,14 +167,10 @@ class ConnectionAuthController extends ChangeNotifier {
     passphraseCtrl.addListener(_onControllerTextEdited);
     confirmPassphraseCtrl.addListener(_onControllerTextEdited);
 
-    _isHydratingKeychainNotifier.value = _persistence.isHydratingKeychain;
-    _lastHandledHydrationGeneration =
-        _persistence.hydrationEventListenable.value?.generation ?? 0;
-    _persistence.isHydratingKeychainListenable.addListener(
-      _onHydrationProgressChanged,
-    );
-    _persistence.hydrationEventListenable.addListener(
-      _onKeychainHydrationEvent,
+    _isScrubbingLegacyKeychainNotifier.value =
+        _persistence.isScrubbingLegacyKeychain;
+    _persistence.isScrubbingLegacyKeychainListenable.addListener(
+      _onScrubProgressChanged,
     );
 
     unawaited(syncPersistenceToggles());
@@ -153,7 +182,9 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get isConnecting => _isConnecting;
   bool get isStartingServer => _isStartingServer;
   bool get isBusy => _isConnecting || _isStartingServer;
-  bool get isHydratingKeychain => _isHydratingKeychainNotifier.value;
+  bool get isHydratingKeychain => _isScrubbingLegacyKeychainNotifier.value;
+  bool get isScrubbingLegacyKeychain =>
+      _isScrubbingLegacyKeychainNotifier.value;
   String? get statusMessage => _statusMessage;
   bool get isSuccess => _isSuccess;
   bool get isConfirmPromptBanner => _isConfirmPromptBanner;
@@ -161,8 +192,17 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get showPassphrase => _showPassphrase;
   bool get showConfirmPassphrase => _showConfirmPassphrase;
   bool get awaitingNewVaultConfirmation => _awaitingNewVaultConfirmation;
-  bool get rememberCredentials => _rememberCredentials;
-  bool get rememberVaultKey => _rememberVaultKey;
+  bool get rememberCredentials => false;
+  bool get rememberVaultKey => false;
+  VaultUnlockPosture get unlockPosture => _unlockPosture;
+  bool get allowLowEntropyTabletPin => _allowLowEntropyTabletPin;
+  bool get lowEntropyPinWarningActive => _lowEntropyPinWarningActive;
+  bool get webSealedProfileConsent => _webSealedProfileConsent;
+  bool get hasSavedSealedProfile => _hasSavedSealedProfile;
+  bool get securityEpochDowngradeDetected => _securityEpochDowngradeDetected;
+  bool get awaitingRecoveryKitBackup =>
+      _awaitingRecoveryKitBackup ||
+      _safeIsRecoveryKitBackupRequired(_activeSession);
   bool get devBinariesAvailable => _devBinariesAvailable;
 
   ValueListenable<bool> get hasPassphraseTextListenable =>
@@ -171,10 +211,14 @@ class ConnectionAuthController extends ChangeNotifier {
       _hasCredentialTextNotifier;
   ValueListenable<bool> get canPreservePrederivedKeyListenable =>
       _canPreservePrederivedKeyNotifier;
+  ValueListenable<bool> get canSaveSealedProfileListenable =>
+      _canSaveSealedProfileNotifier;
   ValueListenable<bool> get hasTrackedServerListenable =>
       _hasTrackedServerNotifier;
   ValueListenable<bool> get isHydratingKeychainListenable =>
-      _isHydratingKeychainNotifier;
+      _isScrubbingLegacyKeychainNotifier;
+  ValueListenable<bool> get isScrubbingLegacyKeychainListenable =>
+      _isScrubbingLegacyKeychainNotifier;
   ValueListenable<bool> get hasGeneratedPassphraseListenable =>
       _hasGeneratedPassphraseNotifier;
 
@@ -240,6 +284,12 @@ class ConnectionAuthController extends ChangeNotifier {
         accessKeyCtrl.text.trim().isNotEmpty ||
         secretKeyCtrl.text.trim().isNotEmpty;
     _canPreservePrederivedKeyNotifier.value = computeCanPreservePrederivedKey();
+    final hasSessionCreds =
+        !_activeSession.isDisposed &&
+        _activeSession.hasVaultKey() &&
+        _activeSession.getConfig().accessKey.trim().isNotEmpty &&
+        _activeSession.getConfig().secretKey.trim().isNotEmpty;
+    _canSaveSealedProfileNotifier.value = hasSessionCreds;
     _hasTrackedServerNotifier.value =
         !_activeSession.isDisposed && _activeSession.getSpawnedServer() != null;
   }
@@ -247,10 +297,6 @@ class ConnectionAuthController extends ChangeNotifier {
   void _onControllerTextEdited() {
     if (_isDisposed) return;
     if (!_isApplyingProgrammaticText) {
-      if (endpointCtrl.text != _baselineEndpoint) _dirtyEndpoint = true;
-      if (tenantCtrl.text != _baselineTenant) _dirtyTenant = true;
-      if (accessKeyCtrl.text != _baselineAccessKey) _dirtyAccessKey = true;
-      if (secretKeyCtrl.text != _baselineSecretKey) _dirtySecretKey = true;
       if (passphraseCtrl.text != _baselinePassphrase) _dirtyPassphrase = true;
       if (_lastGeneratedPassphrase != null &&
           passphraseCtrl.text != _lastGeneratedPassphrase) {
@@ -283,117 +329,10 @@ class ConnectionAuthController extends ChangeNotifier {
     }
   }
 
-  void _onHydrationProgressChanged() {
+  void _onScrubProgressChanged() {
     if (_isDisposed) return;
-    _isHydratingKeychainNotifier.value = _persistence.isHydratingKeychain;
-  }
-
-  void _onKeychainHydrationEvent() {
-    if (_isDisposed) return;
-    final event = _persistence.hydrationEventListenable.value;
-    if (event == null || event.generation <= _lastHandledHydrationGeneration) {
-      return;
-    }
-    _lastHandledHydrationGeneration = event.generation;
-    if (!identical(event.session, _activeSession) ||
-        _activeSession.isDisposed) {
-      return;
-    }
-    if (_isConnecting ||
-        _isStartingServer ||
-        _activeSession.isGatewaySessionActive() ||
-        _vaultInvalidatedByUser ||
-        event.hydrationSequence <= _invalidatedUpToHydrationSequence) {
-      return;
-    }
-
-    final res = event.result;
-    final credsEpochChanged =
-        event.startCredentialsInvalidationEpoch !=
-        _persistence.credentialsInvalidationEpoch;
-    final vaultEpochChanged =
-        event.startVaultKeyInvalidationEpoch !=
-        _persistence.vaultKeyInvalidationEpoch;
-    if (res.invalidatedCredentials || credsEpochChanged) {
-      return;
-    }
-
-    final snapEndpointNorm = res.snapshot.endpoint.trim().replaceAll(
-      RegExp(r'/+$'),
-      '',
-    );
-    final curEndpointNorm = endpointCtrl.text.trim().replaceAll(
-      RegExp(r'/+$'),
-      '',
-    );
-    final sameEndpoint = !_dirtyEndpoint || curEndpointNorm == snapEndpointNorm;
-    final sameTenant =
-        !_dirtyTenant || tenantCtrl.text.trim() == res.snapshot.tenant;
-
-    if (sameEndpoint && sameTenant) {
-      _isApplyingProgrammaticText = true;
-      try {
-        if (!_dirtyAccessKey &&
-            accessKeyCtrl.text.isEmpty &&
-            res.accessKey.isNotEmpty) {
-          _baselineAccessKey = res.accessKey;
-          accessKeyCtrl.text = res.accessKey;
-        }
-        if (!_dirtySecretKey &&
-            secretKeyCtrl.text.isEmpty &&
-            res.secretKey.isNotEmpty) {
-          _baselineSecretKey = res.secretKey;
-          secretKeyCtrl.text = res.secretKey;
-        }
-      } finally {
-        _isApplyingProgrammaticText = false;
-      }
-    }
-
-    final userEditedAuthContext =
-        _dirtyEndpoint ||
-        _dirtyTenant ||
-        _dirtyAccessKey ||
-        _dirtySecretKey ||
-        _dirtyPassphrase;
-    if (userEditedAuthContext && !_activeSession.isGatewaySessionActive()) {
-      if (res.importedVaultKey && _activeSession.hasVaultKey()) {
-        _activeSession.lockVault();
-      }
-      if (!sameEndpoint || !sameTenant || _dirtyAccessKey || _dirtySecretKey) {
-        final curCfg = _activeSession.getConfig();
-        _activeSession.updateConfig(
-          config: ConnectionConfig(
-            endpoint: curCfg.endpoint,
-            tenant: curCfg.tenant,
-            bucket: curCfg.bucket,
-            accessKey: (sameEndpoint && sameTenant && !_dirtyAccessKey)
-                ? accessKeyCtrl.text.trim()
-                : '',
-            secretKey: (sameEndpoint && sameTenant && !_dirtySecretKey)
-                ? secretKeyCtrl.text.trim()
-                : '',
-            passphrase: curCfg.passphrase,
-          ),
-        );
-      }
-    }
-
-    _syncDerivedFieldFlags();
-
-    final canSyncTogglesFromHydration =
-        !_userModifiedPersistenceToggles &&
-        event.hydrationSequence > _hydrationToggleSyncSuppressedUpToSequence &&
-        !res.invalidatedVaultKey &&
-        !vaultEpochChanged;
-    if (canSyncTogglesFromHydration &&
-        (_rememberCredentials != res.snapshot.rememberCredentials ||
-            _rememberVaultKey != res.snapshot.rememberVaultKey)) {
-      _persistenceToggleEpoch++;
-      _rememberCredentials = res.snapshot.rememberCredentials;
-      _rememberVaultKey = res.snapshot.rememberVaultKey;
-      notifyListeners();
-    }
+    _isScrubbingLegacyKeychainNotifier.value =
+        _persistence.isScrubbingLegacyKeychain;
   }
 
   /// Evaluates whether [rawEndpoint] is a valid non-loopback cleartext `http://`
@@ -510,18 +449,74 @@ class ConnectionAuthController extends ChangeNotifier {
     confirmPassphraseCtrl.clear();
   }
 
+  Future<bool> _computeHasSavedSealedProfile(
+    PersistedPreferenceSnapshot snap,
+  ) async {
+    final persistence = AppPersistenceService.instance;
+    if (persistence.isWebEnvironment) {
+      return snap.hasWebSealedProfile;
+    }
+    if (isRustFfiReady) {
+      try {
+        if (await hasNativeSealedProfile(
+          customPath: debugCustomSealedProfilePathOverride,
+        )) {
+          return true;
+        }
+      } catch (_) {}
+    }
+    return snap.hasWebSealedProfile;
+  }
+
   Future<void> syncPersistenceToggles() {
-    final toggleEpoch = _persistenceToggleEpoch;
+    final syncEpoch = _persistenceSyncEpoch;
+    final opSessionEpoch = _sessionEpoch;
+    final probeEpoch = _sealedProfileProbeEpoch;
     late final Future<void> op;
     op = () async {
       try {
-        final snap = await AppPersistenceService.instance.loadSnapshot();
-        if (_isDisposed || _persistenceToggleEpoch != toggleEpoch) return;
-        if (_rememberCredentials != snap.rememberCredentials ||
-            _rememberVaultKey != snap.rememberVaultKey) {
-          _rememberCredentials = snap.rememberCredentials;
-          _rememberVaultKey = snap.rememberVaultKey;
+        final persistence = AppPersistenceService.instance;
+        final snap = await persistence.loadSnapshot();
+        if (_isDisposed ||
+            _persistenceSyncEpoch != syncEpoch ||
+            _sessionEpoch != opSessionEpoch) {
+          return;
+        }
+        var changed = false;
+        if (!_userModifiedPosture &&
+            _unlockPosture != snap.vaultUnlockPosture) {
+          _unlockPosture = snap.vaultUnlockPosture;
+          _safeSetUnlockPosture(_activeSession, snap.vaultUnlockPosture);
+          changed = true;
+        }
+        if (_webSealedProfileConsent != snap.webSealedProfileConsent) {
+          _webSealedProfileConsent = snap.webSealedProfileConsent;
+          changed = true;
+        }
+        if (persistence.isWebEnvironment &&
+            _hasSavedSealedProfile != snap.hasWebSealedProfile) {
+          _hasSavedSealedProfile = snap.hasWebSealedProfile;
+          changed = true;
+        }
+        if (_securityEpochDowngradeDetected !=
+            snap.securityEpochDowngradeDetected) {
+          _securityEpochDowngradeDetected = snap.securityEpochDowngradeDetected;
+          changed = true;
+        }
+        if (changed) {
           notifyListeners();
+        }
+        if (!persistence.isWebEnvironment) {
+          final hasSaved = await _computeHasSavedSealedProfile(snap);
+          if (_isDisposed ||
+              _sessionEpoch != opSessionEpoch ||
+              _sealedProfileProbeEpoch != probeEpoch) {
+            return;
+          }
+          if (_hasSavedSealedProfile != hasSaved) {
+            _hasSavedSealedProfile = hasSaved;
+            notifyListeners();
+          }
         }
       } finally {
         if (identical(_pendingToggleSync, op)) {
@@ -543,24 +538,10 @@ class ConnectionAuthController extends ChangeNotifier {
     if (sessionOrRevisionChanged) {
       final sameSession = identical(prevSession, nextSession);
       _sessionEpoch++;
-      _persistenceToggleEpoch++;
-      if (sameSession) {
-        _invalidatedUpToHydrationSequence = math.max(
-          _invalidatedUpToHydrationSequence,
-          _persistence.currentHydrationSequence,
-        );
-        _hydrationToggleSyncSuppressedUpToSequence = math.max(
-          _hydrationToggleSyncSuppressedUpToSequence,
-          _persistence.currentHydrationSequence,
-        );
-      } else {
-        _userModifiedPersistenceToggles = false;
-        _hydrationToggleSyncSuppressedUpToSequence = 0;
+      _persistenceSyncEpoch++;
+      if (!sameSession) {
+        _userModifiedPosture = false;
       }
-      _vaultInvalidatedByUser = false;
-      _lastHandledHydrationGeneration =
-          _persistence.hydrationEventListenable.value?.generation ??
-          _lastHandledHydrationGeneration;
       // Disowning in-flight opEpoch operations requires clearing busy flags on
       // both session swaps and same-session securityRevision invalidations.
       _isConnecting = false;
@@ -576,15 +557,7 @@ class ConnectionAuthController extends ChangeNotifier {
           : _activeSession.currentBucket();
       _isApplyingProgrammaticText = true;
       try {
-        _baselineEndpoint = cfg.endpoint;
-        _baselineTenant = cfg.tenant;
-        _baselineAccessKey = cfg.accessKey;
-        _baselineSecretKey = cfg.secretKey;
         _baselinePassphrase = cfg.passphrase;
-        _dirtyEndpoint = false;
-        _dirtyTenant = false;
-        _dirtyAccessKey = false;
-        _dirtySecretKey = false;
         _dirtyPassphrase = false;
         endpointCtrl.text = cfg.endpoint;
         tenantCtrl.text = cfg.tenant;
@@ -595,6 +568,10 @@ class ConnectionAuthController extends ChangeNotifier {
       } finally {
         _isApplyingProgrammaticText = false;
       }
+      _unlockPosture = _safeGetUnlockPosture(_activeSession);
+      _awaitingRecoveryKitBackup = _safeIsRecoveryKitBackupRequired(
+        _activeSession,
+      );
       _resetSecretVisibilityAndConfirmation();
       _isSubscriptionLapsedRescueAvailable = false;
       _lapsedContextSignature = '';
@@ -615,6 +592,11 @@ class ConnectionAuthController extends ChangeNotifier {
           _isApplyingProgrammaticText = false;
         }
       }
+    }
+    final nextBackupRequired = _safeIsRecoveryKitBackupRequired(_activeSession);
+    if (nextBackupRequired != _awaitingRecoveryKitBackup) {
+      _awaitingRecoveryKitBackup = nextBackupRequired;
+      notifyListeners();
     }
     _syncDerivedFieldFlags();
   }
@@ -637,48 +619,60 @@ class ConnectionAuthController extends ChangeNotifier {
     return _showConfirmPassphrase;
   }
 
-  void setRememberCredentials(bool enabled) {
+  void setUnlockPosture(VaultUnlockPosture posture) {
     if (isBusy || _isDisposed) return;
-    _persistenceToggleEpoch++;
-    _userModifiedPersistenceToggles = true;
-    _hydrationToggleSyncSuppressedUpToSequence = math.max(
-      _hydrationToggleSyncSuppressedUpToSequence,
-      _persistence.currentHydrationSequence,
-    );
-    if (!enabled) {
-      _invalidatedUpToHydrationSequence = math.max(
-        _invalidatedUpToHydrationSequence,
-        _persistence.currentHydrationSequence,
-      );
-    }
-    final nextVault = enabled ? _rememberVaultKey : false;
-    _rememberCredentials = enabled;
-    _rememberVaultKey = nextVault;
+    _persistenceSyncEpoch++;
+    _userModifiedPosture = true;
+    _unlockPosture = posture;
+    _safeSetUnlockPosture(_activeSession, posture);
     notifyListeners();
     unawaited(
-      AppPersistenceService.instance.setRememberToggles(
-        rememberCredentials: enabled,
-        rememberVaultKey: nextVault,
-      ),
+      AppPersistenceService.instance.persistVaultUnlockPosture(posture),
     );
   }
 
-  void setRememberVaultKey(bool enabled) {
-    if (!_rememberCredentials || isBusy || _isDisposed) return;
-    _persistenceToggleEpoch++;
-    _userModifiedPersistenceToggles = true;
-    _hydrationToggleSyncSuppressedUpToSequence = math.max(
-      _hydrationToggleSyncSuppressedUpToSequence,
-      _persistence.currentHydrationSequence,
-    );
-    _rememberVaultKey = enabled;
+  void setAllowLowEntropyTabletPin(bool enabled) {
+    if (isBusy || _isDisposed) return;
+    if (_allowLowEntropyTabletPin == enabled) return;
+    _allowLowEntropyTabletPin = enabled;
+    if (!enabled) {
+      _lowEntropyPinWarningActive = false;
+    }
     notifyListeners();
-    unawaited(
-      AppPersistenceService.instance.setRememberToggles(
-        rememberCredentials: _rememberCredentials,
-        rememberVaultKey: enabled,
-      ),
+  }
+
+  Future<void> setWebSealedProfileConsent(bool consented) async {
+    if (isBusy || _isDisposed) return;
+    _persistenceSyncEpoch++;
+    _sealedProfileProbeEpoch++;
+    _webSealedProfileConsent = consented;
+    await AppPersistenceService.instance.setWebSealedProfileConsent(consented);
+    if (!consented && AppPersistenceService.instance.isWebEnvironment) {
+      _hasSavedSealedProfile = false;
+    }
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> dismissSecurityEpochDowngradeWarning() async {
+    if (_isDisposed) return;
+    _securityEpochDowngradeDetected = false;
+    notifyListeners();
+    await AppPersistenceService.instance.setSecurityEpochDowngradeDetected(
+      false,
     );
+  }
+
+  /// Legacy no-op toggle setters retained for backwards API compatibility (`33.1`).
+  void setRememberCredentials(bool enabled) {
+    if (isBusy || _isDisposed) return;
+    unawaited(AppPersistenceService.instance.scrubLegacyKeychainSecrets());
+  }
+
+  void setRememberVaultKey(bool enabled) {
+    if (isBusy || _isDisposed) return;
+    unawaited(AppPersistenceService.instance.scrubLegacyKeychainSecrets());
   }
 
   ConnectionConfig buildConfig({
@@ -720,6 +714,639 @@ class ConnectionAuthController extends ChangeNotifier {
     announce(err);
   }
 
+  /// Surfaces a localized validation or file-picker error from a posture card in the main banner.
+  void reportPostureError(String err, void Function(String) announce) {
+    if (_isDisposed) return;
+    _setValidationFailure(err, announce);
+  }
+
+  void _applyUnlockedProfileToControllers(
+    UnlockedProfileSummary summary,
+    S3NomiSession targetSession,
+  ) {
+    if (_isDisposed || targetSession.isDisposed) return;
+    final cfg = targetSession.getConfig();
+    final activeBucket = targetSession.currentBucket().trim().isNotEmpty
+        ? targetSession.currentBucket().trim()
+        : cfg.bucket.trim();
+    _isApplyingProgrammaticText = true;
+    try {
+      _baselinePassphrase = '';
+      _dirtyPassphrase = false;
+      endpointCtrl.text = cfg.endpoint;
+      tenantCtrl.text = cfg.tenant;
+      bucketCtrl.text = activeBucket;
+      _lastSyncedBucket = activeBucket;
+      accessKeyCtrl.text = cfg.accessKey;
+      secretKeyCtrl.text = cfg.secretKey;
+      passphraseCtrl.clear();
+      confirmPassphraseCtrl.clear();
+    } finally {
+      _isApplyingProgrammaticText = false;
+    }
+    _unlockPosture = summary.posture;
+    _userModifiedPosture = true;
+    _awaitingRecoveryKitBackup =
+        summary.requiresRecoveryKitBackup ||
+        targetSession.isRecoveryKitBackupRequired();
+    _lowEntropyPinWarningActive = summary.lowEntropyPinWarning;
+    _resetSecretVisibilityAndConfirmation();
+    _syncDerivedFieldFlags();
+  }
+
+  Future<void> _handlePostUnlockSummary({
+    required UnlockedProfileSummary summary,
+    required S3NomiSession targetSession,
+    required int opEpoch,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    if (_isDisposed ||
+        !isMounted() ||
+        _sessionEpoch != opEpoch ||
+        targetSession.isDisposed) {
+      return;
+    }
+    _applyUnlockedProfileToControllers(summary, targetSession);
+
+    final l10n = resolveL10n();
+    if (_awaitingRecoveryKitBackup) {
+      _isConnecting = false;
+      _isSuccess = false;
+      _isConfirmPromptBanner = true;
+      _statusMessage = l10n.saveCompleteRecoveryKitGateTitle;
+      notifyListeners();
+      announce(l10n.saveCompleteRecoveryKitGateTitle);
+      return;
+    }
+
+    final status = await targetSession.verifyAndConnect();
+    if (_isDisposed ||
+        !isMounted() ||
+        _sessionEpoch != opEpoch ||
+        targetSession.isDisposed) {
+      return;
+    }
+    if (status.isConnected) {
+      await AppPersistenceService.instance.persistConnectionSuccess(
+        session: targetSession,
+      );
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return;
+      }
+      final activeBucket = targetSession.currentBucket();
+      if (activeBucket.isNotEmpty && bucketCtrl.text.trim() != activeBucket) {
+        bucketCtrl.text = activeBucket;
+        _lastSyncedBucket = activeBucket;
+      }
+      final activeTenant = targetSession.getConfig().tenant.trim();
+      if (activeTenant.isNotEmpty && tenantCtrl.text.trim() != activeTenant) {
+        tenantCtrl.text = activeTenant;
+      }
+      _syncDerivedFieldFlags();
+      final currentL10n = resolveL10n();
+      final localizedStatus = localizeGatewayStatusMessage(
+        currentL10n,
+        status.message,
+      );
+      _isSuccess = true;
+      _isConfirmPromptBanner = false;
+      _statusMessage = localizedStatus;
+      _isConnecting = false;
+      notifyListeners();
+      announce(localizedStatus);
+      if (targetSession.currentBucket().trim().isNotEmpty) {
+        unawaited(_runPostConnectMultipartCleanup(targetSession));
+      }
+      onConnected();
+    } else {
+      final currentL10n = resolveL10n();
+      final localizedDetail = localizeGatewayStatusMessage(
+        currentL10n,
+        status.message,
+      );
+      final errMsg = currentL10n.gatewayErrorStatus(localizedDetail);
+      _isSuccess = false;
+      _isConfirmPromptBanner = false;
+      _statusMessage = errMsg;
+      _isConnecting = false;
+      notifyListeners();
+      announce(errMsg);
+    }
+  }
+
+  /// Imports a `.s3nomi-kit` / token file from a verified symlink-free [kitPath] (`33.1`).
+  Future<void> importColdRecoveryKitFromPath({
+    required String kitPath,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return;
+    final opEpoch = _sessionEpoch;
+    _isConnecting = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+    try {
+      final summary = await targetSession.importKitFromPath(
+        kitPath: kitPath,
+        posture: VaultUnlockPosture.coldKitOrGuardian,
+      );
+      await _handlePostUnlockSummary(
+        summary: summary,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+      );
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final l10n = resolveL10n();
+        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      }
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Imports a `.s3nomi-kit` JSON, `s3nomi-kit-v1:` token, or `s3nomi://claim/v1#` URI
+  /// from [kitBytes] and zero-fills [kitBytes] in `finally` (`33.1`).
+  Future<void> importColdRecoveryKitFromBytes({
+    required Uint8List kitBytes,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) {
+      kitBytes.fillRange(0, kitBytes.length, 0);
+      return;
+    }
+    final opEpoch = _sessionEpoch;
+    _isConnecting = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+    try {
+      final summary = await targetSession.importKitOrTokenFromBytes(
+        kitBytes: kitBytes,
+        posture: VaultUnlockPosture.coldKitOrGuardian,
+      );
+      kitBytes.fillRange(0, kitBytes.length, 0);
+      await _handlePostUnlockSummary(
+        summary: summary,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+      );
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final l10n = resolveL10n();
+        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      }
+    } finally {
+      kitBytes.fillRange(0, kitBytes.length, 0);
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Unlocks a keyless vault session from a 24-word English BIP-39 phrase (`33.1`).
+  Future<void> unlockWithBip39({
+    required String bip39Phrase,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return;
+    final opEpoch = _sessionEpoch;
+    final l10n = resolveL10n();
+    _isConnecting = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+    try {
+      validateBip3924Words(phrase: bip39Phrase);
+      final cfg = buildConfig(
+        persistToSession: false,
+        targetSession: targetSession,
+      );
+      final summary = await targetSession.unlockWithBip39Phrase(
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        bip39Phrase: bip39Phrase,
+        posture: VaultUnlockPosture.coldKitOrGuardian,
+      );
+      await _handlePostUnlockSummary(
+        summary: summary,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+      );
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      }
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Unlocks a vault session from a `T`-of-`N` quorum of `S3G\x01` Guardian shares
+  /// (raw binary, QR/fragment URIs, or `.s3nomi-guardian-kit` JSON) and zero-fills
+  /// every buffer in [shareInputs] inside `finally` (`33.1`).
+  Future<void> unlockWithGuardianShares({
+    required List<Uint8List> shareInputs,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    void scrubInputs() {
+      for (final buf in shareInputs) {
+        if (buf.isNotEmpty) {
+          buf.fillRange(0, buf.length, 0);
+        }
+      }
+    }
+
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) {
+      scrubInputs();
+      return;
+    }
+    final opEpoch = _sessionEpoch;
+    _isConnecting = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+    try {
+      final summary = await targetSession.unlockWithGuardianShares(
+        shareInputs: shareInputs,
+        posture: VaultUnlockPosture.coldKitOrGuardian,
+      );
+      scrubInputs();
+      await _handlePostUnlockSummary(
+        summary: summary,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+      );
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final l10n = resolveL10n();
+        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      }
+    } finally {
+      scrubInputs();
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Completes the blocking `"Save Your Complete Recovery Kit"` gate after `"m": "conn"`
+  /// by clearing the backup-required lock, writing `.s3nomi-vault-canary.v3`, verifying
+  /// the gateway connection, and entering Explorer (`33.1`).
+  Future<bool> confirmRecoveryKitBackupAndConnect({
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return false;
+    final opEpoch = _sessionEpoch;
+    _isConnecting = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+    try {
+      targetSession.confirmRecoveryKitBackupSaved();
+      if (targetSession.currentBucket().trim().isNotEmpty) {
+        await targetSession.initializeBucketVaultCanary();
+        if (_isDisposed ||
+            !isMounted() ||
+            _sessionEpoch != opEpoch ||
+            targetSession.isDisposed) {
+          return false;
+        }
+      }
+      final status = await targetSession.verifyAndConnect();
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return false;
+      }
+      if (status.isConnected) {
+        await AppPersistenceService.instance.persistConnectionSuccess(
+          session: targetSession,
+        );
+        if (_isDisposed ||
+            !isMounted() ||
+            _sessionEpoch != opEpoch ||
+            targetSession.isDisposed) {
+          return false;
+        }
+        _awaitingRecoveryKitBackup = false;
+        final currentL10n = resolveL10n();
+        final localizedStatus = localizeGatewayStatusMessage(
+          currentL10n,
+          status.message,
+        );
+        _isSuccess = true;
+        _statusMessage = localizedStatus;
+        _isConnecting = false;
+        _syncDerivedFieldFlags();
+        notifyListeners();
+        announce(localizedStatus);
+        if (targetSession.currentBucket().trim().isNotEmpty) {
+          unawaited(_runPostConnectMultipartCleanup(targetSession));
+        }
+        onConnected();
+        return true;
+      }
+      final currentL10n = resolveL10n();
+      final localizedDetail = localizeGatewayStatusMessage(
+        currentL10n,
+        status.message,
+      );
+      _setValidationFailure(
+        currentL10n.gatewayErrorStatus(localizedDetail),
+        announce,
+      );
+      return false;
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final l10n = resolveL10n();
+        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      }
+      return false;
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Seals the unlocked session into `.s3nomi-profile.v3` protected by verbatim
+  /// [localPassphrase] (`64 MiB` Argon2id + `COMPILED_SECURITY_EPOCH` AAD) (`33.1`).
+  Future<bool> sealAndSaveLocalProfile({
+    required String localPassphrase,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    String? customPath,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return false;
+    final opEpoch = _sessionEpoch;
+    final l10n = resolveL10n();
+    final persistence = AppPersistenceService.instance;
+
+    if (persistence.isWebEnvironment && !_webSealedProfileConsent) {
+      _setValidationFailure(l10n.webSealedProfileOptInDisclosure, announce);
+      return false;
+    }
+
+    _isConnecting = true;
+    _isSuccess = false;
+    _isConfirmPromptBanner = false;
+    _statusMessage = null;
+    notifyListeners();
+
+    try {
+      final lowEntropyPinWarning = validateLocalUnlockPassphrase(
+        passphrase: localPassphrase,
+        allowLowEntropyTabletPin: _allowLowEntropyTabletPin,
+      );
+      final minEpoch = await persistence.getEffectiveMinSecurityEpoch();
+      if (persistence.isWebEnvironment) {
+        final sealedBytes = await targetSession.sealSessionToProfileBytes(
+          localPassphrase: localPassphrase,
+          allowLowEntropyTabletPin: _allowLowEntropyTabletPin,
+          minSecurityEpoch: minEpoch,
+        );
+        try {
+          await persistence.saveWebOptInSealedProfileBytes(sealedBytes);
+        } finally {
+          sealedBytes.fillRange(0, sealedBytes.length, 0);
+        }
+      } else {
+        await targetSession.saveSealedProfileToDisk(
+          localPassphrase: localPassphrase,
+          allowLowEntropyTabletPin: _allowLowEntropyTabletPin,
+          minSecurityEpoch: minEpoch,
+          customPath: customPath ?? debugCustomSealedProfilePathOverride,
+        );
+      }
+      targetSession.setUnlockPosture(
+        posture: VaultUnlockPosture.sealedLocalProfile,
+      );
+      await persistence.persistConnectionSuccess(session: targetSession);
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return false;
+      }
+      _sealedProfileProbeEpoch++;
+      _unlockPosture = VaultUnlockPosture.sealedLocalProfile;
+      _userModifiedPosture = true;
+      _hasSavedSealedProfile = true;
+      _lowEntropyPinWarningActive = lowEntropyPinWarning;
+      _isConnecting = false;
+      _isSuccess = true;
+      _statusMessage = l10n.saveSealedLocalProfileButton;
+      notifyListeners();
+      announce(l10n.saveSealedLocalProfileButton);
+      return true;
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final currentL10n = resolveL10n();
+        _setValidationFailure(
+          S3nomiErrorFormatter.format(e, currentL10n),
+          announce,
+        );
+      }
+      return false;
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Unseals `.s3nomi-profile.v3` using verbatim [localPassphrase] and monotonic
+  /// `minAllowedSecurityEpoch`, flagging downgrade attacks cleanly (`33.1`).
+  Future<void> unlockSealedLocalProfile({
+    required String localPassphrase,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    String? customPath,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return;
+    final opEpoch = _sessionEpoch;
+    final persistence = AppPersistenceService.instance;
+    final tenantHint = tenantCtrl.text.trim().isNotEmpty
+        ? tenantCtrl.text.trim()
+        : targetSession.getConfig().tenant.trim();
+
+    _isConnecting = true;
+    _isSuccess = false;
+    _isConfirmPromptBanner = false;
+    _statusMessage = null;
+    notifyListeners();
+
+    try {
+      final minUnlockEpoch = await persistence
+          .getPersistedMinAllowedUnlockEpoch();
+      final UnlockedProfileSummary summary;
+      if (persistence.isWebEnvironment) {
+        final sealedBytes = await persistence.loadWebOptInSealedProfileBytes();
+        if (sealedBytes == null) {
+          throw const S3nomiError(
+            code: S3nomiErrorCode.notFound,
+            message: 'No sealed local profile found in browser storage',
+          );
+        }
+        try {
+          summary = await targetSession.unlockFromSealedProfileBytes(
+            profileBytes: sealedBytes,
+            localPassphrase: localPassphrase,
+            tenantHint: tenantHint,
+            minAllowedSecurityEpoch: minUnlockEpoch,
+            verifyOnline: false,
+          );
+          if (summary.upgradedSecurityEpoch && _webSealedProfileConsent) {
+            final reSealed = await targetSession.sealSessionToProfileBytes(
+              localPassphrase: localPassphrase,
+              allowLowEntropyTabletPin:
+                  _allowLowEntropyTabletPin || summary.lowEntropyPinWarning,
+              minSecurityEpoch: await persistence
+                  .getEffectiveMinSecurityEpoch(),
+            );
+            try {
+              await persistence.saveWebOptInSealedProfileBytes(reSealed);
+            } finally {
+              reSealed.fillRange(0, reSealed.length, 0);
+            }
+          }
+        } finally {
+          sealedBytes.fillRange(0, sealedBytes.length, 0);
+        }
+      } else {
+        summary = await targetSession.unlockFromNativeSealedProfile(
+          localPassphrase: localPassphrase,
+          tenantHint: tenantHint,
+          minAllowedSecurityEpoch: minUnlockEpoch,
+          customPath: customPath ?? debugCustomSealedProfilePathOverride,
+          verifyOnline: false,
+        );
+      }
+      await persistence.updateMaxSeenSecurityEpoch();
+      await persistence.setSecurityEpochDowngradeDetected(false);
+      if (!_isDisposed && _sessionEpoch == opEpoch) {
+        _securityEpochDowngradeDetected = false;
+      }
+      await _handlePostUnlockSummary(
+        summary: summary,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+      );
+    } catch (e) {
+      if (S3nomiErrorFormatter.isProfileSecurityEpochDowngrade(e)) {
+        _securityEpochDowngradeDetected = true;
+        await persistence.setSecurityEpochDowngradeDetected(true);
+      }
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final currentL10n = resolveL10n();
+        _setValidationFailure(
+          S3nomiErrorFormatter.format(e, currentL10n),
+          announce,
+        );
+      }
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Securely overwrites and deletes any sealed `.s3nomi-profile.v3` file on disk
+  /// and Web opt-in storage blob (`33.1`).
+  Future<void> wipeSealedLocalProfile({
+    required AppLocalizations Function() resolveL10n,
+    required void Function(String message) announce,
+    String? customPath,
+  }) async {
+    if (isBusy || _isDisposed) return;
+    _sealedProfileProbeEpoch++;
+    await AppPersistenceService.instance.wipeSealedLocalProfile(
+      customPath: customPath ?? debugCustomSealedProfilePathOverride,
+    );
+    if (_isDisposed) return;
+    _hasSavedSealedProfile = false;
+    _webSealedProfileConsent = false;
+    _lowEntropyPinWarningActive = false;
+    final msg = resolveL10n().deleteSealedLocalProfileButton;
+    _isSuccess = false;
+    _isConfirmPromptBanner = false;
+    _statusMessage = msg;
+    notifyListeners();
+    announce(msg);
+  }
+
   Future<void> verifyConnection({
     required AppLocalizations Function() resolveL10n,
     required bool Function() isMounted,
@@ -731,6 +1358,14 @@ class ConnectionAuthController extends ChangeNotifier {
     if (isBusy || _isDisposed || targetSession.isDisposed) return;
     final opEpoch = _sessionEpoch;
     final l10n = resolveL10n();
+
+    if (_awaitingRecoveryKitBackup ||
+        _safeIsRecoveryKitBackupRequired(targetSession)) {
+      _awaitingRecoveryKitBackup = true;
+      _setValidationFailure(l10n.errorRecoveryKitBackupRequired, announce);
+      return;
+    }
+
     final cfg = buildConfig(
       persistToSession: false,
       targetSession: targetSession,
@@ -878,8 +1513,6 @@ class ConnectionAuthController extends ChangeNotifier {
         }
         await AppPersistenceService.instance.persistConnectionSuccess(
           session: targetSession,
-          rememberCredentials: _rememberCredentials,
-          rememberVaultKey: _rememberVaultKey,
         );
         if (_isDisposed ||
             !isMounted() ||
@@ -951,8 +1584,7 @@ class ConnectionAuthController extends ChangeNotifier {
             S3nomiErrorFormatter.isStaleVaultOrTenantMismatch(e)) {
           await VaultSessionActions.lockVaultSession(targetSession);
           if (!_isDisposed && _sessionEpoch == opEpoch) {
-            _persistenceToggleEpoch++;
-            _rememberVaultKey = false;
+            _persistenceSyncEpoch++;
             _syncDerivedFieldFlags();
           }
         }
@@ -1081,14 +1713,6 @@ class ConnectionAuthController extends ChangeNotifier {
 
       _isApplyingProgrammaticText = true;
       try {
-        _baselineEndpoint = info.endpoint;
-        _baselineTenant = info.tenant;
-        _baselineAccessKey = info.accessKey;
-        _baselineSecretKey = info.secretKey;
-        _dirtyEndpoint = false;
-        _dirtyTenant = false;
-        _dirtyAccessKey = false;
-        _dirtySecretKey = false;
         endpointCtrl.text = info.endpoint;
         tenantCtrl.text = info.tenant;
         bucketCtrl.text = info.bucket;
@@ -1199,16 +1823,7 @@ class ConnectionAuthController extends ChangeNotifier {
     if (isBusy || _isDisposed || targetSession.isDisposed) return;
     _sessionEpoch++;
     final opEpoch = _sessionEpoch;
-    _persistenceToggleEpoch++;
-    _vaultInvalidatedByUser = true;
-    _invalidatedUpToHydrationSequence = math.max(
-      _invalidatedUpToHydrationSequence,
-      _persistence.currentHydrationSequence,
-    );
-    _hydrationToggleSyncSuppressedUpToSequence = math.max(
-      _hydrationToggleSyncSuppressedUpToSequence,
-      _persistence.currentHydrationSequence,
-    );
+    _persistenceSyncEpoch++;
     await VaultSessionActions.lockVaultWithFeedback(
       context: context,
       session: targetSession,
@@ -1222,10 +1837,11 @@ class ConnectionAuthController extends ChangeNotifier {
         } finally {
           _isApplyingProgrammaticText = false;
         }
+        _awaitingRecoveryKitBackup = false;
+        _lowEntropyPinWarningActive = false;
         _resetSecretVisibilityAndConfirmation();
         _isSubscriptionLapsedRescueAvailable = false;
         _lapsedContextSignature = '';
-        _rememberVaultKey = false;
         _isSuccess = false;
         _syncDerivedFieldFlags();
         if (context.mounted) {
@@ -1245,16 +1861,7 @@ class ConnectionAuthController extends ChangeNotifier {
     if (isBusy || _isDisposed || targetSession.isDisposed) return;
     _sessionEpoch++;
     final opEpoch = _sessionEpoch;
-    _persistenceToggleEpoch++;
-    _vaultInvalidatedByUser = true;
-    _invalidatedUpToHydrationSequence = math.max(
-      _invalidatedUpToHydrationSequence,
-      _persistence.currentHydrationSequence,
-    );
-    _hydrationToggleSyncSuppressedUpToSequence = math.max(
-      _hydrationToggleSyncSuppressedUpToSequence,
-      _persistence.currentHydrationSequence,
-    );
+    _persistenceSyncEpoch++;
     await VaultSessionActions.forgetCredentialsWithFeedback(
       context: context,
       session: targetSession,
@@ -1262,11 +1869,7 @@ class ConnectionAuthController extends ChangeNotifier {
       onAfterPersistence: () {
         _isApplyingProgrammaticText = true;
         try {
-          _baselineAccessKey = '';
-          _baselineSecretKey = '';
           _baselinePassphrase = '';
-          _dirtyAccessKey = false;
-          _dirtySecretKey = false;
           _dirtyPassphrase = false;
           accessKeyCtrl.clear();
           secretKeyCtrl.clear();
@@ -1274,11 +1877,11 @@ class ConnectionAuthController extends ChangeNotifier {
         } finally {
           _isApplyingProgrammaticText = false;
         }
+        _awaitingRecoveryKitBackup = false;
+        _lowEntropyPinWarningActive = false;
         _resetSecretVisibilityAndConfirmation();
         _isSubscriptionLapsedRescueAvailable = false;
         _lapsedContextSignature = '';
-        _rememberCredentials = false;
-        _rememberVaultKey = false;
         _isSuccess = false;
         _syncDerivedFieldFlags();
         if (context.mounted) {
@@ -1293,11 +1896,8 @@ class ConnectionAuthController extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
-    _persistence.isHydratingKeychainListenable.removeListener(
-      _onHydrationProgressChanged,
-    );
-    _persistence.hydrationEventListenable.removeListener(
-      _onKeychainHydrationEvent,
+    _persistence.isScrubbingLegacyKeychainListenable.removeListener(
+      _onScrubProgressChanged,
     );
     endpointCtrl.removeListener(_onControllerTextEdited);
     tenantCtrl.removeListener(_onControllerTextEdited);
@@ -1316,8 +1916,9 @@ class ConnectionAuthController extends ChangeNotifier {
     _hasPassphraseTextNotifier.dispose();
     _hasCredentialTextNotifier.dispose();
     _canPreservePrederivedKeyNotifier.dispose();
+    _canSaveSealedProfileNotifier.dispose();
     _hasTrackedServerNotifier.dispose();
-    _isHydratingKeychainNotifier.dispose();
+    _isScrubbingLegacyKeychainNotifier.dispose();
     _hasGeneratedPassphraseNotifier.dispose();
     super.dispose();
   }

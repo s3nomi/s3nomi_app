@@ -39,6 +39,7 @@ mod support;
 pub(super) use support::*;
 
 mod config_tests;
+mod local_profile_tests;
 mod local_server_tests;
 mod metrics_quota_tests;
 mod session_vault_tests;

@@ -2546,4 +2546,155 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get errorGuardianInsufficientShares =>
       'आवश्यक रिकवरी सीमा तक पहुँचने के लिए पर्याप्त वैध संरक्षक रिकवरी शेयर नहीं हैं।';
+
+  @override
+  String get errorProfileSecurityEpochDowngrade =>
+      'यह सील की गई स्थानीय वॉल्ट प्रोफ़ाइल S3nomi के नए सुरक्षा युग द्वारा बनाई गई थी। डाउनग्रेड हमलों को रोकने के लिए पुराने बाइनरी पर खोलने से अस्वीकार किया जा रहा है—अनलॉक करने के लिए S3nomi अपडेट करें।';
+
+  @override
+  String get errorConnKitCanaryAlreadyExists =>
+      'यह वॉल्ट बकेट पहले से ही एक एन्क्रिप्शन कुंजी के साथ प्रारंभ किया गया है, और केवल-कनेक्शन (.s3nomi-kit \"conn\") फ़ाइल में कोई वॉल्ट कुंजी नहीं होती। अपनी पूर्ण रिकवरी किट, 24-शब्दों का रिकवरी वाक्यांश, 2-में-से-3 फ़ैमिली गार्जियन कार्ड या मास्टर पासफ़्रेज़ आयात करें।';
+
+  @override
+  String get errorRecoveryKitBackupRequired =>
+      'इस नई बनाई गई वॉल्ट कुंजी के लिए जब तक आप अपनी पूर्ण रिकवरी किट या 24-शब्दों का रिकवरी वाक्यांश सहेजकर पुष्टि नहीं कर देते, तब तक अपलोड लॉक रहेंगे।';
+
+  @override
+  String get errorWeakLocalProfilePassphrase =>
+      'स्थानीय अनलॉक पासफ़्रेज़ बहुत कमज़ोर है (संख्यात्मक पिन और छोटे पासवर्ड ऑफ़लाइन तेज़ी से क्रैक हो जाते हैं)। उच्च एन्ट्रॉपी वाले कम से कम 12 अक्षर दर्ज करें या बहु-शब्द पासफ़्रेज़ जनरेट करें।';
+
+  @override
+  String get vaultPostureSectionTitle =>
+      'स्थानीय वॉल्ट सुरक्षा मुद्रा (शून्य OS कीचेन)';
+
+  @override
+  String get vaultPostureColdKitTitle => 'कोल्ड रिकवरी किट / गार्जियन अनलॉक';
+
+  @override
+  String get vaultPostureColdKitSubtitle =>
+      'ऑफ़लाइन .s3nomi-kit फ़ाइल, 24-शब्दों के वाक्यांश या 2-में-से-3 गार्जियन कार्ड से अनलॉक करें। कुंजियाँ सख़्ती से RAM में रहती हैं (डिस्क पर शून्य गुप्त डेटा)।';
+
+  @override
+  String get vaultPostureSealedProfileTitle =>
+      'सील की गई स्थानीय प्रोफ़ाइल (.s3nomi-profile.v3)';
+
+  @override
+  String get vaultPostureSealedProfileSubtitle =>
+      '64 MiB Argon2id स्थानीय अनलॉक पासफ़्रेज़ और एंटी-डाउनग्रेड सुरक्षा युग के अंतर्गत डिस्क पर क्रेडेंशियल और वॉल्ट कुंजी को एन्क्रिप्ट करता है।';
+
+  @override
+  String get vaultPostureEphemeralTitle => 'केवल अस्थायी सत्र (एम्नेसिक)';
+
+  @override
+  String get vaultPostureEphemeralSubtitle =>
+      'केवल इस सत्र के लिए क्रेडेंशियल और वॉल्ट कुंजी को सख़्ती से अस्थिर RAM में रखता है। कोई भी गुप्त बाइट डिस्क या OS Keychain को नहीं छूता।';
+
+  @override
+  String get localUnlockPassphraseLabel => 'स्थानीय अनलॉक पासफ़्रेज़';
+
+  @override
+  String get localUnlockPassphraseHint =>
+      'कम से कम 12 अक्षर (4–6 अंकों के पिन से बचें)';
+
+  @override
+  String get saveSealedLocalProfileButton =>
+      'स्थानीय प्रोफ़ाइल सील करें और सहेजें';
+
+  @override
+  String get unlockSealedLocalProfileButton => 'सील की गई प्रोफ़ाइल अनलॉक करें';
+
+  @override
+  String get deleteSealedLocalProfileButton =>
+      'सील की गई स्थानीय प्रोफ़ाइल मिटाएँ';
+
+  @override
+  String get importColdRecoveryKitButton => '.s3nomi-kit / टोकन आयात करें';
+
+  @override
+  String get webSealedProfileOptInDisclosure =>
+      'ब्राउज़र स्टोरेज चेतावनी: ब्राउज़र स्टोरेज में सील की गई प्रोफ़ाइल सहेजने से 64 MiB Argon2id से गुप्त डेटा सुरक्षित रहता है, लेकिन आपकी स्थानीय ब्राउज़र प्रोफ़ाइल कॉपी करने वाला कोई भी व्यक्ति ऑफ़लाइन पासफ़्रेज़ क्रैक करने का प्रयास कर सकता है। उच्च-एन्ट्रॉपी स्थानीय अनलॉक पासफ़्रेज़ का उपयोग करें।';
+
+  @override
+  String get lowEntropyTabletPinWarning =>
+      'भौतिक चोरी चेतावनी: यदि यह टैबलेट चोरी हो जाता है, तो कम-एन्ट्रॉपी स्थानीय पिन ऑफ़लाइन क्रैक किए जा सकते हैं। चोरी-गए-डिवाइस के लिए 1-क्लिक कुंजी रोटेशन तैयार रखें।';
+
+  @override
+  String get saveCompleteRecoveryKitGateTitle =>
+      'अपलोड करने से पहले अपनी पूर्ण रिकवरी किट सहेजें';
+
+  @override
+  String get saveCompleteRecoveryKitGateBody =>
+      'आपकी आयातित कनेक्शन फ़ाइल (\"conn\") में कोई एन्क्रिप्शन कुंजी नहीं थी, इसलिए S3nomi ने RAM में एक नई 256-बिट वॉल्ट कुंजी बनाई। अभी अपनी पूर्ण रिकवरी किट डाउनलोड करें या अपना 24-शब्दों का रिकवरी वाक्यांश लिख लें—पुष्टि होने तक अपलोड लॉक रहेंगे।';
+
+  @override
+  String get downloadCompleteRecoveryKitButton =>
+      'पूर्ण .s3nomi-kit डाउनलोड करें';
+
+  @override
+  String get showBip39RecoveryWordsButton =>
+      '24-शब्दों का रिकवरी वाक्यांश दिखाएँ';
+
+  @override
+  String get confirmRecoveryKitSavedCheckbox =>
+      'मैंने अपनी पूर्ण रिकवरी किट या 24-शब्दों का वाक्यांश ऑफ़लाइन सहेज लिया है';
+
+  @override
+  String get confirmAndUnlockUploadsButton =>
+      'बैकअप की पुष्टि करें और अपलोड अनलॉक करें';
+
+  @override
+  String get offlineRecoveryUnlockMethodLabel => 'ऑफ़लाइन कुंजी स्रोत';
+
+  @override
+  String get offlineRecoveryMethodPassphrase => 'मास्टर पासफ़्रेज़';
+
+  @override
+  String get offlineRecoveryMethodKit => 'रिकवरी किट (.s3nomi-kit / टोकन)';
+
+  @override
+  String get offlineRecoveryMethodBip39 => '24-शब्दों का BIP-39 वाक्यांश';
+
+  @override
+  String get offlineRecoveryMethodSealedProfile =>
+      'सील की गई प्रोफ़ाइल (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineRecoveryMethodGuardian =>
+      '2-में-से-3 फ़ैमिली गार्जियन कार्ड';
+
+  @override
+  String get bip39RecoveryPhraseLabel => '24-शब्दों का BIP-39 रिकवरी वाक्यांश';
+
+  @override
+  String get bip39RecoveryPhraseHint =>
+      'स्पेस से अलग किए गए सभी 24 छोटे अंग्रेज़ी शब्द दर्ज करें';
+
+  @override
+  String get pickColdRecoveryKitFileButton => '.s3nomi-kit फ़ाइल चुनें';
+
+  @override
+  String get allowLowEntropyTabletPinSwitchLabel =>
+      'समर्पित टैबलेट के लिए छोटा PIN अनुमति दें (कम ऑफ़लाइन चोरी सुरक्षा)';
+
+  @override
+  String get webSealedProfileOptInSwitchLabel =>
+      'मैं ब्राउज़र-प्रोफ़ाइल चोरी के जोखिम स्वीकार करता हूँ — स्थानीय सील की गई प्रोफ़ाइल सक्षम करें';
+
+  @override
+  String get postureGuardianSharesSectionTitle =>
+      '2-में-से-3 फ़ैमिली गार्जियन कार्ड (.s3nomi-guardian)';
+
+  @override
+  String get pickColdGuardianSharesButton =>
+      'गार्जियन शेयर फ़ाइलें चुनें (.s3nomi-guardian)';
+
+  @override
+  String get coldGuardianSharesInputLabel => 'गार्जियन शेयर URI या किट JSON';
+
+  @override
+  String get coldGuardianSharesInputHint =>
+      '2 या अधिक S3NOMI://GUARDIAN/V1/... पंक्तियाँ चिपकाएँ';
+
+  @override
+  String get unlockWithGuardianSharesButton => 'गार्जियन शेयर से अनलॉक करें';
 }

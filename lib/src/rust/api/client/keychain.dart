@@ -10,29 +10,22 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `validate_keychain_account`
 
-/// Returns whether the Rust desktop OS keychain backend (`libsecret` on Linux,
-/// `Credential Locker` on Windows) is available on the current runtime target.
+/// OS Keychain secret storage is permanently disabled (`33.1`); always returns `false`.
 bool isDesktopOsKeychainSupported() =>
     RustLib.instance.api.crateApiClientKeychainIsDesktopOsKeychainSupported();
 
-/// Stores `secret` under `account` in the desktop OS keychain (`libsecret` on Linux,
-/// `Credential Locker` on Windows), zeroizing the input `secret` buffer before returning.
-Future<void> desktopKeychainWrite({
-  required String account,
-  required String secret,
-}) => RustLib.instance.api.crateApiClientKeychainDesktopKeychainWrite(
-  account: account,
-  secret: secret,
-);
+/// Returns `true` when the desktop wipe-only legacy keychain scrubber (`libsecret` on Linux or
+/// `CredDeleteW` on Windows) is available on the current runtime target (`33.1`).
+bool isDesktopLegacyKeychainScrubberSupported() => RustLib.instance.api
+    .crateApiClientKeychainIsDesktopLegacyKeychainScrubberSupported();
 
-/// Reads the secret stored under `account` from the desktop OS keychain (`None` if absent).
-Future<String?> desktopKeychainRead({required String account}) => RustLib
-    .instance
-    .api
-    .crateApiClientKeychainDesktopKeychainRead(account: account);
-
-/// Deletes any secret stored under `account` from the desktop OS keychain.
+/// Deletes any legacy secret stored under `account` from the desktop OS keychain (`33.1`).
 Future<bool> desktopKeychainDelete({required String account}) => RustLib
     .instance
     .api
     .crateApiClientKeychainDesktopKeychainDelete(account: account);
+
+/// Scrubs all legacy `s3nomi` credentials (`s3_credentials_v1` and `vault_derived_key_v1`) from
+/// the desktop OS keychain and returns the deleted entry count (`0..=2`) (`33.1`).
+Future<int> desktopKeychainScrubLegacy() =>
+    RustLib.instance.api.crateApiClientKeychainDesktopKeychainScrubLegacy();

@@ -7,32 +7,19 @@ import FlutterMacOS
 #endif
 
 protocol S3nomiKeychainStore {
-  func update(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus
-  func add(_ attributes: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
-  func copyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
   func delete(_ query: CFDictionary) -> OSStatus
 }
 
 struct SecurityFrameworkKeychainStore: S3nomiKeychainStore {
-  func update(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus {
-    SecItemUpdate(query, attributesToUpdate)
-  }
-
-  func add(_ attributes: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
-    SecItemAdd(attributes, result)
-  }
-
-  func copyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
-    SecItemCopyMatching(query, result)
-  }
-
   func delete(_ query: CFDictionary) -> OSStatus {
     SecItemDelete(query)
   }
 }
 
-/// Unified Darwin Keychain handler shared between iOS (`AppDelegate.swift`) and
-/// macOS (`MainFlutterWindow.swift`) over `com.s3nomi.app/apple_storage`.
+/// Wipe-only legacy Darwin Keychain scrubber shared between iOS (`AppDelegate.swift`)
+/// and macOS (`MainFlutterWindow.swift`) over `com.s3nomi.app/apple_storage` (`33.1`).
+///
+/// Never stores or reads back OS Keychain secrets; always scrubs legacy items via `SecItemDelete`.
 final class S3nomiKeychainHandler {
   static let defaultService = "com.s3nomi.app.keychain"
 
@@ -76,61 +63,28 @@ final class S3nomiKeychainHandler {
 
   func write(args: [String: Any], result: @escaping FlutterResult) {
     guard let account = (args["account"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !account.isEmpty,
-          let value = args["value"] as? String,
-          let data = value.data(using: .utf8)
+          !account.isEmpty
     else {
-      result(FlutterError(code: "invalid_args", message: "Missing account or value", details: nil))
+      result(FlutterError(code: "invalid_args", message: "Missing account", details: nil))
       return
     }
     let service = self.service
     let store = self.store
     queue.async {
-      let baseQuery: [String: Any] = [
+      let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecAttrAccount as String: account,
       ]
-      // On iOS, bind items to this device unlocked after first boot.
-      // On macOS, omit kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly because it
-      // targets the Data Protection Keychain and fails with errSecMissingEntitlement (-34018)
-      // on ad-hoc / --no-codesign builds without paid provisioning profiles.
-      #if os(iOS)
-      let updateAttrs: [String: Any] = [
-        kSecValueData as String: data,
-        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-      ]
-      #elseif os(macOS)
-      let updateAttrs: [String: Any] = [
-        kSecValueData as String: data,
-      ]
-      #else
-      let updateAttrs: [String: Any] = [
-        kSecValueData as String: data,
-      ]
-      #endif
-
-      var status = store.update(baseQuery as CFDictionary, updateAttrs as CFDictionary)
-      if status == errSecItemNotFound {
-        var addQuery = baseQuery
-        addQuery[kSecValueData as String] = data
-        #if os(iOS)
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        #endif
-        status = store.add(addQuery as CFDictionary, nil)
-      }
+      _ = store.delete(query as CFDictionary)
       DispatchQueue.main.async {
-        if status == errSecSuccess {
-          result(true)
-        } else {
-          result(
-            FlutterError(
-              code: "keychain_write_failed",
-              message: "Keychain OSStatus \(status)",
-              details: nil
-            )
+        result(
+          FlutterError(
+            code: "keychain_storage_disabled",
+            message: "OS Keychain secret storage is disabled",
+            details: nil
           )
-        }
+        )
       }
     }
   }
@@ -149,28 +103,10 @@ final class S3nomiKeychainHandler {
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecAttrAccount as String: account,
-        kSecReturnData as String: true,
-        kSecMatchLimit as String: kSecMatchLimitOne,
       ]
-      var item: CFTypeRef?
-      let status = store.copyMatching(query as CFDictionary, &item)
+      _ = store.delete(query as CFDictionary)
       DispatchQueue.main.async {
-        if status == errSecItemNotFound {
-          result(nil)
-        } else if status == errSecSuccess,
-                  let data = item as? Data,
-                  let decoded = String(data: data, encoding: .utf8)
-        {
-          result(decoded)
-        } else {
-          result(
-            FlutterError(
-              code: "keychain_read_failed",
-              message: "Keychain OSStatus \(status)",
-              details: nil
-            )
-          )
-        }
+        result(nil)
       }
     }
   }

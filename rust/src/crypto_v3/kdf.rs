@@ -1,10 +1,40 @@
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto_v3::header::{
-    ARGON2ID_M_COST_KIB, ARGON2ID_P_COST, ARGON2ID_T_COST, DEFAULT_STREAM_CHUNK_SHIFT,
+    ct_eq_bytes, ARGON2ID_M_COST_KIB, ARGON2ID_P_COST, ARGON2ID_T_COST, DEFAULT_STREAM_CHUNK_SHIFT,
     ENVELOPE_BASE_NONCE_LEN, ENVELOPE_NONCE_LEN, ENVELOPE_SALT_LEN, KDF_PROFILE_ARGON2ID_64MIB,
 };
 use crate::errors::S3nomiError;
+
+/// Derives a 256-bit vault master key synchronously from a 256-bit keyless Vault Key (`vk`)
+/// and trimmed `tenant_id` using keyed BLAKE3 (`33.1`).
+///
+/// Rejects empty/whitespace-only `tenant_id` (`InvalidTenantName`) and all-zero `vk`
+/// (`MissingVaultKey`), and zeroizes the hasher and intermediate digest before returning.
+pub fn derive_master_key_from_vault_key(
+    vk: &[u8; 32],
+    tenant_id: &str,
+) -> Result<[u8; 32], S3nomiError> {
+    let clean = tenant_id.trim();
+    if clean.is_empty() {
+        return Err(S3nomiError::invalid_tenant_name(
+            "Tenant ID is required for domain-separated keyless master key derivation",
+        ));
+    }
+    if ct_eq_bytes(vk, &[0u8; 32]) {
+        return Err(S3nomiError::missing_vault_key(
+            "Vault key cannot be all zeros",
+        ));
+    }
+    let mut hasher = blake3::Hasher::new_keyed(vk);
+    hasher.update(b"s3nomi-v3-keyless-master-v1:");
+    hasher.update(clean.as_bytes());
+    let mut digest = hasher.finalize();
+    hasher.zeroize();
+    let out = *digest.as_bytes();
+    digest.zeroize();
+    Ok(out)
+}
 
 /// Derives a deterministic 128-bit domain-separated Argon2id salt from `tenant_id`.
 /// Rejects empty or whitespace-only tenant identifiers so key derivation never falls back

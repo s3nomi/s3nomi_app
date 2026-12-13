@@ -121,6 +121,37 @@ fn is_sensitive_field_name(raw_ident: &str) -> bool {
             | "xamzcredential"
             | "xamzsecuritytoken"
             | "signature"
+            | "ak"
+            | "sk"
+            | "vk"
+            | "vkb64"
+            | "vaultkeyb64"
+            | "vaultkeyhex"
+            | "secretkeyb64"
+            | "masterkey"
+            | "masterkeyb64"
+            | "localpassphrase"
+            | "localunlockpassphrase"
+            | "localprofilepassphrase"
+            | "bip39"
+            | "bip39phrase"
+            | "bip39words"
+            | "mnemonic"
+            | "seedphrase"
+            | "recoveryphrase"
+            | "shareb64"
+            | "manifestb64"
+            | "sealedmanifestb64"
+            | "shareqruri"
+            | "fragmenturi"
+            | "qruri"
+            | "krec"
+            | "setuptoken"
+            | "claimqruri"
+            | "kitjson"
+            | "kitortokenbytes"
+            | "sealedprofilebytes"
+            | "guardianshareinputs"
     )
 }
 
@@ -339,6 +370,42 @@ fn redact_sensitive_key_values(input: &str) -> Result<String, ()> {
                         last_copied = end;
                         i = end;
                         continue;
+                    } else if cursor < bytes.len() && bytes[cursor] == b'[' {
+                        let mut end = cursor + 1;
+                        let mut depth = 1usize;
+                        let mut in_quote: Option<u8> = None;
+                        let limit = (cursor + 16 * 1024).min(bytes.len());
+                        while end < limit && depth > 0 {
+                            let b = bytes[end];
+                            if let Some(q) = in_quote {
+                                if b == b'\\' && end + 1 < limit {
+                                    let next_len =
+                                        input[end + 1..].chars().next().map_or(0, char::len_utf8);
+                                    end += 1 + next_len;
+                                    continue;
+                                }
+                                if b == q {
+                                    in_quote = None;
+                                }
+                            } else if b == b'"' || b == b'\'' {
+                                in_quote = Some(b);
+                            } else if b == b'[' {
+                                depth += 1;
+                            } else if b == b']' {
+                                depth -= 1;
+                            }
+                            end += 1;
+                        }
+                        if depth != 0 {
+                            end = cursor + 1;
+                            while end < bytes.len() && !matches!(bytes[end], b'\r' | b'\n' | b'}') {
+                                end += 1;
+                            }
+                        }
+                        try_push_str(&mut out, "[REDACTED]")?;
+                        last_copied = end;
+                        i = end;
+                        continue;
                     } else {
                         let mut end = cursor;
                         while end < bytes.len()
@@ -534,6 +601,130 @@ fn neutralize_diagnostic_details_forging(details: &str) -> Result<String, ()> {
     Ok(out)
 }
 
+fn is_bip39_delim(c: char) -> bool {
+    c.is_whitespace() || c == ','
+}
+
+fn is_bip39_outer_punct(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | '`'
+            | '\\'
+            | '['
+            | ']'
+            | '('
+            | ')'
+            | '{'
+            | '}'
+            | '<'
+            | '>'
+            | ';'
+            | ':'
+            | '.'
+            | '!'
+            | '?'
+    )
+}
+
+/// Scrubs standalone runs of `>= 12` consecutive valid English BIP-39 words (`O(log 2048)` per
+/// token) with `"[REDACTED_BIP39_MNEMONIC]"` while leaving ordinary prose untouched (`33.1`).
+fn redact_bip39_mnemonics(input: &str) -> Result<String, ()> {
+    const MIN_BIP39_RUN: usize = 12;
+    if input.is_empty() {
+        return Ok(String::new());
+    }
+
+    let mut out = String::new();
+    let mut last_copied = 0usize;
+    let mut run_start = 0usize;
+    let mut run_end = 0usize;
+    let mut run_count = 0usize;
+
+    let flush_run = |out: &mut String,
+                     last_copied: &mut usize,
+                     r_start: usize,
+                     r_end: usize,
+                     r_count: usize|
+     -> Result<(), ()> {
+        if r_count >= MIN_BIP39_RUN && r_end > r_start {
+            if out.is_empty() {
+                try_reserve_capacity(out, input.len().min(64 * 1024))?;
+            }
+            try_push_str(out, &input[*last_copied..r_start])?;
+            try_push_str(out, "[REDACTED_BIP39_MNEMONIC]")?;
+            *last_copied = r_end;
+        }
+        Ok(())
+    };
+
+    let mut idx = 0usize;
+    let bytes = input.as_bytes();
+    while idx < bytes.len() {
+        while let Some(ch) = input[idx..].chars().next() {
+            if is_bip39_delim(ch) {
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if idx >= bytes.len() {
+            break;
+        }
+        let chunk_start = idx;
+        while let Some(ch) = input[idx..].chars().next() {
+            if is_bip39_delim(ch) {
+                break;
+            }
+            idx += ch.len_utf8();
+        }
+        let chunk_end = idx;
+        let chunk = &input[chunk_start..chunk_end];
+
+        if let Some((lhs, rhs)) = chunk.rsplit_once(['=', ':']) {
+            flush_run(&mut out, &mut last_copied, run_start, run_end, run_count)?;
+            run_count = 0;
+
+            let rhs_offset = chunk_start + lhs.len() + 1;
+            let lead_trimmed = rhs.trim_start_matches(is_bip39_outer_punct);
+            let word_start = rhs_offset + (rhs.len() - lead_trimmed.len());
+            let word = lead_trimmed.trim_end_matches(is_bip39_outer_punct);
+            let word_end = word_start + word.len();
+            if crate::crypto_v3::bip39::is_bip39_english_word(word) {
+                run_start = word_start;
+                run_end = word_end;
+                run_count = 1;
+            }
+            continue;
+        }
+
+        let lead_trimmed = chunk.trim_start_matches(is_bip39_outer_punct);
+        let word_start = chunk_start + (chunk.len() - lead_trimmed.len());
+        let word = lead_trimmed.trim_end_matches(is_bip39_outer_punct);
+        let word_end = word_start + word.len();
+
+        if crate::crypto_v3::bip39::is_bip39_english_word(word) {
+            if run_count == 0 {
+                run_start = word_start;
+            }
+            run_end = word_end;
+            run_count += 1;
+        } else {
+            flush_run(&mut out, &mut last_copied, run_start, run_end, run_count)?;
+            run_count = 0;
+        }
+    }
+
+    flush_run(&mut out, &mut last_copied, run_start, run_end, run_count)?;
+    if last_copied == 0 {
+        let mut copy = String::new();
+        try_push_str(&mut copy, input)?;
+        return Ok(copy);
+    }
+    try_push_str(&mut out, &input[last_copied..])?;
+    Ok(out)
+}
+
 fn redact_secrets_pipeline(sanitized_input: &str) -> String {
     if sanitized_input.is_empty() {
         return String::new();
@@ -542,7 +733,8 @@ fn redact_secrets_pipeline(sanitized_input: &str) -> String {
         .and_then(|s1| redact_url_and_share_fragments(&s1))
         .and_then(|s2| redact_authorization_headers(&s2))
         .and_then(|s3| redact_sensitive_key_values(&s3))
-        .and_then(|s4| redact_standalone_tokens(&s4));
+        .and_then(|s4| redact_standalone_tokens(&s4))
+        .and_then(|s5| redact_bip39_mnemonics(&s5));
     match res {
         Ok(out) => out,
         Err(()) => DIAGNOSTIC_OOM_FALLBACK.to_string(),
@@ -758,9 +950,9 @@ pub fn export_diagnostic_report_scoped(
             let entry_hdr_extra =
                 entry.timestamp_utc.len() + entry.source.len() + entry.summary.len() + 40;
             try_reserve_capacity(&mut out, entry_hdr_extra)?;
-            if write!(
+            if writeln!(
                 &mut out,
-                "[#{} | {} | {}] {}\n",
+                "[#{} | {} | {}] {}",
                 entry.id, entry.timestamp_utc, entry.source, entry.summary
             )
             .is_err()
@@ -1065,5 +1257,72 @@ mod tests {
         assert!(!report.contains("\n  [#2001 |"));
 
         clear_diagnostic_logs_scoped(scope);
+    }
+
+    #[test]
+    fn test_redact_diagnostic_text_scrubs_kit_profile_guardian_fields_and_bip39_phrases() {
+        let kit_json = r#"{"v":1,"m":"claim","ep":"https://s3.s3nomi.example","tid":"tenant-1","bkt":"vault-1","ak":"AK_LEAK_JSON_01","sk":"SK_LEAK_JSON_02","vk":"VK_LEAK_JSON_03","pm":"siv"}"#;
+        let profile_json = r#"{"ep":"https://s3.s3nomi.example","tid":"tenant-1","bkt":"vault-1","ak":"AK_PROF_01","sk":"SK_PROF_02","vk_b64":"VK_B64_LEAK","master_key_b64":"MK_B64_LEAK","local_passphrase":"LocalPass!99","local_unlock_passphrase":"UnlockPass!88","local_profile_passphrase":"ProfPass!77","pm":"siv"}"#;
+        let guardian_json = r#"{"share_b64":"SHARE_B64_LEAK","manifest_b64":"MANIFEST_B64_LEAK","sealed_manifest_b64":"SEALED_MAN_B64_LEAK","k_rec":"K_REC_LEAK","setup_token":"s3nomi-kit-v1:TOK_LEAK","claim_qr_uri":"s3nomi://claim/v1#QR_LEAK","kit_json":"{\"ak\":\"INNER\"}","bip39_words":["abandon","ability","able"]}"#;
+
+        let combined = format!("{kit_json}\n{profile_json}\n{guardian_json}");
+        let scrubbed = redact_diagnostic_text(combined);
+
+        for secret in [
+            "AK_LEAK_JSON_01",
+            "SK_LEAK_JSON_02",
+            "VK_LEAK_JSON_03",
+            "AK_PROF_01",
+            "SK_PROF_02",
+            "VK_B64_LEAK",
+            "MK_B64_LEAK",
+            "LocalPass!99",
+            "UnlockPass!88",
+            "ProfPass!77",
+            "SHARE_B64_LEAK",
+            "MANIFEST_B64_LEAK",
+            "SEALED_MAN_B64_LEAK",
+            "K_REC_LEAK",
+            "TOK_LEAK",
+            "QR_LEAK",
+            "INNER",
+            "abandon",
+        ] {
+            assert!(
+                !scrubbed.contains(secret),
+                "sensitive field value {secret:?} leaked in: {scrubbed}"
+            );
+        }
+        assert!(scrubbed.contains("\"tid\":\"tenant-1\""));
+        assert!(scrubbed.contains("\"bkt\":\"vault-1\""));
+
+        // Standalone 24-word and 12-word BIP-39 phrases (plain, uppercase, and wrapped in JSON/parens)
+        let words_24 = "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual";
+        let words_12_mixed = "ZOO zone zero ZEBRA youth young you yellow year yard wrong write";
+        let compact_12_json = r#"unknown_arr:["maple","marble","march","margin","marine","market","marriage","mask","mass","master","match","material"]"#;
+        let prose = "Connected to S3 bucket after verifying vault canary; task backup invoke disk check passed (11 words: lemon letter level liar liberty library license life lift light like).";
+        let diag = format!(
+            "Recovery failed for phrase=({words_24}) and backup=[\"{words_12_mixed}\"] {compact_12_json}\n{prose}"
+        );
+        let scrubbed_bip39 = redact_diagnostic_text(diag);
+        assert!(!scrubbed_bip39.contains("abandon ability able"));
+        assert!(!scrubbed_bip39.contains("actress actual"));
+        assert!(!scrubbed_bip39.contains("ZOO zone zero"));
+        assert!(!scrubbed_bip39.contains("wrong write"));
+        assert!(!scrubbed_bip39.contains("maple"));
+        assert!(!scrubbed_bip39.contains("material"));
+        assert!(scrubbed_bip39.contains("phrase=([REDACTED_BIP39_MNEMONIC])"));
+        assert!(scrubbed_bip39.contains("backup=[\"[REDACTED_BIP39_MNEMONIC]\"]"));
+        assert!(scrubbed_bip39.contains("unknown_arr:[\"[REDACTED_BIP39_MNEMONIC]\"]"));
+        // Normal prose and <12-word sequences + substrings containing "ak"/"sk"/"vk" stay intact.
+        assert!(scrubbed_bip39.contains("task backup invoke disk check passed"));
+        assert!(scrubbed_bip39.contains(
+            "11 words: lemon letter level liar liberty library license life lift light like"
+        ));
+        // Idempotent under repeated redaction.
+        assert_eq!(
+            redact_diagnostic_text(scrubbed_bip39.clone()),
+            scrubbed_bip39
+        );
     }
 }

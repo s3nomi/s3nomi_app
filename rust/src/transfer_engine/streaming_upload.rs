@@ -409,6 +409,10 @@ pub fn session_upload_streaming_chunk(
     plaintext_chunk: Vec<u8>,
     is_final: bool,
 ) -> Result<Option<ObjectMetadata>, S3nomiError> {
+    session
+        .read_inner()
+        .vault_auth
+        .ensure_recovery_kit_backup_not_pending()?;
     let Some(done) = core.upload_chunk(plaintext_chunk, is_final)? else {
         return Ok(None);
     };

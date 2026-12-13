@@ -1,5 +1,5 @@
 use crate::errors::S3nomiError;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct ConnectionConfig {
@@ -495,5 +495,246 @@ pub fn restore_persisted_updater_max_seq(seq: u64) -> u64 {
         WASM_PERSISTED_UPDATER_MAX_SEQ
             .fetch_max(seq, std::sync::atomic::Ordering::AcqRel)
             .max(seq)
+    }
+}
+
+/// High-assurance local vault unlock posture (`33.1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VaultUnlockPosture {
+    ColdKitOrGuardian,
+    SealedLocalProfile,
+    #[default]
+    EphemeralRamOnly,
+}
+
+/// Keyless object-key path obfuscation mode (`33.1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeylessPathMode {
+    #[default]
+    Siv,
+    Cleartext,
+}
+
+impl From<crate::local_profile::ProfilePathMode> for KeylessPathMode {
+    #[inline]
+    fn from(pm: crate::local_profile::ProfilePathMode) -> Self {
+        match pm {
+            crate::local_profile::ProfilePathMode::Siv => Self::Siv,
+            crate::local_profile::ProfilePathMode::Cleartext => Self::Cleartext,
+        }
+    }
+}
+
+impl From<KeylessPathMode> for crate::local_profile::ProfilePathMode {
+    #[inline]
+    fn from(pm: KeylessPathMode) -> Self {
+        match pm {
+            KeylessPathMode::Siv => Self::Siv,
+            KeylessPathMode::Cleartext => Self::Cleartext,
+        }
+    }
+}
+
+impl From<crate::guardian_recovery::GuardianPathMode> for KeylessPathMode {
+    #[inline]
+    fn from(pm: crate::guardian_recovery::GuardianPathMode) -> Self {
+        match pm {
+            crate::guardian_recovery::GuardianPathMode::Siv => Self::Siv,
+            crate::guardian_recovery::GuardianPathMode::Cleartext => Self::Cleartext,
+        }
+    }
+}
+
+/// Non-secret summary returned after unlocking a vault via Recovery Kit, BIP-39, Guardian
+/// shares, or `.s3nomi-profile.v3` (`33.1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnlockedProfileSummary {
+    pub endpoint: String,
+    pub tenant: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub path_mode: KeylessPathMode,
+    pub posture: VaultUnlockPosture,
+    pub requires_recovery_kit_backup: bool,
+    pub vault_fingerprint: String,
+    pub upgraded_security_epoch: bool,
+    pub low_entropy_pin_warning: bool,
+}
+
+/// Complete keyless Recovery Kit export bundle (`kit_json`, `setup_token`, `claim_qr_uri`,
+/// 24-word English BIP-39 phrase, and non-secret `vault_fingerprint`) (`33.1`).
+///
+/// Redacts all secret material in `fmt::Debug` and zeroizes all buffers on drop.
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct ExportedRecoveryKitBundle {
+    pub kit_json: String,
+    pub setup_token: String,
+    pub claim_qr_uri: String,
+    pub bip39_words: Vec<String>,
+    pub vault_fingerprint: String,
+}
+
+impl std::fmt::Debug for ExportedRecoveryKitBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportedRecoveryKitBundle")
+            .field("kit_json", &"***REDACTED***")
+            .field("setup_token", &"***REDACTED***")
+            .field("claim_qr_uri", &"***REDACTED***")
+            .field("bip39_words_count", &self.bip39_words.len())
+            .field("vault_fingerprint", &self.vault_fingerprint)
+            .finish()
+    }
+}
+
+/// Returns the binary's compiled-in `.s3nomi-profile.v3` anti-downgrade `COMPILED_SECURITY_EPOCH` (`33.1`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_compiled_security_epoch() -> u32 {
+    crate::local_profile::COMPILED_SECURITY_EPOCH
+}
+
+/// Validates a Local Unlock Passphrase for `.s3nomi-profile.v3` (`33.1`).
+///
+/// Returns `Ok(true)` if a lower-entropy tablet PIN warning should be shown (`allow_low_entropy_tablet_pin == true`
+/// and the passphrase falls below the high-entropy floor), `Ok(false)` when strong, or `Err` when rejected.
+#[flutter_rust_bridge::frb(sync)]
+pub fn validate_local_unlock_passphrase(
+    passphrase: String,
+    allow_low_entropy_tablet_pin: bool,
+) -> Result<bool, S3nomiError> {
+    let guard = Zeroizing::new(passphrase);
+    crate::local_profile::validate_local_profile_passphrase(&guard, allow_low_entropy_tablet_pin)
+}
+
+/// Encodes a 64-hex-character non-zero 256-bit vault key into 24 standard English BIP-39 words (`33.1`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn encode_vault_key_bip39_words(mut vault_key_hex: String) -> Result<Vec<String>, S3nomiError> {
+    let trimmed = Zeroizing::new(vault_key_hex.trim().to_string());
+    vault_key_hex.zeroize();
+    if trimmed.len() != 64 {
+        return Err(S3nomiError::missing_vault_key(
+            "Vault key hex must be exactly 64 hex characters (32 bytes)",
+        ));
+    }
+    let mut vk = Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(trimmed.as_bytes(), &mut *vk).map_err(|_| {
+        S3nomiError::missing_vault_key("Vault key hex contains invalid hexadecimal characters")
+    })?;
+    let words = crate::crypto_v3::encode_bip39_24_words(&vk)?;
+    Ok(words
+        .into_iter()
+        .map(|mut w| std::mem::take(&mut *w))
+        .collect())
+}
+
+/// Validates a 24-word English BIP-39 phrase (word membership, 8-bit SHA-256 checksum, and non-zero key) (`33.1`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn validate_bip39_24_words(phrase: String) -> Result<(), S3nomiError> {
+    let guard = Zeroizing::new(phrase);
+    let _ = crate::crypto_v3::decode_bip39_24_words(&guard)?;
+    Ok(())
+}
+
+/// Returns `true` when a symlink-free sealed `.s3nomi-profile.v3` file exists on disk (`33.1`).
+pub fn has_native_sealed_profile(custom_path: Option<String>) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = custom_path;
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::fs_security::resolve_sealed_profile_target(custom_path.as_deref())
+            .is_ok_and(|path| crate::fs_security::sealed_profile_exists(&path))
+    }
+}
+
+/// Securely zero-overwrites and deletes any native `.s3nomi-profile.v3` file (`33.1`).
+pub fn delete_native_sealed_profile(custom_path: Option<String>) -> Result<bool, S3nomiError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = custom_path;
+        Ok(false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = crate::fs_security::resolve_sealed_profile_target(custom_path.as_deref())?;
+        crate::fs_security::secure_delete_sealed_profile(&path)
+    }
+}
+
+/// Reads a bounded local secret/recovery file (`.s3nomi-kit`, `.s3nomi-profile.v3`,
+/// `.s3nomi-guardian`, `.s3nomi-guardian-kit`, `.s3nomi-manifest.v3`) using
+/// `fs_security::open_verified_regular_file_read` (`O_NOFOLLOW`, regular-file & `(dev, ino)`
+/// verification, and strict `max_bytes` cap checked before allocation) (`33.1`).
+pub fn read_verified_local_secret_file(
+    path: String,
+    max_bytes: u64,
+) -> Result<Vec<u8>, S3nomiError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (path, max_bytes);
+        Err(S3nomiError::internal(
+            "Local filesystem secret reads are unavailable in browser WASM",
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::Read;
+        const MAX_LOCAL_SECRET_FILE_BYTES: u64 = 64 * 1024 * 1024;
+        if max_bytes == 0 || max_bytes > MAX_LOCAL_SECRET_FILE_BYTES {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Local secret file size cap ({max_bytes} bytes) must be within 1..={MAX_LOCAL_SECRET_FILE_BYTES} bytes"
+            )));
+        }
+        let trimmed = path.trim();
+        let (file, size_bytes) =
+            crate::fs_security::open_verified_regular_file_read(trimmed, max_bytes)?;
+        if size_bytes > max_bytes {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Local secret file size ({size_bytes} bytes) exceeds {max_bytes}-byte cap"
+            )));
+        }
+        let initial_cap = usize::try_from(size_bytes).map_err(|_| {
+            S3nomiError::object_too_large_for_buffer(format!(
+                "Local secret file size ({size_bytes} bytes) exceeds addressable memory"
+            ))
+        })?;
+        let max_usize = usize::try_from(max_bytes).map_err(|_| {
+            S3nomiError::object_too_large_for_buffer(format!(
+                "Local secret file cap ({max_bytes} bytes) exceeds addressable memory"
+            ))
+        })?;
+        let mut raw_buf = Vec::new();
+        if raw_buf.try_reserve_exact(initial_cap).is_err() {
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                "Unable to reserve {initial_cap} bytes for local secret file"
+            )));
+        }
+        let mut buf = Zeroizing::new(raw_buf);
+        let mut stream = file.take(max_bytes + 1);
+        let mut chunk = Zeroizing::new([0u8; 16 * 1024]);
+        loop {
+            let read_len = stream.read(&mut *chunk).map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed reading local secret file '{trimmed}': {e}"
+                ))
+            })?;
+            if read_len == 0 {
+                break;
+            }
+            if buf.len().saturating_add(read_len) > max_usize {
+                return Err(S3nomiError::object_too_large_for_buffer(format!(
+                    "Local secret file exceeded {max_bytes}-byte cap while reading"
+                )));
+            }
+            if buf.try_reserve(read_len).is_err() {
+                return Err(S3nomiError::object_too_large_for_buffer(format!(
+                    "Unable to grow buffer for local secret file past {} bytes",
+                    buf.len()
+                )));
+            }
+            buf.extend_from_slice(&chunk[..read_len]);
+        }
+        Ok(std::mem::take(&mut *buf))
     }
 }

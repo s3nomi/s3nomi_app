@@ -699,6 +699,41 @@ proptest! {
             .unwrap_err();
         prop_assert_eq!(err.code, S3nomiErrorCode::ServerRollbackDetected);
     }
+
+    #[test]
+    fn prop_bip39_24_word_roundtrip_and_keyless_kdf_separation(
+        vk in any::<[u8; 32]>().prop_filter("non-zero vk", |k| k.iter().any(|&b| b != 0)),
+        tenant_a in "[a-z0-9]{1,16}",
+        tenant_b in "[a-z0-9]{1,16}",
+        mutate_pos in 0usize..24usize,
+    ) {
+        let words = encode_bip39_24_words(&vk).expect("encode bip39");
+        prop_assert_eq!(words.len(), BIP39_24_WORD_COUNT);
+        let phrase = words
+            .iter()
+            .map(|w| w.as_str())
+            .collect::<Vec<_>>()
+            .join("  ");
+        let decoded = decode_bip39_24_words(&phrase).expect("decode bip39");
+        prop_assert_eq!(*decoded, vk);
+
+        // Mutating the final checksum word (`mutate_pos == 23` or picking a word that alters checksum)
+        // or swapping word 23 with a distinct word must reject checksum mismatch (unless both have same 8-bit hash, impossible if only word 23's checksum bits change).
+        if mutate_pos == 23 {
+            let mut altered: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
+            let orig_idx = BIP39_ENGLISH_WORDS.binary_search(&altered[23]).expect("word");
+            altered[23] = BIP39_ENGLISH_WORDS[(orig_idx + 1) % 2048];
+            prop_assert!(decode_bip39_24_words(&altered.join(" ")).is_err());
+        }
+
+        let mk_a = derive_master_key_from_vault_key(&vk, &tenant_a).expect("mk_a");
+        let mk_b = derive_master_key_from_vault_key(&vk, &tenant_b).expect("mk_b");
+        if tenant_a == tenant_b {
+            prop_assert_eq!(mk_a, mk_b);
+        } else {
+            prop_assert_ne!(mk_a, mk_b);
+        }
+    }
 }
 
 #[test]

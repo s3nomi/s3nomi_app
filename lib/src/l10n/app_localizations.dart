@@ -3962,6 +3962,252 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not enough valid guardian recovery shares to reach the required recovery threshold.'**
   String get errorGuardianInsufficientShares;
+
+  /// Error summary when a sealed .s3nomi-profile.v3 carries a newer COMPILED_SECURITY_EPOCH than the running S3nomi binary.
+  ///
+  /// In en, this message translates to:
+  /// **'This sealed local vault profile was created by a newer security epoch of S3nomi. Refusing to open on an older binary to block downgrade attacks—update S3nomi to unlock.'**
+  String get errorProfileSecurityEpochDowngrade;
+
+  /// Error summary when importing a connection-only "conn" .s3nomi-kit on a bucket that already contains an initialized .s3nomi-vault-canary.v3.
+  ///
+  /// In en, this message translates to:
+  /// **'This vault bucket is already initialized with an encryption key, and a connection-only (.s3nomi-kit \"conn\") file carries no Vault Key. Import your full Recovery Kit, 24-word recovery phrase, 2-of-3 Family Guardian cards, or Master Passphrase.'**
+  String get errorConnKitCanaryAlreadyExists;
+
+  /// Error summary blocking uploads until the user saves and confirms their complete Recovery Kit or 24-word phrase for a newly minted Vault Key.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploads are locked until you save and confirm your complete Recovery Kit or 24-word recovery phrase for this newly minted Vault Key.'**
+  String get errorRecoveryKitBackupRequired;
+
+  /// Validation error shown when the Local Unlock Passphrase for a sealed profile fails the 12-character and entropy floor.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Unlock Passphrase is too weak (numeric PINs and short passwords crack rapidly offline). Enter at least 12 characters with strong entropy or generate a multi-word passphrase.'**
+  String get errorWeakLocalProfilePassphrase;
+
+  /// Section title for the Local Vault Security Posture selector replacing legacy OS Keychain persistence.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Vault Security Posture (Zero OS Keychain)'**
+  String get vaultPostureSectionTitle;
+
+  /// Radio option title for Cold Recovery Kit or Guardian unlock posture with keys kept strictly in RAM.
+  ///
+  /// In en, this message translates to:
+  /// **'Cold Recovery Kit / Guardian Unlock'**
+  String get vaultPostureColdKitTitle;
+
+  /// Subtitle describing Cold Recovery Kit / Guardian unlock using offline .s3nomi-kit files, 24-word phrases, or 2-of-3 Guardian cards.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock from an offline .s3nomi-kit file, 24-word phrase, or 2-of-3 Guardian cards. Keys live strictly in RAM (zero disk secrets).'**
+  String get vaultPostureColdKitSubtitle;
+
+  /// Radio option title for the Argon2id-encrypted .s3nomi-profile.v3 sealed local profile posture.
+  ///
+  /// In en, this message translates to:
+  /// **'Sealed Local Profile (.s3nomi-profile.v3)'**
+  String get vaultPostureSealedProfileTitle;
+
+  /// Subtitle explaining 64 MiB Argon2id encryption and anti-downgrade security epoch binding for .s3nomi-profile.v3.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypts credentials and Vault Key on disk under a 64 MiB Argon2id Local Unlock Passphrase and anti-downgrade security epoch.'**
+  String get vaultPostureSealedProfileSubtitle;
+
+  /// Radio option title for Ephemeral Session Only (Amnesic) posture with zero persistent disk secrets.
+  ///
+  /// In en, this message translates to:
+  /// **'Ephemeral Session Only (Amnesic)'**
+  String get vaultPostureEphemeralTitle;
+
+  /// Subtitle explaining that Ephemeral Session Only mode keeps credentials and Vault Key strictly in volatile RAM.
+  ///
+  /// In en, this message translates to:
+  /// **'Holds credentials and Vault Key strictly in volatile RAM for this session only. Zero secret bytes touch disk or OS Keychain.'**
+  String get vaultPostureEphemeralSubtitle;
+
+  /// Input field label for the Local Unlock Passphrase used to seal or unseal a .s3nomi-profile.v3 file.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Unlock Passphrase'**
+  String get localUnlockPassphraseLabel;
+
+  /// Input hint encouraging at least 12 characters and discouraging 4-6 digit numeric PINs for Local Unlock Passphrase.
+  ///
+  /// In en, this message translates to:
+  /// **'At least 12 characters (avoid 4–6 digit PINs)'**
+  String get localUnlockPassphraseHint;
+
+  /// Button label to encrypt and save the active session into a sealed .s3nomi-profile.v3 file.
+  ///
+  /// In en, this message translates to:
+  /// **'Seal & Save Local Profile'**
+  String get saveSealedLocalProfileButton;
+
+  /// Button label to decrypt and unlock a saved .s3nomi-profile.v3 local profile.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock Sealed Profile'**
+  String get unlockSealedLocalProfileButton;
+
+  /// Button label to securely wipe and delete a stored .s3nomi-profile.v3 local profile.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe Sealed Local Profile'**
+  String get deleteSealedLocalProfileButton;
+
+  /// Button label to import an offline .s3nomi-kit file or s3nomi-kit-v1 token under Cold Recovery Kit unlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Import .s3nomi-kit / Token'**
+  String get importColdRecoveryKitButton;
+
+  /// Disclosure warning shown on Web before opting in to saving a sealed profile in browser storage.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser storage warning: Saving a sealed profile in browser storage protects secrets with 64 MiB Argon2id, but anyone who copies your local browser profile can attempt offline passphrase cracking. Use a high-entropy Local Unlock Passphrase.'**
+  String get webSealedProfileOptInDisclosure;
+
+  /// Warning banner advising that low-entropy local PINs on a tablet can be cracked offline if stolen and recommending stolen-device key rotation.
+  ///
+  /// In en, this message translates to:
+  /// **'Physical theft warning: Low-entropy local PINs can be cracked offline if this tablet is stolen. Keep 1-click stolen-device key rotation ready.'**
+  String get lowEntropyTabletPinWarning;
+
+  /// Blocking modal/card title requiring backup of a newly minted Vault Key after importing a connection-only "conn" kit.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Your Complete Recovery Kit Before Uploading'**
+  String get saveCompleteRecoveryKitGateTitle;
+
+  /// Explanation inside the recovery-kit backup gate warning that the imported "conn" file lacked an encryption key and uploads remain locked until backed up.
+  ///
+  /// In en, this message translates to:
+  /// **'Your imported connection file (\"conn\") contained no encryption key, so S3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.'**
+  String get saveCompleteRecoveryKitGateBody;
+
+  /// Action button label to download the complete "claim" .s3nomi-kit file containing the newly minted Vault Key.
+  ///
+  /// In en, this message translates to:
+  /// **'Download Complete .s3nomi-kit'**
+  String get downloadCompleteRecoveryKitButton;
+
+  /// Action button label to reveal the 24-word BIP-39 recovery phrase for manual offline backup.
+  ///
+  /// In en, this message translates to:
+  /// **'Show 24-Word Recovery Phrase'**
+  String get showBip39RecoveryWordsButton;
+
+  /// Checkbox label confirming the user has saved their complete Recovery Kit or 24-word phrase offline.
+  ///
+  /// In en, this message translates to:
+  /// **'I have saved my complete Recovery Kit or 24-word phrase offline'**
+  String get confirmRecoveryKitSavedCheckbox;
+
+  /// Primary button label confirming offline backup and unlocking uploads for the newly initialized vault.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm Backup & Unlock Uploads'**
+  String get confirmAndUnlockUploadsButton;
+
+  /// Selector label on the Offline OOB Recovery card choosing how to supply the vault decryption key.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline Key Source'**
+  String get offlineRecoveryUnlockMethodLabel;
+
+  /// Offline key source option selecting Master Passphrase unlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Master Passphrase'**
+  String get offlineRecoveryMethodPassphrase;
+
+  /// Offline key source option selecting a .s3nomi-kit file or token.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery Kit (.s3nomi-kit / Token)'**
+  String get offlineRecoveryMethodKit;
+
+  /// Offline key source option selecting a 24-word BIP-39 recovery phrase.
+  ///
+  /// In en, this message translates to:
+  /// **'24-Word BIP-39 Phrase'**
+  String get offlineRecoveryMethodBip39;
+
+  /// Offline key source option selecting a sealed .s3nomi-profile.v3 file.
+  ///
+  /// In en, this message translates to:
+  /// **'Sealed Profile (.s3nomi-profile.v3)'**
+  String get offlineRecoveryMethodSealedProfile;
+
+  /// Offline key source option selecting 2-of-3 Family Guardian share cards.
+  ///
+  /// In en, this message translates to:
+  /// **'2-of-3 Family Guardian Cards'**
+  String get offlineRecoveryMethodGuardian;
+
+  /// Input field label for entering a 24-word BIP-39 recovery phrase.
+  ///
+  /// In en, this message translates to:
+  /// **'24-Word BIP-39 Recovery Phrase'**
+  String get bip39RecoveryPhraseLabel;
+
+  /// Input field hint instructing the user to enter 24 lowercase English BIP-39 words separated by spaces.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter all 24 lowercase English words separated by spaces'**
+  String get bip39RecoveryPhraseHint;
+
+  /// Button label to open a file picker for selecting a local .s3nomi-kit recovery kit file.
+  ///
+  /// In en, this message translates to:
+  /// **'Select .s3nomi-kit File'**
+  String get pickColdRecoveryKitFileButton;
+
+  /// Toggle switch label opting into a shorter lower-entropy local PIN on a dedicated home tablet.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Short Dedicated-Tablet PIN (Lower Offline Theft Resistance)'**
+  String get allowLowEntropyTabletPinSwitchLabel;
+
+  /// Consent switch label on Web acknowledging offline browser-profile copy risks before enabling a sealed local profile.
+  ///
+  /// In en, this message translates to:
+  /// **'I Accept Browser-Profile Theft Risks — Enable Local Sealed Profile'**
+  String get webSealedProfileOptInSwitchLabel;
+
+  /// Subsection heading inside Cold Recovery Kit posture for unlocking with a quorum of Family Guardian share cards.
+  ///
+  /// In en, this message translates to:
+  /// **'2-of-3 Family Guardian Cards (.s3nomi-guardian)'**
+  String get postureGuardianSharesSectionTitle;
+
+  /// Button label to select two or more local .s3nomi-guardian or .s3nomi-guardian-kit share files.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Guardian Share Files (.s3nomi-guardian)'**
+  String get pickColdGuardianSharesButton;
+
+  /// Text field label for pasting two or more S3NOMI://GUARDIAN/V1 share URIs or guardian kit JSON.
+  ///
+  /// In en, this message translates to:
+  /// **'Guardian Share URIs or Kit JSON'**
+  String get coldGuardianSharesInputLabel;
+
+  /// Hint text inside the Cold Recovery posture guardian shares input field.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste 2+ S3NOMI://GUARDIAN/V1/... lines'**
+  String get coldGuardianSharesInputHint;
+
+  /// Action button label combining a quorum of Guardian shares to unlock the vault in RAM.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock with Guardian Shares'**
+  String get unlockWithGuardianSharesButton;
 }
 
 class _AppLocalizationsDelegate

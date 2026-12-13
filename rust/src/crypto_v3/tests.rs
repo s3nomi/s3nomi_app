@@ -768,3 +768,157 @@ fn test_vault_epoch_v3_roundtrip_multi_device_lru_and_rollback_guards() {
         verify_vault_epoch_not_regressed(Some(&doc1), "vault-alpha", "laptop-1", 2).unwrap_err();
     assert_eq!(regressed_err.code, S3nomiErrorCode::ServerRollbackDetected);
 }
+
+#[test]
+fn test_derive_master_key_from_vault_key_and_mlocked_secret32() {
+    use crate::errors::S3nomiErrorCode;
+    use zeroize::Zeroize;
+
+    let vk = [0x5Au8; 32];
+    let mk_a = derive_master_key_from_vault_key(&vk, "tenant-alpha").expect("keyless master");
+    let mk_a_trimmed =
+        derive_master_key_from_vault_key(&vk, "  tenant-alpha  ").expect("trimmed tenant");
+    assert_eq!(mk_a, mk_a_trimmed);
+    assert_ne!(mk_a, vk);
+
+    let mk_b = derive_master_key_from_vault_key(&vk, "tenant-beta").expect("tenant-beta");
+    assert_ne!(mk_a, mk_b);
+
+    let mk_case = derive_master_key_from_vault_key(&vk, "Tenant-Alpha").expect("case-sensitive");
+    assert_ne!(mk_a, mk_case);
+
+    // Must not collide with Argon2id or raw vk
+    assert_eq!(
+        derive_master_key_from_vault_key(&vk, "   ")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::InvalidTenantName
+    );
+    assert_eq!(
+        derive_master_key_from_vault_key(&[0u8; 32], "tenant-alpha")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+
+    // MlockedSecret32 holds exact bytes, zeroes stack copy, redacts Debug, and scrubs via Zeroize.
+    let mut stack_secret = [0x7Eu8; 32];
+    let mut locked = MlockedSecret32::try_new_nonzero(stack_secret).expect("nonzero");
+    let _ = &mut stack_secret; // `try_new_nonzero` copied by value & zeroed its parameter
+    assert_eq!(locked.expose(), &[0x7Eu8; 32]);
+    assert!(locked.is_non_zero());
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    assert!(locked.is_mmap_backed());
+    let dbg = format!("{locked:?}");
+    assert!(!dbg.contains("7e"));
+    assert!(dbg.contains("***REDACTED***"));
+
+    locked.zeroize();
+    assert!(!locked.is_non_zero());
+    assert_eq!(locked.expose(), &[0u8; 32]);
+    assert_eq!(
+        MlockedSecret32::try_new_nonzero([0u8; 32])
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+}
+
+#[test]
+fn test_bip39_english_wordlist_sha256_and_official_256bit_vectors() {
+    use crate::errors::S3nomiErrorCode;
+    use sha2::{Digest, Sha256};
+
+    assert_eq!(BIP39_ENGLISH_WORDS.len(), 2048);
+    assert_eq!(BIP39_ENGLISH_WORDS[0], "abandon");
+    assert_eq!(BIP39_ENGLISH_WORDS[2047], "zoo");
+    for pair in BIP39_ENGLISH_WORDS.windows(2) {
+        assert!(pair[0] < pair[1], "wordlist must be strictly sorted");
+    }
+
+    let joined = BIP39_ENGLISH_WORDS.join("\n") + "\n";
+    let digest_hex = hex::encode(Sha256::digest(joined.as_bytes()));
+    assert_eq!(
+        digest_hex,
+        "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+    );
+
+    // Official BIP-39 256-bit test vectors on raw codec:
+    let vec_zeros = encode_bip39_24_words_raw(&[0x00u8; 32]);
+    let joined_zeros: Vec<&str> = vec_zeros.iter().map(|w| w.as_str()).collect();
+    assert_eq!(
+        joined_zeros.join(" "),
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+    );
+    assert_eq!(
+        *decode_bip39_24_words_raw(&joined_zeros.join(" ")).expect("decode raw zero vector"),
+        [0x00u8; 32]
+    );
+
+    let vec_7f = encode_bip39_24_words_raw(&[0x7Fu8; 32]);
+    let joined_7f: Vec<&str> = vec_7f.iter().map(|w| w.as_str()).collect();
+    assert_eq!(
+        joined_7f.join(" "),
+        "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+    );
+    assert_eq!(
+        *decode_bip39_24_words(&joined_7f.join(" ")).expect("decode 0x7f vector"),
+        [0x7Fu8; 32]
+    );
+
+    let vec_80 = encode_bip39_24_words_raw(&[0x80u8; 32]);
+    let joined_80: Vec<&str> = vec_80.iter().map(|w| w.as_str()).collect();
+    assert_eq!(
+        joined_80.join(" "),
+        "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless"
+    );
+    assert_eq!(
+        *decode_bip39_24_words(&joined_80.join(" ")).expect("decode 0x80 vector"),
+        [0x80u8; 32]
+    );
+
+    let vec_ff = encode_bip39_24_words_raw(&[0xFFu8; 32]);
+    let joined_ff: Vec<&str> = vec_ff.iter().map(|w| w.as_str()).collect();
+    assert_eq!(
+        joined_ff.join(" "),
+        "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote"
+    );
+    assert_eq!(
+        *decode_bip39_24_words(&joined_ff.join(" ")).expect("decode 0xff vector"),
+        [0xFFu8; 32]
+    );
+
+    // Public vault-key API rejects all-zero vk, wrong word counts, unknown words, and bad checksum.
+    assert_eq!(
+        encode_bip39_24_words(&[0u8; 32]).unwrap_err().code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+    assert_eq!(
+        decode_bip39_24_words(&joined_zeros.join(" "))
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+    assert_eq!(
+        decode_bip39_24_words("legal winner thank")
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+    let mut bad_word_vec = joined_7f.clone();
+    bad_word_vec[3] = "notabip39word";
+    assert_eq!(
+        decode_bip39_24_words(&bad_word_vec.join(" "))
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+    let mut bad_csum_vec = joined_7f;
+    bad_csum_vec[23] = "abandon";
+    assert_eq!(
+        decode_bip39_24_words(&bad_csum_vec.join(" "))
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+}

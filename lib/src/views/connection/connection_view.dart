@@ -922,6 +922,59 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
+  Widget _buildSecurityEpochDowngradeBanner(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) {
+    if (!_auth.securityEpochDowngradeDetected) {
+      return const SizedBox.shrink();
+    }
+    final style = context.adaptiveStyleFor(session: widget.session);
+    final errFg = style.errorForeground;
+    final errBg = Colors.red.withAlpha(style.isDark ? 36 : 24);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          key: AppKeys.bannerSecurityEpochDowngrade,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: errBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: errFg, width: 1.5),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.gpp_bad_outlined, color: errFg, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  l10n.errorProfileSecurityEpochDowngrade,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: errFg,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                key: AppKeys.btnDismissSecurityEpochDowngrade,
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                tooltip: l10n.cancelButton,
+                icon: Icon(Icons.close, color: errFg),
+                onPressed: () =>
+                    unawaited(_auth.dismissSecurityEpochDowngradeWarning()),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -938,6 +991,21 @@ class _ConnectionViewState extends State<ConnectionView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  _buildSecurityEpochDowngradeBanner(context, l10n),
+                  if (_auth.awaitingRecoveryKitBackup) ...[
+                    SaveCompleteRecoveryKitGateCard(
+                      session: widget.session,
+                      isBusy: _auth.isBusy,
+                      onConfirmAndUnlock: () =>
+                          _auth.confirmRecoveryKitBackupAndConnect(
+                            resolveL10n: () => context.l10n,
+                            isMounted: () => mounted,
+                            announce: _announceIfMounted,
+                            onConnected: widget.onConnected,
+                          ),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
                   Semantics(
                     header: true,
                     child: Column(
@@ -1233,6 +1301,12 @@ class _ConnectionViewState extends State<ConnectionView> {
                   const SizedBox(height: 20),
                   KeychainPersistenceCard(
                     session: widget.session,
+                    unlockPosture: _auth.unlockPosture,
+                    allowLowEntropyTabletPin: _auth.allowLowEntropyTabletPin,
+                    lowEntropyPinWarningActive:
+                        _auth.lowEntropyPinWarningActive,
+                    webSealedProfileConsent: _auth.webSealedProfileConsent,
+                    hasSavedSealedProfile: _auth.hasSavedSealedProfile,
                     rememberCredentials: _auth.rememberCredentials,
                     rememberVaultKey: _auth.rememberVaultKey,
                     isBusy: _auth.isBusy,
@@ -1240,8 +1314,68 @@ class _ConnectionViewState extends State<ConnectionView> {
                         _auth.hasPassphraseTextListenable,
                     hasCredentialTextListenable:
                         _auth.hasCredentialTextListenable,
+                    canSaveSealedProfileListenable:
+                        _auth.canSaveSealedProfileListenable,
                     isHydratingKeychainListenable:
                         _auth.isHydratingKeychainListenable,
+                    onUnlockPostureChanged: _auth.setUnlockPosture,
+                    onAllowLowEntropyTabletPinChanged:
+                        _auth.setAllowLowEntropyTabletPin,
+                    onWebSealedProfileConsentChanged: (consented) =>
+                        unawaited(_auth.setWebSealedProfileConsent(consented)),
+                    onImportColdKitPath: (kitPath) =>
+                        _auth.importColdRecoveryKitFromPath(
+                          kitPath: kitPath,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
+                        ),
+                    onImportColdKitBytes: (kitBytes) =>
+                        _auth.importColdRecoveryKitFromBytes(
+                          kitBytes: kitBytes,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
+                        ),
+                    onUnlockWithBip39: (phrase) => _auth.unlockWithBip39(
+                      bip39Phrase: phrase,
+                      resolveL10n: () => context.l10n,
+                      isMounted: () => mounted,
+                      announce: _announceIfMounted,
+                      onConnected: widget.onConnected,
+                    ),
+                    onUnlockWithGuardianShares: (shareInputs) =>
+                        _auth.unlockWithGuardianShares(
+                          shareInputs: shareInputs,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
+                        ),
+                    onUnlockSealedProfile: (localPassphrase) =>
+                        _auth.unlockSealedLocalProfile(
+                          localPassphrase: localPassphrase,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                          onConnected: widget.onConnected,
+                        ),
+                    onSealAndSaveLocalProfile: (localPassphrase) =>
+                        _auth.sealAndSaveLocalProfile(
+                          localPassphrase: localPassphrase,
+                          resolveL10n: () => context.l10n,
+                          isMounted: () => mounted,
+                          announce: _announceIfMounted,
+                        ),
+                    onWipeSealedLocalProfile: () =>
+                        _auth.wipeSealedLocalProfile(
+                          resolveL10n: () => context.l10n,
+                          announce: _announceIfMounted,
+                        ),
+                    onPostureLocalError: (msg) =>
+                        _auth.reportPostureError(msg, _announceIfMounted),
                     onRememberCredentialsChanged: _auth.setRememberCredentials,
                     onRememberVaultKeyChanged: _auth.setRememberVaultKey,
                     onLockVault: () => _auth.lockVault(

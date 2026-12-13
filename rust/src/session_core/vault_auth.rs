@@ -1,11 +1,13 @@
 use crate::api::client::config::{
     BucketVaultStatus, ConnectionConfig, PassphraseRating, PassphraseStrengthInfo,
+    VaultUnlockPosture,
 };
 use crate::crypto_v3::{
-    build_vault_canary_v3, open_first_chunk_v3_preview, verify_vault_canary_v3,
+    build_vault_canary_v3, open_first_chunk_v3_preview, verify_vault_canary_v3, MlockedSecret32,
     ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN, STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::local_profile::ProfilePathMode;
 use crate::s3_client::{S3HttpClient, TenantQuotaHeaders};
 use crate::s3_utils::{
     ensure_endpoint_secure_transport, is_endpoint_secure, is_reserved_vault_sentinel_key,
@@ -26,7 +28,9 @@ pub enum KeyDerivationPrep {
 pub struct ConfigChangeDiff {
     pub context_changed: bool,
     pub secret_key_changed: bool,
+    pub credentials_changed: bool,
     pub next_derived_key: Option<Zeroizing<[u8; 32]>>,
+    pub next_keyless_vault_key: Option<Zeroizing<[u8; 32]>>,
 }
 
 pub struct GatewayPreflightInput {
@@ -57,7 +61,11 @@ pub struct BucketVaultVerifyFailure {
 /// verification cache (`30.11`).
 pub struct VaultAuthState {
     config: ConnectionConfig,
-    derived_key: Option<Zeroizing<[u8; 32]>>,
+    derived_key: Option<MlockedSecret32>,
+    keyless_vault_key: Option<MlockedSecret32>,
+    path_mode: ProfilePathMode,
+    unlock_posture: VaultUnlockPosture,
+    pending_recovery_kit_save_gate: bool,
     http_client: S3HttpClient,
     metrics_token: Option<Zeroizing<String>>,
     is_worker_session: bool,
@@ -78,6 +86,12 @@ impl Zeroize for VaultAuthState {
             key.zeroize();
         }
         self.derived_key = None;
+        if let Some(vk) = self.keyless_vault_key.as_mut() {
+            vk.zeroize();
+        }
+        self.keyless_vault_key = None;
+        self.path_mode.zeroize();
+        self.pending_recovery_kit_save_gate = false;
         self.http_client.zeroize();
         if let Some(tok) = self.metrics_token.as_mut() {
             tok.zeroize();
@@ -120,6 +134,10 @@ impl VaultAuthState {
         Self {
             config,
             derived_key: None,
+            keyless_vault_key: None,
+            path_mode: ProfilePathMode::Siv,
+            unlock_posture: VaultUnlockPosture::EphemeralRamOnly,
+            pending_recovery_kit_save_gate: false,
             http_client,
             metrics_token: None,
             is_worker_session: false,
@@ -192,10 +210,18 @@ impl VaultAuthState {
 
     pub fn copy_cached_secrets_into(&self, target: &mut VaultAuthState) {
         if let Some(ref key) = self.derived_key {
-            if key.iter().any(|&b| b != 0) {
-                target.set_derived_key(**key);
+            if key.is_non_zero() {
+                target.set_derived_key(*key.expose());
             }
         }
+        if let Some(ref vk) = self.keyless_vault_key {
+            if vk.is_non_zero() {
+                target.set_keyless_vault_key(Some(*vk.expose()));
+            }
+        }
+        target.path_mode = self.path_mode;
+        target.unlock_posture = self.unlock_posture;
+        target.pending_recovery_kit_save_gate = self.pending_recovery_kit_save_gate;
         if let Some(ref tok) = self.metrics_token {
             target.metrics_token = Some(tok.clone());
         }
@@ -205,6 +231,60 @@ impl VaultAuthState {
         if let Some(ref ctx) = self.verified_vault_context {
             target.verified_vault_context = Some(ctx.clone());
             target.verified_vault_buckets = self.verified_vault_buckets.clone();
+        }
+    }
+
+    pub const fn get_unlock_posture(&self) -> VaultUnlockPosture {
+        self.unlock_posture
+    }
+
+    pub fn set_unlock_posture(&mut self, posture: VaultUnlockPosture) {
+        self.unlock_posture = posture;
+    }
+
+    pub const fn path_mode(&self) -> ProfilePathMode {
+        self.path_mode
+    }
+
+    pub fn set_path_mode(&mut self, mode: ProfilePathMode) {
+        self.path_mode = mode;
+    }
+
+    pub const fn is_recovery_kit_backup_required(&self) -> bool {
+        self.pending_recovery_kit_save_gate
+    }
+
+    pub fn set_recovery_kit_backup_required(&mut self, required: bool) {
+        self.pending_recovery_kit_save_gate = required;
+    }
+
+    pub fn confirm_recovery_kit_backup_saved(&mut self) {
+        self.pending_recovery_kit_save_gate = false;
+    }
+
+    pub fn ensure_recovery_kit_backup_not_pending(&self) -> Result<(), S3nomiError> {
+        if self.pending_recovery_kit_save_gate {
+            return Err(S3nomiError::recovery_kit_backup_required(
+                "Save and confirm your Complete Recovery Kit before uploading or initializing vault objects",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn keyless_vault_key(&self) -> Option<[u8; 32]> {
+        self.keyless_vault_key
+            .as_ref()
+            .filter(|k| k.is_non_zero())
+            .map(|k| *k.expose())
+    }
+
+    pub fn set_keyless_vault_key(&mut self, mut vk: Option<[u8; 32]>) {
+        if let Some(mut old) = self.keyless_vault_key.take() {
+            old.zeroize();
+        }
+        if let Some(mut key) = vk.take() {
+            self.keyless_vault_key = MlockedSecret32::try_new_nonzero(key).ok();
+            key.zeroize();
         }
     }
 
@@ -232,23 +312,24 @@ impl VaultAuthState {
     }
 
     pub fn has_cached_vault_key(&self) -> bool {
-        self.derived_key
-            .as_ref()
-            .is_some_and(|k| k.iter().any(|&b| b != 0))
+        self.derived_key.as_ref().is_some_and(|k| k.is_non_zero())
     }
 
     pub fn export_cached_vault_key_hex(&self) -> Option<String> {
         self.derived_key
             .as_ref()
-            .filter(|k| k.iter().any(|&b| b != 0))
-            .map(|k| hex::encode(**k))
+            .filter(|k| k.is_non_zero())
+            .map(|k| hex::encode(k.expose()))
     }
 
     pub fn set_derived_key(&mut self, mut derived_key: [u8; 32]) {
         self.config.passphrase.zeroize();
         self.config.passphrase.clear();
-        if derived_key.iter().any(|&b| b != 0) {
-            let new_hash = Self::compute_key_commitment(&derived_key);
+        if let Some(mut old_vk) = self.keyless_vault_key.take() {
+            old_vk.zeroize();
+        }
+        if let Ok(mlocked) = MlockedSecret32::try_new_nonzero(derived_key) {
+            let new_hash = Self::compute_key_commitment(mlocked.expose());
             if self
                 .verified_vault_context
                 .as_ref()
@@ -256,24 +337,24 @@ impl VaultAuthState {
             {
                 self.clear_verified_vault_cache();
             }
-            self.derived_key = Some(Zeroizing::new(derived_key));
+            if let Some(mut old) = self.derived_key.take() {
+                old.zeroize();
+            }
+            self.derived_key = Some(mlocked);
         } else {
             self.clear_verified_vault_cache();
             if let Some(mut old) = self.derived_key.take() {
                 old.zeroize();
             }
+            self.pending_recovery_kit_save_gate = false;
             self.gateway_session_active = false;
         }
         derived_key.zeroize();
     }
 
     pub fn prepare_key_derivation(&self) -> Result<KeyDerivationPrep, S3nomiError> {
-        if let Some(key) = self
-            .derived_key
-            .as_ref()
-            .filter(|k| k.iter().any(|&b| b != 0))
-        {
-            return Ok(KeyDerivationPrep::Cached(**key));
+        if let Some(key) = self.derived_key.as_ref().filter(|k| k.is_non_zero()) {
+            return Ok(KeyDerivationPrep::Cached(*key.expose()));
         }
         if self.config.passphrase.trim().is_empty() {
             return Err(S3nomiError::missing_vault_key(
@@ -297,17 +378,13 @@ impl VaultAuthState {
         tenant: &str,
         derived: Zeroizing<[u8; 32]>,
     ) -> Result<[u8; 32], S3nomiError> {
-        if let Some(existing) = self
-            .derived_key
-            .as_ref()
-            .filter(|k| k.iter().any(|&b| b != 0))
-        {
+        if let Some(existing) = self.derived_key.as_ref().filter(|k| k.is_non_zero()) {
             if self.config.tenant.trim() == tenant {
-                return Ok(**existing);
+                return Ok(*existing.expose());
             }
         }
         if self.config.passphrase.as_str() == passphrase && self.config.tenant.trim() == tenant {
-            self.derived_key = Some(derived.clone());
+            self.derived_key = MlockedSecret32::try_new_nonzero(*derived).ok();
         } else if self.config.passphrase.trim().is_empty() {
             return Err(S3nomiError::missing_vault_key(
                 "Vault passphrase is required for zero-knowledge encryption/decryption",
@@ -408,7 +485,7 @@ impl VaultAuthState {
             return false;
         }
         if let Some(ref key) = self.derived_key {
-            let kh = Self::compute_key_commitment(key);
+            let kh = Self::compute_key_commitment(key.expose());
             !self.is_bucket_vault_verified(clean_bucket, &kh)
         } else {
             true
@@ -577,6 +654,10 @@ impl VaultAuthState {
         if let Some(mut key) = self.derived_key.take() {
             key.zeroize();
         }
+        if let Some(mut vk) = self.keyless_vault_key.take() {
+            vk.zeroize();
+        }
+        self.pending_recovery_kit_save_gate = false;
         self.clear_verified_vault_cache();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
@@ -601,6 +682,11 @@ impl VaultAuthState {
         if let Some(mut key) = self.derived_key.take() {
             key.zeroize();
         }
+        if let Some(mut vk) = self.keyless_vault_key.take() {
+            vk.zeroize();
+        }
+        self.path_mode.zeroize();
+        self.pending_recovery_kit_save_gate = false;
         if let Some(mut tok) = self.metrics_token.take() {
             tok.zeroize();
         }
@@ -622,61 +708,101 @@ impl VaultAuthState {
         let tenant_changed = next.tenant.trim() != self.config.tenant.trim();
         let access_key_changed = next.access_key.trim() != self.config.access_key.trim();
         let secret_key_changed = next.secret_key.trim() != self.config.secret_key.trim();
-        let context_changed = endpoint_changed || tenant_changed || access_key_changed;
-        let creds_or_tenant_changed = context_changed || secret_key_changed;
+        let credentials_changed = access_key_changed || secret_key_changed;
+        let vault_identity_changed = endpoint_changed
+            || tenant_changed
+            || (self.config.tenant.trim().is_empty() && credentials_changed);
+        let context_changed = vault_identity_changed;
         let new_pass_trimmed = next.passphrase.trim();
+        let cached_master = self
+            .derived_key
+            .as_ref()
+            .filter(|k| k.is_non_zero())
+            .map(|k| Zeroizing::new(*k.expose()));
         let next_derived_key = if !new_pass_trimmed.is_empty() {
-            if next.passphrase == self.config.passphrase
-                && !tenant_changed
-                && self.derived_key.is_some()
-            {
-                self.derived_key.clone()
+            if next.passphrase == self.config.passphrase && !tenant_changed {
+                cached_master
             } else {
                 None
             }
-        } else if !creds_or_tenant_changed && self.config.passphrase.trim().is_empty() {
-            self.derived_key.clone()
+        } else if !vault_identity_changed && self.config.passphrase.trim().is_empty() {
+            cached_master
+        } else {
+            None
+        };
+        let next_keyless_vault_key = if !vault_identity_changed
+            && new_pass_trimmed.is_empty()
+            && self.config.passphrase.trim().is_empty()
+            && next_derived_key.is_some()
+        {
+            self.keyless_vault_key
+                .as_ref()
+                .filter(|k| k.is_non_zero())
+                .map(|k| Zeroizing::new(*k.expose()))
         } else {
             None
         };
         ConfigChangeDiff {
             context_changed,
             secret_key_changed,
+            credentials_changed,
             next_derived_key,
+            next_keyless_vault_key,
         }
     }
 
     pub fn apply_updated_config(&mut self, config: ConnectionConfig, diff: ConfigChangeDiff) {
-        if diff.context_changed && !self.is_worker_session {
+        if (diff.context_changed || diff.credentials_changed) && !self.is_worker_session {
             self.http_client.clear_advisory_headers();
+        }
+        if diff.context_changed || diff.credentials_changed {
+            if let Some(mut tok) = self.metrics_token.take() {
+                tok.zeroize();
+            }
         }
         let http_client = S3HttpClient::new(
             config.endpoint.clone(),
             config.access_key.clone(),
             config.secret_key.clone(),
         );
-        if diff.context_changed && !self.is_worker_session {
+        if (diff.context_changed || diff.credentials_changed) && !self.is_worker_session {
             http_client.clear_advisory_headers();
         }
-        if diff.context_changed || diff.secret_key_changed || diff.next_derived_key.is_none() {
+        if diff.context_changed || diff.next_derived_key.is_none() {
             self.clear_verified_vault_cache();
         }
-        if diff.context_changed || diff.secret_key_changed {
+        if diff.context_changed {
             self.vault_canary_guard_enabled = false;
+        }
+        if diff.context_changed || diff.next_derived_key.is_none() {
+            self.pending_recovery_kit_save_gate = false;
         }
         if let Some(mut prev_key) = self.derived_key.take() {
             prev_key.zeroize();
         }
-        self.derived_key = diff.next_derived_key;
+        self.derived_key = diff.next_derived_key.and_then(|mut k| {
+            let out = MlockedSecret32::try_new_nonzero(*k).ok();
+            k.zeroize();
+            out
+        });
+        if let Some(mut prev_vk) = self.keyless_vault_key.take() {
+            prev_vk.zeroize();
+        }
+        self.keyless_vault_key = diff.next_keyless_vault_key.and_then(|mut k| {
+            let out = MlockedSecret32::try_new_nonzero(*k).ok();
+            k.zeroize();
+            out
+        });
         self.http_client.zeroize();
         self.http_client = http_client;
         self.explicitly_cancelled = false;
         self.config.zeroize();
         self.config = config;
-        if diff.context_changed || diff.secret_key_changed || !self.is_ready_for_gateway_session() {
+        if diff.context_changed || diff.credentials_changed || !self.is_ready_for_gateway_session()
+        {
             self.gateway_session_active = self.is_ready_for_gateway_session()
                 && !diff.context_changed
-                && !diff.secret_key_changed;
+                && !diff.credentials_changed;
         }
     }
 

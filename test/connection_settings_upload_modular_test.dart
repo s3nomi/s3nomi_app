@@ -20,6 +20,7 @@ import 'package:s3nomi_app/src/shells/shell_navigation_mixin.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
 import 'package:s3nomi_app/src/utils/multipart_housekeeping.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
@@ -43,11 +44,15 @@ void main() {
 
   setUp(() {
     ConnectionView.debugDevServerEnabledOverride = null;
+    ConnectionAuthController.debugCustomSealedProfilePathOverride = null;
+    KeychainPersistenceCard.debugColdKitPickerOverride = null;
+    ColdRecoveryKitPosturePanel.debugGuardianSharesPickerOverride = null;
+    SaveCompleteRecoveryKitGateCard.debugSaveCompleteKitPathOverride = null;
     mockServer.reset();
     AppPersistenceService.debugSetInstance(
       AppPersistenceService(
         prefs: InMemoryPreferencesBackend(),
-        keychain: InMemoryKeychainBackend(isSupported: true),
+        keychain: InMemoryKeychainBackend(),
         forceWebMode: false,
       ),
     );
@@ -55,6 +60,10 @@ void main() {
 
   tearDown(() {
     ConnectionView.debugDevServerEnabledOverride = null;
+    ConnectionAuthController.debugCustomSealedProfilePathOverride = null;
+    KeychainPersistenceCard.debugColdKitPickerOverride = null;
+    ColdRecoveryKitPosturePanel.debugGuardianSharesPickerOverride = null;
+    SaveCompleteRecoveryKitGateCard.debugSaveCompleteKitPathOverride = null;
     AppPersistenceService.debugSetInstance(null);
   });
 
@@ -379,544 +388,306 @@ void main() {
     });
   });
 
-  group(
-    'ConnectionAuthController & ConnectionView scoped per-field rebuilds',
-    () {
-      test('ConnectionAuthController performs zero structural notifications or FFI calls on unrelated field edits', () {
-        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-        addTearDown(session.dispose);
+  group('ConnectionAuthController & ConnectionView scoped per-field rebuilds', () {
+    test('ConnectionAuthController performs zero structural notifications or FFI calls on unrelated field edits', () {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(session.dispose);
 
-        final auth = ConnectionAuthController(
-          session: session,
-          areDevBinariesAvailableOverride: () => false,
-        );
-        addTearDown(auth.dispose);
+      final auth = ConnectionAuthController(
+        session: session,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(auth.dispose);
 
-        var structuralNotifications = 0;
-        auth.addListener(() => structuralNotifications++);
+      var structuralNotifications = 0;
+      auth.addListener(() => structuralNotifications++);
 
-        auth.tenantCtrl.text = 'tenant-one';
-        auth.tenantCtrl.text = 'tenant-two';
-        auth.bucketCtrl.text = 'bucket-alpha';
-        auth.accessKeyCtrl.text = 'AKIA_123';
-        auth.secretKeyCtrl.text = 'SK_456';
-        auth.confirmPassphraseCtrl.text = 'confirm-typing';
+      auth.tenantCtrl.text = 'tenant-one';
+      auth.tenantCtrl.text = 'tenant-two';
+      auth.bucketCtrl.text = 'bucket-alpha';
+      auth.accessKeyCtrl.text = 'AKIA_123';
+      auth.secretKeyCtrl.text = 'SK_456';
+      auth.confirmPassphraseCtrl.text = 'confirm-typing';
 
-        expect(
-          structuralNotifications,
-          equals(0),
-          reason: 'Typing into form controllers must not trigger full-form ChangeNotifier rebuilds',
-        );
-        expect(auth.debugEndpointValidationCalls, equals(0));
-        expect(auth.debugPassphraseStrengthCalls, equals(0));
-        expect(auth.hasCredentialTextListenable.value, isTrue);
-        expect(auth.hasPassphraseTextListenable.value, isFalse);
+      expect(
+        structuralNotifications,
+        equals(0),
+        reason: 'Typing into form controllers must not trigger full-form ChangeNotifier rebuilds',
+      );
+      expect(auth.debugEndpointValidationCalls, equals(0));
+      expect(auth.debugPassphraseStrengthCalls, equals(0));
+      expect(auth.hasCredentialTextListenable.value, isTrue);
+      expect(auth.hasPassphraseTextListenable.value, isFalse);
 
-        // Repeated queries with unchanged text (e.g. cursor movement) hit memoized result
-        expect(
-          auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
-          isTrue,
-        );
-        expect(
-          auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
-          isTrue,
-        );
-        expect(auth.debugEndpointValidationCalls, equals(1));
+      // Repeated queries with unchanged text (e.g. cursor movement) hit memoized result
+      expect(
+        auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
+        isTrue,
+      );
+      expect(
+        auth.isCleartextRemoteHttpEndpoint('http://198.51.100.42:9000'),
+        isTrue,
+      );
+      expect(auth.debugEndpointValidationCalls, equals(1));
 
-        final s1 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
-        final s2 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
-        expect(s1.rating, equals(PassphraseRating.strong));
-        expect(s2.rating, equals(s1.rating));
-        expect(auth.debugPassphraseStrengthCalls, equals(1));
+      final s1 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
+      final s2 = auth.evaluateStrengthCached('CorrectHorseBatteryStaple!99');
+      expect(s1.rating, equals(PassphraseRating.strong));
+      expect(s2.rating, equals(s1.rating));
+      expect(auth.debugPassphraseStrengthCalls, equals(1));
 
-        // Mid-flight session swap isolates stale sessionA verifyConnection from clobbering sessionB
-        final sessionB = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: mockServer.endpoint,
-            tenant: 'tenant-b',
-            bucket: 'bucket-b',
-            accessKey: 'AKIA_B',
-            secretKey: 'SK_B',
-            passphrase: 'PassphraseSessionB!2026',
-          ),
-        );
-        addTearDown(sessionB.dispose);
+      // Mid-flight session swap isolates stale sessionA verifyConnection from clobbering sessionB
+      final sessionB = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: mockServer.endpoint,
+          tenant: 'tenant-b',
+          bucket: 'bucket-b',
+          accessKey: 'AKIA_B',
+          secretKey: 'SK_B',
+          passphrase: 'PassphraseSessionB!2026',
+        ),
+      );
+      addTearDown(sessionB.dispose);
 
+      auth.endpointCtrl.text = mockServer.endpoint;
+      auth.tenantCtrl.text = 'test-tenant';
+      auth.bucketCtrl.text = 'swap-race-bucket';
+      auth.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
+      auth.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
+      auth.passphraseCtrl.text = 'SwapRacePass!2026';
+
+      var connectedCallbacks = 0;
+      final inFlightConnect = auth.verifyConnection(
+        resolveL10n: () => lookupAppLocalizations(const Locale('en')),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () => connectedCallbacks++,
+      );
+      expect(auth.isConnecting, isTrue);
+
+      // Swap sessionA -> sessionB before inFlightConnect resolves
+      auth.syncWithWidgetUpdate(
+        nextSession: sessionB,
+        sessionOrRevisionChanged: true,
+      );
+      expect(auth.isConnecting, isFalse);
+      expect(auth.tenantCtrl.text, equals('tenant-b'));
+      expect(auth.bucketCtrl.text, equals('bucket-b'));
+
+      return inFlightConnect.then((_) async {
+        expect(connectedCallbacks, equals(0));
+        expect(auth.tenantCtrl.text, equals('tenant-b'));
+        expect(auth.bucketCtrl.text, equals('bucket-b'));
+        expect(sessionB.getConfig().tenant, equals('tenant-b'));
+        expect(sessionB.getConfig().bucket, equals('bucket-b'));
+        expect(sessionB.getConfig().accessKey, equals('AKIA_B'));
+
+        // Same-session securityRevision bump mid-flight also clears isConnecting without wedging isBusy
         auth.endpointCtrl.text = mockServer.endpoint;
         auth.tenantCtrl.text = 'test-tenant';
-        auth.bucketCtrl.text = 'swap-race-bucket';
+        auth.bucketCtrl.text = 'same-session-rev-bucket';
         auth.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
         auth.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
-        auth.passphraseCtrl.text = 'SwapRacePass!2026';
+        auth.passphraseCtrl.text = 'SameSessionRevPass!2026';
 
-        var connectedCallbacks = 0;
-        final inFlightConnect = auth.verifyConnection(
+        final sameSessionConnect = auth.verifyConnection(
           resolveL10n: () => lookupAppLocalizations(const Locale('en')),
           isMounted: () => true,
           announce: (_) {},
           onConnected: () => connectedCallbacks++,
         );
         expect(auth.isConnecting, isTrue);
-
-        // Swap sessionA -> sessionB before inFlightConnect resolves
         auth.syncWithWidgetUpdate(
           nextSession: sessionB,
           sessionOrRevisionChanged: true,
         );
         expect(auth.isConnecting, isFalse);
-        expect(auth.tenantCtrl.text, equals('tenant-b'));
-        expect(auth.bucketCtrl.text, equals('bucket-b'));
+        expect(auth.isBusy, isFalse);
+        await sameSessionConnect;
+        expect(auth.isConnecting, isFalse);
+        expect(auth.isBusy, isFalse);
+        expect(connectedCallbacks, equals(0));
 
-        return inFlightConnect.then((_) async {
-          expect(connectedCallbacks, equals(0));
-          expect(auth.tenantCtrl.text, equals('tenant-b'));
-          expect(auth.bucketCtrl.text, equals('bucket-b'));
-          expect(sessionB.getConfig().tenant, equals('tenant-b'));
-          expect(sessionB.getConfig().bucket, equals('bucket-b'));
-          expect(sessionB.getConfig().accessKey, equals('AKIA_B'));
-
-          // Same-session securityRevision bump mid-flight also clears isConnecting without wedging isBusy
-          auth.endpointCtrl.text = mockServer.endpoint;
-          auth.tenantCtrl.text = 'test-tenant';
-          auth.bucketCtrl.text = 'same-session-rev-bucket';
-          auth.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
-          auth.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
-          auth.passphraseCtrl.text = 'SameSessionRevPass!2026';
-
-          final sameSessionConnect = auth.verifyConnection(
-            resolveL10n: () => lookupAppLocalizations(const Locale('en')),
-            isMounted: () => true,
-            announce: (_) {},
-            onConnected: () => connectedCallbacks++,
-          );
-          expect(auth.isConnecting, isTrue);
-          auth.syncWithWidgetUpdate(
-            nextSession: sessionB,
-            sessionOrRevisionChanged: true,
-          );
-          expect(auth.isConnecting, isFalse);
-          expect(auth.isBusy, isFalse);
-          await sameSessionConnect;
-          expect(auth.isConnecting, isFalse);
-          expect(auth.isBusy, isFalse);
-          expect(connectedCallbacks, equals(0));
-
-          // Stale-epoch completeResetLocalDevSandbox refuses to wipe swapped session
-          expect(
-            auth.completeResetLocalDevSandbox(
-              expectedSession: session,
-              expectedEpoch: auth.sessionEpoch - 1,
-              port: 59999,
-              l10n: lookupAppLocalizations(const Locale('en')),
-            ),
-            isFalse,
-          );
-        });
+        // Stale-epoch completeResetLocalDevSandbox refuses to wipe swapped session
+        expect(
+          auth.completeResetLocalDevSandbox(
+            expectedSession: session,
+            expectedEpoch: auth.sessionEpoch - 1,
+            port: 59999,
+            l10n: lookupAppLocalizations(const Locale('en')),
+          ),
+          isFalse,
+        );
       });
+    });
 
-      testWidgets(
-        'ConnectionView incurs zero full-form rebuilds across keystrokes while updating endpoint, strength, match, and keychain buttons',
-        (tester) async {
-          await tester.binding.setSurfaceSize(const Size(1024, 900));
-          addTearDown(() => tester.binding.setSurfaceSize(null));
+    testWidgets(
+      'ConnectionView incurs zero full-form rebuilds across keystrokes while updating endpoint, strength, match, and keychain buttons',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
 
-          final session = S3NomiSession(
-            config: ConnectionConfig(
-              endpoint: mockServer.endpoint,
-              tenant: '',
-              bucket: '',
-              accessKey: '',
-              secretKey: '',
-              passphrase: '',
-            ),
-          );
-          addTearDown(session.dispose);
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: '',
+            bucket: '',
+            accessKey: '',
+            secretKey: '',
+            passphrase: '',
+          ),
+        );
+        addTearDown(session.dispose);
 
-          var formBuilds = 0;
-          final theme = ThemeColors.buildMaterialTheme(
-            getPresetDetails(preset: AppColorPreset.oceanBlue),
-            Brightness.light,
-          );
+        var formBuilds = 0;
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
 
-          await tester.pumpWidget(
-            MaterialApp(
-              theme: theme,
-              localizationsDelegates: s3nomiLocalizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: Scaffold(
-                body: ConnectionView(
-                  session: session,
-                  enableDevServerOverride: false,
-                  onFormBuilt: () => formBuilds++,
-                  onConnected: () {},
-                ),
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session,
+                enableDevServerOverride: false,
+                onFormBuilt: () => formBuilds++,
+                onConnected: () {},
               ),
             ),
-          );
-          await tester.pumpAndSettleAsync();
+          ),
+        );
+        await tester.pumpAndSettleAsync();
 
-          final baselineBuilds = formBuilds;
-          expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
-          expect(
-            tester
-                .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
-                .onPressed,
-            isNull,
-          );
-          expect(
-            tester
-                .widget<OutlinedButton>(
-                  find.byKey(AppKeys.btnForgetCredentials),
-                )
-                .onPressed,
-            isNull,
-          );
+        final baselineBuilds = formBuilds;
+        expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
+        expect(
+          tester
+              .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<OutlinedButton>(find.byKey(AppKeys.btnForgetCredentials))
+              .onPressed,
+          isNull,
+        );
 
-          // Type cleartext remote HTTP endpoint -> warning appears with ZERO full-form rebuilds!
-          await tester.enterText(
-            find.byKey(AppKeys.inputEndpoint),
-            'http://198.51.100.25:9000',
-          );
-          await tester.pump();
-          expect(find.byKey(AppKeys.insecureEndpointWarning), findsOneWidget);
-          expect(formBuilds, equals(baselineBuilds));
+        // Type cleartext remote HTTP endpoint -> warning appears with ZERO full-form rebuilds!
+        await tester.enterText(
+          find.byKey(AppKeys.inputEndpoint),
+          'http://198.51.100.25:9000',
+        );
+        await tester.pump();
+        expect(find.byKey(AppKeys.insecureEndpointWarning), findsOneWidget);
+        expect(formBuilds, equals(baselineBuilds));
 
-          // Type secure HTTPS endpoint -> warning disappears with ZERO full-form rebuilds!
-          await tester.enterText(
-            find.byKey(AppKeys.inputEndpoint),
-            mockServer.endpoint,
-          );
-          await tester.pump();
-          expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
-          expect(formBuilds, equals(baselineBuilds));
+        // Type secure HTTPS endpoint -> warning disappears with ZERO full-form rebuilds!
+        await tester.enterText(
+          find.byKey(AppKeys.inputEndpoint),
+          mockServer.endpoint,
+        );
+        await tester.pump();
+        expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
+        expect(formBuilds, equals(baselineBuilds));
 
-          // Type tenant, bucket, accessKey, secretKey, and strong passphrase -> ZERO full-form rebuilds!
-          await tester.enterText(
-            find.byKey(AppKeys.inputTenant),
-            'test-tenant',
-          );
-          await tester.pump();
-          await tester.enterText(
-            find.byKey(AppKeys.inputBucket),
-            'fresh-modular-vault',
-          );
-          await tester.pump();
-          await tester.enterText(
-            find.byKey(AppKeys.inputAccessKey),
-            'AKIA_MOCK_TEST',
-          );
-          await tester.pump();
-          await tester.enterText(
-            find.byKey(AppKeys.inputSecretKey),
-            'SECRET_MOCK_TEST_KEY',
-          );
-          await tester.pump();
-          await tester.enterText(
-            find.byKey(AppKeys.inputPassphrase),
-            'Modular-Strong-Passphrase!2026',
-          );
-          await tester.pump();
+        // Type tenant, bucket, accessKey, secretKey, and strong passphrase -> ZERO full-form rebuilds!
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(AppKeys.inputBucket),
+          'fresh-modular-vault',
+        );
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(AppKeys.inputAccessKey),
+          'AKIA_MOCK_TEST',
+        );
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(AppKeys.inputSecretKey),
+          'SECRET_MOCK_TEST_KEY',
+        );
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(AppKeys.inputPassphrase),
+          'Modular-Strong-Passphrase!2026',
+        );
+        await tester.pump();
 
-          expect(
-            formBuilds,
-            equals(baselineBuilds),
-            reason: 'Keystrokes across all 6 fields must cause zero full-form ConnectionView rebuilds',
-          );
-          expect(
-            find.descendant(
-              of: find.byKey(AppKeys.passphraseStrengthBadge),
-              matching: find.text('Strong Zero-Knowledge Vault'),
-            ),
-            findsOneWidget,
-          );
-          // Keychain Lock Vault & Forget Credentials buttons dynamically enabled without full-form rebuild!
-          expect(
-            tester
-                .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
-                .onPressed,
-            isNotNull,
-          );
-          expect(
-            tester
-                .widget<OutlinedButton>(
-                  find.byKey(AppKeys.btnForgetCredentials),
-                )
-                .onPressed,
-            isNotNull,
-          );
+        expect(
+          formBuilds,
+          equals(baselineBuilds),
+          reason: 'Keystrokes across all 6 fields must cause zero full-form ConnectionView rebuilds',
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.passphraseStrengthBadge),
+            matching: find.text('Strong Zero-Knowledge Vault'),
+          ),
+          findsOneWidget,
+        );
+        // Keychain Lock Vault & Forget Credentials buttons dynamically enabled without full-form rebuild!
+        expect(
+          tester
+              .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
+              .onPressed,
+          isNotNull,
+        );
+        expect(
+          tester
+              .widget<OutlinedButton>(find.byKey(AppKeys.btnForgetCredentials))
+              .onPressed,
+          isNotNull,
+        );
 
-          // Connect to uninitialized bucket -> structural transition renders confirm field
-          await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
-          await tester.tap(find.byKey(AppKeys.btnConnect));
-          await tester.pumpAndSettleAsync();
+        // Connect to uninitialized bucket -> structural transition renders confirm field
+        await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+        await tester.tap(find.byKey(AppKeys.btnConnect));
+        await tester.pumpAndSettleAsync();
 
-          expect(find.byKey(AppKeys.inputConfirmPassphrase), findsOneWidget);
-          expect(
-            find.byKey(AppKeys.passphraseConfirmMatchBadge),
-            findsOneWidget,
-          );
-          final confirmPhaseBuilds = formBuilds;
+        expect(find.byKey(AppKeys.inputConfirmPassphrase), findsOneWidget);
+        expect(find.byKey(AppKeys.passphraseConfirmMatchBadge), findsOneWidget);
+        final confirmPhaseBuilds = formBuilds;
 
-          // Typing mismatch then exact match into confirm field -> badge updates with ZERO full-form rebuilds!
-          await tester.enterText(
-            find.byKey(AppKeys.inputConfirmPassphrase),
-            'Wrong-Pass',
-          );
-          await tester.pump();
-          expect(formBuilds, equals(confirmPhaseBuilds));
-          expect(
-            find.descendant(
-              of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
-              matching: find.text('Passphrases Do Not Match'),
-            ),
-            findsOneWidget,
-          );
+        // Typing mismatch then exact match into confirm field -> badge updates with ZERO full-form rebuilds!
+        await tester.enterText(
+          find.byKey(AppKeys.inputConfirmPassphrase),
+          'Wrong-Pass',
+        );
+        await tester.pump();
+        expect(formBuilds, equals(confirmPhaseBuilds));
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
+            matching: find.text('Passphrases Do Not Match'),
+          ),
+          findsOneWidget,
+        );
 
-          await tester.enterText(
-            find.byKey(AppKeys.inputConfirmPassphrase),
-            'Modular-Strong-Passphrase!2026',
-          );
-          await tester.pump();
-          expect(formBuilds, equals(confirmPhaseBuilds));
-          expect(
-            find.descendant(
-              of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
-              matching: find.text('Passphrases Match'),
-            ),
-            findsOneWidget,
-          );
-        },
-      );
+        await tester.enterText(
+          find.byKey(AppKeys.inputConfirmPassphrase),
+          'Modular-Strong-Passphrase!2026',
+        );
+        await tester.pump();
+        expect(formBuilds, equals(confirmPhaseBuilds));
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.passphraseConfirmMatchBadge),
+            matching: find.text('Passphrases Match'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
 
-      testWidgets(
-        'Post-first-frame keychain hydration shows accessible indicator without 375dp/2.0x overflow, preserves dirty user edits, and incurs zero full-form rebuilds',
-        (tester) async {
-          addTearDown(() => AppPersistenceService.debugSetInstance(null));
-
-          final prefs = InMemoryPreferencesBackend();
-          await prefs.setString(
-            AppPersistenceService.prefKeyEndpoint,
-            mockServer.endpoint,
-          );
-          await prefs.setString(
-            AppPersistenceService.prefKeyTenant,
-            'test-tenant',
-          );
-          await prefs.setString(
-            AppPersistenceService.prefKeyBucket,
-            'hydrated-bucket',
-          );
-          await prefs.setBool(
-            AppPersistenceService.prefKeyRememberCredentials,
-            true,
-          );
-          await prefs.setBool(
-            AppPersistenceService.prefKeyRememberVaultKey,
-            true,
-          );
-
-          var credsCompleter = Completer<String?>();
-          final keychain = _DelayedHydrationKeychainBackend(
-            onRead: (account) {
-              if (account ==
-                  AppPersistenceService.keychainAccountS3Credentials) {
-                return credsCompleter.future;
-              }
-              return Future<String?>.value(
-                jsonEncode(<String, String>{
-                  'endpoint': mockServer.endpoint,
-                  'tenant': 'test-tenant',
-                  'derivedKeyHex': List<String>.filled(64, 'b').join(),
-                }),
-              );
-            },
-          );
-          final service = AppPersistenceService(
-            prefs: prefs,
-            keychain: keychain,
-            forceWebMode: false,
-          );
-          AppPersistenceService.debugSetInstance(service);
-
-          // Case 1: User edits accessKey & bucket while keychain is still hydrating -> dirty fields preserved, zero full-form rebuilds!
-          final session1 = S3NomiSession(
-            config: ConnectionConfig.defaultConfig(),
-          );
-          addTearDown(session1.dispose);
-          final snap1 = await service.restorePreferencesIntoSession(session1);
-
-          await tester.binding.setSurfaceSize(const Size(375, 812));
-          addTearDown(() => tester.binding.setSurfaceSize(null));
-
-          var formBuilds = 0;
-          await tester.pumpWidget(
-            MaterialApp(
-              theme: ThemeColors.buildMaterialTheme(
-                getPresetDetails(preset: AppColorPreset.oceanBlue),
-                Brightness.light,
-              ),
-              localizationsDelegates: s3nomiLocalizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: MediaQuery(
-                data: const MediaQueryData(
-                  size: Size(375, 812),
-                  textScaler: TextScaler.linear(2.0),
-                ),
-                child: Scaffold(
-                  body: ConnectionView(
-                    session: session1,
-                    enableDevServerOverride: false,
-                    onFormBuilt: () => formBuilds++,
-                    onConnected: () {},
-                  ),
-                ),
-              ),
-            ),
-          );
-          await tester.pumpAndSettleAsync();
-          final baselineBuilds = formBuilds;
-
-          final hydration1 = service.hydrateKeychainSecretsIntoSession(
-            session1,
-            snapshot: snap1,
-            timeout: const Duration(seconds: 2),
-          );
-          await tester.pump();
-          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsOneWidget);
-          expect(tester.takeException(), isNull);
-          expect(formBuilds, equals(baselineBuilds));
-
-          // User types into accessKey and bucket before keychain responds.
-          await tester.enterText(
-            find.byKey(AppKeys.inputAccessKey),
-            'USER_EDITED_AK',
-          );
-          await tester.enterText(
-            find.byKey(AppKeys.inputBucket),
-            'user-edited-bucket',
-          );
-          await tester.pump();
-          expect(formBuilds, equals(baselineBuilds));
-
-          credsCompleter.complete(
-            jsonEncode(<String, String>{
-              'endpoint': mockServer.endpoint,
-              'accessKey': 'KEYCHAIN_AK',
-              'secretKey': 'KEYCHAIN_SK',
-            }),
-          );
-          await tester.runAsync(() => hydration1);
-          await tester.pump();
-
-          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsNothing);
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
-                .controller
-                ?.text,
-            equals('USER_EDITED_AK'),
-          );
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputBucket))
-                .controller
-                ?.text,
-            equals('user-edited-bucket'),
-          );
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
-                .controller
-                ?.text,
-            equals('KEYCHAIN_SK'),
-          );
-          expect(
-            session1.hasVaultKey(),
-            isFalse,
-            reason:
-                'Edited accessKey must not trust keychain prederived vault key',
-          );
-          expect(formBuilds, equals(baselineBuilds));
-
-          // Case 2: Unedited form hydrates accessKey, secretKey, and Vault Key Ready with zero full-form rebuilds!
-          credsCompleter = Completer<String?>();
-          final session2 = S3NomiSession(
-            config: ConnectionConfig.defaultConfig(),
-          );
-          addTearDown(session2.dispose);
-          final snap2 = await service.restorePreferencesIntoSession(session2);
-
-          var formBuilds2 = 0;
-          await tester.pumpWidget(
-            MaterialApp(
-              theme: ThemeColors.buildMaterialTheme(
-                getPresetDetails(preset: AppColorPreset.oceanBlue),
-                Brightness.dark,
-              ),
-              localizationsDelegates: s3nomiLocalizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: MediaQuery(
-                data: const MediaQueryData(
-                  size: Size(375, 812),
-                  textScaler: TextScaler.linear(2.0),
-                ),
-                child: Scaffold(
-                  body: ConnectionView(
-                    key: const ValueKey('unmodified_hydration_view'),
-                    session: session2,
-                    enableDevServerOverride: false,
-                    onFormBuilt: () => formBuilds2++,
-                    onConnected: () {},
-                  ),
-                ),
-              ),
-            ),
-          );
-          await tester.pumpAndSettleAsync();
-          final baselineBuilds2 = formBuilds2;
-
-          final hydration2 = service.hydrateKeychainSecretsIntoSession(
-            session2,
-            snapshot: snap2,
-            timeout: const Duration(seconds: 2),
-          );
-          await tester.pump();
-          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsOneWidget);
-          expect(tester.takeException(), isNull);
-
-          credsCompleter.complete(
-            jsonEncode(<String, String>{
-              'endpoint': mockServer.endpoint,
-              'accessKey': 'KEYCHAIN_AK_2',
-              'secretKey': 'KEYCHAIN_SK_2',
-            }),
-          );
-          await tester.runAsync(() => hydration2);
-          await tester.pump();
-
-          expect(find.byKey(AppKeys.bannerKeychainHydrating), findsNothing);
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
-                .controller
-                ?.text,
-            equals('KEYCHAIN_AK_2'),
-          );
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
-                .controller
-                ?.text,
-            equals('KEYCHAIN_SK_2'),
-          );
-          expect(session2.hasVaultKey(), isTrue);
-          expect(find.text('Vault Key Ready'), findsOneWidget);
-          expect(formBuilds2, equals(baselineBuilds2));
-        },
-      );
-
-      test('Hydration completing mid-connect never resets isConnecting or clobbers typed credentials', () async {
-        TestWidgetsFlutterBinding.ensureInitialized();
+    testWidgets(
+      'Post-first-frame legacy keychain wipe shows accessible scrub banner without 375dp/2.0x overflow, preserves dirty edits, incurs zero full-form rebuilds, and deletes legacy secrets without hydrating RAM',
+      (tester) async {
         addTearDown(() => AppPersistenceService.debugSetInstance(null));
 
         final prefs = InMemoryPreferencesBackend();
@@ -930,92 +701,7 @@ void main() {
         );
         await prefs.setString(
           AppPersistenceService.prefKeyBucket,
-          'hydrated-bucket',
-        );
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberCredentials,
-          true,
-        );
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberVaultKey,
-          false,
-        );
-
-        final credsCompleter = Completer<String?>();
-        final keychain = _DelayedHydrationKeychainBackend(
-          onRead: (_) => credsCompleter.future,
-        );
-        final service = AppPersistenceService(
-          prefs: prefs,
-          keychain: keychain,
-          forceWebMode: false,
-        );
-        AppPersistenceService.debugSetInstance(service);
-
-        final session3 = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        addTearDown(session3.dispose);
-        final snap3 = await service.restorePreferencesIntoSession(session3);
-        final auth3 = ConnectionAuthController(
-          session: session3,
-          areDevBinariesAvailableOverride: () => false,
-        );
-        addTearDown(auth3.dispose);
-
-        final hydration3 = service.hydrateKeychainSecretsIntoSession(
-          session3,
-          snapshot: snap3,
-          timeout: const Duration(seconds: 2),
-        );
-        expect(auth3.isHydratingKeychain, isTrue);
-
-        auth3.endpointCtrl.text = mockServer.endpoint;
-        auth3.tenantCtrl.text = 'test-tenant';
-        auth3.bucketCtrl.text = 'mid-connect-bucket';
-        auth3.accessKeyCtrl.text = 'AKIA_MOCK_TEST';
-        auth3.secretKeyCtrl.text = 'SECRET_MOCK_TEST_KEY';
-        auth3.passphraseCtrl.text = 'MidConnectPass!2026';
-
-        final connectFuture3 = auth3.verifyConnection(
-          resolveL10n: () => lookupAppLocalizations(const Locale('en')),
-          isMounted: () => true,
-          announce: (_) {},
-          onConnected: () {},
-        );
-        expect(auth3.isConnecting, isTrue);
-
-        credsCompleter.complete(
-          jsonEncode(<String, String>{
-            'endpoint': mockServer.endpoint,
-            'accessKey': 'STALE_KEYCHAIN_AK',
-            'secretKey': 'STALE_KEYCHAIN_SK',
-          }),
-        );
-        await hydration3;
-        expect(auth3.isConnecting, isTrue);
-        expect(auth3.accessKeyCtrl.text, equals('AKIA_MOCK_TEST'));
-        expect(auth3.secretKeyCtrl.text, equals('SECRET_MOCK_TEST_KEY'));
-        expect(auth3.isHydratingKeychain, isFalse);
-        await connectFuture3;
-      });
-
-      test('In-flight hydration cannot revert remember toggles or resurrect credentials/vault across syncWithWidgetUpdate', () async {
-        TestWidgetsFlutterBinding.ensureInitialized();
-        addTearDown(() => AppPersistenceService.debugSetInstance(null));
-
-        final prefs = InMemoryPreferencesBackend();
-        await prefs.setString(
-          AppPersistenceService.prefKeyEndpoint,
-          mockServer.endpoint,
-        );
-        await prefs.setString(
-          AppPersistenceService.prefKeyTenant,
-          'test-tenant',
-        );
-        await prefs.setString(
-          AppPersistenceService.prefKeyBucket,
-          'race-bucket',
+          'scrub-bucket',
         );
         await prefs.setBool(
           AppPersistenceService.prefKeyRememberCredentials,
@@ -1026,21 +712,15 @@ void main() {
           true,
         );
 
-        // Case A (FAIL-2): Toggling setRememberVaultKey(false) then setRememberCredentials(false)
-        // while hydration is in flight must not revert switches or re-hydrate session.
-        var credsCompleter = Completer<String?>();
-        final keychain = _DelayedHydrationKeychainBackend(
-          onRead: (account) {
+        final deleteCompleter = Completer<bool>();
+        final deletedAccounts = <String>[];
+        final keychain = _DelayedScrubKeychainBackend(
+          onDelete: (account) {
+            deletedAccounts.add(account);
             if (account == AppPersistenceService.keychainAccountS3Credentials) {
-              return credsCompleter.future;
+              return deleteCompleter.future;
             }
-            return Future<String?>.value(
-              jsonEncode(<String, String>{
-                'endpoint': mockServer.endpoint,
-                'tenant': 'test-tenant',
-                'derivedKeyHex': List<String>.filled(64, 'e').join(),
-              }),
-            );
+            return Future<bool>.value(true);
           },
         );
         final service = AppPersistenceService(
@@ -1050,422 +730,1443 @@ void main() {
         );
         AppPersistenceService.debugSetInstance(service);
 
-        final sessionA = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        addTearDown(sessionA.dispose);
-        final snapA = await service.restorePreferencesIntoSession(sessionA);
-        final authA = ConnectionAuthController(
-          session: sessionA,
-          areDevBinariesAvailableOverride: () => false,
-        );
-        addTearDown(authA.dispose);
-        await authA.syncPersistenceToggles();
-        expect(authA.rememberCredentials, isTrue);
-        expect(authA.rememberVaultKey, isTrue);
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+        await service.restorePreferencesIntoSession(session);
 
-        final hydrationA = service.hydrateKeychainSecretsIntoSession(
-          sessionA,
-          snapshot: snapA,
-          timeout: const Duration(seconds: 2),
-        );
-        expect(authA.isHydratingKeychain, isTrue);
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        authA.setRememberVaultKey(false);
-        expect(authA.rememberCredentials, isTrue);
-        expect(authA.rememberVaultKey, isFalse);
-
-        credsCompleter.complete(
-          jsonEncode(<String, String>{
-            'endpoint': mockServer.endpoint,
-            'accessKey': 'AKIA_OPT_VAULT',
-            'secretKey': 'SK_OPT_VAULT',
-          }),
-        );
-        await hydrationA;
-        expect(authA.rememberCredentials, isTrue);
-        expect(authA.rememberVaultKey, isFalse);
-        expect(sessionA.hasVaultKey(), isFalse);
-
-        // Now opt out of credentials completely while another hydration is in flight.
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberCredentials,
-          true,
-        );
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberVaultKey,
-          true,
-        );
-        credsCompleter = Completer<String?>();
-        final sessionB = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        addTearDown(sessionB.dispose);
-        final snapB = await service.restorePreferencesIntoSession(sessionB);
-        final authB = ConnectionAuthController(
-          session: sessionB,
-          areDevBinariesAvailableOverride: () => false,
-        );
-        addTearDown(authB.dispose);
-        await authB.syncPersistenceToggles();
-        expect(authB.rememberCredentials, isTrue);
-        expect(authB.rememberVaultKey, isTrue);
-
-        final hydrationB = service.hydrateKeychainSecretsIntoSession(
-          sessionB,
-          snapshot: snapB,
-          timeout: const Duration(seconds: 2),
-        );
-        authB.setRememberCredentials(false);
-        expect(authB.rememberCredentials, isFalse);
-        expect(authB.rememberVaultKey, isFalse);
-
-        credsCompleter.complete(
-          jsonEncode(<String, String>{
-            'endpoint': mockServer.endpoint,
-            'accessKey': 'AKIA_OPT_ALL',
-            'secretKey': 'SK_OPT_ALL',
-          }),
-        );
-        await hydrationB;
-        expect(authB.rememberCredentials, isFalse);
-        expect(authB.rememberVaultKey, isFalse);
-        expect(authB.accessKeyCtrl.text, isEmpty);
-        expect(authB.secretKeyCtrl.text, isEmpty);
-        expect(sessionB.getConfig().accessKey, isEmpty);
-        expect(sessionB.getConfig().secretKey, isEmpty);
-        expect(sessionB.hasVaultKey(), isFalse);
-
-        // Case B (FAIL-1): forgetAllCredentials + syncWithWidgetUpdate(sessionOrRevisionChanged: true)
-        // (matching SettingsView -> onVaultLocked -> securityRevision++) must not clear protection.
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberCredentials,
-          true,
-        );
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberVaultKey,
-          true,
-        );
-        credsCompleter = Completer<String?>();
-        final sessionC = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
-        );
-        addTearDown(sessionC.dispose);
-        final snapC = await service.restorePreferencesIntoSession(sessionC);
-        final authC = ConnectionAuthController(
-          session: sessionC,
-          areDevBinariesAvailableOverride: () => false,
-        );
-        addTearDown(authC.dispose);
-        await authC.syncPersistenceToggles();
-
-        final hydrationC = service.hydrateKeychainSecretsIntoSession(
-          sessionC,
-          snapshot: snapC,
-          timeout: const Duration(seconds: 2),
-        );
-        await service.forgetAllCredentials(sessionC);
-        authC.syncWithWidgetUpdate(
-          nextSession: sessionC,
-          sessionOrRevisionChanged: true,
-        );
-
-        credsCompleter.complete(
-          jsonEncode(<String, String>{
-            'endpoint': mockServer.endpoint,
-            'accessKey': 'AKIA_RESURRECT',
-            'secretKey': 'SK_RESURRECT',
-          }),
-        );
-        await hydrationC;
-        await Future<void>.delayed(Duration.zero);
-        expect(sessionC.getConfig().accessKey, isEmpty);
-        expect(sessionC.getConfig().secretKey, isEmpty);
-        expect(sessionC.hasVaultKey(), isFalse);
-        expect(authC.accessKeyCtrl.text, isEmpty);
-        expect(authC.secretKeyCtrl.text, isEmpty);
-        expect(authC.passphraseCtrl.text, isEmpty);
-        expect(authC.rememberCredentials, isFalse);
-        expect(authC.rememberVaultKey, isFalse);
-      });
-
-      testWidgets(
-        'SettingsView Forget Credentials and Lock Vault during in-flight hydration prevent late resurrection via securityRevision bump',
-        (tester) async {
-          addTearDown(() => AppPersistenceService.debugSetInstance(null));
-          await tester.binding.setSurfaceSize(const Size(1024, 900));
-          addTearDown(() => tester.binding.setSurfaceSize(null));
-
-          final prefs = InMemoryPreferencesBackend();
-          await prefs.setString(
-            AppPersistenceService.prefKeyEndpoint,
-            mockServer.endpoint,
-          );
-          await prefs.setString(
-            AppPersistenceService.prefKeyTenant,
-            'test-tenant',
-          );
-          await prefs.setString(
-            AppPersistenceService.prefKeyBucket,
-            'settings-race-bucket',
-          );
-          await prefs.setBool(
-            AppPersistenceService.prefKeyRememberCredentials,
-            true,
-          );
-          await prefs.setBool(
-            AppPersistenceService.prefKeyRememberVaultKey,
-            true,
-          );
-
-          final credsCompleter = Completer<String?>();
-          final keychain = _DelayedHydrationKeychainBackend(
-            onRead: (account) {
-              if (account ==
-                  AppPersistenceService.keychainAccountS3Credentials) {
-                return credsCompleter.future;
-              }
-              return Future<String?>.value(
-                jsonEncode(<String, String>{
-                  'endpoint': mockServer.endpoint,
-                  'tenant': 'test-tenant',
-                  'derivedKeyHex': List<String>.filled(64, 'f').join(),
-                }),
-              );
-            },
-          );
-          final service = AppPersistenceService(
-            prefs: prefs,
-            keychain: keychain,
-            forceWebMode: false,
-          );
-          AppPersistenceService.debugSetInstance(service);
-
-          final session = S3NomiSession(
-            config: ConnectionConfig.defaultConfig(),
-          );
-          addTearDown(session.dispose);
-          final snap = await service.restorePreferencesIntoSession(session);
-
-          var securityRevision = 0;
-          var activeIndex = 1;
-          late StateSetter setHostState;
-          final theme = ThemeColors.buildMaterialTheme(
-            getPresetDetails(preset: AppColorPreset.oceanBlue),
-            Brightness.light,
-          );
-
-          await tester.pumpWidget(
-            MaterialApp(
-              theme: theme,
-              localizationsDelegates: s3nomiLocalizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: StatefulBuilder(
-                builder: (context, setState) {
-                  setHostState = setState;
-                  return Scaffold(
-                    body: IndexedStack(
-                      index: activeIndex,
-                      children: [
-                        ConnectionView(
-                          session: session,
-                          securityRevision: securityRevision,
-                          enableDevServerOverride: false,
-                          onVaultLocked: () => setHostState(() {
-                            securityRevision++;
-                            activeIndex = 0;
-                          }),
-                          onConnected: () {},
-                        ),
-                        SettingsView(
-                          session: session,
-                          onVaultLocked: () => setHostState(() {
-                            securityRevision++;
-                            activeIndex = 0;
-                          }),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+        var formBuilds = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeColors.buildMaterialTheme(
+              getPresetDetails(preset: AppColorPreset.oceanBlue),
+              Brightness.light,
+            ),
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(375, 812),
+                textScaler: TextScaler.linear(2.0),
+              ),
+              child: Scaffold(
+                body: ConnectionView(
+                  session: session,
+                  enableDevServerOverride: false,
+                  onFormBuilt: () => formBuilds++,
+                  onConnected: () {},
+                ),
               ),
             ),
-          );
-          await tester.pumpAndSettleAsync();
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        final baselineBuilds = formBuilds;
 
-          final hydration = service.hydrateKeychainSecretsIntoSession(
-            session,
-            snapshot: snap,
-            timeout: const Duration(seconds: 2),
-          );
-          await tester.pump();
+        final scrubFuture = service.scrubLegacyKeychainSecrets(
+          timeout: const Duration(seconds: 2),
+        );
+        await tester.pump();
+        expect(find.byKey(AppKeys.bannerKeychainHydrating), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        expect(formBuilds, equals(baselineBuilds));
 
-          final forgetBtn = find.byKey(AppKeys.btnSettingsForgetCredentials);
-          await tester.ensureVisible(forgetBtn);
-          await tester.tap(forgetBtn);
-          await tester.pumpAndSettleAsync();
-          expect(securityRevision, equals(1));
+        // Dirty user input before scrub finishes stays completely intact.
+        await tester.enterText(
+          find.byKey(AppKeys.inputAccessKey),
+          'USER_TYPED_AK',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputBucket),
+          'user-typed-bucket',
+        );
+        await tester.pump();
+        expect(formBuilds, equals(baselineBuilds));
 
-          credsCompleter.complete(
-            jsonEncode(<String, String>{
+        deleteCompleter.complete(true);
+        final scrubbedCount = await tester.runAsync(() => scrubFuture);
+        await tester.pumpAndSettleAsync();
+
+        expect(scrubbedCount, equals(2));
+        expect(
+          deletedAccounts,
+          containsAll(<String>[
+            AppPersistenceService.keychainAccountS3Credentials,
+            AppPersistenceService.keychainAccountVaultDerivedKey,
+          ]),
+        );
+        expect(find.byKey(AppKeys.bannerKeychainHydrating), findsNothing);
+        expect(session.hasVaultKey(), isFalse);
+        expect(session.getConfig().accessKey, isEmpty);
+        expect(session.getConfig().secretKey, isEmpty);
+        expect(
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
+              .controller
+              ?.text,
+          equals('USER_TYPED_AK'),
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputBucket))
+              .controller
+              ?.text,
+          equals('user-typed-bucket'),
+        );
+        expect(
+          await prefs.getBool(AppPersistenceService.prefKeyRememberCredentials),
+          isFalse,
+        );
+        expect(
+          await prefs.getBool(AppPersistenceService.prefKeyRememberVaultKey),
+          isFalse,
+        );
+        expect(formBuilds, equals(baselineBuilds));
+      },
+    );
+
+    testWidgets(
+      'SettingsView Lock Vault and Forget Credentials wipe RAM secrets and never populate OS keychain across securityRevision bumps',
+      (tester) async {
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+        await tester.binding.setSurfaceSize(const Size(1024, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final prefs = InMemoryPreferencesBackend();
+        final keychain = InMemoryKeychainBackend(
+          initialLegacySecrets: <String, String>{
+            AppPersistenceService.keychainAccountS3Credentials: jsonEncode({
               'endpoint': mockServer.endpoint,
-              'accessKey': 'AKIA_SETTINGS_RESURRECT',
-              'secretKey': 'SK_SETTINGS_RESURRECT',
+              'accessKey': 'OLD_AK',
+              'secretKey': 'OLD_SK',
             }),
-          );
-          await tester.runAsync(() => hydration);
-          await tester.pumpAndSettleAsync();
+          },
+        );
+        final service = AppPersistenceService(
+          prefs: prefs,
+          keychain: keychain,
+          forceWebMode: false,
+        );
+        AppPersistenceService.debugSetInstance(service);
 
-          expect(session.getConfig().accessKey, isEmpty);
-          expect(session.getConfig().secretKey, isEmpty);
-          expect(session.hasVaultKey(), isFalse);
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
-                .controller
-                ?.text,
-            isEmpty,
-          );
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
-                .controller
-                ?.text,
-            isEmpty,
-          );
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputPassphrase))
-                .controller
-                ?.text,
-            isEmpty,
-          );
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'lock-forget-bucket'),
+        );
+        addTearDown(session.dispose);
+        await tester.runAsync(() => session.warmVaultKey());
+        expect(session.hasVaultKey(), isTrue);
 
-          // Also exercise SettingsView Lock Vault -> securityRevision++ while vault-key hydration is in flight.
-          await prefs.setBool(
-            AppPersistenceService.prefKeyRememberCredentials,
-            true,
-          );
-          await prefs.setBool(
-            AppPersistenceService.prefKeyRememberVaultKey,
-            true,
-          );
-          final vaultCompleter = Completer<String?>();
-          final service2 = AppPersistenceService(
-            prefs: prefs,
-            keychain: _DelayedHydrationKeychainBackend(
-              onRead: (account) {
-                if (account ==
-                    AppPersistenceService.keychainAccountS3Credentials) {
-                  return Future<String?>.value(
-                    jsonEncode(<String, String>{
-                      'endpoint': mockServer.endpoint,
-                      'accessKey': 'AKIA_LOCK_WIDGET',
-                      'secretKey': 'SK_LOCK_WIDGET',
-                    }),
-                  );
-                }
-                return vaultCompleter.future;
+        var securityRevision = 0;
+        var activeIndex = 1;
+        late StateSetter setHostState;
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                setHostState = setState;
+                return Scaffold(
+                  body: IndexedStack(
+                    index: activeIndex,
+                    children: [
+                      ConnectionView(
+                        session: session,
+                        securityRevision: securityRevision,
+                        enableDevServerOverride: false,
+                        onVaultLocked: () => setHostState(() {
+                          securityRevision++;
+                          activeIndex = 0;
+                        }),
+                        onConnected: () {},
+                      ),
+                      SettingsView(
+                        session: session,
+                        onVaultLocked: () => setHostState(() {
+                          securityRevision++;
+                          activeIndex = 0;
+                        }),
+                      ),
+                    ],
+                  ),
+                );
               },
             ),
-            forceWebMode: false,
-          );
-          AppPersistenceService.debugSetInstance(service2);
-          final session2 = S3NomiSession(
-            config: ConnectionConfig.defaultConfig(),
-          );
-          addTearDown(session2.dispose);
-          final snap2 = await service2.restorePreferencesIntoSession(session2);
-          session2.importVaultKeyHex(
-            hexKey: List<String>.filled(64, 'a').join(),
-          );
-          expect(session2.hasVaultKey(), isTrue);
+          ),
+        );
+        await tester.pumpAndSettleAsync();
 
-          var securityRevision2 = 0;
-          var activeIndex2 = 1;
-          late StateSetter setHostState2;
-          await tester.pumpWidget(
-            MaterialApp(
-              key: const ValueKey('settings_lock_vault_race_app'),
-              theme: theme,
-              localizationsDelegates: s3nomiLocalizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: StatefulBuilder(
-                builder: (context, setState) {
-                  setHostState2 = setState;
-                  return Scaffold(
-                    body: IndexedStack(
-                      index: activeIndex2,
-                      children: [
-                        ConnectionView(
-                          session: session2,
-                          securityRevision: securityRevision2,
+        final lockBtn = find.byKey(AppKeys.btnSettingsLockVault);
+        await tester.ensureVisible(lockBtn);
+        await tester.tap(lockBtn);
+        await tester.pumpAndSettleAsync();
+        expect(securityRevision, equals(1));
+        expect(activeIndex, equals(0));
+        expect(session.hasVaultKey(), isFalse);
+        expect(
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputPassphrase))
+              .controller
+              ?.text,
+          isEmpty,
+        );
+
+        // Navigate back to Settings and Forget Credentials -> S3 keys & legacy keychain wiped!
+        setHostState(() => activeIndex = 1);
+        await tester.pumpAndSettleAsync();
+        final forgetBtn = find.byKey(AppKeys.btnSettingsForgetCredentials);
+        await tester.ensureVisible(forgetBtn);
+        await tester.tap(forgetBtn);
+        await tester.pumpAndSettleAsync();
+        expect(securityRevision, equals(2));
+        expect(session.hasVaultKey(), isFalse);
+        expect(session.getConfig().accessKey, isEmpty);
+        expect(session.getConfig().secretKey, isEmpty);
+        expect(
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
+              .controller
+              ?.text,
+          isEmpty,
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
+              .controller
+              ?.text,
+          isEmpty,
+        );
+        expect(keychain.debugSecrets, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Three Local Vault Postures switch cleanly across Material, Cupertino, and Fluent without 375dp/2.0x overflow and preserve >= 48dp hit targets',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+
+        for (final locale in const [Locale('en'), Locale('ar')]) {
+          for (final brightness in const [Brightness.light, Brightness.dark]) {
+            for (final system in const [
+              AppDesignSystem.material,
+              AppDesignSystem.cupertino,
+              AppDesignSystem.fluent,
+            ]) {
+              session.setDesignSystem(system: system);
+              final theme = ThemeColors.buildMaterialTheme(
+                getPresetDetails(preset: AppColorPreset.oceanBlue),
+                brightness,
+              );
+              final fluentTheme = ThemeColors.buildFluentTheme(
+                getPresetDetails(preset: AppColorPreset.oceanBlue),
+                brightness,
+              );
+              await tester.pumpWidget(
+                MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(375, 812),
+                    textScaler: TextScaler.linear(2.0),
+                  ),
+                  child: MaterialApp(
+                    key: UniqueKey(),
+                    locale: locale,
+                    theme: theme,
+                    localizationsDelegates: const [
+                      fluent.FluentLocalizations.delegate,
+                      cupertino.DefaultCupertinoLocalizations.delegate,
+                      ...s3nomiLocalizationsDelegates,
+                    ],
+                    supportedLocales: AppLocalizations.supportedLocales,
+                    home: fluent.FluentTheme(
+                      data: fluentTheme,
+                      child: Scaffold(
+                        body: ConnectionView(
+                          session: session,
                           enableDevServerOverride: false,
-                          onVaultLocked: () => setHostState2(() {
-                            securityRevision2++;
-                            activeIndex2 = 0;
-                          }),
                           onConnected: () {},
                         ),
-                        SettingsView(
-                          session: session2,
-                          onVaultLocked: () => setHostState2(() {
-                            securityRevision2++;
-                            activeIndex2 = 0;
-                          }),
-                        ),
-                      ],
+                      ),
                     ),
+                  ),
+                ),
+              );
+              await tester.pumpAndSettleAsync();
+              expect(
+                tester.takeException(),
+                isNull,
+                reason:
+                    '3 Local Vault Postures must not overflow (${locale.languageCode}, ${brightness.name}, ${system.name})',
+              );
+
+              for (final postureKey in const [
+                AppKeys.radioPostureColdKit,
+                AppKeys.radioPostureSealedProfile,
+                AppKeys.radioPostureEphemeral,
+              ]) {
+                final finder = find.byKey(postureKey);
+                expect(finder, findsOneWidget);
+                expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
+                await tester.ensureVisible(finder);
+                await tester.tap(finder);
+                await tester.pumpAndSettleAsync();
+                expect(tester.takeException(), isNull);
+
+                if (postureKey == AppKeys.radioPostureColdKit) {
+                  final l10n = AppLocalizations.of(
+                    tester.element(find.byType(ConnectionView)),
+                  )!;
+                  expect(
+                    find.text(l10n.pickColdRecoveryKitFileButton),
+                    findsOneWidget,
                   );
-                },
+                  for (final btnKey in const [
+                    AppKeys.btnImportColdRecoveryKit,
+                    AppKeys.btnPickColdRecoveryKitFile,
+                    AppKeys.btnUnlockWithBip39,
+                    AppKeys.btnPickColdGuardianShares,
+                    AppKeys.btnUnlockColdGuardianShares,
+                  ]) {
+                    final btnFinder = find.byKey(btnKey);
+                    expect(btnFinder, findsOneWidget);
+                    expect(
+                      tester.getSize(btnFinder).height,
+                      greaterThanOrEqualTo(48),
+                    );
+                    expect(
+                      tester.getSize(btnFinder).width,
+                      greaterThanOrEqualTo(48),
+                    );
+                  }
+                  expect(
+                    find.byKey(AppKeys.inputColdGuardianShares),
+                    findsOneWidget,
+                  );
+                  if (system == AppDesignSystem.cupertino) {
+                    final primaryBtn = tester.widget<cupertino.CupertinoButton>(
+                      find.byKey(AppKeys.btnImportColdRecoveryKit),
+                    );
+                    expect(
+                      primaryBtn.color,
+                      equals(
+                        brightness == Brightness.dark
+                            ? const Color(0xFF7DD3FC)
+                            : const Color(0xFF0C4A6E),
+                      ),
+                    );
+                  }
+                } else if (postureKey == AppKeys.radioPostureSealedProfile) {
+                  final l10n = AppLocalizations.of(
+                    tester.element(find.byType(ConnectionView)),
+                  )!;
+                  expect(
+                    find.text(l10n.allowLowEntropyTabletPinSwitchLabel),
+                    findsOneWidget,
+                  );
+                  for (final controlKey in const [
+                    AppKeys.switchAllowLowEntropyTabletPin,
+                    AppKeys.btnUnlockSealedLocalProfile,
+                    AppKeys.btnSaveSealedLocalProfile,
+                    AppKeys.btnDeleteSealedLocalProfile,
+                  ]) {
+                    final ctrlFinder = find.byKey(controlKey);
+                    expect(ctrlFinder, findsOneWidget);
+                    expect(
+                      tester.getSize(ctrlFinder).height,
+                      greaterThanOrEqualTo(48),
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'SaveCompleteRecoveryKitGateCard & Web Posture 2 switch render cleanly across Material, Cupertino, and Fluent at 375dp / 2.0x in EN & AR RTL with >= 48dp targets',
+      (tester) async {
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final webService = AppPersistenceService(
+          prefs: InMemoryPreferencesBackend(),
+          keychain: InMemoryKeychainBackend(),
+          forceWebMode: true,
+        );
+        AppPersistenceService.debugSetInstance(webService);
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'gate-tenant',
+            bucket: 'gate-bucket',
+            accessKey: 'AKIA_GATE_KEY',
+            secretKey: 'SECRET_GATE_KEY',
+            passphrase: '',
+          ),
+        );
+        addTearDown(session.dispose);
+        final seededHex = List<String>.filled(64, 'b').join();
+        final words = encodeVaultKeyBip39Words(vaultKeyHex: seededHex);
+        await tester.runAsync(
+          () => session.unlockWithBip39Phrase(
+            endpoint: mockServer.endpoint,
+            tenant: 'gate-tenant',
+            bucket: 'gate-bucket',
+            accessKey: 'AKIA_GATE_KEY',
+            secretKey: 'SECRET_GATE_KEY',
+            bip39Phrase: words.join(' '),
+            posture: VaultUnlockPosture.sealedLocalProfile,
+          ),
+        );
+
+        for (final locale in const [Locale('en'), Locale('ar')]) {
+          for (final brightness in const [Brightness.light, Brightness.dark]) {
+            for (final system in const [
+              AppDesignSystem.material,
+              AppDesignSystem.cupertino,
+              AppDesignSystem.fluent,
+            ]) {
+              session.setDesignSystem(system: system);
+              final theme = ThemeColors.buildMaterialTheme(
+                getPresetDetails(preset: AppColorPreset.oceanBlue),
+                brightness,
+              );
+              final fluentTheme = ThemeColors.buildFluentTheme(
+                getPresetDetails(preset: AppColorPreset.oceanBlue),
+                brightness,
+              );
+              await tester.pumpWidget(
+                MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(375, 812),
+                    textScaler: TextScaler.linear(2.0),
+                  ),
+                  child: MaterialApp(
+                    key: UniqueKey(),
+                    locale: locale,
+                    theme: theme,
+                    localizationsDelegates: const [
+                      fluent.FluentLocalizations.delegate,
+                      cupertino.DefaultCupertinoLocalizations.delegate,
+                      ...s3nomiLocalizationsDelegates,
+                    ],
+                    supportedLocales: AppLocalizations.supportedLocales,
+                    home: fluent.FluentTheme(
+                      data: fluentTheme,
+                      child: Scaffold(
+                        body: SingleChildScrollView(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SaveCompleteRecoveryKitGateCard(
+                                session: session,
+                                isBusy: false,
+                                onConfirmAndUnlock: () async {},
+                              ),
+                              const SizedBox(height: 16),
+                              SealedLocalProfilePosturePanel(
+                                session: session,
+                                isBusy: false,
+                                canSaveSealedProfileListenable:
+                                    ValueNotifier<bool>(true),
+                                allowLowEntropyTabletPin: false,
+                                lowEntropyPinWarningActive: false,
+                                webSealedProfileConsent: false,
+                                hasSavedSealedProfile: false,
+                                onAllowLowEntropyTabletPinChanged: (_) {},
+                                onWebSealedProfileConsentChanged: (_) {},
+                                onUnlockSealedProfile: (_) async {},
+                                onSealAndSaveLocalProfile: (_) async => false,
+                                onWipeSealedLocalProfile: () async {},
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              await tester.pumpAndSettleAsync();
+              expect(
+                tester.takeException(),
+                isNull,
+                reason:
+                    'Gate card and Web Sealed Profile panel must not overflow (${locale.languageCode}, ${brightness.name}, ${system.name})',
+              );
+
+              final l10n = AppLocalizations.of(
+                tester.element(find.byType(SaveCompleteRecoveryKitGateCard)),
+              )!;
+              expect(
+                find.text(l10n.webSealedProfileOptInSwitchLabel),
+                findsOneWidget,
+              );
+
+              for (final key in const [
+                AppKeys.btnDownloadCompleteRecoveryKit,
+                AppKeys.btnShowBip39RecoveryWords,
+                AppKeys.checkboxConfirmRecoveryKitSaved,
+                AppKeys.btnConfirmAndUnlockUploads,
+                AppKeys.switchWebSealedProfileOptIn,
+              ]) {
+                final finder = find.byKey(key);
+                expect(finder, findsOneWidget);
+                expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
+              }
+
+              // Tapping checkbox toggles across all 3 shells without error.
+              await tester.ensureVisible(
+                find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved),
+              );
+              await tester.tap(
+                find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved),
+              );
+              await tester.pumpAndSettleAsync();
+              expect(tester.takeException(), isNull);
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'Posture 1 Guardian controls surface formatted guardianInsufficientShares and guardianShareCorrupt errors without unlocking',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final guardianSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(guardianSession.dispose);
+
+        var connectedCount = 0;
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: guardianSession,
+                enableDevServerOverride: false,
+                onConnected: () => connectedCount++,
               ),
             ),
-          );
-          await tester.pumpAndSettleAsync();
+          ),
+        );
+        await tester.pumpAndSettleAsync();
 
-          final hydration2 = service2.hydrateKeychainSecretsIntoSession(
-            session2,
-            snapshot: snap2,
-            timeout: const Duration(seconds: 2),
-          );
-          await tester.pump();
+        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.pumpAndSettleAsync();
 
-          final lockBtn = find.byKey(AppKeys.btnSettingsLockVault);
-          await tester.ensureVisible(lockBtn);
-          await tester.tap(lockBtn);
-          await tester.pumpAndSettleAsync();
-          expect(securityRevision2, equals(1));
-          expect(session2.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.btnPickColdGuardianShares), findsOneWidget);
+        expect(find.byKey(AppKeys.inputColdGuardianShares), findsOneWidget);
+        expect(find.byKey(AppKeys.btnUnlockColdGuardianShares), findsOneWidget);
 
-          vaultCompleter.complete(
-            jsonEncode(<String, String>{
-              'endpoint': mockServer.endpoint,
-              'tenant': 'test-tenant',
-              'derivedKeyHex': List<String>.filled(64, 'f').join(),
-            }),
+        // 1) Submitting < 2 shares (empty input) -> guardianInsufficientShares
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockColdGuardianShares),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockColdGuardianShares));
+        await tester.pumpAndSettleAsync();
+
+        expect(connectedCount, equals(0));
+        expect(guardianSession.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining(
+              'At least 2 guardian shares are required',
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        // 2) Picking 1 share via picker override -> surfaces formatted Guardian error
+        ColdRecoveryKitPosturePanel.debugGuardianSharesPickerOverride =
+            () async => <Uint8List>[
+              Uint8List.fromList(utf8.encode('S3NOMI://GUARDIAN/V1/one')),
+            ];
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnPickColdGuardianShares),
+        );
+        await tester.tap(find.byKey(AppKeys.btnPickColdGuardianShares));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.textContaining('guardian-1.s3nomi-guardian'),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockColdGuardianShares),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockColdGuardianShares));
+        await tester.pumpAndSettleAsync();
+        expect(connectedCount, equals(0));
+        expect(guardianSession.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+
+        // 3) Invalid share URI lines -> formatted guardianShareCorrupt error
+        ColdRecoveryKitPosturePanel.debugGuardianSharesPickerOverride = null;
+        await tester.ensureVisible(find.byKey(AppKeys.inputColdGuardianShares));
+        await tester.enterText(
+          find.byKey(AppKeys.inputColdGuardianShares),
+          'S3NOMI://GUARDIAN/V1/corrupt-share-alpha\nS3NOMI://GUARDIAN/V1/corrupt-share-beta',
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockColdGuardianShares),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockColdGuardianShares));
+        await tester.pumpAndSettleAsync();
+        expect(connectedCount, equals(0));
+        expect(guardianSession.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+
+        // 4) Invalid JSON kit -> also parsed cleanly and surfaces guardianShareCorrupt
+        await tester.enterText(
+          find.byKey(AppKeys.inputColdGuardianShares),
+          '{"v":1,"corrupt":true}',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(AppKeys.btnUnlockColdGuardianShares));
+        await tester.pumpAndSettleAsync();
+        expect(connectedCount, equals(0));
+        expect(guardianSession.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+
+        // 5) Spanish locale verifies localizedSummary prefix for both guardianInsufficientShares and guardianShareCorrupt
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            locale: const Locale('es'),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: guardianSession,
+                enableDevServerOverride: false,
+                onConnected: () => connectedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        final esL10n = AppLocalizations.of(
+          tester.element(find.byType(ConnectionView)),
+        )!;
+        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockColdGuardianShares),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockColdGuardianShares));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining(
+              S3nomiErrorFormatter.localizedSummary(
+                S3nomiErrorCode.guardianInsufficientShares,
+                esL10n,
+              ),
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.byKey(AppKeys.inputColdGuardianShares));
+        await tester.enterText(
+          find.byKey(AppKeys.inputColdGuardianShares),
+          'S3NOMI://GUARDIAN/V1/invalid-share-es',
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockColdGuardianShares),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockColdGuardianShares));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining(
+              S3nomiErrorFormatter.localizedSummary(
+                S3nomiErrorCode.guardianShareCorrupt,
+                esL10n,
+              ),
+            ),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Posture 1 unlocks with "m": "claim" kit token & BIP-39 words, blocks "m": "conn" split-brain against existing canary, and enforces mandatory Save Your Complete Recovery Kit Gate on empty bucket',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final initializedBucket = 'conn-split-brain-bucket';
+        final seededHex = List<String>.filled(64, 'a').join();
+        final seededWords = encodeVaultKeyBip39Words(vaultKeyHex: seededHex);
+        final existingSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'test-tenant',
+            bucket: initializedBucket,
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: '',
+          ),
+        );
+        addTearDown(existingSession.dispose);
+        mockServer.registerKey('AKIA_MOCK_TEST', 'SECRET_MOCK_TEST_KEY');
+        await tester.runAsync(() async {
+          await existingSession.unlockWithBip39Phrase(
+            endpoint: mockServer.endpoint,
+            tenant: 'test-tenant',
+            bucket: initializedBucket,
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            bip39Phrase: seededWords.join(' '),
+            posture: VaultUnlockPosture.coldKitOrGuardian,
           );
-          await tester.runAsync(() => hydration2);
-          await tester.pumpAndSettleAsync();
-          expect(session2.hasVaultKey(), isFalse);
-          expect(
-            tester
-                .widget<TextField>(find.byKey(AppKeys.inputPassphrase))
-                .controller
-                ?.text,
-            isEmpty,
+          await existingSession.initializeBucketVaultCanary(
+            bucket: initializedBucket,
           );
-          expect(
-            tester
-                .widget<SwitchListTile>(
-                  find.byKey(AppKeys.switchRememberVaultKey),
-                )
-                .value,
-            isFalse,
-          );
-        },
-      );
-    },
-  );
+        });
+        final bundle = existingSession.exportCompleteRecoveryKitBundle();
+
+        // 1) "m": "claim" setup token + file picker + 24-word BIP-39 unlock
+        final claimSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(claimSession.dispose);
+        var claimConnected = 0;
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: claimSession,
+                enableDevServerOverride: false,
+                onConnected: () => claimConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputColdRecoveryKitToken),
+          bundle.setupToken,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnImportColdRecoveryKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnImportColdRecoveryKit));
+        await tester.pumpAndSettleAsync();
+
+        expect(claimSession.hasVaultKey(), isTrue);
+        expect(claimSession.isRecoveryKitBackupRequired(), isFalse);
+        expect(claimConnected, equals(1));
+        expect(
+          find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
+          findsNothing,
+        );
+
+        // Test 24-word BIP-39 unlock against same initialized bucket
+        claimSession.lockVault();
+        await tester.pumpAndSettleAsync();
+        await tester.enterText(
+          find.byKey(AppKeys.inputColdBip39Phrase),
+          bundle.bip39Words.join(' '),
+        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnUnlockWithBip39));
+        await tester.tap(find.byKey(AppKeys.btnUnlockWithBip39));
+        await tester.pumpAndSettleAsync();
+        expect(claimSession.hasVaultKey(), isTrue);
+        expect(claimConnected, equals(2));
+
+        // 2) "m": "conn" split-brain rejection when bucket already has .s3nomi-vault-canary.v3
+        final splitBrainConnKitJson = jsonEncode(<String, Object?>{
+          'v': 1,
+          'm': 'conn',
+          'ep': mockServer.endpoint,
+          'tid': 'test-tenant',
+          'bkt': initializedBucket,
+          'ak': 'AKIA_MOCK_TEST',
+          'sk': 'SECRET_MOCK_TEST_KEY',
+          'pm': 'siv',
+        });
+        final connRejectSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(connRejectSession.dispose);
+        var connRejectConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: connRejectSession,
+                enableDevServerOverride: false,
+                onConnected: () => connRejectConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputColdRecoveryKitToken),
+          splitBrainConnKitJson,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnImportColdRecoveryKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnImportColdRecoveryKit));
+        await tester.pumpAndSettleAsync();
+
+        expect(connRejectConnected, equals(0));
+        expect(connRejectSession.hasVaultKey(), isFalse);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining('.s3nomi-vault-canary.v3'),
+          ),
+          findsOneWidget,
+        );
+
+        // 3) "m": "conn" against fresh empty bucket -> mandatory blocking Save Your Complete Recovery Kit Gate!
+        const freshConnBucket = 'fresh-conn-gate-bucket';
+        expect(
+          await mockServer.getStoredObjectBytes(
+            freshConnBucket,
+            '.s3nomi-vault-canary.v3',
+          ),
+          isNull,
+        );
+        final freshConnKitJson = jsonEncode(<String, Object?>{
+          'v': 1,
+          'm': 'conn',
+          'ep': mockServer.endpoint,
+          'tid': 'test-tenant',
+          'bkt': freshConnBucket,
+          'ak': 'AKIA_MOCK_TEST',
+          'sk': 'SECRET_MOCK_TEST_KEY',
+          'pm': 'siv',
+        });
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_conn_kit_gate_'),
+        );
+        addTearDown(() async {
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+        final pickedConnFile = File('${tmpDir!.path}/provisioned.s3nomi-kit')
+          ..writeAsStringSync(freshConnKitJson);
+        final exportedKitFile = File(
+          '${tmpDir.path}/exported-complete.s3nomi-kit',
+        );
+        KeychainPersistenceCard.debugColdKitPickerOverride = () async =>
+            PickedColdRecoveryKitFile(
+              fileName: 'provisioned.s3nomi-kit',
+              filePath: pickedConnFile.path,
+            );
+        SaveCompleteRecoveryKitGateCard.debugSaveCompleteKitPathOverride = (
+          _,
+        ) async => exportedKitFile.path;
+
+        final freshSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(freshSession.dispose);
+        var freshConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: freshSession,
+                enableDevServerOverride: false,
+                onConnected: () => freshConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnPickColdRecoveryKitFile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnPickColdRecoveryKitFile));
+        await tester.pumpAndSettleAsync();
+
+        // Gate MUST block navigation until backup is confirmed!
+        expect(freshConnected, equals(0));
+        expect(freshSession.isRecoveryKitBackupRequired(), isTrue);
+        expect(
+          find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(AppKeys.btnConfirmAndUnlockUploads),
+              )
+              .onPressed,
+          isNull,
+        );
+        final canaryErr = await tester.runAsync(() async {
+          try {
+            await freshSession.initializeBucketVaultCanary();
+            return null;
+          } on S3nomiError catch (e) {
+            return e;
+          }
+        });
+        expect(
+          canaryErr?.code,
+          equals(S3nomiErrorCode.recoveryKitBackupRequired),
+        );
+
+        final uploadErr = await tester.runAsync(() async {
+          try {
+            await freshSession.uploadObject(
+              key: 'blocked-until-kit-saved.bin',
+              rawBytes: const <int>[1, 2, 3],
+            );
+            return null;
+          } on S3nomiError catch (e) {
+            return e;
+          }
+        });
+        expect(
+          uploadErr?.code,
+          equals(S3nomiErrorCode.recoveryKitBackupRequired),
+        );
+
+        // Download complete .s3nomi-kit + toggle 24-word English BIP-39 LTR view
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnDownloadCompleteRecoveryKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnDownloadCompleteRecoveryKit));
+        await tester.pumpAndSettleAsync();
+        expect(exportedKitFile.existsSync(), isTrue);
+        final exportedText = exportedKitFile.readAsStringSync();
+        expect(exportedText, contains('"m":"claim"'));
+        expect(exportedText, contains('"vk":'));
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnShowBip39RecoveryWords),
+        );
+        await tester.tap(find.byKey(AppKeys.btnShowBip39RecoveryWords));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.cardBip39RecoveryWordsList), findsOneWidget);
+        final dirWidget = tester.widget<Directionality>(
+          find
+              .ancestor(
+                of: find.byKey(AppKeys.cardBip39RecoveryWordsList),
+                matching: find.byType(Directionality),
+              )
+              .first,
+        );
+        expect(dirWidget.textDirection, equals(TextDirection.ltr));
+
+        // Check required confirmation box -> Unlock Uploads button activates -> Canary created!
+        await tester.ensureVisible(
+          find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved),
+        );
+        await tester.tap(find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved));
+        await tester.pumpAndSettleAsync();
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(AppKeys.btnConfirmAndUnlockUploads),
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnConfirmAndUnlockUploads),
+        );
+        await tester.tap(find.byKey(AppKeys.btnConfirmAndUnlockUploads));
+        await tester.pumpAndSettleAsync();
+
+        expect(freshConnected, equals(1));
+        expect(freshSession.isRecoveryKitBackupRequired(), isFalse);
+        expect(
+          await mockServer.getStoredObjectBytes(
+            freshConnBucket,
+            '.s3nomi-vault-canary.v3',
+          ),
+          isNotNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'Posture 2 seals/unlocks .s3nomi-profile.v3 with verbatim passphrase, warns on low-entropy tablet PIN & Web opt-in, surfaces epoch downgrade banner, and wipes profile cleanly',
+      (tester) async {
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+        await tester.binding.setSurfaceSize(const Size(1024, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_profile_widget_'),
+        );
+        addTearDown(() async {
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+        final profilePath = '${tmpDir!.path}/custom.s3nomi-profile.v3';
+        ConnectionAuthController.debugCustomSealedProfilePathOverride =
+            profilePath;
+
+        final prefs = InMemoryPreferencesBackend();
+        final service = AppPersistenceService(
+          prefs: prefs,
+          keychain: InMemoryKeychainBackend(),
+          forceWebMode: false,
+        );
+        AppPersistenceService.debugSetInstance(service);
+
+        final session1 = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'seal-tenant',
+            bucket: 'seal-bucket',
+            accessKey: 'AKIA_SEAL_KEY',
+            secretKey: 'SECRET_SEAL_KEY',
+            passphrase: 'Seal-Master-Passphrase!2026',
+          ),
+        );
+        addTearDown(session1.dispose);
+        await tester.runAsync(() => session1.warmVaultKey());
+
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session1,
+                enableDevServerOverride: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.radioPostureSealedProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.radioPostureSealedProfile));
+        await tester.pumpAndSettleAsync();
+
+        // Weak 6-digit PIN is blocked unless dedicated tablet toggle is enabled.
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          '123456',
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSaveSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSaveSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(File(profilePath).existsSync(), isFalse);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining('too weak'),
+          ),
+          findsOneWidget,
+        );
+
+        // Enabling tablet PIN toggle reveals visible low-entropy warning banner.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.switchAllowLowEntropyTabletPin),
+        );
+        await tester.tap(find.byKey(AppKeys.switchAllowLowEntropyTabletPin));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.bannerLowEntropyTabletPinWarning),
+          findsOneWidget,
+        );
+
+        // Turn off tablet PIN toggle and seal with a strong verbatim passphrase (leading & trailing spaces preserved).
+        await tester.tap(find.byKey(AppKeys.switchAllowLowEntropyTabletPin));
+        await tester.pumpAndSettleAsync();
+        const verbatimLocalPass = '  LocalSeal-Pass!2026  ';
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          verbatimLocalPass,
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSaveSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSaveSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+
+        expect(File(profilePath).existsSync(), isTrue);
+        expect(
+          (await service.loadSnapshot()).vaultUnlockPosture,
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
+
+        // Unlock into a brand-new amnesic session using exact verbatim passphrase.
+        // Simulate unset/0 maxSeenSecurityEpoch before startup restore to verify
+        // restorePreferencesIntoSession does NOT prematurely bump it before unlock.
+        await prefs.setString(
+          AppPersistenceService.prefKeyMaxSeenSecurityEpoch,
+          '0',
+        );
+        final session2 = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(session2.dispose);
+        final preUnlockSnap = await service.restorePreferencesIntoSession(
+          session2,
+        );
+        expect(preUnlockSnap.maxSeenSecurityEpoch, isNull);
+        expect(await service.getPersistedMinAllowedUnlockEpoch(), isNull);
+        var session2Connected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session2,
+                enableDevServerOverride: false,
+                onConnected: () => session2Connected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Wrong trimmed variant must NOT decrypt!
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          verbatimLocalPass.trim(),
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(session2.hasVaultKey(), isFalse);
+        expect(session2Connected, equals(0));
+
+        // Exact verbatim passphrase unlocks RAM secrets + vault key (note mockServer stopped/unverified? no mockServer is running with registered key? Let's verify local profile offline unpack + fields!)
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          verbatimLocalPass,
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(AppKeys.btnUnlockSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(session2.hasVaultKey(), isTrue);
+        expect(session2.getConfig().accessKey, equals('AKIA_SEAL_KEY'));
+        expect(session2.getConfig().secretKey, equals('SECRET_SEAL_KEY'));
+        expect(
+          (await service.loadSnapshot()).maxSeenSecurityEpoch,
+          equals(getCompiledSecurityEpoch()),
+        );
+        expect(
+          await service.getPersistedMinAllowedUnlockEpoch(),
+          equals(getCompiledSecurityEpoch()),
+        );
+
+        // Epoch downgrade scenario: persisted maxSeenSecurityEpoch > profile's SECURITY_EPOCH surfaces downgrade alert banner + dismiss!
+        await prefs.setString(
+          AppPersistenceService.prefKeyMaxSeenSecurityEpoch,
+          '${getCompiledSecurityEpoch() + 50}',
+        );
+        final session3 = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(session3.dispose);
+        await service.restorePreferencesIntoSession(session3);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session3,
+                enableDevServerOverride: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          verbatimLocalPass,
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+
+        expect(session3.hasVaultKey(), isFalse);
+        expect(
+          find.byKey(AppKeys.bannerSecurityEpochDowngrade),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.statusBanner),
+            matching: find.textContaining('security epoch'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          (await service.loadSnapshot()).securityEpochDowngradeDetected,
+          isTrue,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnDismissSecurityEpochDowngrade),
+        );
+        await tester.tap(find.byKey(AppKeys.btnDismissSecurityEpochDowngrade));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.bannerSecurityEpochDowngrade), findsNothing);
+        expect(
+          (await service.loadSnapshot()).securityEpochDowngradeDetected,
+          isFalse,
+        );
+
+        // Wipe sealed local profile removes the file safely.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnDeleteSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnDeleteSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(File(profilePath).existsSync(), isFalse);
+
+        // Web Posture 2 opt-in disclosure blocks save until explicit switch consent is toggled on.
+        final webPrefs = InMemoryPreferencesBackend();
+        final webService = AppPersistenceService(
+          prefs: webPrefs,
+          keychain: InMemoryKeychainBackend(),
+          forceWebMode: true,
+        );
+        AppPersistenceService.debugSetInstance(webService);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session1,
+                enableDevServerOverride: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.radioPostureSealedProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.radioPostureSealedProfile));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.bannerWebSealedProfileDisclosure),
+          findsOneWidget,
+        );
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          verbatimLocalPass,
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSaveSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSaveSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(await webService.loadWebOptInSealedProfileBytes(), isNull);
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.switchWebSealedProfileOptIn),
+        );
+        await tester.tap(find.byKey(AppKeys.switchWebSealedProfileOptIn));
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSaveSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSaveSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(await webService.loadWebOptInSealedProfileBytes(), isNotNull);
+
+        // Web unlock with unset maxSeenSecurityEpoch succeeds and bumps epoch,
+        // while persisted epoch > compiledEpoch still fails closed with downgrade banner.
+        await webPrefs.remove(
+          AppPersistenceService.prefKeyMaxSeenSecurityEpoch,
+        );
+        final webSession2 = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(webSession2.dispose);
+        final webPreUnlockSnap = await webService.restorePreferencesIntoSession(
+          webSession2,
+        );
+        expect(webPreUnlockSnap.maxSeenSecurityEpoch, isNull);
+        expect(await webService.getPersistedMinAllowedUnlockEpoch(), isNull);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: webSession2,
+                enableDevServerOverride: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          verbatimLocalPass,
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(webSession2.hasVaultKey(), isTrue);
+        expect(
+          (await webService.loadSnapshot()).maxSeenSecurityEpoch,
+          equals(getCompiledSecurityEpoch()),
+        );
+
+        await webPrefs.setString(
+          AppPersistenceService.prefKeyMaxSeenSecurityEpoch,
+          '${getCompiledSecurityEpoch() + 50}',
+        );
+        final webSession3 = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(webSession3.dispose);
+        await webService.restorePreferencesIntoSession(webSession3);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: webSession3,
+                enableDevServerOverride: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalUnlockPassphrase),
+          verbatimLocalPass,
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUnlockSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(webSession3.hasVaultKey(), isFalse);
+        expect(
+          find.byKey(AppKeys.bannerSecurityEpochDowngrade),
+          findsOneWidget,
+        );
+      },
+    );
+  });
 
   group('SettingsView modular sub-cards, VaultSessionActions parity & 2.0x narrow responsiveness', () {
     testWidgets(
@@ -2108,20 +2809,25 @@ final class _UnitStubPlatformFile extends PlatformFile {
   Stream<Uint8List> readAsByteStream() => const Stream<Uint8List>.empty();
 }
 
-class _DelayedHydrationKeychainBackend implements KeychainBackend {
-  final Future<String?> Function(String account) onRead;
+class _DelayedScrubKeychainBackend implements KeychainBackend {
+  final Future<bool> Function(String account) onDelete;
 
-  _DelayedHydrationKeychainBackend({required this.onRead});
-
-  @override
-  bool get isSupported => true;
+  _DelayedScrubKeychainBackend({required this.onDelete});
 
   @override
-  Future<String?> readSecret(String account) => onRead(account);
+  bool get isSupported => false;
 
   @override
-  Future<void> writeSecret(String account, String value) async {}
+  bool get isScrubberSupported => true;
 
   @override
-  Future<bool> deleteSecret(String account) async => false;
+  Future<String?> readSecret(String account) async => null;
+
+  @override
+  Future<void> writeSecret(String account, String value) {
+    throw UnsupportedError('OS Keychain secret storage is disabled (33.1)');
+  }
+
+  @override
+  Future<bool> deleteSecret(String account) => onDelete(account);
 }

@@ -2580,4 +2580,158 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get errorGuardianInsufficientShares =>
       'No hay suficientes participaciones válidas de guardián para alcanzar el umbral de recuperación requerido.';
+
+  @override
+  String get errorProfileSecurityEpochDowngrade =>
+      'Este perfil local sellado de bóveda fue creado por una época de seguridad más reciente de S3nomi. Se rechaza abrirlo en un binario anterior para bloquear ataques de degradación; actualiza S3nomi para desbloquear.';
+
+  @override
+  String get errorConnKitCanaryAlreadyExists =>
+      'Este cubo de bóveda ya está inicializado con una clave de cifrado, y un archivo de solo conexión (.s3nomi-kit \"conn\") no contiene ninguna Clave de Bóveda. Importa tu Kit de Recuperación completo, tu frase de recuperación de 24 palabras, tus tarjetas de Guardián Familiar 2 de 3 o tu Frase de Contraseña Maestra.';
+
+  @override
+  String get errorRecoveryKitBackupRequired =>
+      'Las subidas están bloqueadas hasta que guardes y confirmes tu Kit de Recuperación completo o tu frase de recuperación de 24 palabras para esta Clave de Bóveda recién generada.';
+
+  @override
+  String get errorWeakLocalProfilePassphrase =>
+      'La frase de desbloqueo local es demasiado débil (los PIN numéricos y las contraseñas cortas se descifran rápidamente sin conexión). Introduce al menos 12 caracteres con alta entropía o genera una frase de varias palabras.';
+
+  @override
+  String get vaultPostureSectionTitle =>
+      'Postura de seguridad local de la bóveda (Cero llavero del sistema)';
+
+  @override
+  String get vaultPostureColdKitTitle =>
+      'Desbloqueo con Kit de Recuperación frío / Guardián';
+
+  @override
+  String get vaultPostureColdKitSubtitle =>
+      'Desbloquea desde un archivo .s3nomi-kit sin conexión, frase de 24 palabras o tarjetas de Guardián 2 de 3. Las claves viven estrictamente en RAM (cero secretos en disco).';
+
+  @override
+  String get vaultPostureSealedProfileTitle =>
+      'Perfil local sellado (.s3nomi-profile.v3)';
+
+  @override
+  String get vaultPostureSealedProfileSubtitle =>
+      'Cifra las credenciales y la Clave de Bóveda en disco bajo una frase de desbloqueo local Argon2id de 64 MiB y una época de seguridad antidegradación.';
+
+  @override
+  String get vaultPostureEphemeralTitle => 'Solo sesión efímera (Amnésica)';
+
+  @override
+  String get vaultPostureEphemeralSubtitle =>
+      'Mantiene las credenciales y la Clave de Bóveda estrictamente en RAM volátil solo para esta sesión. Cero bytes secretos tocan el disco o el llavero del sistema.';
+
+  @override
+  String get localUnlockPassphraseLabel => 'Frase de desbloqueo local';
+
+  @override
+  String get localUnlockPassphraseHint =>
+      'Al menos 12 caracteres (evita PIN de 4–6 dígitos)';
+
+  @override
+  String get saveSealedLocalProfileButton => 'Sellar y guardar perfil local';
+
+  @override
+  String get unlockSealedLocalProfileButton => 'Desbloquear perfil sellado';
+
+  @override
+  String get deleteSealedLocalProfileButton => 'Borrar perfil local sellado';
+
+  @override
+  String get importColdRecoveryKitButton => 'Importar .s3nomi-kit / Token';
+
+  @override
+  String get webSealedProfileOptInDisclosure =>
+      'Advertencia de almacenamiento del navegador: Guardar un perfil sellado en el almacenamiento del navegador protege los secretos con Argon2id de 64 MiB, pero cualquiera que copie tu perfil local del navegador puede intentar descifrar la frase sin conexión. Usa una frase de desbloqueo local de alta entropía.';
+
+  @override
+  String get lowEntropyTabletPinWarning =>
+      'Advertencia de robo físico: Los PIN locales de baja entropía pueden descifrarse sin conexión si roban esta tableta. Ten lista la rotación de claves de 1 clic por dispositivo robado.';
+
+  @override
+  String get saveCompleteRecoveryKitGateTitle =>
+      'Guarda tu Kit de Recuperación completo antes de subir';
+
+  @override
+  String get saveCompleteRecoveryKitGateBody =>
+      'Tu archivo de conexión importado (\"conn\") no contenía clave de cifrado, por lo que S3nomi generó una nueva Clave de Bóveda de 256 bits en RAM. Descarga tu Kit de Recuperación completo o anota tu frase de recuperación de 24 palabras ahora; las subidas permanecerán bloqueadas hasta confirmarlo.';
+
+  @override
+  String get downloadCompleteRecoveryKitButton =>
+      'Descargar .s3nomi-kit completo';
+
+  @override
+  String get showBip39RecoveryWordsButton =>
+      'Mostrar frase de recuperación de 24 palabras';
+
+  @override
+  String get confirmRecoveryKitSavedCheckbox =>
+      'He guardado mi Kit de Recuperación completo o mi frase de 24 palabras sin conexión';
+
+  @override
+  String get confirmAndUnlockUploadsButton =>
+      'Confirmar respaldo y desbloquear subidas';
+
+  @override
+  String get offlineRecoveryUnlockMethodLabel => 'Origen de clave sin conexión';
+
+  @override
+  String get offlineRecoveryMethodPassphrase => 'Frase de contraseña maestra';
+
+  @override
+  String get offlineRecoveryMethodKit =>
+      'Kit de recuperación (.s3nomi-kit / Token)';
+
+  @override
+  String get offlineRecoveryMethodBip39 => 'Frase BIP-39 de 24 palabras';
+
+  @override
+  String get offlineRecoveryMethodSealedProfile =>
+      'Perfil sellado (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineRecoveryMethodGuardian =>
+      'Tarjetas de Guardián Familiar 2 de 3';
+
+  @override
+  String get bip39RecoveryPhraseLabel =>
+      'Frase de recuperación BIP-39 de 24 palabras';
+
+  @override
+  String get bip39RecoveryPhraseHint =>
+      'Introduce las 24 palabras en inglés en minúsculas separadas por espacios';
+
+  @override
+  String get pickColdRecoveryKitFileButton => 'Seleccionar archivo .s3nomi-kit';
+
+  @override
+  String get allowLowEntropyTabletPinSwitchLabel =>
+      'Permitir PIN corto para tableta dedicada (menor resistencia al robo sin conexión)';
+
+  @override
+  String get webSealedProfileOptInSwitchLabel =>
+      'Acepto los riesgos de robo del perfil del navegador: habilitar perfil local sellado';
+
+  @override
+  String get postureGuardianSharesSectionTitle =>
+      'Tarjetas de Guardián Familiar 2 de 3 (.s3nomi-guardian)';
+
+  @override
+  String get pickColdGuardianSharesButton =>
+      'Seleccionar archivos de participación de Guardián (.s3nomi-guardian)';
+
+  @override
+  String get coldGuardianSharesInputLabel =>
+      'URIs de participación de Guardián o JSON del kit';
+
+  @override
+  String get coldGuardianSharesInputHint =>
+      'Pega 2 o más líneas S3NOMI://GUARDIAN/V1/...';
+
+  @override
+  String get unlockWithGuardianSharesButton =>
+      'Desbloquear con participaciones de Guardián';
 }

@@ -139,8 +139,8 @@ void main() {
       );
     });
 
-    test('All 44 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
-      expect(S3nomiErrorCode.values.length, equals(44));
+    test('All 48 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(48));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -528,6 +528,61 @@ void main() {
         S3nomiErrorFormatter.isGuardianInsufficientShares(decoyGuardian),
         isFalse,
       );
+
+      // `33.1`: Local vault posture, epoch downgrade, conn-kit split-brain & backup gate predicates
+      expect(
+        S3nomiErrorFormatter.isProfileSecurityEpochDowngrade(
+          const S3nomiError(
+            code: S3nomiErrorCode.profileSecurityEpochDowngrade,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isConnKitCanaryAlreadyExists(
+          Exception('[s3nomi:connKitCanaryAlreadyExists] canary exists'),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isRecoveryKitBackupRequired(
+          const S3nomiError(
+            code: S3nomiErrorCode.recoveryKitBackupRequired,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isWeakLocalProfilePassphrase(
+          const S3nomiError(
+            code: S3nomiErrorCode.weakLocalProfilePassphrase,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      const decoy33 = S3nomiError(
+        code: S3nomiErrorCode.internal,
+        message: 'profileSecurityEpochDowngrade connKitCanaryAlreadyExists recoveryKitBackupRequired weakLocalProfilePassphrase',
+      );
+      expect(
+        S3nomiErrorFormatter.isProfileSecurityEpochDowngrade(decoy33),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isConnKitCanaryAlreadyExists(decoy33),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isRecoveryKitBackupRequired(decoy33),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isWeakLocalProfilePassphrase(decoy33),
+        isFalse,
+      );
     });
 
     test('clockSkewed (RequestTimeTooSkewed) formats with actionable NTP guidance and never collapses into authFailed (`32.10`)', () {
@@ -606,7 +661,7 @@ void main() {
     });
 
     testWidgets(
-      'Spanish ConnectionView evicts stale OS Keychain vault key via S3nomiErrorCode without English string matching',
+      'Spanish ConnectionView evicts stale pre-derived vault key via S3nomiErrorCode without English string matching and writes zero OS Keychain secrets',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 1200);
         tester.view.devicePixelRatio = 1.0;
@@ -616,7 +671,11 @@ void main() {
         });
 
         final prefs = InMemoryPreferencesBackend();
-        final keychain = InMemoryKeychainBackend(isSupported: true);
+        final keychain = InMemoryKeychainBackend(
+          initialLegacySecrets: <String, String>{
+            AppPersistenceService.keychainAccountVaultDerivedKey: 'legacy',
+          },
+        );
         final persistence = AppPersistenceService(
           prefs: prefs,
           keychain: keychain,
@@ -641,7 +700,8 @@ void main() {
           ),
         );
 
-        // 2. Seed a session + OS Keychain with a stale pre-derived key (0x33 != 0x11).
+        // 2. Seed a session with a stale pre-derived key (0x33 != 0x11) and verify
+        //    persistConnectionSuccess scrubs legacy keychain without writing secrets.
         final session = S3NomiSession.withDerivedKey(
           config: baseCfg,
           derivedKey: U8Array32(Uint8List.fromList(List<int>.filled(32, 0x33))),
@@ -655,14 +715,7 @@ void main() {
             rememberVaultKey: true,
           ),
         );
-        expect(
-          await tester.runAsync(
-            () => keychain.readSecret(
-              AppPersistenceService.keychainAccountVaultDerivedKey,
-            ),
-          ),
-          isNotNull,
-        );
+        expect(keychain.debugSecrets, isEmpty);
         expect(session.hasCachedVaultKey(), isTrue);
 
         await tester.pumpWidget(
@@ -685,16 +738,9 @@ void main() {
         await tester.tap(connectBtn);
         await tester.pumpAndSettleAsync();
 
-        // Stale OS Keychain vault key must be evicted via S3nomiErrorCode.vaultPassphraseMismatch,
+        // Stale pre-derived key must be evicted via S3nomiErrorCode.vaultPassphraseMismatch,
         // and the Spanish localized summary must be rendered in the status banner!
-        expect(
-          await tester.runAsync(
-            () => keychain.readSecret(
-              AppPersistenceService.keychainAccountVaultDerivedKey,
-            ),
-          ),
-          isNull,
-        );
+        expect(keychain.debugSecrets, isEmpty);
         expect(session.hasCachedVaultKey(), isFalse);
         expect(
           find.textContaining(

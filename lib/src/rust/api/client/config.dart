@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `zeroize`, `zeroize`
 
 void validateEndpoint({required String endpoint}) => RustLib.instance.api
     .crateApiClientConfigValidateEndpoint(endpoint: endpoint);
@@ -113,6 +113,56 @@ BigInt restorePersistedUpdaterMaxSeq({required BigInt seq}) => RustLib
     .instance
     .api
     .crateApiClientConfigRestorePersistedUpdaterMaxSeq(seq: seq);
+
+/// Returns the binary's compiled-in `.s3nomi-profile.v3` anti-downgrade `COMPILED_SECURITY_EPOCH` (`33.1`).
+int getCompiledSecurityEpoch() =>
+    RustLib.instance.api.crateApiClientConfigGetCompiledSecurityEpoch();
+
+/// Validates a Local Unlock Passphrase for `.s3nomi-profile.v3` (`33.1`).
+///
+/// Returns `Ok(true)` if a lower-entropy tablet PIN warning should be shown (`allow_low_entropy_tablet_pin == true`
+/// and the passphrase falls below the high-entropy floor), `Ok(false)` when strong, or `Err` when rejected.
+bool validateLocalUnlockPassphrase({
+  required String passphrase,
+  required bool allowLowEntropyTabletPin,
+}) => RustLib.instance.api.crateApiClientConfigValidateLocalUnlockPassphrase(
+  passphrase: passphrase,
+  allowLowEntropyTabletPin: allowLowEntropyTabletPin,
+);
+
+/// Encodes a 64-hex-character non-zero 256-bit vault key into 24 standard English BIP-39 words (`33.1`).
+List<String> encodeVaultKeyBip39Words({required String vaultKeyHex}) => RustLib
+    .instance
+    .api
+    .crateApiClientConfigEncodeVaultKeyBip39Words(vaultKeyHex: vaultKeyHex);
+
+/// Validates a 24-word English BIP-39 phrase (word membership, 8-bit SHA-256 checksum, and non-zero key) (`33.1`).
+void validateBip3924Words({required String phrase}) => RustLib.instance.api
+    .crateApiClientConfigValidateBip3924Words(phrase: phrase);
+
+/// Returns `true` when a symlink-free sealed `.s3nomi-profile.v3` file exists on disk (`33.1`).
+Future<bool> hasNativeSealedProfile({String? customPath}) => RustLib
+    .instance
+    .api
+    .crateApiClientConfigHasNativeSealedProfile(customPath: customPath);
+
+/// Securely zero-overwrites and deletes any native `.s3nomi-profile.v3` file (`33.1`).
+Future<bool> deleteNativeSealedProfile({String? customPath}) => RustLib
+    .instance
+    .api
+    .crateApiClientConfigDeleteNativeSealedProfile(customPath: customPath);
+
+/// Reads a bounded local secret/recovery file (`.s3nomi-kit`, `.s3nomi-profile.v3`,
+/// `.s3nomi-guardian`, `.s3nomi-guardian-kit`, `.s3nomi-manifest.v3`) using
+/// `fs_security::open_verified_regular_file_read` (`O_NOFOLLOW`, regular-file & `(dev, ino)`
+/// verification, and strict `max_bytes` cap checked before allocation) (`33.1`).
+Future<Uint8List> readVerifiedLocalSecretFile({
+  required String path,
+  required BigInt maxBytes,
+}) => RustLib.instance.api.crateApiClientConfigReadVerifiedLocalSecretFile(
+  path: path,
+  maxBytes: maxBytes,
+);
 
 /// Sanitized zero-email statutory/account notice returned by `GET /_s3nomi/notices` (`38.2`).
 class AccountNoticeItem {
@@ -306,6 +356,57 @@ class ConnectionConfig {
           passphrase == other.passphrase;
 }
 
+/// Complete keyless Recovery Kit export bundle (`kit_json`, `setup_token`, `claim_qr_uri`,
+/// 24-word English BIP-39 phrase, and non-secret `vault_fingerprint`) (`33.1`).
+///
+/// Redacts all secret material in `fmt::Debug` and zeroizes all buffers on drop.
+class ExportedRecoveryKitBundle {
+  final String kitJson;
+  final String setupToken;
+  final String claimQrUri;
+  final List<String> bip39Words;
+  final String vaultFingerprint;
+
+  const ExportedRecoveryKitBundle({
+    required this.kitJson,
+    required this.setupToken,
+    required this.claimQrUri,
+    required this.bip39Words,
+    required this.vaultFingerprint,
+  });
+
+  static Future<ExportedRecoveryKitBundle> default_() => RustLib.instance.api
+      .crateApiClientConfigExportedRecoveryKitBundleDefault();
+
+  @override
+  int get hashCode =>
+      kitJson.hashCode ^
+      setupToken.hashCode ^
+      claimQrUri.hashCode ^
+      bip39Words.hashCode ^
+      vaultFingerprint.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExportedRecoveryKitBundle &&
+          runtimeType == other.runtimeType &&
+          kitJson == other.kitJson &&
+          setupToken == other.setupToken &&
+          claimQrUri == other.claimQrUri &&
+          bip39Words == other.bip39Words &&
+          vaultFingerprint == other.vaultFingerprint;
+}
+
+/// Keyless object-key path obfuscation mode (`33.1`).
+enum KeylessPathMode {
+  siv,
+  cleartext;
+
+  static Future<KeylessPathMode> default_() =>
+      RustLib.instance.api.crateApiClientConfigKeylessPathModeDefault();
+}
+
 class PassphrasePqMargin {
   final int classicalBits;
   final int groverPqBits;
@@ -429,6 +530,66 @@ class ReleaseAttestationInfo {
           persistedMaxSeenSeq == other.persistedMaxSeenSeq;
 }
 
+/// Non-secret summary returned after unlocking a vault via Recovery Kit, BIP-39, Guardian
+/// shares, or `.s3nomi-profile.v3` (`33.1`).
+class UnlockedProfileSummary {
+  final String endpoint;
+  final String tenant;
+  final String bucket;
+  final String accessKey;
+  final KeylessPathMode pathMode;
+  final VaultUnlockPosture posture;
+  final bool requiresRecoveryKitBackup;
+  final String vaultFingerprint;
+  final bool upgradedSecurityEpoch;
+  final bool lowEntropyPinWarning;
+
+  const UnlockedProfileSummary({
+    required this.endpoint,
+    required this.tenant,
+    required this.bucket,
+    required this.accessKey,
+    required this.pathMode,
+    required this.posture,
+    required this.requiresRecoveryKitBackup,
+    required this.vaultFingerprint,
+    required this.upgradedSecurityEpoch,
+    required this.lowEntropyPinWarning,
+  });
+
+  static Future<UnlockedProfileSummary> default_() =>
+      RustLib.instance.api.crateApiClientConfigUnlockedProfileSummaryDefault();
+
+  @override
+  int get hashCode =>
+      endpoint.hashCode ^
+      tenant.hashCode ^
+      bucket.hashCode ^
+      accessKey.hashCode ^
+      pathMode.hashCode ^
+      posture.hashCode ^
+      requiresRecoveryKitBackup.hashCode ^
+      vaultFingerprint.hashCode ^
+      upgradedSecurityEpoch.hashCode ^
+      lowEntropyPinWarning.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UnlockedProfileSummary &&
+          runtimeType == other.runtimeType &&
+          endpoint == other.endpoint &&
+          tenant == other.tenant &&
+          bucket == other.bucket &&
+          accessKey == other.accessKey &&
+          pathMode == other.pathMode &&
+          posture == other.posture &&
+          requiresRecoveryKitBackup == other.requiresRecoveryKitBackup &&
+          vaultFingerprint == other.vaultFingerprint &&
+          upgradedSecurityEpoch == other.upgradedSecurityEpoch &&
+          lowEntropyPinWarning == other.lowEntropyPinWarning;
+}
+
 /// Verified release update check summary returned by `S3nomiSession::check_for_updates` (`39.2`).
 class UpdateCheckReport {
   final bool updateAvailable;
@@ -528,4 +689,14 @@ enum UpdateWitnessDisposition {
 
   static Future<UpdateWitnessDisposition> default_() => RustLib.instance.api
       .crateApiClientConfigUpdateWitnessDispositionDefault();
+}
+
+/// High-assurance local vault unlock posture (`33.1`).
+enum VaultUnlockPosture {
+  coldKitOrGuardian,
+  sealedLocalProfile,
+  ephemeralRamOnly;
+
+  static Future<VaultUnlockPosture> default_() =>
+      RustLib.instance.api.crateApiClientConfigVaultUnlockPostureDefault();
 }

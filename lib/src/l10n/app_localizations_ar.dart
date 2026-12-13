@@ -2531,4 +2531,153 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get errorGuardianInsufficientShares =>
       'لا توجد مشاركات استرداد أوصياء صالحة كافية للوصول إلى حد الاسترداد المطلوب.';
+
+  @override
+  String get errorProfileSecurityEpochDowngrade =>
+      'تم إنشاء ملف تعريف الخزنة المحلي المختوم هذا بواسطة حقبة أمان أحدث من S3nomi. تم رفض الفتح على ملف تنفيذي أقدم لمنع هجمات الرجوع لإصدار أقدم — حدّث S3nomi لفتح القفل.';
+
+  @override
+  String get errorConnKitCanaryAlreadyExists =>
+      'حاوية الخزنة هذه مهيأة بالفعل بمفتاح تشفير، وملف الاتصال فقط (.s3nomi-kit \"conn\") لا يحمل أي مفتاح للخزنة. استورد حزمة الاسترداد الكاملة أو عبارة الاسترداد المكونة من 24 كلمة أو بطاقات وصي العائلة 2 من 3 أو عبارة المرور الرئيسية.';
+
+  @override
+  String get errorRecoveryKitBackupRequired =>
+      'تم قفل عمليات الرفع حتى تحفظ وتؤكد حزمة الاسترداد الكاملة أو عبارة الاسترداد المكونة من 24 كلمة لمفتاح الخزنة المنشأ حديثًا.';
+
+  @override
+  String get errorWeakLocalProfilePassphrase =>
+      'عبارة فتح القفل المحلية ضعيفة جدًا (تُكسر أرقام PIN وكلمات المرور القصيرة بسرعة دون اتصال). أدخل 12 حرفًا على الأقل بإنتروبيا قوية أو أنشئ عبارة مرور متعددة الكلمات.';
+
+  @override
+  String get vaultPostureSectionTitle =>
+      'وضع أمان الخزنة المحلي (دون سلسلة مفاتيح النظام)';
+
+  @override
+  String get vaultPostureColdKitTitle =>
+      'فتح القفل بحزمة الاسترداد الباردة / الوصي';
+
+  @override
+  String get vaultPostureColdKitSubtitle =>
+      'افتح القفل من ملف .s3nomi-kit غير متصل، أو عبارة من 24 كلمة، أو بطاقات وصي 2 من 3. تبقى المفاتيح حصريًا في RAM (صفر أسرار على القرص).';
+
+  @override
+  String get vaultPostureSealedProfileTitle =>
+      'ملف تعريف محلي مختوم (.s3nomi-profile.v3)';
+
+  @override
+  String get vaultPostureSealedProfileSubtitle =>
+      'يشفر بيانات الاعتماد ومفتاح الخزنة على القرص باستخدام عبارة فتح قفل محلية Argon2id بسعة 64 MiB وحقبة أمان مضادة للرجوع لإصدار أقدم.';
+
+  @override
+  String get vaultPostureEphemeralTitle => 'جلسة مؤقتة فقط (عديمة الأثر)';
+
+  @override
+  String get vaultPostureEphemeralSubtitle =>
+      'يحتفظ ببيانات الاعتماد ومفتاح الخزنة حصريًا في ذاكرة RAM المتطايرة لهذه الجلسة فقط. لا تلمس أي بايتات سرية القرص أو OS Keychain.';
+
+  @override
+  String get localUnlockPassphraseLabel => 'عبارة فتح القفل المحلية';
+
+  @override
+  String get localUnlockPassphraseHint =>
+      '12 حرفًا على الأقل (تجنب أرقام PIN من 4–6 أرقام)';
+
+  @override
+  String get saveSealedLocalProfileButton => 'ختم وحفظ الملف المحلي';
+
+  @override
+  String get unlockSealedLocalProfileButton => 'فتح الملف المختوم';
+
+  @override
+  String get deleteSealedLocalProfileButton => 'مسح الملف المحلي المختوم';
+
+  @override
+  String get importColdRecoveryKitButton => 'استيراد .s3nomi-kit / الرمز';
+
+  @override
+  String get webSealedProfileOptInDisclosure =>
+      'تحذير تخزين المتصفح: حفظ ملف تعريف مختوم في تخزين المتصفح يحمي الأسرار باستخدام Argon2id بسعة 64 MiB، لكن أي شخص ينسخ ملف تعريف المتصفح المحلي يمكنه محاولة كسر عبارة المرور دون اتصال. استخدم عبارة فتح قفل محلية عالية الإنتروبيا.';
+
+  @override
+  String get lowEntropyTabletPinWarning =>
+      'تحذير السرقة المادية: يمكن كسر أرقام PIN المحلية منخفضة الإنتروبيا دون اتصال إذا سُرق هذا الجهاز اللوحي. أبقِ تدوير المفاتيح بنقرة واحدة للأجهزة المسروقة جاهزًا.';
+
+  @override
+  String get saveCompleteRecoveryKitGateTitle =>
+      'احفظ حزمة الاسترداد الكاملة قبل الرفع';
+
+  @override
+  String get saveCompleteRecoveryKitGateBody =>
+      'لم يحتوِ ملف الاتصال المستورد (\"conn\") على مفتاح تشفير، لذا أنشأ S3nomi مفتاح خزنة جديدًا بقدرة 256 بت في RAM. نزّل حزمة الاسترداد الكاملة أو سجّل عبارة الاسترداد المكونة من 24 كلمة الآن — تبقى عمليات الرفع مقفلة حتى التأكيد.';
+
+  @override
+  String get downloadCompleteRecoveryKitButton => 'تنزيل .s3nomi-kit الكامل';
+
+  @override
+  String get showBip39RecoveryWordsButton =>
+      'إظهار عبارة الاسترداد المكونة من 24 كلمة';
+
+  @override
+  String get confirmRecoveryKitSavedCheckbox =>
+      'لقد حفظت حزمة الاسترداد الكاملة أو عبارة الـ 24 كلمة دون اتصال';
+
+  @override
+  String get confirmAndUnlockUploadsButton =>
+      'تأكيد النسخة الاحتياطية وفتح الرفع';
+
+  @override
+  String get offlineRecoveryUnlockMethodLabel => 'مصدر المفتاح دون اتصال';
+
+  @override
+  String get offlineRecoveryMethodPassphrase => 'عبارة المرور الرئيسية';
+
+  @override
+  String get offlineRecoveryMethodKit => 'حزمة الاسترداد (.s3nomi-kit / الرمز)';
+
+  @override
+  String get offlineRecoveryMethodBip39 => 'عبارة BIP-39 من 24 كلمة';
+
+  @override
+  String get offlineRecoveryMethodSealedProfile =>
+      'ملف مختوم (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineRecoveryMethodGuardian => 'بطاقات وصي العائلة 2 من 3';
+
+  @override
+  String get bip39RecoveryPhraseLabel => 'عبارة استرداد BIP-39 من 24 كلمة';
+
+  @override
+  String get bip39RecoveryPhraseHint =>
+      'أدخل جميع الكلمات الإنجليزية الـ 24 بأحرف صغيرة مفصولة بمسافات';
+
+  @override
+  String get pickColdRecoveryKitFileButton => 'اختيار ملف .s3nomi-kit';
+
+  @override
+  String get allowLowEntropyTabletPinSwitchLabel =>
+      'السماح برمز PIN قصير لجهاز لوحي مخصص (مقاومة أقل للسرقة دون اتصال)';
+
+  @override
+  String get webSealedProfileOptInSwitchLabel =>
+      'أقبل مخاطر سرقة ملف تعريف المتصفح — تفعيل الملف المحلي المختوم';
+
+  @override
+  String get postureGuardianSharesSectionTitle =>
+      'بطاقات وصي العائلة 2 من 3 (.s3nomi-guardian)';
+
+  @override
+  String get pickColdGuardianSharesButton =>
+      'اختيار ملفات حصص الوصي (.s3nomi-guardian)';
+
+  @override
+  String get coldGuardianSharesInputLabel =>
+      'روابط URI لحصص الوصي أو حزمة JSON';
+
+  @override
+  String get coldGuardianSharesInputHint =>
+      'الصق سطرين أو أكثر من S3NOMI://GUARDIAN/V1/...';
+
+  @override
+  String get unlockWithGuardianSharesButton => 'فتح القفل بحصص الوصي';
 }

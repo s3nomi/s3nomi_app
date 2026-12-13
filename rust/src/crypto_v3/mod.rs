@@ -6,18 +6,22 @@
 //! and per-bucket `.s3nomi-vault-canary.v3` salted trailer codecs with zero upward dependency on
 //! `crate::api`.
 
+pub mod bip39;
 pub mod canary;
 pub mod entropy;
 pub mod header;
 pub mod kdf;
+pub mod mlock_secret;
 pub mod object_bind;
 pub mod stream_aead;
 pub mod vault_epoch;
 
+pub use bip39::*;
 pub use canary::*;
 pub use entropy::*;
 pub use header::*;
 pub use kdf::*;
+pub use mlock_secret::*;
 pub use object_bind::*;
 pub use stream_aead::*;
 pub use vault_epoch::*;

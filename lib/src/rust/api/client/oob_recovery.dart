@@ -9,8 +9,9 @@ import '../../transfer_engine/oob_router.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collect_recovery_entries_from_session`, `commit_mounted_offline_recovery`, `format_label_for_manifest`, `resolve_recovery_bucket_name`, `suggested_manifest_filename`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `zeroize`
+// These functions are ignored because they are not marked as `pub`: `collect_recovery_entries_from_session`, `commit_mounted_offline_recovery`, `format_label_for_manifest`, `import_guardian_archive_bytes`, `import_manifest_bytes_with_fallback`, `import_manifest_path_with_fallback`, `resolve_offline_material`, `resolve_recovery_bucket_name`, `suggested_manifest_filename`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ResolvedOfflineMaterial`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `zeroize`, `zeroize`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<WebOobStreamProcessor>>
 abstract class WebOobStreamProcessor implements RustOpaqueInterface {
@@ -63,6 +64,53 @@ class OfflineManifestRecoverySummary {
           archiveFormat == other.archiveFormat &&
           rawCiphertextOnly == other.rawCiphertextOnly &&
           ingestCapped == other.ingestCapped;
+}
+
+/// Multi-source key material accepted by `mount_offline_manifest_recovery_with_material_*` (`33.1`):
+/// Master Passphrase, `.s3nomi-kit`/`s3nomi-kit-v1:` token, 24-word English BIP-39 phrase + Tenant ID,
+/// `.s3nomi-profile.v3` + Local Unlock Passphrase, or `T`-of-`N` `S3G\x01` Guardian shares/kits.
+///
+/// Derives `Zeroize, ZeroizeOnDrop, Default` and redacts all secrets in `fmt::Debug`.
+class OfflineRecoveryKeyMaterial {
+  final String passphrase;
+  final Uint8List kitOrTokenBytes;
+  final String bip39Phrase;
+  final Uint8List sealedProfileBytes;
+  final String localProfilePassphrase;
+  final List<Uint8List> guardianShareInputs;
+
+  const OfflineRecoveryKeyMaterial({
+    required this.passphrase,
+    required this.kitOrTokenBytes,
+    required this.bip39Phrase,
+    required this.sealedProfileBytes,
+    required this.localProfilePassphrase,
+    required this.guardianShareInputs,
+  });
+
+  static Future<OfflineRecoveryKeyMaterial> default_() => RustLib.instance.api
+      .crateApiClientOobRecoveryOfflineRecoveryKeyMaterialDefault();
+
+  @override
+  int get hashCode =>
+      passphrase.hashCode ^
+      kitOrTokenBytes.hashCode ^
+      bip39Phrase.hashCode ^
+      sealedProfileBytes.hashCode ^
+      localProfilePassphrase.hashCode ^
+      guardianShareInputs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OfflineRecoveryKeyMaterial &&
+          runtimeType == other.runtimeType &&
+          passphrase == other.passphrase &&
+          kitOrTokenBytes == other.kitOrTokenBytes &&
+          bip39Phrase == other.bip39Phrase &&
+          sealedProfileBytes == other.sealedProfileBytes &&
+          localProfilePassphrase == other.localProfilePassphrase &&
+          guardianShareInputs == other.guardianShareInputs;
 }
 
 /// Snapshot of Out-of-Band P2P read routing telemetry counters exposed to `SettingsDiagnosticsCard` (`34.4`).

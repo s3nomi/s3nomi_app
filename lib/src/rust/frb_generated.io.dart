@@ -243,6 +243,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObjectMetadata dco_decode_box_autoadd_object_metadata(dynamic raw);
 
   @protected
+  OfflineRecoveryKeyMaterial
+  dco_decode_box_autoadd_offline_recovery_key_material(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
@@ -275,6 +282,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DiagnosticLogEntry dco_decode_diagnostic_log_entry(dynamic raw);
 
   @protected
+  ExportedRecoveryKitBundle dco_decode_exported_recovery_kit_bundle(
+    dynamic raw,
+  );
+
+  @protected
   double dco_decode_f_64(dynamic raw);
 
   @protected
@@ -287,6 +299,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
+  KeylessPathMode dco_decode_keyless_path_mode(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -297,6 +312,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DiagnosticLogEntry> dco_decode_list_diagnostic_log_entry(dynamic raw);
+
+  @protected
+  List<Uint8List> dco_decode_list_list_prim_u_8_strict(dynamic raw);
 
   @protected
   List<ObjectMetadata> dco_decode_list_object_metadata(dynamic raw);
@@ -331,6 +349,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OfflineRecoveryKeyMaterial dco_decode_offline_recovery_key_material(
+    dynamic raw,
+  );
+
+  @protected
   OobReadTelemetrySnapshot dco_decode_oob_read_telemetry_snapshot(dynamic raw);
 
   @protected
@@ -345,6 +368,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ObjectMetadata? dco_decode_opt_box_autoadd_object_metadata(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
@@ -432,6 +458,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  UnlockedProfileSummary dco_decode_unlocked_profile_summary(dynamic raw);
+
+  @protected
   UpdateCheckReport dco_decode_update_check_report(dynamic raw);
 
   @protected
@@ -439,6 +468,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  VaultUnlockPosture dco_decode_vault_unlock_posture(dynamic raw);
 
   @protected
   WebObjectReadPlan dco_decode_web_object_read_plan(dynamic raw);
@@ -643,6 +675,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OfflineRecoveryKeyMaterial
+  sse_decode_box_autoadd_offline_recovery_key_material(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
@@ -685,6 +726,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExportedRecoveryKitBundle sse_decode_exported_recovery_kit_bundle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
@@ -695,6 +741,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  KeylessPathMode sse_decode_keyless_path_mode(SseDeserializer deserializer);
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
@@ -711,6 +760,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DiagnosticLogEntry> sse_decode_list_diagnostic_log_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<Uint8List> sse_decode_list_list_prim_u_8_strict(
     SseDeserializer deserializer,
   );
 
@@ -757,6 +811,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OfflineRecoveryKeyMaterial sse_decode_offline_recovery_key_material(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OobReadTelemetrySnapshot sse_decode_oob_read_telemetry_snapshot(
     SseDeserializer deserializer,
   );
@@ -779,6 +838,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObjectMetadata? sse_decode_opt_box_autoadd_object_metadata(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
@@ -884,6 +946,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  UnlockedProfileSummary sse_decode_unlocked_profile_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UpdateCheckReport sse_decode_update_check_report(
     SseDeserializer deserializer,
   );
@@ -895,6 +962,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt sse_decode_usize(SseDeserializer deserializer);
+
+  @protected
+  VaultUnlockPosture sse_decode_vault_unlock_posture(
+    SseDeserializer deserializer,
+  );
 
   @protected
   WebObjectReadPlan sse_decode_web_object_read_plan(
@@ -1142,6 +1214,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_offline_recovery_key_material(
+    OfflineRecoveryKeyMaterial self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
@@ -1199,6 +1280,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_exported_recovery_kit_bundle(
+    ExportedRecoveryKitBundle self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
@@ -1212,6 +1299,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_keyless_path_mode(
+    KeylessPathMode self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
@@ -1231,6 +1324,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_diagnostic_log_entry(
     List<DiagnosticLogEntry> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_list_prim_u_8_strict(
+    List<Uint8List> self,
     SseSerializer serializer,
   );
 
@@ -1292,6 +1391,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_offline_recovery_key_material(
+    OfflineRecoveryKeyMaterial self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_oob_read_telemetry_snapshot(
     OobReadTelemetrySnapshot self,
     SseSerializer serializer,
@@ -1317,6 +1422,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     ObjectMetadata? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
@@ -1448,6 +1556,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_unit(void self, SseSerializer serializer);
 
   @protected
+  void sse_encode_unlocked_profile_summary(
+    UnlockedProfileSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_update_check_report(
     UpdateCheckReport self,
     SseSerializer serializer,
@@ -1461,6 +1575,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_vault_unlock_posture(
+    VaultUnlockPosture self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_web_object_read_plan(

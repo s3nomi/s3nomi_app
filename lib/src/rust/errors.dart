@@ -124,5 +124,17 @@ enum S3nomiErrorCode {
 
   /// Fewer than `threshold` distinct verified `S3G\x01` guardian shares supplied (`40.1`).
   guardianInsufficientShares,
+
+  /// Sealed `.s3nomi-profile.v3` security epoch regressed or exceeded binary's compiled epoch (`33.1`).
+  profileSecurityEpochDowngrade,
+
+  /// `"m": "conn"` connection kit detected an existing vault canary or encrypted objects (`33.1`).
+  connKitCanaryAlreadyExists,
+
+  /// Newly minted `"m": "conn"` keyless vault requires saving/confirming Complete Recovery Kit before upload (`33.1`).
+  recoveryKitBackupRequired,
+
+  /// Local unlock passphrase failed minimum length/entropy floor for `.s3nomi-profile.v3` (`33.1`).
+  weakLocalProfilePassphrase,
   internal,
 }

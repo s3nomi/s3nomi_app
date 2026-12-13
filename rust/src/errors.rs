@@ -75,6 +75,14 @@ pub enum S3nomiErrorCode {
     GuardianDuplicateShare,
     /// Fewer than `threshold` distinct verified `S3G\x01` guardian shares supplied (`40.1`).
     GuardianInsufficientShares,
+    /// Sealed `.s3nomi-profile.v3` security epoch regressed or exceeded binary's compiled epoch (`33.1`).
+    ProfileSecurityEpochDowngrade,
+    /// `"m": "conn"` connection kit detected an existing vault canary or encrypted objects (`33.1`).
+    ConnKitCanaryAlreadyExists,
+    /// Newly minted `"m": "conn"` keyless vault requires saving/confirming Complete Recovery Kit before upload (`33.1`).
+    RecoveryKitBackupRequired,
+    /// Local unlock passphrase failed minimum length/entropy floor for `.s3nomi-profile.v3` (`33.1`).
+    WeakLocalProfilePassphrase,
     Internal,
 }
 
@@ -153,6 +161,10 @@ impl S3nomiErrorCode {
             Self::GuardianSetMismatch => "guardianSetMismatch",
             Self::GuardianDuplicateShare => "guardianDuplicateShare",
             Self::GuardianInsufficientShares => "guardianInsufficientShares",
+            Self::ProfileSecurityEpochDowngrade => "profileSecurityEpochDowngrade",
+            Self::ConnKitCanaryAlreadyExists => "connKitCanaryAlreadyExists",
+            Self::RecoveryKitBackupRequired => "recoveryKitBackupRequired",
+            Self::WeakLocalProfilePassphrase => "weakLocalProfilePassphrase",
             Self::Internal => "internal",
         }
     }
@@ -410,6 +422,30 @@ impl S3nomiError {
         Self::new(S3nomiErrorCode::GuardianInsufficientShares, message)
     }
 
+    /// Sealed `.s3nomi-profile.v3` security epoch downgrade or mismatch (`33.1`).
+    #[inline]
+    pub fn profile_security_epoch_downgrade(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ProfileSecurityEpochDowngrade, message)
+    }
+
+    /// `"m": "conn"` kit refused because bucket already holds a vault canary or objects (`33.1`).
+    #[inline]
+    pub fn conn_kit_canary_already_exists(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::ConnKitCanaryAlreadyExists, message)
+    }
+
+    /// Uploads blocked until newly minted `"m": "conn"` Recovery Kit is saved/confirmed (`33.1`).
+    #[inline]
+    pub fn recovery_kit_backup_required(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::RecoveryKitBackupRequired, message)
+    }
+
+    /// Local `.s3nomi-profile.v3` unlock passphrase failed entropy floor (`33.1`).
+    #[inline]
+    pub fn weak_local_profile_passphrase(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::WeakLocalProfilePassphrase, message)
+    }
+
     #[inline]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::Internal, message)
@@ -524,5 +560,27 @@ mod tests {
         let g_insuff = S3nomiError::guardian_insufficient_shares("need 2");
         assert_eq!(g_insuff.code, S3nomiErrorCode::GuardianInsufficientShares);
         assert_eq!(g_insuff.code.as_wire_tag(), "guardianInsufficientShares");
+
+        let epoch_err = S3nomiError::profile_security_epoch_downgrade("epoch mismatch");
+        assert_eq!(
+            epoch_err.code,
+            S3nomiErrorCode::ProfileSecurityEpochDowngrade
+        );
+        assert_eq!(
+            epoch_err.code.as_wire_tag(),
+            "profileSecurityEpochDowngrade"
+        );
+
+        let conn_err = S3nomiError::conn_kit_canary_already_exists("canary exists");
+        assert_eq!(conn_err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
+        assert_eq!(conn_err.code.as_wire_tag(), "connKitCanaryAlreadyExists");
+
+        let gate_err = S3nomiError::recovery_kit_backup_required("save kit first");
+        assert_eq!(gate_err.code, S3nomiErrorCode::RecoveryKitBackupRequired);
+        assert_eq!(gate_err.code.as_wire_tag(), "recoveryKitBackupRequired");
+
+        let weak_err = S3nomiError::weak_local_profile_passphrase("too short");
+        assert_eq!(weak_err.code, S3nomiErrorCode::WeakLocalProfilePassphrase);
+        assert_eq!(weak_err.code.as_wire_tag(), "weakLocalProfilePassphrase");
     }
 }

@@ -2788,6 +2788,387 @@ fn sweep_visit_entries(
     removed
 }
 
+/// Default sealed local profile filename inside the app-private config directory (`33.1`).
+pub const SEALED_PROFILE_FILENAME: &str = ".s3nomi-profile.v3";
+
+/// Maximum accepted byte size for a sealed `.s3nomi-profile.v3` file (`64 KiB`) (`33.1`).
+pub const SEALED_PROFILE_MAX_BYTES: u64 = 64 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_sealed_profile_path_syntax(path: &std::path::Path) -> Result<&str, S3nomiError> {
+    let raw = path.to_str().ok_or_else(|| {
+        S3nomiError::filesystem_security("Sealed profile path contains invalid UTF-8")
+    })?;
+    if raw.trim().is_empty() {
+        return Err(S3nomiError::filesystem_security(
+            "Sealed profile path cannot be empty",
+        ));
+    }
+    if raw.contains('\0') || contains_unsafe_path_control_or_bidi(raw) {
+        return Err(S3nomiError::filesystem_security(
+            "Path security error: sealed profile path cannot contain control, null, bidi, or zero-width characters",
+        ));
+    }
+    if raw.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(S3nomiError::filesystem_security(
+            "Path traversal error: sealed profile path cannot contain '..' segments",
+        ));
+    }
+    if raw.ends_with(['/', '\\']) {
+        return Err(S3nomiError::filesystem_security(
+            "Sealed profile target path cannot be a directory",
+        ));
+    }
+    Ok(raw)
+}
+
+/// Resolves the app-private `.s3nomi-profile.v3` path inside a dedicated `s3nomi` config directory (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_default_sealed_profile_path() -> Result<std::path::PathBuf, S3nomiError> {
+    #[cfg(target_os = "android")]
+    let base_dir: Option<std::path::PathBuf> = {
+        let mut found = None;
+        if let Ok(cmdline) = std::fs::read("/proc/self/cmdline") {
+            let euid = unsafe { libc::geteuid() };
+            if let Some(dl_dir) = downloads_dir::resolve_android_app_downloads_dir_from_proc(
+                &cmdline,
+                euid,
+                std::path::Path::new("/storage/emulated"),
+                std::path::Path::new("/data/user"),
+                std::path::Path::new("/data/data"),
+            ) {
+                found = dl_dir.parent().map(std::path::Path::to_path_buf);
+            }
+        }
+        found
+            .or_else(dirs::config_dir)
+            .or_else(dirs::data_local_dir)
+    };
+
+    #[cfg(target_os = "ios")]
+    let base_dir: Option<std::path::PathBuf> = dirs::data_local_dir()
+        .or_else(dirs::config_dir)
+        .or_else(|| dirs::home_dir().map(|h| h.join("Library").join("Application Support")));
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let base_dir: Option<std::path::PathBuf> = dirs::config_dir()
+        .or_else(dirs::data_local_dir)
+        .or_else(dirs::home_dir);
+
+    let base = base_dir.ok_or_else(|| {
+        S3nomiError::filesystem_security(
+            "Unable to resolve app-private configuration directory for sealed profile",
+        )
+    })?;
+    let raw = base.join("s3nomi").join(SEALED_PROFILE_FILENAME);
+    Ok(normalize_platform_system_root_path(&raw))
+}
+
+/// Resolves either an explicitly validated `custom_path` or [`resolve_default_sealed_profile_path`] (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_sealed_profile_target(
+    custom_path: Option<&str>,
+) -> Result<std::path::PathBuf, S3nomiError> {
+    if let Some(raw) = custom_path {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(S3nomiError::filesystem_security(
+                "Custom sealed profile path cannot be empty",
+            ));
+        }
+        let candidate = std::path::Path::new(trimmed);
+        let _ = validate_sealed_profile_path_syntax(candidate)?;
+        return Ok(normalize_platform_system_root_path(candidate));
+    }
+    resolve_default_sealed_profile_path()
+}
+
+/// Ensures `parent` exists as a symlink-free directory, creating missing directories with `0700` on Unix (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_secure_private_parent_dir(parent: &std::path::Path) -> Result<(), S3nomiError> {
+    use std::path::{Component, PathBuf};
+
+    let normalized = normalize_platform_system_root_path(parent);
+    let mut cur = PathBuf::new();
+    for comp in normalized.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                }
+            }
+            Component::ParentDir => {
+                return Err(S3nomiError::filesystem_security(
+                    "Path traversal error: sealed profile parent directory cannot contain '..'",
+                ));
+            }
+            Component::Normal(part) => {
+                #[cfg(windows)]
+                validate_windows_os_component(part)?;
+                cur.push(part);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                            return Err(S3nomiError::filesystem_security(format!(
+                                "Path traversal error: refusing symlink or non-directory component '{}'",
+                                cur.display()
+                            )));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                            std::fs::DirBuilder::new()
+                                .mode(0o700)
+                                .create(&cur)
+                                .map_err(|ce| {
+                                    S3nomiError::internal(format!(
+                                        "Failed creating app config directory '{}': {ce}",
+                                        cur.display()
+                                    ))
+                                })?;
+                            std::fs::set_permissions(&cur, std::fs::Permissions::from_mode(0o700))
+                                .map_err(|pe| {
+                                    S3nomiError::internal(format!(
+                                        "Failed setting 0700 permissions on '{}': {pe}",
+                                        cur.display()
+                                    ))
+                                })?;
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            std::fs::create_dir(&cur).map_err(|ce| {
+                                S3nomiError::internal(format!(
+                                    "Failed creating app config directory '{}': {ce}",
+                                    cur.display()
+                                ))
+                            })?;
+                        }
+                        let created_meta = std::fs::symlink_metadata(&cur).map_err(|me| {
+                            S3nomiError::filesystem_security(format!(
+                                "Failed inspecting created directory '{}': {me}",
+                                cur.display()
+                            ))
+                        })?;
+                        if created_meta.file_type().is_symlink()
+                            || !created_meta.file_type().is_dir()
+                        {
+                            return Err(S3nomiError::filesystem_security(format!(
+                                "Path traversal error: created component '{}' is not a real directory",
+                                cur.display()
+                            )));
+                        }
+                    }
+                    Err(ref e) if is_os_symlink_open_error(e) => {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: refusing symlink at '{}': {e}",
+                            cur.display()
+                        )));
+                    }
+                    Err(e) => {
+                        return Err(S3nomiError::internal(format!(
+                            "Failed inspecting directory '{}': {e}",
+                            cur.display()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Atomically writes sealed `.s3nomi-profile.v3` bytes via `AtomicPartFile` (`0600`, `O_NOFOLLOW`, `sync_all()`) (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_sealed_profile_atomic(
+    target: &std::path::Path,
+    bytes: &[u8],
+) -> Result<String, S3nomiError> {
+    use std::io::Write;
+
+    if (bytes.len() as u64) > SEALED_PROFILE_MAX_BYTES {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Sealed profile ({} bytes) exceeds {SEALED_PROFILE_MAX_BYTES}-byte limit",
+            bytes.len()
+        )));
+    }
+    let normalized = normalize_platform_system_root_path(target);
+    let raw = validate_sealed_profile_path_syntax(&normalized)?;
+    if let Some(parent) = normalized.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_secure_private_parent_dir(parent)?;
+    }
+    let resolved_target = validate_and_prepare_download_target(raw, true)?;
+    let parent_dir = resolved_target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut part_file = AtomicPartFile::create_sibling(parent_dir, &normalized)?;
+    part_file.file_mut()?.write_all(bytes).map_err(|e| {
+        S3nomiError::internal(format!(
+            "Failed writing sealed profile {}: {e}",
+            normalized.display()
+        ))
+    })?;
+    part_file.sync_and_close()?;
+    part_file.commit_to_target(&resolved_target, &normalized, true)?;
+    Ok(resolved_target.to_string_lossy().to_string())
+}
+
+/// Reads sealed `.s3nomi-profile.v3` bytes via `open_verified_regular_file_read` (`O_NOFOLLOW`, max `64 KiB`) (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_sealed_profile_bytes(
+    target: &std::path::Path,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, S3nomiError> {
+    use std::io::Read;
+
+    let normalized = normalize_platform_system_root_path(target);
+    let raw = validate_sealed_profile_path_syntax(&normalized)?;
+    let (file, file_len) = open_verified_regular_file_read(raw, SEALED_PROFILE_MAX_BYTES)?;
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(
+        (file_len as usize).min(SEALED_PROFILE_MAX_BYTES as usize),
+    ));
+    file.take(SEALED_PROFILE_MAX_BYTES.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed reading sealed profile {}: {e}",
+                normalized.display()
+            ))
+        })?;
+    if (out.len() as u64) > SEALED_PROFILE_MAX_BYTES {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Sealed profile {} exceeds {SEALED_PROFILE_MAX_BYTES}-byte limit",
+            normalized.display()
+        )));
+    }
+    Ok(out)
+}
+
+/// Returns `true` when `target` exists as a symlink-free regular `.s3nomi-profile.v3` file (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sealed_profile_exists(target: &std::path::Path) -> bool {
+    let normalized = normalize_platform_system_root_path(target);
+    if validate_sealed_profile_path_syntax(&normalized).is_err() {
+        return false;
+    }
+    if verify_path_no_symlinks(&normalized, true).is_err() {
+        return false;
+    }
+    std::fs::symlink_metadata(&normalized).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+}
+
+/// Securely zero-overwrites, syncs, and removes a `.s3nomi-profile.v3` file without following symlinks (`33.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn secure_delete_sealed_profile(target: &std::path::Path) -> Result<bool, S3nomiError> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let normalized = normalize_platform_system_root_path(target);
+    let display_label = validate_sealed_profile_path_syntax(&normalized)?;
+    verify_path_no_symlinks(&normalized, true)?;
+
+    let pre_meta = match std::fs::symlink_metadata(&normalized) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(ref e) if is_os_symlink_open_error(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: refusing to follow symlink at '{display_label}': {e}"
+            )));
+        }
+        Err(e) => {
+            return Err(S3nomiError::internal(format!(
+                "Failed inspecting sealed profile '{display_label}': {e}"
+            )));
+        }
+    };
+    if pre_meta.file_type().is_symlink() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Path traversal error: refusing to delete symlink '{display_label}'"
+        )));
+    }
+    if !pre_meta.is_file() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Path is not a regular file: {display_label}"
+        )));
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+
+    let mut file = match opts.open(&normalized) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(ref e) if is_os_symlink_open_error(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: refusing to follow symlink at '{display_label}': {e}"
+            )));
+        }
+        Err(e) => {
+            return Err(S3nomiError::internal(format!(
+                "Failed opening sealed profile '{display_label}' for zero-overwrite: {e}"
+            )));
+        }
+    };
+
+    let fd_meta = file.metadata().map_err(|e| {
+        S3nomiError::internal(format!(
+            "Failed reading metadata for '{display_label}': {e}"
+        ))
+    })?;
+    if fd_meta.file_type().is_symlink() || !fd_meta.is_file() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Path traversal error: '{display_label}' is not a regular file"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fd_meta.dev() != pre_meta.dev() || fd_meta.ino() != pre_meta.ino() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "File changed concurrently during secure deletion (TOCTOU detected): {display_label}"
+            )));
+        }
+    }
+
+    let overwrite_len = fd_meta.len().min(SEALED_PROFILE_MAX_BYTES) as usize;
+    if overwrite_len > 0 {
+        let zeros = vec![0u8; overwrite_len];
+        let _ = file.seek(SeekFrom::Start(0));
+        file.write_all(&zeros).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed zero-overwriting sealed profile '{display_label}': {e}"
+            ))
+        })?;
+        file.sync_all().map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed syncing zeroed sealed profile '{display_label}': {e}"
+            ))
+        })?;
+        let _ = file.set_len(0);
+    }
+    drop(file);
+
+    match std::fs::remove_file(&normalized) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(S3nomiError::internal(format!(
+            "Failed removing sealed profile '{display_label}': {e}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
