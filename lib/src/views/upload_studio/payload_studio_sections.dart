@@ -408,3 +408,109 @@ class PayloadCryptoControlsSection extends StatelessWidget {
     );
   }
 }
+
+/// Accessible opt-in control for standalone synchronous commits required by `S3S\x01` share links (`35.3`).
+class PayloadAllowLinkSharingSection extends StatelessWidget {
+  final bool allowLinkSharing;
+  final bool isBusy;
+  final ValueChanged<bool> onChanged;
+
+  const PayloadAllowLinkSharingSection({
+    super.key,
+    required this.allowLinkSharing,
+    required this.isBusy,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF132226) : const Color(0xFFF0F9F8);
+    final borderColor = allowLinkSharing
+        ? (isDark ? const Color(0xFF5EEAD4) : const Color(0xFF0F766E))
+        : (isDark ? Colors.grey.shade700 : Colors.grey.shade400);
+    final titleColor = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final subtitleColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final badgeBg = isDark ? const Color(0xFF0B3B36) : const Color(0xFFCCFBF1);
+    final badgeFg = isDark ? const Color(0xFF99F6E4) : const Color(0xFF0F4C46);
+
+    return Material(
+      color: cardBg,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: borderColor, width: allowLinkSharing ? 1.5 : 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            toggled: allowLinkSharing,
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              l10n.allowLinkSharingToggleTitle,
+            ),
+            child: SwitchListTile(
+              key: AppKeys.switchAllowLinkSharing,
+              value: allowLinkSharing,
+              onChanged: isBusy ? null : onChanged,
+              title: Text(
+                l10n.allowLinkSharingToggleTitle,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: titleColor,
+                ),
+              ),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  l10n.allowLinkSharingToggleSubtitle,
+                  style: TextStyle(fontSize: 12, color: subtitleColor),
+                ),
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 6,
+              ),
+            ),
+          ),
+          if (allowLinkSharing)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: Container(
+                key: AppKeys.badgeAllowLinkSharingLocked,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: borderColor.withValues(alpha: 0.7)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.lock_outline, size: 16, color: badgeFg),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        l10n.allowLinkSharingLockedSyncBadge,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: badgeFg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

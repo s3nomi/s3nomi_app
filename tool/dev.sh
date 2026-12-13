@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,7 @@ SNAPSHOT_TARGETS = {
     "wasm": [
         "web/pkg",
         "web/pkg-oob",
+        "web/web-assets-manifest.json",
     ],
 }
 
@@ -581,6 +583,201 @@ def verify_oob_web_pkg(repo_root: Path) -> dict:
     }
 
 
+WEB_ASSETS_MANIFEST_SCHEMA = "s3nomi-web-assets-v1"
+WEB_ASSETS_MANIFEST_NAME = "web-assets-manifest.json"
+
+BLAKE3_IV = (
+    0x6A09E667,
+    0xBB67AE85,
+    0x3C6EF372,
+    0xA54FF53A,
+    0x510E527F,
+    0x9B05688C,
+    0x1F83D9AB,
+    0x5BE0CD19,
+)
+BLAKE3_MSG_PERM = (2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+BLAKE3_CHUNK_START = 1
+BLAKE3_CHUNK_END = 2
+BLAKE3_PARENT = 4
+BLAKE3_ROOT = 8
+
+
+def _blake3_compress(
+    cv: tuple[int, ...],
+    m: list[int],
+    counter: int,
+    block_len: int,
+    flags: int,
+) -> tuple[int, ...]:
+    iv = BLAKE3_IV
+    s = [
+        cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+        iv[0], iv[1], iv[2], iv[3],
+        counter & 0xFFFFFFFF, (counter >> 32) & 0xFFFFFFFF, block_len, flags,
+    ]
+    w = list(m)
+    for r in range(7):
+        for a, b, c, d, mx, my in (
+            (0, 4, 8, 12, w[0], w[1]),
+            (1, 5, 9, 13, w[2], w[3]),
+            (2, 6, 10, 14, w[4], w[5]),
+            (3, 7, 11, 15, w[6], w[7]),
+            (0, 5, 10, 15, w[8], w[9]),
+            (1, 6, 11, 12, w[10], w[11]),
+            (2, 7, 8, 13, w[12], w[13]),
+            (3, 4, 9, 14, w[14], w[15]),
+        ):
+            sa = (s[a] + s[b] + mx) & 0xFFFFFFFF
+            sd = s[d] ^ sa
+            sd = ((sd >> 16) | (sd << 16)) & 0xFFFFFFFF
+            sc = (s[c] + sd) & 0xFFFFFFFF
+            sb = s[b] ^ sc
+            sb = ((sb >> 12) | (sb << 20)) & 0xFFFFFFFF
+            sa = (sa + sb + my) & 0xFFFFFFFF
+            sd = sd ^ sa
+            sd = ((sd >> 8) | (sd << 24)) & 0xFFFFFFFF
+            sc = (sc + sd) & 0xFFFFFFFF
+            sb = sb ^ sc
+            sb = ((sb >> 7) | (sb << 25)) & 0xFFFFFFFF
+            s[a], s[b], s[c], s[d] = sa, sb, sc, sd
+        if r < 6:
+            w = [w[i] for i in BLAKE3_MSG_PERM]
+    return tuple((s[i] ^ s[i + 8]) & 0xFFFFFFFF for i in range(8))
+
+
+def _blake3_chunk_node(
+    chunk: bytes,
+    counter: int,
+) -> tuple[tuple[int, ...], list[int], int, int, int]:
+    cv = BLAKE3_IV
+    n = len(chunk)
+    block_count = 1 if n == 0 else (n + 63) // 64
+    for b in range(block_count - 1):
+        words = list(struct.unpack("<16I", chunk[b * 64 : (b + 1) * 64]))
+        fl = BLAKE3_CHUNK_START if b == 0 else 0
+        cv = _blake3_compress(cv, words, counter, 64, fl)
+    last_raw = chunk[(block_count - 1) * 64 :]
+    last_padded = last_raw + b"\x00" * (64 - len(last_raw))
+    last_words = list(struct.unpack("<16I", last_padded))
+    last_flags = BLAKE3_CHUNK_END | (BLAKE3_CHUNK_START if block_count == 1 else 0)
+    return (cv, last_words, counter, len(last_raw), last_flags)
+
+
+def blake3_hex(data: bytes) -> str:
+    cv_stack: list[tuple[int, ...]] = []
+    n = len(data)
+    offset = 0
+    chunk_idx = 0
+    while n - offset > 1024:
+        in_cv, words, cnt, blen, fl = _blake3_chunk_node(
+            data[offset : offset + 1024],
+            chunk_idx,
+        )
+        cv = _blake3_compress(in_cv, words, cnt, blen, fl)
+        total_chunks = chunk_idx + 1
+        while (total_chunks & 1) == 0:
+            left_cv = cv_stack.pop()
+            cv = _blake3_compress(
+                BLAKE3_IV,
+                list(left_cv) + list(cv),
+                0,
+                64,
+                BLAKE3_PARENT,
+            )
+            total_chunks >>= 1
+        cv_stack.append(cv)
+        offset += 1024
+        chunk_idx += 1
+
+    in_cv, words, cnt, blen, fl = _blake3_chunk_node(data[offset:], chunk_idx)
+    while cv_stack:
+        right_cv = _blake3_compress(in_cv, words, cnt, blen, fl)
+        left_cv = cv_stack.pop()
+        in_cv = BLAKE3_IV
+        words = list(left_cv) + list(right_cv)
+        cnt = 0
+        blen = 64
+        fl = BLAKE3_PARENT
+    root_cv = _blake3_compress(in_cv, words, cnt, blen, fl | BLAKE3_ROOT)
+    return struct.pack("<8I", *root_cv).hex()
+
+
+def build_web_assets_manifest(web_dir: Path) -> tuple[dict, str]:
+    if not web_dir.is_dir():
+        raise RuntimeError(f"Web asset directory does not exist: {web_dir}")
+    if not (web_dir / "index.html").is_file():
+        raise RuntimeError(f"Missing index.html in web asset directory: {web_dir}")
+
+    collected: list[tuple[str, Path]] = []
+    for child in web_dir.rglob("*"):
+        if child.is_symlink():
+            raise RuntimeError(f"Unexpected symlink in web asset directory: {child}")
+        if not child.is_file():
+            continue
+        rel_parts = child.relative_to(web_dir).parts
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        rel = child.relative_to(web_dir).as_posix()
+        if rel == WEB_ASSETS_MANIFEST_NAME:
+            continue
+        collected.append((rel, child))
+
+    collected.sort(key=lambda item: item[0])
+    assets: dict[str, dict] = {}
+    for rel, file_path in collected:
+        raw = file_path.read_bytes()
+        assets[rel] = {
+            "size": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "blake3": blake3_hex(raw),
+        }
+
+    manifest = {
+        "schema": WEB_ASSETS_MANIFEST_SCHEMA,
+        "assets": assets,
+    }
+    rendered = json.dumps(manifest, indent=2) + "\n"
+    return manifest, rendered
+
+
+def verify_or_write_web_assets_manifest(web_dir: Path, check_only: bool = False) -> dict:
+    manifest, rendered = build_web_assets_manifest(web_dir)
+    manifest_path = web_dir / WEB_ASSETS_MANIFEST_NAME
+    if check_only:
+        if not manifest_path.is_file():
+            raise RuntimeError(
+                f"Missing {manifest_path} (run `./tool/dev.sh web-manifest` or `./tool/dev.sh wasm`)"
+            )
+        existing_raw = manifest_path.read_text(encoding="utf-8")
+        try:
+            existing_obj = json.loads(existing_raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Invalid JSON in {manifest_path}: {exc}") from exc
+        if existing_obj != manifest:
+            old_assets = existing_obj.get("assets", {}) if isinstance(existing_obj, dict) else {}
+            new_assets = manifest["assets"]
+            missing = sorted(set(new_assets.keys()) - set(old_assets.keys()))
+            extra = sorted(set(old_assets.keys()) - set(new_assets.keys()))
+            changed = sorted(
+                k for k in set(new_assets.keys()) & set(old_assets.keys()) if old_assets[k] != new_assets[k]
+            )
+            raise RuntimeError(
+                f"Stale {manifest_path} (missing={missing}, extra={extra}, changed={changed}); "
+                "run `./tool/dev.sh web-manifest` or `./tool/dev.sh wasm`."
+            )
+        if existing_raw != rendered:
+            raise RuntimeError(
+                f"Non-canonical formatting in {manifest_path}; run `./tool/dev.sh web-manifest`."
+            )
+        return manifest
+
+    staged = manifest_path.with_name(f".{manifest_path.name}.tmp.{os.getpid()}")
+    staged.write_text(rendered, encoding="utf-8")
+    os.replace(staged, manifest_path)
+    return manifest
+
+
 def verify_web_pkg(
     repo_root: Path,
     save_manifest: Path | None = None,
@@ -716,6 +913,12 @@ def verify_web_pkg(
     }
     if (repo_root / "rust/s3nomi_oob_wasm").is_dir() or (repo_root / "web/pkg-oob").exists():
         manifest["oob_pkg"] = verify_oob_web_pkg(repo_root)
+
+    if compare_manifest is None and (
+        (repo_root / "web/index.html").is_file()
+        or (repo_root / "web" / WEB_ASSETS_MANIFEST_NAME).is_file()
+    ):
+        verify_or_write_web_assets_manifest(repo_root / "web", check_only=True)
 
     if save_manifest is not None:
         save_manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -2280,6 +2483,68 @@ def run_self_tests(repo_root: Path) -> None:
             assert "s3nomiIt" in str(exc)
         (oob / "s3nomi_oob_wasm.js").write_text(valid_oob_js, encoding="utf-8")
 
+    # 2i. Verify pure-Python standard BLAKE3 against official BLAKE3 test vectors & deterministic web-assets-manifest.json checks.
+    blake3_vectors = {
+        0: "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        1: "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213",
+        63: "e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b",
+        64: "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98",
+        65: "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee",
+        1023: "10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11",
+        1024: "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7",
+        1025: "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
+        2047: "58830fbf51a4423c573b164471690570e544cfe793bead46225664796b4b1467",
+        2048: "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a",
+        2049: "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030",
+        4096: "015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e969",
+        8192: "aae792484c8efe4f19e2ca7d371d8c467ffb10748d8a5a1ae579948f718a2a63",
+        16385: "1dabe216be2578830263b049de1639f39f05a4da616b9b78c7a5e4e41662fd1f",
+    }
+    for vec_len, want_hex in blake3_vectors.items():
+        got_hex = blake3_hex(bytes(i % 251 for i in range(vec_len)))
+        assert got_hex == want_hex, f"BLAKE3 mismatch at {vec_len} B: {got_hex} != {want_hex}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        wdir = Path(tmp) / "web"
+        (wdir / "pkg").mkdir(parents=True)
+        (wdir / "index.html").write_text("<html></html>\n", encoding="utf-8")
+        (wdir / "coi_bootstrap.js").write_text("// boot\n", encoding="utf-8")
+        (wdir / "pkg/rust_lib_s3nomi_app_bg.wasm").write_bytes(bytes(i % 251 for i in range(2048)))
+        (wdir / "pkg/.gitignore").write_text("*\n", encoding="utf-8")
+        (wdir / ".DS_Store").write_bytes(b"junk")
+
+        m1 = verify_or_write_web_assets_manifest(wdir, check_only=False)
+        assert m1["schema"] == WEB_ASSETS_MANIFEST_SCHEMA
+        assert list(m1["assets"].keys()) == [
+            "coi_bootstrap.js",
+            "index.html",
+            "pkg/rust_lib_s3nomi_app_bg.wasm",
+        ]
+        assert m1["assets"]["pkg/rust_lib_s3nomi_app_bg.wasm"]["blake3"] == blake3_vectors[2048]
+        assert m1["assets"]["pkg/rust_lib_s3nomi_app_bg.wasm"]["size"] == 2048
+        verify_or_write_web_assets_manifest(wdir, check_only=True)
+
+        raw_m1 = (wdir / WEB_ASSETS_MANIFEST_NAME).read_text(encoding="utf-8")
+        m2 = verify_or_write_web_assets_manifest(wdir, check_only=False)
+        assert m1 == m2
+        assert (wdir / WEB_ASSETS_MANIFEST_NAME).read_text(encoding="utf-8") == raw_m1
+
+        # Mutate an asset -> --check fails closed.
+        (wdir / "coi_bootstrap.js").write_text("// mutated\n", encoding="utf-8")
+        try:
+            verify_or_write_web_assets_manifest(wdir, check_only=True)
+            raise AssertionError("Expected RuntimeError on mutated web asset")
+        except RuntimeError as exc:
+            assert "Stale" in str(exc) and "coi_bootstrap.js" in str(exc)
+
+        # Missing manifest -> --check fails closed.
+        (wdir / WEB_ASSETS_MANIFEST_NAME).unlink()
+        try:
+            verify_or_write_web_assets_manifest(wdir, check_only=True)
+            raise AssertionError("Expected RuntimeError on missing web-assets-manifest.json")
+        except RuntimeError as exc:
+            assert "Missing" in str(exc)
+
     # 3. Snapshot take + diff + atomic `restore_snapshot` (including exact `mtime_ns` preservation).
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp) / "repo"
@@ -2316,6 +2581,20 @@ def run_self_tests(repo_root: Path) -> None:
         assert frb_rs.read_text(encoding="utf-8") == "// v1\n"
         # Verify exact second-level mtime preservation on `frb_generated.rs`.
         assert int(frb_rs.stat().st_mtime) == 1_700_000_000
+
+        # Verify `wasm` snapshot also tracks & restores `web/web-assets-manifest.json`.
+        (repo / "web/pkg").mkdir(parents=True)
+        (repo / "web/pkg-oob").mkdir(parents=True)
+        (repo / "web/pkg/rust_lib_s3nomi_app.js").write_text("// pkg\n", encoding="utf-8")
+        (repo / "web/pkg-oob/s3nomi_oob_wasm.js").write_text("// oob\n", encoding="utf-8")
+        (repo / "web/web-assets-manifest.json").write_text('{"schema":"v1"}\n', encoding="utf-8")
+        take_snapshot(repo, snap, "wasm")
+        (repo / "web/web-assets-manifest.json").write_text('{"schema":"mutated"}\n', encoding="utf-8")
+        wasm_diffs = compare_snapshot(repo, snap, "wasm")
+        assert "M changed web/web-assets-manifest.json" in wasm_diffs
+        restore_snapshot(repo, snap, "wasm")
+        assert compare_snapshot(repo, snap, "wasm") == []
+        assert (repo / "web/web-assets-manifest.json").read_text(encoding="utf-8") == '{"schema":"v1"}\n'
 
     # 4. Verify `run_fmt` stdin isolation never traverses `mod frb_generated;` into protected files.
     if shutil.which("rustfmt"):
@@ -2555,6 +2834,15 @@ try:
             f"{len(info['declared_web_externals'])} RustLibWasmModule externals, "
             f"{len(info['wbg_import_stems'])} wbg import stems, 4096-page shared memory)."
         )
+    elif mode == "web-manifest":
+        target_dir = Path(sys.argv[2])
+        check_only = len(sys.argv) > 3 and sys.argv[3] == "1"
+        manifest = verify_or_write_web_assets_manifest(target_dir, check_only=check_only)
+        verb = "Verified" if check_only else "Generated"
+        print(
+            f"{verb} {target_dir / WEB_ASSETS_MANIFEST_NAME} "
+            f"({len(manifest['assets'])} assets, SHA-256 + BLAKE3)."
+        )
     elif mode == "take-snapshot":
         take_snapshot(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     elif mode == "restore-snapshot":
@@ -2666,8 +2954,14 @@ Fast Inner-Loop & Cone-Scoped Subcommands:
       lingering `.gitignore`, enforces `WebAssembly.Memory` `maximum: 4096`
       (`256 MiB`, `shared: true`) in both JS and WASM Section 2 imports, defines
       every WASM Section 2 `wbg` import shim, exports every `RustLibWasmModule`
-      symbol in `lib/src/rust/frb_generated.web.dart`, and embeds a compiled
-      `frb_get_rust_content_hash` matching `lib/src/rust/frb_generated.dart`.
+      symbol in `lib/src/rust/frb_generated.web.dart`, embeds a compiled
+      `frb_get_rust_content_hash` matching `lib/src/rust/frb_generated.dart`,
+      and verifies `web/web-assets-manifest.json` SHA-256 + BLAKE3 freshness.
+
+  web-manifest [--dir <dir>] [--check]
+      Generates (or verifies with `--check`) deterministic `web-assets-manifest.json`
+      (`schema: "s3nomi-web-assets-v1"`, sorted POSIX paths -> `{ size, sha256, blake3 }`)
+      for `<dir>` (default: `web`).
 
 Codegen, WASM & Full Pre-PR Gate Subcommands:
   codegen [--check] [--git-clean]
@@ -2717,6 +3011,39 @@ EOF
 
 cmd_verify_web_pkg() {
   run_py_helper "verify-web-pkg" "${REPO_ROOT}" "$@"
+}
+
+cmd_web_manifest() {
+  local target_dir="web"
+  local check_only=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dir)
+        if [[ $# -lt 2 ]]; then
+          echo "Error: '--dir' requires a directory path" >&2
+          exit 2
+        fi
+        target_dir="$2"
+        shift 2
+        ;;
+      --dir=*)
+        target_dir="${1#--dir=}"
+        shift
+        ;;
+      --check)
+        check_only=1
+        shift
+        ;;
+      *)
+        echo "Error: Unknown option for 'web-manifest': $1" >&2
+        exit 2
+        ;;
+    esac
+  done
+  if [[ "${target_dir}" != /* ]]; then
+    target_dir="${REPO_ROOT}/${target_dir}"
+  fi
+  run_py_helper "web-manifest" "${target_dir}" "${check_only}"
 }
 
 cmd_quick() {
@@ -3061,6 +3388,16 @@ cmd_wasm() {
       exit 1
     fi
 
+    if ! run_py_helper "web-manifest" "${REPO_ROOT}/web" "0"; then
+      restore_active_snapshot
+      exit 1
+    fi
+
+    if ! run_py_helper "web-manifest" "${REPO_ROOT}/web" "1"; then
+      restore_active_snapshot
+      exit 1
+    fi
+
     if ! cmd_verify_web_pkg --compare-manifest "${manifest_path}"; then
       restore_active_snapshot
       exit 1
@@ -3087,12 +3424,16 @@ cmd_wasm() {
       exit 1
     fi
 
-    # Restore original `web/pkg/` and `web/pkg-oob/` after non-destructive `--check` verification
-    # so standalone/nightly builds never dirty `git status` on clean checkouts.
+    # Restore original `web/pkg/`, `web/pkg-oob/`, and `web/web-assets-manifest.json` after
+    # non-destructive `--check` verification so standalone/nightly builds never dirty `git status`.
     restore_active_snapshot
   else
     ./tool/build_web_wasm.sh
     ./tool/build_oob_wasm.sh
+    cmd_web_manifest --dir "${REPO_ROOT}/web"
+    if [[ -f "${REPO_ROOT}/build/web/index.html" ]]; then
+      cmd_web_manifest --dir "${REPO_ROOT}/build/web"
+    fi
     cmd_verify_web_pkg
     ./tool/build_web_wasm_it.sh
     ./tool/build_oob_wasm_it.sh
@@ -3292,6 +3633,9 @@ case "${SUBCMD}" in
     ;;
   verify-web-pkg)
     cmd_verify_web_pkg "$@"
+    ;;
+  web-manifest)
+    cmd_web_manifest "$@"
     ;;
   fmt)
     cmd_fmt "$@"

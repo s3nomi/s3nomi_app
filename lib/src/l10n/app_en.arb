@@ -3051,5 +3051,304 @@
   "errorShareCapsuleInvalid": "Invalid, corrupted, or unauthenticated S3S\\x01 share capsule or link key",
   "@errorShareCapsuleInvalid": {
     "description": "Localized error summary when an S3S\\x01 sealed share capsule or URL fragment token fails validation or AEAD verification."
+  },
+  "allowLinkSharingToggleTitle": "Allow Link Sharing (Standalone Sync Commit)",
+  "@allowLinkSharingToggleTitle": {
+    "description": "Switch title opting an upload into standalone synchronous commit so zero-knowledge share links can be created after commit."
+  },
+  "allowLinkSharingToggleSubtitle": "Bypasses fast __batch__ pooling and commits a dedicated 1-object Autonomi DataMap (locks sync + standalone commit).",
+  "@allowLinkSharingToggleSubtitle": {
+    "description": "Helper subtitle explaining that enabling Allow Link Sharing disables fast __batch__ batching and enforces synchronous standalone commit."
+  },
+  "allowLinkSharingLockedSyncBadge": "Locked: Synchronous + Standalone Commit",
+  "@allowLinkSharingLockedSyncBadge": {
+    "description": "Status badge shown when Allow Link Sharing is turned on to confirm synchronous standalone upload headers will be sent."
+  },
+  "allowLinkSharingEnabledAnnouncement": "Allow Link Sharing enabled: upload locked to synchronous standalone commit",
+  "@allowLinkSharingEnabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when the user enables Allow Link Sharing prior to upload."
+  },
+  "allowLinkSharingDisabledAnnouncement": "Allow Link Sharing disabled: upload uses standard private vault mode",
+  "@allowLinkSharingDisabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when the user disables Allow Link Sharing prior to upload."
+  },
+  "uploadShareOptionsMenuTitle": "Upload with Link-Sharing Options…",
+  "@uploadShareOptionsMenuTitle": {
+    "description": "Explorer upload picker menu option opening the upload confirmation dialog with standalone link-sharing opt-in."
+  },
+  "uploadShareOptionsMenuSubtitle": "Choose files or a folder and optionally enable standalone link sharing",
+  "@uploadShareOptionsMenuSubtitle": {
+    "description": "Subtitle for the Explorer upload picker menu item that opens the standalone link-sharing upload options dialog."
+  },
+  "uploadShareOptionsDialogTitle": "Upload & Link-Sharing Options",
+  "@uploadShareOptionsDialogTitle": {
+    "description": "Title of the Explorer upload confirmation dialog where users opt into standalone link sharing before picking files or folders."
+  },
+  "uploadShareOptionsFilesButton": "Select Files",
+  "@uploadShareOptionsFilesButton": {
+    "description": "Primary action button inside the Explorer upload options dialog to pick and upload one or more files."
+  },
+  "uploadShareOptionsFolderButton": "Select Folder",
+  "@uploadShareOptionsFolderButton": {
+    "description": "Action button inside the Explorer upload options dialog to pick and upload a directory recursively."
+  },
+  "shareLinkMenu": "Share Link",
+  "@shareLinkMenu": {
+    "description": "Context menu action label for minting, viewing, or revoking sealed S3S\\x01 share links on a standalone committed object."
+  },
+  "shareLinkButton": "Share Link",
+  "@shareLinkButton": {
+    "description": "Button label inside Durability Inspector for opening the sealed share link dialog on a standalone committed object."
+  },
+  "shareLinkDialogTitle": "Share Link: {key}",
+  "@shareLinkDialogTitle": {
+    "description": "Dialog header title showing the target object key inside the zero-knowledge share link management modal.",
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "closeShareDialogSemantic": "Close share link dialog",
+  "@closeShareDialogSemantic": {
+    "description": "Accessible semantic label for the close icon button in the share link dialog."
+  },
+  "shareOpsecCalloutTitle": "P2P IP Privacy & Persistence Notice",
+  "@shareOpsecCalloutTitle": {
+    "description": "High-contrast warning title alerting users that zero-knowledge encryption hides file bytes and filenames, not P2P UDP IP packets."
+  },
+  "shareOpsecCalloutBody": "Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app.",
+  "@shareOpsecCalloutBody": {
+    "description": "Detailed OpSec warning explaining P2P UDP IP visibility and advising VPN or Tor plus the native s3nomi app."
+  },
+  "shareIncludeFilenameTitle": "Include filename in encrypted capsule",
+  "@shareIncludeFilenameTitle": {
+    "description": "Toggle label inside the Share Link dialog controlling whether the object basename is sealed inside the encrypted S3S\\x01 capsule."
+  },
+  "shareIncludeFilenameSubtitle": "Seals only the sanitized basename inside the client-encrypted capsule (never stored in cleartext on the gateway).",
+  "@shareIncludeFilenameSubtitle": {
+    "description": "Subtitle explaining that including the filename encrypts only the sanitized basename inside the S3S\\x01 capsule."
+  },
+  "shareExpirationLabel": "Expiration (Client + Gateway TTL)",
+  "@shareExpirationLabel": {
+    "description": "Section label above the share link time-to-live expiration preset selector."
+  },
+  "shareTtlNone": "No expiry",
+  "@shareTtlNone": {
+    "description": "TTL preset option indicating that a created share link has no automatic expiration timestamp."
+  },
+  "shareTtl1Hour": "1 hour",
+  "@shareTtl1Hour": {
+    "description": "TTL preset option expiring the share link after 1 hour."
+  },
+  "shareTtl24Hours": "24 hours",
+  "@shareTtl24Hours": {
+    "description": "TTL preset option expiring the share link after 24 hours."
+  },
+  "shareTtl7Days": "7 days",
+  "@shareTtl7Days": {
+    "description": "TTL preset option expiring the share link after 7 days."
+  },
+  "shareTtl30Days": "30 days",
+  "@shareTtl30Days": {
+    "description": "TTL preset option expiring the share link after 30 days."
+  },
+  "shareMaxOpensLabel": "Maximum Opens",
+  "@shareMaxOpensLabel": {
+    "description": "Section label above the maximum open count preset and custom input in the Share Link dialog."
+  },
+  "shareMaxOpensUnlimited": "Unlimited",
+  "@shareMaxOpensUnlimited": {
+    "description": "Max-opens preset option allowing unlimited capsule fetches until revoked or expired."
+  },
+  "shareMaxOpensBurnAfterReading": "1 (Burn after reading)",
+  "@shareMaxOpensBurnAfterReading": {
+    "description": "Max-opens preset option allowing exactly one fetch (burn-after-reading)."
+  },
+  "shareMaxOpensCountValue": "{count} opens",
+  "@shareMaxOpensCountValue": {
+    "description": "Formatted preset label displaying a numeric maximum open limit for a share link.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "shareMaxOpensCustomLabel": "Custom max opens (optional)",
+  "@shareMaxOpensCustomLabel": {
+    "description": "Text field label for entering an optional positive integer max_opens cap on a share link."
+  },
+  "shareMaxOpensCustomHint": "Leave blank for unlimited or enter e.g. 10",
+  "@shareMaxOpensCustomHint": {
+    "description": "Input hint inside the custom max_opens text field in the Share Link dialog."
+  },
+  "createShareLinkButton": "Create Share Link",
+  "@createShareLinkButton": {
+    "description": "Primary action button minting and registering a sealed S3S\\x01 share link."
+  },
+  "creatingShareLinkStatus": "Minting encrypted capsule…",
+  "@creatingShareLinkStatus": {
+    "description": "Progress label displayed while probing the object header and sealing an S3S\\x01 share capsule."
+  },
+  "shareLinkCreatedAnnouncement": "Zero-knowledge share link created",
+  "@shareLinkCreatedAnnouncement": {
+    "description": "Screen-reader announcement spoken when a new S3S\\x01 share link is minted and ready to copy."
+  },
+  "copyShareLinkButton": "Copy Link",
+  "@copyShareLinkButton": {
+    "description": "One-click action button copying the minted share URL including its #capsule_key fragment to clipboard."
+  },
+  "shareLinkCopiedAnnouncement": "Share link copied to clipboard",
+  "@shareLinkCopiedAnnouncement": {
+    "description": "Screen-reader announcement and confirmation feedback when a share URL is copied to clipboard."
+  },
+  "shareRawCiphertextBadge": "Raw Ciphertext Share Link",
+  "@shareRawCiphertextBadge": {
+    "description": "Status badge identifying a share link minted in Raw Ciphertext mode for non-S3N\\x03 objects."
+  },
+  "rawCiphertextShareDialogTitle": "Raw Ciphertext Share Link",
+  "@rawCiphertextShareDialogTitle": {
+    "description": "Confirmation dialog title shown when creating a share link for an external non-S3N\\x03 pre-encrypted object."
+  },
+  "rawCiphertextShareDialogBody": "\"{targetName}\" lacks an S3N\\x03 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?",
+  "@rawCiphertextShareDialogBody": {
+    "description": "Confirmation dialog message warning that a Raw Ciphertext share link grants access to un-unwrapped external ciphertext.",
+    "placeholders": {
+      "targetName": {
+        "type": "String"
+      }
+    }
+  },
+  "rawCiphertextShareConfirmButton": "Create Raw Ciphertext Link",
+  "@rawCiphertextShareConfirmButton": {
+    "description": "Confirmation button approving creation of a Raw Ciphertext share link for a non-S3N\\x03 object."
+  },
+  "activeShareLinksHeading": "Active Share Links",
+  "@activeShareLinksHeading": {
+    "description": "Section heading above the list of existing gateway share capsules for the selected object."
+  },
+  "noActiveShareLinksText": "No active share links for this object yet.",
+  "@noActiveShareLinksText": {
+    "description": "Empty-state text displayed when no active share capsules exist for the inspected object."
+  },
+  "shareOpenCountLabel": "Opens: {opens} / {limit}",
+  "@shareOpenCountLabel": {
+    "description": "Status line showing how many times a share capsule has been opened out of its configured maximum.",
+    "placeholders": {
+      "opens": {
+        "type": "int"
+      },
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "shareAdminDisabledBadge": "AdminDisabled",
+  "@shareAdminDisabledBadge": {
+    "description": "Status badge indicating a share link has been administratively or legally disabled on the gateway."
+  },
+  "revokeShareLinkButton": "Revoke Link",
+  "@revokeShareLinkButton": {
+    "description": "Action button permanently revoking an active share link on the gateway."
+  },
+  "shareLinkRevokedAnnouncement": "Revoked share link {shareId}",
+  "@shareLinkRevokedAnnouncement": {
+    "description": "Screen-reader announcement spoken when a share link is revoked via DELETE /_s3nomi/shares.",
+    "placeholders": {
+      "shareId": {
+        "type": "String"
+      }
+    }
+  },
+  "openSharedLinkCardTitle": "Open Shared Link (Zero-Browser P2P)",
+  "@openSharedLinkCardTitle": {
+    "description": "Card title on ConnectionView for receiving and decrypting S3S\\x01 share links natively via Autonomi P2P."
+  },
+  "openSharedLinkCardSubtitle": "Paste an https://.../s/ or s3nomi://share/ link to fetch the sealed capsule, unseal locally, and stream directly via native Autonomi QUIC (no browser JS/WASM or gateway GetObject).",
+  "@openSharedLinkCardSubtitle": {
+    "description": "Card subtitle on ConnectionView explaining the zero-browser native P2P shared link receiver."
+  },
+  "openSharedLinkButton": "Open Shared Link (Zero-Browser P2P)",
+  "@openSharedLinkButton": {
+    "description": "Action button on ConnectionView opening the zero-browser native share link receiver dialog."
+  },
+  "openSharedLinkDialogTitle": "Open Shared Link (Zero-Browser P2P)",
+  "@openSharedLinkDialogTitle": {
+    "description": "Modal title for the native zero-browser shared link receiver dialog."
+  },
+  "openShareUrlLabel": "Share Link URL",
+  "@openShareUrlLabel": {
+    "description": "Input field label for pasting an https://.../s/<share_id>#<capsule_key> or s3nomi://share/... URL."
+  },
+  "openShareUrlHint": "https://gateway.example/s/sh_...#... or s3nomi://share/sh_...#...",
+  "@openShareUrlHint": {
+    "description": "Input field hint illustrating accepted share link URL and s3nomi:// deep-link formats."
+  },
+  "pasteShareUrlButton": "Paste",
+  "@pasteShareUrlButton": {
+    "description": "Button pasting a share link URL from the system clipboard into the receiver URL field."
+  },
+  "openShareOriginLabel": "Gateway Origin URL (required for s3nomi:// deep links)",
+  "@openShareOriginLabel": {
+    "description": "Optional endpoint origin field label used when resolving s3nomi://share/... deep links."
+  },
+  "openShareOriginHint": "https://gateway.example (optional for https:// links)",
+  "@openShareOriginHint": {
+    "description": "Hint explaining that the gateway origin input is optional for https:// share URLs and required for s3nomi:// deep links."
+  },
+  "fetchShareCapsuleButton": "Verify & Unseal Link",
+  "@fetchShareCapsuleButton": {
+    "description": "Action button fetching the sealed S3S\\x01 capsule and unsealing its metadata locally without gateway download."
+  },
+  "openShareDownloadP2pButton": "Download via Autonomi P2P",
+  "@openShareDownloadP2pButton": {
+    "description": "Action button streaming and decrypting/verifying the unsealed shared file via native Autonomi QUIC into Downloads."
+  },
+  "openShareSaveAsButton": "Save As…",
+  "@openShareSaveAsButton": {
+    "description": "Secondary action button letting desktop users choose a custom output file path for a received share."
+  },
+  "openShareVerifiedV3ModeBadge": "Decrypted (S3N\\x03 Subkey)",
+  "@openShareVerifiedV3ModeBadge": {
+    "description": "Badge shown when an opened share capsule uses a verified per-object S3N\\x03 decryption subkey."
+  },
+  "openShareRawModeWarningBadge": "Raw Ciphertext (External Pre-Encrypted)",
+  "@openShareRawModeWarningBadge": {
+    "description": "Warning badge shown when an opened share capsule delivers raw external ciphertext instead of S3N\\x03 plaintext."
+  },
+  "openShareBlake3VerifiedBadge": "BLAKE3 ETag Verified",
+  "@openShareBlake3VerifiedBadge": {
+    "description": "Badge confirming the opened Raw Ciphertext share capsule carries a single-part 64-hex BLAKE3 ETag."
+  },
+  "openShareHttp451Notice": "HTTP 451 Unavailable For Legal Reasons — this share link was disabled by gateway administration.",
+  "@openShareHttp451Notice": {
+    "description": "Notice shown when GET /_s3nomi/shares/{share_id} returns HTTP 451 legal takedown status."
+  },
+  "openShareDownloadedAnnouncement": "Saved shared file via Autonomi P2P to {savedPath}",
+  "@openShareDownloadedAnnouncement": {
+    "description": "Accessible announcement and success message after saving a shared file via native Autonomi P2P.",
+    "placeholders": {
+      "savedPath": {
+        "type": "String"
+      }
+    }
+  },
+  "openShareSizeLabel": "Size: {size}",
+  "@openShareSizeLabel": {
+    "description": "Metadata label showing the expected decrypted or raw byte length of an opened shared file.",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "openShareExpiresLabel": "Expires: {expires}",
+  "@openShareExpiresLabel": {
+    "description": "Metadata label showing the sealed UTC expiration timestamp or no-expiry status of an opened share.",
+    "placeholders": {
+      "expires": {
+        "type": "String"
+      }
+    }
   }
 }

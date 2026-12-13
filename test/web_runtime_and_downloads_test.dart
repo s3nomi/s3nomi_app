@@ -548,13 +548,50 @@ async function flushMicrotasks() {
       expect((nodeRes.stdout as String).trim(), equals('OK_MINI_COI_BEHAVIOR'));
     });
 
-    test('web/index.html COI bootstrap avoids 1800ms race, awaits SW readiness/rejection, and surfaces DOM diagnostic when non-isolated', () {
+    test('web/coi_bootstrap.js & web/index.html COI bootstrap avoids 1800ms race, awaits SW readiness/rejection, and surfaces DOM diagnostic when non-isolated', () {
       final indexHtml = File('web/index.html').readAsStringSync();
-      final bodyMatch = RegExp(
-        r'<body>\s*<script>([\s\S]*?)</script>\s*</body>',
-      ).firstMatch(indexHtml);
-      expect(bodyMatch, isNotNull);
-      final bodyScript = bodyMatch!.group(1)!;
+      final scriptTags = RegExp(
+        r'<script\b([^>]*)>([\s\S]*?)</script>',
+        caseSensitive: false,
+      ).allMatches(indexHtml).toList();
+      expect(scriptTags, isNotEmpty);
+      for (final m in scriptTags) {
+        expect(
+          RegExp(r'\bsrc\s*=', caseSensitive: false).hasMatch(m.group(1)!),
+          isTrue,
+          reason: 'web/index.html <script> tag must have src=: ${m.group(0)}',
+        );
+        expect(
+          m.group(2)!.trim(),
+          isEmpty,
+          reason: 'web/index.html <script> tags must not contain inline code',
+        );
+      }
+      expect(
+        RegExp(
+          r'<[a-z][^>]*\bon[a-z]+\s*=',
+          caseSensitive: false,
+        ).hasMatch(indexHtml),
+        isFalse,
+        reason: 'web/index.html must contain zero inline on*= event handlers',
+      );
+      expect(
+        indexHtml,
+        contains('<script src="coi_bootstrap.js" defer></script>'),
+      );
+
+      final coiBootstrapFile = File('web/coi_bootstrap.js');
+      expect(coiBootstrapFile.existsSync(), isTrue);
+      final checkRes = Process.runSync('node', <String>[
+        '--check',
+        'web/coi_bootstrap.js',
+      ]);
+      expect(
+        checkRes.exitCode,
+        equals(0),
+        reason: 'node --check web/coi_bootstrap.js failed: ${checkRes.stderr}',
+      );
+      final bodyScript = coiBootstrapFile.readAsStringSync();
 
       final nodeRes = Process.runSync('node', <String>[
         '-e',
@@ -701,8 +738,15 @@ async function flushMicrotasks() {
     assert.ok(diag);
     assert.equal(diag.getAttribute('role'), 'alert');
     assert.equal(diag.getAttribute('aria-live'), 'assertive');
+    assert.equal(diag.style.backgroundColor, '#1b1f24');
+    assert.equal(diag.style.color, '#ffffff');
+    const titleEl = diag.children[0].children[0];
+    assert.equal(titleEl.style.color, '#ffd54f');
     const dismissBtn = diag.children[0].children[1];
+    assert.equal(dismissBtn.type, 'button');
     assert.equal(dismissBtn.textContent, 'Dismiss');
+    assert.equal(dismissBtn.style.minWidth, '48px');
+    assert.equal(dismissBtn.style.minHeight, '48px');
     dismissBtn.listeners.click[0]();
     assert.equal(env.diagnostic(), null);
   }
@@ -1092,9 +1136,8 @@ async function flushMicrotasks() {
     test('35.2 standalone web/share.{html,js} enforces 6-locale parity, OpSec Tor/VPN notice, HTTP 451 notice, zero gateway fallback, and LAN-SSRF guard', () {
       final html = File('web/share.html').readAsStringSync();
       final js = File('web/share.js').readAsStringSync();
-      final shareCapsuleRs = File(
-        'rust/s3nomi_oob_wasm/src/share_capsule.rs',
-      ).readAsStringSync();
+      final shareCapsuleRs = File('rust/s3nomi_oob_wasm/src/share_capsule.rs')
+          .readAsStringSync();
 
       for (final locale in const <String>['en', 'es', 'ar', 'zh', 'ru', 'hi']) {
         expect(html, contains('value="$locale"'));
@@ -1140,7 +1183,11 @@ async function flushMicrotasks() {
           "^$locale:'(.*)',\$",
           multiLine: true,
         ).firstMatch(js);
-        expect(match, isNotNull, reason: 'Missing locale row for $locale in web/share.js');
+        expect(
+          match,
+          isNotNull,
+          reason: 'Missing locale row for $locale in web/share.js',
+        );
         final slots = match!.group(1)!.split('|');
         expect(
           slots.every((s) => s.trim().isNotEmpty),
@@ -1155,7 +1202,8 @@ async function flushMicrotasks() {
         expect(
           localeSlotCounts[locale],
           equals(enSlots),
-          reason: 'Locale $locale in web/share.js drifted from English slot count ($enSlots)',
+          reason:
+              'Locale $locale in web/share.js drifted from English slot count ($enSlots)',
         );
       }
     });

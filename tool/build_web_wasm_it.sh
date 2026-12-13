@@ -59,6 +59,10 @@ fi
 
 rm -f "${IT_OUT_DIR}/.gitignore"
 
+if ! grep -q "globalThis.wasm_bindgen = wasm_bindgen;" "${IT_OUT_DIR}/rust_lib_s3nomi_app.js"; then
+  printf '\nglobalThis.wasm_bindgen = wasm_bindgen;\n' >> "${IT_OUT_DIR}/rust_lib_s3nomi_app.js"
+fi
+
 if ! grep -Eq "maximum:[[:space:]]*${MAX_WASM_MEMORY_PAGES}[^0-9]" "${IT_OUT_DIR}/rust_lib_s3nomi_app.js"; then
   echo "Error: ${IT_OUT_DIR}/rust_lib_s3nomi_app.js does not have expected shared WebAssembly.Memory maximum=${MAX_WASM_MEMORY_PAGES}." >&2
   grep -n "WebAssembly.Memory" "${IT_OUT_DIR}/rust_lib_s3nomi_app.js" >&2 || true

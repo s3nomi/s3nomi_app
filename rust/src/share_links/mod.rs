@@ -15,6 +15,7 @@
 
 pub mod capsule;
 pub mod mint;
+pub mod native_open;
 
 pub use capsule::{
     build_share_capsule_aad, compute_datamap_root_blake3_for_uri,
@@ -23,8 +24,8 @@ pub use capsule::{
     encode_base64url_nopad, encode_capsule_fragment_token, generate_share_capsule_id_token,
     generate_share_capsule_key, sanitize_share_display_filename, seal_share_capsule_v1,
     unseal_share_capsule_from_fragment, unseal_share_capsule_v1, validate_capsule_share_id,
-    validate_sealed_share_capsule_envelope, ShareCapsuleV1, SharePayloadMode, MAX_SHARE_ID_LEN,
-    MAX_SHARE_DATAMAP_CHILD_DEPTH, MAX_SHARE_DISPLAY_FILENAME_BYTES,
+    validate_sealed_share_capsule_envelope, ShareCapsuleV1, SharePayloadMode,
+    MAX_SHARE_DATAMAP_CHILD_DEPTH, MAX_SHARE_DISPLAY_FILENAME_BYTES, MAX_SHARE_ID_LEN,
     SHARE_CAPSULE_AEAD_AAD_PREFIX, SHARE_CAPSULE_FRAGMENT_TOKEN_LEN,
     SHARE_CAPSULE_KEY_KDF_CONTEXT, SHARE_CAPSULE_MAGIC_V1, SHARE_CAPSULE_MAX_WIRE_BYTES,
     SHARE_CAPSULE_MIN_WIRE_BYTES, SHARE_CAPSULE_NONCE_LEN, SHARE_CAPSULE_OVERHEAD_BYTES,
@@ -37,9 +38,22 @@ pub use mint::{
     mint_share_capsule_from_header_probe, validate_standalone_share_eligibility,
     MintedShareCapsule, ShareMintCoordinates,
 };
+pub use native_open::{
+    list_object_share_links_for_session, list_share_links_with_status,
+    mint_and_register_object_share_link, parse_share_link_url,
+    revoke_object_share_link_for_session, MintShareSessionResult, ParsedShareLinkUrl,
+    ShareLinkStatusItem,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use mint::{mint_share_capsule_oob_async, mint_share_capsule_oob_with_fetcher};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_open::{
+    download_unsealed_share_oob_to_downloads_dir, download_unsealed_share_oob_to_path,
+    download_unsealed_share_with_fetcher_to_downloads_dir,
+    download_unsealed_share_with_fetcher_to_path, fetch_and_unseal_share_link,
+    UnsealedShareHandle,
+};
 
 #[cfg(test)]
 mod tests;

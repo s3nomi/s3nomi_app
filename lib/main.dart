@@ -15,6 +15,7 @@ import 'src/utils/accessibility.dart';
 import 'src/utils/android_saf_bridge.dart';
 import 'src/utils/app_persistence.dart';
 import 'src/utils/apple_storage_bridge.dart';
+import 'src/utils/csp_rust_lib_loader.dart';
 import 'src/utils/diagnostic_logger.dart';
 import 'src/utils/platform_io.dart';
 import 'src/constants/widget_keys.dart';
@@ -107,7 +108,8 @@ Future<void> main() async {
     TransferWorkerPoolLimiter.maxGlobalWorkers =
         getEffectiveWebTransferWorkers();
   }
-  await RustLib.init();
+  final webExternalLib = kIsWeb ? await loadCspSafeWebRustLib() : null;
+  await RustLib.init(externalLibrary: webExternalLib);
   AppDiagnosticLogger.instance.flushPreInitToRust();
   await AndroidSafBridge.initAndroidDownloadsDirBridge();
   await AppleStorageBridge.initAppleDownloadsDirBridge();

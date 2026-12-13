@@ -518,15 +518,43 @@ abstract final class AndroidSafBridge {
     }
   }
 
+  static Future<StreamingUploadSession> _beginSafStreamingUpload({
+    required S3NomiSession session,
+    required String key,
+    required BigInt totalPlaintextBytes,
+    required bool isSync,
+    required bool standalone,
+    String? bucket,
+  }) {
+    final effectiveSync = isSync || standalone;
+    if (standalone) {
+      return session.beginStreamingUploadWithOptions(
+        key: key,
+        totalPlaintextBytes: totalPlaintextBytes,
+        isSync: effectiveSync,
+        standalone: true,
+        bucket: bucket,
+      );
+    }
+    return session.beginStreamingUpload(
+      key: key,
+      totalPlaintextBytes: totalPlaintextBytes,
+      isSync: effectiveSync,
+      bucket: bucket,
+    );
+  }
+
   /// Streams an Android SAF `content://` document in 8 MiB chunks with 1-chunk EOF lookahead
-  /// directly into `beginStreamingUpload` -> `uploadStreamingChunk`, avoiding cleartext
-  /// `cacheDir` copies and tolerating providers with unknown/approximate `COLUMN_SIZE`.
+  /// directly into `beginStreamingUpload` / `beginStreamingUploadWithOptions` ->
+  /// `uploadStreamingChunk`, avoiding cleartext `cacheDir` copies and tolerating providers with
+  /// unknown/approximate `COLUMN_SIZE`.
   static Future<ObjectMetadata> streamUploadSafDocument({
     required S3NomiSession session,
     required String uri,
     required String key,
     required int reportedSizeBytes,
     required bool isSync,
+    bool standalone = false,
     String? bucket,
     bool Function()? shouldAbort,
   }) async {
@@ -557,10 +585,12 @@ abstract final class AndroidSafBridge {
       );
 
       if (currentChunk == null || currentChunk.isEmpty) {
-        upload = await session.beginStreamingUpload(
+        upload = await _beginSafStreamingUpload(
+          session: session,
           key: key,
           totalPlaintextBytes: BigInt.zero,
           isSync: isSync,
+          standalone: standalone,
           bucket: bucket,
         );
         final meta = await session.uploadStreamingChunk(
@@ -576,10 +606,12 @@ abstract final class AndroidSafBridge {
       }
 
       if (currentChunk.length < kAndroidSafStreamChunkBytes) {
-        upload = await session.beginStreamingUpload(
+        upload = await _beginSafStreamingUpload(
+          session: session,
           key: key,
           totalPlaintextBytes: BigInt.from(currentChunk.length),
           isSync: isSync,
+          standalone: standalone,
           bucket: bucket,
         );
         final chunkToSend = currentChunk;
@@ -612,10 +644,12 @@ abstract final class AndroidSafBridge {
       );
 
       if (nextChunk == null || nextChunk.isEmpty) {
-        upload = await session.beginStreamingUpload(
+        upload = await _beginSafStreamingUpload(
+          session: session,
           key: key,
           totalPlaintextBytes: BigInt.from(currentChunk.length),
           isSync: isSync,
+          standalone: standalone,
           bucket: bucket,
         );
         final chunkToSend = currentChunk;
@@ -642,10 +676,12 @@ abstract final class AndroidSafBridge {
       final estTotal = reportedSizeBytes > minKnownBytes
           ? reportedSizeBytes
           : minKnownBytes;
-      upload = await session.beginStreamingUpload(
+      upload = await _beginSafStreamingUpload(
+        session: session,
         key: key,
         totalPlaintextBytes: BigInt.from(estTotal),
         isSync: isSync,
+        standalone: standalone,
         bucket: bucket,
       );
 

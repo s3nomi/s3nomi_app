@@ -260,14 +260,16 @@ class S3MockEngine {
     final allowHeaders = (reqHeaders != null && reqHeaders.isNotEmpty)
         ? '$reqHeaders, authorization, cache-control, pragma, x-amz-date, '
               'x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, '
-              'x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, x-amz-meta-standalone, '
-              'x-amz-copy-source, x-amz-metadata-directive, x-amz-copy-source-if-match, '
+              'x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, '
+              'x-s3nomi-standalone, x-amz-meta-standalone, x-amz-copy-source, '
+              'x-amz-metadata-directive, x-amz-copy-source-if-match, '
               'range, if-match, if-none-match, if-range, content-type'
         : 'authorization, cache-control, pragma, x-amz-date, x-amz-content-sha256, '
-              'x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-s3nomi-sync, '
-              'x-amz-meta-sync, x-s3nomi-standalone, x-amz-meta-standalone, '
-              'x-amz-copy-source, x-amz-metadata-directive, x-amz-copy-source-if-match, '
-              'range, if-match, if-none-match, if-range, content-type';
+              'x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, '
+              'x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, '
+              'x-amz-meta-standalone, x-amz-copy-source, x-amz-metadata-directive, '
+              'x-amz-copy-source-if-match, range, if-match, if-none-match, '
+              'if-range, content-type';
     req.response.headers
       ..set('Access-Control-Allow-Origin', '*')
       ..set(

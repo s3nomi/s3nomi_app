@@ -42,10 +42,11 @@ const DEFAULT_BUILD_WEB_DIR = path.join(REPO_ROOT, 'build', 'web');
 const REQUIRED_CORS_EXPOSE_HEADERS =
   'ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, ' +
   'x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, ' +
-  'x-amz-meta-standalone, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, ' +
-  'x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, ' +
-  'x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, ' +
-  'x-s3nomi-next-cursor, x-s3nomi-stream';
+  'x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, ' +
+  'x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, ' +
+  'x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, ' +
+  'x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, ' +
+  'x-s3nomi-pending-notices, x-s3nomi-deactivation-reason';
 
 const ALLOWED_CORS_HEADERS_LIST = [
   'authorization',
@@ -60,6 +61,7 @@ const ALLOWED_CORS_HEADERS_LIST = [
   'x-amz-content-sha256',
   'x-amz-meta-x-amz-key',
   'x-amz-meta-x-amz-key-v2',
+  'x-amz-meta-s3n-bind',
   'x-s3nomi-sync',
   'x-amz-meta-sync',
   'x-s3nomi-standalone',
@@ -68,11 +70,26 @@ const ALLOWED_CORS_HEADER_SET = new Set(ALLOWED_CORS_HEADERS_LIST);
 const ALLOWED_CORS_ALLOW_HEADERS =
   'Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, ' +
   'If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, ' +
-  'x-amz-meta-x-amz-key-v2, x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone';
+  'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone';
+
+const STRICT_HARNESS_CSP =
+  "default-src 'self'; " +
+  "script-src 'self' 'wasm-unsafe-eval'; " +
+  "style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data: blob:; " +
+  "font-src 'self' data:; " +
+  "connect-src 'self' http://127.0.0.1:* https: wss:; " +
+  "worker-src 'self' blob:; " +
+  "manifest-src 'self'; " +
+  "object-src 'none'; " +
+  "base-uri 'self'; " +
+  "form-action 'none'; " +
+  "frame-ancestors 'none'";
 
 const COI_ENTRYPOINTS = new Set([
   '/',
   '/index.html',
+  '/coi_bootstrap.js',
   '/share.html',
   '/share.js',
   '/flutter_bootstrap.js',
@@ -81,6 +98,7 @@ const COI_ENTRYPOINTS = new Set([
   '/flutter_service_worker.js',
   '/manifest.json',
   '/version.json',
+  '/web-assets-manifest.json',
   '/main.dart.js',
   '/main.dart.wasm',
   '/main.dart.mjs',
@@ -690,9 +708,6 @@ const WASM_E2E_HTML = `<!DOCTYPE html>
   <title>S3nomi WASM + OOB Browser E2E Harness</title>
   <script src="/__e2e_probe.js"></script>
   <script src="/pkg/rust_lib_s3nomi_app.js"></script>
-  <script>
-    window.wasm_bindgen = wasm_bindgen;
-  </script>
   <script src="/__wasm_e2e_runner.js"></script>
 </head>
 <body>
@@ -753,6 +768,9 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
     const applyBaseHeaders = (extra = {}) => {
       const headers = {
         'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+        'Content-Security-Policy': STRICT_HARNESS_CSP,
         ...extra,
       };
       if (mode === 'native-coi') {
@@ -1924,6 +1942,32 @@ async function runSuiteA({ driver, originA, originB, originC, originD }) {
   assert.equal(originA.stats.miniCoiSwHits, 0, 'Origin A must not register mini-coi.js Service Worker');
   assert.equal(originA.stats.bootstrapHits, 1, 'Origin A must boot flutter_bootstrap.js exactly once');
 
+  // Negative CSP probe: verify strict hash-free `script-src 'self' 'wasm-unsafe-eval'`
+  // blocks an injected inline `<script>` and fires `securitypolicyviolation`.
+  const cspProbe = await driver.evalAsync(`async () => {
+    window.__s3nomiInlineXssExecuted = false;
+    const beforeCount = (window.__s3nomiE2eCspViolations || []).length;
+    const s = document.createElement('script');
+    s.textContent = 'window.__s3nomiInlineXssExecuted = true;';
+    document.body.appendChild(s);
+    await new Promise((r) => setTimeout(r, 100));
+    return {
+      executed: window.__s3nomiInlineXssExecuted,
+      violations: (window.__s3nomiE2eCspViolations || []).slice(beforeCount),
+    };
+  }`);
+  assert.equal(
+    cspProbe.executed,
+    false,
+    'Strict hash-free CSP must block injected inline <script> execution',
+  );
+  assert.ok(
+    cspProbe.violations.some((v) =>
+      String(v.effectiveDirective || v.violatedDirective || '').startsWith('script-src'),
+    ),
+    `Expected script-src securitypolicyviolation from inline script probe, got ${JSON.stringify(cspProbe.violations)}`,
+  );
+
   // (a.2) Origin B (COI-Stripped -> mini-coi.js Service Worker single reload)
   await driver.navigate(`${originB.origin}/index.html`);
   await waitForPageState(
@@ -2055,6 +2099,9 @@ async function browserSuiteB(s3Endpoint, contract) {
   }
 
   window.__s3nomiSuiteBStage = 'wasm_bindgen_init';
+  if (typeof window.wasm_bindgen !== 'function') {
+    throw new Error('Expected globalThis.wasm_bindgen directly from /pkg/rust_lib_s3nomi_app.js without eval');
+  }
   const wasmInit = await window.wasm_bindgen('/pkg/rust_lib_s3nomi_app_bg.wasm');
   const bufTag = Object.prototype.toString.call(wasmInit?.memory?.buffer);
   if (!wasmInit?.memory || bufTag !== '[object SharedArrayBuffer]') {

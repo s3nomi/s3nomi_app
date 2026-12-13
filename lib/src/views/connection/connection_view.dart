@@ -13,6 +13,7 @@ import 'connection_auth_controller.dart';
 import 'dev_local_server_sandbox_card.dart';
 import 'keychain_persistence_card.dart';
 import 'offline_oob_recovery_card.dart';
+import 'open_shared_link_card.dart';
 
 class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
@@ -880,6 +881,11 @@ class _ConnectionViewState extends State<ConnectionView> {
                     isBusy: _auth.isBusy,
                     onRecoveryMounted:
                         widget.onOfflineRecoveryMounted ?? widget.onConnected,
+                  ),
+                  const SizedBox(height: 20),
+                  OpenSharedLinkCard(
+                    session: widget.session,
+                    isBusy: _auth.isBusy,
                   ),
                 ],
               ),

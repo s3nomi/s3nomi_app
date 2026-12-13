@@ -1521,3 +1521,356 @@ mod share_links_proptests {
         }
     }
 }
+
+#[test]
+fn test_35_3_share_url_parser_and_fragment_redaction() {
+    let key_tok = "K7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols";
+    let share_id = "sh_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+
+    let https_parsed = parse_share_link_url(
+        &format!("https://share.s3nomi.net/s/{share_id}#{key_tok}"),
+        None,
+    )
+    .expect("parse valid https share URL");
+    assert_eq!(
+        https_parsed.share_origin.as_deref(),
+        Some("https://share.s3nomi.net")
+    );
+    assert_eq!(https_parsed.share_id, share_id);
+    assert_eq!(https_parsed.fragment_token, key_tok);
+    assert!(!https_parsed.is_deep_link);
+    assert!(!format!("{https_parsed:?}").contains(key_tok));
+    assert!(format!("{https_parsed:?}").contains("***REDACTED***"));
+
+    let deep_parsed = parse_share_link_url(
+        &format!("s3nomi://share/{share_id}#{key_tok}"),
+        Some("https://gw.s3nomi.net/"),
+    )
+    .expect("parse s3nomi://share deep link with explicit origin");
+    assert_eq!(
+        deep_parsed.share_origin.as_deref(),
+        Some("https://gw.s3nomi.net")
+    );
+    assert_eq!(deep_parsed.share_id, share_id);
+    assert!(deep_parsed.is_deep_link);
+
+    // Rejects remote http://, IMDS/SSRF, userinfo, missing fragment, bad share_id without leaking key_tok.
+    for bad in [
+        format!("http://remote.example.com/s/{share_id}#{key_tok}"),
+        format!("https://user:pass@share.s3nomi.net/s/{share_id}#{key_tok}"),
+        format!("https://169.254.169.254/s/{share_id}#{key_tok}"),
+        format!("https://share.s3nomi.net/s/{share_id}"),
+        format!("https://share.s3nomi.net/s/bad_id#{key_tok}"),
+        format!("s3nomi://share/{share_id}#{key_tok}"),
+    ] {
+        let origin_arg = if bad.starts_with("s3nomi://") {
+            Some("http://169.254.169.254")
+        } else {
+            None
+        };
+        let err = parse_share_link_url(&bad, origin_arg).unwrap_err();
+        assert!(
+            !err.message.contains(key_tok),
+            "parse_share_link_url error must never leak #fragment secret: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing() {
+    use crate::api::client::CreatedShareLink;
+
+    let server = TestS3Server::start();
+    let bucket = "native-share-35-3";
+    let pass = "NativeSharePass353!2026";
+    let session = S3nomiSession::new(ConnectionConfig {
+        endpoint: server.endpoint(),
+        tenant: "dev-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_SHARE_TEST".to_string(),
+        secret_key: "SECRET_SHARE_TEST".to_string(),
+        passphrase: pass.to_string(),
+    });
+    assert!(session.verify_and_connect().unwrap().is_connected);
+
+    // 1. Upload standalone S3N\x03 object via session options and mint share link (including filename).
+    let plain_payload = b"Zero-knowledge native share receiver plaintext 35.3!".repeat(24);
+    let temp_dir = std::env::temp_dir().join(format!("s3nomi_35_3_share_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    session
+        .set_downloads_dir_override(Some(temp_dir.to_string_lossy().to_string()))
+        .unwrap();
+
+    let uploaded = session
+        .upload_object_with_options(
+            "reports/briefing.txt".to_string(),
+            plain_payload.clone(),
+            true,
+            true,
+            None,
+        )
+        .expect("standalone sync upload");
+    assert!(uploaded.is_standalone);
+
+    // Store real Autonomi DataMap + encrypted chunks in InMemorySelfEncFetcher and update gateway record.
+    let wire_bytes = server
+        .with_store(|store: &mut MockS3Store| {
+            store
+                .get_object(bucket, "reports/briefing.txt")
+                .unwrap()
+                .bytes
+                .clone()
+        });
+    let (v3_dm_uri, v3_fetcher) = InMemorySelfEncFetcher::from_payload(&wire_bytes);
+    server.with_store(|store: &mut MockS3Store| {
+        let obj = store.get_object_mut(bucket, "reports/briefing.txt").unwrap();
+        obj.datamap = v3_dm_uri.clone();
+        obj.standalone = true;
+        obj.batch_offset = 0;
+        obj.file_length = wire_bytes.len() as u64;
+    });
+
+    let created_res = mint_and_register_object_share_link(
+        &session,
+        "reports/briefing.txt",
+        Some(bucket.to_string()),
+        true,
+        Some(3600),
+        Some(2),
+        false,
+        None,
+    )
+    .expect("mint and register V3Subkey share link");
+    assert!(!created_res.is_raw_ciphertext);
+    assert_eq!(created_res.display_filename.as_deref(), Some("briefing.txt"));
+    assert_eq!(created_res.output_size_bytes, plain_payload.len() as u64);
+    assert!(!format!("{created_res:?}").contains(created_res.share_url.split('#').nth(1).unwrap()));
+
+    let frb_created = CreatedShareLink {
+        share_id: created_res.share_id.clone(),
+        bucket: created_res.bucket.clone(),
+        key: created_res.key.clone(),
+        share_url: created_res.share_url.clone(),
+        deep_link_url: created_res.deep_link_url.clone(),
+        created_at_ms: created_res.created_at_ms,
+        expires_at_ms: created_res.expires_at_ms,
+        max_opens: created_res.max_opens,
+        is_raw_ciphertext: created_res.is_raw_ciphertext,
+        has_verified_blake3_etag: created_res.has_verified_blake3_etag,
+        display_filename: created_res.display_filename.clone(),
+        output_size_bytes: created_res.output_size_bytes,
+    };
+    let frag = created_res.share_url.split('#').nth(1).unwrap();
+    assert!(!format!("{frb_created:?}").contains(frag));
+
+    // 2. Fetch and unseal via URL (1st open of 2), then stream via OOB fetcher to AtomicPartFile Downloads dir!
+    let unsealed = fetch_and_unseal_share_link(&created_res.share_url, None, None)
+        .expect("fetch_and_unseal_share_link V3Subkey");
+    let tampered_capsule = unsealed.capsule.clone();
+    let dl_outcome = download_unsealed_share_with_fetcher_to_downloads_dir(
+        &unsealed,
+        &v3_fetcher,
+        &temp_dir.to_string_lossy(),
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .expect("download V3Subkey share via OOB fetcher");
+    let saved_path = dl_outcome.committed_path.expect("committed path");
+    assert_eq!(std::fs::read(&saved_path).unwrap(), plain_payload);
+
+    // 3. Legal takedown (HTTP 451) + AdminDisabled listing surface + Revocation!
+    server.with_store(|store: &mut MockS3Store| {
+        assert!(store.disable_share_legal(&created_res.share_id, true));
+    });
+    let err_451 = fetch_and_unseal_share_link(&created_res.share_url, None, None).unwrap_err();
+    assert_eq!(err_451.code, S3nomiErrorCode::ShareLinkExpiredOrRevoked);
+    assert!(err_451.message.contains("451"));
+
+    // Queued AdminDisabled JSON response in list_share_links_with_status surfaces admin_disabled = true.
+    server.with_store(|store: &mut MockS3Store| {
+        store.queued_responses.push_back(
+            MockHttpResponse::status(200).with_json(format!(
+                r#"[{{"share_id":"{}","bucket":"{bucket}","key":"reports/briefing.txt","created_at_ms":100,"open_count":1,"max_opens":2,"admin_disabled":true}}]"#,
+                created_res.share_id
+            )),
+        );
+    });
+    let listed = list_share_links_with_status(
+        &S3HttpClient::new(server.endpoint(), "AKIA_SHARE_TEST".into(), "SECRET_SHARE_TEST".into()),
+        bucket,
+        Some("reports/briefing.txt"),
+    )
+    .expect("list share links with admin_disabled");
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].admin_disabled);
+
+    // 4. Native deep-link receiver WITHOUT S3 credentials/vault key (`ConnectionView` zero-browser P2P).
+    server.with_store(|store: &mut MockS3Store| {
+        assert!(store.disable_share_legal(&created_res.share_id, false));
+    });
+    let deep_url = format!("s3nomi://share/{}#{frag}", created_res.share_id);
+    let deep_unsealed = fetch_and_unseal_share_link(&deep_url, Some(&server.endpoint()), None)
+        .expect("fetch_and_unseal_share_link via s3nomi://share/ deep link");
+    let custom_out = temp_dir.join("deep_link_received.txt");
+    let deep_outcome = download_unsealed_share_with_fetcher_to_path(
+        &deep_unsealed,
+        &v3_fetcher,
+        &custom_out.to_string_lossy(),
+        false,
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .expect("download via s3nomi:// deep link");
+    assert_eq!(deep_outcome.output_bytes_written, plain_payload.len() as u64);
+    assert_eq!(std::fs::read(&custom_out).unwrap(), plain_payload);
+
+    // 3rd open exceeds max_opens = 2 -> 410 Gone.
+    let err_410 = fetch_and_unseal_share_link(&created_res.share_url, None, None).unwrap_err();
+    assert_eq!(err_410.code, S3nomiErrorCode::ShareLinkExpiredOrRevoked);
+
+    // 5. External RawCiphertext object: rejected with NonV3BespokeCiphertext until allow_raw_ciphertext = true.
+    let raw_external = b"age-encryption.org/v1\n-> X25519 bespoke encrypted archive\n".repeat(12);
+    let raw_blake3 = blake3::hash(&raw_external).to_hex().to_string();
+    let (raw_dm_uri, raw_fetcher) = InMemorySelfEncFetcher::from_payload(&raw_external);
+    server.with_store(|store: &mut MockS3Store| {
+        let mut obj = StoredMockObject::new("external/backup.age", raw_external.clone(), raw_dm_uri.clone());
+        obj.etag = raw_blake3.clone();
+        obj.standalone = true;
+        obj.batch_offset = 0;
+        obj.file_length = raw_external.len() as u64;
+        store.put_object_record(bucket, obj);
+    });
+    let prompt_err = mint_and_register_object_share_link(
+        &session,
+        "external/backup.age",
+        Some(bucket.to_string()),
+        false,
+        None,
+        None,
+        false,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(prompt_err.code, S3nomiErrorCode::NonV3BespokeCiphertext);
+
+    let raw_created = mint_and_register_object_share_link(
+        &session,
+        "external/backup.age",
+        Some(bucket.to_string()),
+        false,
+        None,
+        Some(1),
+        true,
+        None,
+    )
+    .expect("mint RawCiphertext share link after explicit confirmation");
+    assert!(raw_created.is_raw_ciphertext);
+    assert!(raw_created.has_verified_blake3_etag);
+    assert_eq!(raw_created.display_filename, None);
+
+    let raw_unsealed = fetch_and_unseal_share_link(&raw_created.share_url, None, None)
+        .expect("fetch RawCiphertext share");
+    assert_eq!(raw_unsealed.suggested_filename(), "shared-object.s3nomi-enc");
+    let raw_dl = download_unsealed_share_with_fetcher_to_downloads_dir(
+        &raw_unsealed,
+        &raw_fetcher,
+        &temp_dir.to_string_lossy(),
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .expect("download RawCiphertext verifying BLAKE3 ETag");
+    assert!(raw_dl.verified_blake3_etag);
+    assert_eq!(
+        std::fs::read(raw_dl.committed_path.unwrap()).unwrap(),
+        raw_external
+    );
+
+    // 6. Revoke share link via session.
+    revoke_object_share_link_for_session(
+        &session,
+        &created_res.share_id,
+        Some(bucket.to_string()),
+    )
+    .expect("revoke share link");
+
+    // 7. Native OOB receiver on dead loopback gateway fails with OutOfBandUdpBlocked (0 GetObject fallback!).
+    let dead_unsealed = UnsealedShareHandle {
+        share_id: "sh_oob_blocked_test_000000000000".to_string(),
+        share_origin: "http://127.0.0.1:19999".to_string(),
+        capsule: ShareCapsuleV1 {
+            data_map: v3_dm_uri,
+            file_length: wire_bytes.len() as u64,
+            expires_at_unix_ms: None,
+            datamap_root_blake3: compute_datamap_root_blake3_for_uri(
+                &server
+                    .with_store(|s| s.get_object(bucket, "reports/briefing.txt").unwrap().datamap.clone()),
+                wire_bytes.len() as u64,
+            )
+            .unwrap(),
+            display_filename: Some("briefing.txt".to_string()),
+            payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x11u8; 32], plain_payload.len() as u64),
+        },
+    };
+    server.take_requests();
+    let udp_err = download_unsealed_share_oob_to_downloads_dir(
+        &dead_unsealed,
+        &temp_dir.to_string_lossy(),
+        &[],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(udp_err.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+    assert!(
+        server.take_requests().is_empty(),
+        "Native share receiver must never fall back to gateway GetObject"
+    );
+
+    // 8. Mismatched capsule plaintext_size fails BEFORE committing AtomicPartFile (0 committed files, 0 .s3nomi.part leftovers).
+    let mismatch_dir = temp_dir.join("size_mismatch_check");
+    std::fs::create_dir_all(&mismatch_dir).unwrap();
+    let mismatch_target = mismatch_dir.join("tampered_size.txt");
+    let mut tampered_unsealed = UnsealedShareHandle {
+        share_id: created_res.share_id.clone(),
+        share_origin: server.endpoint(),
+        capsule: tampered_capsule,
+    };
+    if let SharePayloadMode::V3Subkey {
+        ref mut plaintext_size,
+        ..
+    } = tampered_unsealed.capsule.payload_mode
+    {
+        *plaintext_size = plaintext_size.saturating_add(64);
+    }
+    let mismatch_err = download_unsealed_share_with_fetcher_to_path(
+        &tampered_unsealed,
+        &v3_fetcher,
+        &mismatch_target.to_string_lossy(),
+        false,
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(mismatch_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+    assert!(!mismatch_target.exists(), "Target file must NOT be committed on size mismatch");
+    let dl_mismatch_err = download_unsealed_share_with_fetcher_to_downloads_dir(
+        &tampered_unsealed,
+        &v3_fetcher,
+        &mismatch_dir.to_string_lossy(),
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(dl_mismatch_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+    let leftover_entries: Vec<_> = std::fs::read_dir(&mismatch_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        leftover_entries.is_empty(),
+        "Mismatched share download must drop AtomicPartFile uncommitted with 0 leftover files, found: {leftover_entries:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

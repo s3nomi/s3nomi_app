@@ -2043,4 +2043,229 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get errorShareCapsuleInvalid =>
       'كبسولة المشاركة S3S\\x01 أو مفتاح الرابط غير صالح أو تالف أو تعذّر التحقق منه';
+
+  @override
+  String get allowLinkSharingToggleTitle =>
+      'السماح بمشاركة الرابط (إيداع مستقل متزامن)';
+
+  @override
+  String get allowLinkSharingToggleSubtitle =>
+      'يتجاوز التجميع السريع __batch__ ويودع خريطة Autonomi مستقلة لكائن واحد (يفرض المزامنة والإيداع المستقل).';
+
+  @override
+  String get allowLinkSharingLockedSyncBadge => 'مقفل: متزامن + إيداع مستقل';
+
+  @override
+  String get allowLinkSharingEnabledAnnouncement =>
+      'تم تفعيل السماح بمشاركة الرابط: الرفع مقفل على الإيداع المستقل المتزامن';
+
+  @override
+  String get allowLinkSharingDisabledAnnouncement =>
+      'تم تعطيل السماح بمشاركة الرابط: يستخدم الرفع الوضع الخاص القياسي';
+
+  @override
+  String get uploadShareOptionsMenuTitle => 'الرفع مع خيارات مشاركة الرابط…';
+
+  @override
+  String get uploadShareOptionsMenuSubtitle =>
+      'اختر ملفات أو مجلداً وفعّل مشاركة الرابط المستقل اختيارياً';
+
+  @override
+  String get uploadShareOptionsDialogTitle => 'خيارات الرفع ومشاركة الرابط';
+
+  @override
+  String get uploadShareOptionsFilesButton => 'اختيار ملفات';
+
+  @override
+  String get uploadShareOptionsFolderButton => 'اختيار مجلد';
+
+  @override
+  String get shareLinkMenu => 'مشاركة الرابط';
+
+  @override
+  String get shareLinkButton => 'مشاركة الرابط';
+
+  @override
+  String shareLinkDialogTitle(String key) {
+    return 'مشاركة الرابط: $key';
+  }
+
+  @override
+  String get closeShareDialogSemantic => 'إغلاق نافذة مشاركة الرابط';
+
+  @override
+  String get shareOpsecCalloutTitle => 'تنبيه خصوصية عنوان IP في P2P والاحتفاظ';
+
+  @override
+  String get shareOpsecCalloutBody =>
+      'التشفير عديم المعرفة يُخفي محتوى الملفات وأسماءها، لكنه لا يُخفي حزم IP عبر P2P UDP. لإخفاء الهوية استخدم VPN أو Tor وافتح الروابط بتطبيق s3nomi الأصلي.';
+
+  @override
+  String get shareIncludeFilenameTitle =>
+      'تضمين اسم الملف داخل الكبسولة المشفرة';
+
+  @override
+  String get shareIncludeFilenameSubtitle =>
+      'يختم الاسم الأساسي المنقّى فقط داخل الكبسولة المشفرة لدى العميل (ولا يُخزن بنص صريح على البوابة).';
+
+  @override
+  String get shareExpirationLabel => 'انتهاء الصلاحية (مدة العميل + البوابة)';
+
+  @override
+  String get shareTtlNone => 'دون انتهاء';
+
+  @override
+  String get shareTtl1Hour => 'ساعة واحدة';
+
+  @override
+  String get shareTtl24Hours => '24 ساعة';
+
+  @override
+  String get shareTtl7Days => '7 أيام';
+
+  @override
+  String get shareTtl30Days => '30 يوماً';
+
+  @override
+  String get shareMaxOpensLabel => 'الحد الأقصى للفتح';
+
+  @override
+  String get shareMaxOpensUnlimited => 'غير محدود';
+
+  @override
+  String get shareMaxOpensBurnAfterReading => '1 (تدمير بعد القراءة)';
+
+  @override
+  String shareMaxOpensCountValue(int count) {
+    return '$count مرات فتح';
+  }
+
+  @override
+  String get shareMaxOpensCustomLabel => 'حد مخصص للفتح (اختياري)';
+
+  @override
+  String get shareMaxOpensCustomHint =>
+      'اتركه فارغاً لعدد غير محدود أو أدخل مثلاً 10';
+
+  @override
+  String get createShareLinkButton => 'إنشاء رابط مشاركة';
+
+  @override
+  String get creatingShareLinkStatus => 'جارٍ ختم الكبسولة المشفرة…';
+
+  @override
+  String get shareLinkCreatedAnnouncement =>
+      'تم إنشاء رابط مشاركة عديم المعرفة';
+
+  @override
+  String get copyShareLinkButton => 'نسخ الرابط';
+
+  @override
+  String get shareLinkCopiedAnnouncement => 'تم نسخ رابط المشاركة إلى الحافظة';
+
+  @override
+  String get shareRawCiphertextBadge => 'رابط نص مشفر خام';
+
+  @override
+  String get rawCiphertextShareDialogTitle => 'رابط نص مشفر خام';
+
+  @override
+  String rawCiphertextShareDialogBody(String targetName) {
+    return 'يفتقر «$targetName» إلى غلاف خزنة S3N\\x03 (تشفير خارجي مسبق). إنشاء رابط نص مشفر خام يتيح للمستلمين تنزيل البايتات المشفرة مباشرة من Autonomi لفك تشفيرها خارجياً. هل تريد المتابعة؟';
+  }
+
+  @override
+  String get rawCiphertextShareConfirmButton => 'إنشاء رابط مشفر خام';
+
+  @override
+  String get activeShareLinksHeading => 'روابط المشاركة النشطة';
+
+  @override
+  String get noActiveShareLinksText =>
+      'لا توجد روابط مشاركة نشطة لهذا الكائن بعد.';
+
+  @override
+  String shareOpenCountLabel(int opens, String limit) {
+    return 'مرات الفتح: $opens / $limit';
+  }
+
+  @override
+  String get shareAdminDisabledBadge => 'AdminDisabled';
+
+  @override
+  String get revokeShareLinkButton => 'إلغاء الرابط';
+
+  @override
+  String shareLinkRevokedAnnouncement(String shareId) {
+    return 'تم إلغاء رابط المشاركة $shareId';
+  }
+
+  @override
+  String get openSharedLinkCardTitle => 'فتح رابط مشاركة (P2P دون متصفح)';
+
+  @override
+  String get openSharedLinkCardSubtitle =>
+      'ألصق رابط https://.../s/ أو s3nomi://share/ لجلب الكبسولة المختومة وفك ختمها محلياً والبث مباشرة عبر Autonomi QUIC الأصلي (دون JS/WASM أو GetObject).';
+
+  @override
+  String get openSharedLinkButton => 'فتح رابط مشاركة (P2P دون متصفح)';
+
+  @override
+  String get openSharedLinkDialogTitle => 'فتح رابط مشاركة (P2P دون متصفح)';
+
+  @override
+  String get openShareUrlLabel => 'عنوان رابط المشاركة';
+
+  @override
+  String get openShareUrlHint =>
+      'https://gateway.example/s/sh_...#... أو s3nomi://share/sh_...#...';
+
+  @override
+  String get pasteShareUrlButton => 'لصق';
+
+  @override
+  String get openShareOriginLabel =>
+      'أصل البوابة (مطلوب لروابط s3nomi:// العميقة)';
+
+  @override
+  String get openShareOriginHint =>
+      'https://gateway.example (اختياري لروابط https://)';
+
+  @override
+  String get fetchShareCapsuleButton => 'التحقق وفك ختم الرابط';
+
+  @override
+  String get openShareDownloadP2pButton => 'تنزيل عبر Autonomi P2P';
+
+  @override
+  String get openShareSaveAsButton => 'حفظ باسم…';
+
+  @override
+  String get openShareVerifiedV3ModeBadge =>
+      'مفكوك التشفير (مفتاح فرعي S3N\\x03)';
+
+  @override
+  String get openShareRawModeWarningBadge => 'نص مشفر خام (تشفير مسبق خارجي)';
+
+  @override
+  String get openShareBlake3VerifiedBadge => 'تم التحقق من وسم BLAKE3 ETag';
+
+  @override
+  String get openShareHttp451Notice =>
+      'HTTP 451 غير متاح لأسباب قانونية — تم تعطيل هذا الرابط من قبل إدارة البوابة.';
+
+  @override
+  String openShareDownloadedAnnouncement(String savedPath) {
+    return 'تم حفظ الملف المشترك عبر Autonomi P2P في $savedPath';
+  }
+
+  @override
+  String openShareSizeLabel(String size) {
+    return 'الحجم: $size';
+  }
+
+  @override
+  String openShareExpiresLabel(String expires) {
+    return 'ينتهي في: $expires';
+  }
 }

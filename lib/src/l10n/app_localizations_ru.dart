@@ -2064,4 +2064,233 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get errorShareCapsuleInvalid =>
       'Капсула общего доступа S3S\\x01 или ключ ссылки недействительны, повреждены либо не прошли проверку подлинности';
+
+  @override
+  String get allowLinkSharingToggleTitle =>
+      'Разрешить публикацию ссылки (изолированная синхронизация)';
+
+  @override
+  String get allowLinkSharingToggleSubtitle =>
+      'Обходит быстрый пул __batch__ и фиксирует отдельный однообъектный DataMap Autonomi (фиксирует синхронную и изолированную запись).';
+
+  @override
+  String get allowLinkSharingLockedSyncBadge =>
+      'Зафиксировано: синхронно + изолированно';
+
+  @override
+  String get allowLinkSharingEnabledAnnouncement =>
+      'Публикация ссылки включена: загрузка зафиксирована в синхронном изолированном режиме';
+
+  @override
+  String get allowLinkSharingDisabledAnnouncement =>
+      'Публикация ссылки выключена: используется стандартный приватный режим';
+
+  @override
+  String get uploadShareOptionsMenuTitle => 'Загрузить с параметрами ссылки…';
+
+  @override
+  String get uploadShareOptionsMenuSubtitle =>
+      'Выберите файлы или папку и при необходимости включите изолированную публикацию ссылки';
+
+  @override
+  String get uploadShareOptionsDialogTitle => 'Параметры загрузки и ссылки';
+
+  @override
+  String get uploadShareOptionsFilesButton => 'Выбрать файлы';
+
+  @override
+  String get uploadShareOptionsFolderButton => 'Выбрать папку';
+
+  @override
+  String get shareLinkMenu => 'Поделиться ссылкой';
+
+  @override
+  String get shareLinkButton => 'Поделиться ссылкой';
+
+  @override
+  String shareLinkDialogTitle(String key) {
+    return 'Поделиться ссылкой: $key';
+  }
+
+  @override
+  String get closeShareDialogSemantic => 'Закрыть диалог ссылки';
+
+  @override
+  String get shareOpsecCalloutTitle =>
+      'Уведомление о конфиденциальности IP в P2P';
+
+  @override
+  String get shareOpsecCalloutBody =>
+      'Шифрование с нулевым разглашением скрывает содержимое и имена файлов, но НЕ IP-пакеты P2P UDP. Для анонимности IP используйте VPN или Tor и открывайте ссылки в нативном приложении s3nomi.';
+
+  @override
+  String get shareIncludeFilenameTitle =>
+      'Включить имя файла в зашифрованную капсулу';
+
+  @override
+  String get shareIncludeFilenameSubtitle =>
+      'Запечатывает только очищенное базовое имя файла внутри клиентской зашифрованной капсулы (никогда в открытом виде на шлюзе).';
+
+  @override
+  String get shareExpirationLabel => 'Срок действия (TTL клиента и шлюза)';
+
+  @override
+  String get shareTtlNone => 'Без срока';
+
+  @override
+  String get shareTtl1Hour => '1 час';
+
+  @override
+  String get shareTtl24Hours => '24 часа';
+
+  @override
+  String get shareTtl7Days => '7 дней';
+
+  @override
+  String get shareTtl30Days => '30 дней';
+
+  @override
+  String get shareMaxOpensLabel => 'Максимум открытий';
+
+  @override
+  String get shareMaxOpensUnlimited => 'Без ограничений';
+
+  @override
+  String get shareMaxOpensBurnAfterReading => '1 (удалить после прочтения)';
+
+  @override
+  String shareMaxOpensCountValue(int count) {
+    return '$count открытий';
+  }
+
+  @override
+  String get shareMaxOpensCustomLabel => 'Своё число открытий (необязательно)';
+
+  @override
+  String get shareMaxOpensCustomHint =>
+      'Оставьте пустым или введите, например, 10';
+
+  @override
+  String get createShareLinkButton => 'Создать ссылку';
+
+  @override
+  String get creatingShareLinkStatus => 'Шифрование и упаковка капсулы…';
+
+  @override
+  String get shareLinkCreatedAnnouncement =>
+      'Создана ссылка общего доступа с нулевым разглашением';
+
+  @override
+  String get copyShareLinkButton => 'Копировать ссылку';
+
+  @override
+  String get shareLinkCopiedAnnouncement => 'Ссылка скопирована в буфер обмена';
+
+  @override
+  String get shareRawCiphertextBadge => 'Ссылка на исходный шифротекст';
+
+  @override
+  String get rawCiphertextShareDialogTitle => 'Ссылка на исходный шифротекст';
+
+  @override
+  String rawCiphertextShareDialogBody(String targetName) {
+    return 'В «$targetName» отсутствует конверт S3N\\x03 Vault (внешнее предварительное шифрование). Создание ссылки на исходный шифротекст позволит получателям загрузить зашифрованные байты напрямую из Autonomi для внешней расшифровки. Продолжить?';
+  }
+
+  @override
+  String get rawCiphertextShareConfirmButton => 'Создать ссылку на шифротекст';
+
+  @override
+  String get activeShareLinksHeading => 'Активные ссылки';
+
+  @override
+  String get noActiveShareLinksText =>
+      'Для этого объекта ещё нет активных ссылок.';
+
+  @override
+  String shareOpenCountLabel(int opens, String limit) {
+    return 'Открытий: $opens / $limit';
+  }
+
+  @override
+  String get shareAdminDisabledBadge => 'AdminDisabled';
+
+  @override
+  String get revokeShareLinkButton => 'Отозвать ссылку';
+
+  @override
+  String shareLinkRevokedAnnouncement(String shareId) {
+    return 'Ссылка $shareId отозвана';
+  }
+
+  @override
+  String get openSharedLinkCardTitle =>
+      'Открыть общую ссылку (P2P без браузера)';
+
+  @override
+  String get openSharedLinkCardSubtitle =>
+      'Вставьте ссылку https://.../s/ или s3nomi://share/, чтобы получить капсулу, расшифровать её локально и скачать напрямую по нативному Autonomi QUIC (без JS/WASM и GetObject).';
+
+  @override
+  String get openSharedLinkButton => 'Открыть общую ссылку (P2P без браузера)';
+
+  @override
+  String get openSharedLinkDialogTitle =>
+      'Открыть общую ссылку (P2P без браузера)';
+
+  @override
+  String get openShareUrlLabel => 'URL общей ссылки';
+
+  @override
+  String get openShareUrlHint =>
+      'https://gateway.example/s/sh_...#... или s3nomi://share/sh_...#...';
+
+  @override
+  String get pasteShareUrlButton => 'Вставить';
+
+  @override
+  String get openShareOriginLabel =>
+      'Источник шлюза (нужен для диплинков s3nomi://)';
+
+  @override
+  String get openShareOriginHint =>
+      'https://gateway.example (необязательно для https://)';
+
+  @override
+  String get fetchShareCapsuleButton => 'Проверить и открыть капсулу';
+
+  @override
+  String get openShareDownloadP2pButton => 'Скачать через Autonomi P2P';
+
+  @override
+  String get openShareSaveAsButton => 'Сохранить как…';
+
+  @override
+  String get openShareVerifiedV3ModeBadge => 'Расшифровано (подключ S3N\\x03)';
+
+  @override
+  String get openShareRawModeWarningBadge =>
+      'Исходный шифротекст (внешнее шифрование)';
+
+  @override
+  String get openShareBlake3VerifiedBadge => 'BLAKE3 ETag проверен';
+
+  @override
+  String get openShareHttp451Notice =>
+      'HTTP 451 Недоступно по юридическим причинам — ссылка отключена администрацией шлюза.';
+
+  @override
+  String openShareDownloadedAnnouncement(String savedPath) {
+    return 'Общий файл сохранён через Autonomi P2P в $savedPath';
+  }
+
+  @override
+  String openShareSizeLabel(String size) {
+    return 'Размер: $size';
+  }
+
+  @override
+  String openShareExpiresLabel(String expires) {
+    return 'Истекает: $expires';
+  }
 }

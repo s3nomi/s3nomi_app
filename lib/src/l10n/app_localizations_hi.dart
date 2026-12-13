@@ -2054,4 +2054,233 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get errorShareCapsuleInvalid =>
       'अमान्य, क्षतिग्रस्त या अप्रमाणित S3S\\x01 साझा कैप्सूल अथवा लिंक कुंजी';
+
+  @override
+  String get allowLinkSharingToggleTitle =>
+      'लिंक साझाकरण की अनुमति दें (स्टैंडअलोन सिंक कमिट)';
+
+  @override
+  String get allowLinkSharingToggleSubtitle =>
+      'तेज़ __batch__ पूलिंग को बायपास करता है और एक समर्पित 1-ऑब्जेक्ट Autonomi DataMap कमिट करता है (सिंक + स्टैंडअलोन कमिट लॉक)।';
+
+  @override
+  String get allowLinkSharingLockedSyncBadge =>
+      'लॉक्ड: सिंक्रोनस + स्टैंडअलोन कमिट';
+
+  @override
+  String get allowLinkSharingEnabledAnnouncement =>
+      'लिंक साझाकरण सक्षम: अपलोड सिंक्रोनस स्टैंडअलोन कमिट पर लॉक हो गया';
+
+  @override
+  String get allowLinkSharingDisabledAnnouncement =>
+      'लिंक साझाकरण अक्षम: अपलोड मानक निजी वॉल्ट मोड का उपयोग करता है';
+
+  @override
+  String get uploadShareOptionsMenuTitle =>
+      'लिंक-साझाकरण विकल्पों के साथ अपलोड करें…';
+
+  @override
+  String get uploadShareOptionsMenuSubtitle =>
+      'फ़ाइलें या फ़ोल्डर चुनें और वैकल्पिक रूप से स्टैंडअलोन लिंक साझाकरण सक्षम करें';
+
+  @override
+  String get uploadShareOptionsDialogTitle => 'अपलोड और लिंक-साझाकरण विकल्प';
+
+  @override
+  String get uploadShareOptionsFilesButton => 'फ़ाइलें चुनें';
+
+  @override
+  String get uploadShareOptionsFolderButton => 'फ़ोल्डर चुनें';
+
+  @override
+  String get shareLinkMenu => 'लिंक साझा करें';
+
+  @override
+  String get shareLinkButton => 'लिंक साझा करें';
+
+  @override
+  String shareLinkDialogTitle(String key) {
+    return 'लिंक साझा करें: $key';
+  }
+
+  @override
+  String get closeShareDialogSemantic => 'लिंक साझा संवाद बंद करें';
+
+  @override
+  String get shareOpsecCalloutTitle => 'P2P IP गोपनीयता और स्थायित्व सूचना';
+
+  @override
+  String get shareOpsecCalloutBody =>
+      'शून्य-ज्ञान एन्क्रिप्शन फ़ाइल सामग्री और नाम छिपाता है, P2P UDP IP पैकेट नहीं। IP गुमनामी के लिए VPN या Tor उपयोग करें और मूल s3nomi ऐप से लिंक खोलें।';
+
+  @override
+  String get shareIncludeFilenameTitle =>
+      'एन्क्रिप्टेड कैप्सूल में फ़ाइल नाम शामिल करें';
+
+  @override
+  String get shareIncludeFilenameSubtitle =>
+      'केवल साफ़ किए गए मूल नाम को क्लाइंट-एन्क्रिप्टेड कैप्सूल के भीतर सील करता है (गेटवे पर कभी सादे पाठ में नहीं)।';
+
+  @override
+  String get shareExpirationLabel => 'समाप्ति (क्लाइंट + गेटवे TTL)';
+
+  @override
+  String get shareTtlNone => 'कोई समाप्ति नहीं';
+
+  @override
+  String get shareTtl1Hour => '1 घंटा';
+
+  @override
+  String get shareTtl24Hours => '24 घंटे';
+
+  @override
+  String get shareTtl7Days => '7 दिन';
+
+  @override
+  String get shareTtl30Days => '30 दिन';
+
+  @override
+  String get shareMaxOpensLabel => 'अधिकतम बार खोलें';
+
+  @override
+  String get shareMaxOpensUnlimited => 'असीमित';
+
+  @override
+  String get shareMaxOpensBurnAfterReading => '1 (पढ़ने के बाद नष्ट)';
+
+  @override
+  String shareMaxOpensCountValue(int count) {
+    return '$count बार';
+  }
+
+  @override
+  String get shareMaxOpensCustomLabel => 'कस्टम अधिकतम सीमा (वैकल्पिक)';
+
+  @override
+  String get shareMaxOpensCustomHint =>
+      'असीमित के लिए खाली छोड़ें या जैसे 10 दर्ज करें';
+
+  @override
+  String get createShareLinkButton => 'साझा लिंक बनाएँ';
+
+  @override
+  String get creatingShareLinkStatus => 'एन्क्रिप्टेड कैप्सूल सील हो रहा है…';
+
+  @override
+  String get shareLinkCreatedAnnouncement => 'शून्य-ज्ञान साझा लिंक बनाया गया';
+
+  @override
+  String get copyShareLinkButton => 'लिंक कॉपी करें';
+
+  @override
+  String get shareLinkCopiedAnnouncement =>
+      'साझा लिंक क्लिपबोर्ड पर कॉपी किया गया';
+
+  @override
+  String get shareRawCiphertextBadge => 'कच्चा साइफ़रटेक्स्ट साझा लिंक';
+
+  @override
+  String get rawCiphertextShareDialogTitle => 'कच्चा साइफ़रटेक्स्ट साझा लिंक';
+
+  @override
+  String rawCiphertextShareDialogBody(String targetName) {
+    return '\"$targetName\" में S3N\\x03 वॉल्ट आवरण नहीं है (बाहरी पूर्व-एन्क्रिप्शन)। कच्चा साइफ़रटेक्स्ट साझा लिंक बनाने से प्राप्तकर्ता बाहरी डिक्रिप्शन के लिए सीधे Autonomi से कच्चे एन्क्रिप्टेड बाइट्स डाउनलोड कर सकते हैं। जारी रखें?';
+  }
+
+  @override
+  String get rawCiphertextShareConfirmButton =>
+      'कच्चा साइफ़रटेक्स्ट लिंक बनाएँ';
+
+  @override
+  String get activeShareLinksHeading => 'सक्रिय साझा लिंक';
+
+  @override
+  String get noActiveShareLinksText =>
+      'इस ऑब्जेक्ट के लिए अभी कोई सक्रिय साझा लिंक नहीं है।';
+
+  @override
+  String shareOpenCountLabel(int opens, String limit) {
+    return 'खोला गया: $opens / $limit';
+  }
+
+  @override
+  String get shareAdminDisabledBadge => 'AdminDisabled';
+
+  @override
+  String get revokeShareLinkButton => 'लिंक रद्द करें';
+
+  @override
+  String shareLinkRevokedAnnouncement(String shareId) {
+    return 'साझा लिंक $shareId रद्द किया गया';
+  }
+
+  @override
+  String get openSharedLinkCardTitle => 'साझा लिंक खोलें (शून्य-ब्राउज़र P2P)';
+
+  @override
+  String get openSharedLinkCardSubtitle =>
+      'सीलबंद कैप्सूल प्राप्त करने, स्थानीय रूप से अनसील करने और सीधे मूल Autonomi QUIC से स्ट्रीम करने के लिए https://.../s/ या s3nomi://share/ लिंक पेस्ट करें (कोई ब्राउज़र JS/WASM या गेटवे GetObject नहीं)।';
+
+  @override
+  String get openSharedLinkButton => 'साझा लिंक खोलें (शून्य-ब्राउज़र P2P)';
+
+  @override
+  String get openSharedLinkDialogTitle =>
+      'साझा लिंक खोलें (शून्य-ब्राउज़र P2P)';
+
+  @override
+  String get openShareUrlLabel => 'साझा लिंक URL';
+
+  @override
+  String get openShareUrlHint =>
+      'https://gateway.example/s/sh_...#... या s3nomi://share/sh_...#...';
+
+  @override
+  String get pasteShareUrlButton => 'पेस्ट करें';
+
+  @override
+  String get openShareOriginLabel =>
+      'गेटवे मूल URL (s3nomi:// डीप लिंक के लिए आवश्यक)';
+
+  @override
+  String get openShareOriginHint =>
+      'https://gateway.example (https:// लिंक के लिए वैकल्पिक)';
+
+  @override
+  String get fetchShareCapsuleButton => 'लिंक सत्यापित व अनसील करें';
+
+  @override
+  String get openShareDownloadP2pButton => 'Autonomi P2P से डाउनलोड करें';
+
+  @override
+  String get openShareSaveAsButton => 'इस रूप में सहेजें…';
+
+  @override
+  String get openShareVerifiedV3ModeBadge => 'डिक्रिप्टेड (S3N\\x03 उप-कुंजी)';
+
+  @override
+  String get openShareRawModeWarningBadge =>
+      'कच्चा साइफ़रटेक्स्ट (बाहरी पूर्व-एन्क्रिप्टेड)';
+
+  @override
+  String get openShareBlake3VerifiedBadge => 'BLAKE3 ETag सत्यापित';
+
+  @override
+  String get openShareHttp451Notice =>
+      'HTTP 451 कानूनी कारणों से अनुपलब्ध — यह साझा लिंक गेटवे प्रशासन द्वारा अक्षम कर दिया गया है।';
+
+  @override
+  String openShareDownloadedAnnouncement(String savedPath) {
+    return 'साझा फ़ाइल Autonomi P2P द्वारा $savedPath में सहेजी गई';
+  }
+
+  @override
+  String openShareSizeLabel(String size) {
+    return 'आकार: $size';
+  }
+
+  @override
+  String openShareExpiresLabel(String expires) {
+    return 'समाप्ति: $expires';
+  }
 }

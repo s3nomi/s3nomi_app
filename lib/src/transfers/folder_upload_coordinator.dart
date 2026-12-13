@@ -47,6 +47,7 @@ class FolderUploadExecutionContext {
   final String bucket, cleanPrefix, rootFolderKey;
   final int bucketGen, maxUploadWorkers;
   final bool fastMode;
+  final bool allowLinkSharing;
   final Map<String, UploadingFolderItem> folderItemMap;
 
   const FolderUploadExecutionContext({
@@ -57,6 +58,7 @@ class FolderUploadExecutionContext {
     required this.cleanPrefix,
     required this.rootFolderKey,
     required this.fastMode,
+    this.allowLinkSharing = false,
     required this.maxUploadWorkers,
     required this.folderItemMap,
   });
@@ -702,9 +704,10 @@ class PosixIsolateUploadSource implements UploadFolderSource {
 
     try {
       bool isolateRan = false;
-      final poolRunner =
-          customPoolRunner ??
-          (!isFlutterTestEnvironment() ? runDirectoryUploadIsolatePool : null);
+      final poolRunner = ctx.allowLinkSharing
+          ? null
+          : (customPoolRunner ??
+              (!isFlutterTestEnvironment() ? runDirectoryUploadIsolatePool : null));
       if (poolRunner != null) {
         Uint8List? derivedKey;
         if (ctx.session.hasVaultKey()) {
@@ -756,7 +759,8 @@ class PosixIsolateUploadSource implements UploadFolderSource {
           uploadSingleFile: (_, key, path) => singleFileService.uploadFile(
             key,
             path,
-            isSync: !ctx.fastMode,
+            isSync: ctx.allowLinkSharing ? true : !ctx.fastMode,
+            allowLinkSharing: ctx.allowLinkSharing,
             bucket: ctx.bucket,
           ),
         );
@@ -865,7 +869,8 @@ class AndroidSafTreeUploadSource implements UploadFolderSource {
           uri: e.uri,
           key: key,
           reportedSizeBytes: e.sizeBytes,
-          isSync: !ctx.fastMode,
+          isSync: ctx.allowLinkSharing || !ctx.fastMode,
+          standalone: ctx.allowLinkSharing,
           bucket: ctx.bucket,
           shouldAbort: shouldAbort,
         ),
@@ -920,15 +925,26 @@ class WebSliceTreeUploadSource implements UploadFolderSource {
     ctx: ctx,
     relPathOf: (e) => e.relPath,
     sizeBytesOf: (e) => e.sizeBytes,
-    uploadEntry: (session, e, key, shouldAbort) => streamUploader(
-      session: session,
-      getLength: e.getLength,
-      openRead: e.openRead,
-      key: key,
-      isSync: !ctx.fastMode,
-      bucket: ctx.bucket,
-      shouldAbort: shouldAbort,
-    ),
+    uploadEntry: (session, e, key, shouldAbort) => ctx.allowLinkSharing
+        ? streamUploadSlicesWithOptions(
+            session: session,
+            getLength: e.getLength,
+            openRead: e.openRead,
+            key: key,
+            isSync: true,
+            standalone: true,
+            bucket: ctx.bucket,
+            shouldAbort: shouldAbort,
+          )
+        : streamUploader(
+            session: session,
+            getLength: e.getLength,
+            openRead: e.openRead,
+            key: key,
+            isSync: !ctx.fastMode,
+            bucket: ctx.bucket,
+            shouldAbort: shouldAbort,
+          ),
   );
 }
 
@@ -1088,6 +1104,7 @@ class FolderUploadCoordinator {
     bool syncGatewayOnComplete = true,
     bool emitCompletionSnackbars = false,
     bool showPartialWarningWhenSilent = false,
+    bool allowLinkSharing = false,
     int? maxWorkersOverride,
   }) async {
     if (!source.checkPreconditions()) return (uploadedCount: 0, errorCount: 0);
@@ -1256,6 +1273,7 @@ class FolderUploadCoordinator {
               cleanPrefix: cleanPrefix,
               rootFolderKey: rootFolderKey,
               fastMode: fastMode,
+              allowLinkSharing: allowLinkSharing,
               maxUploadWorkers: maxWorkersOverride ?? host.maxWorkers,
               folderItemMap: folderItemMap,
             ),
@@ -1345,6 +1363,7 @@ class FolderUploadCoordinator {
 
   Future<void> pickAndUploadFolder({
     required BuildContext context,
+    bool allowLinkSharing = false,
     Future<String?> Function()? onPickDirectory,
     DirectoryUploadPoolRunner? directoryUploadPoolRunner,
   }) async {
@@ -1371,6 +1390,7 @@ class FolderUploadCoordinator {
           prefix: initialPrefix,
           syncGatewayOnComplete: true,
           emitCompletionSnackbars: true,
+          allowLinkSharing: allowLinkSharing,
           maxWorkersOverride: 4,
         );
         return;
@@ -1390,6 +1410,7 @@ class FolderUploadCoordinator {
           prefix: initialPrefix,
           syncGatewayOnComplete: true,
           emitCompletionSnackbars: true,
+          allowLinkSharing: allowLinkSharing,
         );
         return;
       }
@@ -1427,6 +1448,7 @@ class FolderUploadCoordinator {
         prefix: initialPrefix,
         syncGatewayOnComplete: false,
         showPartialWarningWhenSilent: true,
+        allowLinkSharing: allowLinkSharing,
       );
       if (context.mounted &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {

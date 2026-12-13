@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -30,6 +31,97 @@ typedef SingleObjectDownloadSaver = Future<String?> Function({
   required String leafName,
   required String bucket,
 });
+
+/// Streams Web file slices through Rust's chunked `beginStreamingUploadWithOptions`
+/// API so share-enabled uploads can force `isSync: true` and `standalone: true` (`35.3`).
+Future<ObjectMetadata> streamUploadSlicesWithOptions({
+  required S3NomiSession session,
+  required Future<int> Function() getLength,
+  required Stream<List<int>> Function([int? start, int? end]) openRead,
+  required String key,
+  required bool isSync,
+  required bool standalone,
+  String? bucket,
+  bool Function()? shouldAbort,
+}) async {
+  final totalLen = await getLength();
+  final upload = await session.beginStreamingUploadWithOptions(
+    key: key,
+    totalPlaintextBytes: BigInt.from(totalLen),
+    isSync: isSync,
+    standalone: standalone,
+    bucket: bucket,
+  );
+  bool finalized = false;
+  try {
+    try {
+      if (totalLen == 0) {
+        final meta = await session.uploadStreamingChunk(
+          upload: upload,
+          plaintextChunk: Uint8List(0),
+          isFinal: true,
+        );
+        finalized = true;
+        if (meta == null) {
+          throw StateError('Empty streaming upload did not return metadata');
+        }
+        return meta;
+      }
+
+      int offset = 0;
+      while (offset < totalLen) {
+        if (shouldAbort != null && shouldAbort()) {
+          await session.abortStreamingUpload(upload: upload);
+          finalized = true;
+          throw const TransferCancelledException();
+        }
+        final end = (offset + kWebStreamChunkBytes) < totalLen
+            ? (offset + kWebStreamChunkBytes)
+            : totalLen;
+        final isFinal = end >= totalLen;
+
+        final builder = BytesBuilder(copy: false);
+        await for (final sub in openRead(offset, end)) {
+          builder.add(sub);
+        }
+        final chunkBytes = builder.takeBytes();
+        try {
+          final meta = await session.uploadStreamingChunk(
+            upload: upload,
+            plaintextChunk: chunkBytes,
+            isFinal: isFinal,
+          );
+          if (isFinal) {
+            finalized = true;
+            if (meta == null) {
+              throw StateError(
+                'Final streaming upload chunk returned null metadata',
+              );
+            }
+            return meta;
+          }
+        } finally {
+          chunkBytes.fillRange(0, chunkBytes.length, 0);
+        }
+        offset = end;
+      }
+      throw StateError(
+        'Streaming upload exited unexpectedly before final chunk',
+      );
+    } catch (_) {
+      if (!finalized) {
+        try {
+          await session.abortStreamingUpload(upload: upload);
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  } finally {
+    if (!upload.isDisposed) {
+      upload.dispose();
+    }
+  }
+}
 
 typedef ModeSingleObjectDownloadSaver = Future<String?> Function({
   required S3NomiSession session,
@@ -143,12 +235,22 @@ class SingleFileTransferService {
     String targetKey,
     Uint8List rawBytes, {
     bool? isSync,
+    bool allowLinkSharing = false,
     String? bucket,
   }) {
     validateObjectKey(key: targetKey);
     final session = host.session;
-    return controller.runWithBackgroundKeepalive(
-      () => isSync != null
+    return controller.runWithBackgroundKeepalive(() {
+      if (allowLinkSharing) {
+        return session.uploadObjectWithOptions(
+          key: targetKey,
+          rawBytes: rawBytes,
+          isSync: true,
+          standalone: true,
+          bucket: bucket,
+        );
+      }
+      return isSync != null
           ? session.uploadObjectMode(
               key: targetKey,
               rawBytes: rawBytes,
@@ -159,15 +261,15 @@ class SingleFileTransferService {
               key: targetKey,
               rawBytes: rawBytes,
               bucket: bucket,
-            ),
-      reason: 'upload_bytes',
-    );
+            );
+    }, reason: 'upload_bytes');
   }
 
   Future<ObjectMetadata> uploadFile(
     String targetKey,
     String filePath, {
     bool? isSync,
+    bool allowLinkSharing = false,
     String? bucket,
   }) async {
     validateObjectKey(key: targetKey);
@@ -178,6 +280,7 @@ class SingleFileTransferService {
           targetKey,
           rawBytes,
           isSync: isSync,
+          allowLinkSharing: allowLinkSharing,
           bucket: bucket,
         );
       } finally {
@@ -185,8 +288,17 @@ class SingleFileTransferService {
       }
     }
     final session = host.session;
-    return controller.runWithBackgroundKeepalive(
-      () => isSync != null
+    return controller.runWithBackgroundKeepalive(() {
+      if (allowLinkSharing) {
+        return session.uploadFileFromPathWithOptions(
+          key: targetKey,
+          filePath: filePath,
+          isSync: true,
+          standalone: true,
+          bucket: bucket,
+        );
+      }
+      return isSync != null
           ? session.uploadFileFromPathMode(
               key: targetKey,
               filePath: filePath,
@@ -197,9 +309,8 @@ class SingleFileTransferService {
               key: targetKey,
               filePath: filePath,
               bucket: bucket,
-            ),
-      reason: 'upload_file',
-    );
+            );
+    }, reason: 'upload_file');
   }
 
   void _finishPickedFilesFeedback(
@@ -239,6 +350,7 @@ class SingleFileTransferService {
 
   Future<void> pickAndUploadFiles(
     BuildContext context, {
+    bool allowLinkSharing = false,
     Future<List<PickedLocalFileEntry>> Function()? pickNativeFilesOverride,
     Future<void> Function(Iterable<String?> paths) wipeAndroidFiles =
         AndroidSafBridge.wipeAndClearAndroidPickedFiles,
@@ -282,18 +394,40 @@ class SingleFileTransferService {
                   !host.isSameBucketSession(initialBucket, initialBucketGen)) {
                 break;
               }
-              await streamUploadSlicesOnWeb(
-                session: session,
-                getLength: file.getLength,
-                openRead: file.openRead,
-                key: '$initialPrefix${file.relPath}',
-                isSync: !host.fastMode,
-                bucket: initialBucket,
-                shouldAbort: () =>
-                    cancelled ||
-                    !host.isMounted() ||
-                    !host.isSameBucketSession(initialBucket, initialBucketGen),
-              );
+              if (allowLinkSharing) {
+                await streamUploadSlicesWithOptions(
+                  session: session,
+                  getLength: file.getLength,
+                  openRead: file.openRead,
+                  key: '$initialPrefix${file.relPath}',
+                  isSync: true,
+                  standalone: true,
+                  bucket: initialBucket,
+                  shouldAbort: () =>
+                      cancelled ||
+                      !host.isMounted() ||
+                      !host.isSameBucketSession(
+                        initialBucket,
+                        initialBucketGen,
+                      ),
+                );
+              } else {
+                await streamUploadSlicesOnWeb(
+                  session: session,
+                  getLength: file.getLength,
+                  openRead: file.openRead,
+                  key: '$initialPrefix${file.relPath}',
+                  isSync: !host.fastMode,
+                  bucket: initialBucket,
+                  shouldAbort: () =>
+                      cancelled ||
+                      !host.isMounted() ||
+                      !host.isSameBucketSession(
+                        initialBucket,
+                        initialBucketGen,
+                      ),
+                );
+              }
               if (cancelled ||
                   !host.isMounted() ||
                   !host.isSameBucketSession(initialBucket, initialBucketGen)) {
@@ -334,7 +468,8 @@ class SingleFileTransferService {
                   await uploadFile(
                     targetKey,
                     filePath,
-                    isSync: !host.fastMode,
+                    isSync: allowLinkSharing ? true : !host.fastMode,
+                    allowLinkSharing: allowLinkSharing,
                     bucket: initialBucket,
                   );
                 } else {
@@ -351,7 +486,8 @@ class SingleFileTransferService {
                     await uploadBytes(
                       targetKey,
                       bytes,
-                      isSync: !host.fastMode,
+                      isSync: allowLinkSharing ? true : !host.fastMode,
+                      allowLinkSharing: allowLinkSharing,
                       bucket: initialBucket,
                     );
                   } finally {

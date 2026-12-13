@@ -2049,4 +2049,230 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorShareCapsuleInvalid =>
       'Invalid, corrupted, or unauthenticated S3S\\x01 share capsule or link key';
+
+  @override
+  String get allowLinkSharingToggleTitle =>
+      'Allow Link Sharing (Standalone Sync Commit)';
+
+  @override
+  String get allowLinkSharingToggleSubtitle =>
+      'Bypasses fast __batch__ pooling and commits a dedicated 1-object Autonomi DataMap (locks sync + standalone commit).';
+
+  @override
+  String get allowLinkSharingLockedSyncBadge =>
+      'Locked: Synchronous + Standalone Commit';
+
+  @override
+  String get allowLinkSharingEnabledAnnouncement =>
+      'Allow Link Sharing enabled: upload locked to synchronous standalone commit';
+
+  @override
+  String get allowLinkSharingDisabledAnnouncement =>
+      'Allow Link Sharing disabled: upload uses standard private vault mode';
+
+  @override
+  String get uploadShareOptionsMenuTitle => 'Upload with Link-Sharing Options…';
+
+  @override
+  String get uploadShareOptionsMenuSubtitle =>
+      'Choose files or a folder and optionally enable standalone link sharing';
+
+  @override
+  String get uploadShareOptionsDialogTitle => 'Upload & Link-Sharing Options';
+
+  @override
+  String get uploadShareOptionsFilesButton => 'Select Files';
+
+  @override
+  String get uploadShareOptionsFolderButton => 'Select Folder';
+
+  @override
+  String get shareLinkMenu => 'Share Link';
+
+  @override
+  String get shareLinkButton => 'Share Link';
+
+  @override
+  String shareLinkDialogTitle(String key) {
+    return 'Share Link: $key';
+  }
+
+  @override
+  String get closeShareDialogSemantic => 'Close share link dialog';
+
+  @override
+  String get shareOpsecCalloutTitle => 'P2P IP Privacy & Persistence Notice';
+
+  @override
+  String get shareOpsecCalloutBody =>
+      'Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app.';
+
+  @override
+  String get shareIncludeFilenameTitle =>
+      'Include filename in encrypted capsule';
+
+  @override
+  String get shareIncludeFilenameSubtitle =>
+      'Seals only the sanitized basename inside the client-encrypted capsule (never stored in cleartext on the gateway).';
+
+  @override
+  String get shareExpirationLabel => 'Expiration (Client + Gateway TTL)';
+
+  @override
+  String get shareTtlNone => 'No expiry';
+
+  @override
+  String get shareTtl1Hour => '1 hour';
+
+  @override
+  String get shareTtl24Hours => '24 hours';
+
+  @override
+  String get shareTtl7Days => '7 days';
+
+  @override
+  String get shareTtl30Days => '30 days';
+
+  @override
+  String get shareMaxOpensLabel => 'Maximum Opens';
+
+  @override
+  String get shareMaxOpensUnlimited => 'Unlimited';
+
+  @override
+  String get shareMaxOpensBurnAfterReading => '1 (Burn after reading)';
+
+  @override
+  String shareMaxOpensCountValue(int count) {
+    return '$count opens';
+  }
+
+  @override
+  String get shareMaxOpensCustomLabel => 'Custom max opens (optional)';
+
+  @override
+  String get shareMaxOpensCustomHint =>
+      'Leave blank for unlimited or enter e.g. 10';
+
+  @override
+  String get createShareLinkButton => 'Create Share Link';
+
+  @override
+  String get creatingShareLinkStatus => 'Minting encrypted capsule…';
+
+  @override
+  String get shareLinkCreatedAnnouncement =>
+      'Zero-knowledge share link created';
+
+  @override
+  String get copyShareLinkButton => 'Copy Link';
+
+  @override
+  String get shareLinkCopiedAnnouncement => 'Share link copied to clipboard';
+
+  @override
+  String get shareRawCiphertextBadge => 'Raw Ciphertext Share Link';
+
+  @override
+  String get rawCiphertextShareDialogTitle => 'Raw Ciphertext Share Link';
+
+  @override
+  String rawCiphertextShareDialogBody(String targetName) {
+    return '\"$targetName\" lacks an S3N\\x03 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?';
+  }
+
+  @override
+  String get rawCiphertextShareConfirmButton => 'Create Raw Ciphertext Link';
+
+  @override
+  String get activeShareLinksHeading => 'Active Share Links';
+
+  @override
+  String get noActiveShareLinksText =>
+      'No active share links for this object yet.';
+
+  @override
+  String shareOpenCountLabel(int opens, String limit) {
+    return 'Opens: $opens / $limit';
+  }
+
+  @override
+  String get shareAdminDisabledBadge => 'AdminDisabled';
+
+  @override
+  String get revokeShareLinkButton => 'Revoke Link';
+
+  @override
+  String shareLinkRevokedAnnouncement(String shareId) {
+    return 'Revoked share link $shareId';
+  }
+
+  @override
+  String get openSharedLinkCardTitle => 'Open Shared Link (Zero-Browser P2P)';
+
+  @override
+  String get openSharedLinkCardSubtitle =>
+      'Paste an https://.../s/ or s3nomi://share/ link to fetch the sealed capsule, unseal locally, and stream directly via native Autonomi QUIC (no browser JS/WASM or gateway GetObject).';
+
+  @override
+  String get openSharedLinkButton => 'Open Shared Link (Zero-Browser P2P)';
+
+  @override
+  String get openSharedLinkDialogTitle => 'Open Shared Link (Zero-Browser P2P)';
+
+  @override
+  String get openShareUrlLabel => 'Share Link URL';
+
+  @override
+  String get openShareUrlHint =>
+      'https://gateway.example/s/sh_...#... or s3nomi://share/sh_...#...';
+
+  @override
+  String get pasteShareUrlButton => 'Paste';
+
+  @override
+  String get openShareOriginLabel =>
+      'Gateway Origin URL (required for s3nomi:// deep links)';
+
+  @override
+  String get openShareOriginHint =>
+      'https://gateway.example (optional for https:// links)';
+
+  @override
+  String get fetchShareCapsuleButton => 'Verify & Unseal Link';
+
+  @override
+  String get openShareDownloadP2pButton => 'Download via Autonomi P2P';
+
+  @override
+  String get openShareSaveAsButton => 'Save As…';
+
+  @override
+  String get openShareVerifiedV3ModeBadge => 'Decrypted (S3N\\x03 Subkey)';
+
+  @override
+  String get openShareRawModeWarningBadge =>
+      'Raw Ciphertext (External Pre-Encrypted)';
+
+  @override
+  String get openShareBlake3VerifiedBadge => 'BLAKE3 ETag Verified';
+
+  @override
+  String get openShareHttp451Notice =>
+      'HTTP 451 Unavailable For Legal Reasons — this share link was disabled by gateway administration.';
+
+  @override
+  String openShareDownloadedAnnouncement(String savedPath) {
+    return 'Saved shared file via Autonomi P2P to $savedPath';
+  }
+
+  @override
+  String openShareSizeLabel(String size) {
+    return 'Size: $size';
+  }
+
+  @override
+  String openShareExpiresLabel(String expires) {
+    return 'Expires: $expires';
+  }
 }

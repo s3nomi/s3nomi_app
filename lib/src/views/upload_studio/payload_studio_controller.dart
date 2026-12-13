@@ -185,6 +185,7 @@ class PayloadStudioController extends ChangeNotifier {
   bool _isPickingFile = false;
   bool _isPreparingCrypto = false;
   bool _isUploading = false;
+  bool _allowLinkSharing = false;
   S3NomiSession? _uploadingSession;
   String? _uploadingBucket;
   String? _uploadingGroupId;
@@ -303,7 +304,14 @@ class PayloadStudioController extends ChangeNotifier {
   bool get isBusy => _isUploading || _isPreparingCrypto || _isPickingFile;
   String? get blake3Hash => _blake3Hash;
   String? get sliceInfo => _sliceInfo;
+  bool get allowLinkSharing => _allowLinkSharing;
   bool get hasPayload => _payload != null && !_payload!.isDisposed;
+
+  void setAllowLinkSharing(bool enabled) {
+    if (_isDisposed || _allowLinkSharing == enabled) return;
+    _allowLinkSharing = enabled;
+    notifyListeners();
+  }
 
   @visibleForTesting
   S3NomiPayload? get debugPayload => _payload;
@@ -1037,11 +1045,19 @@ class PayloadStudioController extends ChangeNotifier {
         return const PayloadStudioSubmitAborted();
       }
 
-      final item = await uploadSession.uploadPayload(
-        key: key,
-        payload: _payload!,
-        bucket: targetBucket,
-      );
+      final item = _allowLinkSharing
+          ? await uploadSession.uploadPayloadWithOptions(
+              key: key,
+              payload: _payload!,
+              isSync: true,
+              standalone: true,
+              bucket: targetBucket,
+            )
+          : await uploadSession.uploadPayload(
+              key: key,
+              payload: _payload!,
+              bucket: targetBucket,
+            );
       if (derived.ownsSession && !targetSession.isDisposed) {
         targetSession.addObject(item: item, bucket: targetBucket);
       }

@@ -261,7 +261,7 @@ jobs:
           - target: web
             os: ubuntu-latest
             rust_targets: "wasm32-unknown-unknown"
-            build_cmd: "flutter build web --release"
+            build_cmd: "flutter build web --release --no-web-resources-cdn"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -375,16 +375,19 @@ jobs:
         shell: bash
         run: ./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test
 
-      - name: Verify Web COI Service Worker & WASM cap on Web release
+      - name: Verify Web COI Service Worker, manifest & WASM cap on Web release
         if: matrix.target == 'web'
         run: |
           test -f build/web/flutter_service_worker.js
           test -f build/web/mini-coi.js
+          test -f build/web/coi_bootstrap.js
           test -f build/web/pkg/rust_lib_s3nomi_app_bg.wasm
           test -f build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
           grep -Eq "maximum:[[:space:]]*4096[^0-9]" build/web/pkg/rust_lib_s3nomi_app.js
           cmp -s web/pkg/rust_lib_s3nomi_app_bg.wasm build/web/pkg/rust_lib_s3nomi_app_bg.wasm
           cmp -s web/pkg-oob/s3nomi_oob_wasm_bg.wasm build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
+          ./tool/dev.sh web-manifest --dir build/web
+          ./tool/dev.sh web-manifest --dir build/web --check
 
       - name: Execute real headless browser WASM E2E verification against build/web
         if: matrix.target == 'web'

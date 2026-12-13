@@ -19,8 +19,31 @@ import 'transfers.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `exit_recovery_and_restore_profile`, `mark_verified_uncommitted_keys`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `remove_keys`, `remove_prefix`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
+
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OpenedShareLink>>
+abstract class OpenedShareLink implements RustOpaqueInterface {
+  void close();
+
+  String? displayFilename();
+
+  BigInt? expiresAtMs();
+
+  bool hasVerifiedBlake3Etag();
+
+  bool isRawCiphertext();
+
+  BigInt outputSizeBytes();
+
+  String shareId();
+
+  String shareOrigin();
+
+  String suggestedFilename();
+
+  BigInt wireSizeBytes();
+}
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>
 abstract class S3NomiSession implements RustOpaqueInterface {
@@ -76,6 +99,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
   });
 
+  /// Starts a chunked streaming AEAD upload session with explicit `standalone` (`x-s3nomi-standalone: true`
+  /// + `x-s3nomi-sync: true`) opt-in (`35.3`).
+  Future<StreamingUploadSession> beginStreamingUploadWithOptions({
+    required String key,
+    required BigInt totalPlaintextBytes,
+    required bool isSync,
+    required bool standalone,
+    String? bucket,
+  });
+
   /// Opens an opaque [`WebOobStreamProcessor`] keeping `master_key` in `Zeroizing` Rust memory
   /// while streaming `8 MiB` WebRTC Direct frames on Web (`34.4`).
   Future<WebOobStreamProcessor> beginWebOobStreamProcessor({
@@ -114,6 +147,19 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   });
 
   Future<bool> createFolder({required String folderPath, String? bucket});
+
+  /// Mints a zero-knowledge `S3S\x01` share capsule for a standalone-committed (`is_standalone &&
+  /// batch_offset == 0`) object, registers it via `POST /_s3nomi/shares`, and returns the formatted
+  /// `https://<origin>/s/<share_id>#<capsule_key>` link inside a `ZeroizeOnDrop` struct (`35.3`).
+  Future<CreatedShareLink> createObjectShareLink({
+    required String key,
+    String? bucket,
+    required bool includeFilename,
+    BigInt? ttlSecs,
+    BigInt? maxOpens,
+    required bool allowRawCiphertext,
+    String? shareOrigin,
+  });
 
   String currentBucket();
 
@@ -180,6 +226,20 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required String key,
     String? bucket,
     required bool rawCiphertext,
+  });
+
+  /// Streams and decrypts/verifies an [`OpenedShareLink`] strictly via native `oob_read` QUIC
+  /// into an `O_NOFOLLOW` `0600` `AtomicPartFile` inside the session Downloads directory (`35.3`).
+  Future<ReceivedShareDownloadResult> downloadOpenedShareToDownloadsDir({
+    required OpenedShareLink opened,
+  });
+
+  /// Streams and decrypts/verifies an [`OpenedShareLink`] strictly via native `oob_read` QUIC
+  /// into an `O_NOFOLLOW` `0600` `AtomicPartFile` at `target_path` (`35.3`).
+  Future<ReceivedShareDownloadResult> downloadOpenedShareToPath({
+    required OpenedShareLink opened,
+    required String targetPath,
+    required bool overwrite,
   });
 
   /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
@@ -309,6 +369,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   S3FolderListing listFoldersAndFiles({required String prefix});
 
+  /// Lists share links for `bucket` (optionally filtered to `key`) via `GET /_s3nomi/shares`,
+  /// surfacing `admin_disabled` legal takedown status (`35.3`).
+  Future<List<ShareLinkListItem>> listObjectShareLinks({
+    String? key,
+    String? bucket,
+  });
+
   List<ObjectMetadata> listObjects({String? bucket});
 
   /// Locks the zero-knowledge vault in-place (`29.4`, `29.32`): aborts active transfers,
@@ -349,6 +416,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Snapshot of what is needed to stream the current bucket's listing. Returned as an
   /// opaque handle so `secret_key` stays in Rust memory while releasing the session lock.
   GatewayListSource objectStreamSource();
+
+  /// Fetches `GET /_s3nomi/shares/{share_id}` unauthenticated (`Policy::none()`, `<= 8 KiB`) and
+  /// unseals the `S3S\x01` capsule into an opaque `ZeroizeOnDrop` [`OpenedShareLink`] handle (`35.3`).
+  Future<OpenedShareLink> openSharedLinkCapsule({
+    required String shareUrl,
+    String? originOverride,
+  });
 
   /// Prepares SigV4-signed `DELETE` abort requests for all locally active multipart uploads
   /// matching this session's endpoint (for best-effort Web `pagehide`/`beforeunload` cleanup).
@@ -399,6 +473,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
     required bool rawCiphertext,
   });
+
+  /// Revokes an active share link via `DELETE /_s3nomi/shares/{share_id}` (`35.3`).
+  Future<void> revokeObjectShareLink({required String shareId, String? bucket});
 
   bool selectBucket({required String name});
 
@@ -457,6 +534,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
   });
 
+  /// Uploads a local file with explicit `is_sync` and `standalone` (`x-s3nomi-standalone: true`
+  /// + `x-s3nomi-sync: true`) opt-in for post-commit share link creation (`35.3`).
+  Future<ObjectMetadata> uploadFileFromPathWithOptions({
+    required String key,
+    required String filePath,
+    required bool isSync,
+    required bool standalone,
+    String? bucket,
+  });
+
   Future<ObjectMetadata> uploadObject({
     required String key,
     required List<int> rawBytes,
@@ -476,6 +563,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
   });
 
+  /// Uploads raw bytes with explicit `is_sync` and `standalone` (`x-s3nomi-standalone: true` +
+  /// `x-s3nomi-sync: true`) opt-in for post-commit share link creation (`35.3`).
+  Future<ObjectMetadata> uploadObjectWithOptions({
+    required String key,
+    required List<int> rawBytes,
+    required bool isSync,
+    required bool standalone,
+    String? bucket,
+  });
+
   Future<ObjectMetadata> uploadPayload({
     required String key,
     required S3NomiPayload payload,
@@ -489,6 +586,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? bucket,
   });
 
+  /// Uploads a payload with explicit `is_sync` and `standalone` (`x-s3nomi-standalone: true` +
+  /// `x-s3nomi-sync: true`) opt-in for post-commit share link creation (`35.3`).
+  Future<ObjectMetadata> uploadPayloadWithOptions({
+    required String key,
+    required S3NomiPayload payload,
+    required bool isSync,
+    required bool standalone,
+    String? bucket,
+  });
+
   /// Encrypts and uploads the next `<= 8 MiB` plaintext chunk for `upload`.
   /// Returns `Ok(Some(ObjectMetadata))` when `is_final == true`, or `Ok(None)` for intermediate parts.
   Future<ObjectMetadata?> uploadStreamingChunk({
@@ -496,6 +603,17 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required List<int> plaintextChunk,
     required bool isFinal,
   });
+
+  /// Validates share URL syntax, `#capsule_key` token length, and SSRF/HTTPS transport rules
+  /// synchronously without leaking the `#fragment` secret (`35.3`).
+  static bool validateShareLinkUrlInput({
+    required String shareUrl,
+    String? originOverride,
+  }) => RustLib.instance.api
+      .crateApiClientSessionS3NomiSessionValidateShareLinkUrlInput(
+        shareUrl: shareUrl,
+        originOverride: originOverride,
+      );
 
   /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
   /// `ListBuckets` (`GET /`) request, verifies access to `config.bucket` if non-empty
@@ -540,6 +658,75 @@ abstract class S3NomiSession implements RustOpaqueInterface {
         derivedKey: derivedKey,
         transferGroupId: transferGroupId,
       );
+}
+
+/// Newly minted zero-knowledge share link (`https://<origin>/s/<share_id>#<capsule_key>`) (`35.3`).
+///
+/// Derives `Zeroize, ZeroizeOnDrop, Default` and redacts `#<capsule_key>` in `fmt::Debug`.
+class CreatedShareLink {
+  final String shareId;
+  final String bucket;
+  final String key;
+  final String shareUrl;
+  final String deepLinkUrl;
+  final BigInt createdAtMs;
+  final BigInt? expiresAtMs;
+  final BigInt? maxOpens;
+  final bool isRawCiphertext;
+  final bool hasVerifiedBlake3Etag;
+  final String? displayFilename;
+  final BigInt outputSizeBytes;
+
+  const CreatedShareLink({
+    required this.shareId,
+    required this.bucket,
+    required this.key,
+    required this.shareUrl,
+    required this.deepLinkUrl,
+    required this.createdAtMs,
+    this.expiresAtMs,
+    this.maxOpens,
+    required this.isRawCiphertext,
+    required this.hasVerifiedBlake3Etag,
+    this.displayFilename,
+    required this.outputSizeBytes,
+  });
+
+  static Future<CreatedShareLink> default_() =>
+      RustLib.instance.api.crateApiClientSessionCreatedShareLinkDefault();
+
+  @override
+  int get hashCode =>
+      shareId.hashCode ^
+      bucket.hashCode ^
+      key.hashCode ^
+      shareUrl.hashCode ^
+      deepLinkUrl.hashCode ^
+      createdAtMs.hashCode ^
+      expiresAtMs.hashCode ^
+      maxOpens.hashCode ^
+      isRawCiphertext.hashCode ^
+      hasVerifiedBlake3Etag.hashCode ^
+      displayFilename.hashCode ^
+      outputSizeBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CreatedShareLink &&
+          runtimeType == other.runtimeType &&
+          shareId == other.shareId &&
+          bucket == other.bucket &&
+          key == other.key &&
+          shareUrl == other.shareUrl &&
+          deepLinkUrl == other.deepLinkUrl &&
+          createdAtMs == other.createdAtMs &&
+          expiresAtMs == other.expiresAtMs &&
+          maxOpens == other.maxOpens &&
+          isRawCiphertext == other.isRawCiphertext &&
+          hasVerifiedBlake3Etag == other.hasVerifiedBlake3Etag &&
+          displayFilename == other.displayFilename &&
+          outputSizeBytes == other.outputSizeBytes;
 }
 
 /// Result of the network phase of a gateway sync, applied to the session afterwards.
@@ -645,6 +832,104 @@ class MultipartCleanupResult {
           skippedActiveCount == other.skippedActiveCount &&
           skippedRecentCount == other.skippedRecentCount &&
           failedCount == other.failedCount;
+}
+
+/// Outcome returned after downloading and decrypting/verifying a shared link via native P2P QUIC (`35.3`).
+class ReceivedShareDownloadResult {
+  final String savedPath;
+  final String shareId;
+  final String? displayFilename;
+  final BigInt wireBytesRead;
+  final BigInt outputBytesWritten;
+  final bool isRawCiphertext;
+  final bool verifiedBlake3Etag;
+
+  const ReceivedShareDownloadResult({
+    required this.savedPath,
+    required this.shareId,
+    this.displayFilename,
+    required this.wireBytesRead,
+    required this.outputBytesWritten,
+    required this.isRawCiphertext,
+    required this.verifiedBlake3Etag,
+  });
+
+  static Future<ReceivedShareDownloadResult> default_() => RustLib.instance.api
+      .crateApiClientSessionReceivedShareDownloadResultDefault();
+
+  @override
+  int get hashCode =>
+      savedPath.hashCode ^
+      shareId.hashCode ^
+      displayFilename.hashCode ^
+      wireBytesRead.hashCode ^
+      outputBytesWritten.hashCode ^
+      isRawCiphertext.hashCode ^
+      verifiedBlake3Etag.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReceivedShareDownloadResult &&
+          runtimeType == other.runtimeType &&
+          savedPath == other.savedPath &&
+          shareId == other.shareId &&
+          displayFilename == other.displayFilename &&
+          wireBytesRead == other.wireBytesRead &&
+          outputBytesWritten == other.outputBytesWritten &&
+          isRawCiphertext == other.isRawCiphertext &&
+          verifiedBlake3Etag == other.verifiedBlake3Etag;
+}
+
+/// Active share link entry returned by `list_object_share_links` (`35.3`).
+class ShareLinkListItem {
+  final String shareId;
+  final String bucket;
+  final String key;
+  final BigInt createdAtMs;
+  final BigInt? expiresAtMs;
+  final BigInt? maxOpens;
+  final BigInt openCount;
+  final bool adminDisabled;
+
+  const ShareLinkListItem({
+    required this.shareId,
+    required this.bucket,
+    required this.key,
+    required this.createdAtMs,
+    this.expiresAtMs,
+    this.maxOpens,
+    required this.openCount,
+    required this.adminDisabled,
+  });
+
+  static Future<ShareLinkListItem> default_() =>
+      RustLib.instance.api.crateApiClientSessionShareLinkListItemDefault();
+
+  @override
+  int get hashCode =>
+      shareId.hashCode ^
+      bucket.hashCode ^
+      key.hashCode ^
+      createdAtMs.hashCode ^
+      expiresAtMs.hashCode ^
+      maxOpens.hashCode ^
+      openCount.hashCode ^
+      adminDisabled.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ShareLinkListItem &&
+          runtimeType == other.runtimeType &&
+          shareId == other.shareId &&
+          bucket == other.bucket &&
+          key == other.key &&
+          createdAtMs == other.createdAtMs &&
+          expiresAtMs == other.expiresAtMs &&
+          maxOpens == other.maxOpens &&
+          openCount == other.openCount &&
+          adminDisabled == other.adminDisabled;
 }
 
 /// Pre-signed `DELETE` request metadata for best-effort browser unload multipart aborts (`31.5`).

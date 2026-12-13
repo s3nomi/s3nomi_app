@@ -605,9 +605,57 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             opensSubModal: true,
             onSelected: _showUploadDialog,
           ),
+          AdaptiveActionMenuItem(
+            key: AppKeys.btnOpenUploadShareOptions,
+            title: l10n.uploadShareOptionsMenuTitle,
+            subtitle: l10n.uploadShareOptionsMenuSubtitle,
+            materialIcon: Icons.share_outlined,
+            cupertinoIcon: cupertino.CupertinoIcons.share,
+            fluentIcon: fluent.FluentIcons.share,
+            iconColor: Colors.teal,
+            cupertinoIconColor: cupertino.CupertinoColors.systemTeal,
+            opensSubModal: true,
+            onSelected: () {
+              unawaited(_openUploadWithOptionsFlow());
+            },
+          ),
         ],
       ),
     );
+  }
+
+  Future<void> _openUploadWithOptionsFlow() async {
+    if (!mounted || _isReadOnlyOobRecovery) return;
+    final initialBucket = _catalog.selectedBucket;
+    final initialBucketGen = _catalog.bucketSwitchGeneration;
+    final choice = await showExplorerUploadOptionsDialog(
+      context: context,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      session: widget.session,
+      returnFocusNode: _fabUploadFocusNode,
+      fallbackFocusNode: _explorerFocusNode,
+    );
+    if (!mounted ||
+        choice == null ||
+        _isReadOnlyOobRecovery ||
+        !_isSameBucketSession(initialBucket, initialBucketGen)) {
+      return;
+    }
+    switch (choice.kind) {
+      case ExplorerUploadWithOptionsKind.files:
+        await _singleFileTransfers.pickAndUploadFiles(
+          context,
+          allowLinkSharing: choice.allowLinkSharing,
+        );
+      case ExplorerUploadWithOptionsKind.folder:
+        await _folderUploads.pickAndUploadFolder(
+          context: context,
+          allowLinkSharing: choice.allowLinkSharing,
+          onPickDirectory: widget.onPickDirectory,
+          directoryUploadPoolRunner: widget.directoryUploadPoolRunner,
+        );
+    }
   }
 
   void _setFastMode(bool enabled) {
@@ -746,6 +794,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     FocusNode returnFocusNode,
   ) async {
     _focusRegistry.lastTriggerFocusNode = returnFocusNode;
+    final initialBucket = _catalog.selectedBucket;
+    final initialBucketGen = _catalog.bucketSwitchGeneration;
+    final canShare = !_isReadOnlyOobRecovery && isObjectShareable(item);
     final selected = await showExplorerFileContextMenu(
       context: menuContext,
       globalPosition: globalPosition,
@@ -753,9 +804,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       isFluent: _isFluent,
       isReadOnly: _isReadOnlyOobRecovery,
       isRawCiphertextOnly: _isRawOnlyOobRecovery,
+      canShare: canShare,
     );
     if (!mounted) return;
-    if (selected == null) {
+    if (selected == null ||
+        !_isSameBucketSession(initialBucket, initialBucketGen)) {
       AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
       return;
     }
@@ -778,12 +831,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (mounted) {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
         }
+      case ExplorerFileMenuAction.share:
+        if (_isReadOnlyOobRecovery || !isObjectShareable(item)) {
+          AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
+          return;
+        }
+        await showAdaptiveShareLinkDialog(
+          context: context,
+          session: widget.session,
+          item: item,
+          bucket: initialBucket,
+          isCupertino: _isCupertino,
+          isFluent: _isFluent,
+          returnFocusNode: returnFocusNode,
+          fallbackFocusNode: _explorerFocusNode,
+        );
       case ExplorerFileMenuAction.inspect:
         AppAccessibility.recordTriggerFocus(returnFocusNode);
         ExplorerFocusRegistry.recordPendingObjectRestore(
           widget.session,
           item.key,
-          bucket: _catalog.selectedBucket,
+          bucket: initialBucket,
         );
         widget.onInspectDurability(item);
       case ExplorerFileMenuAction.delete:

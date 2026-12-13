@@ -3200,6 +3200,390 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Invalid, corrupted, or unauthenticated S3S\\x01 share capsule or link key'**
   String get errorShareCapsuleInvalid;
+
+  /// Switch title opting an upload into standalone synchronous commit so zero-knowledge share links can be created after commit.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Link Sharing (Standalone Sync Commit)'**
+  String get allowLinkSharingToggleTitle;
+
+  /// Helper subtitle explaining that enabling Allow Link Sharing disables fast __batch__ batching and enforces synchronous standalone commit.
+  ///
+  /// In en, this message translates to:
+  /// **'Bypasses fast __batch__ pooling and commits a dedicated 1-object Autonomi DataMap (locks sync + standalone commit).'**
+  String get allowLinkSharingToggleSubtitle;
+
+  /// Status badge shown when Allow Link Sharing is turned on to confirm synchronous standalone upload headers will be sent.
+  ///
+  /// In en, this message translates to:
+  /// **'Locked: Synchronous + Standalone Commit'**
+  String get allowLinkSharingLockedSyncBadge;
+
+  /// Screen-reader announcement spoken when the user enables Allow Link Sharing prior to upload.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Link Sharing enabled: upload locked to synchronous standalone commit'**
+  String get allowLinkSharingEnabledAnnouncement;
+
+  /// Screen-reader announcement spoken when the user disables Allow Link Sharing prior to upload.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Link Sharing disabled: upload uses standard private vault mode'**
+  String get allowLinkSharingDisabledAnnouncement;
+
+  /// Explorer upload picker menu option opening the upload confirmation dialog with standalone link-sharing opt-in.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload with Link-Sharing Options…'**
+  String get uploadShareOptionsMenuTitle;
+
+  /// Subtitle for the Explorer upload picker menu item that opens the standalone link-sharing upload options dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose files or a folder and optionally enable standalone link sharing'**
+  String get uploadShareOptionsMenuSubtitle;
+
+  /// Title of the Explorer upload confirmation dialog where users opt into standalone link sharing before picking files or folders.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload & Link-Sharing Options'**
+  String get uploadShareOptionsDialogTitle;
+
+  /// Primary action button inside the Explorer upload options dialog to pick and upload one or more files.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Files'**
+  String get uploadShareOptionsFilesButton;
+
+  /// Action button inside the Explorer upload options dialog to pick and upload a directory recursively.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Folder'**
+  String get uploadShareOptionsFolderButton;
+
+  /// Context menu action label for minting, viewing, or revoking sealed S3S\x01 share links on a standalone committed object.
+  ///
+  /// In en, this message translates to:
+  /// **'Share Link'**
+  String get shareLinkMenu;
+
+  /// Button label inside Durability Inspector for opening the sealed share link dialog on a standalone committed object.
+  ///
+  /// In en, this message translates to:
+  /// **'Share Link'**
+  String get shareLinkButton;
+
+  /// Dialog header title showing the target object key inside the zero-knowledge share link management modal.
+  ///
+  /// In en, this message translates to:
+  /// **'Share Link: {key}'**
+  String shareLinkDialogTitle(String key);
+
+  /// Accessible semantic label for the close icon button in the share link dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Close share link dialog'**
+  String get closeShareDialogSemantic;
+
+  /// High-contrast warning title alerting users that zero-knowledge encryption hides file bytes and filenames, not P2P UDP IP packets.
+  ///
+  /// In en, this message translates to:
+  /// **'P2P IP Privacy & Persistence Notice'**
+  String get shareOpsecCalloutTitle;
+
+  /// Detailed OpSec warning explaining P2P UDP IP visibility and advising VPN or Tor plus the native s3nomi app.
+  ///
+  /// In en, this message translates to:
+  /// **'Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app.'**
+  String get shareOpsecCalloutBody;
+
+  /// Toggle label inside the Share Link dialog controlling whether the object basename is sealed inside the encrypted S3S\x01 capsule.
+  ///
+  /// In en, this message translates to:
+  /// **'Include filename in encrypted capsule'**
+  String get shareIncludeFilenameTitle;
+
+  /// Subtitle explaining that including the filename encrypts only the sanitized basename inside the S3S\x01 capsule.
+  ///
+  /// In en, this message translates to:
+  /// **'Seals only the sanitized basename inside the client-encrypted capsule (never stored in cleartext on the gateway).'**
+  String get shareIncludeFilenameSubtitle;
+
+  /// Section label above the share link time-to-live expiration preset selector.
+  ///
+  /// In en, this message translates to:
+  /// **'Expiration (Client + Gateway TTL)'**
+  String get shareExpirationLabel;
+
+  /// TTL preset option indicating that a created share link has no automatic expiration timestamp.
+  ///
+  /// In en, this message translates to:
+  /// **'No expiry'**
+  String get shareTtlNone;
+
+  /// TTL preset option expiring the share link after 1 hour.
+  ///
+  /// In en, this message translates to:
+  /// **'1 hour'**
+  String get shareTtl1Hour;
+
+  /// TTL preset option expiring the share link after 24 hours.
+  ///
+  /// In en, this message translates to:
+  /// **'24 hours'**
+  String get shareTtl24Hours;
+
+  /// TTL preset option expiring the share link after 7 days.
+  ///
+  /// In en, this message translates to:
+  /// **'7 days'**
+  String get shareTtl7Days;
+
+  /// TTL preset option expiring the share link after 30 days.
+  ///
+  /// In en, this message translates to:
+  /// **'30 days'**
+  String get shareTtl30Days;
+
+  /// Section label above the maximum open count preset and custom input in the Share Link dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximum Opens'**
+  String get shareMaxOpensLabel;
+
+  /// Max-opens preset option allowing unlimited capsule fetches until revoked or expired.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlimited'**
+  String get shareMaxOpensUnlimited;
+
+  /// Max-opens preset option allowing exactly one fetch (burn-after-reading).
+  ///
+  /// In en, this message translates to:
+  /// **'1 (Burn after reading)'**
+  String get shareMaxOpensBurnAfterReading;
+
+  /// Formatted preset label displaying a numeric maximum open limit for a share link.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} opens'**
+  String shareMaxOpensCountValue(int count);
+
+  /// Text field label for entering an optional positive integer max_opens cap on a share link.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom max opens (optional)'**
+  String get shareMaxOpensCustomLabel;
+
+  /// Input hint inside the custom max_opens text field in the Share Link dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank for unlimited or enter e.g. 10'**
+  String get shareMaxOpensCustomHint;
+
+  /// Primary action button minting and registering a sealed S3S\x01 share link.
+  ///
+  /// In en, this message translates to:
+  /// **'Create Share Link'**
+  String get createShareLinkButton;
+
+  /// Progress label displayed while probing the object header and sealing an S3S\x01 share capsule.
+  ///
+  /// In en, this message translates to:
+  /// **'Minting encrypted capsule…'**
+  String get creatingShareLinkStatus;
+
+  /// Screen-reader announcement spoken when a new S3S\x01 share link is minted and ready to copy.
+  ///
+  /// In en, this message translates to:
+  /// **'Zero-knowledge share link created'**
+  String get shareLinkCreatedAnnouncement;
+
+  /// One-click action button copying the minted share URL including its #capsule_key fragment to clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Link'**
+  String get copyShareLinkButton;
+
+  /// Screen-reader announcement and confirmation feedback when a share URL is copied to clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Share link copied to clipboard'**
+  String get shareLinkCopiedAnnouncement;
+
+  /// Status badge identifying a share link minted in Raw Ciphertext mode for non-S3N\x03 objects.
+  ///
+  /// In en, this message translates to:
+  /// **'Raw Ciphertext Share Link'**
+  String get shareRawCiphertextBadge;
+
+  /// Confirmation dialog title shown when creating a share link for an external non-S3N\x03 pre-encrypted object.
+  ///
+  /// In en, this message translates to:
+  /// **'Raw Ciphertext Share Link'**
+  String get rawCiphertextShareDialogTitle;
+
+  /// Confirmation dialog message warning that a Raw Ciphertext share link grants access to un-unwrapped external ciphertext.
+  ///
+  /// In en, this message translates to:
+  /// **'\"{targetName}\" lacks an S3N\\x03 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?'**
+  String rawCiphertextShareDialogBody(String targetName);
+
+  /// Confirmation button approving creation of a Raw Ciphertext share link for a non-S3N\x03 object.
+  ///
+  /// In en, this message translates to:
+  /// **'Create Raw Ciphertext Link'**
+  String get rawCiphertextShareConfirmButton;
+
+  /// Section heading above the list of existing gateway share capsules for the selected object.
+  ///
+  /// In en, this message translates to:
+  /// **'Active Share Links'**
+  String get activeShareLinksHeading;
+
+  /// Empty-state text displayed when no active share capsules exist for the inspected object.
+  ///
+  /// In en, this message translates to:
+  /// **'No active share links for this object yet.'**
+  String get noActiveShareLinksText;
+
+  /// Status line showing how many times a share capsule has been opened out of its configured maximum.
+  ///
+  /// In en, this message translates to:
+  /// **'Opens: {opens} / {limit}'**
+  String shareOpenCountLabel(int opens, String limit);
+
+  /// Status badge indicating a share link has been administratively or legally disabled on the gateway.
+  ///
+  /// In en, this message translates to:
+  /// **'AdminDisabled'**
+  String get shareAdminDisabledBadge;
+
+  /// Action button permanently revoking an active share link on the gateway.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke Link'**
+  String get revokeShareLinkButton;
+
+  /// Screen-reader announcement spoken when a share link is revoked via DELETE /_s3nomi/shares.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoked share link {shareId}'**
+  String shareLinkRevokedAnnouncement(String shareId);
+
+  /// Card title on ConnectionView for receiving and decrypting S3S\x01 share links natively via Autonomi P2P.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Shared Link (Zero-Browser P2P)'**
+  String get openSharedLinkCardTitle;
+
+  /// Card subtitle on ConnectionView explaining the zero-browser native P2P shared link receiver.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste an https://.../s/ or s3nomi://share/ link to fetch the sealed capsule, unseal locally, and stream directly via native Autonomi QUIC (no browser JS/WASM or gateway GetObject).'**
+  String get openSharedLinkCardSubtitle;
+
+  /// Action button on ConnectionView opening the zero-browser native share link receiver dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Shared Link (Zero-Browser P2P)'**
+  String get openSharedLinkButton;
+
+  /// Modal title for the native zero-browser shared link receiver dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Shared Link (Zero-Browser P2P)'**
+  String get openSharedLinkDialogTitle;
+
+  /// Input field label for pasting an https://.../s/<share_id>#<capsule_key> or s3nomi://share/... URL.
+  ///
+  /// In en, this message translates to:
+  /// **'Share Link URL'**
+  String get openShareUrlLabel;
+
+  /// Input field hint illustrating accepted share link URL and s3nomi:// deep-link formats.
+  ///
+  /// In en, this message translates to:
+  /// **'https://gateway.example/s/sh_...#... or s3nomi://share/sh_...#...'**
+  String get openShareUrlHint;
+
+  /// Button pasting a share link URL from the system clipboard into the receiver URL field.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste'**
+  String get pasteShareUrlButton;
+
+  /// Optional endpoint origin field label used when resolving s3nomi://share/... deep links.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway Origin URL (required for s3nomi:// deep links)'**
+  String get openShareOriginLabel;
+
+  /// Hint explaining that the gateway origin input is optional for https:// share URLs and required for s3nomi:// deep links.
+  ///
+  /// In en, this message translates to:
+  /// **'https://gateway.example (optional for https:// links)'**
+  String get openShareOriginHint;
+
+  /// Action button fetching the sealed S3S\x01 capsule and unsealing its metadata locally without gateway download.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify & Unseal Link'**
+  String get fetchShareCapsuleButton;
+
+  /// Action button streaming and decrypting/verifying the unsealed shared file via native Autonomi QUIC into Downloads.
+  ///
+  /// In en, this message translates to:
+  /// **'Download via Autonomi P2P'**
+  String get openShareDownloadP2pButton;
+
+  /// Secondary action button letting desktop users choose a custom output file path for a received share.
+  ///
+  /// In en, this message translates to:
+  /// **'Save As…'**
+  String get openShareSaveAsButton;
+
+  /// Badge shown when an opened share capsule uses a verified per-object S3N\x03 decryption subkey.
+  ///
+  /// In en, this message translates to:
+  /// **'Decrypted (S3N\\x03 Subkey)'**
+  String get openShareVerifiedV3ModeBadge;
+
+  /// Warning badge shown when an opened share capsule delivers raw external ciphertext instead of S3N\x03 plaintext.
+  ///
+  /// In en, this message translates to:
+  /// **'Raw Ciphertext (External Pre-Encrypted)'**
+  String get openShareRawModeWarningBadge;
+
+  /// Badge confirming the opened Raw Ciphertext share capsule carries a single-part 64-hex BLAKE3 ETag.
+  ///
+  /// In en, this message translates to:
+  /// **'BLAKE3 ETag Verified'**
+  String get openShareBlake3VerifiedBadge;
+
+  /// Notice shown when GET /_s3nomi/shares/{share_id} returns HTTP 451 legal takedown status.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTP 451 Unavailable For Legal Reasons — this share link was disabled by gateway administration.'**
+  String get openShareHttp451Notice;
+
+  /// Accessible announcement and success message after saving a shared file via native Autonomi P2P.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved shared file via Autonomi P2P to {savedPath}'**
+  String openShareDownloadedAnnouncement(String savedPath);
+
+  /// Metadata label showing the expected decrypted or raw byte length of an opened shared file.
+  ///
+  /// In en, this message translates to:
+  /// **'Size: {size}'**
+  String openShareSizeLabel(String size);
+
+  /// Metadata label showing the sealed UTC expiration timestamp or no-expiry status of an opened share.
+  ///
+  /// In en, this message translates to:
+  /// **'Expires: {expires}'**
+  String openShareExpiresLabel(String expires);
 }
 
 class _AppLocalizationsDelegate

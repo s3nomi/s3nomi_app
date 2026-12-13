@@ -1660,3 +1660,92 @@ mod oob_read_proptests {
         }
     }
 }
+
+#[test]
+fn test_strict_v3_payload_key_mode_single_and_multi_chunk_and_redaction() {
+    use crate::crypto_v3::{derive_payload_key_v3, EnvelopeHeaderV3};
+
+    let master_key = [0x42u8; 32];
+    let store = InMemoryChunkStore::new();
+
+    // 1. Single-chunk S3N\x03 payload decrypted strictly via pre-derived payload_key.
+    let small_plain = b"StrictV3PayloadKey single-chunk share payload!".repeat(32);
+    let small_wire = seal_single_chunk_v3_slice(&small_plain, master_key).unwrap();
+    let small_hdr = EnvelopeHeaderV3::decode(&small_wire[..ENVELOPE_HEADER_LEN]).unwrap();
+    let small_subkey = derive_payload_key_v3(
+        &master_key,
+        small_hdr.kdf_profile,
+        small_hdr.chunk_shift,
+        &small_hdr.salt,
+    );
+    let (_, small_dm) = store.encrypt_and_store(&small_wire);
+    let small_coords = OobObjectCoordinates {
+        datamap: small_dm,
+        batch_offset: 0,
+        file_length: small_wire.len() as u64,
+        etag: None,
+    };
+
+    let mode = OobReadMode::strict_v3_payload_key_from_ref(&small_subkey);
+    assert!(!format!("{mode:?}").contains("42"));
+    assert!(format!("{mode:?}").contains("***REDACTED***"));
+
+    let mut out_small = Vec::new();
+    let outcome = stream_oob_object_to_writer(
+        &small_coords,
+        mode,
+        &store,
+        &fast_test_policy(),
+        None,
+        &mut out_small,
+    )
+    .expect("StrictV3PayloadKey single-chunk decrypt");
+    assert_eq!(out_small, small_plain);
+    assert_eq!(outcome.output_bytes_written, small_plain.len() as u64);
+
+    // 2. Wrong payload_key fails Poly1305 authentication.
+    let wrong_subkey = [0x99u8; 32];
+    let mut bad_out = Vec::new();
+    let err = stream_oob_object_to_writer(
+        &small_coords,
+        OobReadMode::strict_v3_payload_key_from_ref(&wrong_subkey),
+        &store,
+        &fast_test_policy(),
+        None,
+        &mut bad_out,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, S3nomiErrorCode::AeadDecryptionFailed);
+    assert!(bad_out.is_empty());
+
+    // 3. Multi-chunk (> 8 MiB) S3N\x03 payload decrypted strictly via payload_key.
+    let multi_plain = vec![0xABu8; 8 * 1024 * 1024 + 1337];
+    let mut multi_wire = Zeroizing::new(multi_plain.clone());
+    seal_v3_in_place(&mut multi_wire, master_key).unwrap();
+    let multi_hdr = EnvelopeHeaderV3::decode(&multi_wire[..ENVELOPE_HEADER_LEN]).unwrap();
+    let multi_subkey = derive_payload_key_v3(
+        &master_key,
+        multi_hdr.kdf_profile,
+        multi_hdr.chunk_shift,
+        &multi_hdr.salt,
+    );
+    let (_, multi_dm) = store.encrypt_and_store(&multi_wire);
+    let multi_coords = OobObjectCoordinates {
+        datamap: multi_dm,
+        batch_offset: 0,
+        file_length: multi_wire.len() as u64,
+        etag: None,
+    };
+    let mut out_multi = Vec::new();
+    let multi_outcome = stream_oob_object_to_writer(
+        &multi_coords,
+        OobReadMode::strict_v3_payload_key_from_ref(&multi_subkey),
+        &store,
+        &fast_test_policy(),
+        None,
+        &mut out_multi,
+    )
+    .expect("StrictV3PayloadKey multi-chunk decrypt");
+    assert_eq!(out_multi, multi_plain);
+    assert_eq!(multi_outcome.output_bytes_written, multi_plain.len() as u64);
+}

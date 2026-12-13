@@ -12,13 +12,16 @@ app.s3nomi.example.com {
 		Cross-Origin-Embedder-Policy "require-corp"
 		Cross-Origin-Resource-Policy "same-origin"
 		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
 		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 	}
 
 	# Always revalidate HTML, bootstrap, un-hashed Dart/WASM entrypoints, and Service Worker scripts
 	# so redeploys take effect immediately (file_server retains ETag / Last-Modified for 304 Not Modified).
-	@entrypoints path / /index.html /share.html /share.js /s/* /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json /main.dart.js /main.dart.wasm /main.dart.mjs /pkg/rust_lib_s3nomi_app.js /pkg/rust_lib_s3nomi_app_bg.wasm /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
+	@entrypoints path / /index.html /coi_bootstrap.js /share.html /share.js /s/* /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json /web-assets-manifest.json /main.dart.js /main.dart.wasm /main.dart.mjs /pkg/rust_lib_s3nomi_app.js /pkg/rust_lib_s3nomi_app_bg.wasm /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
 	header @entrypoints Cache-Control "no-cache, must-revalidate"
 
 	@share_drop path /s/*
@@ -71,9 +74,9 @@ s3.s3nomi.example.com {
 	header @trusted_origin {
 		Access-Control-Allow-Origin "https://app.s3nomi.example.com"
 		Access-Control-Allow-Methods "GET, HEAD, PUT, POST, DELETE, OPTIONS"
-		Access-Control-Allow-Headers "Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-s3nomi-sync, x-s3nomi-standalone"
+		Access-Control-Allow-Headers "Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-s3nomi-standalone"
 		# Explicit header list (WHATWG Fetch does not support `x-s3nomi-*` prefix wildcards)
-		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream"
+		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason"
 		Access-Control-Max-Age "86400"
 	}
 

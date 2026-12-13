@@ -367,4 +367,97 @@ abstract final class AppKeys {
   static const Key btnMountOfflineOobRecovery = Key(
     'btn_mount_offline_oob_recovery',
   );
+
+  // Share Links, Upload Standalone Opt-In & Zero-Browser P2P Receiver (`35.3`)
+  static const Key switchAllowLinkSharing = Key('switch_allow_link_sharing');
+  static const Key badgeAllowLinkSharingLocked = Key(
+    'badge_allow_link_sharing_locked',
+  );
+  static const Key btnOpenUploadShareOptions = Key(
+    'btn_open_upload_share_options',
+  );
+  static const Key dialogExplorerUploadOptions = Key(
+    'dialog_explorer_upload_options',
+  );
+  static const Key switchExplorerAllowLinkSharing = Key(
+    'switch_explorer_allow_link_sharing',
+  );
+  static const Key btnExplorerUploadFilesWithOptions = Key(
+    'btn_explorer_upload_files_with_options',
+  );
+  static const Key btnExplorerUploadFolderWithOptions = Key(
+    'btn_explorer_upload_folder_with_options',
+  );
+  static const Key btnCancelExplorerUploadOptions = Key(
+    'btn_cancel_explorer_upload_options',
+  );
+  static const Key menuItemShareFile = Key('menu_item_share_file');
+  static const Key btnDurabilityShareLink = Key('btn_durability_share_link');
+  static const Key dialogShareLink = Key('dialog_share_link');
+  static const Key btnCloseShareDialog = Key('btn_close_share_dialog');
+  static const Key bannerShareOpsecNotice = Key('banner_share_opsec_notice');
+  static const Key switchShareIncludeFilename = Key(
+    'switch_share_include_filename',
+  );
+  static const Key btnShareTtlNone = Key('btn_share_ttl_none');
+  static const Key btnShareTtl1h = Key('btn_share_ttl_1h');
+  static const Key btnShareTtl24h = Key('btn_share_ttl_24h');
+  static const Key btnShareTtl7d = Key('btn_share_ttl_7d');
+  static const Key btnShareTtl30d = Key('btn_share_ttl_30d');
+  static const Key btnShareMaxOpensUnlimited = Key(
+    'btn_share_max_opens_unlimited',
+  );
+  static const Key btnShareMaxOpensBurn = Key('btn_share_max_opens_burn');
+  static const Key btnShareMaxOpens5 = Key('btn_share_max_opens_5');
+  static const Key btnShareMaxOpens25 = Key('btn_share_max_opens_25');
+  static const Key inputShareMaxOpens = Key('input_share_max_opens');
+  static const Key btnCreateShareLink = Key('btn_create_share_link');
+  static const Key cardCreatedShareLink = Key('card_created_share_link');
+  static const Key textCreatedShareUrl = Key('text_created_share_url');
+  static const Key badgeCreatedShareRawCiphertext = Key(
+    'badge_created_share_raw_ciphertext',
+  );
+  static const Key btnCopyShareLink = Key('btn_copy_share_link');
+  static const Key bannerShareDialogError = Key('banner_share_dialog_error');
+  static const Key listActiveShareLinks = Key('list_active_share_links');
+  static const Key shareListItem = Key('share_list_item');
+  static const Key badgeShareAdminDisabled = Key('badge_share_admin_disabled');
+  static const Key btnRevokeShareLink = Key('btn_revoke_share_link');
+  static const Key dialogConfirmRawCiphertextShare = Key(
+    'dialog_confirm_raw_ciphertext_share',
+  );
+  static const Key btnCancelRawCiphertextShare = Key(
+    'btn_cancel_raw_ciphertext_share',
+  );
+  static const Key btnConfirmRawCiphertextShare = Key(
+    'btn_confirm_raw_ciphertext_share',
+  );
+
+  static const Key cardOpenSharedLink = Key('card_open_shared_link');
+  static const Key btnOpenSharedLinkDialog = Key(
+    'btn_open_shared_link_dialog',
+  );
+  static const Key dialogOpenSharedLink = Key('dialog_open_shared_link');
+  static const Key btnCloseOpenSharedLinkDialog = Key(
+    'btn_close_open_shared_link_dialog',
+  );
+  static const Key inputOpenShareUrl = Key('input_open_share_url');
+  static const Key btnPasteOpenShareUrl = Key('btn_paste_open_share_url');
+  static const Key inputOpenShareOrigin = Key('input_open_share_origin');
+  static const Key btnFetchSharedLinkCapsule = Key(
+    'btn_fetch_shared_link_capsule',
+  );
+  static const Key bannerOpenShareError = Key('banner_open_share_error');
+  static const Key cardOpenedShareDetails = Key('card_opened_share_details');
+  static const Key textOpenedShareFilename = Key('text_opened_share_filename');
+  static const Key textOpenedShareSize = Key('text_opened_share_size');
+  static const Key badgeOpenedShareRawMode = Key(
+    'badge_opened_share_raw_mode',
+  );
+  static const Key badgeOpenedShareBlake3Verified = Key(
+    'badge_opened_share_blake3_verified',
+  );
+  static const Key btnDownloadOpenedShare = Key('btn_download_opened_share');
+  static const Key btnSaveAsOpenedShare = Key('btn_save_as_opened_share');
+  static const Key bannerOpenedShareSuccess = Key('banner_opened_share_success');
 }

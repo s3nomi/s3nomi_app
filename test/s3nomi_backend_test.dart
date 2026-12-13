@@ -2,6 +2,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,41 @@ const String _kLiveMetricsToken = 'live-s3nomi-metrics-secret-2026';
 
 S3nomiTestFixture? _activeFixture;
 S3nomiTestFixture get fixture => _activeFixture!;
+
+List<String> _discoverLiveDevnetQuicSeeds(String runDirPath) {
+  final customSeeds = <String>[];
+  final homeDir = Platform.environment['HOME'] ?? '';
+  final devnetManifestFile = File(
+    '$homeDir/.local/share/autonomi/devnet-manifest.json',
+  );
+  if (devnetManifestFile.existsSync()) {
+    final decoded =
+        jsonDecode(devnetManifestFile.readAsStringSync()) as Map<String, dynamic>;
+    final quicList =
+        (decoded['quic'] ?? decoded['bootstrap'] ?? decoded['peers'])
+            as List<dynamic>?;
+    if (quicList != null) {
+      for (final entry in quicList) {
+        if (entry is String && entry.trim().isNotEmpty) {
+          customSeeds.add(entry.trim());
+        }
+      }
+    }
+  }
+  if (customSeeds.isEmpty) {
+    final logFile = File('$runDirPath/s3nomi.log');
+    if (logFile.existsSync()) {
+      final matches = RegExp(
+        r'/ip4/127\.0\.0\.1/udp/\d+/quic(?:-v1)?(?:/p2p/[A-Za-z0-9]+)?',
+      ).allMatches(logFile.readAsStringSync());
+      for (final m in matches) {
+        final s = m.group(0)!;
+        if (!customSeeds.contains(s)) customSeeds.add(s);
+      }
+    }
+  }
+  return customSeeds;
+}
 
 void main() {
   final liveSkip = S3nomiTestFixture.liveDaemonSkipReason;
@@ -1131,38 +1167,7 @@ void main() {
       expect(exported.exportedEntries, greaterThanOrEqualTo(BigInt.one));
 
       // Extract active local devnet QUIC multiaddrs for offline bootstrap override.
-      final homeDir = Platform.environment['HOME'] ?? '';
-      final devnetManifestFile = File(
-        '$homeDir/.local/share/autonomi/devnet-manifest.json',
-      );
-      final customSeeds = <String>[];
-      if (devnetManifestFile.existsSync()) {
-        final decoded = jsonDecode(
-          devnetManifestFile.readAsStringSync(),
-        ) as Map<String, dynamic>;
-        final quicList =
-            (decoded['quic'] ?? decoded['bootstrap'] ?? decoded['peers'])
-                as List<dynamic>?;
-        if (quicList != null) {
-          for (final entry in quicList) {
-            if (entry is String && entry.trim().isNotEmpty) {
-              customSeeds.add(entry.trim());
-            }
-          }
-        }
-      }
-      if (customSeeds.isEmpty) {
-        final logFile = File('${fixture.runDir.path}/s3nomi.log');
-        if (logFile.existsSync()) {
-          final matches = RegExp(
-            r'/ip4/127\.0\.0\.1/udp/\d+/quic(?:-v1)?(?:/p2p/[A-Za-z0-9]+)?',
-          ).allMatches(logFile.readAsStringSync());
-          for (final m in matches) {
-            final s = m.group(0)!;
-            if (!customSeeds.contains(s)) customSeeds.add(s);
-          }
-        }
-      }
+      final customSeeds = _discoverLiveDevnetQuicSeeds(fixture.runDir.path);
       expect(
         customSeeds,
         isNotEmpty,
@@ -1196,6 +1201,181 @@ void main() {
         overwrite: false,
       );
       expect(File(recoveredPath).readAsBytesSync(), equals(expectedPlain));
+    });
+
+    test('Live 35.3 E2E: standalone sync upload -> V3Subkey share link -> zero-browser QUIC P2P download -> revocation', () async {
+      final bucketName = 'live-share-${DateTime.now().millisecondsSinceEpoch}';
+      final pass = 'LiveSharePassphrase!2026';
+      final recordedGetObjectPaths = <String>[];
+
+      final upstreamUri = Uri.parse(fixture.credentials.endpoint);
+      final client = HttpClient();
+      final proxyServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        client.close(force: true);
+        await proxyServer.close(force: true);
+      });
+
+      unawaited(() async {
+        await for (final req in proxyServer) {
+          final path = req.uri.path;
+          final isShareRoute = path.startsWith('/_s3nomi/shares');
+          if (req.method == 'GET' &&
+              !isShareRoute &&
+              path.startsWith('/$bucketName/') &&
+              !req.uri.query.contains('list-type=2') &&
+              !req.uri.query.contains('uploads')) {
+            recordedGetObjectPaths.add('${req.method} $path?${req.uri.query}');
+          }
+          final bodyBytes = await req.fold<List<int>>(
+            <int>[],
+            (acc, chunk) => acc..addAll(chunk),
+          );
+          final targetUri = Uri(
+            scheme: upstreamUri.scheme,
+            host: upstreamUri.host,
+            port: upstreamUri.port,
+            path: req.uri.path,
+            query: req.uri.hasQuery ? req.uri.query : null,
+          );
+          final upReq = await client.openUrl(req.method, targetUri);
+          req.headers.forEach((k, vs) {
+            if (k.toLowerCase() == 'host' ||
+                k.toLowerCase() == 'content-length') {
+              return;
+            }
+            for (final v in vs) {
+              upReq.headers.add(k, v);
+            }
+          });
+          if (bodyBytes.isNotEmpty) {
+            upReq.add(bodyBytes);
+          }
+          final upResp = await upReq.close();
+          req.response.statusCode = upResp.statusCode;
+          upResp.headers.forEach((k, vs) {
+            if (k.toLowerCase() == 'content-length' ||
+                k.toLowerCase() == 'transfer-encoding') {
+              return;
+            }
+            for (final v in vs) {
+              req.response.headers.add(k, v);
+            }
+          });
+          await upResp.pipe(req.response);
+        }
+      }());
+
+      final proxyEndpoint =
+          'http://${proxyServer.address.address}:${proxyServer.port}';
+      final publisher = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: proxyEndpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: bucketName,
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: pass,
+        ),
+      );
+      addTearDown(publisher.dispose);
+      expect((await publisher.verifyAndConnect()).isConnected, isTrue);
+
+      final expectedPlain = utf8.encode(
+        'Live devnet standalone share-link E2E payload verified without gateway GetObject!' *
+            24,
+      );
+      var meta = await publisher.uploadObjectWithOptions(
+        key: 'shared/live_e2e.txt',
+        rawBytes: expectedPlain,
+        isSync: true,
+        standalone: true,
+        bucket: bucketName,
+      );
+      expect(meta.isStandalone, isTrue);
+      expect(meta.batchOffset, equals(BigInt.zero));
+      if (!meta.dataMap.startsWith('autonomi://')) {
+        await fixture.triggerImmediateBatchFlush();
+        for (
+          var i = 0;
+          i < 40 && !meta.dataMap.startsWith('autonomi://');
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final updates = await publisher.fetchPendingDatamaps(
+            bucket: bucketName,
+          );
+          publisher.applyDatamapUpdates(updates: updates, bucket: bucketName);
+          final refreshed = publisher.getObjectMetadata(
+            key: 'shared/live_e2e.txt',
+            bucket: bucketName,
+          );
+          if (refreshed != null) {
+            meta = refreshed;
+          }
+        }
+      }
+      expect(meta.dataMap, startsWith('autonomi://'));
+
+      final customSeeds = _discoverLiveDevnetQuicSeeds(fixture.runDir.path);
+      if (customSeeds.isNotEmpty) {
+        publisher.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      }
+
+      final created = await publisher.createObjectShareLink(
+        key: 'shared/live_e2e.txt',
+        bucket: bucketName,
+        includeFilename: true,
+        ttlSecs: BigInt.from(3600),
+        maxOpens: BigInt.from(2),
+        allowRawCiphertext: false,
+      );
+      expect(created.shareUrl, contains('#'));
+      expect(created.isRawCiphertext, isFalse);
+      expect(created.displayFilename, equals('live_e2e.txt'));
+
+      final tempDl = Directory.systemTemp.createTempSync('s3nomi_live_share_');
+      addTearDown(() {
+        if (tempDl.existsSync()) tempDl.deleteSync(recursive: true);
+      });
+
+      recordedGetObjectPaths.clear();
+      final receiver = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+      addTearDown(receiver.dispose);
+      receiver.setDownloadsDirOverride(path: tempDl.path);
+      if (customSeeds.isNotEmpty) {
+        receiver.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      }
+
+      final opened = await receiver.openSharedLinkCapsule(
+        shareUrl: created.shareUrl,
+      );
+      addTearDown(() {
+        if (!opened.isDisposed) opened.close();
+      });
+      expect(opened.displayFilename(), equals('live_e2e.txt'));
+      expect(opened.isRawCiphertext(), isFalse);
+
+      final dlRes = await receiver.downloadOpenedShareToDownloadsDir(
+        opened: opened,
+      );
+      expect(File(dlRes.savedPath).readAsBytesSync(), equals(expectedPlain));
+      expect(
+        recordedGetObjectPaths,
+        isEmpty,
+        reason: 'Live share-link download must perform 0 gateway GetObject calls',
+      );
+
+      await publisher.revokeObjectShareLink(
+        shareId: created.shareId,
+        bucket: bucketName,
+      );
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(shareUrl: created.shareUrl),
+        throwsA(anything),
+      );
     });
 
     runSharedS3nomiWireContractSuite(

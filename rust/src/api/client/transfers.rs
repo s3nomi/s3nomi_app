@@ -8,15 +8,17 @@ use crate::errors::S3nomiError;
 use crate::transfer_engine::{
     for_each_gateway_object_page_from_credentials, hydrate_prefix_coordinates_for_session,
     session_apply_datamap_updates, session_begin_streaming_download,
-    session_begin_streaming_download_mode, session_begin_streaming_upload, session_create_folder,
-    session_delete_folder, session_delete_folder_remote, session_delete_objects_batch,
-    session_delete_remote_objects, session_download_first_chunk_preview,
-    session_download_object_to_downloads_folder, session_download_object_to_downloads_folder_mode,
-    session_download_object_to_path, session_download_object_to_path_mode,
-    session_download_object_to_payload, session_download_object_to_payload_mode,
-    session_fetch_pending_datamaps, session_remove_local_folder, session_remove_local_objects,
-    session_update_pending_datamaps, session_upload_file_from_path, session_upload_object,
-    session_upload_payload, session_upload_streaming_chunk,
+    session_begin_streaming_download_mode, session_begin_streaming_upload,
+    session_begin_streaming_upload_with_options, session_create_folder, session_delete_folder,
+    session_delete_folder_remote, session_delete_objects_batch, session_delete_remote_objects,
+    session_download_first_chunk_preview, session_download_object_to_downloads_folder,
+    session_download_object_to_downloads_folder_mode, session_download_object_to_path,
+    session_download_object_to_path_mode, session_download_object_to_payload,
+    session_download_object_to_payload_mode, session_fetch_pending_datamaps,
+    session_remove_local_folder, session_remove_local_objects, session_update_pending_datamaps,
+    session_upload_file_from_path, session_upload_file_from_path_with_options,
+    session_upload_object, session_upload_object_with_options, session_upload_payload,
+    session_upload_payload_with_options, session_upload_streaming_chunk,
     write_downloaded_payload_to_path as engine_write_payload, StreamingDownloadCore,
     StreamingUploadCore,
 };
@@ -262,6 +264,19 @@ impl S3nomiSession {
         session_upload_payload(self, &key, payload, is_sync, bucket)
     }
 
+    /// Uploads a payload with explicit `is_sync` and `standalone` (`x-s3nomi-standalone: true` +
+    /// `x-s3nomi-sync: true`) opt-in for post-commit share link creation (`35.3`).
+    pub fn upload_payload_with_options(
+        &self,
+        key: String,
+        payload: &S3nomiPayload,
+        is_sync: bool,
+        standalone: bool,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, S3nomiError> {
+        session_upload_payload_with_options(self, &key, payload, is_sync, standalone, bucket)
+    }
+
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_file_from_path")]
     pub fn upload_file_from_path(
         &self,
@@ -302,6 +317,21 @@ impl S3nomiSession {
         session_upload_file_from_path(self, &key, &file_path, is_sync, bucket)
     }
 
+    /// Uploads a local file with explicit `is_sync` and `standalone` (`x-s3nomi-standalone: true`
+    /// + `x-s3nomi-sync: true`) opt-in for post-commit share link creation (`35.3`).
+    pub fn upload_file_from_path_with_options(
+        &self,
+        key: String,
+        file_path: String,
+        is_sync: bool,
+        standalone: bool,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, S3nomiError> {
+        session_upload_file_from_path_with_options(
+            self, &key, &file_path, is_sync, standalone, bucket,
+        )
+    }
+
     /// Starts a chunked streaming AEAD upload session (used on Web with `Blob.slice` to upload
     /// multi-GB files without materializing the whole file in JS or WASM memory).
     pub fn begin_streaming_upload(
@@ -313,6 +343,27 @@ impl S3nomiSession {
     ) -> Result<StreamingUploadSession, S3nomiError> {
         session_begin_streaming_upload(self, &key, total_plaintext_bytes, is_sync, bucket)
             .map(StreamingUploadSession)
+    }
+
+    /// Starts a chunked streaming AEAD upload session with explicit `standalone` (`x-s3nomi-standalone: true`
+    /// + `x-s3nomi-sync: true`) opt-in (`35.3`).
+    pub fn begin_streaming_upload_with_options(
+        &self,
+        key: String,
+        total_plaintext_bytes: u64,
+        is_sync: bool,
+        standalone: bool,
+        bucket: Option<String>,
+    ) -> Result<StreamingUploadSession, S3nomiError> {
+        session_begin_streaming_upload_with_options(
+            self,
+            &key,
+            total_plaintext_bytes,
+            is_sync,
+            standalone,
+            bucket,
+        )
+        .map(StreamingUploadSession)
     }
 
     /// Encrypts and uploads the next `<= 8 MiB` plaintext chunk for `upload`.
@@ -405,6 +456,19 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
         session_upload_object(self, &key, raw_bytes, is_sync, bucket)
+    }
+
+    /// Uploads raw bytes with explicit `is_sync` and `standalone` (`x-s3nomi-standalone: true` +
+    /// `x-s3nomi-sync: true`) opt-in for post-commit share link creation (`35.3`).
+    pub fn upload_object_with_options(
+        &self,
+        key: String,
+        raw_bytes: Vec<u8>,
+        is_sync: bool,
+        standalone: bool,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, S3nomiError> {
+        session_upload_object_with_options(self, &key, raw_bytes, is_sync, standalone, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_object_sync")]

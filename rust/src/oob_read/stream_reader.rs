@@ -3,16 +3,15 @@
 
 use super::client_pool::run_on_oob_runtime;
 use super::datamap_range::{
-    parse_autonomi_datamap_uri, resolve_root_datamap, stream_container_subrange_async,
-    stream_indexed_root_subrange_async, validate_container_window, ChunkFetcher,
-    IndexedSubrangeSpec, OobContainerSubrangeRequest, OobRangeRetryPolicy,
+    parse_autonomi_datamap_uri, resolve_root_datamap, stream_indexed_root_subrange_async,
+    validate_container_window, ChunkFetcher, IndexedSubrangeSpec, OobRangeRetryPolicy,
 };
 use super::{
     ensure_leading_v3_magic, verify_raw_ciphertext_blake3_etag, OobReadMode, OobReadOutcome,
 };
 use crate::api::payload::S3nomiPayload;
 use crate::crypto_v3::{
-    try_grow_zeroizing_exact, EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout,
+    ct_eq_bytes, try_grow_zeroizing_exact, EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout,
     ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN, STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
@@ -65,7 +64,8 @@ impl From<&ResolvedObjectCoordinates> for OobObjectCoordinates {
 
 struct StrictV3StreamSink<'a, W: Write> {
     writer: &'a mut W,
-    master_key: Zeroizing<[u8; 32]>,
+    key: Zeroizing<[u8; 32]>,
+    is_pre_derived_payload_key: bool,
     expected_wire_len: u64,
     header_buf: [u8; ENVELOPE_HEADER_LEN],
     header_filled: usize,
@@ -85,10 +85,16 @@ impl<'a, W: Write> Drop for StrictV3StreamSink<'a, W> {
 }
 
 impl<'a, W: Write> StrictV3StreamSink<'a, W> {
-    fn new(writer: &'a mut W, master_key: Zeroizing<[u8; 32]>, expected_wire_len: u64) -> Self {
+    fn new(
+        writer: &'a mut W,
+        key: Zeroizing<[u8; 32]>,
+        is_pre_derived_payload_key: bool,
+        expected_wire_len: u64,
+    ) -> Self {
         Self {
             writer,
-            master_key,
+            key,
+            is_pre_derived_payload_key,
             expected_wire_len,
             header_buf: [0u8; ENVELOPE_HEADER_LEN],
             header_filled: 0,
@@ -142,8 +148,12 @@ impl<'a, W: Write> StrictV3StreamSink<'a, W> {
         })?;
 
         let mut key_copy = [0u8; 32];
-        key_copy.copy_from_slice(&*self.master_key);
-        let dec_res = StreamDecryptorV3::from_header_bytes(key_copy, &self.header_buf);
+        key_copy.copy_from_slice(&*self.key);
+        let dec_res = if self.is_pre_derived_payload_key {
+            StreamDecryptorV3::from_header_and_payload_key(key_copy, &self.header_buf)
+        } else {
+            StreamDecryptorV3::from_header_bytes(key_copy, &self.header_buf)
+        };
         key_copy.zeroize();
         let decryptor = dec_res.map_err(|e| {
             if e.code == S3nomiErrorCode::Internal {
@@ -290,8 +300,8 @@ impl<'a, W: Write> StrictV3StreamSink<'a, W> {
 }
 
 /// Asynchronously streams `[batch_offset .. batch_offset + file_length)` from Autonomi through
-/// either strict `S3N\x03` AEAD frame decryption (default) or BLAKE3-verified Raw-Ciphertext
-/// Passthrough into `writer` (`34.2`).
+/// either strict `S3N\x03` AEAD frame decryption (`StrictV3` or `StrictV3PayloadKey`) or
+/// BLAKE3-verified Raw-Ciphertext Passthrough into `writer` (`34.2`, `35.3`).
 pub async fn stream_oob_object_to_writer_async<W: Write>(
     coords: &OobObjectCoordinates,
     mode: OobReadMode,
@@ -300,34 +310,98 @@ pub async fn stream_oob_object_to_writer_async<W: Write>(
     cancel_flag: Option<&AtomicBool>,
     writer: &mut W,
 ) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_to_writer_async(
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        None,
+        writer,
+    )
+    .await
+}
+
+/// Same as [`stream_oob_object_to_writer_async`], additionally verifying `datamap_root_blake3`
+/// over the unwrapped root `DataMap` (supporting both root and depth-bounded child `DataMap`s)
+/// and `root_index.file_size() == coords.file_length` (`batch_offset == 0`) when
+/// `expected_datamap_root_blake3` is `Some` (`35.3`).
+pub async fn stream_oob_object_verified_to_writer_async<W: Write>(
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    expected_datamap_root_blake3: Option<[u8; 32]>,
+    writer: &mut W,
+) -> Result<OobReadOutcome, S3nomiError> {
     if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
         return Err(S3nomiError::cancelled());
     }
 
     let initial_dm = parse_autonomi_datamap_uri(&coords.datamap)?;
+    let root = resolve_root_datamap(initial_dm, fetcher, policy, cancel_flag).await?;
+    if let Some(expected_digest) = expected_datamap_root_blake3 {
+        if coords.batch_offset != 0 {
+            return Err(S3nomiError::share_capsule_invalid(
+                "Standalone share capsule must use batch_offset == 0",
+            ));
+        }
+        let actual_digest =
+            crate::share_links::compute_datamap_root_blake3(&root, coords.file_length)?;
+        if !ct_eq_bytes(&actual_digest, &expected_digest) {
+            return Err(S3nomiError::share_capsule_invalid(
+                "Share capsule datamap_root_blake3 mismatch against unwrapped root DataMap",
+            ));
+        }
+    }
+    let index = DataMapIndex::new(&root).map_err(|e| {
+        S3nomiError::out_of_band_coordinate_invalid(format!("Invalid root DataMap index: {e}"))
+    })?;
+    if expected_datamap_root_blake3.is_some() && index.file_size() != coords.file_length {
+        return Err(S3nomiError::share_requires_standalone_commit(format!(
+            "Autonomi DataMap container size ({} bytes) does not equal object file_length ({} bytes); standalone 1-object DataMap required",
+            index.file_size(),
+            coords.file_length
+        )));
+    }
+    let _ = validate_container_window(&index, coords.batch_offset, coords.file_length)?;
 
     match mode {
         OobReadMode::StrictV3 { master_key } => {
             if coords.file_length == 0 {
-                // Validate `batch_offset` against the root `DataMap` so out-of-bounds coordinates
-                // deterministically report `OutOfBandCoordinateInvalid`, then fail closed because
-                // every `S3N\x03` encrypted file (even 0-byte plaintext) is >= 48 B.
-                let root = resolve_root_datamap(initial_dm, fetcher, policy, cancel_flag).await?;
-                let index = DataMapIndex::new(&root).map_err(|e| {
-                    S3nomiError::out_of_band_coordinate_invalid(format!(
-                        "Invalid root DataMap index: {e}"
-                    ))
-                })?;
-                let _ = validate_container_window(&index, coords.batch_offset, 0)?;
                 return Err(S3nomiError::aead_decryption_failed(
                     "Empty 0-byte wire payload lacks 48-byte S3N\\x03 authenticated vault envelope",
                 ));
             }
 
-            let mut sink = StrictV3StreamSink::new(writer, master_key, coords.file_length);
-            stream_container_subrange_async(
-                OobContainerSubrangeRequest {
-                    initial_datamap: initial_dm,
+            let mut sink = StrictV3StreamSink::new(writer, master_key, false, coords.file_length);
+            stream_indexed_root_subrange_async(
+                IndexedSubrangeSpec {
+                    index: &index,
+                    batch_offset: coords.batch_offset,
+                    file_length: coords.file_length,
+                    rel_range: 0..coords.file_length,
+                },
+                fetcher,
+                policy,
+                cancel_flag,
+                |slice| sink.push_slice(slice),
+            )
+            .await?;
+            sink.finish()
+        }
+        OobReadMode::StrictV3PayloadKey { payload_key } => {
+            if coords.file_length == 0 {
+                return Err(S3nomiError::aead_decryption_failed(
+                    "Empty 0-byte wire payload lacks 48-byte S3N\\x03 authenticated vault envelope",
+                ));
+            }
+
+            let mut sink = StrictV3StreamSink::new(writer, payload_key, true, coords.file_length);
+            stream_indexed_root_subrange_async(
+                IndexedSubrangeSpec {
+                    index: &index,
                     batch_offset: coords.batch_offset,
                     file_length: coords.file_length,
                     rel_range: 0..coords.file_length,
@@ -353,32 +427,34 @@ pub async fn stream_oob_object_to_writer_async<W: Write>(
                         .filter(|s| !crate::s3_utils::normalize_etag(s).is_empty())
                 });
 
-            let stream_res = stream_container_subrange_async(
-                OobContainerSubrangeRequest {
-                    initial_datamap: initial_dm,
-                    batch_offset: coords.batch_offset,
-                    file_length: coords.file_length,
-                    rel_range: 0..coords.file_length,
-                },
-                fetcher,
-                policy,
-                cancel_flag,
-                |slice| {
-                    hasher.update(slice);
-                    writer.write_all(slice).map_err(|e| {
-                        S3nomiError::internal(format!(
-                            "Failed writing raw Out-of-Band ciphertext slice: {e}"
-                        ))
-                    })?;
-                    wire_written = wire_written.saturating_add(slice.len() as u64);
-                    Ok(())
-                },
-            )
-            .await;
+            if coords.file_length > 0 {
+                let stream_res = stream_indexed_root_subrange_async(
+                    IndexedSubrangeSpec {
+                        index: &index,
+                        batch_offset: coords.batch_offset,
+                        file_length: coords.file_length,
+                        rel_range: 0..coords.file_length,
+                    },
+                    fetcher,
+                    policy,
+                    cancel_flag,
+                    |slice| {
+                        hasher.update(slice);
+                        writer.write_all(slice).map_err(|e| {
+                            S3nomiError::internal(format!(
+                                "Failed writing raw Out-of-Band ciphertext slice: {e}"
+                            ))
+                        })?;
+                        wire_written = wire_written.saturating_add(slice.len() as u64);
+                        Ok(())
+                    },
+                )
+                .await;
 
-            if let Err(err) = stream_res {
-                hasher.zeroize();
-                return Err(err);
+                if let Err(err) = stream_res {
+                    hasher.zeroize();
+                    return Err(err);
+                }
             }
             if wire_written != coords.file_length {
                 hasher.zeroize();
@@ -429,14 +505,55 @@ pub fn stream_oob_object_to_writer<W: Write + Send>(
 /// Validates the destination path upfront via [`validate_and_prepare_download_target`] (rejecting
 /// `!overwrite` existing files, directories, `..`, and symlinks **before** fetching P2P chunks),
 /// streams the Out-of-Band Autonomi object into an `O_NOFOLLOW` `0600` sibling [`AtomicPartFile`],
-/// and verifies full `S3N\x03` AEAD stream finality (`StrictV3`) or single-part 64-hex BLAKE3
-/// `ETag` (`RawCiphertextPassthrough`) **before** `sync_all()` + atomic target commit (`34.2`).
+/// and verifies full `S3N\x03` AEAD stream finality (`StrictV3` / `StrictV3PayloadKey`) or
+/// single-part 64-hex BLAKE3 `ETag` (`RawCiphertextPassthrough`) **before** `sync_all()` + atomic
+/// target commit (`34.2`, `35.3`).
+fn verify_expected_output_size(
+    expected_output_size: Option<u64>,
+    outcome: &OobReadOutcome,
+) -> Result<(), S3nomiError> {
+    if let Some(expected_out) = expected_output_size {
+        if outcome.output_bytes_written != expected_out {
+            return Err(S3nomiError::aead_decryption_failed(format!(
+                "Decrypted share payload length ({} bytes) does not match expected size ({expected_out} bytes)",
+                outcome.output_bytes_written
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn stream_oob_object_to_atomic_path(
     coords: &OobObjectCoordinates,
     mode: OobReadMode,
     fetcher: &dyn ChunkFetcher,
     policy: &OobRangeRetryPolicy,
     cancel_flag: Option<&AtomicBool>,
+    original_file_path: &Path,
+    overwrite: bool,
+) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_to_atomic_path(
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        None,
+        None,
+        original_file_path,
+        overwrite,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stream_oob_object_verified_to_atomic_path(
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    expected_datamap_root_blake3: Option<[u8; 32]>,
+    expected_output_size: Option<u64>,
     original_file_path: &Path,
     overwrite: bool,
 ) -> Result<OobReadOutcome, S3nomiError> {
@@ -450,14 +567,18 @@ pub fn stream_oob_object_to_atomic_path(
         .unwrap_or_else(|| Path::new("."));
 
     let mut part_file = AtomicPartFile::create_sibling(parent_dir, original_file_path)?;
-    let mut outcome = stream_oob_object_to_writer(
+    let mut outcome = run_on_oob_runtime(stream_oob_object_verified_to_writer_async(
         coords,
         mode,
         fetcher,
         policy,
         cancel_flag,
+        expected_datamap_root_blake3,
         part_file.file_mut()?,
-    )?;
+    ))?;
+    // Verify sealed capsule plaintext_size BEFORE committing AtomicPartFile so a
+    // mismatched stream drops uncommitted and unlinks `.s3nomi.part`.
+    verify_expected_output_size(expected_output_size, &outcome)?;
     part_file.commit_to_target(&resolved_target, original_file_path, overwrite)?;
     outcome.committed_path = Some(resolved_target.to_string_lossy().to_string());
     Ok(outcome)
@@ -475,6 +596,31 @@ pub fn stream_oob_object_to_downloads_dir(
     fetcher: &dyn ChunkFetcher,
     policy: &OobRangeRetryPolicy,
     cancel_flag: Option<&AtomicBool>,
+    dl_dir: &str,
+) -> Result<OobReadOutcome, S3nomiError> {
+    stream_oob_object_verified_to_downloads_dir(
+        clean_key,
+        coords,
+        mode,
+        fetcher,
+        policy,
+        cancel_flag,
+        None,
+        None,
+        dl_dir,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stream_oob_object_verified_to_downloads_dir(
+    clean_key: &str,
+    coords: &OobObjectCoordinates,
+    mode: OobReadMode,
+    fetcher: &dyn ChunkFetcher,
+    policy: &OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+    expected_datamap_root_blake3: Option<[u8; 32]>,
+    expected_output_size: Option<u64>,
     dl_dir: &str,
 ) -> Result<OobReadOutcome, S3nomiError> {
     let validated_key = validate_single_file_download_key(clean_key)?;
@@ -501,14 +647,17 @@ pub fn stream_oob_object_to_downloads_dir(
         .unwrap_or(dir);
 
     let mut part_file = AtomicPartFile::create_sibling(canonical_dir, &probe_candidate)?;
-    let mut outcome = stream_oob_object_to_writer(
+    let mut outcome = run_on_oob_runtime(stream_oob_object_verified_to_writer_async(
         coords,
         mode,
         fetcher,
         policy,
         cancel_flag,
+        expected_datamap_root_blake3,
         part_file.file_mut()?,
-    )?;
+    ))?;
+    // Verify sealed capsule plaintext_size BEFORE sync/commit so mismatch leaves zero files.
+    verify_expected_output_size(expected_output_size, &outcome)?;
     part_file.sync_and_close()?;
 
     let mut n = 0u32;

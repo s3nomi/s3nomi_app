@@ -61,6 +61,195 @@ pub struct SignedAbortRequest {
     pub headers: Vec<(String, String)>,
 }
 
+/// Newly minted zero-knowledge share link (`https://<origin>/s/<share_id>#<capsule_key>`) (`35.3`).
+///
+/// Derives `Zeroize, ZeroizeOnDrop, Default` and redacts `#<capsule_key>` in `fmt::Debug`.
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct CreatedShareLink {
+    pub share_id: String,
+    pub bucket: String,
+    pub key: String,
+    pub share_url: String,
+    pub deep_link_url: String,
+    pub created_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub max_opens: Option<u64>,
+    pub is_raw_ciphertext: bool,
+    pub has_verified_blake3_etag: bool,
+    pub display_filename: Option<String>,
+    pub output_size_bytes: u64,
+}
+
+impl std::fmt::Debug for CreatedShareLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_share =
+            crate::api::client::diagnostics::redact_diagnostic_text(self.share_url.clone());
+        let redacted_deep =
+            crate::api::client::diagnostics::redact_diagnostic_text(self.deep_link_url.clone());
+        f.debug_struct("CreatedShareLink")
+            .field("share_id", &self.share_id)
+            .field("bucket", &self.bucket)
+            .field("key", &self.key)
+            .field("share_url", &redacted_share)
+            .field("deep_link_url", &redacted_deep)
+            .field("created_at_ms", &self.created_at_ms)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("max_opens", &self.max_opens)
+            .field("is_raw_ciphertext", &self.is_raw_ciphertext)
+            .field("has_verified_blake3_etag", &self.has_verified_blake3_etag)
+            .field("has_display_filename", &self.display_filename.is_some())
+            .field("output_size_bytes", &self.output_size_bytes)
+            .finish()
+    }
+}
+
+/// Active share link entry returned by `list_object_share_links` (`35.3`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShareLinkListItem {
+    pub share_id: String,
+    pub bucket: String,
+    pub key: String,
+    pub created_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub max_opens: Option<u64>,
+    pub open_count: u64,
+    pub admin_disabled: bool,
+}
+
+/// Outcome returned after downloading and decrypting/verifying a shared link via native P2P QUIC (`35.3`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReceivedShareDownloadResult {
+    pub saved_path: String,
+    pub share_id: String,
+    pub display_filename: Option<String>,
+    pub wire_bytes_read: u64,
+    pub output_bytes_written: u64,
+    pub is_raw_ciphertext: bool,
+    pub verified_blake3_etag: bool,
+}
+
+/// Opaque handle holding an unsealed `S3S\x01` share capsule strictly inside `Zeroizing` Rust
+/// memory so the 256-bit `payload_key` and `autonomi://` `DataMap` never enter the Dart GC heap (`35.3`).
+#[flutter_rust_bridge::frb(opaque)]
+pub struct OpenedShareLink {
+    #[cfg(not(target_arch = "wasm32"))]
+    handle: std::sync::Mutex<Option<std::sync::Arc<crate::share_links::UnsealedShareHandle>>>,
+    share_id: String,
+    share_origin: String,
+    display_filename: Option<String>,
+    suggested_filename: String,
+    output_size_bytes: u64,
+    wire_size_bytes: u64,
+    expires_at_ms: Option<u64>,
+    is_raw_ciphertext: bool,
+    has_verified_blake3_etag: bool,
+}
+
+impl Zeroize for OpenedShareLink {
+    fn zeroize(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Ok(mut guard) = self.handle.lock() {
+                *guard = None;
+            }
+        }
+        self.share_id.zeroize();
+        self.share_origin.zeroize();
+        if let Some(ref mut name) = self.display_filename {
+            name.zeroize();
+        }
+        self.display_filename = None;
+        self.suggested_filename.zeroize();
+        self.output_size_bytes = 0;
+        self.wire_size_bytes = 0;
+        self.expires_at_ms = None;
+        self.is_raw_ciphertext = false;
+        self.has_verified_blake3_etag = false;
+    }
+}
+
+impl Drop for OpenedShareLink {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for OpenedShareLink {}
+
+impl std::fmt::Debug for OpenedShareLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenedShareLink")
+            .field("share_id", &self.share_id)
+            .field("share_origin", &self.share_origin)
+            .field("has_display_filename", &self.display_filename.is_some())
+            .field("output_size_bytes", &self.output_size_bytes)
+            .field("wire_size_bytes", &self.wire_size_bytes)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("is_raw_ciphertext", &self.is_raw_ciphertext)
+            .field("has_verified_blake3_etag", &self.has_verified_blake3_etag)
+            .finish()
+    }
+}
+
+impl OpenedShareLink {
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn share_id(&self) -> String {
+        self.share_id.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn share_origin(&self) -> String {
+        self.share_origin.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn display_filename(&self) -> Option<String> {
+        self.display_filename.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn suggested_filename(&self) -> String {
+        self.suggested_filename.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn output_size_bytes(&self) -> u64 {
+        self.output_size_bytes
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn wire_size_bytes(&self) -> u64 {
+        self.wire_size_bytes
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn expires_at_ms(&self) -> Option<u64> {
+        self.expires_at_ms
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_raw_ciphertext(&self) -> bool {
+        self.is_raw_ciphertext
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn has_verified_blake3_etag(&self) -> bool {
+        self.has_verified_blake3_etag
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn close(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let taken = {
+                let mut guard = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+                guard.take()
+            };
+            drop(taken);
+        }
+    }
+}
+
 pub(crate) struct S3nomiSessionInner {
     pub(crate) vault_auth: VaultAuthState,
     pub(crate) catalog: BucketCatalogStore,
@@ -1601,5 +1790,244 @@ impl S3nomiSession {
                 Some(SignedAbortRequest { url, headers })
             })
             .collect()
+    }
+
+    /// Validates share URL syntax, `#capsule_key` token length, and SSRF/HTTPS transport rules
+    /// synchronously without leaking the `#fragment` secret (`35.3`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn validate_share_link_url_input(
+        share_url: String,
+        origin_override: Option<String>,
+    ) -> Result<bool, S3nomiError> {
+        let parsed =
+            crate::share_links::parse_share_link_url(&share_url, origin_override.as_deref())?;
+        Ok(parsed.is_deep_link)
+    }
+
+    /// Mints a zero-knowledge `S3S\x01` share capsule for a standalone-committed (`is_standalone &&
+    /// batch_offset == 0`) object, registers it via `POST /_s3nomi/shares`, and returns the formatted
+    /// `https://<origin>/s/<share_id>#<capsule_key>` link inside a `ZeroizeOnDrop` struct (`35.3`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_object_share_link(
+        &self,
+        key: String,
+        bucket: Option<String>,
+        include_filename: bool,
+        ttl_secs: Option<u64>,
+        max_opens: Option<u64>,
+        allow_raw_ciphertext: bool,
+        share_origin: Option<String>,
+    ) -> Result<CreatedShareLink, S3nomiError> {
+        let minted = crate::share_links::mint_and_register_object_share_link(
+            self,
+            &key,
+            bucket,
+            include_filename,
+            ttl_secs,
+            max_opens,
+            allow_raw_ciphertext,
+            share_origin.as_deref(),
+        )?;
+        Ok(CreatedShareLink {
+            share_id: minted.share_id.clone(),
+            bucket: minted.bucket.clone(),
+            key: minted.key.clone(),
+            share_url: minted.share_url.clone(),
+            deep_link_url: minted.deep_link_url.clone(),
+            created_at_ms: minted.created_at_ms,
+            expires_at_ms: minted.expires_at_ms,
+            max_opens: minted.max_opens,
+            is_raw_ciphertext: minted.is_raw_ciphertext,
+            has_verified_blake3_etag: minted.has_verified_blake3_etag,
+            display_filename: minted.display_filename.clone(),
+            output_size_bytes: minted.output_size_bytes,
+        })
+    }
+
+    /// Lists share links for `bucket` (optionally filtered to `key`) via `GET /_s3nomi/shares`,
+    /// surfacing `admin_disabled` legal takedown status (`35.3`).
+    pub fn list_object_share_links(
+        &self,
+        key: Option<String>,
+        bucket: Option<String>,
+    ) -> Result<Vec<ShareLinkListItem>, S3nomiError> {
+        let items =
+            crate::share_links::list_object_share_links_for_session(self, key.as_deref(), bucket)?;
+        Ok(items
+            .into_iter()
+            .map(|r| ShareLinkListItem {
+                share_id: r.share_id,
+                bucket: r.bucket,
+                key: r.key,
+                created_at_ms: r.created_at_ms,
+                expires_at_ms: r.expires_at_ms,
+                max_opens: r.max_opens,
+                open_count: r.open_count,
+                admin_disabled: r.admin_disabled,
+            })
+            .collect())
+    }
+
+    /// Revokes an active share link via `DELETE /_s3nomi/shares/{share_id}` (`35.3`).
+    pub fn revoke_object_share_link(
+        &self,
+        share_id: String,
+        bucket: Option<String>,
+    ) -> Result<(), S3nomiError> {
+        crate::share_links::revoke_object_share_link_for_session(self, &share_id, bucket)
+    }
+
+    /// Fetches `GET /_s3nomi/shares/{share_id}` unauthenticated (`Policy::none()`, `<= 8 KiB`) and
+    /// unseals the `S3S\x01` capsule into an opaque `ZeroizeOnDrop` [`OpenedShareLink`] handle (`35.3`).
+    pub fn open_shared_link_capsule(
+        &self,
+        share_url: String,
+        origin_override: Option<String>,
+    ) -> Result<OpenedShareLink, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (share_url, origin_override);
+            Err(S3nomiError::out_of_band_udp_blocked(
+                "Native zero-browser P2P QUIC share receiver is unavailable in browser WASM; open the /s/<share_id>#<capsule_key> link in the browser",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let cancel_flag = {
+                let inner = self.read_inner();
+                inner.vault_auth.clone_http_client().cancel_flag.clone()
+            };
+            let handle = crate::share_links::fetch_and_unseal_share_link(
+                &share_url,
+                origin_override.as_deref(),
+                Some(cancel_flag.as_ref()),
+            )?;
+            let share_id = handle.share_id.clone();
+            let share_origin = handle.share_origin.clone();
+            let display_filename = handle.capsule.display_filename.clone();
+            let suggested_filename = handle.suggested_filename();
+            let output_size_bytes = handle.output_size_bytes();
+            let wire_size_bytes = handle.capsule.file_length;
+            let expires_at_ms = handle.capsule.expires_at_unix_ms;
+            let is_raw_ciphertext = handle.is_raw_ciphertext();
+            let has_verified_blake3_etag = handle.has_verified_blake3_etag();
+            Ok(OpenedShareLink {
+                handle: std::sync::Mutex::new(Some(std::sync::Arc::new(handle))),
+                share_id,
+                share_origin,
+                display_filename,
+                suggested_filename,
+                output_size_bytes,
+                wire_size_bytes,
+                expires_at_ms,
+                is_raw_ciphertext,
+                has_verified_blake3_etag,
+            })
+        }
+    }
+
+    /// Streams and decrypts/verifies an [`OpenedShareLink`] strictly via native `oob_read` QUIC
+    /// into an `O_NOFOLLOW` `0600` `AtomicPartFile` inside the session Downloads directory (`35.3`).
+    pub fn download_opened_share_to_downloads_dir(
+        &self,
+        opened: &OpenedShareLink,
+    ) -> Result<ReceivedShareDownloadResult, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = opened;
+            Err(S3nomiError::out_of_band_udp_blocked(
+                "Native zero-browser P2P QUIC share download is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (dl_dir, custom_seeds, cancel_flag, telemetry) = {
+                let inner = self.read_inner();
+                let dir = match inner.downloads_dir_override.as_deref() {
+                    Some(p) => validate_downloads_dir_path(p)?,
+                    None => get_platform_downloads_dir(),
+                };
+                let seeds = inner.oob_state.custom_bootstrap_seeds().to_vec();
+                let cancel = inner.vault_auth.clone_http_client().cancel_flag.clone();
+                let telem = std::sync::Arc::clone(inner.oob_state.telemetry());
+                (dir, seeds, cancel, telem)
+            };
+            let handle = {
+                let guard = opened.handle.lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().map(std::sync::Arc::clone).ok_or_else(|| {
+                    S3nomiError::share_capsule_invalid(
+                        "Opened share link handle has already been closed or scrubbed",
+                    )
+                })?
+            };
+            let outcome = crate::share_links::download_unsealed_share_oob_to_downloads_dir(
+                handle.as_ref(),
+                &dl_dir,
+                &custom_seeds,
+                Some(cancel_flag.as_ref()),
+            )?;
+            telemetry.record_oob_read_completed();
+            Ok(ReceivedShareDownloadResult {
+                saved_path: outcome.committed_path.unwrap_or_default(),
+                share_id: handle.share_id.clone(),
+                display_filename: handle.capsule.display_filename.clone(),
+                wire_bytes_read: outcome.wire_bytes_read,
+                output_bytes_written: outcome.output_bytes_written,
+                is_raw_ciphertext: handle.is_raw_ciphertext(),
+                verified_blake3_etag: outcome.verified_blake3_etag,
+            })
+        }
+    }
+
+    /// Streams and decrypts/verifies an [`OpenedShareLink`] strictly via native `oob_read` QUIC
+    /// into an `O_NOFOLLOW` `0600` `AtomicPartFile` at `target_path` (`35.3`).
+    pub fn download_opened_share_to_path(
+        &self,
+        opened: &OpenedShareLink,
+        target_path: String,
+        overwrite: bool,
+    ) -> Result<ReceivedShareDownloadResult, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (opened, target_path, overwrite);
+            Err(S3nomiError::out_of_band_udp_blocked(
+                "Native zero-browser P2P QUIC share download is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (custom_seeds, cancel_flag, telemetry) = {
+                let inner = self.read_inner();
+                let seeds = inner.oob_state.custom_bootstrap_seeds().to_vec();
+                let cancel = inner.vault_auth.clone_http_client().cancel_flag.clone();
+                let telem = std::sync::Arc::clone(inner.oob_state.telemetry());
+                (seeds, cancel, telem)
+            };
+            let handle = {
+                let guard = opened.handle.lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().map(std::sync::Arc::clone).ok_or_else(|| {
+                    S3nomiError::share_capsule_invalid(
+                        "Opened share link handle has already been closed or scrubbed",
+                    )
+                })?
+            };
+            let outcome = crate::share_links::download_unsealed_share_oob_to_path(
+                handle.as_ref(),
+                &target_path,
+                overwrite,
+                &custom_seeds,
+                Some(cancel_flag.as_ref()),
+            )?;
+            telemetry.record_oob_read_completed();
+            Ok(ReceivedShareDownloadResult {
+                saved_path: outcome.committed_path.unwrap_or(target_path),
+                share_id: handle.share_id.clone(),
+                display_filename: handle.capsule.display_filename.clone(),
+                wire_bytes_read: outcome.wire_bytes_read,
+                output_bytes_written: outcome.output_bytes_written,
+                is_raw_ciphertext: handle.is_raw_ciphertext(),
+                verified_blake3_etag: outcome.verified_blake3_etag,
+            })
+        }
     }
 }

@@ -49,15 +49,21 @@ pub(crate) use datamap_range::{stream_indexed_root_subrange_async, IndexedSubran
 pub use stream_reader::{
     read_oob_first_v3_chunk_preview, stream_oob_object_to_atomic_path,
     stream_oob_object_to_downloads_dir, stream_oob_object_to_writer,
-    stream_oob_object_to_writer_async, OobObjectCoordinates,
+    stream_oob_object_to_writer_async, stream_oob_object_verified_to_atomic_path,
+    stream_oob_object_verified_to_downloads_dir, stream_oob_object_verified_to_writer_async,
+    OobObjectCoordinates,
 };
 
-/// Explicit payload handling mode for Out-of-Band Autonomi object reads (`34.2`).
+/// Explicit payload handling mode for Out-of-Band Autonomi object reads (`34.2`, `35.3`).
 pub enum OobReadMode {
     /// Default zero-knowledge vault mode: requires a valid 32-byte `S3N\x03` header, fails closed
     /// with `S3nomiErrorCode::NonV3BespokeCiphertext` if `file_length > 0` lacks `b"S3N\x03"`, and
     /// authenticates every `8 MiB` `StreamDecryptorV3` frame + `is_final == 1` EOF marker.
     StrictV3 { master_key: Zeroizing<[u8; 32]> },
+    /// Sealed-share recipient mode (`35.3`): authenticates and decrypts `S3N\x03` `8 MiB` STREAM
+    /// frames using a pre-derived 256-bit per-object `payload_key` (`StreamDecryptorV3::from_header_and_payload_key`)
+    /// without requiring the sender's vault `master_key`.
+    StrictV3PayloadKey { payload_key: Zeroizing<[u8; 32]> },
     /// Explicit user-requested escape hatch for bespoke pre-encrypted S3 objects (`.age`, `.gpg`,
     /// `rclone`, `restic`, SDK ciphertexts): streams unwrapped `[batch_offset .. batch_offset + file_length)`
     /// bytes verbatim and verifies single-part 64-hex BLAKE3 `ETag` (when present) before commit.
@@ -85,6 +91,17 @@ impl OobReadMode {
         out
     }
 
+    /// Constructs [`OobReadMode::StrictV3PayloadKey`] directly from a borrowed 32-byte per-object
+    /// `payload_key` reference (`35.3`).
+    #[inline]
+    pub fn strict_v3_payload_key_from_ref(payload_key: &[u8; 32]) -> Self {
+        let mut guarded = Zeroizing::new([0u8; 32]);
+        guarded.copy_from_slice(payload_key);
+        Self::StrictV3PayloadKey {
+            payload_key: guarded,
+        }
+    }
+
     /// Constructs [`OobReadMode::RawCiphertextPassthrough`] with optional `ETag` verification,
     /// normalizing empty or quote-only strings (`""` / `"\"\""`) to `None` so they never shadow
     /// `OobObjectCoordinates.etag`.
@@ -103,6 +120,10 @@ impl std::fmt::Debug for OobReadMode {
             Self::StrictV3 { .. } => f
                 .debug_struct("StrictV3")
                 .field("master_key", &"***REDACTED***")
+                .finish(),
+            Self::StrictV3PayloadKey { .. } => f
+                .debug_struct("StrictV3PayloadKey")
+                .field("payload_key", &"***REDACTED***")
                 .finish(),
             Self::RawCiphertextPassthrough { expected_etag } => f
                 .debug_struct("RawCiphertextPassthrough")

@@ -13,7 +13,21 @@ import '../../widgets/adaptive/adaptive_context.dart';
 enum ExplorerFolderMenuAction { open, download, downloadRawCiphertext, delete }
 
 /// Actions available from the object row context / options popup menu.
-enum ExplorerFileMenuAction { download, downloadRawCiphertext, inspect, delete }
+enum ExplorerFileMenuAction {
+  download,
+  downloadRawCiphertext,
+  share,
+  inspect,
+  delete,
+}
+
+/// Returns `true` strictly when [item] is a standalone 1-object committed
+/// Autonomi DataMap eligible for `S3S\x01` link sharing (`35.3`).
+bool isObjectShareable(ObjectMetadata item) =>
+    !item.key.endsWith('/') &&
+    item.isStandalone &&
+    item.batchOffset == BigInt.zero &&
+    s3IsCommittedDatamap(item.dataMap);
 
 RelativeRect _resolvePopupMenuPosition(
   BuildContext context,
@@ -174,6 +188,7 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
   required bool isFluent,
   bool isReadOnly = false,
   bool isRawCiphertextOnly = false,
+  bool canShare = false,
 }) {
   final downloadFileIcon = isCupertino
       ? const Icon(
@@ -191,6 +206,23 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
                 Icons.download_for_offline_outlined,
                 size: 20,
                 color: Colors.blueAccent,
+              ));
+  final shareFileIcon = isCupertino
+      ? const Icon(
+          cupertino.CupertinoIcons.share,
+          size: 20,
+          color: Colors.teal,
+        )
+      : (isFluent
+            ? const Icon(
+                fluent.FluentIcons.share,
+                size: 18,
+                color: Colors.teal,
+              )
+            : const Icon(
+                Icons.share_outlined,
+                size: 20,
+                color: Colors.teal,
               ));
   final inspectFileIcon = isCupertino
       ? const Icon(
@@ -273,6 +305,23 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
           ],
         ),
       ),
+      if (canShare && !isReadOnly)
+        PopupMenuItem<ExplorerFileMenuAction>(
+          key: AppKeys.menuItemShareFile,
+          value: ExplorerFileMenuAction.share,
+          child: Row(
+            children: [
+              shareFileIcon,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  l10n.shareLinkMenu,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
       PopupMenuItem<ExplorerFileMenuAction>(
         key: AppKeys.menuItemInspectFile,
         value: ExplorerFileMenuAction.inspect,

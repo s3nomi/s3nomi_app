@@ -39,6 +39,12 @@ flutter_rust_bridge_codegen build-web \
 
 rm -f web/pkg/.gitignore
 
+# Expose `wasm_bindgen` directly on `globalThis` without `eval`/`new Function` so
+# `RustLib.init` runs under strict hash-free `script-src 'self' 'wasm-unsafe-eval'` CSP (`36.1`).
+if ! grep -q "globalThis.wasm_bindgen = wasm_bindgen;" web/pkg/rust_lib_s3nomi_app.js; then
+  printf '\nglobalThis.wasm_bindgen = wasm_bindgen;\n' >> web/pkg/rust_lib_s3nomi_app.js
+fi
+
 # Release-surface guard (`32.1`): the shipped bundle must NEVER contain the test-only
 # `#[wasm_bindgen]` XHR integration hooks. Those live exclusively in the test-only
 # `test/web/pkg-it/` artifact built by `tool/build_web_wasm_it.sh` with
@@ -66,3 +72,7 @@ if (( WASM_SIZE_BYTES > MAX_WASM_BINARY_BYTES )); then
 fi
 
 echo "Verified web/pkg/rust_lib_s3nomi_app.js shared WebAssembly.Memory maximum=${MAX_WASM_MEMORY_PAGES} pages (256 MiB) and WASM size=${WASM_SIZE_BYTES} bytes (< 3.5 MiB)."
+
+if [[ -x "${SCRIPT_DIR}/dev.sh" && -f "${REPO_ROOT}/web/pkg-oob/s3nomi_oob_wasm_bg.wasm" ]]; then
+  "${SCRIPT_DIR}/dev.sh" web-manifest --dir "${REPO_ROOT}/web"
+fi

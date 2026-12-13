@@ -1932,4 +1932,217 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorShareCapsuleInvalid => 'S3S\\x01 分享胶囊或链接密钥无效、已损坏或认证失败';
+
+  @override
+  String get allowLinkSharingToggleTitle => '允许链接分享（独立同步提交）';
+
+  @override
+  String get allowLinkSharingToggleSubtitle =>
+      '绕过快速 __batch__ 合并并提交独立的单对象 Autonomi DataMap（锁定同步与独立提交）。';
+
+  @override
+  String get allowLinkSharingLockedSyncBadge => '已锁定：同步 + 独立提交';
+
+  @override
+  String get allowLinkSharingEnabledAnnouncement => '已启用允许链接分享：上传已锁定为同步独立提交';
+
+  @override
+  String get allowLinkSharingDisabledAnnouncement => '已禁用允许链接分享：上传将使用标准隐私存储模式';
+
+  @override
+  String get uploadShareOptionsMenuTitle => '带链接分享选项上传…';
+
+  @override
+  String get uploadShareOptionsMenuSubtitle => '选择文件或文件夹，并按需开启独立链接分享';
+
+  @override
+  String get uploadShareOptionsDialogTitle => '上传与链接分享选项';
+
+  @override
+  String get uploadShareOptionsFilesButton => '选择文件';
+
+  @override
+  String get uploadShareOptionsFolderButton => '选择文件夹';
+
+  @override
+  String get shareLinkMenu => '分享链接';
+
+  @override
+  String get shareLinkButton => '分享链接';
+
+  @override
+  String shareLinkDialogTitle(String key) {
+    return '分享链接：$key';
+  }
+
+  @override
+  String get closeShareDialogSemantic => '关闭分享链接对话框';
+
+  @override
+  String get shareOpsecCalloutTitle => 'P2P IP 隐私与持久性提示';
+
+  @override
+  String get shareOpsecCalloutBody =>
+      '零知识加密仅隐藏文件内容与文件名，不会隐藏 P2P UDP IP 数据包。如需隐藏 IP，请配合 VPN 或 Tor 并使用原生 s3nomi 应用打开链接。';
+
+  @override
+  String get shareIncludeFilenameTitle => '在加密胶囊中包含文件名';
+
+  @override
+  String get shareIncludeFilenameSubtitle =>
+      '仅在客户端加密胶囊内封装净化后的基础文件名（网关端绝不保存明文）。';
+
+  @override
+  String get shareExpirationLabel => '过期时间（客户端 + 网关 TTL）';
+
+  @override
+  String get shareTtlNone => '永不过期';
+
+  @override
+  String get shareTtl1Hour => '1 小时';
+
+  @override
+  String get shareTtl24Hours => '24 小时';
+
+  @override
+  String get shareTtl7Days => '7 天';
+
+  @override
+  String get shareTtl30Days => '30 天';
+
+  @override
+  String get shareMaxOpensLabel => '最大打开次数';
+
+  @override
+  String get shareMaxOpensUnlimited => '不限次';
+
+  @override
+  String get shareMaxOpensBurnAfterReading => '1（阅后即焚）';
+
+  @override
+  String shareMaxOpensCountValue(int count) {
+    return '$count 次';
+  }
+
+  @override
+  String get shareMaxOpensCustomLabel => '自定义最大次数（可选）';
+
+  @override
+  String get shareMaxOpensCustomHint => '留空表示不限，或输入如 10';
+
+  @override
+  String get createShareLinkButton => '创建分享链接';
+
+  @override
+  String get creatingShareLinkStatus => '正在封装加密胶囊…';
+
+  @override
+  String get shareLinkCreatedAnnouncement => '已创建零知识分享链接';
+
+  @override
+  String get copyShareLinkButton => '复制链接';
+
+  @override
+  String get shareLinkCopiedAnnouncement => '分享链接已复制到剪贴板';
+
+  @override
+  String get shareRawCiphertextBadge => '原始密文分享链接';
+
+  @override
+  String get rawCiphertextShareDialogTitle => '原始密文分享链接';
+
+  @override
+  String rawCiphertextShareDialogBody(String targetName) {
+    return '“$targetName”不含 S3N\\x03 Vault 加密信封（外部预加密）。创建原始密文分享链接将允许接收方直接从 Autonomi 下载原始密文字节并在外部解密。是否继续？';
+  }
+
+  @override
+  String get rawCiphertextShareConfirmButton => '创建原始密文链接';
+
+  @override
+  String get activeShareLinksHeading => '有效分享链接';
+
+  @override
+  String get noActiveShareLinksText => '此对象暂无有效分享链接。';
+
+  @override
+  String shareOpenCountLabel(int opens, String limit) {
+    return '已打开：$opens / $limit';
+  }
+
+  @override
+  String get shareAdminDisabledBadge => 'AdminDisabled';
+
+  @override
+  String get revokeShareLinkButton => '撤销链接';
+
+  @override
+  String shareLinkRevokedAnnouncement(String shareId) {
+    return '已撤销分享链接 $shareId';
+  }
+
+  @override
+  String get openSharedLinkCardTitle => '打开分享链接（无浏览器 P2P）';
+
+  @override
+  String get openSharedLinkCardSubtitle =>
+      '粘贴 https://.../s/ 或 s3nomi://share/ 链接以获取密封胶囊、在本地解封并直接通过原生 Autonomi QUIC 下载（无需浏览器 JS/WASM 或网关 GetObject）。';
+
+  @override
+  String get openSharedLinkButton => '打开分享链接（无浏览器 P2P）';
+
+  @override
+  String get openSharedLinkDialogTitle => '打开分享链接（无浏览器 P2P）';
+
+  @override
+  String get openShareUrlLabel => '分享链接 URL';
+
+  @override
+  String get openShareUrlHint =>
+      'https://gateway.example/s/sh_...#... 或 s3nomi://share/sh_...#...';
+
+  @override
+  String get pasteShareUrlButton => '粘贴';
+
+  @override
+  String get openShareOriginLabel => '网关源地址（s3nomi:// 深链必填）';
+
+  @override
+  String get openShareOriginHint => 'https://gateway.example（https:// 链接可选）';
+
+  @override
+  String get fetchShareCapsuleButton => '验证并解封链接';
+
+  @override
+  String get openShareDownloadP2pButton => '通过 Autonomi P2P 下载';
+
+  @override
+  String get openShareSaveAsButton => '另存为…';
+
+  @override
+  String get openShareVerifiedV3ModeBadge => '已解密 (S3N\\x03 子密钥)';
+
+  @override
+  String get openShareRawModeWarningBadge => '原始密文（外部预加密）';
+
+  @override
+  String get openShareBlake3VerifiedBadge => 'BLAKE3 ETag 已验证';
+
+  @override
+  String get openShareHttp451Notice => 'HTTP 451 因法律原因不可用 — 该分享链接已被网关管理员禁用。';
+
+  @override
+  String openShareDownloadedAnnouncement(String savedPath) {
+    return '已通过 Autonomi P2P 将分享文件保存至 $savedPath';
+  }
+
+  @override
+  String openShareSizeLabel(String size) {
+    return '大小：$size';
+  }
+
+  @override
+  String openShareExpiresLabel(String expires) {
+    return '过期时间：$expires';
+  }
 }

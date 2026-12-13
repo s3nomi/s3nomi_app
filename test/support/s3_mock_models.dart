@@ -9,6 +9,7 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-amz-meta-batch-offset',
   'x-amz-meta-file-length',
   'x-amz-meta-standalone',
+  'x-amz-meta-s3n-bind',
   'x-s3nomi-tenant-id',
   'x-s3nomi-tenant-used-bytes',
   'x-s3nomi-tenant-quota-bytes',
@@ -17,6 +18,8 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-s3nomi-has-more',
   'x-s3nomi-next-cursor',
   'x-s3nomi-stream',
+  'x-s3nomi-pending-notices',
+  'x-s3nomi-deactivation-reason',
 ];
 
 class S3MockRecordedRequest {

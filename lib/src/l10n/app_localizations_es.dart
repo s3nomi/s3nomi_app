@@ -2081,4 +2081,238 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get errorShareCapsuleInvalid =>
       'Cápsula compartida S3S\\x01 o clave del enlace no válida, dañada o sin autenticar';
+
+  @override
+  String get allowLinkSharingToggleTitle =>
+      'Permitir compartir enlace (Confirmación independiente)';
+
+  @override
+  String get allowLinkSharingToggleSubtitle =>
+      'Omite el agrupamiento rápido __batch__ y confirma un DataMap de Autonomi individual (bloquea sincronización + confirmación independiente).';
+
+  @override
+  String get allowLinkSharingLockedSyncBadge =>
+      'Bloqueado: Sincronizado + Confirmación independiente';
+
+  @override
+  String get allowLinkSharingEnabledAnnouncement =>
+      'Permitir compartir enlace activado: la subida queda bloqueada en confirmación síncrona independiente';
+
+  @override
+  String get allowLinkSharingDisabledAnnouncement =>
+      'Permitir compartir enlace desactivado: la subida usa el modo privado estándar';
+
+  @override
+  String get uploadShareOptionsMenuTitle =>
+      'Subir con opciones de enlace compartido…';
+
+  @override
+  String get uploadShareOptionsMenuSubtitle =>
+      'Elige archivos o una carpeta y activa opcionalmente enlaces compartidos independientes';
+
+  @override
+  String get uploadShareOptionsDialogTitle =>
+      'Opciones de subida y enlace compartido';
+
+  @override
+  String get uploadShareOptionsFilesButton => 'Seleccionar archivos';
+
+  @override
+  String get uploadShareOptionsFolderButton => 'Seleccionar carpeta';
+
+  @override
+  String get shareLinkMenu => 'Compartir enlace';
+
+  @override
+  String get shareLinkButton => 'Compartir enlace';
+
+  @override
+  String shareLinkDialogTitle(String key) {
+    return 'Compartir enlace: $key';
+  }
+
+  @override
+  String get closeShareDialogSemantic => 'Cerrar diálogo de enlace compartido';
+
+  @override
+  String get shareOpsecCalloutTitle =>
+      'Aviso de privacidad IP P2P y persistencia';
+
+  @override
+  String get shareOpsecCalloutBody =>
+      'El cifrado de conocimiento cero oculta el contenido y los nombres de archivo, NO las direcciones IP UDP P2P. Para anonimato IP, usa VPN o Tor y abre enlaces con la app nativa s3nomi.';
+
+  @override
+  String get shareIncludeFilenameTitle =>
+      'Incluir nombre de archivo en la cápsula cifrada';
+
+  @override
+  String get shareIncludeFilenameSubtitle =>
+      'Sella únicamente el nombre base saneado dentro de la cápsula cifrada en el cliente (nunca en texto plano en la pasarela).';
+
+  @override
+  String get shareExpirationLabel => 'Caducidad (TTL en cliente + pasarela)';
+
+  @override
+  String get shareTtlNone => 'Sin caducidad';
+
+  @override
+  String get shareTtl1Hour => '1 hora';
+
+  @override
+  String get shareTtl24Hours => '24 horas';
+
+  @override
+  String get shareTtl7Days => '7 días';
+
+  @override
+  String get shareTtl30Days => '30 días';
+
+  @override
+  String get shareMaxOpensLabel => 'Máximo de aperturas';
+
+  @override
+  String get shareMaxOpensUnlimited => 'Ilimitado';
+
+  @override
+  String get shareMaxOpensBurnAfterReading => '1 (Destruir al leer)';
+
+  @override
+  String shareMaxOpensCountValue(int count) {
+    return '$count aperturas';
+  }
+
+  @override
+  String get shareMaxOpensCustomLabel => 'Máximo personalizado (opcional)';
+
+  @override
+  String get shareMaxOpensCustomHint =>
+      'Déjalo vacío para ilimitado o escribe p. ej. 10';
+
+  @override
+  String get createShareLinkButton => 'Crear enlace compartido';
+
+  @override
+  String get creatingShareLinkStatus => 'Sellando cápsula cifrada…';
+
+  @override
+  String get shareLinkCreatedAnnouncement =>
+      'Enlace compartido de conocimiento cero creado';
+
+  @override
+  String get copyShareLinkButton => 'Copiar enlace';
+
+  @override
+  String get shareLinkCopiedAnnouncement =>
+      'Enlace compartido copiado al portapapeles';
+
+  @override
+  String get shareRawCiphertextBadge => 'Enlace de texto cifrado sin procesar';
+
+  @override
+  String get rawCiphertextShareDialogTitle =>
+      'Enlace de texto cifrado sin procesar';
+
+  @override
+  String rawCiphertextShareDialogBody(String targetName) {
+    return '«$targetName» carece de envolvente Vault S3N\\x03 (precifrado externo). Crear un enlace de texto cifrado sin procesar permite a los destinatarios descargar los bytes cifrados directamente desde Autonomi para descifrarlos externamente. ¿Continuar?';
+  }
+
+  @override
+  String get rawCiphertextShareConfirmButton => 'Crear enlace sin procesar';
+
+  @override
+  String get activeShareLinksHeading => 'Enlaces compartidos activos';
+
+  @override
+  String get noActiveShareLinksText =>
+      'Aún no hay enlaces compartidos activos para este objeto.';
+
+  @override
+  String shareOpenCountLabel(int opens, String limit) {
+    return 'Aperturas: $opens / $limit';
+  }
+
+  @override
+  String get shareAdminDisabledBadge => 'AdminDisabled';
+
+  @override
+  String get revokeShareLinkButton => 'Revocar enlace';
+
+  @override
+  String shareLinkRevokedAnnouncement(String shareId) {
+    return 'Enlace compartido revocado $shareId';
+  }
+
+  @override
+  String get openSharedLinkCardTitle =>
+      'Abrir enlace compartido (P2P sin navegador)';
+
+  @override
+  String get openSharedLinkCardSubtitle =>
+      'Pega un enlace https://.../s/ o s3nomi://share/ para obtener la cápsula sellada, abrirla localmente y descargar por Autonomi QUIC nativo (sin JS/WASM ni GetObject).';
+
+  @override
+  String get openSharedLinkButton =>
+      'Abrir enlace compartido (P2P sin navegador)';
+
+  @override
+  String get openSharedLinkDialogTitle =>
+      'Abrir enlace compartido (P2P sin navegador)';
+
+  @override
+  String get openShareUrlLabel => 'URL del enlace compartido';
+
+  @override
+  String get openShareUrlHint =>
+      'https://pasarela.ejemplo/s/sh_...#... o s3nomi://share/sh_...#...';
+
+  @override
+  String get pasteShareUrlButton => 'Pegar';
+
+  @override
+  String get openShareOriginLabel =>
+      'Origen de la pasarela (requerido para enlaces s3nomi://)';
+
+  @override
+  String get openShareOriginHint =>
+      'https://pasarela.ejemplo (opcional para enlaces https://)';
+
+  @override
+  String get fetchShareCapsuleButton => 'Verificar y abrir enlace';
+
+  @override
+  String get openShareDownloadP2pButton => 'Descargar vía Autonomi P2P';
+
+  @override
+  String get openShareSaveAsButton => 'Guardar como…';
+
+  @override
+  String get openShareVerifiedV3ModeBadge => 'Descifrado (Subclave S3N\\x03)';
+
+  @override
+  String get openShareRawModeWarningBadge =>
+      'Texto cifrado sin procesar (precifrado externo)';
+
+  @override
+  String get openShareBlake3VerifiedBadge => 'ETag BLAKE3 verificado';
+
+  @override
+  String get openShareHttp451Notice =>
+      'HTTP 451 No disponible por motivos legales — este enlace fue deshabilitado por la administración de la pasarela.';
+
+  @override
+  String openShareDownloadedAnnouncement(String savedPath) {
+    return 'Archivo compartido guardado vía Autonomi P2P en $savedPath';
+  }
+
+  @override
+  String openShareSizeLabel(String size) {
+    return 'Tamaño: $size';
+  }
+
+  @override
+  String openShareExpiresLabel(String expires) {
+    return 'Caduca: $expires';
+  }
 }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto_pkg;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yaml/yaml.dart';
 import 'package:s3nomi_app/src/utils/web_runtime_config.dart';
@@ -1835,6 +1836,16 @@ void main() {
       expect(raw, contains('s3nomi_app.exe --s3nomi-self-test'));
       expect(
         raw,
+        contains('flutter build web --release --no-web-resources-cdn'),
+      );
+      expect(raw, contains('test -f build/web/coi_bootstrap.js'));
+      expect(raw, contains('./tool/dev.sh web-manifest --dir build/web'));
+      expect(
+        raw,
+        contains('./tool/dev.sh web-manifest --dir build/web --check'),
+      );
+      expect(
+        raw,
         contains('node test/web/browser_e2e_harness.mjs --root=build/web'),
       );
 
@@ -1871,6 +1882,7 @@ void main() {
           'codegen',
           'wasm',
           'verify-web-pkg',
+          'web-manifest',
           'fmt',
           'ci',
           '--self-test',
@@ -1927,8 +1939,10 @@ void main() {
   });
 
   group('Web COI, 256 MiB Shared WASM & Reverse-Proxy CORS Hygiene', () {
-    test('web/mini-coi.js, web/flutter_service_worker.js, web/index.html, and web/manifest.json prevent SW eviction & premature boot', () {
+    test('web/mini-coi.js, web/flutter_service_worker.js, web/index.html, web/coi_bootstrap.js, web/share.html, and web/manifest.json prevent SW eviction, inline scripts, & premature boot', () {
       final indexHtml = File('web/index.html').readAsStringSync();
+      final coiBootstrapJs = File('web/coi_bootstrap.js').readAsStringSync();
+      final shareHtml = File('web/share.html').readAsStringSync();
       final miniCoi = File('web/mini-coi.js').readAsStringSync();
       final customFlutterSw = File('web/flutter_service_worker.js')
           .readAsStringSync();
@@ -1953,12 +1967,50 @@ void main() {
         contains('reqUrl.origin !== globalScope.location.origin'),
       );
 
+      // 36.1: Zero inline <script> blocks or inline on*= event handlers in web/index.html & web/share.html
+      for (final entry in <String, String>{
+        'web/index.html': indexHtml,
+        'web/share.html': shareHtml,
+      }.entries) {
+        final scriptTags = RegExp(
+          r'<script\b([^>]*)>([\s\S]*?)</script>',
+          caseSensitive: false,
+        ).allMatches(entry.value).toList();
+        expect(scriptTags, isNotEmpty, reason: entry.key);
+        for (final m in scriptTags) {
+          expect(
+            RegExp(r'\bsrc\s*=', caseSensitive: false).hasMatch(m.group(1)!),
+            isTrue,
+            reason:
+                '${entry.key} must contain zero inline <script> blocks without src= (strict CSP): ${m.group(0)}',
+          );
+          expect(
+            m.group(2)!.trim(),
+            isEmpty,
+            reason:
+                '${entry.key} <script> tags must not contain non-whitespace inline code',
+          );
+        }
+        expect(
+          RegExp(
+            r'<[a-z][^>]*\bon[a-z]+\s*=',
+            caseSensitive: false,
+          ).hasMatch(entry.value),
+          isFalse,
+          reason: '${entry.key} must contain zero inline on*= event attributes',
+        );
+      }
       expect(
-        indexHtml.contains('navigator.serviceWorker.controller != null'),
+        indexHtml,
+        contains('<script src="coi_bootstrap.js" defer></script>'),
+      );
+
+      expect(
+        coiBootstrapJs.contains('navigator.serviceWorker.controller != null'),
         isFalse,
       );
       expect(
-        indexHtml,
+        coiBootstrapJs,
         contains(
           'if (window.crossOriginIsolated || !navigator.serviceWorker || coiReloadAttempted)',
         ),
@@ -2007,21 +2059,30 @@ void main() {
         reason: 'Both legacy migration and fallback s.register() calls in web/mini-coi.js must pass updateViaCache: \'none\'',
       );
 
-      // 31.4: Eliminate 1800ms race in web/index.html; wait on SW ready with generous fallback + DOM diagnostic
+      // 31.4 / 36.1: Externalized COI bootstrap in web/coi_bootstrap.js waits on SW ready with generous fallback + WCAG AAA DOM diagnostic
       expect(
         RegExp(r'setTimeout\s*\(\s*loadFlutterBootstrap\s*,\s*1800\s*\)')
-            .hasMatch(indexHtml),
+            .hasMatch(coiBootstrapJs),
         isFalse,
-        reason: 'Hardcoded 1800ms COI race must be removed from web/index.html',
+        reason: 'Hardcoded 1800ms COI race must be removed from web/coi_bootstrap.js',
       );
-      expect(indexHtml.contains('1800'), isFalse);
-      expect(indexHtml, contains('navigator.serviceWorker.ready'));
-      expect(indexHtml, contains('COI_SW_FALLBACK_TIMEOUT_MS = 8000'));
-      expect(indexHtml, contains('s3nomi-coi-diagnostic'));
-      expect(indexHtml, contains("setAttribute('role', 'alert')"));
-      expect(indexHtml, contains('Cross-Origin Isolation Unavailable'));
-      expect(indexHtml.contains('innerHTML'), isFalse);
-      expect(indexHtml.contains('eval('), isFalse);
+      expect(coiBootstrapJs.contains('1800'), isFalse);
+      expect(coiBootstrapJs, contains('navigator.serviceWorker.ready'));
+      expect(coiBootstrapJs, contains('COI_SW_FALLBACK_TIMEOUT_MS = 8000'));
+      expect(coiBootstrapJs, contains('s3nomi-coi-diagnostic'));
+      expect(coiBootstrapJs, contains("setAttribute('role', 'alert')"));
+      expect(
+        coiBootstrapJs,
+        contains("setAttribute('aria-live', 'assertive')"),
+      );
+      expect(coiBootstrapJs, contains('#ffd54f'));
+      expect(coiBootstrapJs, contains('#ffffff'));
+      expect(coiBootstrapJs, contains('#1b1f24'));
+      expect(coiBootstrapJs, contains("minWidth = '48px'"));
+      expect(coiBootstrapJs, contains("minHeight = '48px'"));
+      expect(coiBootstrapJs, contains('Cross-Origin Isolation Unavailable'));
+      expect(coiBootstrapJs.contains('innerHTML'), isFalse);
+      expect(coiBootstrapJs.contains('eval('), isFalse);
 
       expect(indexHtml, contains('<title>S3nomi</title>'));
       expect(indexHtml, contains('content="S3nomi"'));
@@ -2086,11 +2147,57 @@ void main() {
       );
       expect(memLimits!.flags & 0x03, equals(0x03));
       expect(memLimits.maxPages, equals(kExpectedSharedWasmMaxPages));
+
+      // 36.1: Zero-eval CSP compatibility for FRB WorkerPool + RustLib.init on Web
+      expect(
+        buildScriptSrc,
+        contains('globalThis.wasm_bindgen = wasm_bindgen;'),
+      );
+      final buildItScriptSrc = File('tool/build_web_wasm_it.sh')
+          .readAsStringSync();
+      expect(
+        buildItScriptSrc,
+        contains('globalThis.wasm_bindgen = wasm_bindgen;'),
+      );
+      expect(wasmJs, contains('globalThis.wasm_bindgen = wasm_bindgen;'));
+
+      final apiModRs = File('rust/src/api/mod.rs').readAsStringSync();
+      expect(apiModRs, contains('resolve_wasm_worker_script_src'));
+      expect(
+        RegExp(r'SimpleThreadPool::new\s*\(\s*Some\([^)]*\)\s*,\s*None')
+            .hasMatch(apiModRs),
+        isFalse,
+        reason: 'rust/src/api/mod.rs must supply explicit script_src to SimpleThreadPool::new so FRB script_path() never calls js_sys::eval under strict CSP',
+      );
+
+      final mainDart = File('lib/main.dart').readAsStringSync();
+      expect(mainDart, contains('loadCspSafeWebRustLib'));
+      expect(
+        mainDart,
+        contains('RustLib.init(externalLibrary: webExternalLib)'),
+      );
+      for (final loaderPath in const <String>[
+        'lib/src/utils/csp_rust_lib_loader.dart',
+        'lib/src/utils/csp_rust_lib_loader_io.dart',
+        'lib/src/utils/csp_rust_lib_loader_web.dart',
+      ]) {
+        final f = File(loaderPath);
+        expect(f.existsSync(), isTrue, reason: 'Missing $loaderPath');
+        final loaderSrc = f.readAsStringSync();
+        expect(loaderSrc, isNot(contains('dart:js_interop_unsafe')));
+        expect(loaderSrc, isNot(contains('jsEval')));
+      }
     });
 
-    test('Production Nginx, Caddy, and S3MockEngine expose all required S3nomi CORS headers without x-s3nomi-* wildcards', () {
+    test('Production Nginx, Caddy, Rust S3 types, S3MockEngine, and Web E2E harness expose all 20 required S3nomi CORS headers in lockstep without x-s3nomi-* wildcards', () {
       final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
       final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
+      final rustTypesRs = File('rust/src/s3_client/types.rs')
+          .readAsStringSync();
+      final mockEngineDart = File('test/support/s3_mock_engine.dart')
+          .readAsStringSync();
+      final e2eHarnessJs = File('test/web/browser_e2e_harness.mjs')
+          .readAsStringSync();
 
       const requiredExposedHeaders = <String>[
         'etag',
@@ -2102,6 +2209,7 @@ void main() {
         'x-amz-meta-batch-offset',
         'x-amz-meta-file-length',
         'x-amz-meta-standalone',
+        'x-amz-meta-s3n-bind',
         'x-s3nomi-tenant-id',
         'x-s3nomi-tenant-used-bytes',
         'x-s3nomi-tenant-quota-bytes',
@@ -2110,7 +2218,17 @@ void main() {
         'x-s3nomi-has-more',
         'x-s3nomi-next-cursor',
         'x-s3nomi-stream',
+        'x-s3nomi-pending-notices',
+        'x-s3nomi-deactivation-reason',
       ];
+      expect(requiredExposedHeaders.length, equals(20));
+      final expectedSet = requiredExposedHeaders.toSet();
+
+      Set<String> parseHeaderList(String raw) => raw
+          .split(',')
+          .map((h) => h.trim().toLowerCase())
+          .where((h) => h.isNotEmpty)
+          .toSet();
 
       for (final (label, conf) in <_NamedConf>[
         ('deploy/nginx/s3nomi.conf', nginxConf),
@@ -2125,6 +2243,7 @@ void main() {
         expect(lower, contains('cross-origin'), reason: label);
         expect(lower, contains('cache-control'), reason: label);
         expect(lower, contains('access-control-expose-headers'), reason: label);
+        expect(lower, contains('x-amz-meta-s3n-bind'), reason: label);
         for (final line in conf.split('\n')) {
           final trimmed = line.trim();
           if (trimmed.startsWith('#')) continue;
@@ -2144,19 +2263,90 @@ void main() {
         }
       }
 
+      final nginxExposeMatch = RegExp(
+        r'add_header\s+Access-Control-Expose-Headers\s+"([^"]+)"\s+always;',
+      ).firstMatch(nginxConf);
+      expect(nginxExposeMatch, isNotNull);
+      expect(parseHeaderList(nginxExposeMatch!.group(1)!), equals(expectedSet));
+
+      final caddyExposeMatch = RegExp(
+        r'Access-Control-Expose-Headers\s+"([^"]+)"',
+      ).firstMatch(caddyConf);
+      expect(caddyExposeMatch, isNotNull);
+      expect(parseHeaderList(caddyExposeMatch!.group(1)!), equals(expectedSet));
+
+      final rustExposeMatch = RegExp(
+        r'pub\s+const\s+S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
+      ).firstMatch(rustTypesRs);
+      expect(rustExposeMatch, isNotNull);
+      expect(parseHeaderList(rustExposeMatch!.group(1)!), equals(expectedSet));
+
+      final mockExposedSet = kS3MockCorsExposedHeaders
+          .map((h) => h.toLowerCase())
+          .toSet();
       expect(
-        kS3MockCorsExposedHeaders.map((h) => h.toLowerCase()).toSet(),
-        containsAll(requiredExposedHeaders),
-        reason: 'S3MockEngine CORS exposed headers must stay in lockstep with reverse-proxy configs',
+        mockExposedSet,
+        equals(expectedSet),
+        reason: 'S3MockEngine CORS exposed headers must stay in 100% 20-header lockstep with reverse-proxy configs',
+      );
+      expect(mockEngineDart, contains('x-amz-meta-s3n-bind'));
+
+      final harnessExposeMatch = RegExp(
+        r'const\s+REQUIRED_CORS_EXPOSE_HEADERS\s*=\s*([\s\S]*?);',
+      ).firstMatch(e2eHarnessJs);
+      expect(harnessExposeMatch, isNotNull);
+      final harnessExposeJoined = RegExp(r"'([^']+)'")
+          .allMatches(harnessExposeMatch!.group(1)!)
+          .map((m) => m.group(1)!)
+          .join('');
+      expect(parseHeaderList(harnessExposeJoined), equals(expectedSet));
+      expect(e2eHarnessJs, contains("'x-amz-meta-s3n-bind'"));
+
+      final nginxAllowMatch = RegExp(
+        r'add_header\s+Access-Control-Allow-Headers\s+"([^"]+)"\s+always;',
+      ).firstMatch(nginxConf);
+      expect(nginxAllowMatch, isNotNull);
+      expect(
+        parseHeaderList(nginxAllowMatch!.group(1)!),
+        contains('x-amz-meta-s3n-bind'),
+      );
+      final caddyAllowMatch = RegExp(
+        r'Access-Control-Allow-Headers\s+"([^"]+)"',
+      ).firstMatch(caddyConf);
+      expect(caddyAllowMatch, isNotNull);
+      expect(
+        parseHeaderList(caddyAllowMatch!.group(1)!),
+        contains('x-amz-meta-s3n-bind'),
       );
     });
 
-    test('Production Nginx and Caddy revalidate un-hashed Dart/WASM entrypoints and preserve Nginx entrypoint security headers', () {
+    test('Production Nginx and Caddy revalidate un-hashed Dart/WASM entrypoints, enforce strict hash-free CSP, and preserve Nginx per-location security headers', () {
       final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
       final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
+      final e2eHarnessJs = File('test/web/browser_e2e_harness.mjs')
+          .readAsStringSync();
+
+      const expectedStrictCsp =
+          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+          "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+          "font-src 'self' data:; connect-src 'self' https: wss:; "
+          "worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; "
+          "base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
+
+      expect(expectedStrictCsp, isNot(contains("'unsafe-eval'")));
+      expect(
+        RegExp(r"script-src\s+[^;]*'unsafe-inline'")
+            .hasMatch(expectedStrictCsp),
+        isFalse,
+      );
+      expect(
+        RegExp(r"script-src\s+[^;]*'sha256-").hasMatch(expectedStrictCsp),
+        isFalse,
+      );
 
       const revalidatedAssetPaths = <String>[
         '/index.html',
+        '/coi_bootstrap.js',
         '/share.html',
         '/share.js',
         '/flutter_bootstrap.js',
@@ -2165,6 +2355,7 @@ void main() {
         '/flutter_service_worker.js',
         '/manifest.json',
         '/version.json',
+        '/web-assets-manifest.json',
         '/main.dart.js',
         '/main.dart.wasm',
         '/main.dart.mjs',
@@ -2176,10 +2367,20 @@ void main() {
 
       // 1. Nginx: verify entrypoint `location ~*` regex matches every un-hashed
       //    Dart/WASM/bootstrap asset, keeps ETag/Last-Modified enabled, and
-      //    re-declares all server-level security headers with `always`.
+      //    re-declares all server-level security headers (including strict CSP)
+      //    with `always` inside Server 1 AND every `location` block that uses `add_header`.
       final nginxLower = nginxConf.toLowerCase();
       expect(nginxLower, isNot(contains('etag off')));
       expect(nginxLower, isNot(contains('if_modified_since off')));
+
+      final server1Start = nginxConf.indexOf('server {');
+      final firstLocIdx = nginxConf.indexOf('location ', server1Start);
+      expect(server1Start, isNonNegative);
+      expect(firstLocIdx, greaterThan(server1Start));
+      final nginxServer1HeaderBlock = nginxConf.substring(
+        server1Start,
+        firstLocIdx,
+      );
 
       final nginxLocationMatch = RegExp(
         r'location\s+~\*\s+(\S+)\s*\{([\s\S]*?)\}',
@@ -2201,6 +2402,41 @@ void main() {
         );
       }
 
+      String extractBraceBlock(String conf, String headerPrefix) {
+        final idx = conf.indexOf(headerPrefix);
+        expect(idx, isNonNegative, reason: 'Missing block $headerPrefix');
+        final openIdx = conf.indexOf('{', idx + headerPrefix.length);
+        expect(openIdx, isNonNegative);
+        int depth = 0;
+        for (int i = openIdx; i < conf.length; i++) {
+          if (conf[i] == '{') {
+            depth++;
+          } else if (conf[i] == '}') {
+            depth--;
+            if (depth == 0) {
+              return conf.substring(openIdx + 1, i);
+            }
+          }
+        }
+        fail('Unclosed brace block for $headerPrefix');
+      }
+
+      final shareLocBody = extractBraceBlock(nginxConf, 'location ^~ /s/');
+      final sharesApiLocBody = extractBraceBlock(
+        nginxConf,
+        'location ^~ /_s3nomi/shares/',
+      );
+
+      final cspHeaderPattern = RegExp(
+        'add_header\\s+Content-Security-Policy\\s+"${RegExp.escape(expectedStrictCsp)}"\\s+always;',
+      );
+      final xFramePattern = RegExp(
+        r'add_header\s+X-Frame-Options\s+"DENY"\s+always;',
+      );
+      final permissionsPattern = RegExp(
+        r'add_header\s+Permissions-Policy\s+"camera=\(\), microphone=\(\), geolocation=\(\)"\s+always;',
+      );
+
       final requiredHeaderPatterns = <String, RegExp>{
         'Cross-Origin-Opener-Policy': RegExp(
           r'add_header\s+Cross-Origin-Opener-Policy\s+"same-origin"\s+always;',
@@ -2214,9 +2450,12 @@ void main() {
         'X-Content-Type-Options': RegExp(
           r'add_header\s+X-Content-Type-Options\s+"nosniff"\s+always;',
         ),
+        'X-Frame-Options': xFramePattern,
         'Referrer-Policy': RegExp(
           r'add_header\s+Referrer-Policy\s+"strict-origin-when-cross-origin"\s+always;',
         ),
+        'Permissions-Policy': permissionsPattern,
+        'Content-Security-Policy': cspHeaderPattern,
         'Strict-Transport-Security': RegExp(
           r'add_header\s+Strict-Transport-Security\s+"max-age=63072000; includeSubDomains; preload"\s+always;',
         ),
@@ -2225,11 +2464,48 @@ void main() {
         ),
       };
       for (final entry in requiredHeaderPatterns.entries) {
+        if (entry.key != 'Cache-Control') {
+          expect(
+            entry.value.hasMatch(nginxServer1HeaderBlock),
+            isTrue,
+            reason:
+                'Nginx Server 1 block must declare ${entry.key} with `always`',
+          );
+        }
         expect(
           entry.value.hasMatch(nginxLocationBody),
           isTrue,
           reason:
               'Nginx entrypoint location block must declare ${entry.key} with `always` so server-level add_header suppression does not drop security headers',
+        );
+      }
+
+      for (final (locLabel, locBody) in <String, String>{
+        'location ^~ /s/': shareLocBody,
+        'location ^~ /_s3nomi/shares/': sharesApiLocBody,
+      }.entries.map((e) => (e.key, e.value))) {
+        expect(
+          cspHeaderPattern.hasMatch(locBody),
+          isTrue,
+          reason:
+              '$locLabel must re-declare strict Content-Security-Policy always;',
+        );
+        expect(
+          xFramePattern.hasMatch(locBody),
+          isTrue,
+          reason: '$locLabel must re-declare X-Frame-Options DENY always;',
+        );
+        expect(
+          permissionsPattern.hasMatch(locBody),
+          isTrue,
+          reason: '$locLabel must re-declare Permissions-Policy always;',
+        );
+        expect(
+          RegExp(r'add_header\s+Referrer-Policy\s+"no-referrer"\s+always;')
+              .hasMatch(locBody),
+          isTrue,
+          reason:
+              '$locLabel must preserve Referrer-Policy "no-referrer" always;',
         );
       }
 
@@ -2249,7 +2525,8 @@ void main() {
 
       // 2. Caddy: verify `@entrypoints` matcher covers `/` and every un-hashed
       //    Dart/WASM/bootstrap asset with `Cache-Control "no-cache, must-revalidate"`,
-      //    while retaining HSTS, Referrer-Policy, and COI headers.
+      //    while enforcing strict hash-free CSP, X-Frame-Options, Permissions-Policy,
+      //    HSTS, Referrer-Policy, and COI headers.
       final caddyEntrypointsMatch = RegExp(r'@entrypoints\s+path\s+([^\n]+)')
           .firstMatch(caddyConf);
       expect(
@@ -2278,6 +2555,17 @@ void main() {
       );
       expect(
         caddyConf,
+        contains('Content-Security-Policy "$expectedStrictCsp"'),
+      );
+      expect(caddyConf, contains('X-Frame-Options "DENY"'));
+      expect(
+        caddyConf,
+        contains(
+          'Permissions-Policy "camera=(), microphone=(), geolocation=()"',
+        ),
+      );
+      expect(
+        caddyConf,
         contains('Referrer-Policy "strict-origin-when-cross-origin"'),
       );
       expect(
@@ -2289,6 +2577,102 @@ void main() {
       expect(caddyConf, contains('@share_drop path /s/*'));
       expect(caddyConf, contains('rewrite * /share.html'));
       expect(caddyConf, contains('@public_share_read'));
+
+      // 3. Browser E2E harness mirrors COI_ENTRYPOINTS and strict hash-free CSP without inline scripts.
+      expect(e2eHarnessJs, contains("'/coi_bootstrap.js'"));
+      expect(e2eHarnessJs, contains("'/web-assets-manifest.json'"));
+      expect(e2eHarnessJs, contains("script-src 'self' 'wasm-unsafe-eval'"));
+      expect(e2eHarnessJs, isNot(contains("'unsafe-eval'")));
+      expect(e2eHarnessJs, contains('securitypolicyviolation'));
+    });
+
+    test('web/web-assets-manifest.json deterministically inventories shipped Web Vault assets with valid SHA-256 and BLAKE3 digests', () async {
+      final manifestFile = File('web/web-assets-manifest.json');
+      expect(
+        manifestFile.existsSync(),
+        isTrue,
+        reason: 'Missing deterministic web/web-assets-manifest.json',
+      );
+      final rawManifest = manifestFile.readAsStringSync();
+      expect(rawManifest.endsWith('\n'), isTrue);
+
+      final parsed = jsonDecode(rawManifest) as Map<String, dynamic>;
+      expect(parsed['schema'], equals('s3nomi-web-assets-v1'));
+      final assets = (parsed['assets'] as Map<String, dynamic>);
+      final keys = assets.keys.toList();
+      final sortedKeys = [...keys]..sort();
+      expect(
+        keys,
+        equals(sortedKeys),
+        reason: 'Asset keys must be canonically sorted',
+      );
+      expect(keys, isNot(contains('web-assets-manifest.json')));
+      expect(keys.any((k) => k.endsWith('.gitignore')), isFalse);
+
+      for (final requiredAsset in const <String>[
+        'index.html',
+        'coi_bootstrap.js',
+        'mini-coi.js',
+        'share.html',
+        'share.js',
+        'flutter_service_worker.js',
+        'manifest.json',
+        'favicon.png',
+        'favicon.svg',
+        'icons/Icon-192.png',
+        'icons/Icon-512.png',
+        'icons/Icon-maskable-192.png',
+        'icons/Icon-maskable-512.png',
+        'pkg/package.json',
+        'pkg/rust_lib_s3nomi_app.js',
+        'pkg/rust_lib_s3nomi_app_bg.wasm',
+        'pkg-oob/package.json',
+        'pkg-oob/s3nomi_oob_wasm.js',
+        'pkg-oob/s3nomi_oob_wasm_bg.wasm',
+      ]) {
+        expect(
+          keys,
+          contains(requiredAsset),
+          reason: 'web/web-assets-manifest.json missing $requiredAsset',
+        );
+      }
+
+      final hex64 = RegExp(r'^[0-9a-f]{64}$');
+      for (final entry in assets.entries) {
+        final rel = entry.key;
+        final meta = entry.value as Map<String, dynamic>;
+        final assetFile = File('web/$rel');
+        expect(assetFile.existsSync(), isTrue, reason: 'Missing web/$rel');
+        final bytes = assetFile.readAsBytesSync();
+        expect(
+          meta['size'],
+          equals(bytes.length),
+          reason: 'Size mismatch for web/$rel',
+        );
+        expect(
+          meta['sha256'],
+          equals(crypto_pkg.sha256.convert(bytes).toString()),
+          reason: 'SHA-256 mismatch for web/$rel',
+        );
+        expect(
+          hex64.hasMatch('${meta['blake3']}'),
+          isTrue,
+          reason: 'Invalid BLAKE3 hex digest for web/$rel: ${meta['blake3']}',
+        );
+      }
+
+      if (!Platform.isWindows) {
+        final checkRes = await Process.run('./tool/dev.sh', const <String>[
+          'web-manifest',
+          '--check',
+        ]);
+        expect(
+          checkRes.exitCode,
+          equals(0),
+          reason:
+              './tool/dev.sh web-manifest --check failed:\n${checkRes.stdout}\n${checkRes.stderr}',
+        );
+      }
     });
 
     test('Production Nginx and Caddy upstream timeouts cover multi-GiB multipart finalization and sync commits', () {
@@ -3581,6 +3965,286 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(sw, contains("reqUrl.pathname === '/share.html'"));
       expect(sw, contains("reqUrl.pathname === '/share.js'"));
       expect(sw, contains("reqUrl.pathname.startsWith('/_s3nomi/shares/')"));
+    });
+
+    test('35.3 rust/src/** and lib/** never generate S3 presigned GET URLs (X-Amz-Expires=)', () {
+      bool isWordChar(int c) =>
+          (c >= 0x30 && c <= 0x39) || // 0-9
+          (c >= 0x41 && c <= 0x5A) || // A-Z
+          (c >= 0x61 && c <= 0x7A) || // a-z
+          c == 0x5F || // _
+          c == 0x24; // $
+
+      String stripCommentsPreservingStrings(
+        String src, {
+        required bool isRust,
+      }) {
+        final out = StringBuffer();
+        final n = src.length;
+        int i = 0;
+        while (i < n) {
+          final c = src.codeUnitAt(i);
+          final next = i + 1 < n ? src.codeUnitAt(i + 1) : -1;
+
+          // Line comment `//...`
+          if (c == 0x2F && next == 0x2F) {
+            out.write(' ');
+            i += 2;
+            while (i < n && src.codeUnitAt(i) != 0x0A) {
+              i++;
+            }
+            continue;
+          }
+
+          // Block comment `/* ... */` (supports Rust nested block comments)
+          if (c == 0x2F && next == 0x2A) {
+            out.write(' ');
+            i += 2;
+            int depth = 1;
+            while (i < n && depth > 0) {
+              final cur = src.codeUnitAt(i);
+              final nxt = i + 1 < n ? src.codeUnitAt(i + 1) : -1;
+              if (isRust && cur == 0x2F && nxt == 0x2A) {
+                depth++;
+                i += 2;
+              } else if (cur == 0x2A && nxt == 0x2F) {
+                depth--;
+                i += 2;
+              } else {
+                if (cur == 0x0A) out.write('\n');
+                i++;
+              }
+            }
+            continue;
+          }
+
+          if (isRust) {
+            // Rust raw strings: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`
+            final prevIsWord = i > 0 && isWordChar(src.codeUnitAt(i - 1));
+            if (!prevIsWord &&
+                (c == 0x72 || ((c == 0x62 || c == 0x63) && next == 0x72))) {
+              int rPos = c == 0x72 ? i : i + 1;
+              int j = rPos + 1;
+              int hashes = 0;
+              while (j < n && src.codeUnitAt(j) == 0x23) {
+                hashes++;
+                j++;
+              }
+              if (j < n && src.codeUnitAt(j) == 0x22) {
+                final openEnd = j + 1;
+                out.write(src.substring(i, openEnd));
+                i = openEnd;
+                while (i < n) {
+                  final ch = src.codeUnitAt(i);
+                  out.writeCharCode(ch);
+                  i++;
+                  if (ch == 0x22) {
+                    int matched = 0;
+                    while (matched < hashes &&
+                        i + matched < n &&
+                        src.codeUnitAt(i + matched) == 0x23) {
+                      matched++;
+                    }
+                    if (matched == hashes) {
+                      for (int k = 0; k < hashes; k++) {
+                        out.writeCharCode(0x23);
+                      }
+                      i += hashes;
+                      break;
+                    }
+                  }
+                }
+                continue;
+              }
+            }
+
+            // Rust char literals like `'"'`, `'\''`, `'\x22'`, without eating lifetimes (`'a`)
+            if (c == 0x27) {
+              if (i + 2 < n &&
+                  next != 0x5C &&
+                  next != 0x27 &&
+                  next != 0x0A &&
+                  src.codeUnitAt(i + 2) == 0x27) {
+                out.write(src.substring(i, i + 3));
+                i += 3;
+                continue;
+              }
+              if (next == 0x5C && i + 2 < n) {
+                int j = i + 3;
+                while (j < n &&
+                    j <= i + 12 &&
+                    src.codeUnitAt(j) != 0x27 &&
+                    src.codeUnitAt(j) != 0x0A) {
+                  j++;
+                }
+                if (j < n && src.codeUnitAt(j) == 0x27) {
+                  out.write(src.substring(i, j + 1));
+                  i = j + 1;
+                  continue;
+                }
+              }
+              out.writeCharCode(c);
+              i++;
+              continue;
+            }
+
+            // Rust standard string literal `"..."` (including `b"..."` / `c"..."`)
+            if (c == 0x22) {
+              out.writeCharCode(c);
+              i++;
+              while (i < n) {
+                final ch = src.codeUnitAt(i);
+                out.writeCharCode(ch);
+                i++;
+                if (ch == 0x5C && i < n) {
+                  out.writeCharCode(src.codeUnitAt(i));
+                  i++;
+                } else if (ch == 0x22) {
+                  break;
+                }
+              }
+              continue;
+            }
+          } else {
+            // Dart raw strings: `r'''...'''`, `r"""..."""`, `r'...'`, `r"..."`
+            final prevIsWord = i > 0 && isWordChar(src.codeUnitAt(i - 1));
+            if (!prevIsWord && c == 0x72 && (next == 0x27 || next == 0x22)) {
+              final q = next;
+              final isTriple =
+                  i + 3 < n &&
+                  src.codeUnitAt(i + 2) == q &&
+                  src.codeUnitAt(i + 3) == q;
+              final openLen = isTriple ? 4 : 2;
+              out.write(src.substring(i, i + openLen));
+              i += openLen;
+              while (i < n) {
+                final ch = src.codeUnitAt(i);
+                out.writeCharCode(ch);
+                i++;
+                if (ch == q) {
+                  if (!isTriple) {
+                    break;
+                  }
+                  if (i + 1 < n &&
+                      src.codeUnitAt(i) == q &&
+                      src.codeUnitAt(i + 1) == q) {
+                    out.writeCharCode(q);
+                    out.writeCharCode(q);
+                    i += 2;
+                    break;
+                  }
+                }
+              }
+              continue;
+            }
+
+            // Dart standard / multi-line string literals: `'...'`, `"..."`, `'''...'''`, `"""..."""`
+            if (c == 0x27 || c == 0x22) {
+              final q = c;
+              final isTriple =
+                  i + 2 < n && next == q && src.codeUnitAt(i + 2) == q;
+              final openLen = isTriple ? 3 : 1;
+              out.write(src.substring(i, i + openLen));
+              i += openLen;
+              while (i < n) {
+                final ch = src.codeUnitAt(i);
+                out.writeCharCode(ch);
+                i++;
+                if (ch == 0x5C && i < n) {
+                  out.writeCharCode(src.codeUnitAt(i));
+                  i++;
+                } else if (ch == q) {
+                  if (!isTriple) {
+                    break;
+                  }
+                  if (i + 1 < n &&
+                      src.codeUnitAt(i) == q &&
+                      src.codeUnitAt(i + 1) == q) {
+                    out.writeCharCode(q);
+                    out.writeCharCode(q);
+                    i += 2;
+                    break;
+                  }
+                }
+              }
+              continue;
+            }
+          }
+
+          out.writeCharCode(c);
+          i++;
+        }
+        return out.toString();
+      }
+
+      final presignRe = RegExp(r'x-amz-expires\s*=', caseSensitive: false);
+
+      // Self-test comment stripper preserves URL strings containing `//` while ignoring comments.
+      expect(
+        presignRe.hasMatch(
+          stripCommentsPreservingStrings(
+            'const u = "https://example.com/k?X-Amz-Expires=300";',
+            isRust: false,
+          ),
+        ),
+        isTrue,
+        reason: 'URL string literal with // must NOT be stripped as a comment',
+      );
+      expect(
+        presignRe.hasMatch(
+          stripCommentsPreservingStrings(
+            '// X-Amz-Expires=300 in comment\n/* X-Amz-Expires=300 */',
+            isRust: false,
+          ),
+        ),
+        isFalse,
+        reason: 'Comments mentioning X-Amz-Expires= must be ignored',
+      );
+      expect(
+        presignRe.hasMatch(
+          stripCommentsPreservingStrings(
+            "fn f<'a>(c: char) -> &'a str { let _q = '\"'; r#\"https://example.com/k?X-Amz-Expires=300\"# }",
+            isRust: true,
+          ),
+        ),
+        isTrue,
+        reason: 'Rust lifetime + char quote + raw URL string must stay intact',
+      );
+      expect(
+        presignRe.hasMatch(
+          stripCommentsPreservingStrings(
+            "fn f<'a>() { /* outer /* X-Amz-Expires=300 */ inner */\n// X-Amz-Expires=300\n }",
+            isRust: true,
+          ),
+        ),
+        isFalse,
+      );
+
+      for (final rootPath in const <String>['rust/src', 'lib']) {
+        final rootDir = Directory(rootPath);
+        expect(rootDir.existsSync(), isTrue);
+        for (final entity in rootDir.listSync(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is! File) continue;
+          final isRust = entity.path.endsWith('.rs');
+          final isDart = entity.path.endsWith('.dart');
+          if (!isRust && !isDart) {
+            continue;
+          }
+          final stripped = stripCommentsPreservingStrings(
+            entity.readAsStringSync(),
+            isRust: isRust,
+          );
+          expect(
+            presignRe.hasMatch(stripped),
+            isFalse,
+            reason:
+                '${entity.path} must never generate S3 presigned URLs (X-Amz-Expires=)',
+          );
+        }
+      }
     });
 
     test('SECURITY.md, PRIVACY.md, COMPLIANCE.md, THREAT_MODEL.md, DISCLAIMER.md, ACCESSIBILITY.md, README.md, and AGENT.md enforce v3 crypto, cleartext metadata disclosure, qualified HIPAA/SOC2 scope, and full exception-free WCAG accessibility', () {
