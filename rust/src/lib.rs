@@ -7,6 +7,7 @@ pub mod errors;
 #[cfg(feature = "frb-ffi")]
 mod frb_generated;
 pub mod fs_security;
+pub mod guardian_recovery;
 pub mod local_daemon;
 pub mod oob_read;
 pub mod s3_client;

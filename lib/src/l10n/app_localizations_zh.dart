@@ -2381,4 +2381,16 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get updateManualConfirmInstallNote =>
       '手动安装前请核对上方的已验证版本与 BLAKE3 摘要。S3nomi 绝不会静默自动安装更新。';
+
+  @override
+  String get errorGuardianShareCorrupt => '守护者恢复分片未通过 MAC 认证或 S3G\\x01 胶囊解密。';
+
+  @override
+  String get errorGuardianSetMismatch => '守护者恢复分片属于不同的恢复集合或参数不匹配。';
+
+  @override
+  String get errorGuardianDuplicateShare => '提供了重复的守护者恢复分片索引；每张分片卡必须唯一。';
+
+  @override
+  String get errorGuardianInsufficientShares => '有效的守护者恢复分片数量不足，未达到所需的恢复阈值。';
 }

@@ -2542,4 +2542,20 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get updateManualConfirmInstallNote =>
       'Перед ручной установкой проверьте версию и дайджест BLAKE3 выше. S3nomi никогда не устанавливает обновления скрытно.';
+
+  @override
+  String get errorGuardianShareCorrupt =>
+      'Фрагмент восстановления хранителя не прошёл проверку MAC или расшифровку капсулы S3G\\x01.';
+
+  @override
+  String get errorGuardianSetMismatch =>
+      'Фрагменты восстановления хранителей принадлежат разным наборам или имеют несовпадающие параметры.';
+
+  @override
+  String get errorGuardianDuplicateShare =>
+      'Предоставлен дублирующийся индекс фрагмента хранителя; каждая карта фрагмента должна быть уникальной.';
+
+  @override
+  String get errorGuardianInsufficientShares =>
+      'Недостаточно действительных фрагментов хранителей для достижения требуемого порога восстановления.';
 }

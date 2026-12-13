@@ -2515,4 +2515,20 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get updateManualConfirmInstallNote =>
       'راجع الإصدار الموثّق وبصمة BLAKE3 أعلاه قبل التثبيت يدوياً. لا يثبّت S3nomi التحديثات بصمت أبداً.';
+
+  @override
+  String get errorGuardianShareCorrupt =>
+      'فشلت مصادقة MAC أو فك تشفير كبسولة S3G\\x01 لمشاركة الاسترداد الخاصة بالوصي.';
+
+  @override
+  String get errorGuardianSetMismatch =>
+      'تنتمي مشاركات استرداد الأوصياء إلى مجموعات استرداد مختلفة أو تحتوي على معلمات غير متطابقة.';
+
+  @override
+  String get errorGuardianDuplicateShare =>
+      'تم تقديم فهرس مكرر لمشاركة استرداد الوصي؛ يجب أن تكون كل بطاقة مشاركة فريدة.';
+
+  @override
+  String get errorGuardianInsufficientShares =>
+      'لا توجد مشاركات استرداد أوصياء صالحة كافية للوصول إلى حد الاسترداد المطلوب.';
 }

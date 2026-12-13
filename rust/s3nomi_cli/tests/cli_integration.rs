@@ -660,3 +660,199 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
     assert!(!audit_extra.status.success());
     assert!(String::from_utf8_lossy(&audit_extra.stderr).contains("evil.js"));
 }
+
+#[test]
+fn test_cli_binary_guardian_mint_combine_and_offline_rescue() {
+    let tmp = TempDirGuard::new("guardian_bin");
+    let state_dir = tmp.path().join("state");
+    let out_dir = tmp.path().join("guardian_out");
+
+    let vk = [0x5Au8; 32];
+    let vk_file = tmp.path().join("vk.hex");
+    std::fs::write(&vk_file, format!("{}\n", hex::encode(vk))).expect("write vk");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&vk_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod vk");
+    }
+
+    let creds_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &creds_file,
+        serde_json::json!({
+            "endpoint": "https://s3.s3nomi.net",
+            "tenant": "Grandparent-40",
+            "bucket": "sn-guardian123456",
+            "access_key": "AK_BIN_TEST",
+            "secret_key": "SK_BIN_SUPER_SECRET"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+
+    let ndjson_manifest = tmp.path().join("coords.ndjson");
+    std::fs::write(
+        &ndjson_manifest,
+        concat!(
+            r#"{"key":"tax/2025.pdf","size":1234,"etag":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","datamap":"autonomi://deadbeef01","batch_offset":0,"file_length":1234,"is_latest":true,"standalone":true}"#,
+            "\n",
+            r#"{"key":"photos/family.png","size":5678,"etag":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","datamap":"autonomi://deadbeef02","batch_offset":1234,"file_length":5678,"is_latest":true,"standalone":false}"#,
+            "\n"
+        ),
+    )
+    .expect("write ndjson manifest");
+
+    // 1. `s3nomi-cli guardian mint`
+    let mint_out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--credentials-file",
+            &creds_file.display().to_string(),
+            "--json",
+            "guardian",
+            "mint",
+            "--vault-key-file",
+            &vk_file.display().to_string(),
+            "--path-mode",
+            "siv",
+            "--threshold",
+            "2",
+            "--total",
+            "3",
+            "--manifest",
+            &ndjson_manifest.display().to_string(),
+            "--out-dir",
+            &out_dir.display().to_string(),
+        ])
+        .output()
+        .expect("run guardian mint");
+    assert!(
+        mint_out.status.success(),
+        "guardian mint failed: {}",
+        String::from_utf8_lossy(&mint_out.stderr)
+    );
+    let mint_json: serde_json::Value =
+        serde_json::from_slice(&mint_out.stdout).expect("parse mint json");
+    assert_eq!(mint_json["threshold"], 2);
+    assert_eq!(mint_json["total"], 3);
+    assert_eq!(mint_json["has_sealed_manifest"], true);
+    let badge = mint_json["set_badge"].as_str().expect("set_badge");
+    assert!(badge.starts_with('#') && badge.len() == 5);
+
+    let s1 = out_dir.join("share-1.s3nomi-guardian");
+    let kit2 = out_dir.join("share-2.s3nomi-guardian-kit");
+    let s3 = out_dir.join("share-3.s3nomi-guardian");
+    let svg1 = out_dir.join("share-1-fridge-sheet.svg");
+    for p in [&s1, &kit2, &s3, &svg1] {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    // 2. `s3nomi-cli guardian combine` redacts secrets by default.
+    let combine_redacted = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--json",
+            "guardian",
+            "combine",
+            "--share",
+            &s1.display().to_string(),
+            "--share",
+            &s3.display().to_string(),
+        ])
+        .output()
+        .expect("run combine redacted");
+    assert!(combine_redacted.status.success());
+    let redacted_stdout = String::from_utf8_lossy(&combine_redacted.stdout);
+    assert!(!redacted_stdout.contains("AK_BIN_TEST"));
+    assert!(!redacted_stdout.contains("SK_BIN_SUPER_SECRET"));
+    assert!(!redacted_stdout.contains(&hex::encode(vk)));
+
+    // 3. `s3nomi-cli guardian combine --reveal-secrets -o claim.json`
+    let claim_out_path = tmp.path().join("recovered.claim.json");
+    let combine_revealed = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--json",
+            "guardian",
+            "combine",
+            "--share",
+            &s1.display().to_string(),
+            "--share",
+            &kit2.display().to_string(),
+            "--reveal-secrets",
+            "-o",
+            &claim_out_path.display().to_string(),
+        ])
+        .output()
+        .expect("run combine revealed");
+    assert!(combine_revealed.status.success());
+    let rev_json: serde_json::Value =
+        serde_json::from_slice(&combine_revealed.stdout).expect("parse revealed json");
+    assert_eq!(rev_json["access_key"], "AK_BIN_TEST");
+    assert_eq!(rev_json["secret_key"], "SK_BIN_SUPER_SECRET");
+    assert_eq!(rev_json["vault_key_hex"], hex::encode(vk));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&claim_out_path)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // 4. `s3nomi-cli guardian rescue --share <s1> --share <kit2> --list --json`
+    let rescue_out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--json",
+            "guardian",
+            "rescue",
+            "--share",
+            &s1.display().to_string(),
+            "--share",
+            &kit2.display().to_string(),
+            "--list",
+        ])
+        .output()
+        .expect("run guardian rescue");
+    assert!(
+        rescue_out.status.success(),
+        "guardian rescue failed: {}",
+        String::from_utf8_lossy(&rescue_out.stderr)
+    );
+    let rescue_json: serde_json::Value =
+        serde_json::from_slice(&rescue_out.stdout).expect("parse rescue json");
+    assert_eq!(rescue_json["mode"], "offline_manifest_oob");
+    assert_eq!(rescue_json["object_count"], 2);
+    assert_eq!(rescue_json["set_badge"], badge);
+
+    // 5. Duplicate share fails cleanly with GuardianDuplicateShare.
+    let dup_out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--json",
+            "guardian",
+            "combine",
+            "--share",
+            &s1.display().to_string(),
+            "--share",
+            &s1.display().to_string(),
+        ])
+        .output()
+        .expect("run dup combine");
+    assert!(!dup_out.status.success());
+    assert!(String::from_utf8_lossy(&dup_out.stderr).contains("GuardianDuplicateShare"));
+}

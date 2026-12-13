@@ -1361,3 +1361,286 @@ fn test_proxy_override_opsec_warning_and_parsers() {
     set_explicit_proxy_url_global(None).expect("clear proxy");
     assert_eq!(explicit_proxy_url_global(), None);
 }
+
+#[test]
+fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
+    use rust_lib_s3nomi_app::errors::S3nomiErrorCode;
+    use rust_lib_s3nomi_app::guardian_recovery::{
+        decode_guardian_share_input, GuardianClaimPayloadV1, GuardianKitFileV1,
+    };
+    use rust_lib_s3nomi_app::s3_client::ManifestEntry;
+    use rust_lib_s3nomi_app::transfer_engine::{
+        export_manifest_entries_to_bytes, ManifestArchiveFormat,
+    };
+
+    let tmp = TempDirGuard::new("guardian_cli");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("state store");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["vault-cli".to_string()],
+        ..Default::default()
+    });
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    let sk_file = tmp.path().join("sk.txt");
+    std::fs::write(&sk_file, "CLI_TEST_SK\n").expect("write sk");
+    let pp_file = tmp.path().join("pp.txt");
+    std::fs::write(&pp_file, "guardian-passphrase-40-1\n").expect("write pp");
+    args.passphrase_file = Some(pp_file.clone());
+    // `GlobalArgs` reads secret key via env or credentials_file
+    let cred_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &cred_file,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-cli",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK",
+            "passphrase": "guardian-passphrase-40-1"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    args.credentials_file = Some(cred_file);
+
+    // Upload an object so vault canary, vault epoch, and encrypted payload exist on MockServer.
+    let secret_doc = tmp.path().join("will.txt");
+    std::fs::write(&secret_doc, b"Confidential estate instructions 40.1").expect("write doc");
+    crate::vault_cmds::cmd_put(
+        &args,
+        &secret_doc,
+        "s3://vault-cli/estate/will.txt",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: false,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("put object");
+
+    // Derive the exact vk to double-check manifest encryption and build a committed offline manifest.
+    let vk = rust_lib_s3nomi_app::crypto_v3::derive_key_from_passphrase_sync(
+        "guardian-passphrase-40-1",
+        "cli-test-tenant",
+    )
+    .expect("derive vk");
+    let (inner_manifest, _) = export_manifest_entries_to_bytes(
+        vec![ManifestEntry {
+            key: "estate/will.txt".to_string(),
+            size: 85,
+            etag: "a".repeat(64),
+            datamap: "autonomi://guardian010203".to_string(),
+            batch_offset: 0,
+            file_length: 85,
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            version_id: None,
+            is_latest: Some(true),
+            standalone: true,
+            s3n_bind: None,
+        }],
+        ManifestArchiveFormat::SealedV3,
+        Some(vk),
+        None,
+    )
+    .expect("export inner manifest");
+    let manifest_path = tmp.path().join("vault.s3nomi-manifest.v3");
+    std::fs::write(&manifest_path, &inner_manifest).expect("write inner manifest");
+
+    let guardian_dir = tmp.path().join("guardian_cards");
+    crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Mint {
+            vault_key_hex: None,
+            vault_key_file: None,
+            path_mode: crate::cli::GuardianPathModeArg::Siv,
+            threshold: 2,
+            total: 3,
+            manifest: Some(manifest_path),
+            out_dir: guardian_dir.clone(),
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("guardian mint");
+
+    let s1 = guardian_dir.join("share-1.s3nomi-guardian");
+    let s2 = guardian_dir.join("share-2.s3nomi-guardian");
+    let s3 = guardian_dir.join("share-3.s3nomi-guardian");
+    let svg1 = guardian_dir.join("share-1-fridge-sheet.svg");
+    let kit2 = guardian_dir.join("share-2.s3nomi-guardian-kit");
+    let kit3 = guardian_dir.join("share-3.s3nomi-guardian-kit");
+    for p in [&s1, &s2, &s3, &svg1, &kit2, &kit3] {
+        assert!(p.exists(), "Expected minted file {}", p.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "Expected 0600 on {}", p.display());
+        }
+    }
+
+    let svg_raw = std::fs::read_to_string(&svg1).expect("read svg");
+    assert!(svg_raw.contains("Family Cloud Safety Card"));
+    assert!(!svg_raw.contains("cli-test-tenant"));
+    assert!(!svg_raw.contains("vault-cli"));
+    assert!(!svg_raw.contains("CLI_TEST_AK"));
+    assert!(!svg_raw.contains("CLI_TEST_SK"));
+    assert!(!svg_raw.contains(&hex::encode(vk)));
+
+    let kit2_raw = std::fs::read(&kit2).expect("read kit2");
+    let kit2_str = std::str::from_utf8(&kit2_raw).expect("utf8");
+    assert!(!kit2_str.contains("estate/will.txt"));
+    assert!(!kit2_str.contains("autonomi://"));
+    let parsed_kit2 = GuardianKitFileV1::from_json_bytes(&kit2_raw).expect("parse kit2");
+    assert!(parsed_kit2.sealed_manifest_b64.is_some());
+
+    // Combine Share #1 + QR URI of Share #3 -> write 0600 claim JSON.
+    let s3_card = decode_guardian_share_input(&std::fs::read(&s3).expect("read s3")).expect("decode s3");
+    let recovered_claim_path = tmp.path().join("recovered_claim.json");
+    crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Combine {
+            shares: vec![s1.display().to_string(), s3_card.qr_uri.clone()],
+            output: Some(recovered_claim_path.clone()),
+            overwrite: false,
+            reveal_secrets: false,
+        },
+        &state,
+    )
+    .expect("guardian combine");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&recovered_claim_path)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let rec_claim = GuardianClaimPayloadV1::from_canonical_claim_json(
+        &std::fs::read(&recovered_claim_path).expect("read claim"),
+    )
+    .expect("parse claim");
+    assert_eq!(rec_claim.tenant, "cli-test-tenant");
+    assert_eq!(rec_claim.bucket, "vault-cli");
+    assert_eq!(rec_claim.access_key, "CLI_TEST_AK");
+    assert_eq!(rec_claim.secret_key, "CLI_TEST_SK");
+    assert_eq!(rec_claim.vault_key, vk);
+
+    // Duplicate share fails with GuardianDuplicateShare.
+    let dup_err = crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Combine {
+            shares: vec![s1.display().to_string(), s1.display().to_string()],
+            output: None,
+            overwrite: false,
+            reveal_secrets: false,
+        },
+        &state,
+    )
+    .expect_err("duplicate must fail");
+    assert_eq!(dup_err.code, S3nomiErrorCode::GuardianDuplicateShare);
+
+    // Live gateway rescue downloads & decrypts `estate/will.txt` using ONLY the shares!
+    let bare_args = GlobalArgs {
+        endpoint: None,
+        region: None,
+        tenant: None,
+        bucket: None,
+        access_key: None,
+        secret_key_env: None,
+        secret_key_stdin: false,
+        credentials_file: None,
+        passphrase_env: None,
+        passphrase_file: None,
+        passphrase_stdin: false,
+        proxy: None,
+        allow_direct_udp_with_proxy: false,
+        allow_enterprise_os_roots: false,
+        oob_seed: Vec::new(),
+        state_dir: Some(state_dir.clone()),
+        json: false,
+    };
+    let rescued_doc = tmp.path().join("rescued_will.txt");
+    crate::guardian_cmds::cmd_guardian(
+        &bare_args,
+        &crate::cli::GuardianCommands::Rescue {
+            shares: vec![s1.display().to_string(), s2.display().to_string()],
+            sealed_manifest: None,
+            list: false,
+            key: Some("estate/will.txt".to_string()),
+            output: Some(rescued_doc.clone()),
+            overwrite: false,
+            verify_gateway: true,
+        },
+        &state,
+    )
+    .expect("live guardian rescue");
+    assert_eq!(
+        std::fs::read(&rescued_doc).expect("read rescued"),
+        b"Confidential estate instructions 40.1"
+    );
+
+    // Offline manifest rescue via Share #1 + Kit #2 unseals K_rec-wrapped manifest offline!
+    crate::guardian_cmds::cmd_guardian(
+        &bare_args,
+        &crate::cli::GuardianCommands::Rescue {
+            shares: vec![s1.display().to_string(), kit2.display().to_string()],
+            sealed_manifest: None,
+            list: true,
+            key: None,
+            output: None,
+            overwrite: false,
+            verify_gateway: false,
+        },
+        &state,
+    )
+    .expect("offline guardian rescue --list");
+
+    // Multibyte UTF-8 straddling byte index 21 and unrecognized URI schemes fail cleanly
+    // without UTF-8 slicing panics or leaking secret tokens in scrubbed diagnostics.
+    let straddling_err = crate::guardian_cmds::cmd_guardian(
+        &bare_args,
+        &crate::cli::GuardianCommands::Combine {
+            shares: vec![
+                "01234567890123456789🔒".to_string(),
+                s1.display().to_string(),
+            ],
+            output: None,
+            overwrite: false,
+            reveal_secrets: false,
+        },
+        &state,
+    )
+    .expect_err("non-existent multibyte share arg must fail cleanly");
+    assert!(
+        !crate::output::scrub_error(&straddling_err.message).contains("SECRET"),
+        "diagnostic scrubber remained clean"
+    );
+
+    let bad_scheme_err = crate::guardian_cmds::cmd_guardian(
+        &bare_args,
+        &crate::cli::GuardianCommands::Combine {
+            shares: vec![
+                "S3NOMI://GUARDIAN/V2/SUPERSECRETBASE32PAYLOAD".to_string(),
+                s1.display().to_string(),
+            ],
+            output: None,
+            overwrite: false,
+            reveal_secrets: false,
+        },
+        &state,
+    )
+    .expect_err("unsupported URI scheme/version must fail without opening file");
+    assert_eq!(bad_scheme_err.code, S3nomiErrorCode::GuardianShareCorrupt);
+    assert!(!bad_scheme_err.message.contains("SUPERSECRETBASE32PAYLOAD"));
+    assert!(
+        !crate::output::scrub_error(&s3_card.qr_uri).contains(&s3_card.qr_uri[21..]),
+        "scrub_error must redact S3NOMI://GUARDIAN/V1/<BASE32> share payloads"
+    );
+}

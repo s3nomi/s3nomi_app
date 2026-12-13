@@ -1,5 +1,6 @@
 mod auth;
 mod cli;
+mod guardian_cmds;
 mod output;
 mod release_cmds;
 mod share_cmds;
@@ -190,6 +191,7 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
             },
             &state,
         ),
+        Commands::Guardian { action } => guardian_cmds::cmd_guardian(&cli.global, action, &state),
     }
 }
 

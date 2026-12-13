@@ -12362,7 +12362,11 @@ impl SseDecode for crate::errors::S3nomiErrorCode {
             36 => crate::errors::S3nomiErrorCode::UpdateSignatureInvalid,
             37 => crate::errors::S3nomiErrorCode::UpdateWitnessMismatch,
             38 => crate::errors::S3nomiErrorCode::UpdateArchiveTampered,
-            39 => crate::errors::S3nomiErrorCode::Internal,
+            39 => crate::errors::S3nomiErrorCode::GuardianShareCorrupt,
+            40 => crate::errors::S3nomiErrorCode::GuardianSetMismatch,
+            41 => crate::errors::S3nomiErrorCode::GuardianDuplicateShare,
+            42 => crate::errors::S3nomiErrorCode::GuardianInsufficientShares,
+            43 => crate::errors::S3nomiErrorCode::Internal,
             _ => unreachable!("Invalid variant for S3nomiErrorCode: {}", inner),
         };
     }
@@ -13826,7 +13830,11 @@ impl flutter_rust_bridge::IntoDart for crate::errors::S3nomiErrorCode {
             Self::UpdateSignatureInvalid => 36.into_dart(),
             Self::UpdateWitnessMismatch => 37.into_dart(),
             Self::UpdateArchiveTampered => 38.into_dart(),
-            Self::Internal => 39.into_dart(),
+            Self::GuardianShareCorrupt => 39.into_dart(),
+            Self::GuardianSetMismatch => 40.into_dart(),
+            Self::GuardianDuplicateShare => 41.into_dart(),
+            Self::GuardianInsufficientShares => 42.into_dart(),
+            Self::Internal => 43.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -14901,7 +14909,11 @@ impl SseEncode for crate::errors::S3nomiErrorCode {
                 crate::errors::S3nomiErrorCode::UpdateSignatureInvalid => 36,
                 crate::errors::S3nomiErrorCode::UpdateWitnessMismatch => 37,
                 crate::errors::S3nomiErrorCode::UpdateArchiveTampered => 38,
-                crate::errors::S3nomiErrorCode::Internal => 39,
+                crate::errors::S3nomiErrorCode::GuardianShareCorrupt => 39,
+                crate::errors::S3nomiErrorCode::GuardianSetMismatch => 40,
+                crate::errors::S3nomiErrorCode::GuardianDuplicateShare => 41,
+                crate::errors::S3nomiErrorCode::GuardianInsufficientShares => 42,
+                crate::errors::S3nomiErrorCode::Internal => 43,
                 _ => {
                     unimplemented!("");
                 }

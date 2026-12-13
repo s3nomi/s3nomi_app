@@ -359,7 +359,10 @@ pub fn strip_single_trailing_newline(raw: &mut String) {
     }
 }
 
-fn read_verified_secret_file(path: &Path, max_bytes: u64) -> Result<Zeroizing<String>, S3nomiError> {
+pub fn read_verified_secret_file(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Zeroizing<String>, S3nomiError> {
     let path_str = path.to_str().ok_or_else(|| {
         S3nomiError::filesystem_security("Secret file path contains invalid UTF-8")
     })?;

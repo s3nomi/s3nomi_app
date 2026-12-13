@@ -324,6 +324,12 @@ pub enum Commands {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+
+    /// Mint, combine, and rescue zero-custody S3G\x01 Family Guardian recovery capsules
+    Guardian {
+        #[command(subcommand)]
+        action: GuardianCommands,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -416,4 +422,82 @@ pub enum ShareCommands {
     Ls { target: Option<String> },
     /// Revoke a share link by share_id
     Revoke { share_id: String },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardianPathModeArg {
+    Siv,
+    Cleartext,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GuardianCommands {
+    /// Mint a T-of-N S3G\x01 Guardian share set, printable 21:1 SVG fridge sheet, and optional K_rec-sealed manifest kits
+    Mint {
+        /// 256-bit vault key as 64-char hex or 43-char base64url_nopad (prefer --vault-key-file or passphrase)
+        #[arg(long, value_name = "HEX_OR_B64", conflicts_with = "vault_key_file")]
+        vault_key_hex: Option<String>,
+        /// Path to file containing 256-bit vault key (opened with O_NOFOLLOW; 64 hex or 43 base64url chars)
+        #[arg(long, value_name = "PATH")]
+        vault_key_file: Option<PathBuf>,
+        /// Vault path obfuscation mode recorded in the sealed claim (siv | cleartext)
+        #[arg(long, value_enum, default_value_t = GuardianPathModeArg::Siv)]
+        path_mode: GuardianPathModeArg,
+        /// Minimum distinct shares required to reconstruct K_rec (2 <= threshold <= total <= 5)
+        #[arg(long, default_value_t = 2)]
+        threshold: u8,
+        /// Total Guardian shares minted in the set (2 <= threshold <= total <= 5)
+        #[arg(long, default_value_t = 3)]
+        total: u8,
+        /// Optional .s3nomi-manifest.v3 or .ndjson archive to seal under K_rec into helper .s3nomi-guardian-kit files
+        #[arg(long, value_name = "PATH")]
+        manifest: Option<PathBuf>,
+        /// Output directory for share-*.s3nomi-guardian, share-1-fridge-sheet.svg, and .s3nomi-guardian-kit files (0600)
+        #[arg(long, value_name = "DIR", default_value = ".")]
+        out_dir: PathBuf,
+        /// Overwrite existing share/kit/SVG files in --out-dir
+        #[arg(long)]
+        overwrite: bool,
+    },
+
+    /// Verify share_macs, interpolate K_rec, and unseal T+ S3G\x01 Guardian share inputs
+    Combine {
+        /// Guardian share file (.s3nomi-guardian / .s3nomi-guardian-kit / URI file) or inline S3NOMI://GUARDIAN/V1/... URI (repeatable)
+        #[arg(long = "share", value_name = "PATH_OR_QR_URI", required = true)]
+        shares: Vec<String>,
+        /// Optional output path to write canonical recovered claim JSON atomically with 0600 permissions
+        #[arg(short = 'o', long = "output", value_name = "OUT_PATH")]
+        output: Option<PathBuf>,
+        /// Overwrite existing -o claim output file
+        #[arg(long)]
+        overwrite: bool,
+        /// Print raw secret credentials (access_key, secret_key, vault_key) to stdout
+        #[arg(long)]
+        reveal_secrets: bool,
+    },
+
+    /// Combine T+ shares and mount offline K_rec-sealed manifest P2P recovery or verify live gateway vault access
+    Rescue {
+        /// Guardian share file (.s3nomi-guardian / .s3nomi-guardian-kit / URI file) or inline S3NOMI://GUARDIAN/V1/... URI (repeatable)
+        #[arg(long = "share", value_name = "PATH_OR_QR_URI", required = true)]
+        shares: Vec<String>,
+        /// Optional K_rec-sealed .s3nomi-manifest.v3 bundle path (overrides any kit-embedded manifest)
+        #[arg(long, value_name = "PATH")]
+        sealed_manifest: Option<PathBuf>,
+        /// List recovered objects from offline manifest or live gateway
+        #[arg(long)]
+        list: bool,
+        /// Object key to download and decrypt using recovered credentials/vault_key
+        #[arg(short = 'k', long = "key", value_name = "KEY")]
+        key: Option<String>,
+        /// Destination path for --key download
+        #[arg(short = 'o', long = "output", value_name = "DEST_PATH")]
+        output: Option<PathBuf>,
+        /// Overwrite existing destination file atomically
+        #[arg(long)]
+        overwrite: bool,
+        /// Verify live gateway vault connectivity and canary even when listing/recovering
+        #[arg(long)]
+        verify_gateway: bool,
+    },
 }

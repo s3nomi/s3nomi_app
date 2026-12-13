@@ -2523,4 +2523,20 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get updateManualConfirmInstallNote =>
       'Review the verified version and BLAKE3 digest above before installing manually. S3nomi never auto-installs updates silently.';
+
+  @override
+  String get errorGuardianShareCorrupt =>
+      'Guardian recovery share failed MAC authentication or S3G\\x01 capsule decryption.';
+
+  @override
+  String get errorGuardianSetMismatch =>
+      'Guardian recovery shares belong to different recovery sets or have mismatched parameters.';
+
+  @override
+  String get errorGuardianDuplicateShare =>
+      'Duplicate guardian recovery share index supplied; each share card must be unique.';
+
+  @override
+  String get errorGuardianInsufficientShares =>
+      'Not enough valid guardian recovery shares to reach the required recovery threshold.';
 }

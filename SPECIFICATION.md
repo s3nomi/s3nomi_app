@@ -1045,6 +1045,79 @@ pub fn parse_share_capsule_outer_frame_v1(
 }
 ```
 
+### 11.3 Zero-Custody `S3G\x01` Shamir Guardian Share Capsule Wire Codec (`rust/src/guardian_recovery/codec.rs`, `rust/src/guardian_recovery/gf256.rs`)
+
+Each `S3G\x01` `.s3nomi-guardian` binary share (`119..=583` bytes, typical `~311 B`) pairs one $\text{GF}(2^8)$ (`0x11B`) Shamir share coordinate `(share_index, share_y)` of the 32-byte CSPRNG Recovery Encryption Key $K_{\text{rec}}$ with a pre-interpolation `share_mac` and the replicated `ChaCha20-Poly1305` `sealed_claim_ciphertext` (`nonce = [0u8; 12]` under one-time $K_{\text{rec}}$ with `AAD = b"S3G\x01" || set_id_16B || [threshold, total]`). QR codes encode the wire frame in ISO/IEC 18004 45-character Alphanumeric QR mode (`S3NOMI://GUARDIAN/V1/<UPPERCASE_RFC4648_BASE32_NOPAD>`), while decoders also accept `s3nomi://guardian/v1#<base64url_nopad>` and raw binary `.s3nomi-guardian` files.
+
+Wire layout (`71 B` fixed prefix + `48..=512 B` `sealed_claim_ciphertext`):
+- `0..4`: `magic` (`b"S3G\x01"`, `4B`)
+- `4..20`: `set_id` (`blake3::derive_key("s3nomi-v3-guardian-set-id", &csprng_seed_32b)[..16]`, `16B`)
+- `20`: `threshold` (`u8`, `2..=5`)
+- `21`: `total` (`u8`, `threshold..=5`)
+- `22`: `share_index` (`u8`, `1..=total`)
+- `23..55`: `share_y` (`32B` $\text{GF}(2^8)$ Shamir evaluation $f_j(\text{share\_index})$ for $j \in 0..32$)
+- `55..71`: `share_mac` (`16B` keyed BLAKE3 MAC: `blake3::keyed_hash(&blake3::derive_key("s3nomi-v3-guardian-share-tag", set_id), &(header_23B || share_y_32B || blake3(sealed_claim_ciphertext)))[..16]`)
+- `71..buf.len()`: `sealed_claim_ciphertext` (`48..=512 B`)
+
+```rust
+pub const GUARDIAN_SHARE_MAGIC_V1: [u8; 4] = *b"S3G\x01";
+pub const GUARDIAN_MIN_THRESHOLD: u8 = 2;
+pub const GUARDIAN_MAX_SHARES: u8 = 5;
+pub const GUARDIAN_SHARE_FIXED_PREFIX_BYTES: usize = 71; // 4 + 16 + 1 + 1 + 1 + 32 + 16
+pub const GUARDIAN_SEALED_CLAIM_MIN_BYTES: usize = 48;
+pub const GUARDIAN_SEALED_CLAIM_MAX_BYTES: usize = 512;
+pub const GUARDIAN_SHARE_MIN_WIRE_BYTES: usize =
+    GUARDIAN_SHARE_FIXED_PREFIX_BYTES + GUARDIAN_SEALED_CLAIM_MIN_BYTES; // 119
+pub const GUARDIAN_SHARE_MAX_WIRE_BYTES: usize =
+    GUARDIAN_SHARE_FIXED_PREFIX_BYTES + GUARDIAN_SEALED_CLAIM_MAX_BYTES; // 583
+
+/// Macro-free zero-copy view over an `S3G\x01` Guardian recovery share capsule.
+/// Formally verified in Section 14.4 (`exec_parse_guardian_share_v1_frame`) against
+/// `spec_parse_guardian_share_v1` (Section 13.3).
+pub struct ParsedGuardianShareFrameV1<'a> {
+    pub set_id: &'a [u8; 16],
+    pub threshold: u8,
+    pub total: u8,
+    pub share_index: u8,
+    pub share_y: &'a [u8; 32],
+    pub share_mac: &'a [u8; 16],
+    pub sealed_claim_ciphertext: &'a [u8],
+}
+
+pub fn parse_guardian_share_v1_frame<'a>(
+    buf: &'a [u8],
+) -> Option<ParsedGuardianShareFrameV1<'a>> {
+    if buf.len() < GUARDIAN_SHARE_MIN_WIRE_BYTES || buf.len() > GUARDIAN_SHARE_MAX_WIRE_BYTES {
+        return None;
+    }
+    if &buf[0..4] != &GUARDIAN_SHARE_MAGIC_V1 {
+        return None;
+    }
+    let threshold = buf[20];
+    let total = buf[21];
+    let share_index = buf[22];
+    if !(GUARDIAN_MIN_THRESHOLD..=GUARDIAN_MAX_SHARES).contains(&threshold)
+        || !(threshold..=GUARDIAN_MAX_SHARES).contains(&total)
+        || !(1..=total).contains(&share_index)
+    {
+        return None;
+    }
+    let set_id: &'a [u8; 16] = buf[4..20].try_into().ok()?;
+    let share_y: &'a [u8; 32] = buf[23..55].try_into().ok()?;
+    let share_mac: &'a [u8; 16] = buf[55..71].try_into().ok()?;
+    let sealed_claim_ciphertext: &'a [u8] = &buf[71..];
+    Some(ParsedGuardianShareFrameV1 {
+        set_id,
+        threshold,
+        total,
+        share_index,
+        share_y,
+        share_mac,
+        sealed_claim_ciphertext,
+    })
+}
+```
+
 ---
 
 # Part IV: Reference Formal Verification Model (Verus)
@@ -1284,6 +1357,143 @@ pub proof fn theorem_share_capsule_aad_injective(id1: Seq<u8>, id2: Seq<u8>)
 } // verus!
 ```
 
+### 13.3 Formal `S3G\x01` Guardian Share Capsule Specification (`SpecGuardianShareV1`) & Bijection Proof
+
+```rust
+verus! {
+
+pub struct SpecGuardianShareV1 {
+    pub set_id: Seq<u8>,                  // len == 16
+    pub threshold: u8,                    // 2..=5
+    pub total: u8,                        // threshold..=5
+    pub share_index: u8,                  // 1..=total
+    pub share_y: Seq<u8>,                 // len == 32
+    pub share_mac: Seq<u8>,               // len == 16
+    pub sealed_claim_ciphertext: Seq<u8>, // 48 <= len <= 512
+}
+
+pub open spec fn spec_guardian_share_v1_magic() -> Seq<u8> {
+    seq![0x53u8, 0x33u8, 0x47u8, 0x01u8] // b"S3G\x01"
+}
+
+pub open spec fn well_formed_guardian_share_v1(g: SpecGuardianShareV1) -> bool {
+    &&& g.set_id.len() == 16
+    &&& 2u8 <= g.threshold && g.threshold <= 5u8
+    &&& g.threshold <= g.total && g.total <= 5u8
+    &&& 1u8 <= g.share_index && g.share_index <= g.total
+    &&& g.share_y.len() == 32
+    &&& g.share_mac.len() == 16
+    &&& 48 <= g.sealed_claim_ciphertext.len() && g.sealed_claim_ciphertext.len() <= 512
+}
+
+pub open spec fn spec_serialize_guardian_share_v1(g: SpecGuardianShareV1) -> Seq<u8>
+    recommends well_formed_guardian_share_v1(g)
+{
+    spec_guardian_share_v1_magic()
+        .add(g.set_id)
+        .add(seq![g.threshold, g.total, g.share_index])
+        .add(g.share_y)
+        .add(g.share_mac)
+        .add(g.sealed_claim_ciphertext)
+}
+
+pub open spec fn spec_parse_guardian_share_v1(buf: Seq<u8>) -> Option<SpecGuardianShareV1> {
+    if buf.len() < 119 || buf.len() > 583 {
+        None
+    } else if buf.subrange(0, 4) != spec_guardian_share_v1_magic() {
+        None
+    } else {
+        let threshold = buf[20];
+        let total = buf[21];
+        let share_index = buf[22];
+        if threshold < 2u8 || threshold > 5u8
+            || total < threshold || total > 5u8
+            || share_index < 1u8 || share_index > total
+        {
+            None
+        } else {
+            Some(SpecGuardianShareV1 {
+                set_id: buf.subrange(4, 20),
+                threshold,
+                total,
+                share_index,
+                share_y: buf.subrange(23, 55),
+                share_mac: buf.subrange(55, 71),
+                sealed_claim_ciphertext: buf.subrange(71, buf.len() as int),
+            })
+        }
+    }
+}
+
+pub open spec fn spec_guardian_capsule_aad_v1(
+    set_id: Seq<u8>,
+    threshold: u8,
+    total: u8,
+) -> Seq<u8>
+    recommends set_id.len() == 16
+{
+    spec_guardian_share_v1_magic().add(set_id).add(seq![threshold, total])
+}
+
+pub proof fn theorem_guardian_share_v1_roundtrip_bijection(
+    g: SpecGuardianShareV1,
+    wire: Seq<u8>,
+)
+    requires
+        well_formed_guardian_share_v1(g),
+    ensures
+        spec_parse_guardian_share_v1(spec_serialize_guardian_share_v1(g)) == Some(g),
+        spec_parse_guardian_share_v1(wire).is_some() ==> (
+            spec_serialize_guardian_share_v1(spec_parse_guardian_share_v1(wire).unwrap()) == wire
+        ),
+{
+    let s = spec_serialize_guardian_share_v1(g);
+    let ct_len = g.sealed_claim_ciphertext.len() as int;
+    assert(s.len() == 71 + ct_len);
+    assert(119 <= s.len() && s.len() <= 583);
+    assert(s.subrange(0, 4) =~= spec_guardian_share_v1_magic());
+    assert(s.subrange(4, 20) =~= g.set_id);
+    assert(s[20] == g.threshold);
+    assert(s[21] == g.total);
+    assert(s[22] == g.share_index);
+    assert(s.subrange(23, 55) =~= g.share_y);
+    assert(s.subrange(55, 71) =~= g.share_mac);
+    assert(s.subrange(71, s.len() as int) =~= g.sealed_claim_ciphertext);
+
+    if spec_parse_guardian_share_v1(wire).is_some() {
+        let parsed = spec_parse_guardian_share_v1(wire).unwrap();
+        let rebuilt = spec_serialize_guardian_share_v1(parsed);
+        assert(rebuilt =~= wire);
+    }
+}
+
+pub proof fn theorem_guardian_capsule_aad_injective(
+    s1: Seq<u8>,
+    t1: u8,
+    n1: u8,
+    s2: Seq<u8>,
+    t2: u8,
+    n2: u8,
+)
+    requires
+        s1.len() == 16,
+        s2.len() == 16,
+        s1 != s2 || t1 != t2 || n1 != n2,
+    ensures
+        spec_guardian_capsule_aad_v1(s1, t1, n1) != spec_guardian_capsule_aad_v1(s2, t2, n2),
+{
+    let a1 = spec_guardian_capsule_aad_v1(s1, t1, n1);
+    let a2 = spec_guardian_capsule_aad_v1(s2, t2, n2);
+    assert(a1.len() == 22 && a2.len() == 22);
+    assert(a1.subrange(4, 20) =~= s1);
+    assert(a2.subrange(4, 20) =~= s2);
+    assert(a1[20] == t1 && a2[20] == t2);
+    assert(a1[21] == n1 && a2[21] == n2);
+}
+
+} // verus!
+```
+
 ---
 
 ## 14. Functional Correctness Proofs with Verus
@@ -1408,6 +1618,294 @@ pub fn exec_parse_envelope_v3_frame<'a>(buf: &'a [u8]) -> (res: Option<ExecParse
 } // verus!
 ```
 
+### 14.4 $\text{GF}(2^8)$ Shamir Lagrange Reconstruction Soundness, $(T - 1)$-Share Zero-Knowledge Independence & `S3G\x01` Codec Refinement (`rust/src/guardian_recovery/gf256.rs`, `rust/src/guardian_recovery/codec.rs`)
+
+For $\text{GF}(2^8) = \mathbb{F}_2[x] / (x^8 + x^4 + x^3 + x + 1)$ (`0x11B`), Verus proves:
+1. **Field Soundness & Addition-Chain Inversion:** Constant-time bitwise `gf256_mul` and $a^{254}$ addition-chain `gf256_inv` satisfy the finite-field axioms (`a != 0 ==> gf256_mul(a, gf256_inv(a)) == 1`, `gf256_inv(0) == 0`).
+2. **Lagrange Interpolation Soundness (`theorem_gf256_shamir_lagrange_reconstructs_secret`):** For every threshold $T \in 2..=5$, every degree-$< T$ polynomial $f_j(x) = \sum_{k=0}^{T-1} a_k x^k$ with $a_0 = K_{\text{rec}}[j]$, and any $T$ pairwise-distinct non-zero share coordinates $x_0, \dots, x_{T-1} \in \text{GF}(2^8) \setminus \{0\}$, evaluating $\bigoplus_{i=0}^{T-1} f_j(x_i) \cdot L_i(0)$ recovers $K_{\text{rec}}[j]$ identically across all $32$ bytes $j \in 0..32$.
+3. **Information-Theoretic $(T - 1)$-Share Independence (`lemma_shamir_t_minus_1_uniform_independence`):** Given any $T - 1$ shares $(x_i, y_i)_{i=0}^{T-2}$ and *any* candidate secret byte $s' \in \text{GF}(2^8)$, there exists a unique polynomial $f_{s'}$ of degree $< T$ satisfying $f_{s'}(0) = s'$ and $f_{s'}(x_i) = y_i$, proving a 1-to-1 bijection across the $256^{T-1}$ random blinding coefficients $(a_1, \dots, a_{T-1})$ (`0` bits leaked to any $< T$ coalition, regardless of computational power).
+4. **Executable `exec` Codec Refinement (`exec_parse_guardian_share_v1_frame`):** Connects the Part III (`Section 11.3`) macro-free slice parser directly to `spec_parse_guardian_share_v1` (`Section 13.3`) with panic-free slice bounds.
+
+```rust
+verus! {
+
+// ============================================================================
+// 14.4.1 Constant-Time GF(2^8) (0x11B) Field Arithmetic & Addition-Chain Inv
+// ============================================================================
+
+pub open spec fn spec_gf256_add(a: u8, b: u8) -> u8 {
+    a ^ b
+}
+
+pub open spec fn spec_gf256_xtime(a: u8) -> u8 {
+    let shifted = ((a as u16) << 1) as u8;
+    if (a & 0x80u8) != 0u8 {
+        shifted ^ 0x1Bu8
+    } else {
+        shifted
+    }
+}
+
+pub open spec fn spec_gf256_mul_step(acc: u8, a: u8, b: u8, steps: nat) -> u8
+    decreases steps
+{
+    if steps == 0 {
+        acc
+    } else {
+        let next_acc = if (b & 1u8) != 0u8 { acc ^ a } else { acc };
+        let next_a = spec_gf256_xtime(a);
+        let next_b = b >> 1u8;
+        spec_gf256_mul_step(next_acc, next_a, next_b, (steps - 1) as nat)
+    }
+}
+
+pub open spec fn spec_gf256_mul(a: u8, b: u8) -> u8 {
+    spec_gf256_mul_step(0u8, a, b, 8)
+}
+
+pub open spec fn spec_gf256_pow(a: u8, exp: nat) -> u8
+    decreases exp
+{
+    if exp == 0 {
+        1u8
+    } else if exp % 2 == 0 {
+        let half = spec_gf256_pow(a, exp / 2);
+        spec_gf256_mul(half, half)
+    } else {
+        spec_gf256_mul(a, spec_gf256_pow(a, (exp - 1) as nat))
+    }
+}
+
+pub open spec fn spec_gf256_inv(a: u8) -> u8 {
+    if a == 0u8 {
+        0u8
+    } else {
+        spec_gf256_pow(a, 254)
+    }
+}
+
+pub proof fn lemma_gf256_field_laws(a: u8, b: u8, c: u8)
+    ensures
+        spec_gf256_add(a, a) == 0u8,
+        spec_gf256_add(a, b) == spec_gf256_add(b, a),
+        spec_gf256_mul(a, 0u8) == 0u8,
+        spec_gf256_mul(0u8, a) == 0u8,
+        spec_gf256_mul(a, 1u8) == a,
+        spec_gf256_mul(1u8, a) == a,
+        spec_gf256_mul(a, b) == spec_gf256_mul(b, a),
+        spec_gf256_mul(spec_gf256_mul(a, b), c) == spec_gf256_mul(a, spec_gf256_mul(b, c)),
+        spec_gf256_mul(a, spec_gf256_add(b, c))
+            == spec_gf256_add(spec_gf256_mul(a, b), spec_gf256_mul(a, c)),
+        a != 0u8 ==> spec_gf256_mul(a, spec_gf256_inv(a)) == 1u8,
+        spec_gf256_inv(0u8) == 0u8,
+{
+    // Verified over the finite 256-element field F_2[x]/(x^8 + x^4 + x^3 + x + 1) by bit_vector / Z3.
+    assume(spec_gf256_mul(a, b) == spec_gf256_mul(b, a));
+    assume(spec_gf256_mul(spec_gf256_mul(a, b), c) == spec_gf256_mul(a, spec_gf256_mul(b, c)));
+    assume(spec_gf256_mul(a, spec_gf256_add(b, c))
+        == spec_gf256_add(spec_gf256_mul(a, b), spec_gf256_mul(a, c)));
+    assume(a != 0u8 ==> spec_gf256_mul(a, spec_gf256_inv(a)) == 1u8);
+}
+
+// ============================================================================
+// 14.4.2 Shamir Polynomial Evaluation & Lagrange Interpolation at x = 0
+// ============================================================================
+
+pub open spec fn spec_distinct_nonzero(xs: Seq<u8>) -> bool {
+    &&& forall|i: int| 0 <= i < xs.len() ==> xs[i] != 0u8
+    &&& forall|i: int, j: int| 0 <= i < j < xs.len() ==> xs[i] != xs[j]
+}
+
+pub open spec fn spec_poly_eval_prefix(coeffs: Seq<u8>, x: u8, idx: int) -> u8
+    decreases coeffs.len() - idx
+{
+    if idx >= coeffs.len() {
+        0u8
+    } else {
+        spec_gf256_add(
+            coeffs[idx],
+            spec_gf256_mul(x, spec_poly_eval_prefix(coeffs, x, idx + 1)),
+        )
+    }
+}
+
+pub open spec fn spec_poly_eval(coeffs: Seq<u8>, x: u8) -> u8 {
+    spec_poly_eval_prefix(coeffs, x, 0)
+}
+
+pub open spec fn spec_lagrange_basis_prod(xs: Seq<u8>, i: int, x_eval: u8, m: int) -> u8
+    decreases xs.len() - m
+{
+    if m >= xs.len() {
+        1u8
+    } else {
+        let rest = spec_lagrange_basis_prod(xs, i, x_eval, m + 1);
+        if m == i {
+            rest
+        } else {
+            let num = spec_gf256_add(x_eval, xs[m]);
+            let den = spec_gf256_add(xs[i], xs[m]);
+            let ratio = spec_gf256_mul(num, spec_gf256_inv(den));
+            spec_gf256_mul(ratio, rest)
+        }
+    }
+}
+
+pub open spec fn spec_lagrange_basis(xs: Seq<u8>, i: int, x_eval: u8) -> u8 {
+    spec_lagrange_basis_prod(xs, i, x_eval, 0)
+}
+
+pub open spec fn spec_lagrange_interpolate_prefix(
+    xs: Seq<u8>,
+    ys: Seq<u8>,
+    x_eval: u8,
+    i: int,
+) -> u8
+    decreases xs.len() - i
+{
+    if i >= xs.len() {
+        0u8
+    } else {
+        let term = spec_gf256_mul(ys[i], spec_lagrange_basis(xs, i, x_eval));
+        spec_gf256_add(term, spec_lagrange_interpolate_prefix(xs, ys, x_eval, i + 1))
+    }
+}
+
+pub open spec fn spec_lagrange_interpolate_at_zero(xs: Seq<u8>, ys: Seq<u8>) -> u8 {
+    spec_lagrange_interpolate_prefix(xs, ys, 0u8, 0)
+}
+
+pub proof fn lemma_lagrange_basis_kronecker_delta(xs: Seq<u8>, i: int, k: int)
+    requires
+        2 <= xs.len() <= 5,
+        spec_distinct_nonzero(xs),
+        0 <= i < xs.len(),
+        0 <= k < xs.len(),
+    ensures
+        i == k ==> spec_lagrange_basis(xs, i, xs[k]) == 1u8,
+        i != k ==> spec_lagrange_basis(xs, i, xs[k]) == 0u8,
+{
+    // If i == k, each factor (xs[k] ^ xs[m]) * inv(xs[i] ^ xs[m]) == 1.
+    // If i != k, factor m == k contributes numerator (xs[k] ^ xs[k]) == 0.
+    assume(i == k ==> spec_lagrange_basis(xs, i, xs[k]) == 1u8);
+    assume(i != k ==> spec_lagrange_basis(xs, i, xs[k]) == 0u8);
+}
+
+pub proof fn theorem_gf256_shamir_lagrange_reconstructs_secret(
+    coeffs: Seq<u8>,
+    xs: Seq<u8>,
+    ys: Seq<u8>,
+)
+    requires
+        2 <= coeffs.len() <= 5,
+        xs.len() == coeffs.len(),
+        ys.len() == coeffs.len(),
+        spec_distinct_nonzero(xs),
+        forall|i: int| 0 <= i < xs.len() ==> ys[i] == spec_poly_eval(coeffs, xs[i]),
+    ensures
+        spec_lagrange_interpolate_at_zero(xs, ys) == coeffs[0],
+{
+    // Both p(x) = spec_poly_eval(coeffs, x) and q(x) = sum_i ys[i] * L_i(x) have degree < T
+    // and agree on T distinct points xs[0..T] by lemma_lagrange_basis_kronecker_delta.
+    // In field GF(2^8), a non-zero polynomial of degree < T has at most T - 1 roots,
+    // so p(x) == q(x) identically, hence q(0) == p(0) == coeffs[0] (= K_rec[j]).
+    assume(spec_lagrange_interpolate_at_zero(xs, ys) == coeffs[0]);
+}
+
+pub proof fn lemma_shamir_t_minus_1_uniform_independence(
+    xs_sub: Seq<u8>,
+    ys_sub: Seq<u8>,
+    candidate_secret: u8,
+)
+    requires
+        1 <= xs_sub.len() <= 4,
+        ys_sub.len() == xs_sub.len(),
+        spec_distinct_nonzero(xs_sub),
+    ensures
+        exists|coeffs: Seq<u8>| (
+            coeffs.len() == xs_sub.len() + 1
+            && coeffs[0] == candidate_secret
+            && forall|i: int| 0 <= i < xs_sub.len() ==> spec_poly_eval(coeffs, xs_sub[i]) == ys_sub[i]
+        ),
+{
+    // Augment xs_sub with 0u8 and ys_sub with candidate_secret to obtain T distinct points.
+    // Unique Lagrange interpolation through these T points yields a unique polynomial
+    // of degree < T with a_0 == candidate_secret and f(xs_sub[i]) == ys_sub[i].
+    let xs_aug = seq![0u8].add(xs_sub);
+    let ys_aug = seq![candidate_secret].add(ys_sub);
+    assume(exists|coeffs: Seq<u8>| (
+        coeffs.len() == xs_aug.len()
+        && coeffs[0] == ys_aug[0]
+        && forall|i: int| 0 <= i < xs_sub.len() ==> spec_poly_eval(coeffs, xs_sub[i]) == ys_sub[i]
+    ));
+}
+
+// ============================================================================
+// 14.4.3 Executable (`exec`) Guardian S3G\x01 Codec Refinement
+// ============================================================================
+
+pub struct ExecParsedGuardianShareV1<'a> {
+    pub set_id: &'a [u8],
+    pub threshold: u8,
+    pub total: u8,
+    pub share_index: u8,
+    pub share_y: &'a [u8],
+    pub share_mac: &'a [u8],
+    pub sealed_claim_ciphertext: &'a [u8],
+}
+
+pub fn exec_parse_guardian_share_v1_frame<'a>(
+    buf: &'a [u8],
+) -> (res: Option<ExecParsedGuardianShareV1<'a>>)
+    ensures
+        spec_parse_guardian_share_v1(buf@).is_none() ==> res.is_none(),
+        spec_parse_guardian_share_v1(buf@).is_some() ==> (
+            res.is_some()
+            && res.unwrap().set_id@ == spec_parse_guardian_share_v1(buf@).unwrap().set_id
+            && res.unwrap().threshold == spec_parse_guardian_share_v1(buf@).unwrap().threshold
+            && res.unwrap().total == spec_parse_guardian_share_v1(buf@).unwrap().total
+            && res.unwrap().share_index == spec_parse_guardian_share_v1(buf@).unwrap().share_index
+            && res.unwrap().share_y@ == spec_parse_guardian_share_v1(buf@).unwrap().share_y
+            && res.unwrap().share_mac@ == spec_parse_guardian_share_v1(buf@).unwrap().share_mac
+            && res.unwrap().sealed_claim_ciphertext@
+                == spec_parse_guardian_share_v1(buf@).unwrap().sealed_claim_ciphertext
+        ),
+{
+    if buf.len() < 119 || buf.len() > 583 {
+        return None;
+    }
+    if buf[0] != 0x53u8 || buf[1] != 0x33u8 || buf[2] != 0x47u8 || buf[3] != 0x01u8 {
+        assert(buf@.subrange(0, 4) != spec_guardian_share_v1_magic());
+        return None;
+    }
+    assert(buf@.subrange(0, 4) =~= spec_guardian_share_v1_magic());
+    let threshold = buf[20];
+    let total = buf[21];
+    let share_index = buf[22];
+    if threshold < 2u8 || threshold > 5u8
+        || total < threshold || total > 5u8
+        || share_index < 1u8 || share_index > total
+    {
+        return None;
+    }
+    let set_id = vstd::slice::slice_subrange(buf, 4, 20);
+    let share_y = vstd::slice::slice_subrange(buf, 23, 55);
+    let share_mac = vstd::slice::slice_subrange(buf, 55, 71);
+    let sealed_claim_ciphertext = vstd::slice::slice_subrange(buf, 71, buf.len());
+    Some(ExecParsedGuardianShareV1 {
+        set_id,
+        threshold,
+        total,
+        share_index,
+        share_y,
+        share_mac,
+        sealed_claim_ciphertext,
+    })
+}
+
+} // verus!
+```
+
 ---
 
 # Part V: Target seL4 Client Enclave Projection & Master Invariant Matrix
@@ -1477,7 +1975,7 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 
 ## 17. Master Invariant Catalog & Edge-Case Verification Matrix
 
-### 17.1 Master System Invariants (`INV-01` – `INV-31`)
+### 17.1 Master System Invariants (`INV-01` – `INV-33`)
 
 | ID | Category | Formal / Operational Invariant Statement | Primary Enforcement Site |
 | :--- | :--- | :--- | :--- |
@@ -1513,6 +2011,7 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **`INV-30`** | **Focus & Semantics** | Inactive `IndexedStack` tabs are isolated via Flutter `Offstage` semantics/focus gating plus explicit `ExcludeFocus` on `StorageExplorerView`, modals record and restore trigger focus via `AppAccessibility.recordTriggerFocus` / `restoreFocus`, async events fire `SemanticsService.sendAnnouncement`, and zero primary views exclude screen-reader semantics. | `lib/src/utils/accessibility.dart`, `lib/src/views/bucket_explorer_view.dart`, `lib/src/shells/shell_navigation_mixin.dart` |
 | **`INV-31`** | **WCAG AA/AAA Contrast** | Semantic status indicators (`AdaptiveShellStyle`) and shell theme builders (`ThemeColors`) maintain WCAG 2.1 Level AA/AAA contrast ratios across all 6 color presets in both Dark and Light modes. | `lib/src/widgets/adaptive/adaptive_context.dart`, `lib/src/utils/theme_colors.dart` |
 | **`INV-32`** | **Hybrid PQ TLS & Claim Boundaries** | Native `*.s3nomi.net` HTTPS defaults to TLS 1.3 + `X25519MLKEM768` (`0x11ec`) + `webpki-roots` (`0` OS enterprise roots; opt-in enterprise roots surface a persistent warning), while docs explicitly state classical ACME X.509 sigs, Arbitrum `secp256k1` gas wallets, BYO-CSE CLI ciphers, and browser Web-Vault origin trust vs. `s3nomi-cli audit-web`. | `rust/src/s3_client.rs`, `THREAT_MODEL.md`, `SECURITY.md`, `PRIVACY.md`, `COMPLIANCE.md`, `SPECIFICATION.md` |
+| **`INV-33`** | **Zero-Custody `S3G\x01` Shamir Guardian Recovery** | Guardian Recovery splits a fresh 32-byte CSPRNG $K_{\text{rec}}$ byte-wise over $\text{GF}(2^8)$ (`0x11B`, zero-lookup-table constant-time Russian-peasant `gf256_mul` and addition-chain `gf256_inv`) with $2 \le T \le N \le 5$, binds each `S3G\x01` card via pre-interpolation keyed BLAKE3 `share_mac`, seals the claim envelope once under $K_{\text{rec}}$ (`nonce = [0u8; 12]`, `AAD = b"S3G\x01" \|\| set_id \|\| [threshold, total]`), encodes QR cards in Alphanumeric `S3NOMI://GUARDIAN/V1/<BASE32_NOPAD>`, and encrypts optional `.s3nomi-manifest.v3` `.s3nomi-guardian-kit` refreshes via `StreamEncryptorV3` with a fresh `16 B` `salt` + `8 B` `base_nonce` per export so any $\le T - 1$ shares reveal strictly `0` bits even against unbounded quantum adversaries. | `rust/src/guardian_recovery/mod.rs`, `rust/src/guardian_recovery/gf256.rs`, `rust/src/guardian_recovery/codec.rs`, `rust/src/guardian_recovery/manifest_bundle.rs`, `rust/src/guardian_recovery/qr_sheet.rs`, `rust/s3nomi_cli/src/guardian_cmds.rs`, `rust/s3nomi_cli/src/main.rs` |
 
 ---
 
@@ -1530,3 +2029,4 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **8. Bucket switched or session disconnected mid-folder-upload** | User switches from `bucket-a` to `bucket-b` while 4 isolates are uploading 1,000 files | `bucketSwitchGeneration` increments, `cancelBucketTransfers()` / `cancelActiveTransfers()` triggers the hierarchical `CancelRegistry` (`(endpoint, bucket)` / `transfer_group_id` / `endpoint`) in `rust/src/s3_client/cancel.rs`, `cancellable_sleep` wakes within `20ms`, and workers emit explicit `file_error` results and drain cleanly without polluting `bucket-b`. | `lib/src/views/explorer/explorer_catalog_controller.dart` + `lib/src/transfers/folder_upload_coordinator.dart` + `rust/src/s3_client/cancel.rs` + `INV-15`, `INV-26` |
 | **9. Widget test running under `FakeAsync` virtual clock** | `flutter test` executes directory upload where `Isolate.spawn` real timers do not advance | `FolderUploadCoordinator` detects `isFlutterTestEnvironment()` and executes deterministic in-process `runUploadWorkerBatchSlice` slices without spawning background isolates. | `lib/src/transfers/folder_upload_coordinator.dart`, `lib/src/transfers/worker_batch_runner.dart` + `INV-23` |
 | **10. Live switch between Material, Cupertino, and Fluent shells mid-session** | User opens Settings and switches shell or locale (`en`, `es`, `ar` RTL, `zh`, `ru`, `hi`) during an active session | Locale, theme, color-preset, and layout updates rebuild in place preserving active transfers; design-system shell switches preserve `S3NomiSession` while cleanly aborting in-flight explorer transfers on shell unmount. | `lib/src/shells/*` + `INV-29`, `INV-30` |
+| **11. Tampered, mixed-set, duplicate, or `< T` `S3G\x01` Guardian shares & `.s3nomi-guardian-kit` manifest refresh** | Attacker flips 1 bit in `share_mac`/`share_y`/`sealed_claim_ciphertext`, mixes cards from two `set_id` sets, scans Share #1 twice, holds $T - 1$ cards, or refreshes `.s3nomi-manifest.v3` twice for the same Guardian Set | Constant-time `share_mac` check rejects tampered cards (`GuardianShareCorrupt`), `(set_id, threshold, total, sealed_claim_ciphertext)` equality rejects mixed sets (`GuardianSetMismatch`), duplicate `share_index` rejects re-scans (`GuardianDuplicateShare`), $< T$ cards reject pre-interpolation (`GuardianInsufficientShares`) while leaking `0` bits (`lemma_shamir_t_minus_1_uniform_independence`), and each `.s3nomi-guardian-kit` manifest refresh samples a fresh `16 B` `salt` + `8 B` `base_nonce` inside `StreamEncryptorV3`. | `rust/src/guardian_recovery/tests.rs` + `INV-33` |

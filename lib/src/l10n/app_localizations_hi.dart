@@ -2530,4 +2530,20 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get updateManualConfirmInstallNote =>
       'मैन्युअल रूप से इंस्टॉल करने से पहले ऊपर दिए गए सत्यापित संस्करण और BLAKE3 डाइजेस्ट की समीक्षा करें। S3nomi कभी भी चुपचाप अपडेट स्वतः इंस्टॉल नहीं करता।';
+
+  @override
+  String get errorGuardianShareCorrupt =>
+      'संरक्षक रिकवरी शेयर MAC प्रमाणीकरण या S3G\\x01 कैप्सूल डिक्रिप्शन में विफल रहा।';
+
+  @override
+  String get errorGuardianSetMismatch =>
+      'संरक्षक रिकवरी शेयर अलग-अलग रिकवरी सेट के हैं या उनके पैरामीटर मेल नहीं खाते।';
+
+  @override
+  String get errorGuardianDuplicateShare =>
+      'डुप्लिकेट संरक्षक रिकवरी शेयर इंडेक्स दिया गया है; प्रत्येक शेयर कार्ड अद्वितीय होना चाहिए।';
+
+  @override
+  String get errorGuardianInsufficientShares =>
+      'आवश्यक रिकवरी सीमा तक पहुँचने के लिए पर्याप्त वैध संरक्षक रिकवरी शेयर नहीं हैं।';
 }

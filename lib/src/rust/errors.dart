@@ -110,5 +110,19 @@ enum S3nomiErrorCode {
 
   /// Staged update archive or extracted binary failed digest, path, or link validation (`39.2`).
   updateArchiveTampered,
+
+  /// Sealed `S3G\x01` guardian share frame, `share_mac`, or AEAD capsule is malformed,
+  /// tampered, or out of range (`40.1`).
+  guardianShareCorrupt,
+
+  /// Supplied `S3G\x01` guardian shares belong to different sets, `(T, N)` quotas,
+  /// or carry mismatched `sealed_claim_ciphertext` blobs (`40.1`).
+  guardianSetMismatch,
+
+  /// Duplicate `share_index` supplied when combining `S3G\x01` guardian shares (`40.1`).
+  guardianDuplicateShare,
+
+  /// Fewer than `threshold` distinct verified `S3G\x01` guardian shares supplied (`40.1`).
+  guardianInsufficientShares,
   internal,
 }

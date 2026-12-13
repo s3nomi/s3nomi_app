@@ -139,8 +139,8 @@ void main() {
       );
     });
 
-    test('All 40 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
-      expect(S3nomiErrorCode.values.length, equals(40));
+    test('All 44 S3nomiErrorCode variants localize cleanly across all 6 supported languages without wrapper leakage', () {
+      expect(S3nomiErrorCode.values.length, equals(44));
       final locales = <String, AppLocalizations>{
         'en': AppLocalizationsEn(),
         'es': AppLocalizationsEs(),
@@ -471,6 +471,61 @@ void main() {
       );
       expect(
         S3nomiErrorFormatter.isUpdateArchiveTampered(decoyUpdater),
+        isFalse,
+      );
+
+      // `40.1`: Guardian Shamir recovery error predicates
+      expect(
+        S3nomiErrorFormatter.isGuardianShareCorrupt(
+          const S3nomiError(
+            code: S3nomiErrorCode.guardianShareCorrupt,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isGuardianSetMismatch(
+          Exception('[s3nomi:guardianSetMismatch] set_id mismatch'),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isGuardianDuplicateShare(
+          const S3nomiError(
+            code: S3nomiErrorCode.guardianDuplicateShare,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isGuardianInsufficientShares(
+          const S3nomiError(
+            code: S3nomiErrorCode.guardianInsufficientShares,
+            message: '',
+          ),
+        ),
+        isTrue,
+      );
+      const decoyGuardian = S3nomiError(
+        code: S3nomiErrorCode.internal,
+        message: 'guardianShareCorrupt guardianSetMismatch guardianDuplicateShare guardianInsufficientShares',
+      );
+      expect(
+        S3nomiErrorFormatter.isGuardianShareCorrupt(decoyGuardian),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isGuardianSetMismatch(decoyGuardian),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isGuardianDuplicateShare(decoyGuardian),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isGuardianInsufficientShares(decoyGuardian),
         isFalse,
       );
     });

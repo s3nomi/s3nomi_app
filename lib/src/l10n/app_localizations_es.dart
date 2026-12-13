@@ -2564,4 +2564,20 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get updateManualConfirmInstallNote =>
       'Revisa la versión verificada y el resumen BLAKE3 antes de instalar manualmente. S3nomi nunca instala actualizaciones en silencio.';
+
+  @override
+  String get errorGuardianShareCorrupt =>
+      'La participación de recuperación del guardián falló la autenticación MAC o el descifrado de la cápsula S3G\\x01.';
+
+  @override
+  String get errorGuardianSetMismatch =>
+      'Las participaciones de recuperación del guardián pertenecen a conjuntos distintos o tienen parámetros incompatibles.';
+
+  @override
+  String get errorGuardianDuplicateShare =>
+      'Se proporcionó un índice duplicado de participación del guardián; cada tarjeta de participación debe ser única.';
+
+  @override
+  String get errorGuardianInsufficientShares =>
+      'No hay suficientes participaciones válidas de guardián para alcanzar el umbral de recuperación requerido.';
 }

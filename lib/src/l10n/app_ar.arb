@@ -627,5 +627,9 @@
   "updateWitnessSkippedPrivacyProxyBadge": "شاهد Autonomi ML-DSA-65 Pointer: تم التخطي (وكيل الخصوصية نشط)",
   "updateCurrentEpochRevokedBanner": "تنبيه أمني: تم إلغاء حقبة هذا الإصدار المترجم في البيان الموقّع. قم بالترقية فوراً عبر مرآة موثّقة.",
   "updateManifestStaleWarningBanner": "بيان التحديث قديم (>90 يوماً) — تحقق من Codeberg ({mirrorUrl}) ومرايا Autonomi خارج النطاق.",
-  "updateManualConfirmInstallNote": "راجع الإصدار الموثّق وبصمة BLAKE3 أعلاه قبل التثبيت يدوياً. لا يثبّت S3nomi التحديثات بصمت أبداً."
+  "updateManualConfirmInstallNote": "راجع الإصدار الموثّق وبصمة BLAKE3 أعلاه قبل التثبيت يدوياً. لا يثبّت S3nomi التحديثات بصمت أبداً.",
+  "errorGuardianShareCorrupt": "فشلت مصادقة MAC أو فك تشفير كبسولة S3G\\x01 لمشاركة الاسترداد الخاصة بالوصي.",
+  "errorGuardianSetMismatch": "تنتمي مشاركات استرداد الأوصياء إلى مجموعات استرداد مختلفة أو تحتوي على معلمات غير متطابقة.",
+  "errorGuardianDuplicateShare": "تم تقديم فهرس مكرر لمشاركة استرداد الوصي؛ يجب أن تكون كل بطاقة مشاركة فريدة.",
+  "errorGuardianInsufficientShares": "لا توجد مشاركات استرداد أوصياء صالحة كافية للوصول إلى حد الاسترداد المطلوب."
 }

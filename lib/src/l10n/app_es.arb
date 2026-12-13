@@ -627,5 +627,9 @@
   "updateWitnessSkippedPrivacyProxyBadge": "Testigo Pointer ML-DSA-65 de Autonomi: Omitido (Proxy de privacidad activo)",
   "updateCurrentEpochRevokedBanner": "Alerta de seguridad: Esta época de versión compilada fue revocada por el manifiesto firmado. Actualiza de inmediato mediante un espejo verificado.",
   "updateManifestStaleWarningBanner": "Manifiesto de actualización obsoleto (>90 días) — revisa Codeberg ({mirrorUrl}) y los espejos fuera de banda de Autonomi.",
-  "updateManualConfirmInstallNote": "Revisa la versión verificada y el resumen BLAKE3 antes de instalar manualmente. S3nomi nunca instala actualizaciones en silencio."
+  "updateManualConfirmInstallNote": "Revisa la versión verificada y el resumen BLAKE3 antes de instalar manualmente. S3nomi nunca instala actualizaciones en silencio.",
+  "errorGuardianShareCorrupt": "La participación de recuperación del guardián falló la autenticación MAC o el descifrado de la cápsula S3G\\x01.",
+  "errorGuardianSetMismatch": "Las participaciones de recuperación del guardián pertenecen a conjuntos distintos o tienen parámetros incompatibles.",
+  "errorGuardianDuplicateShare": "Se proporcionó un índice duplicado de participación del guardián; cada tarjeta de participación debe ser única.",
+  "errorGuardianInsufficientShares": "No hay suficientes participaciones válidas de guardián para alcanzar el umbral de recuperación requerido."
 }

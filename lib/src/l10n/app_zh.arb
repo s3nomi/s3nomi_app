@@ -627,5 +627,9 @@
   "updateWitnessSkippedPrivacyProxyBadge": "Autonomi ML-DSA-65 Pointer 见证：已跳过（隐私代理已启用）",
   "updateCurrentEpochRevokedBanner": "安全警报：此编译版本的纪元已被签名清单吊销。请立即通过已验证镜像升级。",
   "updateManifestStaleWarningBanner": "更新清单已过期（>90 天）— 请检查 Codeberg（{mirrorUrl}）和 Autonomi 带外镜像。",
-  "updateManualConfirmInstallNote": "手动安装前请核对上方的已验证版本与 BLAKE3 摘要。S3nomi 绝不会静默自动安装更新。"
+  "updateManualConfirmInstallNote": "手动安装前请核对上方的已验证版本与 BLAKE3 摘要。S3nomi 绝不会静默自动安装更新。",
+  "errorGuardianShareCorrupt": "守护者恢复分片未通过 MAC 认证或 S3G\\x01 胶囊解密。",
+  "errorGuardianSetMismatch": "守护者恢复分片属于不同的恢复集合或参数不匹配。",
+  "errorGuardianDuplicateShare": "提供了重复的守护者恢复分片索引；每张分片卡必须唯一。",
+  "errorGuardianInsufficientShares": "有效的守护者恢复分片数量不足，未达到所需的恢复阈值。"
 }

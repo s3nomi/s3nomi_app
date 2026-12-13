@@ -177,6 +177,22 @@ abstract final class S3nomiErrorFormatter {
   static bool isUpdateArchiveTampered(Object? error) =>
       codeOf(error) == S3nomiErrorCode.updateArchiveTampered;
 
+  /// Returns `true` when [error] indicates an `S3G\x01` guardian share failed MAC or AEAD verification (`40.1`).
+  static bool isGuardianShareCorrupt(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.guardianShareCorrupt;
+
+  /// Returns `true` when [error] indicates guardian shares belong to mismatched sets or parameters (`40.1`).
+  static bool isGuardianSetMismatch(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.guardianSetMismatch;
+
+  /// Returns `true` when [error] indicates a duplicate guardian `share_index` coordinate (`40.1`).
+  static bool isGuardianDuplicateShare(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.guardianDuplicateShare;
+
+  /// Returns `true` when [error] indicates fewer than `threshold` valid guardian shares were provided (`40.1`).
+  static bool isGuardianInsufficientShares(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.guardianInsufficientShares;
+
   /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
   /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
   static bool isStaleVaultOrTenantMismatch(Object? error) {
@@ -244,6 +260,12 @@ abstract final class S3nomiErrorFormatter {
         l10n.errorUpdateSignatureInvalid,
       S3nomiErrorCode.updateWitnessMismatch => l10n.errorUpdateWitnessMismatch,
       S3nomiErrorCode.updateArchiveTampered => l10n.errorUpdateArchiveTampered,
+      S3nomiErrorCode.guardianShareCorrupt => l10n.errorGuardianShareCorrupt,
+      S3nomiErrorCode.guardianSetMismatch => l10n.errorGuardianSetMismatch,
+      S3nomiErrorCode.guardianDuplicateShare =>
+        l10n.errorGuardianDuplicateShare,
+      S3nomiErrorCode.guardianInsufficientShares =>
+        l10n.errorGuardianInsufficientShares,
       S3nomiErrorCode.internal => l10n.errorInternal,
     };
   }

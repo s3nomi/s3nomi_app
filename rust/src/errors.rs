@@ -65,6 +65,16 @@ pub enum S3nomiErrorCode {
     UpdateWitnessMismatch,
     /// Staged update archive or extracted binary failed digest, path, or link validation (`39.2`).
     UpdateArchiveTampered,
+    /// Sealed `S3G\x01` guardian share frame, `share_mac`, or AEAD capsule is malformed,
+    /// tampered, or out of range (`40.1`).
+    GuardianShareCorrupt,
+    /// Supplied `S3G\x01` guardian shares belong to different sets, `(T, N)` quotas,
+    /// or carry mismatched `sealed_claim_ciphertext` blobs (`40.1`).
+    GuardianSetMismatch,
+    /// Duplicate `share_index` supplied when combining `S3G\x01` guardian shares (`40.1`).
+    GuardianDuplicateShare,
+    /// Fewer than `threshold` distinct verified `S3G\x01` guardian shares supplied (`40.1`).
+    GuardianInsufficientShares,
     Internal,
 }
 
@@ -139,6 +149,10 @@ impl S3nomiErrorCode {
             Self::UpdateSignatureInvalid => "updateSignatureInvalid",
             Self::UpdateWitnessMismatch => "updateWitnessMismatch",
             Self::UpdateArchiveTampered => "updateArchiveTampered",
+            Self::GuardianShareCorrupt => "guardianShareCorrupt",
+            Self::GuardianSetMismatch => "guardianSetMismatch",
+            Self::GuardianDuplicateShare => "guardianDuplicateShare",
+            Self::GuardianInsufficientShares => "guardianInsufficientShares",
             Self::Internal => "internal",
         }
     }
@@ -372,6 +386,30 @@ impl S3nomiError {
         Self::new(S3nomiErrorCode::UpdateArchiveTampered, message)
     }
 
+    /// Sealed `S3G\x01` guardian share frame, `share_mac`, or AEAD capsule failed verification (`40.1`).
+    #[inline]
+    pub fn guardian_share_corrupt(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::GuardianShareCorrupt, message)
+    }
+
+    /// Supplied `S3G\x01` guardian shares belong to different guardian sets (`40.1`).
+    #[inline]
+    pub fn guardian_set_mismatch(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::GuardianSetMismatch, message)
+    }
+
+    /// Duplicate `share_index` supplied when combining `S3G\x01` guardian shares (`40.1`).
+    #[inline]
+    pub fn guardian_duplicate_share(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::GuardianDuplicateShare, message)
+    }
+
+    /// Fewer than `threshold` distinct verified `S3G\x01` guardian shares supplied (`40.1`).
+    #[inline]
+    pub fn guardian_insufficient_shares(message: impl Into<String>) -> Self {
+        Self::new(S3nomiErrorCode::GuardianInsufficientShares, message)
+    }
+
     #[inline]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(S3nomiErrorCode::Internal, message)
@@ -470,5 +508,21 @@ mod tests {
             pq.to_stream_wire_string(),
             "[s3nomi:tlsPostQuantumDowngraded] PeerIncompatible(NoKxGroupsInCommon)"
         );
+
+        let g_corrupt = S3nomiError::guardian_share_corrupt("bad mac");
+        assert_eq!(g_corrupt.code, S3nomiErrorCode::GuardianShareCorrupt);
+        assert_eq!(g_corrupt.code.as_wire_tag(), "guardianShareCorrupt");
+
+        let g_mismatch = S3nomiError::guardian_set_mismatch("set mismatch");
+        assert_eq!(g_mismatch.code, S3nomiErrorCode::GuardianSetMismatch);
+        assert_eq!(g_mismatch.code.as_wire_tag(), "guardianSetMismatch");
+
+        let g_dup = S3nomiError::guardian_duplicate_share("dup index");
+        assert_eq!(g_dup.code, S3nomiErrorCode::GuardianDuplicateShare);
+        assert_eq!(g_dup.code.as_wire_tag(), "guardianDuplicateShare");
+
+        let g_insuff = S3nomiError::guardian_insufficient_shares("need 2");
+        assert_eq!(g_insuff.code, S3nomiErrorCode::GuardianInsufficientShares);
+        assert_eq!(g_insuff.code.as_wire_tag(), "guardianInsufficientShares");
     }
 }

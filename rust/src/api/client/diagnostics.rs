@@ -455,6 +455,49 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             }
         }
 
+        // 4. Guardian QR share URIs (`S3NOMI://GUARDIAN/V1/<BASE32>`), keyless claim URIs
+        //    (`s3nomi://claim/v1/<token>`), and recovery-kit tokens (`s3nomi-kit-v1:<token>`).
+        for uri_prefix in [
+            b"s3nomi://guardian/v1/".as_slice(),
+            b"s3nomi://claim/v1/".as_slice(),
+            b"s3nomi-kit-v1:".as_slice(),
+        ] {
+            if i + uri_prefix.len() < bytes.len()
+                && bytes[i..i + uri_prefix.len()].eq_ignore_ascii_case(uri_prefix)
+            {
+                let cursor = i + uri_prefix.len();
+                let mut end = cursor;
+                while end < bytes.len()
+                    && !matches!(
+                        bytes[end],
+                        b' ' | b'\t'
+                            | b'\r'
+                            | b'\n'
+                            | b'"'
+                            | b'\''
+                            | b','
+                            | b';'
+                            | b')'
+                            | b'}'
+                            | b']'
+                            | b'>'
+                    )
+                {
+                    end += 1;
+                }
+                if end > cursor && &input[cursor..end] != "[REDACTED]" {
+                    try_push_str(&mut out, &input[last_copied..cursor])?;
+                    try_push_str(&mut out, "[REDACTED]")?;
+                    last_copied = end;
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        if i < last_copied {
+            continue;
+        }
+
         i += 1;
     }
 
@@ -942,6 +985,8 @@ mod tests {
             "url=https://admin:pass\u{202e}word@s3.example.com/s/sh1#K7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols, ",
             "ansi=\x1b]52;c;c2VjcmV0\x07\x1b]0;st\x1b\\\x1b[2J\x1bPdcs\x1b\\\x1b^pm\x1b\\\x1b_apc\x1b\\\x1bN\x1bO",
             "line1\rOVERWRITE\r\nline2\tindented\x07\x08 ",
+            "guardian=S3NOMI://GUARDIAN/V1/KNZWS33NNF\u{200b}SUPERSECRETBASE32SHARE ",
+            "kit=s3nomi-kit-v1:eyJ2IjoxLCJtIjoiY2xhaW0ifQ ",
             "🔒🔒🔒🔒🔒🔒🔒9999999999999999999999999999999999999999999999999999999999999999"
         );
         let scrubbed = redact_diagnostic_text(evasive.to_string());
@@ -958,6 +1003,9 @@ mod tests {
             "9999999999999999",
             "password",
             "K7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols",
+            "KNZWS33NNF",
+            "SUPERSECRETBASE32SHARE",
+            "eyJ2IjoxLCJtIjoiY2xhaW0ifQ",
             "c2VjcmV0",
             "\x1b",
             "\u{009b}",
@@ -979,6 +1027,8 @@ mod tests {
         assert!(scrubbed.contains("[REDACTED_ACCESS_KEY]"));
         assert!(scrubbed.contains("[REDACTED_HEX_KEY]"));
         assert!(scrubbed.contains("https://[REDACTED]@s3.example.com/s/sh1#[REDACTED]"));
+        assert!(scrubbed.contains("guardian=S3NOMI://GUARDIAN/V1/[REDACTED]"));
+        assert!(scrubbed.contains("kit=s3nomi-kit-v1:[REDACTED]"));
         assert!(scrubbed.contains("line1 OVERWRITE\nline2\tindented"));
 
         // 2. Single-line fields (`source`, `summary`, `app_version`, `platform`) collapse `\n`

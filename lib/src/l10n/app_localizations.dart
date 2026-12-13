@@ -3938,6 +3938,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Review the verified version and BLAKE3 digest above before installing manually. S3nomi never auto-installs updates silently.'**
   String get updateManualConfirmInstallNote;
+
+  /// Error summary when a guardian recovery share fails S3G\x01 parsing, pre-interpolation share_mac authentication, or ChaCha20-Poly1305 claim decryption.
+  ///
+  /// In en, this message translates to:
+  /// **'Guardian recovery share failed MAC authentication or S3G\\x01 capsule decryption.'**
+  String get errorGuardianShareCorrupt;
+
+  /// Error summary when guardian recovery shares being combined have mismatched set_id, threshold, total count, or sealed_claim_ciphertext.
+  ///
+  /// In en, this message translates to:
+  /// **'Guardian recovery shares belong to different recovery sets or have mismatched parameters.'**
+  String get errorGuardianSetMismatch;
+
+  /// Error summary when two or more guardian recovery shares with the same share_index coordinate are supplied during reconstruction.
+  ///
+  /// In en, this message translates to:
+  /// **'Duplicate guardian recovery share index supplied; each share card must be unique.'**
+  String get errorGuardianDuplicateShare;
+
+  /// Error summary when fewer distinct valid guardian recovery shares than the set threshold are provided for Shamir secret reconstruction.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enough valid guardian recovery shares to reach the required recovery threshold.'**
+  String get errorGuardianInsufficientShares;
 }
 
 class _AppLocalizationsDelegate
