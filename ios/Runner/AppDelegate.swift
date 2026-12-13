@@ -37,11 +37,6 @@ final class S3nomiIosStorageBridge: NSObject,
     let dirURL: URL
   }
 
-  private struct SecurityScopedDir {
-    let url: URL
-    let hasSecurityScope: Bool
-  }
-
   private enum PendingPickerMode {
     case exportFile(dirURL: URL, fileURL: URL, result: FlutterResult)
     case directory(result: FlutterResult)
@@ -52,11 +47,11 @@ final class S3nomiIosStorageBridge: NSObject,
   private let ioQueue = DispatchQueue(label: "com.s3nomi.app.ios_storage_io", qos: .userInitiated)
   private let stateLock = NSLock()
   private let keychainHandler: S3nomiKeychainHandler
+  private let scopedDirTracker = S3nomiSecurityScopedTracker()
 
   private var nextHandleId: Int = 1
   private var openExportStreams: [Int: OpenExportStream] = [:]
   private var activeExportDirs: Set<String> = []
-  private var activeScopedDirs: [Int: SecurityScopedDir] = [:]
   private var activeBackgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
   private var pendingPickerMode: PendingPickerMode?
 
@@ -78,8 +73,6 @@ final class S3nomiIosStorageBridge: NSObject,
 
   deinit {
     stateLock.lock()
-    let scoped = activeScopedDirs
-    activeScopedDirs.removeAll()
     let streams = openExportStreams
     openExportStreams.removeAll()
     activeExportDirs.removeAll()
@@ -98,9 +91,7 @@ final class S3nomiIosStorageBridge: NSObject,
         }
       }
     }
-    for (_, entry) in scoped where entry.hasSecurityScope {
-      entry.url.stopAccessingSecurityScopedResource()
-    }
+    scopedDirTracker.releaseAll()
     for (_, stream) in streams {
       try? stream.fileHandle.close()
       Self.scrubAndDeleteDirectory(stream.dirURL)
@@ -226,7 +217,7 @@ final class S3nomiIosStorageBridge: NSObject,
     }
   }
 
-  private static func sanitizeFileName(_ raw: String) -> String {
+  static func sanitizeFileName(_ raw: String) -> String {
     let replaced = raw
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .replacingOccurrences(of: "/", with: "_")
@@ -238,6 +229,10 @@ final class S3nomiIosStorageBridge: NSObject,
     return replaced
   }
 
+  static func resolveCanonicalDirectoryURL(_ url: URL) -> URL {
+    url.resolvingSymlinksInPath()
+  }
+
   private func handleGetAppDownloadsDir(result: @escaping FlutterResult) {
     ioQueue.async { [weak self] in
       self?.sweepStaleExportStagingDirectories()
@@ -245,7 +240,7 @@ final class S3nomiIosStorageBridge: NSObject,
         DispatchQueue.main.async { result(nil) }
         return
       }
-      let resolved = docURL.resolvingSymlinksInPath()
+      let resolved = Self.resolveCanonicalDirectoryURL(docURL)
       try? FileManager.default.createDirectory(
         at: resolved,
         withIntermediateDirectories: true,
@@ -539,12 +534,7 @@ final class S3nomiIosStorageBridge: NSObject,
     result: @escaping FlutterResult
   ) {
     if let handleId = args["handleId"] as? Int {
-      stateLock.lock()
-      let entry = activeScopedDirs.removeValue(forKey: handleId)
-      stateLock.unlock()
-      if let entry = entry, entry.hasSecurityScope {
-        entry.url.stopAccessingSecurityScopedResource()
-      }
+      _ = scopedDirTracker.release(handleId: handleId)
     }
     result(true)
   }
@@ -585,20 +575,15 @@ final class S3nomiIosStorageBridge: NSObject,
         callback(nil)
         return
       }
-      let hasScope = pickedURL.startAccessingSecurityScopedResource()
-      let resolvedPath = pickedURL.resolvingSymlinksInPath().path
-      let displayName = pickedURL.lastPathComponent.isEmpty
-        ? "folder"
-        : pickedURL.lastPathComponent
-      stateLock.lock()
-      let id = nextHandleId
-      nextHandleId += 1
-      activeScopedDirs[id] = SecurityScopedDir(url: pickedURL, hasSecurityScope: hasScope)
-      stateLock.unlock()
+      let acquired = scopedDirTracker.acquire(
+        url: pickedURL,
+        startAccess: { $0.startAccessingSecurityScopedResource() },
+        stopAccess: { $0.stopAccessingSecurityScopedResource() }
+      )
       callback([
-        "handleId": id,
-        "path": resolvedPath,
-        "displayName": displayName,
+        "handleId": acquired.handleId,
+        "path": acquired.resolvedPath,
+        "displayName": acquired.displayName,
       ])
     }
   }
@@ -746,7 +731,7 @@ final class S3nomiIosStorageBridge: NSObject,
     }
   }
 
-  private static func zeroScrubRegularFile(_ fileURL: URL) {
+  static func zeroScrubRegularFile(_ fileURL: URL) {
     let path = fileURL.path
     if let vals = try? fileURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
        vals.isSymbolicLink == true || vals.isRegularFile != true
@@ -801,7 +786,7 @@ final class S3nomiIosStorageBridge: NSObject,
     }
   }
 
-  private static func scrubAndDeleteDirectory(_ dirURL: URL) {
+  static func scrubAndDeleteDirectory(_ dirURL: URL) {
     let fm = FileManager.default
     var dirStat = stat()
     guard lstat(dirURL.path, &dirStat) == 0 else { return }
@@ -849,5 +834,62 @@ final class S3nomiIosStorageBridge: NSObject,
       }
     }
     _ = Darwin.rmdir(dirURL.path)
+  }
+}
+
+/// Thread-safe handle registry guaranteeing balanced security-scoped resource cleanup.
+final class S3nomiSecurityScopedTracker {
+  private struct Entry {
+    let url: URL
+    let hasSecurityScope: Bool
+    let stopAccess: (URL) -> Void
+  }
+
+  private let lock = NSLock()
+  private var nextHandleId: Int = 1
+  private var entries: [Int: Entry] = [:]
+
+  var activeCount: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return entries.count
+  }
+
+  func acquire(
+    url: URL,
+    startAccess: (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
+    stopAccess: @escaping (URL) -> Void = { $0.stopAccessingSecurityScopedResource() }
+  ) -> (handleId: Int, resolvedPath: String, displayName: String) {
+    let hasScope = startAccess(url)
+    let resolvedPath = S3nomiIosStorageBridge.resolveCanonicalDirectoryURL(url).path
+    let displayName = url.lastPathComponent.isEmpty ? "folder" : url.lastPathComponent
+    lock.lock()
+    let id = nextHandleId
+    nextHandleId += 1
+    entries[id] = Entry(url: url, hasSecurityScope: hasScope, stopAccess: stopAccess)
+    lock.unlock()
+    return (id, resolvedPath, displayName)
+  }
+
+  @discardableResult
+  func release(handleId: Int) -> Bool {
+    lock.lock()
+    let removed = entries.removeValue(forKey: handleId)
+    lock.unlock()
+    guard let entry = removed else { return false }
+    if entry.hasSecurityScope {
+      entry.stopAccess(entry.url)
+    }
+    return true
+  }
+
+  func releaseAll() {
+    lock.lock()
+    let snapshot = entries
+    entries.removeAll()
+    lock.unlock()
+    for (_, entry) in snapshot where entry.hasSecurityScope {
+      entry.stopAccess(entry.url)
+    }
   }
 }

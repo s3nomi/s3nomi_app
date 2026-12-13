@@ -4562,3 +4562,98 @@ fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed
         "autonomi://dm-second"
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod s3_client_proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn arb_xml_corpus() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            (0usize..=400, any::<String>()).prop_map(|(depth, inner)| {
+                let open = "<a>".repeat(depth);
+                let close = "</a>".repeat(depth);
+                format!("<ListBucketResult>{open}{inner}{close}</ListBucketResult>")
+            }),
+            (0usize..=200, any::<String>()).prop_map(|(cut, extra)| {
+                let sample = format!(
+                    "\u{feff}<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>{extra}</NextContinuationToken><Contents><Key>a&amp;b&#65;.bin</Key><Size>12</Size><ETag>\"00\"</ETag></Contents></ListBucketResult>"
+                );
+                let mut end = cut.min(sample.len());
+                while end > 0 && !sample.is_char_boundary(end) {
+                    end -= 1;
+                }
+                sample[..end].to_string()
+            }),
+            (0usize..=200, any::<String>()).prop_map(|(cut, name)| {
+                let sample = format!(
+                    "<ListAllMyBucketsResult><Owner><ID>{name}</ID></Owner><Buckets><Bucket><Name>{name}</Name></Bucket></Buckets></ListAllMyBucketsResult>"
+                );
+                let mut end = cut.min(sample.len());
+                while end > 0 && !sample.is_char_boundary(end) {
+                    end -= 1;
+                }
+                sample[..end].to_string()
+            }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 256,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn prop_object_path_and_sigv4_signing_arbitrary_utf8_deterministic(
+            endpoint in prop_oneof![
+                Just("http://127.0.0.1:8080".to_string()),
+                Just("https://s3.example.com:443/base".to_string()),
+                any::<String>(),
+            ],
+            bucket in any::<String>(),
+            key in any::<String>(),
+            query in "[a-zA-Z0-9=&_%-]{0,64}",
+            method in prop_oneof![
+                Just("GET".to_string()),
+                Just("PUT".to_string()),
+                Just("HEAD".to_string()),
+                Just("POST".to_string()),
+                Just("DELETE".to_string()),
+            ],
+            payload in proptest::collection::vec(any::<u8>(), 0..=256),
+        ) {
+            let path = object_path(&bucket, &key);
+            prop_assert!(path.starts_with('/'));
+            let is_ascii_uri_safe = path.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b'%')
+            });
+            prop_assert!(is_ascii_uri_safe);
+
+            let client = S3HttpClient::new(endpoint, "AKIA_PROP".to_string(), "SK_PROP".to_string());
+            let fixed_dt = UtcDateTime::parse_rfc3339("2026-12-13T00:00:00Z").unwrap();
+            let h1 = client.sign_request(&method, &path, &query, &[("x-s3nomi-sync", "true")], &payload, Some(fixed_dt));
+            let h2 = client.sign_request(&method, &path, &query, &[("x-s3nomi-sync", "true")], &payload, Some(fixed_dt));
+
+            prop_assert_eq!(h1.get("authorization"), h2.get("authorization"));
+            prop_assert_eq!(h1.get("x-amz-date"), h2.get("x-amz-date"));
+            prop_assert_eq!(h1.get("x-amz-content-sha256"), h2.get("x-amz-content-sha256"));
+            prop_assert!(h1.contains_key("authorization"));
+        }
+
+        #[test]
+        fn prop_xml_parsers_arbitrary_malformed_nested_truncated_no_panic(
+            xml in arb_xml_corpus(),
+            raw_bytes in proptest::collection::vec(any::<u8>(), 0..=512),
+        ) {
+            let _ = parse_list_objects_xml(&xml, "prop-bucket");
+            let _ = parse_list_buckets_xml(&xml);
+
+            let lossy = String::from_utf8_lossy(&raw_bytes);
+            let _ = parse_list_objects_xml(&lossy, "prop-bucket");
+            let _ = parse_list_buckets_xml(&lossy);
+        }
+    }
+}

@@ -60,11 +60,14 @@ impl S3HttpClient {
         let date_iso = now.format_sigv4_iso();
         let date_stamp = now.format_sigv4_date();
 
-        let is_https =
-            self.endpoint.len() >= 8 && self.endpoint[..8].eq_ignore_ascii_case("https://");
+        let ep_bytes = self.endpoint.as_bytes();
+        let is_https = ep_bytes
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"));
         let is_http = !is_https
-            && self.endpoint.len() >= 7
-            && self.endpoint[..7].eq_ignore_ascii_case("http://");
+            && ep_bytes
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"));
         let without_scheme = if is_https {
             &self.endpoint[8..]
         } else if is_http {

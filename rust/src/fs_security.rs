@@ -1249,6 +1249,20 @@ pub fn open_verified_file_write_nofollow(
     let file = match opts.open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if let Ok(existing) = std::fs::symlink_metadata(path) {
+                if existing.file_type().is_symlink() {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Path traversal error: refusing to follow symlink at '{}'",
+                        display_target.display()
+                    )));
+                }
+                if !existing.file_type().is_file() {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Target path '{}' is not a regular file",
+                        display_target.display()
+                    )));
+                }
+            }
             return Err(S3nomiError::already_exists(format!(
                 "Refusing to overwrite existing file: {}",
                 display_target.display()
@@ -1342,13 +1356,15 @@ pub fn open_secure_daemon_file_write(path: &std::path::Path) -> Result<std::fs::
 }
 
 /// Securely reads up to `max_bytes` of a local S3nomi daemon state file (`credentials.env`,
-/// `server.pid`) using `O_NOFOLLOW` + `(dev, ino)` + UID ownership verification.
+/// `server.pid`) using `O_NOFOLLOW` + `(dev, ino)` + UID ownership + `0o022` mode + bounded
+/// pre-allocation size verification.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_secure_daemon_file_to_string(
     path: &std::path::Path,
     max_bytes: u64,
 ) -> Result<String, S3nomiError> {
     use std::io::Read;
+    use zeroize::Zeroize;
 
     let display_str = path.display().to_string();
     let meta = std::fs::symlink_metadata(path).map_err(|e| {
@@ -1380,19 +1396,59 @@ pub fn read_secure_daemon_file_to_string(
                 meta.uid()
             )));
         }
+        let mode = meta.mode() & 0o777;
+        if (mode & 0o022) != 0 {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Security error: {display_str} has unsafe group/world-writable mode {mode:04o}"
+            )));
+        }
+    }
+    if meta.len() > max_bytes {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Daemon file {display_str} size ({} bytes) exceeds maximum permitted {max_bytes} bytes",
+            meta.len()
+        )));
     }
 
-    let (file, _) = open_nofollow_read_fd(path, &meta, &display_str, true).map_err(|e| {
+    let (file, fd_meta) = open_nofollow_read_fd(path, &meta, &display_str, true).map_err(|e| {
         if e.code == S3nomiErrorCode::FilesystemSecurity {
             e
         } else {
             S3nomiError::local_daemon(format!("Failed to open {display_str}: {}", e.message))
         }
     })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let fd_mode = fd_meta.mode() & 0o777;
+        if (fd_mode & 0o022) != 0 {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Security error: {display_str} has unsafe group/world-writable mode {fd_mode:04o}"
+            )));
+        }
+    }
+    if fd_meta.len() > max_bytes {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Daemon file {display_str} size ({} bytes) exceeds maximum permitted {max_bytes} bytes",
+            fd_meta.len()
+        )));
+    }
     let mut out = String::new();
-    file.take(max_bytes)
-        .read_to_string(&mut out)
-        .map_err(|e| S3nomiError::local_daemon(format!("Failed to read {display_str}: {e}")))?;
+    let read_res = file
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut out);
+    if let Err(e) = read_res {
+        out.zeroize();
+        return Err(S3nomiError::local_daemon(format!(
+            "Failed to read {display_str}: {e}"
+        )));
+    }
+    if (out.len() as u64) > max_bytes {
+        out.zeroize();
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Daemon file {display_str} exceeded maximum permitted {max_bytes} bytes while reading"
+        )));
+    }
     Ok(out)
 }
 
@@ -1542,6 +1598,15 @@ pub fn commit_part_file_without_hard_link(
             if err.kind() == std::io::ErrorKind::AlreadyExists
                 || err.raw_os_error() == Some(libc::EEXIST)
             {
+                if let Ok(existing) = std::fs::symlink_metadata(resolved_target) {
+                    if existing.file_type().is_symlink() || !existing.file_type().is_file() {
+                        let _ = std::fs::remove_file(temp_path);
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: refusing non-regular or symlink target '{}'",
+                            original_file_path.display()
+                        )));
+                    }
+                }
                 if remove_part_on_already_exists {
                     let _ = std::fs::remove_file(temp_path);
                 }
@@ -1576,6 +1641,15 @@ pub fn commit_part_file_without_hard_link(
             if err.kind() == std::io::ErrorKind::AlreadyExists
                 || err.raw_os_error() == Some(libc::EEXIST)
             {
+                if let Ok(existing) = std::fs::symlink_metadata(resolved_target) {
+                    if existing.file_type().is_symlink() || !existing.file_type().is_file() {
+                        let _ = std::fs::remove_file(temp_path);
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: refusing non-regular or symlink target '{}'",
+                            original_file_path.display()
+                        )));
+                    }
+                }
                 if remove_part_on_already_exists {
                     let _ = std::fs::remove_file(temp_path);
                 }
@@ -1632,6 +1706,26 @@ pub fn commit_part_file_to_target_with_system_root(
     remove_part_on_already_exists: bool,
     system_fs_root: Option<&std::path::Path>,
 ) -> Result<(), S3nomiError> {
+    match std::fs::symlink_metadata(temp_path) {
+        Ok(temp_meta) => {
+            if temp_meta.file_type().is_symlink() || !temp_meta.file_type().is_file() {
+                if !temp_meta.file_type().is_dir() {
+                    let _ = std::fs::remove_file(temp_path);
+                }
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: staged staging file '{}' was replaced with symlink or non-regular file",
+                    original_file_path.display()
+                )));
+            }
+        }
+        Err(e) => {
+            return Err(S3nomiError::internal(format!(
+                "Failed to inspect staged file for {}: {e}",
+                original_file_path.display()
+            )));
+        }
+    }
+
     if let Err(e) =
         verify_path_no_symlinks_with_system_root(resolved_target, overwrite, system_fs_root)
             .and_then(|()| {
@@ -1747,11 +1841,18 @@ pub struct AtomicPartFile {
     display_target: std::path::PathBuf,
     file: Option<std::fs::File>,
     committed: bool,
+    #[cfg(unix)]
+    temp_dev_ino: (u64, u64),
+    #[cfg(unix)]
+    parent_dev_ino: (u64, u64),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AtomicPartFile {
-    /// Creates a new `0600` sibling `.s3nomi.part` file inside `parent_dir`.
+    /// Creates a new `0600` sibling `.s3nomi.part` file inside `parent_dir`, anchoring the
+    /// directory with `O_DIRECTORY | O_NOFOLLOW` + `(st_dev, st_ino)` checks on Unix so a
+    /// mid-flight symlink swap of `parent_dir` after `prepare_canonical_parent_and_leaf` can
+    /// never create `.s3nomi.part` inside an external directory.
     pub fn create_sibling(
         parent_dir: &std::path::Path,
         display_target: &std::path::Path,
@@ -1761,6 +1862,69 @@ impl AtomicPartFile {
             .and_then(|n| n.to_str())
             .unwrap_or("download");
         let pid = std::process::id();
+
+        let pre_parent_meta = std::fs::symlink_metadata(parent_dir).map_err(|e| {
+            S3nomiError::filesystem_security(format!(
+                "Path traversal error: failed to inspect staging parent directory '{}': {e}",
+                parent_dir.display()
+            ))
+        })?;
+        if pre_parent_meta.file_type().is_symlink() || !pre_parent_meta.file_type().is_dir() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path traversal error: refusing symlink or non-directory staging parent '{}'",
+                parent_dir.display()
+            )));
+        }
+
+        #[cfg(unix)]
+        let (parent_dir_guard, parent_dev_ino) = {
+            use std::ffi::CString;
+            use std::os::fd::FromRawFd;
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::MetadataExt;
+
+            let expected_parent_dev_ino = (pre_parent_meta.dev(), pre_parent_meta.ino());
+            let parent_c = CString::new(parent_dir.as_os_str().as_bytes()).map_err(|_| {
+                S3nomiError::filesystem_security(
+                    "Path traversal error: staging parent directory contains null byte",
+                )
+            })?;
+            let dir_fd = loop {
+                let rc = unsafe {
+                    libc::open(
+                        parent_c.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if rc >= 0 {
+                    break rc;
+                }
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: refusing to open staging parent '{}': {err}",
+                    parent_dir.display()
+                )));
+            };
+            let dir_file = unsafe { std::fs::File::from_raw_fd(dir_fd) };
+            let fd_parent_meta = dir_file.metadata().map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Path traversal error: failed to stat staging parent '{}': {e}",
+                    parent_dir.display()
+                ))
+            })?;
+            if !fd_parent_meta.file_type().is_dir()
+                || (fd_parent_meta.dev(), fd_parent_meta.ino()) != expected_parent_dev_ino
+            {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: staging parent directory changed concurrently (TOCTOU detected) for '{}'",
+                    display_target.display()
+                )));
+            }
+            (dir_file, expected_parent_dev_ino)
+        };
 
         for attempt in 0u8..8 {
             let mut rand_bytes = [0u8; 8];
@@ -1774,10 +1938,129 @@ impl AtomicPartFile {
             }
             let rand_suffix = u64::from_le_bytes(rand_bytes);
             let temp_name = format!(".{base_label}.{pid}.{rand_suffix:016x}.s3nomi.part");
-            let temp_path = parent_dir.join(temp_name);
+            let temp_path = parent_dir.join(&temp_name);
 
+            #[cfg(unix)]
+            {
+                use std::ffi::CString;
+                use std::os::fd::{AsRawFd, FromRawFd};
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+                let temp_name_c = CString::new(temp_name.as_bytes()).map_err(|_| {
+                    S3nomiError::filesystem_security(
+                        "Path traversal error: staging filename contains null byte",
+                    )
+                })?;
+                let raw_fd = loop {
+                    let rc = unsafe {
+                        libc::openat(
+                            parent_dir_guard.as_raw_fd(),
+                            temp_name_c.as_ptr(),
+                            libc::O_WRONLY
+                                | libc::O_CREAT
+                                | libc::O_EXCL
+                                | libc::O_NOFOLLOW
+                                | libc::O_CLOEXEC,
+                            0o600 as libc::c_uint,
+                        )
+                    };
+                    if rc >= 0 {
+                        break rc;
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    if err.kind() == std::io::ErrorKind::AlreadyExists {
+                        if attempt < 7 {
+                            break -2;
+                        }
+                        return Err(S3nomiError::internal(format!(
+                            "Failed to allocate unique temporary staging file for {}",
+                            display_target.display()
+                        )));
+                    }
+                    if is_os_symlink_open_error(&err) {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: refusing to follow symlink at '{}': {err}",
+                            display_target.display()
+                        )));
+                    }
+                    return Err(S3nomiError::internal(format!(
+                        "Failed to write to {}: {err}",
+                        display_target.display()
+                    )));
+                };
+                if raw_fd == -2 {
+                    continue;
+                }
+
+                let temp_file = unsafe { std::fs::File::from_raw_fd(raw_fd) };
+                let fd_meta = match temp_file.metadata() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        drop(temp_file);
+                        unsafe {
+                            libc::unlinkat(parent_dir_guard.as_raw_fd(), temp_name_c.as_ptr(), 0);
+                        }
+                        return Err(S3nomiError::internal(format!(
+                            "Failed to inspect staged file {}: {e}",
+                            display_target.display()
+                        )));
+                    }
+                };
+                if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+                    drop(temp_file);
+                    unsafe {
+                        libc::unlinkat(parent_dir_guard.as_raw_fd(), temp_name_c.as_ptr(), 0);
+                    }
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Path traversal error: opened staging file for '{}' is not a regular file",
+                        display_target.display()
+                    )));
+                }
+                let _ = temp_file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                let temp_dev_ino = (fd_meta.dev(), fd_meta.ino());
+
+                // Post-create check: ensure `parent_dir` was not replaced concurrently after opening.
+                let post_parent_ok = std::fs::symlink_metadata(parent_dir).is_ok_and(|pm| {
+                    !pm.file_type().is_symlink()
+                        && pm.file_type().is_dir()
+                        && (pm.dev(), pm.ino()) == parent_dev_ino
+                });
+                if !post_parent_ok {
+                    drop(temp_file);
+                    unsafe {
+                        libc::unlinkat(parent_dir_guard.as_raw_fd(), temp_name_c.as_ptr(), 0);
+                    }
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Path traversal error: staging parent directory changed concurrently (TOCTOU detected) for '{}'",
+                        display_target.display()
+                    )));
+                }
+
+                return Ok(Self {
+                    temp_path,
+                    display_target: display_target.to_path_buf(),
+                    file: Some(temp_file),
+                    committed: false,
+                    temp_dev_ino,
+                    parent_dev_ino,
+                });
+            }
+
+            #[cfg(not(unix))]
             match open_verified_file_write_nofollow(&temp_path, display_target) {
                 Ok(temp_file) => {
+                    let post_parent_ok = std::fs::symlink_metadata(parent_dir)
+                        .is_ok_and(|pm| !pm.file_type().is_symlink() && pm.file_type().is_dir());
+                    if !post_parent_ok {
+                        drop(temp_file);
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: staging parent directory changed concurrently for '{}'",
+                            display_target.display()
+                        )));
+                    }
                     return Ok(Self {
                         temp_path,
                         display_target: display_target.to_path_buf(),
@@ -1797,6 +2080,65 @@ impl AtomicPartFile {
             "Failed to allocate unique temporary staging file for {}",
             display_target.display()
         )))
+    }
+
+    #[cfg(unix)]
+    fn verify_staging_identity_before_commit(
+        &self,
+        resolved_target: &std::path::Path,
+        original_file_path: &std::path::Path,
+    ) -> Result<(), S3nomiError> {
+        use std::os::unix::fs::MetadataExt;
+
+        let (expected_pdev, expected_pino) = self.parent_dev_ino;
+        if let Some(target_parent) = resolved_target.parent() {
+            match std::fs::symlink_metadata(target_parent) {
+                Ok(pmeta) => {
+                    if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: parent directory changed to symlink or non-directory for '{}'",
+                            original_file_path.display()
+                        )));
+                    }
+                    if (pmeta.dev(), pmeta.ino()) != (expected_pdev, expected_pino) {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Path traversal error: parent directory changed concurrently (TOCTOU detected) for '{}'",
+                            original_file_path.display()
+                        )));
+                    }
+                }
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Path traversal error: failed to inspect parent directory for '{}': {e}",
+                        original_file_path.display()
+                    )));
+                }
+            }
+        }
+
+        match std::fs::symlink_metadata(&self.temp_path) {
+            Ok(tmeta) => {
+                if tmeta.file_type().is_symlink() || !tmeta.file_type().is_file() {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Path traversal error: staged .part file for '{}' was replaced with symlink or non-regular file",
+                        original_file_path.display()
+                    )));
+                }
+                if (tmeta.dev(), tmeta.ino()) != self.temp_dev_ino {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Path traversal error: staged .part file changed concurrently (TOCTOU detected) for '{}'",
+                        original_file_path.display()
+                    )));
+                }
+            }
+            Err(e) => {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Path traversal error: staged .part file missing or replaced for '{}': {e}",
+                    original_file_path.display()
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn path(&self) -> &std::path::Path {
@@ -1843,6 +2185,8 @@ impl AtomicPartFile {
         system_fs_root: Option<&std::path::Path>,
     ) -> Result<(), S3nomiError> {
         self.sync_and_close()?;
+        #[cfg(unix)]
+        self.verify_staging_identity_before_commit(resolved_target, original_file_path)?;
         commit_part_file_to_target_with_system_root(
             &self.temp_path,
             resolved_target,
@@ -1863,6 +2207,8 @@ impl AtomicPartFile {
         resolved_candidate: &std::path::Path,
     ) -> Result<(), S3nomiError> {
         self.sync_and_close()?;
+        #[cfg(unix)]
+        self.verify_staging_identity_before_commit(resolved_candidate, resolved_candidate)?;
         match commit_part_file_to_target(
             &self.temp_path,
             resolved_candidate,
@@ -1884,6 +2230,31 @@ impl Drop for AtomicPartFile {
     fn drop(&mut self) {
         drop(self.file.take());
         if !self.committed {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let (expected_pdev, expected_pino) = self.parent_dev_ino;
+                if let Some(parent) = self.temp_path.parent() {
+                    let same_parent = std::fs::symlink_metadata(parent).ok().is_some_and(|m| {
+                        !m.file_type().is_symlink()
+                            && m.file_type().is_dir()
+                            && (m.dev(), m.ino()) == (expected_pdev, expected_pino)
+                    });
+                    if !same_parent {
+                        return;
+                    }
+                }
+                if let Ok(tmeta) = std::fs::symlink_metadata(&self.temp_path) {
+                    if tmeta.file_type().is_symlink()
+                        || !tmeta.file_type().is_file()
+                        || (tmeta.dev(), tmeta.ino()) != self.temp_dev_ino
+                    {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            }
             let _ = std::fs::remove_file(&self.temp_path);
         }
     }
@@ -3331,3 +3702,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 }
+
+#[cfg(test)]
+mod adversarial_tests;

@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -289,21 +288,20 @@ void main() {
       await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
 
-      final tempRoot = Directory.systemTemp.createTempSync('s3nomi_live_drop_');
-      final dropDir = Directory('${tempRoot.path}/live_drop_bundle')
-        ..createSync(recursive: true);
-      final nestedDir = Directory('${dropDir.path}/nested')
-        ..createSync(recursive: true);
+      final tempRoot = createLocalTempDirectorySync('s3nomi_live_drop_');
+      final dropDirPath = '$tempRoot/live_drop_bundle';
+      final nestedDirPath = '$dropDirPath/nested';
+      createLocalDirectorySync(nestedDirPath);
       const alphaContent = 'pub fn verify_live_drop() -> u64 { 42 }\n';
       const betaContent =
           'Nested live VM folder upload & download verification payload.\n';
-      File('${dropDir.path}/alpha.rs').writeAsStringSync(alphaContent);
-      File('${nestedDir.path}/beta.txt').writeAsStringSync(betaContent);
+      writeLocalFileStringSync('$dropDirPath/alpha.rs', alphaContent);
+      writeLocalFileStringSync('$nestedDirPath/beta.txt', betaContent);
 
       final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
       dropTarget.onDragDone!(
         DropDoneDetails(
-          files: [DropItemDirectory(dropDir.path, const [])],
+          files: [DropItemDirectory(dropDirPath, const [])],
           localPosition: const Offset(200, 200),
           globalPosition: const Offset(200, 200),
         ),
@@ -323,37 +321,37 @@ void main() {
       ).clearSnackBars();
       await tester.pumpAndSettle();
 
-      final dlFolderDir = Directory('$downloadsDir/live_drop_bundle');
-      if (dlFolderDir.existsSync()) {
-        dlFolderDir.deleteSync(recursive: true);
+      final dlFolderPath = '$downloadsDir/live_drop_bundle';
+      if (localDirectoryExistsSync(dlFolderPath)) {
+        deleteLocalDirectorySync(dlFolderPath);
       }
 
       // Download the uploaded folder's files via S3NomiSession.downloadObjectToPath and verify decrypted tree on disk
-      Directory('${dlFolderDir.path}/nested').createSync(recursive: true);
+      createLocalDirectorySync('$dlFolderPath/nested');
       await session.downloadObjectToPath(
         key: 'live_drop_bundle/alpha.rs',
-        targetPath: '${dlFolderDir.path}/alpha.rs',
+        targetPath: '$dlFolderPath/alpha.rs',
         overwrite: true,
       );
       await session.downloadObjectToPath(
         key: 'live_drop_bundle/nested/beta.txt',
-        targetPath: '${dlFolderDir.path}/nested/beta.txt',
+        targetPath: '$dlFolderPath/nested/beta.txt',
         overwrite: true,
       );
       expect(
-        File('${dlFolderDir.path}/alpha.rs').readAsStringSync(),
+        readLocalFileStringSync('$dlFolderPath/alpha.rs'),
         equals(alphaContent),
       );
       expect(
-        File('${dlFolderDir.path}/nested/beta.txt').readAsStringSync(),
+        readLocalFileStringSync('$dlFolderPath/nested/beta.txt'),
         equals(betaContent),
       );
 
-      if (dlFolderDir.existsSync()) {
-        dlFolderDir.deleteSync(recursive: true);
+      if (localDirectoryExistsSync(dlFolderPath)) {
+        deleteLocalDirectorySync(dlFolderPath);
       }
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
+      if (localDirectoryExistsSync(tempRoot)) {
+        deleteLocalDirectorySync(tempRoot);
       }
 
       await session.deleteFolder(folderPrefix: 'live_drop_bundle/');

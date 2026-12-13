@@ -6,6 +6,31 @@ import Flutter
 import FlutterMacOS
 #endif
 
+protocol S3nomiKeychainStore {
+  func update(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus
+  func add(_ attributes: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  func copyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  func delete(_ query: CFDictionary) -> OSStatus
+}
+
+struct SecurityFrameworkKeychainStore: S3nomiKeychainStore {
+  func update(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus {
+    SecItemUpdate(query, attributesToUpdate)
+  }
+
+  func add(_ attributes: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+    SecItemAdd(attributes, result)
+  }
+
+  func copyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+    SecItemCopyMatching(query, result)
+  }
+
+  func delete(_ query: CFDictionary) -> OSStatus {
+    SecItemDelete(query)
+  }
+}
+
 /// Unified Darwin Keychain handler shared between iOS (`AppDelegate.swift`) and
 /// macOS (`MainFlutterWindow.swift`) over `com.s3nomi.app/apple_storage`.
 final class S3nomiKeychainHandler {
@@ -13,16 +38,19 @@ final class S3nomiKeychainHandler {
 
   let service: String
   let queue: DispatchQueue
+  private let store: S3nomiKeychainStore
 
   init(
     service: String = S3nomiKeychainHandler.defaultService,
     queue: DispatchQueue = DispatchQueue(
       label: "com.s3nomi.app.keychain_io",
       qos: .userInitiated
-    )
+    ),
+    store: S3nomiKeychainStore = SecurityFrameworkKeychainStore()
   ) {
     self.service = service
     self.queue = queue
+    self.store = store
   }
 
   @discardableResult
@@ -56,6 +84,7 @@ final class S3nomiKeychainHandler {
       return
     }
     let service = self.service
+    let store = self.store
     queue.async {
       let baseQuery: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
@@ -81,14 +110,14 @@ final class S3nomiKeychainHandler {
       ]
       #endif
 
-      var status = SecItemUpdate(baseQuery as CFDictionary, updateAttrs as CFDictionary)
+      var status = store.update(baseQuery as CFDictionary, updateAttrs as CFDictionary)
       if status == errSecItemNotFound {
         var addQuery = baseQuery
         addQuery[kSecValueData as String] = data
         #if os(iOS)
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         #endif
-        status = SecItemAdd(addQuery as CFDictionary, nil)
+        status = store.add(addQuery as CFDictionary, nil)
       }
       DispatchQueue.main.async {
         if status == errSecSuccess {
@@ -114,6 +143,7 @@ final class S3nomiKeychainHandler {
       return
     }
     let service = self.service
+    let store = self.store
     queue.async {
       let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
@@ -123,7 +153,7 @@ final class S3nomiKeychainHandler {
         kSecMatchLimit as String: kSecMatchLimitOne,
       ]
       var item: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &item)
+      let status = store.copyMatching(query as CFDictionary, &item)
       DispatchQueue.main.async {
         if status == errSecItemNotFound {
           result(nil)
@@ -153,13 +183,14 @@ final class S3nomiKeychainHandler {
       return
     }
     let service = self.service
+    let store = self.store
     queue.async {
       let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecAttrAccount as String: account,
       ]
-      let status = SecItemDelete(query as CFDictionary)
+      let status = store.delete(query as CFDictionary)
       DispatchQueue.main.async {
         if status == errSecSuccess {
           result(true)

@@ -16,5 +16,7 @@ pub use header::*;
 pub use kdf::*;
 pub use stream_aead::*;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod proptests;
 #[cfg(test)]
 mod tests;

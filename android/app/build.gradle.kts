@@ -110,6 +110,12 @@ android {
             }
         }
     }
+
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
+    }
 }
 
 kotlin {
@@ -124,4 +130,6 @@ flutter {
 
 dependencies {
     implementation("androidx.activity:activity:1.8.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation(kotlin("test-junit"))
 }

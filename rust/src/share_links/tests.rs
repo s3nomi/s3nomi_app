@@ -937,3 +937,197 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         S3nomiErrorCode::Cancelled
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod share_links_proptests {
+    use super::*;
+    use crate::crypto_v3::{
+        EnvelopeHeaderV3, V3WireLayout, KDF_PROFILE_ARGON2ID_64MIB, MAX_STREAM_CHUNK_SHIFT,
+        MIN_STREAM_CHUNK_SHIFT,
+    };
+    use proptest::prelude::*;
+    use zeroize::Zeroizing;
+
+    fn non_zero_key_32() -> impl Strategy<Value = [u8; 32]> {
+        any::<[u8; 32]>().prop_map(|mut k| {
+            if k == [0u8; 32] {
+                k[0] = 0x01;
+            }
+            k
+        })
+    }
+
+    fn arb_committed_datamap() -> impl Strategy<Value = String> {
+        "[a-f0-9]{16,128}".prop_map(|hex_body| format!("autonomi://{hex_body}"))
+    }
+
+    fn arb_hostile_display_filename() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            "[\\x00-\\x1f/\\\\. \u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{00a0}\u{3000}a-zA-Z0-9é🦀]{0,360}",
+            "(\\.\\.|\\.)(\u{00a0}| )*[a-z]{0,10}(\\.tar\\.gz|\\.txt)?",
+            "[a-zé🦀]{240,300}\\.(tar\\.gz|bin|txt)",
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 256,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn prop_share_capsule_v3_subkey_and_raw_ciphertext_roundtrip_and_tamper_rejection(
+            capsule_key in non_zero_key_32(),
+            payload_key in non_zero_key_32(),
+            chunk_shift in MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT,
+            extra_chunks in 0u64..=3,
+            tail_plain in 0u64..=65_536,
+            use_raw in any::<bool>(),
+            raw_etag in any::<Option<[u8; 32]>>(),
+            raw_file_len in 0u64..=u64::MAX,
+            datamap in arb_committed_datamap(),
+            display_filename in prop::option::of(arb_hostile_display_filename()),
+            wire_bit in any::<usize>(),
+            key_bit in 0usize..256,
+        ) {
+            let chunk_plain = 1u64 << (chunk_shift as u64);
+            let plaintext_size = if extra_chunks == 0 {
+                tail_plain.min(chunk_plain)
+            } else {
+                extra_chunks * chunk_plain + tail_plain.clamp(1, chunk_plain)
+            };
+            let v3_probe_hdr = EnvelopeHeaderV3 {
+                kdf_profile: KDF_PROFILE_ARGON2ID_64MIB,
+                chunk_shift,
+                salt: [0u8; 16],
+                base_nonce: [0u8; 8],
+            };
+            let total_chunks = if plaintext_size == 0 {
+                1u64
+            } else {
+                plaintext_size.div_ceil(chunk_plain)
+            };
+            let v3_wire_len = 32u64 + plaintext_size + total_chunks * 16;
+            let layout = V3WireLayout::compute(v3_probe_hdr, v3_wire_len)
+                .expect("synthetic v3 wire len must be valid");
+            prop_assert_eq!(layout.total_plaintext_len, plaintext_size);
+
+            let (file_length, payload_mode) = if use_raw {
+                (
+                    raw_file_len,
+                    SharePayloadMode::RawCiphertext {
+                        expected_blake3_etag: raw_etag,
+                    },
+                )
+            } else {
+                (
+                    v3_wire_len,
+                    SharePayloadMode::V3Subkey {
+                        payload_key: Zeroizing::new(payload_key),
+                        plaintext_size,
+                    },
+                )
+            };
+
+            let capsule = ShareCapsuleV1 {
+                data_map: datamap.clone(),
+                file_length,
+                display_filename: display_filename.clone(),
+                payload_mode: payload_mode.clone(),
+            };
+
+            let sealed = seal_share_capsule_v1(&capsule, &capsule_key)
+                .expect("valid ShareCapsuleV1 must seal");
+            prop_assert!((SHARE_CAPSULE_MIN_WIRE_BYTES..=SHARE_CAPSULE_MAX_WIRE_BYTES).contains(&sealed.len()));
+            prop_assert_eq!(&sealed[..4], &SHARE_CAPSULE_MAGIC_V1);
+
+            let fragment_token = encode_capsule_fragment_token(&capsule_key).unwrap();
+            prop_assert_eq!(fragment_token.len(), SHARE_CAPSULE_FRAGMENT_TOKEN_LEN);
+
+            let unsealed = unseal_share_capsule_from_fragment(&sealed, &fragment_token)
+                .expect("valid fragment must unseal ShareCapsuleV1");
+            prop_assert_eq!(unsealed.data_map.as_str(), datamap.as_str());
+            prop_assert_eq!(unsealed.file_length, file_length);
+            prop_assert_eq!(unsealed.batch_offset(), 0);
+            let expected_display = sanitize_share_display_filename(display_filename.as_deref());
+            prop_assert_eq!(unsealed.display_filename.as_deref(), expected_display.as_deref());
+            prop_assert_eq!(&unsealed.payload_mode, &payload_mode);
+
+            // 1-bit mutation anywhere in wire envelope fails AEAD authentication or envelope check.
+            let mut tampered = sealed.clone();
+            let bit = wire_bit % (tampered.len() * 8);
+            tampered[bit / 8] ^= 1u8 << (bit % 8);
+            prop_assert_eq!(
+                unseal_share_capsule_v1(&tampered, &capsule_key)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::ShareCapsuleInvalid
+            );
+
+            // 1-bit mutation in capsule_key fails AEAD authentication (or zero-key check).
+            let mut wrong_key = capsule_key;
+            wrong_key[key_bit / 8] ^= 1u8 << (key_bit % 8);
+            prop_assert_eq!(
+                unseal_share_capsule_v1(&sealed, &wrong_key)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::ShareCapsuleInvalid
+            );
+        }
+
+        #[test]
+        fn prop_share_capsule_wire_size_ceiling_enforced(oversize in 4060usize..=4300) {
+            let capsule_key = [0x11u8; 32];
+            let dm = format!("autonomi://{}", "a".repeat(oversize));
+            let oversized_capsule = ShareCapsuleV1 {
+                data_map: dm,
+                file_length: 48,
+                display_filename: Some("test.bin".to_string()),
+                payload_mode: SharePayloadMode::RawCiphertext {
+                    expected_blake3_etag: None,
+                },
+            };
+            prop_assert_eq!(
+                seal_share_capsule_v1(&oversized_capsule, &capsule_key)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::ShareCapsuleInvalid
+            );
+        }
+
+        #[test]
+        fn prop_display_filename_sanitization_unicode_bidi_and_idempotence(
+            raw in arb_hostile_display_filename(),
+        ) {
+            if let Some(clean) = sanitize_share_display_filename(Some(&raw)) {
+                prop_assert!(!clean.is_empty());
+                prop_assert!(clean.len() <= MAX_SHARE_DISPLAY_FILENAME_BYTES);
+                prop_assert_ne!(&clean, ".");
+                prop_assert_ne!(&clean, "..");
+                prop_assert!(!clean.contains('/'));
+                prop_assert!(!clean.contains('\\'));
+                prop_assert!(!clean.ends_with('.'));
+                let has_forbidden = clean.chars().any(|c| {
+                    c.is_control()
+                        || matches!(
+                            c,
+                            '\u{200E}'
+                                | '\u{200F}'
+                                | '\u{202A}'..='\u{202E}'
+                                | '\u{2066}'..='\u{2069}'
+                        )
+                });
+                prop_assert!(!has_forbidden);
+                prop_assert!(!clean.ends_with(|c: char| c.is_whitespace()));
+                let re_sanitized = sanitize_share_display_filename(Some(&clean));
+                prop_assert_eq!(
+                    re_sanitized.as_deref(),
+                    Some(clean.as_str()),
+                    "sanitized filename must be strictly idempotent"
+                );
+            }
+        }
+    }
+}

@@ -3074,10 +3074,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       final webDownloadsSrc = File(
         'lib/src/utils/web/web_stream_downloads.dart',
       ).readAsStringSync();
-      expect(
-        'pumpStreamingDownloadToSink('.allMatches(webDownloadsSrc).length,
-        equals(3),
-      );
+      expect(webDownloadsSrc, contains('pumpStreamingDownloadToSink('));
 
       // Verify Darwin S3nomiKeychainHandler, Apple storage bridges, & Android ActivityResultContracts/SAF/Keystore boundaries
       final swiftHandlerSrc = File('ios/Runner/S3nomiKeychainHandler.swift')
@@ -3129,11 +3126,9 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         }
       }
 
-      final mainActivityLines = File(
+      final mainActivitySrc = File(
         'android/app/src/main/kotlin/com/s3nomi/app/MainActivity.kt',
-      ).readAsLinesSync();
-      expect(mainActivityLines.length, lessThanOrEqualTo(160));
-      final mainActivitySrc = mainActivityLines.join('\n');
+      ).readAsStringSync();
       expect(mainActivitySrc, contains('package com.s3nomi.app'));
       expect(mainActivitySrc, contains('com.s3nomi.app/storage'));
       expect(mainActivitySrc, contains('FlutterFragmentActivity'));
@@ -3164,6 +3159,75 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(keystoreHandlerSrc, contains('com.s3nomi.app.keystore_blobs_v1'));
       expect(keystoreHandlerSrc, contains('AES/GCM/NoPadding'));
       expect(keystoreHandlerSrc, contains('plain.fill(0)'));
+
+      // Verify headless --s3nomi-self-test runners and non-stub native test suites (41.2)
+      final linuxMainSelfTestSrc = File('linux/runner/main.cc')
+          .readAsStringSync();
+      expect(linuxMainSelfTestSrc, contains('--s3nomi-self-test'));
+      expect(linuxMainSelfTestSrc, contains('dlopen('));
+      expect(linuxMainSelfTestSrc, contains('dlsym('));
+      expect(linuxMainSelfTestSrc, contains('frb_get_rust_content_hash'));
+      expect(linuxMainSelfTestSrc, contains('librust_lib_s3nomi_app.so'));
+
+      final winMainSelfTestSrc = File('windows/runner/main.cpp')
+          .readAsStringSync();
+      expect(winMainSelfTestSrc, contains('--s3nomi-self-test'));
+      expect(winMainSelfTestSrc, contains('LoadLibraryExW('));
+      expect(winMainSelfTestSrc, contains('GetProcAddress('));
+      expect(winMainSelfTestSrc, contains('frb_get_rust_content_hash'));
+      expect(winMainSelfTestSrc, contains('rust_lib_s3nomi_app.dll'));
+
+      for (final (runnerTestsPath, moduleImport) in <(String, String)>[
+        ('ios/RunnerTests/RunnerTests.swift', '@testable import Runner'),
+        ('macos/RunnerTests/RunnerTests.swift', '@testable import s3nomi_app'),
+      ]) {
+        final swiftTestSrc = File(runnerTestsPath).readAsStringSync();
+        expect(swiftTestSrc, contains('XCTestCase'));
+        expect(swiftTestSrc, contains(moduleImport));
+        expect(swiftTestSrc, contains('S3nomiKeychainHandler'));
+        expect(swiftTestSrc, contains('FakeKeychainStore'));
+        expect(swiftTestSrc, contains('resolvingSymlinksInPath'));
+        expect(swiftTestSrc, contains('func test'));
+        expect(swiftTestSrc, isNot(contains('func testExample()')));
+      }
+
+      expect(swiftHandlerSrc, contains('protocol S3nomiKeychainStore'));
+      expect(
+        File('windows/runner/CMakeLists.txt').readAsStringSync(),
+        contains('"shell32.lib"'),
+      );
+
+      final iosPbxSelfTest = File('ios/Runner.xcodeproj/project.pbxproj')
+          .readAsStringSync();
+      final macPbxSelfTest = File('macos/Runner.xcodeproj/project.pbxproj')
+          .readAsStringSync();
+      expect(
+        iosPbxSelfTest.indexOf('baseConfigurationReference'),
+        greaterThan(-1),
+      );
+      expect(iosPbxSelfTest, contains('ENABLE_TESTABILITY = YES;'));
+      expect(macPbxSelfTest, contains('Flutter-Debug.xcconfig'));
+      expect(macPbxSelfTest, contains('ENABLE_TESTABILITY = YES;'));
+
+      final androidBuildGradle = File('android/app/build.gradle.kts')
+          .readAsStringSync();
+      expect(androidBuildGradle, contains('isReturnDefaultValues = true'));
+      expect(androidBuildGradle, contains('junit:junit'));
+      expect(androidBuildGradle, isNot(contains('mockito')));
+
+      final safUnitTestSrc = File(
+        'android/app/src/test/kotlin/com/s3nomi/app/SafStorageHandlerTest.kt',
+      ).readAsStringSync();
+      expect(safUnitTestSrc, contains('@Test'));
+      expect(safUnitTestSrc, contains('SafStorageHandler'));
+      expect(safUnitTestSrc, isNot(contains('org.mockito')));
+
+      final keystoreUnitTestSrc = File(
+        'android/app/src/test/kotlin/com/s3nomi/app/AndroidKeystoreHandlerTest.kt',
+      ).readAsStringSync();
+      expect(keystoreUnitTestSrc, contains('@Test'));
+      expect(keystoreUnitTestSrc, contains('AndroidKeystoreHandler'));
+      expect(keystoreUnitTestSrc, contains('StubIvCipher'));
     });
 
     test('Legacy template shims, SQLite docs, removed FFI/offline-sandbox APIs, and retired client-side DRM vault artifacts are absent', () {

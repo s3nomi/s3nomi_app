@@ -296,7 +296,7 @@ fn truncate_utf8_preserving_ext(name: &str, max_bytes: usize) -> String {
             while end > 0 && !name.is_char_boundary(end) {
                 end -= 1;
             }
-            let stem = name[..end].trim_end_matches(['.', ' ']);
+            let stem = name[..end].trim_end_matches(|c: char| c.is_whitespace() || c == '.');
             if !stem.is_empty() {
                 return format!("{stem}{ext}");
             }
@@ -306,7 +306,9 @@ fn truncate_utf8_preserving_ext(name: &str, max_bytes: usize) -> String {
     while end > 0 && !name.is_char_boundary(end) {
         end -= 1;
     }
-    name[..end].trim_end_matches(['.', ' ']).to_string()
+    name[..end]
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string()
 }
 
 /// Sanitizes an optional share `display_filename` to a single control-free, bidi-safe basename
@@ -331,8 +333,8 @@ pub fn sanitize_share_display_filename(raw: Option<&str>) -> Option<String> {
         }
     }
     let normalized = cleaned
-        .trim_matches(|c: char| c.is_whitespace())
-        .trim_end_matches(['.', ' ']);
+        .trim_start_matches(|c: char| c.is_whitespace())
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
     if normalized.is_empty() || normalized == "." || normalized == ".." {
         return None;
     }

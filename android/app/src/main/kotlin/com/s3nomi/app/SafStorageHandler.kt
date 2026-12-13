@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.os.Environment
 import android.os.Handler
@@ -21,12 +22,149 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-internal class SafStorageHandler(private val context: Context) {
+internal class SafUri(
+    val raw: String,
+    val platformUri: Uri? = null,
+) {
+    override fun equals(other: Any?): Boolean = other is SafUri && raw == other.raw
+
+    override fun hashCode(): Int = raw.hashCode()
+
+    override fun toString(): String = raw
+}
+
+internal interface SafPlatformEnv {
+    fun elapsedRealtimeMs(): Long
+    fun postToMain(runnable: Runnable)
+    fun postDelayedToMain(runnable: Runnable, delayMs: Long)
+    fun removeMainCallbacks(runnable: Runnable)
+    fun fromPlatformUri(uri: Uri): SafUri
+    fun parseUri(uriStr: String): SafUri
+    fun uriToString(uri: SafUri): String
+    fun uriLastPathSegment(uri: SafUri): String?
+    fun getTreeDocumentId(treeUri: SafUri): String
+    fun buildDocumentUriUsingTree(treeUri: SafUri, documentId: String): SafUri
+    fun buildChildDocumentsUriUsingTree(treeUri: SafUri, parentDocId: String): SafUri
+    fun getDocumentId(documentUri: SafUri): String
+    fun createDocument(parentUri: SafUri, mimeType: String, displayName: String): SafUri?
+    fun deleteDocument(uri: SafUri): Boolean
+    fun openInputStream(uri: SafUri): InputStream?
+    fun openOutputStream(uri: SafUri, mode: String?): OutputStream?
+    fun query(uri: SafUri, projection: Array<String>): Cursor?
+    fun takePersistableUriPermission(uri: SafUri, modeFlags: Int)
+    fun getMimeTypeFromExtension(ext: String): String?
+    fun getExtensionFromMimeType(mimeType: String): String?
+    fun getAppDownloadsDirPath(): String
+}
+
+private class AndroidSafPlatformEnv(private val context: Context) : SafPlatformEnv {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val contentResolver: ContentResolver
+        get() = context.contentResolver
+
+    private fun platform(uri: SafUri): Uri =
+        checkNotNull(uri.platformUri) { "Platform Uri missing for ${uri.raw}" }
+
+    override fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
+
+    override fun postToMain(runnable: Runnable) {
+        mainHandler.post(runnable)
+    }
+
+    override fun postDelayedToMain(runnable: Runnable, delayMs: Long) {
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    override fun removeMainCallbacks(runnable: Runnable) {
+        mainHandler.removeCallbacks(runnable)
+    }
+
+    override fun fromPlatformUri(uri: Uri): SafUri = SafUri(uri.toString(), uri)
+
+    override fun parseUri(uriStr: String): SafUri = SafUri(uriStr, Uri.parse(uriStr))
+
+    override fun uriToString(uri: SafUri): String = uri.platformUri?.toString() ?: uri.raw
+
+    override fun uriLastPathSegment(uri: SafUri): String? = uri.platformUri?.lastPathSegment
+
+    override fun getTreeDocumentId(treeUri: SafUri): String =
+        DocumentsContract.getTreeDocumentId(platform(treeUri))
+
+    override fun buildDocumentUriUsingTree(treeUri: SafUri, documentId: String): SafUri {
+        val built = DocumentsContract.buildDocumentUriUsingTree(platform(treeUri), documentId)
+        return SafUri(built.toString(), built)
+    }
+
+    override fun buildChildDocumentsUriUsingTree(treeUri: SafUri, parentDocId: String): SafUri {
+        val built = DocumentsContract.buildChildDocumentsUriUsingTree(platform(treeUri), parentDocId)
+        return SafUri(built.toString(), built)
+    }
+
+    override fun getDocumentId(documentUri: SafUri): String =
+        DocumentsContract.getDocumentId(platform(documentUri))
+
+    override fun createDocument(parentUri: SafUri, mimeType: String, displayName: String): SafUri? {
+        val created = DocumentsContract.createDocument(
+            contentResolver,
+            platform(parentUri),
+            mimeType,
+            displayName,
+        ) ?: return null
+        return SafUri(created.toString(), created)
+    }
+
+    override fun deleteDocument(uri: SafUri): Boolean =
+        DocumentsContract.deleteDocument(contentResolver, platform(uri))
+
+    override fun openInputStream(uri: SafUri): InputStream? =
+        contentResolver.openInputStream(platform(uri))
+
+    override fun openOutputStream(uri: SafUri, mode: String?): OutputStream? =
+        if (mode != null) {
+            contentResolver.openOutputStream(platform(uri), mode)
+        } else {
+            contentResolver.openOutputStream(platform(uri))
+        }
+
+    override fun query(uri: SafUri, projection: Array<String>): Cursor? =
+        contentResolver.query(platform(uri), projection, null, null, null)
+
+    override fun takePersistableUriPermission(uri: SafUri, modeFlags: Int) {
+        contentResolver.takePersistableUriPermission(platform(uri), modeFlags)
+    }
+
+    override fun getMimeTypeFromExtension(ext: String): String? =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+
+    override fun getExtensionFromMimeType(mimeType: String): String? =
+        MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+
+    override fun getAppDownloadsDirPath(): String {
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, "Downloads")
+        return if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+            val fallback = File(context.filesDir, "Downloads")
+            fallback.mkdirs()
+            fallback.absolutePath
+        } else {
+            dir.absolutePath
+        }
+    }
+}
+
+internal class SafStorageHandler internal constructor(
+    private val context: Context?,
+    private val env: SafPlatformEnv,
+    private val ioExecutor: ExecutorService = Executors.newCachedThreadPool(),
+) {
+    constructor(context: Context) : this(context, AndroidSafPlatformEnv(context))
+
     companion object {
         private const val MAX_STREAM_READ_CHUNK_BYTES = 16 * 1024 * 1024
         private const val MAX_TREE_DEPTH = 64
@@ -35,16 +173,19 @@ internal class SafStorageHandler(private val context: Context) {
     }
 
     private data class WriteStreamEntry(
-        val uri: Uri,
+        val safUri: SafUri,
         val stream: OutputStream,
         val createdNew: Boolean = true,
-        @Volatile var lastActivityMs: Long = SystemClock.elapsedRealtime(),
+        @Volatile var lastActivityMs: Long,
         @Volatile var closed: Boolean = false,
-    )
+    ) {
+        val uri: Uri
+            get() = checkNotNull(safUri.platformUri) { "Platform Uri missing for ${safUri.raw}" }
+    }
 
     private data class ReadStreamEntry(
         val stream: InputStream,
-        @Volatile var lastActivityMs: Long = SystemClock.elapsedRealtime(),
+        @Volatile var lastActivityMs: Long,
         @Volatile var closed: Boolean = false,
     )
 
@@ -53,9 +194,9 @@ internal class SafStorageHandler(private val context: Context) {
         val writeGrant: Boolean = true,
     )
 
-    private data class ChildEntry(
+    internal data class ChildEntry(
         val documentId: String,
-        val uri: Uri,
+        val uri: SafUri,
         val displayName: String,
         val mimeType: String,
         val isDirectory: Boolean = mimeType == DocumentsContract.Document.MIME_TYPE_DIR,
@@ -69,10 +210,8 @@ internal class SafStorageHandler(private val context: Context) {
     )
 
     private val contentResolver: ContentResolver
-        get() = context.contentResolver
+        get() = checkNotNull(context) { "Android Context unavailable" }.contentResolver
 
-    private val ioExecutor = Executors.newCachedThreadPool()
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val treeLock = Any()
     private val reapLock = Any()
     private var reapScheduled = false
@@ -81,6 +220,10 @@ internal class SafStorageHandler(private val context: Context) {
     private val openWriteStreams = ConcurrentHashMap<Int, WriteStreamEntry>()
     private val openReadStreams = ConcurrentHashMap<Int, ReadStreamEntry>()
     private val pendingPicker = AtomicReference<PendingPicker?>(null)
+
+    internal fun openWriteStreamCount(): Int = openWriteStreams.size
+
+    internal fun openReadStreamCount(): Int = openReadStreams.size
 
     private val periodicReapRunnable = Runnable {
         synchronized(reapLock) {
@@ -105,10 +248,10 @@ internal class SafStorageHandler(private val context: Context) {
             if (reapScheduled) return
             reapScheduled = true
         }
-        mainHandler.postDelayed(periodicReapRunnable, REAP_CHECK_INTERVAL_MS)
+        env.postDelayedToMain(periodicReapRunnable, REAP_CHECK_INTERVAL_MS)
     }
 
-    fun reapStaleStreams(nowMs: Long = SystemClock.elapsedRealtime()): Int {
+    fun reapStaleStreams(nowMs: Long = env.elapsedRealtimeMs()): Int {
         lastReapElapsedMs.set(nowMs)
         var reaped = 0
 
@@ -130,7 +273,11 @@ internal class SafStorageHandler(private val context: Context) {
             if (shouldDeleteAndRemove) {
                 if (entry.createdNew) {
                     try {
-                        DocumentsContract.deleteDocument(contentResolver, entry.uri)
+                        if (context == null) {
+                            env.deleteDocument(entry.safUri)
+                        } else {
+                            DocumentsContract.deleteDocument(contentResolver, entry.uri)
+                        }
                     } catch (_: Exception) {
                     }
                 }
@@ -163,7 +310,7 @@ internal class SafStorageHandler(private val context: Context) {
         return reaped
     }
 
-    private fun reapStaleStreamsIfDue(nowMs: Long = SystemClock.elapsedRealtime()) {
+    private fun reapStaleStreamsIfDue(nowMs: Long = env.elapsedRealtimeMs()) {
         val last = lastReapElapsedMs.get()
         if (nowMs - last >= REAP_CHECK_INTERVAL_MS &&
             lastReapElapsedMs.compareAndSet(last, nowMs)
@@ -173,7 +320,7 @@ internal class SafStorageHandler(private val context: Context) {
     }
 
     fun closeAllStreams(deleteIncompleteCreatedDocs: Boolean = true) {
-        mainHandler.removeCallbacks(periodicReapRunnable)
+        env.removeMainCallbacks(periodicReapRunnable)
         synchronized(reapLock) {
             reapScheduled = false
         }
@@ -192,7 +339,7 @@ internal class SafStorageHandler(private val context: Context) {
             }
             if (didClose && deleteIncompleteCreatedDocs && entry.createdNew) {
                 try {
-                    DocumentsContract.deleteDocument(contentResolver, entry.uri)
+                    env.deleteDocument(entry.safUri)
                 } catch (_: Exception) {
                 }
             }
@@ -228,11 +375,11 @@ internal class SafStorageHandler(private val context: Context) {
         ioExecutor.execute {
             try {
                 val value = block()
-                mainHandler.post { result.success(value) }
+                env.postToMain { result.success(value) }
             } catch (t: SecurityException) {
-                mainHandler.post { result.error("security_error", t.message ?: "Access denied", null) }
+                env.postToMain { result.error("security_error", t.message ?: "Access denied", null) }
             } catch (t: Exception) {
-                mainHandler.post { result.error("io_error", t.message ?: t.toString(), null) }
+                env.postToMain { result.error("io_error", t.message ?: t.toString(), null) }
             }
         }
     }
@@ -258,11 +405,12 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(pending.result) {
-            val displayName = queryDocumentDisplayName(uri)
-                ?: uri.lastPathSegment?.substringAfterLast('/')
+            val safUri = env.fromPlatformUri(uri)
+            val displayName = queryDocumentDisplayName(safUri)
+                ?: env.uriLastPathSegment(safUri)?.substringAfterLast('/')
                 ?: "download.bin"
             mapOf(
-                "uri" to uri.toString(),
+                "uri" to env.uriToString(safUri),
                 "displayName" to displayName,
             )
         }
@@ -276,16 +424,17 @@ internal class SafStorageHandler(private val context: Context) {
         }
         val writeGrant = pending.writeGrant
         runIo(pending.result) {
+            val safUri = env.fromPlatformUri(uri)
             val permFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 (if (writeGrant) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
             try {
-                contentResolver.takePersistableUriPermission(uri, permFlags)
+                env.takePersistableUriPermission(safUri, permFlags)
             } catch (_: SecurityException) {
             }
-            val rootDocId = DocumentsContract.getTreeDocumentId(uri)
-            val displayName = queryTreeDisplayName(uri, rootDocId)
+            val rootDocId = env.getTreeDocumentId(safUri)
+            val displayName = queryTreeDisplayName(safUri, rootDocId)
             mapOf(
-                "treeUri" to uri.toString(),
+                "treeUri" to env.uriToString(safUri),
                 "displayName" to displayName,
             )
         }
@@ -293,15 +442,7 @@ internal class SafStorageHandler(private val context: Context) {
 
     fun getAppDownloadsDir(result: MethodChannel.Result) {
         runIo(result) {
-            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                ?: File(context.filesDir, "Downloads")
-            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
-                val fallback = File(context.filesDir, "Downloads")
-                fallback.mkdirs()
-                fallback.absolutePath
-            } else {
-                dir.absolutePath
-            }
+            env.getAppDownloadsDirPath()
         }
     }
 
@@ -313,14 +454,14 @@ internal class SafStorageHandler(private val context: Context) {
         }
         runIo(result) {
             reapStaleStreams()
-            val uri = Uri.parse(uriStr)
+            val uri = env.parseUri(uriStr)
             val out = openTruncatingOutputStream(uri)
             val id = nextHandleId.getAndIncrement()
             openWriteStreams[id] = WriteStreamEntry(
-                uri = uri,
+                safUri = uri,
                 stream = out,
                 createdNew = true,
-                lastActivityMs = SystemClock.elapsedRealtime(),
+                lastActivityMs = env.elapsedRealtimeMs(),
             )
             scheduleIdleReapCheck()
             id
@@ -347,24 +488,24 @@ internal class SafStorageHandler(private val context: Context) {
                     if (entry.closed) {
                         alreadyClosed = true
                     } else {
-                        entry.lastActivityMs = SystemClock.elapsedRealtime()
+                        entry.lastActivityMs = env.elapsedRealtimeMs()
                         if (bytes.isNotEmpty()) {
                             entry.stream.write(bytes)
                         }
-                        entry.lastActivityMs = SystemClock.elapsedRealtime()
+                        entry.lastActivityMs = env.elapsedRealtimeMs()
                     }
                 }
                 if (alreadyClosed) {
-                    mainHandler.post {
+                    env.postToMain {
                         result.error("invalid_handle", "Write stream handle $handleId is closed", null)
                     }
                     return@execute
                 }
                 reapStaleStreamsIfDue()
                 val written = bytes.size
-                mainHandler.post { result.success(written) }
+                env.postToMain { result.success(written) }
             } catch (e: Exception) {
-                mainHandler.post {
+                env.postToMain {
                     result.error("io_error", e.message ?: "Failed writing to document stream", null)
                 }
             } finally {
@@ -388,7 +529,7 @@ internal class SafStorageHandler(private val context: Context) {
                     throw IOException("Write stream handle $handleId is already closed")
                 }
                 entry.closed = true
-                entry.lastActivityMs = SystemClock.elapsedRealtime()
+                entry.lastActivityMs = env.elapsedRealtimeMs()
                 entry.stream.use { out ->
                     out.flush()
                     if (out is FileOutputStream) {
@@ -413,7 +554,7 @@ internal class SafStorageHandler(private val context: Context) {
             if (entry != null) {
                 synchronized(entry) {
                     entry.closed = true
-                    entry.lastActivityMs = SystemClock.elapsedRealtime()
+                    entry.lastActivityMs = env.elapsedRealtimeMs()
                     try {
                         entry.stream.close()
                     } catch (_: Exception) {
@@ -421,13 +562,13 @@ internal class SafStorageHandler(private val context: Context) {
                 }
             }
             val targetUri = when {
-                !uriStr.isNullOrBlank() -> Uri.parse(uriStr)
-                entry != null -> entry.uri
+                !uriStr.isNullOrBlank() -> env.parseUri(uriStr)
+                entry != null -> entry.safUri
                 else -> null
             }
             if (deleteDoc && targetUri != null) {
                 try {
-                    DocumentsContract.deleteDocument(contentResolver, targetUri)
+                    env.deleteDocument(targetUri)
                 } catch (_: Exception) {
                 }
             }
@@ -444,7 +585,7 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
-            val treeUri = Uri.parse(treeUriStr)
+            val treeUri = env.parseUri(treeUriStr)
             synchronized(treeLock) {
                 // Per-operation directory listing cache: queries each unique parentDocId
                 // at most once over Binder IPC instead of O(files * depth) repeated scans.
@@ -456,7 +597,7 @@ internal class SafStorageHandler(private val context: Context) {
                     return children[targetName]
                 }
 
-                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val rootDocId = env.getTreeDocumentId(treeUri)
                 val folderSeg = sanitizeSingleSegment(folderDirName)
                 val baseDocId = if (folderSeg.isEmpty()) {
                     rootDocId
@@ -518,9 +659,9 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
-            val treeUri = Uri.parse(treeUriStr)
+            val treeUri = env.parseUri(treeUriStr)
             synchronized(treeLock) {
-                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val rootDocId = env.getTreeDocumentId(treeUri)
                 val treeDisplayName = queryTreeDisplayName(treeUri, rootDocId)
                 val folderSeg = sanitizeSingleSegment(folderDirName)
                 val baseDocId = if (folderSeg.isEmpty()) {
@@ -538,14 +679,14 @@ internal class SafStorageHandler(private val context: Context) {
                         cur = ensureChildDirectory(treeUri, cur, seg)
                     }
                 }
-                val baseUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, baseDocId)
+                val baseUri = env.buildDocumentUriUsingTree(treeUri, baseDocId)
                 val displayPath = if (folderSeg.isEmpty()) {
                     treeDisplayName
                 } else {
                     "$treeDisplayName/$folderSeg"
                 }
                 mapOf(
-                    "folderUri" to baseUri.toString(),
+                    "folderUri" to env.uriToString(baseUri),
                     "displayPath" to displayPath,
                 )
             }
@@ -565,9 +706,9 @@ internal class SafStorageHandler(private val context: Context) {
             reapStaleStreams()
             val segments = parseSafeRelativeSegments(relPath)
                 ?: throw SecurityException("Path traversal or invalid segment in '$relPath'")
-            val treeUri = Uri.parse(treeUriStr)
+            val treeUri = env.parseUri(treeUriStr)
             val (targetUri, createdNew) = synchronized(treeLock) {
-                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val rootDocId = env.getTreeDocumentId(treeUri)
                 val folderSeg = sanitizeSingleSegment(folderDirName)
                 var parentDocId = if (folderSeg.isEmpty()) {
                     rootDocId
@@ -588,10 +729,9 @@ internal class SafStorageHandler(private val context: Context) {
                     }
                     Pair(existing.uri, false)
                 } else {
-                    val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                    val parentUri = env.buildDocumentUriUsingTree(treeUri, parentDocId)
                     val mimeType = resolveSafeCreateMimeType(leafName, null)
-                    val created = DocumentsContract.createDocument(
-                        contentResolver,
+                    val created = env.createDocument(
                         parentUri,
                         mimeType,
                         leafName,
@@ -602,8 +742,8 @@ internal class SafStorageHandler(private val context: Context) {
 
             val out = try {
                 if (createdNew) {
-                    contentResolver.openOutputStream(targetUri, "w")
-                        ?: contentResolver.openOutputStream(targetUri)
+                    env.openOutputStream(targetUri, "w")
+                        ?: env.openOutputStream(targetUri, null)
                         ?: throw IOException("Provider returned null OutputStream for '$relPath'")
                 } else {
                     openTruncatingOutputStream(targetUri)
@@ -611,7 +751,7 @@ internal class SafStorageHandler(private val context: Context) {
             } catch (e: Exception) {
                 if (createdNew) {
                     try {
-                        DocumentsContract.deleteDocument(contentResolver, targetUri)
+                        env.deleteDocument(targetUri)
                     } catch (_: Exception) {
                     }
                 }
@@ -620,15 +760,15 @@ internal class SafStorageHandler(private val context: Context) {
 
             val handleId = nextHandleId.getAndIncrement()
             openWriteStreams[handleId] = WriteStreamEntry(
-                uri = targetUri,
+                safUri = targetUri,
                 stream = out,
                 createdNew = createdNew,
-                lastActivityMs = SystemClock.elapsedRealtime(),
+                lastActivityMs = env.elapsedRealtimeMs(),
             )
             scheduleIdleReapCheck()
             mapOf(
                 "handleId" to handleId,
-                "uri" to targetUri.toString(),
+                "uri" to env.uriToString(targetUri),
                 "createdNew" to createdNew,
             )
         }
@@ -641,8 +781,8 @@ internal class SafStorageHandler(private val context: Context) {
             return
         }
         runIo(result) {
-            val treeUri = Uri.parse(treeUriStr)
-            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val treeUri = env.parseUri(treeUriStr)
+            val rootDocId = env.getTreeDocumentId(treeUri)
             val treeName = queryTreeDisplayName(treeUri, rootDocId)
             val files = ArrayList<Map<String, Any>>()
             val emptyDirs = ArrayList<String>()
@@ -671,10 +811,10 @@ internal class SafStorageHandler(private val context: Context) {
                             walk(child.docId, "$prefix$cleanName/", depth + 1)
                         }
                     } else {
-                        val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.docId)
+                        val childUri = env.buildDocumentUriUsingTree(treeUri, child.docId)
                         files.add(
                             mapOf(
-                                "uri" to childUri.toString(),
+                                "uri" to env.uriToString(childUri),
                                 "relPath" to "$prefix$cleanName",
                                 "size" to child.sizeBytes,
                             ),
@@ -702,13 +842,13 @@ internal class SafStorageHandler(private val context: Context) {
         }
         runIo(result) {
             reapStaleStreams()
-            val uri = Uri.parse(uriStr)
-            val input = contentResolver.openInputStream(uri)
+            val uri = env.parseUri(uriStr)
+            val input = env.openInputStream(uri)
                 ?: throw IOException("Unable to open selected document for reading")
             val id = nextHandleId.getAndIncrement()
             openReadStreams[id] = ReadStreamEntry(
                 stream = input,
-                lastActivityMs = SystemClock.elapsedRealtime(),
+                lastActivityMs = env.elapsedRealtimeMs(),
             )
             scheduleIdleReapCheck()
             id
@@ -736,7 +876,7 @@ internal class SafStorageHandler(private val context: Context) {
                     if (entry.closed) {
                         alreadyClosed = true
                     } else {
-                        entry.lastActivityMs = SystemClock.elapsedRealtime()
+                        entry.lastActivityMs = env.elapsedRealtimeMs()
                         val buffer = ByteArray(targetLen)
                         try {
                             var totalRead = 0
@@ -750,7 +890,7 @@ internal class SafStorageHandler(private val context: Context) {
                                 }
                                 totalRead += n
                             }
-                            entry.lastActivityMs = SystemClock.elapsedRealtime()
+                            entry.lastActivityMs = env.elapsedRealtimeMs()
                             readResult = if (totalRead == 0) {
                                 buffer.fill(0)
                                 null
@@ -768,17 +908,17 @@ internal class SafStorageHandler(private val context: Context) {
                     }
                 }
                 if (alreadyClosed) {
-                    mainHandler.post {
+                    env.postToMain {
                         result.error("invalid_handle", "Read stream handle $handleId is closed", null)
                     }
                     return@execute
                 }
                 reapStaleStreamsIfDue()
-                mainHandler.post { result.success(readResult) }
+                env.postToMain { result.success(readResult) }
             } catch (t: SecurityException) {
-                mainHandler.post { result.error("security_error", t.message ?: "Access denied", null) }
+                env.postToMain { result.error("security_error", t.message ?: "Access denied", null) }
             } catch (t: Exception) {
-                mainHandler.post { result.error("io_error", t.message ?: t.toString(), null) }
+                env.postToMain { result.error("io_error", t.message ?: t.toString(), null) }
             }
         }
     }
@@ -795,7 +935,7 @@ internal class SafStorageHandler(private val context: Context) {
             if (entry != null) {
                 synchronized(entry) {
                     entry.closed = true
-                    entry.lastActivityMs = SystemClock.elapsedRealtime()
+                    entry.lastActivityMs = env.elapsedRealtimeMs()
                     try {
                         entry.stream.close()
                     } catch (_: Exception) {
@@ -818,9 +958,9 @@ internal class SafStorageHandler(private val context: Context) {
             return "application/octet-stream"
         }
         val ext = fileName.substring(dotIdx + 1).lowercase(Locale.ROOT)
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        val mime = env.getMimeTypeFromExtension(ext)
             ?: return "application/octet-stream"
-        val canonicalExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        val canonicalExt = env.getExtensionFromMimeType(mime)
         // Avoid generic text/plain or mismatched MIME extensions that cause Android's
         // ExternalStorageProvider to append an extra ".txt" / ".xml" suffix to user filenames.
         return if (canonicalExt != null && canonicalExt.equals(ext, ignoreCase = true)) {
@@ -830,19 +970,19 @@ internal class SafStorageHandler(private val context: Context) {
         }
     }
 
-    private fun openTruncatingOutputStream(uri: Uri): OutputStream {
+    private fun openTruncatingOutputStream(uri: SafUri): OutputStream {
         return try {
-            contentResolver.openOutputStream(uri, "wt")
-                ?: contentResolver.openOutputStream(uri, "w")
-                ?: throw IOException("Provider returned null OutputStream for $uri")
+            env.openOutputStream(uri, "wt")
+                ?: env.openOutputStream(uri, "w")
+                ?: throw IOException("Provider returned null OutputStream for ${env.uriToString(uri)}")
         } catch (_: IllegalArgumentException) {
-            contentResolver.openOutputStream(uri, "w")
-                ?: contentResolver.openOutputStream(uri)
-                ?: throw IOException("Provider returned null OutputStream for $uri")
+            env.openOutputStream(uri, "w")
+                ?: env.openOutputStream(uri, null)
+                ?: throw IOException("Provider returned null OutputStream for ${env.uriToString(uri)}")
         }
     }
 
-    private fun sanitizeSingleSegment(raw: String): String {
+    internal fun sanitizeSingleSegment(raw: String): String {
         val cleaned = raw.trim()
             .replace('\\', '_')
             .replace('/', '_')
@@ -853,7 +993,7 @@ internal class SafStorageHandler(private val context: Context) {
         return cleaned
     }
 
-    private fun parseSafeRelativeSegments(rawRelPath: String): List<String>? {
+    internal fun parseSafeRelativeSegments(rawRelPath: String): List<String>? {
         val normalized = rawRelPath.replace('\\', '/').trim()
         if (normalized.isEmpty() || normalized.contains('\u0000')) {
             return null
@@ -863,21 +1003,19 @@ internal class SafStorageHandler(private val context: Context) {
             return null
         }
         for (seg in parts) {
-            if (seg == "." || seg == "..") {
+            val trimmedSeg = seg.trim()
+            if (trimmedSeg.isEmpty() || trimmedSeg == "." || trimmedSeg == "..") {
                 return null
             }
         }
         return parts
     }
 
-    private fun queryDocumentDisplayName(uri: Uri): String? {
+    private fun queryDocumentDisplayName(uri: SafUri): String? {
         return try {
-            contentResolver.query(
+            env.query(
                 uri,
                 arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null,
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -891,15 +1029,12 @@ internal class SafStorageHandler(private val context: Context) {
         }
     }
 
-    private fun queryTreeDisplayName(treeUri: Uri, rootDocId: String): String {
-        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+    private fun queryTreeDisplayName(treeUri: SafUri, rootDocId: String): String {
+        val docUri = env.buildDocumentUriUsingTree(treeUri, rootDocId)
         val queried = try {
-            contentResolver.query(
+            env.query(
                 docUri,
                 arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null,
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -918,22 +1053,19 @@ internal class SafStorageHandler(private val context: Context) {
         return sanitizeSingleSegment(tail).ifEmpty { "folder" }
     }
 
-    private fun queryDirectoryChildrenByName(
-        treeUri: Uri,
+    internal fun queryDirectoryChildrenByName(
+        treeUri: SafUri,
         parentDocId: String,
     ): Map<String, ChildEntry> {
         val byName = LinkedHashMap<String, ChildEntry>()
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        contentResolver.query(
+        val childrenUri = env.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        env.query(
             childrenUri,
             arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
             ),
-            null,
-            null,
-            null,
         )?.use { cursor ->
             val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -946,7 +1078,7 @@ internal class SafStorageHandler(private val context: Context) {
                     name,
                     ChildEntry(
                         documentId = docId,
-                        uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
+                        uri = env.buildDocumentUriUsingTree(treeUri, docId),
                         displayName = name,
                         mimeType = mime,
                         isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
@@ -958,21 +1090,18 @@ internal class SafStorageHandler(private val context: Context) {
     }
 
     private fun findChildByName(
-        treeUri: Uri,
+        treeUri: SafUri,
         parentDocId: String,
         targetName: String,
     ): ChildEntry? {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        contentResolver.query(
+        val childrenUri = env.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        env.query(
             childrenUri,
             arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
             ),
-            null,
-            null,
-            null,
         )?.use { cursor ->
             val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -984,7 +1113,7 @@ internal class SafStorageHandler(private val context: Context) {
                     val mime = if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) cursor.getString(mimeIdx) else ""
                     return ChildEntry(
                         documentId = docId,
-                        uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
+                        uri = env.buildDocumentUriUsingTree(treeUri, docId),
                         displayName = name,
                         mimeType = mime,
                         isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
@@ -996,7 +1125,7 @@ internal class SafStorageHandler(private val context: Context) {
     }
 
     private fun ensureChildDirectory(
-        treeUri: Uri,
+        treeUri: SafUri,
         parentDocId: String,
         dirName: String,
     ): String {
@@ -1007,20 +1136,19 @@ internal class SafStorageHandler(private val context: Context) {
             }
             return existing.documentId
         }
-        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-        val createdUri = DocumentsContract.createDocument(
-            contentResolver,
+        val parentUri = env.buildDocumentUriUsingTree(treeUri, parentDocId)
+        val createdUri = env.createDocument(
             parentUri,
             DocumentsContract.Document.MIME_TYPE_DIR,
             dirName,
         ) ?: throw IOException("Failed to create directory '$dirName' in selected folder")
-        return DocumentsContract.getDocumentId(createdUri)
+        return env.getDocumentId(createdUri)
     }
 
-    private fun listChildrenWithSize(treeUri: Uri, parentDocId: String): List<SizedChildEntry> {
+    private fun listChildrenWithSize(treeUri: SafUri, parentDocId: String): List<SizedChildEntry> {
         val out = ArrayList<SizedChildEntry>()
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        contentResolver.query(
+        val childrenUri = env.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        env.query(
             childrenUri,
             arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -1028,9 +1156,6 @@ internal class SafStorageHandler(private val context: Context) {
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
                 DocumentsContract.Document.COLUMN_SIZE,
             ),
-            null,
-            null,
-            null,
         )?.use { cursor ->
             val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)

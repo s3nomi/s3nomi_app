@@ -31,13 +31,7 @@ class MainFlutterWindow: NSWindow {
       case "getAppDownloadsDir":
         ioQueue.async {
           if let url = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-            let resolved = url.resolvingSymlinksInPath()
-            try? FileManager.default.createDirectory(
-              at: resolved,
-              withIntermediateDirectories: true,
-              attributes: nil
-            )
-            let resolvedPath = resolved.path
+            let resolvedPath = Self.resolveCanonicalDownloadsURL(url).path
             DispatchQueue.main.async {
               result(resolvedPath)
             }
@@ -58,5 +52,34 @@ class MainFlutterWindow: NSWindow {
       }
     }
     self.appleStorageChannel = channel
+  }
+
+  static func resolveCanonicalDownloadsURL(
+    _ url: URL,
+    fileManager: FileManager = .default
+  ) -> URL {
+    let resolved = url.resolvingSymlinksInPath()
+    try? fileManager.createDirectory(
+      at: resolved,
+      withIntermediateDirectories: true,
+      attributes: nil
+    )
+    return resolved
+  }
+
+  static func withSecurityScopedDirectory<T>(
+    _ url: URL,
+    startAccess: (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
+    stopAccess: (URL) -> Void = { $0.stopAccessingSecurityScopedResource() },
+    operation: (URL) throws -> T
+  ) rethrows -> T {
+    let resolved = url.resolvingSymlinksInPath()
+    let hasScope = startAccess(resolved)
+    defer {
+      if hasScope {
+        stopAccess(resolved)
+      }
+    }
+    return try operation(resolved)
   }
 }

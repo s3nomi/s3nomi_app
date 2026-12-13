@@ -1,0 +1,594 @@
+use std::io::{Cursor, Read};
+
+use proptest::prelude::*;
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::errors::S3nomiErrorCode;
+
+struct IrregularChunkReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    slice_sizes: Vec<usize>,
+    step: usize,
+    inject_eintr: bool,
+}
+
+impl<'a> IrregularChunkReader<'a> {
+    fn new(data: &'a [u8], slice_sizes: Vec<usize>, inject_eintr: bool) -> Self {
+        Self {
+            data,
+            pos: 0,
+            slice_sizes: if slice_sizes.is_empty() {
+                vec![1]
+            } else {
+                slice_sizes
+            },
+            step: 0,
+            inject_eintr,
+        }
+    }
+}
+
+impl Read for IrregularChunkReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.data.len() || buf.is_empty() {
+            return Ok(0);
+        }
+        self.step = self.step.wrapping_add(1);
+        if self.inject_eintr && self.step.is_multiple_of(7) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
+        let max_take = self.slice_sizes[self.step % self.slice_sizes.len()].max(1);
+        let n = (self.data.len() - self.pos).min(buf.len()).min(max_take);
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+fn arb_valid_bucket() -> impl Strategy<Value = String> {
+    "[a-z0-9][a-z0-9-]{1,18}[a-z0-9]".prop_map(|s| s)
+}
+
+fn arb_valid_tenant() -> impl Strategy<Value = String> {
+    "[a-zA-Z0-9][a-zA-Z0-9_-]{0,19}".prop_map(|s| s)
+}
+
+fn fast_proptest_config() -> ProptestConfig {
+    ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
+}
+
+proptest! {
+    #![proptest_config(fast_proptest_config())]
+
+    #[test]
+    fn prop_envelope_header_v3_valid_shifts_roundtrip_and_invalid_rejected(
+        chunk_shift in MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT,
+        salt in any::<[u8; ENVELOPE_SALT_LEN]>(),
+        base_nonce in any::<[u8; ENVELOPE_BASE_NONCE_LEN]>(),
+        wire_len in any::<u64>(),
+        bad_profile in any::<u8>().prop_filter("not 0x01", |&p| p != KDF_PROFILE_ARGON2ID_64MIB),
+        bad_shift in any::<u8>().prop_filter("out of range", |&s| !(MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT).contains(&s)),
+        bad_res_lo in 1u8..=u8::MAX,
+        bad_magic_idx in 0usize..4,
+        bad_magic_xor in 1u8..=u8::MAX,
+    ) {
+        let hdr = EnvelopeHeaderV3::new(chunk_shift, salt, base_nonce)
+            .expect("valid chunk_shift must construct EnvelopeHeaderV3");
+        let encoded = hdr.encode();
+        let decoded = EnvelopeHeaderV3::decode(&encoded).expect("encoded header must decode");
+        prop_assert_eq!(decoded, hdr);
+        prop_assert_eq!(hdr.chunk_plain_len(), 1usize << (chunk_shift as usize));
+
+        // `V3WireLayout::compute` must never panic on any `u64` wire length.
+        let _ = V3WireLayout::compute(hdr, wire_len);
+
+        // Invalid KDF profile rejected
+        let mut wrong_prof = encoded;
+        wrong_prof[4] = bad_profile;
+        prop_assert!(EnvelopeHeaderV3::decode(&wrong_prof).is_err());
+
+        // Invalid chunk shift rejected
+        prop_assert!(EnvelopeHeaderV3::new(bad_shift, salt, base_nonce).is_err());
+        let mut wrong_shift = encoded;
+        wrong_shift[5] = bad_shift;
+        prop_assert!(EnvelopeHeaderV3::decode(&wrong_shift).is_err());
+
+        // Non-zero reserved bytes rejected
+        let mut wrong_res = encoded;
+        wrong_res[6] = bad_res_lo;
+        prop_assert!(EnvelopeHeaderV3::decode(&wrong_res).is_err());
+
+        // Magic mutation rejected
+        let mut wrong_magic = encoded;
+        wrong_magic[bad_magic_idx] ^= bad_magic_xor;
+        prop_assert!(EnvelopeHeaderV3::decode(&wrong_magic).is_err());
+    }
+
+    #[test]
+    fn prop_stream_encryptor_decryptor_and_irregular_reader_roundtrip(
+        master_key in any::<[u8; 32]>(),
+        use_shift_17 in any::<bool>(),
+        chunk_count in 0usize..=3,
+        tail_kind in 0u8..=4,
+        tail_offset in 0usize..=2048,
+        seed_byte in any::<u8>(),
+        slice_sizes in proptest::collection::vec(1usize..=65_536, 1..16),
+        inject_eintr in any::<bool>(),
+    ) {
+        let chunk_shift = if use_shift_17 {
+            MIN_STREAM_CHUNK_SHIFT + 1
+        } else {
+            MIN_STREAM_CHUNK_SHIFT
+        };
+        let chunk_plain_len = 1usize << (chunk_shift as usize);
+
+        let plain_len = match chunk_count {
+            0 => 0,
+            n => {
+                let base = (n - 1) * chunk_plain_len;
+                let last_len = match tail_kind {
+                    0 => 1,
+                    1 => (tail_offset % chunk_plain_len).max(1),
+                    2 => chunk_plain_len - 1,
+                    3 => chunk_plain_len,
+                    _ => ((tail_offset * 31) % chunk_plain_len).max(1),
+                };
+                base + last_len
+            }
+        };
+
+        let plaintext: Vec<u8> = (0..plain_len)
+            .map(|i| seed_byte.wrapping_add((i.wrapping_mul(131)) as u8))
+            .collect();
+
+        let mut enc = StreamEncryptorV3::new(master_key, chunk_shift).expect("init StreamEncryptorV3");
+        let mut wire = Vec::new();
+        let mut frames: Vec<(Vec<u8>, bool)> = Vec::new();
+
+        if plaintext.is_empty() {
+            let f = enc.encrypt_chunk(&[], true).expect("encrypt 0-byte chunk");
+            wire.extend_from_slice(&f);
+            frames.push((f, true));
+        } else {
+            let total_frames = plaintext.len().div_ceil(chunk_plain_len);
+            for (idx, chunk) in plaintext.chunks(chunk_plain_len).enumerate() {
+                let is_final = idx + 1 == total_frames;
+                let f = enc.encrypt_chunk(chunk, is_final).expect("encrypt stream chunk");
+                wire.extend_from_slice(&f);
+                frames.push((f, is_final));
+            }
+        }
+        prop_assert!(enc.is_finished());
+
+        let layout = V3WireLayout::compute(*enc.header(), wire.len() as u64).expect("compute layout");
+        prop_assert_eq!(layout.total_plaintext_len, plaintext.len() as u64);
+        prop_assert_eq!(layout.total_chunks as usize, frames.len());
+
+        // 1. Frame-by-frame decrypt via `StreamDecryptorV3::from_header_and_payload_key`
+        let hdr_bytes: [u8; ENVELOPE_HEADER_LEN] = wire[..ENVELOPE_HEADER_LEN]
+            .try_into()
+            .expect("32B header slice");
+        let payload_key = derive_payload_key_v3(
+            &master_key,
+            enc.header().kdf_profile,
+            enc.header().chunk_shift,
+            &enc.header().salt,
+        );
+        let mut dec = StreamDecryptorV3::from_header_and_payload_key(payload_key, &hdr_bytes)
+            .expect("from_header_and_payload_key");
+        let mut frame_plain = Vec::with_capacity(plaintext.len());
+        for (idx, (raw_frame, is_final)) in frames.iter().enumerate() {
+            let mut body = if idx == 0 {
+                raw_frame[ENVELOPE_HEADER_LEN..].to_vec()
+            } else {
+                raw_frame.clone()
+            };
+            dec.decrypt_chunk_in_place(&mut body, *is_final)
+                .expect("decrypt_chunk_in_place");
+            frame_plain.extend_from_slice(&body);
+        }
+        dec.finish().expect("finish stream decryptor");
+        prop_assert_eq!(&frame_plain, &plaintext);
+
+        // 2. Streaming reader decrypt across irregular `1 B..=65,536 B` slices + EINTR
+        let mut streamed_out = Vec::with_capacity(plaintext.len());
+        let reader = IrregularChunkReader::new(&wire, slice_sizes.clone(), inject_eintr);
+        let written = decrypt_v3_reader_to_writer(
+            reader,
+            &mut streamed_out,
+            master_key,
+            Some(wire.len() as u64),
+            None,
+        )
+        .expect("decrypt_v3_reader_to_writer with expected_wire_len");
+        prop_assert_eq!(written, plaintext.len() as u64);
+        prop_assert_eq!(&streamed_out, &plaintext);
+
+        let mut streamed_unbounded = Vec::with_capacity(plaintext.len());
+        let reader_unbounded = IrregularChunkReader::new(&wire, slice_sizes, inject_eintr);
+        let written_unbounded = decrypt_v3_reader_to_writer(
+            reader_unbounded,
+            &mut streamed_unbounded,
+            master_key,
+            None,
+            None,
+        )
+        .expect("decrypt_v3_reader_to_writer without expected_wire_len");
+        prop_assert_eq!(written_unbounded, plaintext.len() as u64);
+        prop_assert_eq!(&streamed_unbounded, &plaintext);
+
+        // 3. In-place envelope opener
+        let mut opened = Zeroizing::new(wire);
+        open_v3_envelope_in_place(&mut opened, master_key).expect("open_v3_envelope_in_place");
+        prop_assert_eq!(opened.as_slice(), plaintext.as_slice());
+    }
+
+    #[test]
+    fn prop_single_chunk_and_in_place_seals_roundtrip(
+        master_key in any::<[u8; 32]>(),
+        plaintext in proptest::collection::vec(any::<u8>(), 0..=4096),
+    ) {
+        // Path 1: `seal_single_chunk_v3_in_place`
+        let mut buf_single = plaintext.clone();
+        let hdr_single = seal_single_chunk_v3_in_place(&mut buf_single, master_key)
+            .expect("seal_single_chunk_v3_in_place");
+        prop_assert_eq!(buf_single.len(), plaintext.len() + ENVELOPE_OVERHEAD_LEN);
+        prop_assert_eq!(&buf_single[..ENVELOPE_HEADER_LEN], &hdr_single.encode());
+
+        let mut opened_single = Zeroizing::new(buf_single);
+        open_v3_envelope_in_place(&mut opened_single, master_key).expect("open single");
+        prop_assert_eq!(opened_single.as_slice(), plaintext.as_slice());
+
+        // Path 2: `seal_v3_in_place`
+        let mut buf_v3 = plaintext.clone();
+        let _ = seal_v3_in_place(&mut buf_v3, master_key).expect("seal_v3_in_place");
+        let mut streamed = Vec::with_capacity(plaintext.len());
+        decrypt_v3_reader_to_writer(Cursor::new(&buf_v3), &mut streamed, master_key, None, None)
+            .expect("decrypt seal_v3_in_place output");
+        prop_assert_eq!(&streamed, &plaintext);
+    }
+
+    #[test]
+    fn prop_any_single_bit_flip_reorder_truncation_or_missing_final_fails_closed(
+        master_key in any::<[u8; 32]>(),
+        is_multi_chunk in any::<bool>(),
+        seed_byte in any::<u8>(),
+        tail_len in 1usize..=1024,
+        bit_selector in any::<usize>(),
+        trunc_selector in any::<usize>(),
+    ) {
+        let chunk_shift = MIN_STREAM_CHUNK_SHIFT;
+        let chunk_plain_len = 1usize << (chunk_shift as usize);
+        let plain_len = if is_multi_chunk {
+            chunk_plain_len + tail_len
+        } else {
+            tail_len
+        };
+        let plaintext: Vec<u8> = (0..plain_len)
+            .map(|i| seed_byte.wrapping_add(i as u8))
+            .collect();
+
+        let mut enc = StreamEncryptorV3::new(master_key, chunk_shift).expect("init enc");
+        let mut wire = Vec::new();
+        let mut frame_bodies: Vec<Vec<u8>> = Vec::new();
+        let total_frames = plaintext.len().div_ceil(chunk_plain_len);
+        for (idx, chunk) in plaintext.chunks(chunk_plain_len).enumerate() {
+            let is_final = idx + 1 == total_frames;
+            let frame = enc.encrypt_chunk(chunk, is_final).expect("encrypt chunk");
+            if idx == 0 {
+                frame_bodies.push(frame[ENVELOPE_HEADER_LEN..].to_vec());
+            } else {
+                frame_bodies.push(frame.clone());
+            }
+            wire.extend_from_slice(&frame);
+        }
+
+        // 1. Single-bit flip anywhere in header (`0..32`), ciphertext, or 16B Poly1305 tag fails closed.
+        let total_bits = wire.len() * 8;
+        let flip_bit = bit_selector % total_bits;
+        let flip_byte = flip_bit / 8;
+        let flip_mask = 1u8 << (flip_bit % 8);
+
+        let mut flipped = wire.clone();
+        flipped[flip_byte] ^= flip_mask;
+
+        let mut open_flipped = Zeroizing::new(flipped.clone());
+        let err = open_v3_envelope_in_place(&mut open_flipped, master_key)
+            .expect_err("1-bit mutation anywhere in wire must fail closed");
+        let flipped_shift_valid = flip_byte == 5
+            && (MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT).contains(&flipped[5]);
+        if flip_byte < 8 && !flipped_shift_valid {
+            prop_assert_eq!(err.code, S3nomiErrorCode::Internal);
+        } else {
+            prop_assert_eq!(err.code, S3nomiErrorCode::AeadDecryptionFailed);
+        }
+
+        let mut sink_flipped = Vec::new();
+        let stream_err = decrypt_v3_reader_to_writer(
+            Cursor::new(&flipped),
+            &mut sink_flipped,
+            master_key,
+            Some(flipped.len() as u64),
+            None,
+        )
+        .expect_err("streaming decrypt of 1-bit mutated wire must fail closed");
+        if flip_byte < 4 {
+            prop_assert_eq!(stream_err.code, S3nomiErrorCode::NonV3BespokeCiphertext);
+        } else if flip_byte < 8 && !flipped_shift_valid {
+            prop_assert_eq!(stream_err.code, S3nomiErrorCode::Internal);
+        } else {
+            prop_assert_eq!(stream_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+        }
+        if !is_multi_chunk || flip_byte < ENVELOPE_HEADER_LEN + chunk_plain_len + ENVELOPE_TAG_LEN {
+            prop_assert!(
+                sink_flipped.is_empty(),
+                "unauthenticated chunk 0 must emit zero plaintext bytes"
+            );
+        } else {
+            prop_assert!(
+                sink_flipped.len() <= chunk_plain_len,
+                "unauthenticated trailing chunk must not emit trailing plaintext"
+            );
+        }
+
+        // 2. Truncated stream (`1..=wire.len()` bytes removed) fails closed without emitting unauthenticated plaintext.
+        let cut = 1 + (trunc_selector % wire.len());
+        let truncated = &wire[..wire.len() - cut];
+        let mut open_trunc = Zeroizing::new(truncated.to_vec());
+        prop_assert!(open_v3_envelope_in_place(&mut open_trunc, master_key).is_err());
+
+        let mut sink_trunc = Vec::new();
+        prop_assert!(decrypt_v3_reader_to_writer(
+            Cursor::new(truncated),
+            &mut sink_trunc,
+            master_key,
+            None,
+            None,
+        )
+        .is_err());
+        let first_frame_wire_end = ENVELOPE_HEADER_LEN + chunk_plain_len + ENVELOPE_TAG_LEN;
+        if !is_multi_chunk || truncated.len() < first_frame_wire_end {
+            prop_assert!(
+                sink_trunc.is_empty(),
+                "truncated unauthenticated stream must emit zero plaintext bytes"
+            );
+        } else {
+            prop_assert!(
+                sink_trunc.len() <= chunk_plain_len,
+                "truncated trailing frame must never emit unauthenticated trailing plaintext"
+            );
+        }
+
+        // 3. Missing `is_final` flag on the final frame fails closed.
+        let hdr_bytes: [u8; ENVELOPE_HEADER_LEN] = wire[..ENVELOPE_HEADER_LEN].try_into().unwrap();
+        let payload_key = derive_payload_key_v3(
+            &master_key,
+            enc.header().kdf_profile,
+            enc.header().chunk_shift,
+            &enc.header().salt,
+        );
+        let mut dec_no_final =
+            StreamDecryptorV3::from_header_and_payload_key(payload_key, &hdr_bytes).unwrap();
+        let mut last_idx = 0usize;
+        for (idx, body) in frame_bodies.iter().enumerate() {
+            last_idx = idx;
+            if idx + 1 < frame_bodies.len() {
+                let mut b = body.clone();
+                dec_no_final.decrypt_chunk_in_place(&mut b, false).unwrap();
+            }
+        }
+        let mut final_body_wrong_flag = frame_bodies[last_idx].clone();
+        let wrong_flag_res = dec_no_final.decrypt_chunk_in_place(&mut final_body_wrong_flag, false);
+        if let Ok(()) = wrong_flag_res {
+            prop_assert_eq!(
+                dec_no_final.finish().unwrap_err().code,
+                S3nomiErrorCode::AeadDecryptionFailed
+            );
+        } else {
+            prop_assert_eq!(
+                wrong_flag_res.unwrap_err().code,
+                S3nomiErrorCode::AeadDecryptionFailed
+            );
+        }
+
+        // 4. Reordered chunk index (feeding chunk 1 as chunk 0) fails AEAD authentication.
+        if frame_bodies.len() >= 2 {
+            let mut dec_reorder =
+                StreamDecryptorV3::from_header_and_payload_key(payload_key, &hdr_bytes).unwrap();
+            let mut chunk1_as_0 = frame_bodies[1].clone();
+            prop_assert_eq!(
+                dec_reorder
+                    .decrypt_chunk_in_place(&mut chunk1_as_0, true)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::AeadDecryptionFailed
+            );
+        }
+    }
+
+    #[test]
+    fn prop_vault_canary_v3_rejects_salt_key_tenant_bucket_and_1bit_mutations(
+        master_key in any::<[u8; 32]>(),
+        bucket in arb_valid_bucket(),
+        tenant_id in arb_valid_tenant(),
+        key_bit in 0usize..256,
+        wire_bit in any::<usize>(),
+    ) {
+        let canary = build_vault_canary_v3(master_key, &bucket, &tenant_id)
+            .expect("build_vault_canary_v3");
+        verify_vault_canary_v3(&canary, master_key, &bucket, &tenant_id)
+            .expect("valid canary must verify");
+
+        // 1. Any 1-bit mutation in master_key fails.
+        let mut bad_key = master_key;
+        bad_key[key_bit / 8] ^= 1u8 << (key_bit % 8);
+        prop_assert!(verify_vault_canary_v3(&canary, bad_key, &bucket, &tenant_id).is_err());
+
+        // 2. Different tenant ID (including case change / suffix) fails with VaultTenantMismatch.
+        let wrong_tenant = format!("{tenant_id}-other");
+        prop_assert_eq!(
+            verify_vault_canary_v3(&canary, master_key, &bucket, &wrong_tenant)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::VaultTenantMismatch
+        );
+
+        // 3. Different bucket fails.
+        let wrong_bucket = format!("{bucket}-other");
+        prop_assert!(verify_vault_canary_v3(&canary, master_key, &wrong_bucket, &tenant_id).is_err());
+
+        // 4. Any 1-bit mutation anywhere in canary wire (header/salt/nonce/body/tag/trailer) fails.
+        let mut mutated = canary.to_vec();
+        let bit = wire_bit % (mutated.len() * 8);
+        mutated[bit / 8] ^= 1u8 << (bit % 8);
+        prop_assert!(verify_vault_canary_v3(&mutated, master_key, &bucket, &tenant_id).is_err());
+
+        // 5. Truncation fails.
+        let cut = 1 + (wire_bit % canary.len());
+        prop_assert!(verify_vault_canary_v3(&canary[..canary.len() - cut], master_key, &bucket, &tenant_id).is_err());
+    }
+
+    #[test]
+    fn prop_stream_encryptor_decryptor_all_chunk_shifts_16_to_24(
+        master_key in any::<[u8; 32]>(),
+        chunk_shift in MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT,
+        plaintext in proptest::collection::vec(any::<u8>(), 0..=4096),
+        slice_sizes in proptest::collection::vec(1usize..=65_536, 1..8),
+    ) {
+        let mut enc = StreamEncryptorV3::new(master_key, chunk_shift).expect("init encryptor");
+        let wire = enc.encrypt_chunk(&plaintext, true).expect("encrypt chunk 0");
+        prop_assert!(enc.is_finished());
+
+        let layout = V3WireLayout::compute(*enc.header(), wire.len() as u64).expect("layout");
+        prop_assert_eq!(layout.total_plaintext_len, plaintext.len() as u64);
+        prop_assert_eq!(layout.total_chunks, 1);
+
+        let hdr_bytes: [u8; ENVELOPE_HEADER_LEN] = wire[..ENVELOPE_HEADER_LEN].try_into().unwrap();
+        let payload_key = derive_payload_key_v3(
+            &master_key,
+            enc.header().kdf_profile,
+            enc.header().chunk_shift,
+            &enc.header().salt,
+        );
+        let mut dec = StreamDecryptorV3::from_header_and_payload_key(payload_key, &hdr_bytes)
+            .expect("from_header_and_payload_key");
+        let mut body = wire[ENVELOPE_HEADER_LEN..].to_vec();
+        dec.decrypt_chunk_in_place(&mut body, true)
+            .expect("decrypt chunk 0");
+        dec.finish().expect("finish");
+        prop_assert_eq!(&body, &plaintext);
+
+        let mut streamed_out = Vec::with_capacity(plaintext.len());
+        let reader = IrregularChunkReader::new(&wire, slice_sizes, false);
+        let n = decrypt_v3_reader_to_writer(
+            reader,
+            &mut streamed_out,
+            master_key,
+            Some(wire.len() as u64),
+            None,
+        )
+        .expect("decrypt_v3_reader_to_writer");
+        prop_assert_eq!(n, plaintext.len() as u64);
+        prop_assert_eq!(&streamed_out, &plaintext);
+
+        let mut opened = Zeroizing::new(wire);
+        open_v3_envelope_in_place(&mut opened, master_key).expect("open_v3_envelope_in_place");
+        prop_assert_eq!(opened.as_slice(), plaintext.as_slice());
+    }
+
+    #[test]
+    fn prop_derive_tenant_master_salt_distinct_and_rejects_blank(
+        t1 in arb_valid_tenant(),
+        t2 in arb_valid_tenant(),
+        ws_pad in "[ \\t\\n\\r]{0,6}",
+        blank in "[ \\t\\n\\r]{0,16}",
+    ) {
+        prop_assert_eq!(
+            derive_tenant_master_salt(&blank).unwrap_err().code,
+            S3nomiErrorCode::InvalidTenantName
+        );
+        let s1 = derive_tenant_master_salt(&t1).expect("derive s1");
+        let padded = format!("{ws_pad}{t1}{ws_pad}");
+        let s1_padded = derive_tenant_master_salt(&padded).expect("derive padded s1");
+        prop_assert_eq!(s1, s1_padded);
+
+        if t1 != t2 {
+            let s2 = derive_tenant_master_salt(&t2).expect("derive s2");
+            prop_assert_ne!(s1, s2);
+        }
+    }
+
+    #[test]
+    fn prop_ct_eq_16_and_ct_eq_bytes_reject_single_bit_mutation(
+        a16 in any::<[u8; 16]>(),
+        bit16 in 0usize..128,
+        a32 in any::<[u8; 32]>(),
+        bit32 in 0usize..256,
+    ) {
+        prop_assert!(ct_eq_16(&a16, &a16));
+        let mut b16 = a16;
+        b16[bit16 / 8] ^= 1u8 << (bit16 % 8);
+        prop_assert!(!ct_eq_16(&a16, &b16));
+
+        prop_assert!(ct_eq_bytes::<32>(&a32, &a32));
+        let mut b32 = a32;
+        b32[bit32 / 8] ^= 1u8 << (bit32 % 8);
+        prop_assert!(!ct_eq_bytes::<32>(&a32, &b32));
+    }
+}
+
+#[test]
+fn test_seal_v3_in_place_multi_chunk_8mib_randomized_samples() {
+    let cases = [
+        (0x11u8, 0x22u8, 1usize),
+        (0x37u8, 0x5Au8, 4_097usize),
+        (0x89u8, 0xC3u8, 32_769usize),
+        (0xF4u8, 0x0Du8, 65_536usize),
+    ];
+    for (key_seed, seed_byte, extra_len) in cases {
+        let mut master_key = [0u8; 32];
+        for (idx, b) in master_key.iter_mut().enumerate() {
+            *b = key_seed.wrapping_add((idx as u8).wrapping_mul(17));
+        }
+        let len = STREAM_CHUNK_PLAIN_LEN + extra_len;
+        let plaintext: Vec<u8> = (0..len)
+            .map(|i| seed_byte.wrapping_add((i.wrapping_mul(73)) as u8))
+            .collect();
+        let mut buf = plaintext.clone();
+        seal_v3_in_place(&mut buf, master_key).expect("seal_v3_in_place multi-chunk");
+        let mut opened = Zeroizing::new(buf.clone());
+        open_v3_envelope_in_place(&mut opened, master_key).expect("open multi-chunk");
+        assert_eq!(opened.as_slice(), plaintext.as_slice());
+
+        let mut streamed = Vec::with_capacity(len);
+        decrypt_v3_reader_to_writer(
+            Cursor::new(&buf),
+            &mut streamed,
+            master_key,
+            Some(buf.len() as u64),
+            None,
+        )
+        .expect("stream decrypt multi-chunk");
+        assert_eq!(&streamed, &plaintext);
+    }
+}
+
+#[test]
+fn test_seal_v3_in_place_8mib_boundary_fuzz_sample() {
+    // Focused multi-chunk `seal_v3_in_place` verification across the `8 MiB` boundary.
+    let master_key = [0xA5u8; 32];
+    for len in [STREAM_CHUNK_PLAIN_LEN + 1, STREAM_CHUNK_PLAIN_LEN * 2 + 137] {
+        let plaintext: Vec<u8> = (0..len).map(|i| ((i * 73) ^ 0x5A) as u8).collect();
+        let mut buf = plaintext.clone();
+        seal_v3_in_place(&mut buf, master_key).expect("seal_v3_in_place multi-chunk");
+        let mut opened = Zeroizing::new(buf);
+        open_v3_envelope_in_place(&mut opened, master_key).expect("open multi-chunk");
+        assert_eq!(opened.as_slice(), plaintext.as_slice());
+    }
+}

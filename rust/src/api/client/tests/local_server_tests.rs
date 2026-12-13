@@ -121,12 +121,12 @@ fn test_start_local_s3nomi_gateway_validation_and_running_branches() {
     let port = running_srv.port();
     let run_dir = sandbox.join(format!("s3nomi_srv_{port}"));
     std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(
-        run_dir.join("credentials.env"),
-        "export AWS_ACCESS_KEY_ID=\"AK_MOCK_123\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_MOCK_456\"\nexport UNRELATED=\"IGNORED\"\n",
+    write_secure_server_file(
+        &run_dir.join("credentials.env"),
+        b"export AWS_ACCESS_KEY_ID=\"AK_MOCK_123\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_MOCK_456\"\nexport UNRELATED=\"IGNORED\"\n",
     )
     .unwrap();
-    std::fs::write(run_dir.join("server.pid"), "12345\n").unwrap();
+    write_secure_server_file(&run_dir.join("server.pid"), b"12345\n").unwrap();
 
     let info: LocalServerInfo =
         start_local_s3nomi_gateway_with_env(port, "".into(), "".into(), &base_env)
@@ -409,7 +409,7 @@ fn test_start_local_s3nomi_gateway_terminates_existing_fjall_lock_holder_before_
     let stale_pid = stale_child.id();
     let mut proc_guard = TestProcessCleanupGuard::new();
     proc_guard.track_pid(stale_pid);
-    std::fs::write(&pid_file, format!("{stale_pid}\n")).unwrap();
+    write_secure_server_file(&pid_file, format!("{stale_pid}\n").as_bytes()).unwrap();
     std::fs::write(&lock_holder_pid_file, format!("{stale_pid}\n")).unwrap();
     std::thread::spawn(move || {
         let _ = stale_child.wait();
@@ -1122,9 +1122,9 @@ fn test_stop_local_server_preserving_data_and_session_stop_spawned_server() {
             b"encrypted-spool-payload",
         )
         .unwrap();
-        std::fs::write(
-            srv_dir.join("credentials.env"),
-            "export AWS_ACCESS_KEY_ID=\"AK_PERSIST\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_PERSIST\"\nexport S3NOMI_TEST_TENANT=\"dev-tenant\"\nexport S3NOMI_TEST_BUCKET=\"dev-bucket\"\n",
+        write_secure_server_file(
+            &srv_dir.join("credentials.env"),
+            b"export AWS_ACCESS_KEY_ID=\"AK_PERSIST\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_PERSIST\"\nexport S3NOMI_TEST_TENANT=\"dev-tenant\"\nexport S3NOMI_TEST_BUCKET=\"dev-bucket\"\n",
         )
         .unwrap();
 
@@ -1159,7 +1159,8 @@ fn test_stop_local_server_preserving_data_and_session_stop_spawned_server() {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        std::fs::write(srv_dir.join("server.pid"), format!("{pid}\n")).unwrap();
+        write_secure_server_file(&srv_dir.join("server.pid"), format!("{pid}\n").as_bytes())
+            .unwrap();
         assert!(is_pid_alive(pid));
 
         let session = S3nomiSession::new(ConnectionConfig::default_config());

@@ -2201,17 +2201,18 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
     let test_dir = sandbox.join(format!("s3nomi_test_{port}"));
     std::fs::create_dir_all(&srv_dir).unwrap();
     std::fs::create_dir_all(&test_dir).unwrap();
-    std::fs::write(
-        srv_dir.join("credentials.env"),
-        "export AWS_ACCESS_KEY_ID=\"AK_WRONG\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_WRONG\"\nexport S3NOMI_TEST_TENANT=\"wrong-tenant\"\nexport S3NOMI_TEST_BUCKET=\"wrong-bucket\"\n",
+    crate::local_daemon::write_secure_server_file(
+        &srv_dir.join("credentials.env"),
+        b"export AWS_ACCESS_KEY_ID=\"AK_WRONG\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_WRONG\"\nexport S3NOMI_TEST_TENANT=\"wrong-tenant\"\nexport S3NOMI_TEST_BUCKET=\"wrong-bucket\"\n",
     )
     .unwrap();
-    std::fs::write(
-        test_dir.join("credentials.env"),
-        "export AWS_ACCESS_KEY_ID=\"AK_MATCH\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_MATCH\"\nexport S3NOMI_TEST_TENANT=\"match-tenant\"\nexport S3NOMI_TEST_BUCKET=\"match-bucket\"\n",
+    crate::local_daemon::write_secure_server_file(
+        &test_dir.join("credentials.env"),
+        b"export AWS_ACCESS_KEY_ID=\"AK_MATCH\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_MATCH\"\nexport S3NOMI_TEST_TENANT=\"match-tenant\"\nexport S3NOMI_TEST_BUCKET=\"match-bucket\"\n",
     )
     .unwrap();
-    std::fs::write(test_dir.join("server.pid"), "54321\n").unwrap();
+    crate::local_daemon::write_secure_server_file(&test_dir.join("server.pid"), b"54321\n")
+        .unwrap();
 
     let env = DaemonEnvConfig::hermetic(sandbox.path().to_path_buf());
     let reused: LocalServerInfo = start_local_s3nomi_gateway_with_env(

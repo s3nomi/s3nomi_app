@@ -1508,3 +1508,155 @@ fn test_r3_timeout_retry_recovery_empty_etag_fallback_and_oversized_fixture_serv
     drop(active_udp);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod oob_read_proptests {
+    use super::*;
+    use proptest::prelude::*;
+    use self_encryption::DataMapIndex;
+    use std::sync::LazyLock;
+
+    struct ProptestContainerFixture {
+        container_bytes: Vec<u8>,
+        datamap: DataMap,
+        index: DataMapIndex,
+        store: InMemoryChunkStore,
+        rt: tokio::runtime::Runtime,
+    }
+
+    static CONTAINER_FIXTURE: LazyLock<ProptestContainerFixture> = LazyLock::new(|| {
+        let container_bytes: Vec<u8> = (0usize..(128 * 1024 + 321))
+            .map(|i| ((i.wrapping_mul(193).wrapping_add(17)) & 0xFF) as u8)
+            .collect();
+        let store = InMemoryChunkStore::new();
+        let (datamap, _) = store.encrypt_and_store(&container_bytes);
+        let index = DataMapIndex::new(&datamap).expect("DataMapIndex");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("single-threaded tokio runtime");
+        ProptestContainerFixture {
+            container_bytes,
+            datamap,
+            index,
+            store,
+            rt,
+        }
+    });
+
+    fn boundary_u64(max_local: u64) -> impl Strategy<Value = u64> {
+        prop_oneof![
+            Just(0u64),
+            Just(1u64),
+            0u64..=max_local,
+            Just(max_local),
+            Just(max_local.saturating_add(1)),
+            Just(u64::MAX / 2),
+            Just(u64::MAX - 1),
+            Just(u64::MAX),
+            any::<u64>(),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 256,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn prop_datamap_range_window_arithmetic_overflow_and_bounds_safety(
+            batch_offset in boundary_u64(132 * 1024),
+            file_length in boundary_u64(132 * 1024),
+            range_start in boundary_u64(132 * 1024),
+            range_len in boundary_u64(132 * 1024),
+        ) {
+            let fix = &*CONTAINER_FIXTURE;
+            let total_size = fix.index.file_size();
+            let policy = OobRangeRetryPolicy {
+                max_attempts: 1,
+                base_backoff: Duration::from_millis(1),
+                idle_timeout: Duration::from_secs(2),
+                prefetch_chunks: 4,
+            };
+
+            // 1. `validate_container_window` never overflows or panics.
+            let win_res = datamap_range::validate_container_window(&fix.index, batch_offset, file_length);
+            let expected_end = batch_offset.checked_add(file_length).filter(|&end| end <= total_size);
+            match expected_end {
+                Some(end) => prop_assert_eq!(win_res.unwrap(), end),
+                None => prop_assert_eq!(
+                    win_res.unwrap_err().code,
+                    S3nomiErrorCode::OutOfBandCoordinateInvalid
+                ),
+            }
+
+            // 2. Arbitrary `(batch_offset, file_length, range_start, range_len)` into `stream_indexed_root_subrange_async`.
+            if let Some(range_end) = range_start.checked_add(range_len) {
+                let mut collected = Vec::new();
+                let res = fix.rt.block_on(datamap_range::stream_indexed_root_subrange_async(
+                    datamap_range::IndexedSubrangeSpec {
+                        index: &fix.index,
+                        batch_offset,
+                        file_length,
+                        rel_range: range_start..range_end,
+                    },
+                    &fix.store,
+                    &policy,
+                    None,
+                    |slice| {
+                        collected.extend_from_slice(slice);
+                        Ok(())
+                    },
+                ));
+
+                if let Some(container_end) = expected_end {
+                    if range_end <= file_length {
+                        let streamed = res.expect("in-bounds container subrange must succeed");
+                        prop_assert_eq!(streamed, range_len);
+                        let abs_start = (batch_offset + range_start) as usize;
+                        let abs_end = (batch_offset + range_end) as usize;
+                        prop_assert!(abs_end <= container_end as usize);
+                        prop_assert_eq!(&collected[..], &fix.container_bytes[abs_start..abs_end]);
+                    } else {
+                        prop_assert_eq!(
+                            res.unwrap_err().code,
+                            S3nomiErrorCode::OutOfBandCoordinateInvalid
+                        );
+                    }
+                } else {
+                    prop_assert_eq!(
+                        res.unwrap_err().code,
+                        S3nomiErrorCode::OutOfBandCoordinateInvalid
+                    );
+                }
+            } else {
+                // Overflowing `range_start + range_len`: also verify `stream_container_subrange_async`
+                // rejects `start > end` or out-of-bounds cleanly without panic.
+                let mut collected = Vec::new();
+                let inverted = fix.rt.block_on(datamap_range::stream_container_subrange_async(
+                    datamap_range::OobContainerSubrangeRequest {
+                        initial_datamap: fix.datamap.clone(),
+                        batch_offset,
+                        file_length,
+                        rel_range: range_start..range_start.saturating_sub(1),
+                    },
+                    &fix.store,
+                    &policy,
+                    None,
+                    |slice| {
+                        collected.extend_from_slice(slice);
+                        Ok(())
+                    },
+                ));
+                if range_start > 0 {
+                    prop_assert_eq!(
+                        inverted.unwrap_err().code,
+                        S3nomiErrorCode::OutOfBandCoordinateInvalid
+                    );
+                }
+            }
+        }
+    }
+}

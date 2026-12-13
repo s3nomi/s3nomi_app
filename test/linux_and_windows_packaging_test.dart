@@ -474,5 +474,138 @@ void main() {
         await tester.pump(const Duration(seconds: 3));
       },
     );
+
+    test(
+      'Linux debug bundle builds cleanly and executes --s3nomi-self-test headlessly while failing when librust_lib_s3nomi_app.so is absent or corrupt',
+      tags: const ['build-smoke'],
+      () async {
+        if (!Platform.isLinux) return;
+
+        String resolveFlutterBinary() {
+          final envRoot = Platform.environment['FLUTTER_ROOT']?.trim();
+          if (envRoot != null && envRoot.isNotEmpty) {
+            final candidate = '$envRoot/bin/flutter';
+            if (File(candidate).existsSync()) return candidate;
+          }
+          var cur = File(Platform.resolvedExecutable).parent;
+          for (int i = 0; i < 8; i++) {
+            final candidate = '${cur.path}/bin/flutter';
+            if (File(candidate).existsSync()) return candidate;
+            final parent = cur.parent;
+            if (parent.path == cur.path) break;
+            cur = parent;
+          }
+          return 'flutter';
+        }
+
+        final buildEnv = Map<String, String>.from(Platform.environment)
+          ..['S3NOMI_DIR'] = '/nonexistent/s3nomi';
+        final buildRes = await Process.run(resolveFlutterBinary(), const [
+          'build',
+          'linux',
+          '--debug',
+        ], environment: buildEnv);
+        expect(
+          buildRes.exitCode,
+          equals(0),
+          reason:
+              'flutter build linux --debug failed:\n${buildRes.stdout}\n${buildRes.stderr}',
+        );
+
+        final linuxBuildRoot = Directory('build/linux');
+        expect(linuxBuildRoot.existsSync(), isTrue);
+        Directory? bundleDir;
+        for (final entity in linuxBuildRoot.listSync()) {
+          if (entity is! Directory) continue;
+          final candidate = Directory('${entity.path}/debug/bundle');
+          if (File('${candidate.path}/s3nomi_app').existsSync()) {
+            bundleDir = candidate;
+            break;
+          }
+        }
+        expect(
+          bundleDir,
+          isNotNull,
+          reason:
+              'Expected built Linux bundle under build/linux/*/debug/bundle',
+        );
+        final resolvedBundle = bundleDir!;
+        final runnerExe = File('${resolvedBundle.path}/s3nomi_app');
+        final rustLib = File(
+          '${resolvedBundle.path}/lib/librust_lib_s3nomi_app.so',
+        );
+        final flutterLib = File(
+          '${resolvedBundle.path}/lib/libflutter_linux_gtk.so',
+        );
+        final dataDir = Directory('${resolvedBundle.path}/data');
+        expect(runnerExe.existsSync(), isTrue);
+        expect(rustLib.existsSync(), isTrue);
+        expect(flutterLib.existsSync(), isTrue);
+        expect(dataDir.existsSync(), isTrue);
+        expect(File('${dataDir.path}/icudtl.dat').existsSync(), isTrue);
+        expect(
+          Directory('${dataDir.path}/flutter_assets').existsSync(),
+          isTrue,
+        );
+
+        final headlessEnv = Map<String, String>.from(Platform.environment)
+          ..remove('DISPLAY')
+          ..remove('WAYLAND_DISPLAY')
+          ..remove('GDK_BACKEND');
+        final selfTestRes = await Process.run(runnerExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv);
+        expect(
+          selfTestRes.exitCode,
+          equals(0),
+          reason:
+              'Headless s3nomi_app --s3nomi-self-test failed:\n${selfTestRes.stdout}\n${selfTestRes.stderr}',
+        );
+        expect(
+          selfTestRes.stdout.toString(),
+          contains('librust_lib_s3nomi_app.so'),
+        );
+
+        final tempCopy = Directory.systemTemp.createTempSync(
+          's3nomi_linux_bundle_copy_',
+        );
+        addTearDown(() {
+          if (tempCopy.existsSync()) {
+            tempCopy.deleteSync(recursive: true);
+          }
+        });
+        final copyRes = await Process.run('cp', <String>[
+          '-a',
+          '${resolvedBundle.path}/.',
+          tempCopy.path,
+        ]);
+        expect(copyRes.exitCode, equals(0));
+
+        final copiedExe = File('${tempCopy.path}/s3nomi_app');
+        final copiedSo = File('${tempCopy.path}/lib/librust_lib_s3nomi_app.so');
+        expect(copiedSo.existsSync(), isTrue);
+
+        final intactCopyRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv);
+        expect(intactCopyRes.exitCode, equals(0));
+
+        // Missing librust_lib_s3nomi_app.so must fail non-zero.
+        copiedSo.deleteSync();
+        final missingSoRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv);
+        expect(missingSoRes.exitCode, isNot(equals(0)));
+
+        // Corrupt non-ELF librust_lib_s3nomi_app.so must also fail non-zero.
+        copiedSo.writeAsBytesSync(
+          utf8.encode('not-a-valid-elf-shared-library'),
+        );
+        final corruptSoRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv);
+        expect(corruptSoRes.exitCode, isNot(equals(0)));
+      },
+    );
   });
 }
