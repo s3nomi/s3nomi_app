@@ -50,17 +50,20 @@ jobs:
       - name: Verify hermetic standalone build & tracked source immutability
         run: |
           (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --workspace --all-targets --locked)
+          (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --lib --no-default-features --locked)
           (cd rust/s3nomi_oob_wasm && S3NOMI_DIR=/nonexistent/s3nomi cargo check --all-targets --locked)
           git diff --exit-code rust/src/frb_generated.rs
 
       - name: Run Rust unit tests
         run: |
           (cd rust && cargo test --workspace --locked)
+          (cd rust && cargo test --locked -p s3nomi_cli)
           (cd rust/s3nomi_oob_wasm && cargo test --locked)
 
       - name: Run cargo clippy
         run: |
           (cd rust && cargo clippy --workspace --all-targets --locked -- -D warnings)
+          (cd rust && cargo clippy -p s3nomi_cli --all-targets --locked --no-deps -- -D warnings)
           (cd rust/s3nomi_oob_wasm && cargo clippy --all-targets --locked -- -D warnings)
 
       - name: Install cargo-audit
@@ -210,9 +213,13 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Build native Rust FFI library (dev-ffi profile)
+      - name: Build native Rust FFI library (dev-ffi profile) & s3nomi-cli
         working-directory: rust
-        run: cargo build --profile dev-ffi --lib --locked
+        env:
+          S3NOMI_DIR: /nonexistent/s3nomi
+        run: |
+          cargo build --profile dev-ffi --lib --locked
+          cargo build --locked -p s3nomi_cli
 
       - name: Fetch Dart packages & verify localization freshness
         run: |
@@ -228,6 +235,7 @@ jobs:
         env:
           S3NOMI_SKIP_CARGO_BUILD: "1"
           S3NOMI_TEST_FFI_LIB_PATH: ${{ github.workspace }}/rust/target/dev-ffi/librust_lib_s3nomi_app.so
+          S3NOMI_CLI_BIN: ${{ github.workspace }}/rust/target/debug/s3nomi-cli
         run: flutter test --concurrency=2 --exclude-tags=live-daemon,build-smoke test/
 
   release-smoke-builds:
@@ -339,6 +347,33 @@ jobs:
       - name: Execute release smoke build (${{ matrix.target }})
         shell: bash
         run: ${{ matrix.build_cmd }}
+
+      - name: Build & smoke-verify deterministic s3nomi-cli release binary (${{ matrix.target }})
+        if: matrix.target == 'linux' || matrix.target == 'macos' || matrix.target == 'windows'
+        shell: bash
+        env:
+          S3NOMI_DIR: /nonexistent/s3nomi
+        run: |
+          cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli
+          CLI_BIN="./rust/target/release/s3nomi-cli"
+          if [[ "${{ matrix.target }}" == "windows" ]]; then
+            CLI_BIN="./rust/target/release/s3nomi-cli.exe"
+          fi
+          test -f "${CLI_BIN}"
+          "${CLI_BIN}" --version
+          CLI_TMP_ROOT="$(mktemp -d)"
+          trap 'rm -rf "${CLI_TMP_ROOT}"' EXIT
+          CLI_STATE_DIR="${CLI_TMP_ROOT}/cli_state"
+          if command -v cygpath >/dev/null 2>&1; then
+            CLI_STATE_DIR="$(cygpath -w "${CLI_STATE_DIR}")"
+          fi
+          "${CLI_BIN}" --state-dir "${CLI_STATE_DIR}" doctor --offline --json
+          if command -v sha256sum >/dev/null 2>&1; then
+            S3NOMI_SHA256_CLI="$(sha256sum "${CLI_BIN}" | awk '{print $1}')"
+          else
+            S3NOMI_SHA256_CLI="$(shasum -a 256 "${CLI_BIN}" | awk '{print $1}')"
+          fi
+          echo "S3NOMI_SHA256_CLI=${S3NOMI_SHA256_CLI}"
 
       - name: Verify Linux release self-test & headless bundle smoke suite
         if: matrix.target == 'linux'

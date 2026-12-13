@@ -18,10 +18,11 @@ use crate::transfer_engine::{
     session_remove_local_folder, session_remove_local_objects, session_update_pending_datamaps,
     session_upload_file_from_path, session_upload_file_from_path_with_options,
     session_upload_object, session_upload_object_with_options, session_upload_payload,
-    session_upload_payload_with_options, session_upload_streaming_chunk,
-    write_downloaded_payload_to_path as engine_write_payload, StreamingDownloadCore,
+    session_upload_payload_with_options, session_upload_streaming_chunk, StreamingDownloadCore,
     StreamingUploadCore,
 };
+#[cfg(test)]
+use crate::transfer_engine::write_downloaded_payload_to_path as engine_write_payload;
 use zeroize::Zeroize;
 
 #[cfg(test)]
@@ -135,6 +136,7 @@ impl std::fmt::Debug for GatewayListSource {
 
 /// Streams the bucket listing to Dart one page at a time instead of buffering the
 /// whole catalog in Rust. Errors surface as a stream error so the caller can skip pruning.
+#[cfg(feature = "frb-ffi")]
 #[flutter_rust_bridge::frb(ignore, name = "_rust_stream_gateway_objects")]
 pub fn stream_gateway_objects(
     source: &GatewayListSource,
@@ -147,6 +149,7 @@ pub fn stream_gateway_objects(
 /// When HTTP pagination halts at `MAX_ACTIVE_BUCKET_OBJECTS` (`32.14`), the source's
 /// `is_listing_capped()` flag is set before the stream closes so the Dart caller can mark
 /// the session catalog partial (skip pruning) before `finishObjectSync`.
+#[cfg(feature = "frb-ffi")]
 #[flutter_rust_bridge::frb(name = "streamGatewayObjects")]
 pub fn stream_gateway_objects_with_prefix(
     source: &GatewayListSource,
@@ -592,6 +595,7 @@ impl S3nomiSession {
         )
     }
 
+    #[cfg(test)]
     #[flutter_rust_bridge::frb(ignore)]
     pub(super) fn write_downloaded_payload_to_path(
         payload_bytes: &[u8],

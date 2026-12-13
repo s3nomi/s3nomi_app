@@ -1591,6 +1591,33 @@ void main() {
       expect(cargoTomlRaw, contains('[profile.dev-ffi]'));
       expect(cargoTomlRaw, contains('inherits = "dev"'));
       expect(cargoTomlRaw, contains('lto = false'));
+      expect(cargoTomlRaw, contains('default-members = ["."]'));
+      expect(
+        cargoTomlRaw,
+        contains('crate-type = ["cdylib", "staticlib", "rlib"]'),
+      );
+      expect(cargoTomlRaw, contains('default = ["frb-ffi"]'));
+      expect(cargoTomlRaw, contains('frb-ffi = ["dep:flutter_rust_bridge"]'));
+      expect(
+        RegExp(r'^\s*clap\s*=', multiLine: true).hasMatch(cargoTomlRaw),
+        isFalse,
+        reason: 'clap must stay strictly inside rust/s3nomi_cli/Cargo.toml (never in root rust/Cargo.toml)',
+      );
+
+      final cliCargoTomlRaw = File('rust/s3nomi_cli/Cargo.toml')
+          .readAsStringSync();
+      expect(cliCargoTomlRaw, contains('[[bin]]'));
+      expect(cliCargoTomlRaw, contains('name = "s3nomi-cli"'));
+      expect(
+        RegExp(r'rust_lib_s3nomi_app\s*=\s*\{[^}]*default-features\s*=\s*false')
+            .hasMatch(cliCargoTomlRaw),
+        isTrue,
+        reason: 'rust/s3nomi_cli/Cargo.toml must depend on rust_lib_s3nomi_app with default-features = false',
+      );
+      expect(
+        RegExp(r'^\s*clap\s*=', multiLine: true).hasMatch(cliCargoTomlRaw),
+        isTrue,
+      );
 
       final dartTestDoc =
           loadYaml(File('dart_test.yaml').readAsStringSync()) as YamlMap;
@@ -1867,10 +1894,57 @@ void main() {
         raw,
         contains('node test/web/browser_e2e_harness.mjs --root=build/web'),
       );
+      expect(raw, contains('cargo check --lib --no-default-features --locked'));
+      expect(raw, contains('cargo test --locked -p s3nomi_cli'));
+      expect(
+        raw,
+        contains(
+          'cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli',
+        ),
+      );
+      expect(raw, contains('s3nomi-cli'));
+      expect(raw, contains('--version'));
+      expect(raw, contains('doctor --offline'));
+      expect(raw, contains('S3NOMI_SHA256_CLI'));
+
+      final cliSmokeStep = smokeSteps.firstWhere(
+        (s) => '${s['run'] ?? ''}'.contains(
+          'cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli',
+        ),
+        orElse: () => YamlMap(),
+      );
+      expect(
+        cliSmokeStep.isNotEmpty,
+        isTrue,
+        reason:
+            'release-smoke-builds must build & smoke-verify release s3nomi-cli',
+      );
+      final cliSmokeIf = '${cliSmokeStep['if'] ?? ''}';
+      for (final desktopTarget in const <String>['linux', 'macos', 'windows']) {
+        expect(
+          cliSmokeIf,
+          contains(desktopTarget),
+          reason:
+              's3nomi-cli release smoke step must target $desktopTarget in CI',
+        );
+      }
 
       final devScript = File('tool/dev.sh');
       expect(devScript.existsSync(), isTrue);
       final devScriptRaw = devScript.readAsStringSync();
+      expect(devScriptRaw, contains('cargo test --locked -p s3nomi_cli'));
+      expect(
+        devScriptRaw,
+        contains('"cargo", "test", "--locked", "-p", "s3nomi_cli"'),
+      );
+      expect(
+        devScriptRaw,
+        contains('cargo check --no-default-features --lib --locked'),
+      );
+      expect(
+        devScriptRaw,
+        contains('cargo clippy -p s3nomi_cli --all-targets --locked'),
+      );
       expect(
         devScriptRaw,
         contains('from __future__ import annotations'),
@@ -1953,6 +2027,248 @@ void main() {
           reason:
               'tool/dev.sh verify-web-pkg failed:\n${verifyWebRes.stdout}\n${verifyWebRes.stderr}',
         );
+      }
+    });
+
+    test('39.1 rust/s3nomi_cli/src and rust/s3nomi_frb_stub/src contain zero .unwrap( or .expect( in non-test production code', () {
+      bool isWordChar(int c) =>
+          (c >= 0x30 && c <= 0x39) ||
+          (c >= 0x41 && c <= 0x5A) ||
+          (c >= 0x61 && c <= 0x7A) ||
+          c == 0x5F ||
+          c == 0x24;
+
+      String stripRustCommentsAndLiterals(String src) {
+        final out = StringBuffer();
+        final n = src.length;
+        int i = 0;
+        while (i < n) {
+          final c = src.codeUnitAt(i);
+          final next = i + 1 < n ? src.codeUnitAt(i + 1) : -1;
+
+          if (c == 0x2F && next == 0x2F) {
+            out.write(' ');
+            i += 2;
+            while (i < n && src.codeUnitAt(i) != 0x0A) {
+              i++;
+            }
+            continue;
+          }
+
+          if (c == 0x2F && next == 0x2A) {
+            out.write(' ');
+            i += 2;
+            int depth = 1;
+            while (i < n && depth > 0) {
+              final cur = src.codeUnitAt(i);
+              final nxt = i + 1 < n ? src.codeUnitAt(i + 1) : -1;
+              if (cur == 0x2F && nxt == 0x2A) {
+                depth++;
+                i += 2;
+              } else if (cur == 0x2A && nxt == 0x2F) {
+                depth--;
+                i += 2;
+              } else {
+                if (cur == 0x0A) out.write('\n');
+                i++;
+              }
+            }
+            continue;
+          }
+
+          final prevIsWord = i > 0 && isWordChar(src.codeUnitAt(i - 1));
+          if (!prevIsWord &&
+              (c == 0x72 || ((c == 0x62 || c == 0x63) && next == 0x72))) {
+            final rPos = c == 0x72 ? i : i + 1;
+            int j = rPos + 1;
+            int hashes = 0;
+            while (j < n && src.codeUnitAt(j) == 0x23) {
+              hashes++;
+              j++;
+            }
+            if (j < n && src.codeUnitAt(j) == 0x22) {
+              i = j + 1;
+              out.write('""');
+              while (i < n) {
+                final ch = src.codeUnitAt(i);
+                if (ch == 0x0A) out.write('\n');
+                i++;
+                if (ch == 0x22) {
+                  int matched = 0;
+                  while (matched < hashes &&
+                      i + matched < n &&
+                      src.codeUnitAt(i + matched) == 0x23) {
+                    matched++;
+                  }
+                  if (matched == hashes) {
+                    i += hashes;
+                    break;
+                  }
+                }
+              }
+              continue;
+            }
+          }
+
+          if (c == 0x27) {
+            if (i + 2 < n &&
+                next != 0x5C &&
+                next != 0x27 &&
+                next != 0x0A &&
+                src.codeUnitAt(i + 2) == 0x27) {
+              out.write("''");
+              i += 3;
+              continue;
+            }
+            if (next == 0x5C && i + 2 < n) {
+              int j = i + 3;
+              while (j < n &&
+                  j <= i + 12 &&
+                  src.codeUnitAt(j) != 0x27 &&
+                  src.codeUnitAt(j) != 0x0A) {
+                j++;
+              }
+              if (j < n && src.codeUnitAt(j) == 0x27) {
+                out.write("''");
+                i = j + 1;
+                continue;
+              }
+            }
+            out.writeCharCode(c);
+            i++;
+            continue;
+          }
+
+          if (c == 0x22) {
+            out.write('""');
+            i++;
+            while (i < n) {
+              final ch = src.codeUnitAt(i);
+              if (ch == 0x0A) out.write('\n');
+              i++;
+              if (ch == 0x5C && i < n) {
+                if (src.codeUnitAt(i) == 0x0A) out.write('\n');
+                i++;
+                continue;
+              }
+              if (ch == 0x22) break;
+            }
+            continue;
+          }
+
+          out.writeCharCode(c);
+          i++;
+        }
+        return out.toString();
+      }
+
+      String stripCfgTestItems(String code) {
+        final out = StringBuffer();
+        final cfgTestRe = RegExp(r'#\[\s*cfg\s*\(\s*test\s*\)\s*\]');
+        int pos = 0;
+        while (pos < code.length) {
+          final m = cfgTestRe.firstMatch(code.substring(pos));
+          if (m == null) {
+            out.write(code.substring(pos));
+            break;
+          }
+          out.write(code.substring(pos, pos + m.start));
+          int cur = pos + m.end;
+          while (cur < code.length) {
+            final ch = code.codeUnitAt(cur);
+            if (ch == 0x3B) {
+              // External `#[cfg(test)] mod tests;`
+              cur++;
+              break;
+            }
+            if (ch == 0x7B) {
+              int depth = 1;
+              cur++;
+              while (cur < code.length && depth > 0) {
+                final inner = code.codeUnitAt(cur);
+                if (inner == 0x7B) {
+                  depth++;
+                } else if (inner == 0x7D) {
+                  depth--;
+                } else if (inner == 0x0A) {
+                  out.write('\n');
+                }
+                cur++;
+              }
+              break;
+            }
+            if (ch == 0x0A) out.write('\n');
+            cur++;
+          }
+          pos = cur;
+        }
+        return out.toString();
+      }
+
+      final unwrapOrExpectRe = RegExp(r'\.(?:unwrap|expect)\s*\(');
+      List<String> scanProdUnwraps(String rawSrc) {
+        final prodOnly = stripCfgTestItems(
+          stripRustCommentsAndLiterals(rawSrc),
+        );
+        final lines = prodOnly.split('\n');
+        final hits = <String>[];
+        for (int idx = 0; idx < lines.length; idx++) {
+          if (unwrapOrExpectRe.hasMatch(lines[idx])) {
+            hits.add('line ${idx + 1}: ${lines[idx].trim()}');
+          }
+        }
+        return hits;
+      }
+
+      // Self-verify scanner catches real production calls and ignores comments/strings/tests.
+      expect(
+        scanProdUnwraps('''
+// a.unwrap()
+/* nested /* b.expect("x") */ */
+const S: &str = r#"c.unwrap()"#;
+#[cfg(test)]
+mod tests {
+  #[test]
+  fn ok() { Some(1).unwrap(); Some(2).expect("ok"); }
+}
+'''),
+        isEmpty,
+      );
+      expect(
+        scanProdUnwraps('fn bad() { let _ = Some(1).unwrap(); }').length,
+        equals(1),
+      );
+      expect(
+        scanProdUnwraps('fn bad2() { let _ = Some(1).expect("boom"); }').length,
+        equals(1),
+      );
+
+      for (final crateSrcDir in const <String>[
+        'rust/s3nomi_cli/src',
+        'rust/s3nomi_frb_stub/src',
+      ]) {
+        final dir = Directory(crateSrcDir);
+        expect(dir.existsSync(), isTrue, reason: 'Missing $crateSrcDir');
+        for (final entity in dir.listSync(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is! File) continue;
+          final norm = entity.path.replaceAll('\\', '/');
+          if (!norm.endsWith('.rs') ||
+              norm.endsWith('/tests.rs') ||
+              norm.endsWith('_test.rs') ||
+              norm.endsWith('_tests.rs')) {
+            continue;
+          }
+          final hits = scanProdUnwraps(entity.readAsStringSync());
+          expect(
+            hits,
+            isEmpty,
+            reason:
+                '$norm must contain zero .unwrap( or .expect( in production code:\n${hits.join('\n')}',
+          );
+        }
       }
     });
   });

@@ -1,6 +1,7 @@
 pub mod config;
 pub mod diagnostics;
 pub mod errors;
+#[cfg(feature = "frb-ffi")]
 pub mod keychain;
 pub mod local_server;
 pub mod metrics;
@@ -14,6 +15,7 @@ mod tests;
 pub use config::*;
 pub use diagnostics::*;
 pub use errors::*;
+#[cfg(feature = "frb-ffi")]
 pub use keychain::*;
 pub use local_server::*;
 pub use metrics::*;
@@ -21,6 +23,7 @@ pub use oob_recovery::*;
 pub use session::*;
 pub use transfers::*;
 
+#[cfg(feature = "frb-ffi")]
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();

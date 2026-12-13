@@ -1,0 +1,1363 @@
+use crate::auth::{
+    configure_global_transport, parse_s3_bucket_only, parse_s3_bucket_or_prefix, parse_s3_target,
+    parse_ttl_secs, strip_single_trailing_newline,
+};
+use crate::cli::{GlobalArgs, ManifestCommands, ShareCommands, VersioningArg, VersioningCommands};
+use crate::release_cmds::audit_web_with_root;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use fips204::ml_dsa_65;
+use fips204::traits::{KeyGen, SerDes};
+use rust_lib_s3nomi_app::api::client::{AccountNoticeItem, BucketVersioningMode};
+use rust_lib_s3nomi_app::s3_client::{
+    explicit_proxy_url_global, set_explicit_proxy_url_global,
+    set_explicit_proxy_url_global_with_loopback, validate_explicit_proxy_url,
+};
+use rust_lib_s3nomi_app::s3_utils::privacy_proxy_read_global;
+use rust_lib_s3nomi_app::updater::{
+    mint_autonomi_release_pointer_witness, sign_release_manifest_v1, ReleaseAssetDigest,
+    ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult,
+    RELEASE_MANIFEST_SCHEMA_V1,
+};
+use rust_lib_s3nomi_app::utc_time::now_unix_millis;
+use s3nomi_loader_verify::{ReleaseRootPubkey, ML_DSA_65_PRIVKEY_LEN};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use zeroize::Zeroizing;
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let mut rand = [0u8; 6];
+        let _ = aws_lc_rs::rand::fill(&mut rand);
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_cli_test_{prefix}_{}_{}",
+            std::process::id(),
+            hex::encode(rand)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn test_global_args(endpoint: &str, state_dir: &Path) -> GlobalArgs {
+    GlobalArgs {
+        endpoint: Some(endpoint.to_string()),
+        region: Some("us-east-1".to_string()),
+        tenant: Some("cli-test-tenant".to_string()),
+        bucket: Some("vault-cli".to_string()),
+        access_key: Some("CLI_TEST_AK".to_string()),
+        secret_key_env: None,
+        secret_key_stdin: false,
+        credentials_file: None,
+        passphrase_env: None,
+        passphrase_file: None,
+        passphrase_stdin: false,
+        proxy: None,
+        allow_direct_udp_with_proxy: false,
+        allow_enterprise_os_roots: false,
+        oob_seed: Vec::new(),
+        state_dir: Some(state_dir.to_path_buf()),
+        json: false,
+    }
+}
+
+#[derive(Clone, Default)]
+struct StoredObj {
+    bytes: Vec<u8>,
+    etag: String,
+    datamap: String,
+    batch_offset: u64,
+    file_length: u64,
+    standalone: bool,
+    s3n_bind: Option<String>,
+    user_meta: BTreeMap<String, String>,
+    version_id: String,
+}
+
+#[derive(Clone)]
+struct StoredShare {
+    share_id: String,
+    bucket: String,
+    key: String,
+    capsule_bytes: Vec<u8>,
+    created_at_ms: u64,
+    expires_at_ms: Option<u64>,
+    max_opens: Option<u64>,
+    open_count: u64,
+    admin_disabled: bool,
+}
+
+#[derive(Default)]
+struct MockStore {
+    buckets: Vec<String>,
+    objects: BTreeMap<(String, String), Vec<StoredObj>>,
+    versioning: BTreeMap<String, BucketVersioningMode>,
+    notices: Vec<AccountNoticeItem>,
+    shares: BTreeMap<String, StoredShare>,
+    deactivation_reason: Option<String>,
+    full_get_count: usize,
+    requests: Vec<(String, String, String, BTreeMap<String, String>)>,
+    static_routes: BTreeMap<String, (u16, String, Vec<u8>)>,
+    next_ver: u64,
+}
+
+impl MockStore {
+    fn latest_obj(&self, bucket: &str, key: &str) -> Option<&StoredObj> {
+        self.objects.get(&(bucket.to_string(), key.to_string()))?.last()
+    }
+}
+
+struct MockServer {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    store: Arc<Mutex<MockStore>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl MockServer {
+    fn start(store: MockStore) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        listener
+            .set_nonblocking(true)
+            .expect("set_nonblocking mock");
+        let addr = listener.local_addr().expect("local_addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let store_arc = Arc::new(Mutex::new(store));
+        let store_clone = Arc::clone(&store_arc);
+
+        let handle = std::thread::spawn(move || {
+            while !stop_clone.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        handle_http_conn(&mut stream, &store_clone);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            addr,
+            stop,
+            store: store_arc,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Ok(s), true) = (
+                std::str::from_utf8(&bytes[i + 1..i + 3]),
+                bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit(),
+            ) {
+                if let Ok(b) = u8::from_str_radix(s, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn handle_http_conn(stream: &mut TcpStream, store: &Arc<Mutex<MockStore>>) {
+    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return;
+    }
+    let method = parts[0].to_string();
+    let target = parts[1];
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+
+    let mut headers = BTreeMap::new();
+    let mut content_len = 0usize;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vv = v.trim().to_string();
+            if kl == "content-length" {
+                content_len = vv.parse::<usize>().unwrap_or(0);
+            }
+            headers.insert(kl, vv);
+        }
+    }
+
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 {
+        let _ = reader.read_exact(&mut body);
+    }
+
+    let (status, resp_headers, resp_body) =
+        route_mock_request(store, &method, path, query, &headers, &body);
+
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        206 => "Partial Content",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        416 => "Range Not Satisfiable",
+        _ => "Error",
+    };
+    let mut raw = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        resp_body.len()
+    );
+    for (k, v) in resp_headers {
+        raw.push_str(&format!("{k}: {v}\r\n"));
+    }
+    raw.push_str("\r\n");
+    let _ = stream.write_all(raw.as_bytes());
+    if method != "HEAD" && !resp_body.is_empty() {
+        let _ = stream.write_all(&resp_body);
+    }
+    let _ = stream.flush();
+}
+
+fn query_param(query: &str, name: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == name {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+fn route_mock_request(
+    store_arc: &Arc<Mutex<MockStore>>,
+    method: &str,
+    path: &str,
+    query: &str,
+    headers: &BTreeMap<String, String>,
+    body: &[u8],
+) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let mut store = store_arc.lock().expect("lock store");
+    store
+        .requests
+        .push((method.to_string(), path.to_string(), query.to_string(), headers.clone()));
+
+    if let Some((st, ct, payload)) = store.static_routes.get(path).cloned() {
+        return (st, vec![("Content-Type".into(), ct)], payload);
+    }
+
+    let mut base_hdrs: Vec<(String, String)> = Vec::new();
+    let pending = store.notices.iter().filter(|n| !n.acknowledged).count();
+    base_hdrs.push(("x-s3nomi-pending-notices".into(), pending.to_string()));
+    if let Some(ref reason) = store.deactivation_reason {
+        base_hdrs.push(("x-s3nomi-deactivation-reason".into(), reason.clone()));
+    }
+
+    if method == "GET" && path == "/metrics" {
+        let text = "s3nomi_spool_used_bytes 1024\ns3nomi_spool_max_bytes 1048576\ns3nomi_pending_uploads 0\ns3nomi_tenant_used_bytes{tenant=\"cli-test-tenant\"} 4096\ns3nomi_tenant_quota_bytes{tenant=\"cli-test-tenant\"} 1073741824\ns3nomi_tenant_monthly_used_bytes{tenant=\"cli-test-tenant\"} 2048\ns3nomi_tenant_monthly_quota_bytes{tenant=\"cli-test-tenant\"} 2147483648\n";
+        return (200, base_hdrs, text.as_bytes().to_vec());
+    }
+
+    if method == "GET" && path == "/" {
+        let mut xml = String::from("<ListAllMyBucketsResult><Owner><ID>cli-test-tenant</ID></Owner><Buckets>");
+        for b in &store.buckets {
+            xml.push_str(&format!("<Bucket><Name>{b}</Name></Bucket>"));
+        }
+        xml.push_str("</Buckets></ListAllMyBucketsResult>");
+        base_hdrs.push(("x-s3nomi-tenant-id".into(), "cli-test-tenant".into()));
+        base_hdrs.push(("x-s3nomi-tenant-used-bytes".into(), "4096".into()));
+        base_hdrs.push(("x-s3nomi-tenant-quota-bytes".into(), "1073741824".into()));
+        base_hdrs.push(("x-s3nomi-tenant-monthly-used-bytes".into(), "2048".into()));
+        base_hdrs.push(("x-s3nomi-tenant-monthly-quota-bytes".into(), "2147483648".into()));
+        return (200, base_hdrs, xml.into_bytes());
+    }
+
+    if path == "/_s3nomi/notices" {
+        let payload = serde_json::json!({ "notices": store.notices }).to_string();
+        base_hdrs.push(("Content-Type".into(), "application/json".into()));
+        return (200, base_hdrs, payload.into_bytes());
+    }
+
+    if let Some(rest) = path.strip_prefix("/_s3nomi/notices/") {
+        if let Some(nid) = rest.strip_suffix("/ack") {
+            for n in &mut store.notices {
+                if n.notice_id == nid {
+                    n.acknowledged = true;
+                }
+            }
+            let new_pending = store.notices.iter().filter(|n| !n.acknowledged).count();
+            let mut hdrs = vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-s3nomi-pending-notices".into(), new_pending.to_string()),
+            ];
+            if let Some(ref reason) = store.deactivation_reason {
+                hdrs.push(("x-s3nomi-deactivation-reason".into(), reason.clone()));
+            }
+            let body = serde_json::json!({ "pending_notices": new_pending }).to_string();
+            return (200, hdrs, body.into_bytes());
+        }
+    }
+
+    if path == "/_s3nomi/shares" {
+        if method == "POST" {
+            let parsed: serde_json::Value =
+                serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+            let bucket = parsed["bucket"].as_str().unwrap_or("").to_string();
+            let key = parsed["key"].as_str().unwrap_or("").to_string();
+            let id_tok_b64 = parsed["capsule_id_token_b64"].as_str().unwrap_or("");
+            let Ok(tok_bytes) =
+                rust_lib_s3nomi_app::share_links::decode_base64url_nopad_bounded(id_tok_b64, 32)
+            else {
+                return (400, base_hdrs, b"invalid capsule_id_token_b64".to_vec());
+            };
+            let Ok(tok_arr): Result<[u8; 24], _> = tok_bytes.as_slice().try_into() else {
+                return (400, base_hdrs, b"invalid token len".to_vec());
+            };
+            let Ok(share_id) =
+                rust_lib_s3nomi_app::share_links::derive_share_id_from_token(&tok_arr)
+            else {
+                return (400, base_hdrs, b"invalid token".to_vec());
+            };
+            let cap_b64 = parsed["capsule_b64"].as_str().unwrap_or("");
+            let Ok(cap_bytes) =
+                rust_lib_s3nomi_app::share_links::decode_base64url_nopad_bounded(cap_b64, 4096)
+            else {
+                return (400, base_hdrs, b"invalid capsule_b64".to_vec());
+            };
+            let is_standalone = store
+                .latest_obj(&bucket, &key)
+                .is_some_and(|o| o.standalone && o.batch_offset == 0);
+            if !is_standalone {
+                return (
+                    409,
+                    base_hdrs,
+                    b"<Error><Code>ShareRequiresStandaloneCommit</Code></Error>".to_vec(),
+                );
+            }
+            let now_ms = now_unix_millis().max(0) as u64;
+            let ttl_secs = parsed["ttl_secs"].as_u64();
+            let max_opens = parsed["max_opens"].as_u64();
+            let expires_at_ms = ttl_secs.map(|t| now_ms + t * 1000);
+            store.shares.insert(
+                share_id.clone(),
+                StoredShare {
+                    share_id: share_id.clone(),
+                    bucket: bucket.clone(),
+                    key: key.clone(),
+                    capsule_bytes: cap_bytes.to_vec(),
+                    created_at_ms: now_ms,
+                    expires_at_ms,
+                    max_opens,
+                    open_count: 0,
+                    admin_disabled: false,
+                },
+            );
+            let resp = serde_json::json!({
+                "share_id": share_id,
+                "bucket": bucket,
+                "key": key,
+                "created_at_ms": now_ms,
+                "expires_at_ms": expires_at_ms,
+                "max_opens": max_opens,
+                "open_count": 0u64
+            })
+            .to_string();
+            base_hdrs.push(("Content-Type".into(), "application/json".into()));
+            return (201, base_hdrs, resp.into_bytes());
+        } else if method == "GET" {
+            let bucket_f = query_param(query, "bucket");
+            let key_f = query_param(query, "key");
+            let list: Vec<serde_json::Value> = store
+                .shares
+                .values()
+                .filter(|s| bucket_f.as_ref().is_none_or(|b| &s.bucket == b))
+                .filter(|s| key_f.as_ref().is_none_or(|k| &s.key == k))
+                .map(|s| {
+                    serde_json::json!({
+                        "share_id": s.share_id,
+                        "bucket": s.bucket,
+                        "key": s.key,
+                        "created_at_ms": s.created_at_ms,
+                        "expires_at_ms": s.expires_at_ms,
+                        "max_opens": s.max_opens,
+                        "open_count": s.open_count,
+                        "admin_disabled": s.admin_disabled,
+                        "status": if s.admin_disabled { "AdminDisabled" } else { "Active" }
+                    })
+                })
+                .collect();
+            let resp = serde_json::json!({ "shares": list }).to_string();
+            base_hdrs.push(("Content-Type".into(), "application/json".into()));
+            return (200, base_hdrs, resp.into_bytes());
+        }
+    }
+
+    if let Some(raw_sid) = path.strip_prefix("/_s3nomi/shares/") {
+        let sid = percent_decode(raw_sid);
+        if method == "DELETE" {
+            store.shares.remove(&sid);
+            return (204, base_hdrs, Vec::new());
+        } else if method == "GET" {
+            if let Some(s) = store.shares.get_mut(&sid) {
+                s.open_count += 1;
+                return (200, base_hdrs, s.capsule_bytes.clone());
+            }
+            return (404, base_hdrs, Vec::new());
+        }
+    }
+
+    if let Some(raw_bucket) = path.strip_prefix("/_s3nomi/manifest/") {
+        let bucket = percent_decode(raw_bucket.trim_matches('/'));
+        let prefix = query_param(query, "prefix").unwrap_or_default();
+        let format_ndjson = query_param(query, "format").as_deref() == Some("ndjson");
+        let mut entries: Vec<serde_json::Value> = Vec::new();
+        for ((b, k), versions) in &store.objects {
+            if b != &bucket || (!prefix.is_empty() && !k.starts_with(&prefix)) {
+                continue;
+            }
+            for (idx, v) in versions.iter().enumerate() {
+                let is_latest = idx + 1 == versions.len();
+                entries.push(serde_json::json!({
+                    "key": k,
+                    "size": v.bytes.len(),
+                    "etag": v.etag,
+                    "datamap": v.datamap,
+                    "batch_offset": v.batch_offset,
+                    "file_length": v.file_length,
+                    "created_at": "2026-12-13T00:00:00Z",
+                    "version_id": v.version_id,
+                    "is_latest": is_latest,
+                    "standalone": v.standalone,
+                    "s3n_bind": v.s3n_bind
+                }));
+            }
+        }
+        let body_str = if format_ndjson {
+            entries
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            serde_json::Value::Array(entries).to_string()
+        };
+        return (200, base_hdrs, body_str.into_bytes());
+    }
+
+    let trimmed = path.trim_start_matches('/');
+    let (bucket_raw, key_raw) = match trimmed.split_once('/') {
+        Some((b, k)) => (b, k),
+        None => (trimmed, ""),
+    };
+    let bucket = percent_decode(bucket_raw);
+    let key = percent_decode(key_raw);
+
+    if key.is_empty() {
+        if query == "versioning=" || query.split('&').any(|p| p == "versioning" || p == "versioning=")
+        {
+            if method == "GET" {
+                let mode = store.versioning.get(&bucket).copied().unwrap_or_default();
+                let (xml, hdr) = match mode {
+                    BucketVersioningMode::Unversioned => (
+                        "<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>",
+                        None,
+                    ),
+                    BucketVersioningMode::EconomicCoalesced => (
+                        "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+                        Some("economic-coalesced"),
+                    ),
+                    BucketVersioningMode::StrictS3 => (
+                        "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+                        Some("strict-s3"),
+                    ),
+                };
+                if let Some(h) = hdr {
+                    base_hdrs.push(("x-s3nomi-versioning-mode".into(), h.into()));
+                }
+                return (200, base_hdrs, xml.as_bytes().to_vec());
+            } else if method == "PUT" {
+                let body_str = String::from_utf8_lossy(body);
+                let mode = if body_str.contains("Suspended") {
+                    BucketVersioningMode::Unversioned
+                } else if headers
+                    .get("x-s3nomi-versioning-mode")
+                    .is_some_and(|v| v.contains("strict"))
+                {
+                    BucketVersioningMode::StrictS3
+                } else {
+                    BucketVersioningMode::EconomicCoalesced
+                };
+                store.versioning.insert(bucket, mode);
+                let mode_hdr = match mode {
+                    BucketVersioningMode::Unversioned => "unversioned",
+                    BucketVersioningMode::EconomicCoalesced => "economic-coalesced",
+                    BucketVersioningMode::StrictS3 => "strict-s3",
+                };
+                base_hdrs.push(("x-s3nomi-versioning-mode".into(), mode_hdr.into()));
+                return (200, base_hdrs, Vec::new());
+            }
+        }
+
+        if method == "GET" {
+            let prefix = query_param(query, "prefix").unwrap_or_default();
+            let mut xml = format!(
+                "<ListBucketResult><Name>{bucket}</Name><Prefix>{prefix}</Prefix><IsTruncated>false</IsTruncated>"
+            );
+            for ((b, k), vers) in &store.objects {
+                if b == &bucket && (prefix.is_empty() || k.starts_with(&prefix)) {
+                    if let Some(obj) = vers.last() {
+                        xml.push_str(&format!(
+                            "<Contents><Key>{k}</Key><LastModified>2026-12-13T00:00:00Z</LastModified><ETag>\"{}\"</ETag><Size>{}</Size></Contents>",
+                            obj.etag,
+                            obj.bytes.len()
+                        ));
+                    }
+                }
+            }
+            xml.push_str("</ListBucketResult>");
+            return (200, base_hdrs, xml.into_bytes());
+        }
+    }
+
+    match method {
+        "PUT" => {
+            if !store.buckets.contains(&bucket) {
+                store.buckets.push(bucket.clone());
+            }
+            if let Some(copy_src) = headers.get("x-amz-copy-source") {
+                let clean_src = percent_decode(copy_src.trim_start_matches('/'));
+                let (sb, sk) = clean_src.split_once('/').unwrap_or(("", ""));
+                let Some(src_obj) = store.latest_obj(sb, sk).cloned() else {
+                    return (404, base_hdrs, Vec::new());
+                };
+                store.next_ver += 1;
+                let vid = format!("v{}", store.next_ver);
+                let mut user_meta = if headers
+                    .get("x-amz-metadata-directive")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("REPLACE"))
+                {
+                    BTreeMap::new()
+                } else {
+                    src_obj.user_meta.clone()
+                };
+                for (k, v) in headers {
+                    if k.starts_with("x-amz-meta-")
+                        && k != "x-amz-meta-s3n-bind"
+                        && k != "x-amz-meta-standalone"
+                    {
+                        user_meta.insert(k.clone(), v.clone());
+                    }
+                }
+                let standalone = headers
+                    .get("x-amz-meta-standalone")
+                    .is_some_and(|v| v == "true")
+                    || headers
+                        .get("x-s3nomi-standalone")
+                        .is_some_and(|v| v == "true");
+                let s3n_bind = headers.get("x-amz-meta-s3n-bind").cloned();
+                let new_obj = StoredObj {
+                    bytes: src_obj.bytes,
+                    etag: src_obj.etag.clone(),
+                    datamap: src_obj.datamap.clone(),
+                    batch_offset: src_obj.batch_offset,
+                    file_length: src_obj.file_length,
+                    standalone,
+                    s3n_bind: s3n_bind.clone(),
+                    user_meta,
+                    version_id: vid,
+                };
+                store
+                    .objects
+                    .entry((bucket, key))
+                    .or_default()
+                    .push(new_obj);
+                if let Some(b) = s3n_bind {
+                    base_hdrs.push(("x-amz-meta-s3n-bind".into(), b));
+                }
+                base_hdrs.push(("x-amz-meta-standalone".into(), standalone.to_string()));
+                base_hdrs.push(("ETag".into(), format!("\"{}\"", src_obj.etag)));
+                let xml = format!(
+                    "<CopyObjectResult><ETag>\"{}\"</ETag></CopyObjectResult>",
+                    src_obj.etag
+                );
+                return (200, base_hdrs, xml.into_bytes());
+            }
+
+            let standalone = headers
+                .get("x-s3nomi-standalone")
+                .is_some_and(|v| v == "true");
+            let is_sync = headers.get("x-s3nomi-sync").is_some_and(|v| v == "true") || standalone;
+            let etag = hex::encode(blake3::hash(body).as_bytes());
+            let datamap = if is_sync {
+                let total = body.len() as u64;
+                let c0 = total / 3;
+                let c1 = total / 3;
+                let c2 = total - c0 - c1;
+                let h0 = hex::encode(blake3::hash(b"c0").as_bytes());
+                let h1 = hex::encode(blake3::hash(b"c1").as_bytes());
+                let h2 = hex::encode(blake3::hash(b"c2").as_bytes());
+                format!(
+                    "autonomi://{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{h0}\",\"src_hash\":\"{etag}\",\"src_size\":{c0}}},{{\"index\":1,\"dst_hash\":\"{h1}\",\"src_hash\":\"{etag}\",\"src_size\":{c1}}},{{\"index\":2,\"dst_hash\":\"{h2}\",\"src_hash\":\"{etag}\",\"src_size\":{c2}}}],\"child\":null}}"
+                )
+            } else {
+                "spooled".to_string()
+            };
+            let s3n_bind = headers.get("x-amz-meta-s3n-bind").cloned();
+            store.next_ver += 1;
+            let vid = format!("v{}", store.next_ver);
+            let mut user_meta = BTreeMap::new();
+            for (k, v) in headers {
+                if k.starts_with("x-amz-meta-")
+                    && k != "x-amz-meta-s3n-bind"
+                    && k != "x-amz-meta-standalone"
+                {
+                    user_meta.insert(k.clone(), v.clone());
+                }
+            }
+            let obj = StoredObj {
+                bytes: body.to_vec(),
+                etag: etag.clone(),
+                datamap: datamap.clone(),
+                batch_offset: 0,
+                file_length: body.len() as u64,
+                standalone,
+                s3n_bind: s3n_bind.clone(),
+                user_meta,
+                version_id: vid,
+            };
+            store.objects.entry((bucket, key)).or_default().push(obj);
+            base_hdrs.push(("ETag".into(), format!("\"{etag}\"")));
+            base_hdrs.push(("x-amz-meta-batch-offset".into(), "0".into()));
+            base_hdrs.push(("x-amz-meta-file-length".into(), body.len().to_string()));
+            base_hdrs.push(("x-amz-meta-standalone".into(), standalone.to_string()));
+            if is_sync {
+                base_hdrs.push(("x-amz-meta-datamap".into(), datamap));
+            }
+            if let Some(b) = s3n_bind {
+                base_hdrs.push(("x-amz-meta-s3n-bind".into(), b));
+            }
+            (200, base_hdrs, Vec::new())
+        }
+        "HEAD" => {
+            let Some(obj) = store.latest_obj(&bucket, &key).cloned() else {
+                return (404, base_hdrs, Vec::new());
+            };
+            base_hdrs.push(("ETag".into(), format!("\"{}\"", obj.etag)));
+            base_hdrs.push(("Content-Length".into(), obj.bytes.len().to_string()));
+            base_hdrs.push(("x-amz-meta-batch-offset".into(), obj.batch_offset.to_string()));
+            base_hdrs.push(("x-amz-meta-file-length".into(), obj.file_length.to_string()));
+            base_hdrs.push(("x-amz-meta-standalone".into(), obj.standalone.to_string()));
+            if obj.datamap != "spooled" {
+                base_hdrs.push(("x-amz-meta-datamap".into(), obj.datamap));
+            }
+            if let Some(b) = obj.s3n_bind {
+                base_hdrs.push(("x-amz-meta-s3n-bind".into(), b));
+            }
+            for (k, v) in obj.user_meta {
+                base_hdrs.push((k, v));
+            }
+            (200, base_hdrs, Vec::new())
+        }
+        "GET" => {
+            let Some(obj) = store.latest_obj(&bucket, &key).cloned() else {
+                return (404, base_hdrs, Vec::new());
+            };
+            if let Some(range_val) = headers.get("range") {
+                if let Some(spec) = range_val.strip_prefix("bytes=") {
+                    if let Some((s, e)) = spec.split_once('-') {
+                        let start = s.parse::<usize>().unwrap_or(0);
+                        if start >= obj.bytes.len() {
+                            return (416, base_hdrs, Vec::new());
+                        }
+                        let end = e
+                            .parse::<usize>()
+                            .unwrap_or(obj.bytes.len() - 1)
+                            .min(obj.bytes.len() - 1);
+                        base_hdrs.push(("ETag".into(), format!("\"{}\"", obj.etag)));
+                        base_hdrs.push((
+                            "Content-Range".into(),
+                            format!("bytes {start}-{end}/{}", obj.bytes.len()),
+                        ));
+                        if let Some(b) = obj.s3n_bind {
+                            base_hdrs.push(("x-amz-meta-s3n-bind".into(), b));
+                        }
+                        return (206, base_hdrs, obj.bytes[start..=end].to_vec());
+                    }
+                }
+            }
+            if !rust_lib_s3nomi_app::s3_utils::is_reserved_vault_sentinel_key(&key) {
+                store.full_get_count += 1;
+            }
+            base_hdrs.push(("ETag".into(), format!("\"{}\"", obj.etag)));
+            base_hdrs.push(("x-amz-meta-batch-offset".into(), obj.batch_offset.to_string()));
+            base_hdrs.push(("x-amz-meta-file-length".into(), obj.file_length.to_string()));
+            base_hdrs.push(("x-amz-meta-standalone".into(), obj.standalone.to_string()));
+            if let Some(b) = obj.s3n_bind {
+                base_hdrs.push(("x-amz-meta-s3n-bind".into(), b));
+            }
+            (200, base_hdrs, obj.bytes)
+        }
+        "DELETE" => {
+            if let Some(vid) = query_param(query, "versionId") {
+                if let Some(vers) = store.objects.get_mut(&(bucket.clone(), key.clone())) {
+                    vers.retain(|v| v.version_id != vid);
+                    if vers.is_empty() {
+                        store.objects.remove(&(bucket, key));
+                    }
+                }
+            } else {
+                store.objects.remove(&(bucket, key));
+            }
+            (204, base_hdrs, Vec::new())
+        }
+        _ => (405, base_hdrs, Vec::new()),
+    }
+}
+
+fn make_test_root_keys() -> (
+    ReleaseRootPubkey,
+    Zeroizing<[u8; 32]>,
+    Zeroizing<[u8; ML_DSA_65_PRIVKEY_LEN]>,
+) {
+    let mut ed_seed = Zeroizing::new([0u8; 32]);
+    aws_lc_rs::rand::fill(&mut ed_seed[..]).expect("rand");
+    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..]).expect("ed pair");
+    let mut ed_pk = [0u8; 32];
+    ed_pk.copy_from_slice(ed_pair.public_key().as_ref());
+    let (ml_pk_obj, ml_sk_obj) = ml_dsa_65::KG::try_keygen().expect("mldsa");
+    let root = ReleaseRootPubkey {
+        ed25519_pubkey: ed_pk,
+        ml_dsa_65_pubkey: ml_pk_obj.into_bytes(),
+    };
+    (root, ed_seed, Zeroizing::new(ml_sk_obj.into_bytes()))
+}
+
+#[test]
+fn test_in_process_audit_web_with_p2p_pointer_witness() {
+    let tmp = TempDirGuard::new("audit_p2p");
+    let index_bytes = b"<!doctype html><html><title>S3nomi</title></html>".to_vec();
+    let digest_entry = |bytes: &[u8]| ReleaseAssetDigest {
+        size: bytes.len() as u64,
+        sha256: hex::encode(Sha256::digest(bytes)),
+        blake3: hex::encode(blake3::hash(bytes).as_bytes()),
+    };
+
+    let (root2, ed_seed2, ml_sk2) = make_test_root_keys();
+    let now_u = (now_unix_millis().max(0) as u64) / 1_000;
+    let mut wa = BTreeMap::new();
+    wa.insert("index.html".to_string(), digest_entry(&index_bytes));
+    let mut targets2 = BTreeMap::new();
+    targets2.insert(
+        "linux-x86_64".to_string(),
+        ReleaseTargetEntry {
+            filename: "s3nomi.tar.gz".into(),
+            sha256: hex::encode(Sha256::digest(b"pkg")),
+            blake3: hex::encode(blake3::hash(b"pkg").as_bytes()),
+            size: 3,
+            inner_binary_rel_path: None,
+            inner_binary_blake3: None,
+        },
+    );
+    let unsigned2 = UnsignedReleaseManifestV1 {
+        schema: RELEASE_MANIFEST_SCHEMA_V1.to_string(),
+        version: "0.3.0".to_string(),
+        monotonic_seq: 10,
+        min_allowed_seq: 1,
+        issued_at_unix: now_u,
+        expires_at_unix: now_u + 86_400,
+        targets: targets2,
+        web_assets: Some(wa),
+    };
+    let (_signed2, raw_m2, b3_2) =
+        sign_release_manifest_v1(unsigned2, &ed_seed2, &ml_sk2).expect("sign");
+    let ptr_bytes =
+        mint_autonomi_release_pointer_witness(&ml_sk2, &root2.ml_dsa_65_pubkey, 10, b3_2)
+            .expect("witness");
+    let ptr = ant_protocol::pointer::Pointer::from_bytes(&ptr_bytes).expect("parse ptr");
+    let m2_path = tmp.path().join("m2.json");
+    std::fs::write(&m2_path, &raw_m2).expect("write m2");
+
+    let mut store = MockStore::default();
+    store.static_routes.insert(
+        "/web-assets-manifest.json".to_string(),
+        (
+            200,
+            "application/json".to_string(),
+            serde_json::json!({
+                "schema": "s3nomi-web-assets-v1",
+                "assets": { "index.html": digest_entry(&index_bytes) }
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+    );
+    store.static_routes.insert(
+        "/index.html".to_string(),
+        (200, "text/html".to_string(), index_bytes),
+    );
+    let srv = MockServer::start(store);
+
+    let audit_p2p = audit_web_with_root(
+        &srv.url(),
+        &m2_path.display().to_string(),
+        &root2,
+        0,
+        now_u,
+        false,
+        true,
+        false,
+        |_| UpdateWitnessFetchResult::Pointer(ptr),
+    )
+    .expect("audit with pointer");
+    assert!(audit_p2p.passed);
+    assert_eq!(audit_p2p.witness_disposition, "verified_p2p");
+}
+
+#[test]
+fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_sync_and_scrub() {
+    let tmp = TempDirGuard::new("vault_lifecycle");
+    let state_dir = tmp.path().join("state");
+    let sync_src = tmp.path().join("sync_src");
+    let sync_dst = tmp.path().join("sync_dst");
+    std::fs::create_dir_all(&sync_src).expect("mkdir sync_src");
+
+    // Verbatim passphrase with intentional leading & trailing spaces via --passphrase-file
+    let passphrase_file = tmp.path().join("pass.txt");
+    std::fs::write(&passphrase_file, "  Vault Passphrase With Spaces  \n").expect("write pass");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&passphrase_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod pass");
+    }
+
+    let mut store = MockStore::default();
+    store.buckets.push("vault-cli".to_string());
+    store.deactivation_reason = Some("lapsed_natural_expiry".to_string());
+    store.notices.push(AccountNoticeItem {
+        notice_id: "notice-001".to_string(),
+        created_at_ms: 1_700_000_000_000,
+        kind: "dmca_takedown".to_string(),
+        share_id: Some("sh_test123".to_string()),
+        bucket: Some("vault-cli".to_string()),
+        reason_code: Some("bad\x1b[2J\u{202e}reason".to_string()),
+        restore_eligible_after_ms: None,
+        acknowledged: false,
+    });
+    let srv = MockServer::start(store);
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.passphrase_file = Some(passphrase_file.clone());
+    let mut env_secret = Zeroizing::new("CLI_TEST_SK".to_string());
+    let cred_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &cred_file,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-cli",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": &*env_secret,
+            "passphrase": "  Vault Passphrase With Spaces  "
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod creds");
+    }
+    env_secret.clear();
+    args.credentials_file = Some(cred_file);
+
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    // 1. Put standalone file
+    let local_file = tmp.path().join("hello.txt");
+    let plaintext = b"Zero-knowledge CLI payload 39.1!";
+    std::fs::write(&local_file, plaintext).expect("write hello.txt");
+
+    crate::vault_cmds::cmd_put(
+        &args,
+        &local_file,
+        "s3://vault-cli/docs/hello.txt",
+        crate::vault_cmds::PutOptions {
+            standalone: true,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("cmd_put standalone");
+
+    {
+        let st = srv.store.lock().expect("lock");
+        let obj = st.latest_obj("vault-cli", "docs/hello.txt").expect("stored obj");
+        assert!(obj.standalone);
+        assert!(obj.s3n_bind.is_some());
+        assert!(obj.bytes.starts_with(b"S3N\x03"));
+    }
+
+    // 2. Server-side CopyObject recomputes s3n-bind with zero full payload GET
+    let gets_before_cp = srv.store.lock().expect("lock").full_get_count;
+    crate::vault_cmds::cmd_cp(
+        &args,
+        "s3://vault-cli/docs/hello.txt",
+        "s3://vault-cli/archive/copied.txt",
+        &state,
+    )
+    .expect("cmd_cp");
+    {
+        let st = srv.store.lock().expect("lock");
+        assert_eq!(
+            st.full_get_count, gets_before_cp,
+            "cp must never download full user object payload"
+        );
+        assert!(
+            st.requests.iter().any(|(m, p, _, hdrs)| {
+                m == "GET"
+                    && p == "/vault-cli/docs/hello.txt"
+                    && hdrs.get("range").is_some_and(|r| r == "bytes=0-31")
+            }),
+            "cp must read only Range: bytes=0-31 from source object"
+        );
+        let src_bind = st
+            .latest_obj("vault-cli", "docs/hello.txt")
+            .and_then(|o| o.s3n_bind.clone());
+        let dst_obj = st
+            .latest_obj("vault-cli", "archive/copied.txt")
+            .expect("copied obj");
+        assert!(dst_obj.standalone);
+        assert_ne!(dst_obj.s3n_bind, src_bind);
+    }
+
+    // 3. Get decrypted (force gateway https) + raw ciphertext
+    let out_plain = tmp.path().join("downloaded.txt");
+    crate::vault_cmds::cmd_get(
+        &args,
+        "s3://vault-cli/archive/copied.txt",
+        &out_plain,
+        false,
+        true,
+        false,
+        &state,
+    )
+    .expect("cmd_get decrypted");
+    assert_eq!(std::fs::read(&out_plain).expect("read plain"), plaintext);
+
+    let out_raw = tmp.path().join("downloaded.raw");
+    crate::vault_cmds::cmd_get(
+        &args,
+        "s3://vault-cli/archive/copied.txt",
+        &out_raw,
+        true,
+        true,
+        false,
+        &state,
+    )
+    .expect("cmd_get raw");
+    assert!(std::fs::read(&out_raw).expect("read raw").starts_with(b"S3N\x03"));
+
+    // 4. ls + ls --versions
+    crate::vault_cmds::cmd_ls(&args, Some("s3://vault-cli/"), false).expect("cmd_ls");
+    crate::vault_cmds::cmd_ls(&args, Some("s3://vault-cli/"), true).expect("cmd_ls versions");
+
+    // 5. Versioning get & set
+    crate::vault_cmds::cmd_versioning(
+        &args,
+        &VersioningCommands::Set {
+            mode: VersioningArg::StrictS3,
+            target: Some("s3://vault-cli".to_string()),
+        },
+    )
+    .expect("versioning set");
+    crate::vault_cmds::cmd_versioning(
+        &args,
+        &VersioningCommands::Get {
+            target: Some("s3://vault-cli".to_string()),
+        },
+    )
+    .expect("versioning get");
+    assert_eq!(
+        *srv.store
+            .lock()
+            .expect("lock")
+            .versioning
+            .get("vault-cli")
+            .expect("versioning"),
+        BucketVersioningMode::StrictS3
+    );
+
+    // 6. Notices list + ack
+    crate::vault_cmds::cmd_notices(&args, Some("notice-001")).expect("notices ack");
+    assert!(srv.store.lock().expect("lock").notices[0].acknowledged);
+
+    // 7. Status
+    crate::vault_cmds::cmd_status(&args, Some("s3://vault-cli"), &state).expect("cmd_status");
+
+    // 8. Share create / ls / revoke (verifying zero presigned URLs & AdminDisabled visibility)
+    crate::share_cmds::cmd_share(
+        &args,
+        &ShareCommands::Create {
+            target: "s3://vault-cli/archive/copied.txt".to_string(),
+            ttl: Some("24h".to_string()),
+            max_opens: Some(3),
+            include_filename: true,
+            raw_ciphertext: false,
+            reupload_standalone: false,
+            web_origin: None,
+        },
+        &state,
+    )
+    .expect("share create");
+    let created_sid = srv
+        .store
+        .lock()
+        .expect("lock")
+        .shares
+        .keys()
+        .next()
+        .cloned()
+        .expect("created share");
+    srv.store
+        .lock()
+        .expect("lock")
+        .shares
+        .get_mut(&created_sid)
+        .expect("share")
+        .admin_disabled = true;
+    crate::share_cmds::cmd_share(
+        &args,
+        &ShareCommands::Ls {
+            target: Some("s3://vault-cli".to_string()),
+        },
+        &state,
+    )
+    .expect("share ls");
+    crate::share_cmds::cmd_share(
+        &args,
+        &ShareCommands::Revoke {
+            share_id: created_sid.clone(),
+        },
+        &state,
+    )
+    .expect("share revoke");
+    assert!(srv.store.lock().expect("lock").shares.is_empty());
+
+    // 9. Manifest export (sealed S3N\x03) WITH `--tenant` omitted (resolves x-s3nomi-tenant-id via ListBuckets) + offline recovery list
+    let mut args_no_tenant = args.clone();
+    args_no_tenant.tenant = None;
+    let manifest_path = tmp.path().join("vault.s3nomi-manifest.v3");
+    crate::vault_cmds::cmd_manifest(
+        &args_no_tenant,
+        &ManifestCommands::Export {
+            target: Some("s3://vault-cli".to_string()),
+            output: manifest_path.clone(),
+            plain_ndjson: false,
+            overwrite: false,
+        },
+    )
+    .expect("manifest export without --tenant must resolve gateway tenant_id");
+    crate::vault_cmds::cmd_manifest(
+        &args,
+        &ManifestCommands::Recover {
+            manifest: manifest_path,
+            bucket: Some("vault-cli".to_string()),
+            tenant: Some("cli-test-tenant".to_string()),
+            raw_ciphertext: false,
+            list: true,
+            key: None,
+            output: None,
+            overwrite: false,
+        },
+    )
+    .expect("manifest recover list");
+
+    // 10. Sync upload -> skip -> download (including prefix without trailing slash + --overwrite refusal on modified local file) -> symlink rejection
+    std::fs::write(sync_src.join("one.txt"), b"sync payload 1").expect("write one");
+    std::fs::create_dir_all(sync_src.join("nested")).expect("mkdir nested");
+    std::fs::write(sync_src.join("nested/two.txt"), b"sync payload 2").expect("write two");
+
+    crate::vault_cmds::cmd_sync(
+        &args,
+        &sync_src.display().to_string(),
+        "s3://vault-cli/synced",
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("sync upload without trailing slash");
+    assert!(
+        srv.store
+            .lock()
+            .expect("lock")
+            .latest_obj("vault-cli", "synced/one.txt")
+            .is_some(),
+        "non-trailing-slash sync prefix must upload under synced/one.txt"
+    );
+    crate::vault_cmds::cmd_sync(
+        &args,
+        "s3://vault-cli/synced",
+        &sync_dst.display().to_string(),
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("sync download without trailing slash");
+
+    // Modify local file so length differs: `overwrite = false` must refuse to clobber, `overwrite = true` replaces.
+    std::fs::write(sync_dst.join("one.txt"), b"locally modified longer payload").expect("modify local");
+    let no_overwrite_err = crate::vault_cmds::cmd_sync(
+        &args,
+        "s3://vault-cli/synced",
+        &sync_dst.display().to_string(),
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect_err("sync download without --overwrite must refuse clobbering modified local file");
+    assert_eq!(
+        no_overwrite_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::AlreadyExists
+    );
+    crate::vault_cmds::cmd_sync(
+        &args,
+        "s3://vault-cli/synced",
+        &sync_dst.display().to_string(),
+        false,
+        false,
+        true,
+        &state,
+    )
+    .expect("sync download with --overwrite");
+    assert_eq!(
+        std::fs::read(sync_dst.join("one.txt")).expect("read synced one"),
+        b"sync payload 1"
+    );
+    assert_eq!(
+        std::fs::read(sync_dst.join("nested/two.txt")).expect("read synced two"),
+        b"sync payload 2"
+    );
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc/passwd", sync_src.join("evil_link"))
+            .expect("create symlink");
+        let symlink_err = crate::vault_cmds::cmd_sync(
+            &args,
+            &sync_src.display().to_string(),
+            "s3://vault-cli/synced/",
+            false,
+            false,
+            false,
+            &state,
+        )
+        .expect_err("sync must reject symlinks");
+        assert!(symlink_err.message.to_ascii_lowercase().contains("symlink"));
+    }
+
+    // 11. rm (--version-id and --recursive)
+    let vid = srv
+        .store
+        .lock()
+        .expect("lock")
+        .latest_obj("vault-cli", "docs/hello.txt")
+        .expect("obj")
+        .version_id
+        .clone();
+    crate::vault_cmds::cmd_rm(
+        &args,
+        "s3://vault-cli/docs/hello.txt",
+        false,
+        Some(&vid),
+        &state,
+    )
+    .expect("rm versionId");
+    assert!(srv
+        .store
+        .lock()
+        .expect("lock")
+        .latest_obj("vault-cli", "docs/hello.txt")
+        .is_none());
+    crate::vault_cmds::cmd_rm(&args, "s3://vault-cli/synced/", true, None, &state)
+        .expect("rm recursive");
+    assert!(srv
+        .store
+        .lock()
+        .expect("lock")
+        .latest_obj("vault-cli", "synced/one.txt")
+        .is_none());
+
+    // Single-object `rm` and `rm --version-id` must refuse deleting reserved vault sentinels!
+    for sentinel in [".s3nomi-vault-canary.v3", ".s3nomi-vault-epoch.v3"] {
+        let target_uri = format!("s3://vault-cli/{sentinel}");
+        assert!(
+            crate::vault_cmds::cmd_rm(&args, &target_uri, false, None, &state).is_err(),
+            "single rm must reject reserved sentinel {sentinel}"
+        );
+        assert!(
+            crate::vault_cmds::cmd_rm(&args, &target_uri, false, Some("v1"), &state).is_err(),
+            "rm --version-id must reject reserved sentinel {sentinel}"
+        );
+    }
+
+    // 12. Sanitizer strips ANSI/C1/Bidi injection sequences & redacts proxy/URL userinfo + capsule keys in diagnostics
+    let scrubbed = crate::output::scrub("evil\x1b[31m\u{202e}name\r\nline2");
+    assert!(!scrubbed.contains('\x1b'));
+    assert!(!scrubbed.contains('\u{202e}'));
+    assert!(!scrubbed.contains('\r'));
+    assert!(!scrubbed.contains('\n'));
+
+    let diag_proxy =
+        crate::output::scrub_diagnostic_inline("socks5h://proxyuser:TopSecretPass123@127.0.0.1:9050");
+    assert!(
+        !diag_proxy.contains("TopSecretPass123"),
+        "proxy password must be redacted in diagnostics: {diag_proxy}"
+    );
+    let diag_err = crate::output::scrub_error(
+        "failed opening https://app.s3nomi.net/s/sh_1234567890abcdef#SecretCapsuleKey123456789012345678901234567 and http://u:MySecretPw@proxy:8080",
+    );
+    assert!(!diag_err.contains("SecretCapsuleKey123456789012345678901234567"));
+    assert!(!diag_err.contains("MySecretPw"));
+}
+
+#[test]
+fn test_proxy_override_opsec_warning_and_parsers() {
+    // URI, TTL, and newline stripping helpers
+    assert_eq!(
+        parse_s3_target("s3://my-bucket/dir/file.bin", None).expect("uri"),
+        ("my-bucket".to_string(), "dir/file.bin".to_string())
+    );
+    assert_eq!(
+        parse_s3_target("file.bin", Some("fallback-b")).expect("default bucket"),
+        ("fallback-b".to_string(), "file.bin".to_string())
+    );
+    assert_eq!(
+        parse_s3_bucket_or_prefix(Some("s3://b/sub"), None).expect("prefix"),
+        ("b".to_string(), "sub".to_string())
+    );
+    assert_eq!(
+        parse_s3_bucket_only(Some("s3://b/"), None).expect("bucket only"),
+        "b".to_string()
+    );
+    assert_eq!(parse_ttl_secs("24h").expect("24h"), 86_400);
+    assert_eq!(parse_ttl_secs("7d").expect("7d"), 7 * 86_400);
+    assert_eq!(parse_ttl_secs("3600s").expect("3600s"), 3600);
+
+    // Never trim intentional whitespace on passphrases
+    let mut p = String::from("  keep spaces  \r\n");
+    strip_single_trailing_newline(&mut p);
+    assert_eq!(p, "  keep spaces  ");
+
+    // Proxy validation & global override
+    assert!(validate_explicit_proxy_url("socks5h://127.0.0.1:9050").is_ok());
+    assert!(validate_explicit_proxy_url("ftp://127.0.0.1:21").is_err());
+    assert!(validate_explicit_proxy_url("http://").is_err());
+
+    let tmp = TempDirGuard::new("proxy");
+    let mut args = test_global_args("https://s3.s3nomi.net", tmp.path());
+    args.proxy = Some("socks5h://127.0.0.1:9050".to_string());
+    configure_global_transport(&args).expect("configure proxy");
+    assert_eq!(
+        explicit_proxy_url_global().as_deref(),
+        Some("socks5h://127.0.0.1:9050")
+    );
+    assert!(
+        privacy_proxy_read_global(),
+        "--proxy must suppress direct QUIC UDP by default"
+    );
+
+    // Even when `args.proxy` is `None` (e.g. configured via `S3NOMI_PROXY`), `cmd_open_share`
+    // must block direct QUIC UDP leak unless `--allow-direct-udp-with-proxy` is passed.
+    let mut env_proxy_args = test_global_args("https://s3.s3nomi.net", tmp.path());
+    env_proxy_args.proxy = None;
+    let udp_block_err = crate::share_cmds::cmd_open_share(
+        &env_proxy_args,
+        "https://app.s3nomi.net/s/sh_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        &tmp.path().join("blocked.bin"),
+        None,
+        false,
+    )
+    .expect_err("open-share must refuse UDP leak when global proxy/privacy_proxy_read is active");
+    assert_eq!(
+        udp_block_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::OutOfBandUdpBlocked
+    );
+
+    args.allow_direct_udp_with_proxy = true;
+    configure_global_transport(&args).expect("configure proxy allow udp");
+    assert!(!privacy_proxy_read_global());
+
+    set_explicit_proxy_url_global_with_loopback(Some("http://127.0.0.1:9999"), true)
+        .expect("loopback flag");
+    set_explicit_proxy_url_global(None).expect("clear proxy");
+    assert_eq!(explicit_proxy_url_global(), None);
+}

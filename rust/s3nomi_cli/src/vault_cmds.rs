@@ -1,0 +1,1508 @@
+use crate::auth::{
+    ensure_safe_non_symlink_dir, format_versioning_mode, parse_s3_bucket_only,
+    parse_s3_bucket_or_prefix, parse_s3_target, CliStateStore, ResolvedCliConfig,
+};
+use crate::cli::{GlobalArgs, ManifestCommands, VersioningCommands};
+use crate::output::{emit_advisories_from_client, print_json, scrub, three_word_fingerprint};
+use rust_lib_s3nomi_app::api::client::{
+    CommitVerificationDisposition, RecoveryManifestExportFormat, S3nomiSession,
+};
+use rust_lib_s3nomi_app::crypto_v3::{
+    verify_object_path_bind_tag_ct, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN,
+    MAX_STREAM_UPLOAD_BYTES, STREAM_CHUNK_PLAIN_LEN,
+};
+use rust_lib_s3nomi_app::errors::{S3nomiError, S3nomiErrorCode};
+use rust_lib_s3nomi_app::fs_security::{
+    contains_unsafe_path_control_or_bidi, open_verified_regular_file_read,
+    validate_windows_normal_component,
+};
+use rust_lib_s3nomi_app::s3_client::{
+    delete_object_with_version, ManifestEntry, ManifestQueryOptions, S3HttpClient,
+};
+use rust_lib_s3nomi_app::s3_utils::{
+    is_committed_datamap, is_reserved_vault_sentinel_key, normalize_bucket_name,
+    normalize_object_key, sanitize_bridge_download_filename, set_privacy_proxy_read_global,
+    validate_object_key,
+};
+use rust_lib_s3nomi_app::transfer_engine::vault_epoch::{
+    persisted_bucket_vault_epoch_clock, verify_object_s3n_bind_header, ObjectBindCheckContext,
+};
+use rust_lib_s3nomi_app::updater::RELEASE_ROOT_PUBKEY;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+/// Standalone shareable uploads must stay under 18 MiB (`35.3` / `39.1`).
+pub const MAX_STANDALONE_SHARE_PLAINTEXT_BYTES: u64 = 18 * 1024 * 1024;
+/// 64 MiB rescue grace reserved on gateway during `LapsedNaturalExpiry` (`38.2`).
+const LAPSED_MANIFEST_RESCUE_RESERVE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Serialize)]
+struct PutOutput {
+    bucket: String,
+    key: String,
+    size_bytes: u64,
+    file_length: u64,
+    data_map: String,
+    is_standalone: bool,
+    commit_verification: String,
+}
+
+#[derive(Serialize)]
+struct GetOutput {
+    bucket: String,
+    key: String,
+    saved_path: String,
+    raw_ciphertext: bool,
+    force_gateway_https: bool,
+}
+
+#[derive(Serialize)]
+struct LsEntryOutput {
+    key: String,
+    size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_latest: Option<bool>,
+    data_map: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    standalone: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    s3n_bind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct LsOutput {
+    bucket: String,
+    prefix: String,
+    versions: bool,
+    objects: Vec<LsEntryOutput>,
+}
+
+#[derive(Serialize)]
+struct CpOutput {
+    src_bucket: String,
+    src_key: String,
+    dst_bucket: String,
+    dst_key: String,
+    etag: String,
+    data_map: String,
+    is_standalone: bool,
+    s3n_bind: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RmOutput {
+    bucket: String,
+    target: String,
+    recursive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_id: Option<String>,
+    deleted_count: usize,
+}
+
+#[derive(Serialize)]
+struct SyncOutput {
+    direction: String,
+    bucket: String,
+    prefix: String,
+    local_dir: String,
+    uploaded: usize,
+    downloaded: usize,
+    skipped: usize,
+    deleted: usize,
+}
+
+#[derive(Serialize)]
+struct VersioningOutput {
+    bucket: String,
+    mode: String,
+}
+
+#[derive(Serialize)]
+struct ManifestExportOutput {
+    bucket: String,
+    saved_path: String,
+    exported_entries: u64,
+    skipped_uncommitted_entries: u64,
+    archive_bytes_written: u64,
+    sealed_v3: bool,
+}
+
+#[derive(Serialize)]
+struct ManifestRecoverItemOutput {
+    key: String,
+    size_bytes: u64,
+    data_map: String,
+    is_standalone: bool,
+    s3n_bind: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ManifestRecoverOutput {
+    bucket: String,
+    archive_format: String,
+    object_count: u64,
+    skipped_uncommitted_count: u64,
+    raw_ciphertext_only: bool,
+    objects: Vec<ManifestRecoverItemOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    downloaded_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_path: Option<String>,
+}
+
+#[derive(Serialize)]
+struct StatusOutput {
+    endpoint: String,
+    tenant: String,
+    bucket: String,
+    connected: bool,
+    message: String,
+    vault_epoch_clock: u64,
+    vault_canary_active: bool,
+    used_bytes: u64,
+    quota_bytes: u64,
+    used_display: String,
+    quota_display: String,
+    monthly_used_bytes: u64,
+    monthly_quota_bytes: u64,
+    monthly_used_display: String,
+    monthly_quota_display: String,
+    pending_uploads: u64,
+    spool_used_bytes: Option<u64>,
+    spool_max_bytes: Option<u64>,
+    manifest_rescue_reserve_bytes: u64,
+    deactivation_reason: Option<String>,
+    lapsed_natural_expiry: bool,
+    pending_notices: u32,
+    binary_fingerprint: String,
+    vault_fingerprint: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NoticesOutput {
+    acknowledged_id: Option<String>,
+    notices: Vec<rust_lib_s3nomi_app::api::client::AccountNoticeItem>,
+}
+
+fn commit_disposition_label(disp: Option<CommitVerificationDisposition>) -> &'static str {
+    match disp {
+        None => "none",
+        Some(CommitVerificationDisposition::SpooledPendingCommit) => "spooled_pending_commit",
+        Some(CommitVerificationDisposition::CommittedVerifiedP2p) => "committed_verified_p2p",
+        Some(CommitVerificationDisposition::CommittedUnverifiedNoUdp) => {
+            "committed_unverified_no_udp"
+        }
+        Some(CommitVerificationDisposition::CommittedSkippedPrivacyProxy) => {
+            "committed_skipped_privacy_proxy"
+        }
+    }
+}
+
+pub fn expected_v3_wire_len_for_plaintext(plaintext_len: u64) -> u64 {
+    let chunk_plain = STREAM_CHUNK_PLAIN_LEN as u64;
+    let chunks = if plaintext_len == 0 {
+        1
+    } else {
+        plaintext_len.div_ceil(chunk_plain)
+    };
+    (ENVELOPE_HEADER_LEN as u64) + plaintext_len + chunks * (ENVELOPE_TAG_LEN as u64)
+}
+
+pub fn expected_v3_plaintext_len_for_wire(wire_len: u64) -> Option<u64> {
+    let min_wire = (ENVELOPE_HEADER_LEN + ENVELOPE_TAG_LEN) as u64;
+    if wire_len < min_wire {
+        return None;
+    }
+    let body = wire_len - (ENVELOPE_HEADER_LEN as u64);
+    let full_frame = (STREAM_CHUNK_PLAIN_LEN + ENVELOPE_TAG_LEN) as u64;
+    let chunks = if body <= full_frame {
+        1
+    } else {
+        let rem = body % full_frame;
+        if rem != 0 && rem <= ENVELOPE_TAG_LEN as u64 {
+            return None;
+        }
+        body.div_ceil(full_frame)
+    };
+    body.checked_sub(chunks * (ENVELOPE_TAG_LEN as u64))
+}
+
+fn connect_authenticated_vault_session(
+    args: &GlobalArgs,
+    bucket: &str,
+    state: &CliStateStore,
+) -> Result<(S3nomiSession, S3HttpClient, String), S3nomiError> {
+    let mut cfg = ResolvedCliConfig::resolve(args, true, true)?;
+    let http_client = cfg.build_http_client()?;
+    let session = cfg.build_session(Some(bucket))?;
+    session.verify_and_connect()?;
+    session.verify_active_bucket_vault_epoch(Some(bucket.to_string()))?;
+    let tenant = session.get_config().tenant.clone();
+    state.save_vault_epoch()?;
+    Ok((session, http_client, tenant))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PutOptions {
+    pub standalone: bool,
+    pub sync: bool,
+    pub verify_on_commit: bool,
+    pub overwrite: bool,
+}
+
+pub fn cmd_put(
+    args: &GlobalArgs,
+    local_path: &Path,
+    target: &str,
+    opts: PutOptions,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    let PutOptions {
+        standalone,
+        sync,
+        verify_on_commit,
+        overwrite,
+    } = opts;
+    let local_str = local_path.to_str().ok_or_else(|| {
+        S3nomiError::filesystem_security("Local file path contains invalid UTF-8")
+    })?;
+    let (_file, plain_len) = open_verified_regular_file_read(local_str, MAX_STREAM_UPLOAD_BYTES)?;
+    if standalone && plain_len >= MAX_STANDALONE_SHARE_PLAINTEXT_BYTES {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Standalone shareable uploads must be strictly < 18 MiB ({MAX_STANDALONE_SHARE_PLAINTEXT_BYTES} bytes), got {plain_len} bytes"
+        )));
+    }
+
+    let mut cfg_probe = ResolvedCliConfig::resolve(args, true, true)?;
+    let default_bucket = cfg_probe.default_bucket.clone();
+    let effective_target = if target.trim_end().ends_with('/') {
+        let fname = local_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file.bin");
+        let clean_name = sanitize_bridge_download_filename(fname, "file.bin");
+        format!("{}{}", target.trim_end(), clean_name)
+    } else {
+        target.to_string()
+    };
+    let (bucket, key) = parse_s3_target(
+        &effective_target,
+        (!default_bucket.is_empty()).then_some(default_bucket.as_str()),
+    )?;
+    let http_client = cfg_probe.build_http_client()?;
+    let session = cfg_probe.build_session(Some(&bucket))?;
+    session.verify_and_connect()?;
+    session.verify_active_bucket_vault_epoch(Some(bucket.clone()))?;
+
+    if !overwrite {
+        match http_client.head_object(&bucket, &key) {
+            Ok(_) => {
+                return Err(S3nomiError::already_exists(format!(
+                    "Remote object 's3://{bucket}/{key}' already exists (pass --overwrite to replace)"
+                )));
+            }
+            Err(e) if e.code == S3nomiErrorCode::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+
+    let effective_sync = sync || standalone || verify_on_commit;
+    let meta = session.upload_file_from_path_with_options(
+        key.clone(),
+        local_str.to_string(),
+        effective_sync,
+        standalone,
+        Some(bucket.clone()),
+    )?;
+
+    // Persist any remote `.s3nomi-vault-epoch.v3` advancement immediately after upload succeeds
+    // so a subsequent `--verify-on-commit` failure never leaves local anti-rollback state stale.
+    let _ = session.advance_active_bucket_vault_epoch(Some(bucket.clone()));
+    state.save_vault_epoch()?;
+
+    let disp = session.latest_commit_verification_disposition();
+    if verify_on_commit
+        && (!is_committed_datamap(&meta.data_map)
+            || disp != Some(CommitVerificationDisposition::CommittedVerifiedP2p))
+    {
+        return Err(S3nomiError::out_of_band_p2p_failed(format!(
+            "--verify-on-commit failed: datamap='{}', commit verification disposition='{}' (expected committed autonomi:// datamap and committed_verified_p2p)",
+            scrub(&meta.data_map),
+            commit_disposition_label(disp)
+        )));
+    }
+    emit_advisories_from_client(&http_client);
+
+    let out = PutOutput {
+        bucket: bucket.clone(),
+        key: scrub(&meta.key),
+        size_bytes: meta.size_bytes,
+        file_length: meta.file_length,
+        data_map: scrub(&meta.data_map),
+        is_standalone: meta.is_standalone,
+        commit_verification: commit_disposition_label(disp).to_string(),
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        println!(
+            "PUT s3://{}/{} ({} bytes, standalone={}, datamap={}, verify={})",
+            scrub(&out.bucket),
+            out.key,
+            out.file_length,
+            out.is_standalone,
+            out.data_map,
+            out.commit_verification
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_get(
+    args: &GlobalArgs,
+    target: &str,
+    dest_path: &Path,
+    raw_ciphertext: bool,
+    force_gateway_https: bool,
+    overwrite: bool,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    let dest_str = dest_path.to_str().ok_or_else(|| {
+        S3nomiError::filesystem_security("Destination path contains invalid UTF-8")
+    })?;
+    let mut cfg = ResolvedCliConfig::resolve(args, true, !raw_ciphertext)?;
+    let default_bucket = cfg.default_bucket.clone();
+    let (bucket, key) = parse_s3_target(
+        target,
+        (!default_bucket.is_empty()).then_some(default_bucket.as_str()),
+    )?;
+    let http_client = cfg.build_http_client()?;
+    let session = cfg.build_session(Some(&bucket))?;
+
+    if force_gateway_https {
+        set_privacy_proxy_read_global(true);
+        session.set_privacy_proxy_read(true);
+    }
+
+    if raw_ciphertext && !session.has_vault_key() {
+        let _ = http_client.list_buckets_with_quota()?;
+        session.select_bucket(bucket.clone());
+        session.set_gateway_session_active(true);
+    } else {
+        session.verify_and_connect()?;
+        session.verify_active_bucket_vault_epoch(Some(bucket.clone()))?;
+        state.save_vault_epoch()?;
+    }
+
+    let saved = session.download_object_to_path_mode(
+        key.clone(),
+        dest_str.to_string(),
+        overwrite,
+        Some(bucket.clone()),
+        raw_ciphertext,
+    )?;
+    emit_advisories_from_client(&http_client);
+
+    let out = GetOutput {
+        bucket: bucket.clone(),
+        key: scrub(&key),
+        saved_path: scrub(&saved),
+        raw_ciphertext,
+        force_gateway_https,
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        println!(
+            "GET s3://{}/{} -> {} (raw_ciphertext={}, gateway_https={})",
+            scrub(&out.bucket),
+            out.key,
+            out.saved_path,
+            out.raw_ciphertext,
+            out.force_gateway_https
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_ls(
+    args: &GlobalArgs,
+    target: Option<&str>,
+    versions: bool,
+) -> Result<(), S3nomiError> {
+    let cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let default_bucket = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
+    let (bucket, prefix) = parse_s3_bucket_or_prefix(target, default_bucket)?;
+    let http_client = cfg.build_http_client()?;
+
+    let mut items = Vec::new();
+    if versions {
+        let opts = ManifestQueryOptions {
+            prefix: (!prefix.is_empty()).then_some(prefix.clone()),
+            versions: true,
+            page_limit: None,
+            max_items: None,
+        };
+        let entries: Vec<ManifestEntry> = http_client.fold_bucket_manifest_with_options(
+            &bucket,
+            &opts,
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )?;
+        for e in entries {
+            items.push(LsEntryOutput {
+                key: scrub(&e.key),
+                size_bytes: e.size.max(e.file_length),
+                version_id: e.version_id.as_deref().map(scrub),
+                is_latest: e.is_latest,
+                data_map: scrub(&e.datamap),
+                standalone: Some(e.standalone),
+                s3n_bind: e.s3n_bind.as_deref().map(scrub),
+                created_at: (!e.created_at.is_empty()).then(|| scrub(&e.created_at)),
+            });
+        }
+    } else {
+        let records = http_client.list_objects(&bucket, &prefix)?;
+        for r in records {
+            items.push(LsEntryOutput {
+                key: scrub(&r.key),
+                size_bytes: r.size_bytes.max(r.file_length),
+                version_id: None,
+                is_latest: None,
+                data_map: scrub(&r.data_map),
+                standalone: None,
+                s3n_bind: None,
+                created_at: None,
+            });
+        }
+    }
+
+    emit_advisories_from_client(&http_client);
+
+    if args.json {
+        let out = LsOutput {
+            bucket: scrub(&bucket),
+            prefix: scrub(&prefix),
+            versions,
+            objects: items,
+        };
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else if items.is_empty() {
+        println!(
+            "No objects in s3://{}/{}",
+            scrub(&bucket),
+            scrub(&prefix)
+        );
+    } else {
+        for item in &items {
+            if versions {
+                let vid = item.version_id.as_deref().unwrap_or("-");
+                let latest = match item.is_latest {
+                    Some(true) => "latest",
+                    Some(false) => "history",
+                    None => "-",
+                };
+                println!(
+                    "{:>12}  {:<20}  {:<7}  {}  {}",
+                    item.size_bytes, vid, latest, item.data_map, item.key
+                );
+            } else {
+                println!("{:>12}  {}  {}", item.size_bytes, item.data_map, item.key);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_cp(
+    args: &GlobalArgs,
+    src: &str,
+    dst: &str,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    let mut cfg = ResolvedCliConfig::resolve(args, true, true)?;
+    let default_bucket = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
+    let (src_bucket, src_key) = parse_s3_target(src, default_bucket)?;
+    let (dst_bucket, dst_key) = parse_s3_target(dst, default_bucket)?;
+    let http_client = cfg.build_http_client()?;
+    let session = cfg.build_session(Some(&src_bucket))?;
+    session.verify_and_connect()?;
+    session.verify_active_bucket_vault_epoch(Some(src_bucket.clone()))?;
+    if dst_bucket != src_bucket {
+        session.verify_bucket_vault(Some(dst_bucket.clone()), true)?;
+        session.verify_active_bucket_vault_epoch(Some(dst_bucket.clone()))?;
+    }
+
+    let derived_key = Zeroizing::new(session.derive_vault_key()?);
+    let res = http_client.copy_object(&src_bucket, &src_key, &dst_bucket, &dst_key, *derived_key)?;
+    let _ = session.advance_active_bucket_vault_epoch(Some(dst_bucket.clone()));
+    state.save_vault_epoch()?;
+    emit_advisories_from_client(&http_client);
+
+    let out = CpOutput {
+        src_bucket: scrub(&src_bucket),
+        src_key: scrub(&src_key),
+        dst_bucket: scrub(&dst_bucket),
+        dst_key: scrub(&res.key),
+        etag: scrub(&res.etag),
+        data_map: scrub(&res.data_map),
+        is_standalone: res.is_standalone,
+        s3n_bind: res.s3n_bind.as_deref().map(scrub),
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        println!(
+            "CP s3://{}/{} -> s3://{}/{} (standalone={}, s3n_bind={})",
+            out.src_bucket,
+            out.src_key,
+            out.dst_bucket,
+            out.dst_key,
+            out.is_standalone,
+            out.s3n_bind.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_rm(
+    args: &GlobalArgs,
+    target: &str,
+    recursive: bool,
+    version_id: Option<&str>,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    if recursive && version_id.is_some() {
+        return Err(S3nomiError::invalid_object_key(
+            "--recursive cannot be combined with --version-id",
+        ));
+    }
+
+    let has_passphrase_hint = args.passphrase_env.is_some()
+        || args.passphrase_file.is_some()
+        || args.passphrase_stdin
+        || args.credentials_file.is_some()
+        || std::env::var_os("S3NOMI_PASSPHRASE").is_some_and(|v| !v.is_empty());
+
+    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let default_bucket_owned = (!cfg.default_bucket.is_empty()).then(|| cfg.default_bucket.clone());
+    let default_bucket = default_bucket_owned.as_deref();
+    let http_client = cfg.build_http_client()?;
+
+    let preview_bucket = if recursive {
+        parse_s3_bucket_or_prefix(Some(target), default_bucket)?.0
+    } else {
+        parse_s3_target(target, default_bucket)?.0
+    };
+
+    let authed_session = if (has_passphrase_hint || !cfg.passphrase.is_empty()) && !cfg.passphrase.is_empty()
+    {
+        let session = cfg.build_session(Some(&preview_bucket))?;
+        session.verify_and_connect()?;
+        session.verify_active_bucket_vault_epoch(Some(preview_bucket.clone()))?;
+        Some(session)
+    } else {
+        None
+    };
+
+    let (bucket, target_label, deleted_count) = if let Some(vid) = version_id {
+        let (b, k) = parse_s3_target(target, default_bucket)?;
+        rust_lib_s3nomi_app::s3_utils::reject_reserved_vault_sentinel_key(&k)?;
+        delete_object_with_version(&http_client, &b, &k, Some(vid))?;
+        (b, k, 1usize)
+    } else if recursive {
+        let (b, prefix) = parse_s3_bucket_or_prefix(Some(target), default_bucket)?;
+        let records = http_client.list_objects(&b, &prefix)?;
+        let mut count = 0usize;
+        for rec in records {
+            if is_reserved_vault_sentinel_key(&rec.key) {
+                continue;
+            }
+            http_client.delete_object(&b, &rec.key)?;
+            count += 1;
+        }
+        (b, prefix, count)
+    } else {
+        let (b, k) = parse_s3_target(target, default_bucket)?;
+        rust_lib_s3nomi_app::s3_utils::reject_reserved_vault_sentinel_key(&k)?;
+        http_client.delete_object(&b, &k)?;
+        (b, k, 1usize)
+    };
+
+    if let Some(session) = authed_session {
+        let _ = session.advance_active_bucket_vault_epoch(Some(bucket.clone()));
+        state.save_vault_epoch()?;
+    }
+    emit_advisories_from_client(&http_client);
+
+    let out = RmOutput {
+        bucket: scrub(&bucket),
+        target: scrub(&target_label),
+        recursive,
+        version_id: version_id.map(scrub),
+        deleted_count,
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        println!(
+            "RM s3://{}/{} (deleted {} object(s))",
+            out.bucket, out.target, out.deleted_count
+        );
+    }
+    Ok(())
+}
+
+fn validate_safe_rel_components(rel: &str) -> Result<PathBuf, S3nomiError> {
+    let mut out = PathBuf::new();
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Unsafe relative path '{rel}'"
+            )));
+        }
+        if contains_unsafe_path_control_or_bidi(seg) {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Unsafe control/bidi character in path '{rel}'"
+            )));
+        }
+        validate_windows_normal_component(seg)?;
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return Err(S3nomiError::filesystem_security("Empty relative path"));
+    }
+    Ok(out)
+}
+
+fn collect_local_sync_files(
+    root_dir: &Path,
+) -> Result<BTreeMap<String, (PathBuf, u64)>, S3nomiError> {
+    let root_meta = std::fs::symlink_metadata(root_dir).map_err(|e| {
+        S3nomiError::filesystem_security(format!(
+            "Failed inspecting local sync directory '{}': {e}",
+            root_dir.display()
+        ))
+    })?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Refusing symlink or non-directory local sync root '{}'",
+            root_dir.display()
+        )));
+    }
+
+    let mut files = BTreeMap::new();
+    let mut stack: Vec<(PathBuf, String)> = vec![(root_dir.to_path_buf(), String::new())];
+    while let Some((dir, rel_prefix)) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| {
+            S3nomiError::filesystem_security(format!(
+                "Failed reading directory '{}': {e}",
+                dir.display()
+            ))
+        })?;
+        for entry_res in entries {
+            let entry = entry_res.map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed iterating directory '{}': {e}",
+                    dir.display()
+                ))
+            })?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed inspecting '{}': {e}",
+                    path.display()
+                ))
+            })?;
+            if meta.file_type().is_symlink() {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Refusing symlink '{}' during sync",
+                    path.display()
+                )));
+            }
+            let name_os = entry.file_name();
+            let name = name_os.to_str().ok_or_else(|| {
+                S3nomiError::filesystem_security(format!(
+                    "Non-UTF-8 filename in '{}'",
+                    path.display()
+                ))
+            })?;
+            if contains_unsafe_path_control_or_bidi(name) {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Unsafe control/bidi character in local filename '{}'",
+                    path.display()
+                )));
+            }
+            validate_windows_normal_component(name)?;
+            let rel = if rel_prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if meta.file_type().is_dir() {
+                stack.push((path, rel));
+            } else if meta.file_type().is_file() {
+                files.insert(rel, (path, meta.len()));
+            } else {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Refusing non-regular file '{}' during sync",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn fetch_sync_manifest_entries(
+    http_client: &S3HttpClient,
+    bucket: &str,
+    prefix: &str,
+) -> Result<Vec<ManifestEntry>, S3nomiError> {
+    let opts = ManifestQueryOptions {
+        prefix: (!prefix.is_empty()).then_some(prefix.to_string()),
+        versions: true,
+        page_limit: None,
+        max_items: None,
+    };
+    match http_client.fold_bucket_manifest_with_options(
+        bucket,
+        &opts,
+        Vec::new,
+        |acc, entry| {
+            if entry.is_latest != Some(false) {
+                acc.push(entry);
+            }
+        },
+    ) {
+        Ok(out) => Ok(out),
+        Err(e) if e.code == S3nomiErrorCode::NotFound => {
+            let recs = http_client.list_objects(bucket, prefix)?;
+            Ok(recs
+                .into_iter()
+                .map(|r| ManifestEntry {
+                    key: r.key,
+                    size: r.size_bytes,
+                    etag: r.etag,
+                    datamap: r.data_map,
+                    batch_offset: r.batch_offset,
+                    file_length: r.file_length,
+                    created_at: String::new(),
+                    version_id: None,
+                    is_latest: Some(true),
+                    standalone: false,
+                    s3n_bind: None,
+                })
+                .collect())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn verify_sync_remote_entry_bind(
+    http_client: &S3HttpClient,
+    tenant: &str,
+    bucket: &str,
+    entry: &ManifestEntry,
+    master_key: &[u8; 32],
+) -> Result<(), S3nomiError> {
+    let clean_key = normalize_object_key(&entry.key);
+    if clean_key.is_empty()
+        || clean_key.ends_with('/')
+        || is_reserved_vault_sentinel_key(clean_key)
+    {
+        return Ok(());
+    }
+    let etag_opt = (!entry.etag.trim().is_empty()).then_some(entry.etag.as_str());
+    let (hdr_slice, range_bind) = http_client.get_object_range_with_bind(
+        bucket,
+        clean_key,
+        0,
+        (ENVELOPE_HEADER_LEN - 1) as u64,
+        etag_opt,
+    )?;
+    if hdr_slice.bytes.len() < ENVELOPE_HEADER_LEN || !hdr_slice.bytes.starts_with(&ENVELOPE_MAGIC_V3)
+    {
+        return Err(S3nomiError::non_v3_bespoke_ciphertext(format!(
+            "Remote object '{clean_key}' lacks valid S3N\\x03 header during sync verification"
+        )));
+    }
+    let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+    hdr32.copy_from_slice(&hdr_slice.bytes[..ENVELOPE_HEADER_LEN]);
+
+    if let Some(ref manifest_bind) = entry.s3n_bind {
+        let clean_tag = manifest_bind.trim().to_ascii_lowercase();
+        if !verify_object_path_bind_tag_ct(master_key, bucket, clean_key, &hdr32, &clean_tag) {
+            return Err(S3nomiError::server_object_swap_detected(format!(
+                "Manifest item '{clean_key}' failed 38.1 x-amz-meta-s3n-bind verification"
+            )));
+        }
+    }
+
+    verify_object_s3n_bind_header(
+        &ObjectBindCheckContext {
+            http_client: Some(http_client),
+            endpoint: &http_client.endpoint,
+            tenant,
+            target_bucket: bucket,
+            clean_key,
+            master_key,
+            is_recovery_only: false,
+            catalog_s3n_bind: entry.s3n_bind.as_deref(),
+            inline_s3n_bind: range_bind.as_deref(),
+        },
+        &hdr32,
+    )
+}
+
+pub fn cmd_sync(
+    args: &GlobalArgs,
+    src: &str,
+    dst: &str,
+    delete: bool,
+    standalone: bool,
+    overwrite: bool,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    let src_is_s3 = src.trim().starts_with("s3://");
+    let dst_is_s3 = dst.trim().starts_with("s3://");
+    if src_is_s3 == dst_is_s3 {
+        return Err(S3nomiError::invalid_object_key(
+            "sync requires one local directory and one s3://bucket[/prefix] URI",
+        ));
+    }
+
+    let s3_arg = if src_is_s3 { src } else { dst };
+    let local_arg = if src_is_s3 { dst } else { src };
+    let local_dir = PathBuf::from(local_arg);
+
+    let (bucket, raw_prefix) = parse_s3_bucket_or_prefix(Some(s3_arg), None)?;
+    let prefix_dir = if raw_prefix.is_empty() || raw_prefix.ends_with('/') {
+        raw_prefix
+    } else {
+        format!("{raw_prefix}/")
+    };
+    let (session, http_client, tenant) = connect_authenticated_vault_session(args, &bucket, state)?;
+    let master_key = Zeroizing::new(session.derive_vault_key()?);
+
+    let remote_entries = fetch_sync_manifest_entries(&http_client, &bucket, &prefix_dir)?;
+    let mut remote_map: BTreeMap<String, ManifestEntry> = BTreeMap::new();
+    for entry in remote_entries {
+        let norm_key = normalize_object_key(&entry.key);
+        if norm_key.is_empty()
+            || norm_key.ends_with('/')
+            || is_reserved_vault_sentinel_key(norm_key)
+            || (!prefix_dir.is_empty() && !norm_key.starts_with(&prefix_dir))
+        {
+            continue;
+        }
+        remote_map.insert(norm_key.to_string(), entry);
+    }
+
+    let mut uploaded = 0usize;
+    let mut downloaded = 0usize;
+    let mut skipped = 0usize;
+    let mut deleted = 0usize;
+
+    if !src_is_s3 {
+        // Local -> S3
+        let local_files = collect_local_sync_files(&local_dir)?;
+        let mut expected_remote_keys = BTreeSet::new();
+        for (rel, (abs_path, local_len)) in &local_files {
+            if standalone && *local_len >= MAX_STANDALONE_SHARE_PLAINTEXT_BYTES {
+                return Err(S3nomiError::object_too_large_for_buffer(format!(
+                    "Standalone shareable sync requires files < 18 MiB ('{}' is {} bytes)",
+                    rel, local_len
+                )));
+            }
+            let remote_key = if prefix_dir.is_empty() {
+                rel.clone()
+            } else {
+                format!("{prefix_dir}{rel}")
+            };
+            validate_object_key(&remote_key)?;
+            expected_remote_keys.insert(remote_key.clone());
+
+            let expected_wire_len = expected_v3_wire_len_for_plaintext(*local_len);
+            if let Some(existing) = remote_map.get(&remote_key) {
+                let remote_wire = existing.file_length.max(existing.size);
+                if remote_wire == expected_wire_len {
+                    verify_sync_remote_entry_bind(
+                        &http_client,
+                        &tenant,
+                        &bucket,
+                        existing,
+                        &master_key,
+                    )?;
+                    skipped += 1;
+                    continue;
+                }
+            }
+
+            let abs_str = abs_path.to_str().ok_or_else(|| {
+                S3nomiError::filesystem_security("Local file path contains invalid UTF-8")
+            })?;
+            session.upload_file_from_path_with_options(
+                remote_key,
+                abs_str.to_string(),
+                standalone,
+                standalone,
+                Some(bucket.clone()),
+            )?;
+            uploaded += 1;
+        }
+
+        if delete {
+            for rkey in remote_map.keys() {
+                if !expected_remote_keys.contains(rkey) {
+                    http_client.delete_object(&bucket, rkey)?;
+                    deleted += 1;
+                }
+            }
+        }
+        if uploaded > 0 || deleted > 0 {
+            let _ = session.advance_active_bucket_vault_epoch(Some(bucket.clone()));
+            state.save_vault_epoch()?;
+        }
+    } else {
+        // S3 -> Local
+        let verified_root = ensure_safe_non_symlink_dir(&local_dir)?;
+        let mut expected_local_rels = BTreeSet::new();
+        for (rkey, entry) in &remote_map {
+            let rel_str = if !prefix_dir.is_empty() {
+                let Some(stripped) = rkey.strip_prefix(&prefix_dir) else {
+                    continue;
+                };
+                stripped
+            } else {
+                rkey.as_str()
+            };
+            let rel_path = validate_safe_rel_components(rel_str)?;
+            let canonical_rel = rel_str.to_string();
+            expected_local_rels.insert(canonical_rel);
+
+            let dest_path = verified_root.join(&rel_path);
+            let wire_len = entry.file_length.max(entry.size);
+            if let Ok(meta) = std::fs::symlink_metadata(&dest_path) {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Refusing symlink or non-regular file '{}' during download sync",
+                        dest_path.display()
+                    )));
+                }
+                if let Some(expected_plain) = expected_v3_plaintext_len_for_wire(wire_len) {
+                    if meta.len() == expected_plain {
+                        verify_sync_remote_entry_bind(
+                            &http_client,
+                            &tenant,
+                            &bucket,
+                            entry,
+                            &master_key,
+                        )?;
+                        skipped += 1;
+                        continue;
+                    }
+                }
+                if !overwrite {
+                    return Err(S3nomiError::already_exists(format!(
+                        "Local file '{}' differs from remote object '{}' (pass --overwrite to replace)",
+                        dest_path.display(),
+                        scrub(rkey)
+                    )));
+                }
+            }
+            verify_sync_remote_entry_bind(
+                &http_client,
+                &tenant,
+                &bucket,
+                entry,
+                &master_key,
+            )?;
+
+            if let Some(parent) = dest_path.parent() {
+                ensure_safe_non_symlink_dir(parent)?;
+            }
+            let dest_str = dest_path.to_str().ok_or_else(|| {
+                S3nomiError::filesystem_security("Destination file path contains invalid UTF-8")
+            })?;
+            session.download_object_to_path_mode(
+                rkey.clone(),
+                dest_str.to_string(),
+                overwrite,
+                Some(bucket.clone()),
+                false,
+            )?;
+            downloaded += 1;
+        }
+
+        if delete {
+            let existing_local = collect_local_sync_files(&verified_root)?;
+            for (rel, (abs_path, _)) in existing_local {
+                if !expected_local_rels.contains(&rel) {
+                    std::fs::remove_file(&abs_path).map_err(|e| {
+                        S3nomiError::filesystem_security(format!(
+                            "Failed deleting extraneous local file '{}': {e}",
+                            abs_path.display()
+                        ))
+                    })?;
+                    deleted += 1;
+                }
+            }
+        }
+    }
+
+    emit_advisories_from_client(&http_client);
+
+    let out = SyncOutput {
+        direction: if src_is_s3 {
+            "download".to_string()
+        } else {
+            "upload".to_string()
+        },
+        bucket: scrub(&bucket),
+        prefix: scrub(&prefix_dir),
+        local_dir: scrub(&local_dir.display().to_string()),
+        uploaded,
+        downloaded,
+        skipped,
+        deleted,
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        println!(
+            "SYNC ({}) s3://{}/{} <-> {} (uploaded={}, downloaded={}, skipped={}, deleted={})",
+            out.direction,
+            out.bucket,
+            out.prefix,
+            out.local_dir,
+            out.uploaded,
+            out.downloaded,
+            out.skipped,
+            out.deleted
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_versioning(
+    args: &GlobalArgs,
+    action: &VersioningCommands,
+) -> Result<(), S3nomiError> {
+    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let default_bucket_owned = (!cfg.default_bucket.is_empty()).then(|| cfg.default_bucket.clone());
+    let default_bucket = default_bucket_owned.as_deref();
+    let http_client = cfg.build_http_client()?;
+
+    let (bucket, mode) = match action {
+        VersioningCommands::Get { target } => {
+            let b = parse_s3_bucket_only(target.as_deref(), default_bucket)?;
+            let m = http_client.get_bucket_versioning(&b)?;
+            (b, m)
+        }
+        VersioningCommands::Set { mode, target } => {
+            let b = parse_s3_bucket_only(target.as_deref(), default_bucket)?;
+            let desired = (*mode).into();
+            let applied = http_client.put_bucket_versioning(&b, desired)?;
+            (b, applied)
+        }
+    };
+    let _ = &mut cfg;
+    emit_advisories_from_client(&http_client);
+
+    let out = VersioningOutput {
+        bucket: scrub(&bucket),
+        mode: format_versioning_mode(mode).to_string(),
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        println!("Bucket '{}' versioning mode: {}", out.bucket, out.mode);
+    }
+    Ok(())
+}
+
+pub fn cmd_manifest(
+    args: &GlobalArgs,
+    action: &ManifestCommands,
+) -> Result<(), S3nomiError> {
+    match action {
+        ManifestCommands::Export {
+            target,
+            output,
+            plain_ndjson,
+            overwrite,
+        } => {
+            let output_str = output.to_str().ok_or_else(|| {
+                S3nomiError::filesystem_security("Output manifest path contains invalid UTF-8")
+            })?;
+            let mut cfg = ResolvedCliConfig::resolve(args, true, !*plain_ndjson)?;
+            let default_bucket =
+                (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
+            let bucket = parse_s3_bucket_only(target.as_deref(), default_bucket)?;
+            let http_client = cfg.build_http_client()?;
+            if cfg.tenant.trim().is_empty() {
+                if let Ok((_, quota_hdrs)) = http_client.list_buckets_with_quota() {
+                    if let Some(tid) = quota_hdrs.tenant_id {
+                        let trimmed = tid.trim().to_string();
+                        if !trimmed.is_empty() {
+                            cfg.tenant = trimmed;
+                        }
+                    }
+                }
+            }
+            let session = cfg.build_session(Some(&bucket))?;
+            if !*plain_ndjson {
+                let _ = session.derive_vault_key()?;
+            }
+            session.select_bucket(bucket.clone());
+            session.set_gateway_session_active(true);
+
+            let fmt = if *plain_ndjson {
+                RecoveryManifestExportFormat::PlainNdjson
+            } else {
+                RecoveryManifestExportFormat::SealedV3
+            };
+            let res = session.export_bucket_recovery_manifest_to_path(
+                output_str.to_string(),
+                fmt,
+                *overwrite,
+                Some(bucket.clone()),
+            )?;
+            emit_advisories_from_client(&http_client);
+
+            let out = ManifestExportOutput {
+                bucket: scrub(&bucket),
+                saved_path: scrub(&res.saved_path),
+                exported_entries: res.exported_entries,
+                skipped_uncommitted_entries: res.skipped_uncommitted_entries,
+                archive_bytes_written: res.archive_bytes_written,
+                sealed_v3: res.sealed_v3,
+            };
+            if args.json {
+                print_json(&out).map_err(S3nomiError::internal)?;
+            } else {
+                println!(
+                    "MANIFEST EXPORT s3://{} -> {} ({} entries, {} skipped, {} bytes, sealed_v3={})",
+                    out.bucket,
+                    out.saved_path,
+                    out.exported_entries,
+                    out.skipped_uncommitted_entries,
+                    out.archive_bytes_written,
+                    out.sealed_v3
+                );
+            }
+            Ok(())
+        }
+        ManifestCommands::Recover {
+            manifest,
+            bucket,
+            tenant,
+            raw_ciphertext,
+            list,
+            key,
+            output,
+            overwrite,
+        } => {
+            let manifest_str = manifest.to_str().ok_or_else(|| {
+                S3nomiError::filesystem_security("Manifest path contains invalid UTF-8")
+            })?;
+            let mut cfg = ResolvedCliConfig::resolve(args, false, !*raw_ciphertext)?;
+            let effective_bucket = bucket
+                .as_deref()
+                .map(normalize_bucket_name)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| cfg.default_bucket.clone());
+            let effective_tenant = tenant
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| cfg.tenant.clone());
+            let mut passphrase = Zeroizing::new(std::mem::take(&mut cfg.passphrase));
+            let session = cfg.build_session(None)?;
+
+            let summary = session.mount_offline_manifest_recovery_from_path(
+                manifest_str.to_string(),
+                effective_bucket,
+                effective_tenant,
+                std::mem::take(&mut *passphrase),
+                *raw_ciphertext,
+            )?;
+            let objs = session.list_objects();
+
+            let (downloaded_key, saved_path) = if let Some(ref k) = key {
+                let out_path = output.as_ref().ok_or_else(|| {
+                    S3nomiError::invalid_object_key(
+                        "-o <dest_path> is required when --key is passed to `manifest recover`",
+                    )
+                })?;
+                let out_str = out_path.to_str().ok_or_else(|| {
+                    S3nomiError::filesystem_security("Output path contains invalid UTF-8")
+                })?;
+                let saved = session.download_object_to_path_mode(
+                    k.clone(),
+                    out_str.to_string(),
+                    *overwrite,
+                    None,
+                    *raw_ciphertext,
+                )?;
+                (Some(scrub(k)), Some(scrub(&saved)))
+            } else {
+                let _ = *list;
+                (None, None)
+            };
+
+            let items: Vec<ManifestRecoverItemOutput> = objs
+                .iter()
+                .map(|o| ManifestRecoverItemOutput {
+                    key: scrub(&o.key),
+                    size_bytes: o.size_bytes.max(o.file_length),
+                    data_map: scrub(&o.data_map),
+                    is_standalone: o.is_standalone,
+                    s3n_bind: o.s3n_bind.as_deref().map(scrub),
+                })
+                .collect();
+
+            let out = ManifestRecoverOutput {
+                bucket: scrub(&summary.bucket),
+                archive_format: scrub(&summary.archive_format),
+                object_count: summary.object_count,
+                skipped_uncommitted_count: summary.skipped_uncommitted_count,
+                raw_ciphertext_only: summary.raw_ciphertext_only,
+                objects: items,
+                downloaded_key: downloaded_key.clone(),
+                saved_path: saved_path.clone(),
+            };
+            if args.json {
+                print_json(&out).map_err(S3nomiError::internal)?;
+            } else {
+                println!(
+                    "OFFLINE MANIFEST '{}' (format={}, bucket={}, objects={})",
+                    scrub(&manifest.display().to_string()),
+                    out.archive_format,
+                    out.bucket,
+                    out.object_count
+                );
+                if let (Some(k), Some(p)) = (downloaded_key, saved_path) {
+                    println!("RECOVERED P2P OOB: {} -> {}", k, p);
+                } else {
+                    for o in &out.objects {
+                        println!("{:>12}  {}  {}", o.size_bytes, o.data_map, o.key);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn cmd_status(
+    args: &GlobalArgs,
+    target: Option<&str>,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    let has_passphrase_hint = args.passphrase_env.is_some()
+        || args.passphrase_file.is_some()
+        || args.passphrase_stdin
+        || args.credentials_file.is_some()
+        || std::env::var_os("S3NOMI_PASSPHRASE").is_some_and(|v| !v.is_empty());
+
+    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let default_bucket = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
+    let bucket = parse_s3_bucket_only(target, default_bucket).unwrap_or_default();
+    let http_client = cfg.build_http_client()?;
+    let session = cfg.build_session((!bucket.is_empty()).then_some(bucket.as_str()))?;
+
+    let status_res = if !cfg.passphrase.is_empty() || has_passphrase_hint {
+        if session.has_vault_key() {
+            session.verify_and_connect()?
+        } else {
+            let snap = session.fetch_gateway_metadata()?;
+            session.apply_gateway_snapshot(snap);
+            rust_lib_s3nomi_app::api::client::ConnectionStatus {
+                is_connected: true,
+                message: "Connected (S3 credentials verified; vault passphrase not provided)"
+                    .to_string(),
+                spool_used_bytes: None,
+                spool_max_bytes: None,
+                pending_uploads: None,
+                tenant_used_bytes: None,
+                tenant_quota_bytes: None,
+                tenant_monthly_used_bytes: None,
+                tenant_monthly_quota_bytes: None,
+            }
+        }
+    } else {
+        let snap = session.fetch_gateway_metadata()?;
+        session.apply_gateway_snapshot(snap);
+        rust_lib_s3nomi_app::api::client::ConnectionStatus {
+            is_connected: true,
+            message: "Connected (S3 credentials verified; vault passphrase not provided)".to_string(),
+            spool_used_bytes: None,
+            spool_max_bytes: None,
+            pending_uploads: None,
+            tenant_used_bytes: None,
+            tenant_quota_bytes: None,
+            tenant_monthly_used_bytes: None,
+            tenant_monthly_quota_bytes: None,
+        }
+    };
+    state.save_vault_epoch()?;
+
+    let active_bucket = session.current_bucket();
+    let cfg_snapshot = session.get_config();
+    let tenant = cfg_snapshot.tenant.clone();
+    let endpoint = cfg_snapshot.endpoint.clone();
+    let quota = session.get_quota_info();
+    let adv = http_client.advisory_headers();
+    let epoch_clk = if !active_bucket.is_empty() {
+        persisted_bucket_vault_epoch_clock(&endpoint, &tenant, &active_bucket)
+    } else {
+        0
+    };
+
+    let binary_fingerprint = three_word_fingerprint(&RELEASE_ROOT_PUBKEY.composite_blake3_bytes());
+    let vault_fingerprint = if session.has_vault_key() {
+        session.derive_vault_key().ok().map(|mut key| {
+            let digest = blake3::keyed_hash(&key, b"s3nomi-v3-visual-vault-fingerprint");
+            zeroize::Zeroize::zeroize(&mut key);
+            three_word_fingerprint(digest.as_bytes())
+        })
+    } else {
+        None
+    };
+
+    emit_advisories_from_client(&http_client);
+
+    let out = StatusOutput {
+        endpoint: scrub(&endpoint),
+        tenant: scrub(&tenant),
+        bucket: scrub(&active_bucket),
+        connected: status_res.is_connected,
+        message: scrub(&status_res.message),
+        vault_epoch_clock: epoch_clk,
+        vault_canary_active: session.is_vault_canary_enforcement_active(),
+        used_bytes: quota.used_bytes,
+        quota_bytes: quota.total_bytes,
+        used_display: quota.used_display.clone(),
+        quota_display: quota.total_display.clone(),
+        monthly_used_bytes: quota.monthly_used_bytes,
+        monthly_quota_bytes: quota.monthly_total_bytes,
+        monthly_used_display: quota.monthly_used_display.clone(),
+        monthly_quota_display: quota.monthly_total_display.clone(),
+        pending_uploads: quota.pending_uploads,
+        spool_used_bytes: status_res.spool_used_bytes,
+        spool_max_bytes: status_res.spool_max_bytes,
+        manifest_rescue_reserve_bytes: LAPSED_MANIFEST_RESCUE_RESERVE_BYTES,
+        deactivation_reason: adv.deactivation_reason.as_deref().map(scrub),
+        lapsed_natural_expiry: session.is_subscription_lapsed_natural_expiry(),
+        pending_notices: session.pending_account_notices_count(),
+        binary_fingerprint,
+        vault_fingerprint,
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        println!("Endpoint:            {}", out.endpoint);
+        println!(
+            "Tenant / Bucket:     {} / {}",
+            if out.tenant.is_empty() {
+                "-"
+            } else {
+                &out.tenant
+            },
+            if out.bucket.is_empty() {
+                "-"
+            } else {
+                &out.bucket
+            }
+        );
+        println!("Status:              {}", out.message);
+        println!(
+            "Storage Quota:       {} / {} ({} / {} bytes)",
+            out.used_display, out.quota_display, out.used_bytes, out.quota_bytes
+        );
+        println!(
+            "Monthly Egress:      {} / {} ({} / {} bytes)",
+            out.monthly_used_display,
+            out.monthly_quota_display,
+            out.monthly_used_bytes,
+            out.monthly_quota_bytes
+        );
+        println!(
+            "Rescue Reserve:      64 MiB ({} bytes) reserved for LapsedNaturalExpiry manifest export",
+            out.manifest_rescue_reserve_bytes
+        );
+        println!(
+            "Vault Epoch / Canary: clock={}, canary_active={}",
+            out.vault_epoch_clock, out.vault_canary_active
+        );
+        println!(
+            "Deactivation Reason: {}",
+            out.deactivation_reason.as_deref().unwrap_or("none")
+        );
+        println!("Pending Notices:     {}", out.pending_notices);
+        println!("Binary Fingerprint:  {}", out.binary_fingerprint);
+        if let Some(ref vf) = out.vault_fingerprint {
+            println!("Vault Fingerprint:   {vf}");
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_notices(args: &GlobalArgs, ack: Option<&str>) -> Result<(), S3nomiError> {
+    let mut cfg = ResolvedCliConfig::resolve(args, true, false)?;
+    let http_client = cfg.build_http_client()?;
+    if let Some(notice_id) = ack {
+        http_client.acknowledge_account_notice(notice_id)?;
+    }
+    let mut notices = http_client.list_account_notices()?;
+    for n in &mut notices {
+        n.notice_id = scrub(&n.notice_id);
+        n.kind = scrub(&n.kind);
+        n.share_id = n.share_id.as_deref().map(scrub);
+        n.bucket = n.bucket.as_deref().map(scrub);
+        n.reason_code = n.reason_code.as_deref().map(scrub);
+    }
+    let _ = &mut cfg;
+    emit_advisories_from_client(&http_client);
+
+    let out = NoticesOutput {
+        acknowledged_id: ack.map(scrub),
+        notices,
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else if out.notices.is_empty() {
+        println!("No statutory or account notices.");
+    } else {
+        for n in &out.notices {
+            println!(
+                "{}  kind={}  ack={}  bucket={}  share_id={}  reason={}",
+                n.notice_id,
+                n.kind,
+                n.acknowledged,
+                n.bucket.as_deref().unwrap_or("-"),
+                n.share_id.as_deref().unwrap_or("-"),
+                n.reason_code.as_deref().unwrap_or("-")
+            );
+        }
+    }
+    Ok(())
+}

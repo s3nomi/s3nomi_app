@@ -677,7 +677,9 @@ pub fn mint_and_register_object_share_link(
     let minted: MintedShareCapsule = {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if check_oob_bootstrap_available(&http_client.endpoint, &custom_seeds)? {
+            if !crate::s3_utils::privacy_proxy_read_global()
+                && check_oob_bootstrap_available(&http_client.endpoint, &custom_seeds)?
+            {
                 match connect_native_oob_fetcher(Some(&http_client.endpoint), &custom_seeds) {
                     Ok(fetcher) => match mint_share_capsule_oob_with_fetcher(
                         fetcher.as_ref(),
@@ -1048,6 +1050,12 @@ pub fn download_unsealed_share_oob_to_downloads_dir(
     custom_seeds: &[String],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<OobReadOutcome, S3nomiError> {
+    if crate::s3_utils::privacy_proxy_read_global() {
+        return Err(S3nomiError::new(
+            S3nomiErrorCode::OutOfBandUdpBlocked,
+            "Direct Autonomi QUIC UDP P2P share streaming is suppressed while privacy proxy mode is active",
+        ));
+    }
     let fetcher = connect_native_oob_fetcher(Some(&handle.share_origin), custom_seeds)?;
     download_unsealed_share_with_fetcher_to_downloads_dir(
         handle,
@@ -1068,6 +1076,12 @@ pub fn download_unsealed_share_oob_to_path(
     custom_seeds: &[String],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<OobReadOutcome, S3nomiError> {
+    if crate::s3_utils::privacy_proxy_read_global() {
+        return Err(S3nomiError::new(
+            S3nomiErrorCode::OutOfBandUdpBlocked,
+            "Direct Autonomi QUIC UDP P2P share streaming is suppressed while privacy proxy mode is active",
+        ));
+    }
     let fetcher = connect_native_oob_fetcher(Some(&handle.share_origin), custom_seeds)?;
     download_unsealed_share_with_fetcher_to_path(
         handle,

@@ -9,7 +9,7 @@ import 'metrics.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `for_each_gateway_object_page_with_prefix`, `for_each_gateway_object_page`, `set_listing_capped`, `write_downloaded_payload_to_path`
+// These functions are ignored because they are not marked as `pub`: `for_each_gateway_object_page_with_prefix`, `for_each_gateway_object_page`, `set_listing_capped`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `apply_datamap_updates`, `create_folder`, `delete_folder_remote`, `delete_folder`, `delete_objects_batch`, `delete_remote_objects`, `download_object_first_chunk_preview_in_bucket`, `download_object_to_downloads_folder`, `download_object_to_path`, `download_object_to_payload`, `fetch_pending_datamaps`, `remove_local_folder`, `remove_local_objects`, `stream_gateway_objects`, `update_pending_datamaps_in_bucket`, `update_pending_datamaps`, `upload_file_from_path_mode`, `upload_file_from_path`, `upload_object_mode`, `upload_object_sync`, `upload_object`, `upload_payload_mode`, `upload_payload`
 

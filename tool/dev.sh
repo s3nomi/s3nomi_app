@@ -2123,6 +2123,36 @@ def run_rust_tests_with_floor(repo_root: Path, default_floor: int, extra_args: l
         if rc_oob != 0:
             return rc_oob
 
+        print(
+            "==> [1c/2] Running standalone s3nomi_cli tests without frb-ffi feature unification...",
+            flush=True,
+        )
+        rc_cli, out_cli = stream_command_capture(
+            ["cargo", "test", "--locked", "-p", "s3nomi_cli", *extra_args],
+            repo_root / "rust",
+        )
+        if rc_cli != 0:
+            return rc_cli
+        cli_suites, cli_passed, cli_failed, cli_ignored = parse_rust_test_summaries(out_cli)
+        if cli_suites == 0:
+            raise RuntimeError(
+                "No `test result:` summary lines found in standalone `s3nomi_cli` test output."
+            )
+        if cli_failed > 0:
+            raise RuntimeError(
+                f"Standalone `s3nomi_cli` test run reported {cli_failed} failed test(s)."
+            )
+        if cli_ignored > 0:
+            raise RuntimeError(
+                f"Standalone `s3nomi_cli` test run reported {cli_ignored} ignored test(s); zero `#[ignore]` tests permitted."
+            )
+        if cli_passed < 1:
+            raise RuntimeError("Standalone `s3nomi_cli` test run executed 0 tests.")
+        print(
+            f"==> [anti-dilution] Standalone s3nomi_cli verified: {cli_passed} passed, {cli_ignored} ignored across {cli_suites} suite(s) (no frb-ffi unification).",
+            flush=True,
+        )
+
     suites, passed, failed, ignored = parse_rust_test_summaries(combined_out)
     if suites == 0:
         raise RuntimeError("No `test result:` summary lines found in `cargo test` output.")
@@ -2923,9 +2953,11 @@ Fast Inner-Loop & Cone-Scoped Subcommands:
 
   rust [cargo-test-args...]
       Scans hand-written Rust sources for forbidden `#[ignore]` attributes,
-      runs `cargo test --workspace --locked` (and `s3nomi_oob_wasm`), enforces
-      `S3NOMI_APP_MIN_RUST_TESTS` (default `395`; `1` when filtered) and `0`
-      ignored tests, then runs `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+      runs `cargo test --workspace --locked`, `s3nomi_oob_wasm`, and standalone
+      `cargo test --locked -p s3nomi_cli` (without `frb-ffi` unification),
+      enforces `S3NOMI_APP_MIN_RUST_TESTS` (default `455`; `1` when filtered)
+      and `0` ignored tests, then runs `cargo clippy` plus
+      `cargo check --no-default-features --lib --locked` & `s3nomi_cli` clippy.
 
   linux-smoke [flutter-test-args...]
       Linux-only headless bundle & `--s3nomi-self-test` verification via
@@ -3002,7 +3034,7 @@ Environment Knobs:
   S3NOMI_DIR=<path>              Override sibling `s3nomi` checkout (defaults to `/nonexistent/s3nomi` in `quick`, `codegen`, `wasm`, `ci`, and `linux-smoke`; defaults to `../s3nomi` in `live-daemon`)
   S3NOMI_SKIP_CARGO_BUILD=1      Reuse prebuilt `rust/target/{dev-ffi,release}/` in `flutter test`
   S3NOMI_TEST_CONCURRENCY=<N>    Override hardware-paced `flutter test --concurrency` (default: min(4, cpus/2))
-  S3NOMI_APP_MIN_RUST_TESTS=<N>  Minimum executed Rust test floor in unfiltered `./tool/dev.sh rust`/`ci` (default: 395)
+  S3NOMI_APP_MIN_RUST_TESTS=<N>  Minimum executed Rust test floor in unfiltered `./tool/dev.sh rust`/`ci` (default: 455)
   S3NOMI_APP_MIN_DART_TESTS=<N>  Minimum executed Dart test floor in unfiltered `./tool/dev.sh quick`/`ci` (default: 285)
   S3NOMI_SKIP_WASM=1             Skip strict WASM checks in `quick` / WASM build in `ci`
   S3NOMI_OFFLINE=1               Run `cargo audit --no-fetch --stale` in `./tool/dev.sh ci`
@@ -3133,7 +3165,7 @@ cmd_quick() {
 
 cmd_rust() {
   export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
-  local default_rust_floor="${S3NOMI_APP_MIN_RUST_TESTS:-395}"
+  local default_rust_floor="${S3NOMI_APP_MIN_RUST_TESTS:-455}"
   run_py_helper "run-rust-tests" "${REPO_ROOT}" "${default_rust_floor}" "$@"
 
   local is_filtered=0
@@ -3185,6 +3217,12 @@ cmd_rust() {
   if [[ "${is_filtered}" -eq 0 ]]; then
     echo "==> [2b/2] Running standalone s3nomi_oob_wasm clippy..."
     (cd "${REPO_ROOT}/rust/s3nomi_oob_wasm" && cargo clippy --all-targets --locked -- -D warnings)
+    echo "==> [2c/2] Verifying --no-default-features lib check & standalone s3nomi_cli clippy..."
+    (
+      cd "${REPO_ROOT}/rust"
+      cargo check --no-default-features --lib --locked
+      cargo clippy -p s3nomi_cli --all-targets --locked --no-deps -- -D warnings
+    )
   fi
 }
 
@@ -3527,6 +3565,16 @@ cmd_ci() {
       --all-targets \
       --locked \
       --target-dir "${hermetic_target_dir}"
+    S3NOMI_DIR=/nonexistent/s3nomi cargo check \
+      --no-default-features \
+      --lib \
+      --locked \
+      --target-dir "${hermetic_target_dir}"
+    S3NOMI_DIR=/nonexistent/s3nomi cargo check \
+      -p s3nomi_cli \
+      --all-targets \
+      --locked \
+      --target-dir "${hermetic_target_dir}"
   )
   (
     cd "${REPO_ROOT}/rust/s3nomi_oob_wasm"
@@ -3565,8 +3613,12 @@ cmd_ci() {
     ./tool/build_oob_wasm_it.sh
   fi
 
-  echo "==> [CI 6/7] Building locked dev-ffi native library & running flutter analyze..."
-  (cd "${REPO_ROOT}/rust" && cargo build --profile dev-ffi --lib --locked)
+  echo "==> [CI 6/7] Building locked dev-ffi native library & s3nomi-cli, then running flutter analyze..."
+  (
+    cd "${REPO_ROOT}/rust"
+    cargo build --profile dev-ffi --lib --locked
+    cargo build --locked -p s3nomi_cli
+  )
   local dev_ffi_dylib
   dev_ffi_dylib="$(run_py_helper "resolve-dev-ffi-dylib" "${REPO_ROOT}")"
   flutter analyze --fatal-infos --fatal-warnings

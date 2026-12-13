@@ -45,7 +45,7 @@ fn join_worker_script_url(base_url: &str, relative_path: &str) -> Option<String>
         .map(String::from)
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "frb-ffi", target_family = "wasm"))]
 fn resolve_wasm_worker_script_src(
     global: &flutter_rust_bridge::for_generated::wasm_bindgen::JsValue,
 ) -> String {
@@ -120,7 +120,7 @@ fn resolve_wasm_worker_script_src(
     "pkg/rust_lib_s3nomi_app.js".to_string()
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "frb-ffi", target_family = "wasm"))]
 fn create_capped_wasm_worker_pool() -> flutter_rust_bridge::for_generated::SimpleThreadPool {
     use flutter_rust_bridge::for_generated::{
         js_sys,
@@ -177,29 +177,30 @@ fn create_capped_wasm_worker_pool() -> flutter_rust_bridge::for_generated::Simpl
         .unwrap_or_else(|err| wasm_bindgen::throw_val(err))
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "frb-ffi", target_family = "wasm"))]
 thread_local! {
     static S3NOMI_WASM_THREAD_POOL: flutter_rust_bridge::for_generated::SimpleThreadPool =
         create_capped_wasm_worker_pool();
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
 type S3nomiBridgeThreadPool = flutter_rust_bridge::for_generated::SimpleThreadPool;
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "frb-ffi", target_family = "wasm"))]
 type S3nomiBridgeThreadPool =
     &'static std::thread::LocalKey<flutter_rust_bridge::for_generated::SimpleThreadPool>;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
 fn create_bridge_handler() -> flutter_rust_bridge::DefaultHandler<S3nomiBridgeThreadPool> {
     flutter_rust_bridge::DefaultHandler::new_simple(Default::default())
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "frb-ffi", target_family = "wasm"))]
 fn create_bridge_handler() -> flutter_rust_bridge::DefaultHandler<S3nomiBridgeThreadPool> {
     flutter_rust_bridge::DefaultHandler::new_simple(&S3NOMI_WASM_THREAD_POOL)
 }
 
+#[cfg(feature = "frb-ffi")]
 pub static FLUTTER_RUST_BRIDGE_HANDLER: std::sync::LazyLock<
     flutter_rust_bridge::DefaultHandler<S3nomiBridgeThreadPool>,
 > = std::sync::LazyLock::new(create_bridge_handler);

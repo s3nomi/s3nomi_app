@@ -2519,7 +2519,7 @@ This section tracks **10 bounded-blast-radius production survivability tasks (`3
 
 ---
 
-- [ ] **39.1 [P1 HIGH] Build Single-Binary Static Pure-Rust `s3nomi-cli` Sharing `s3nomi_app`'s Exact `S3N\x03` / OOB QUIC / `S3S\x01` / `updater` Core (With `frb-ffi` Feature Isolation, Full 1:1 GUI/CLI Subcommand Parity, Zero-Browser `open-share`, `audit-web` Transparency Watchdog & 3-OS CI Release Matrix) (`rust/Cargo.toml`, `rust/src/lib.rs`, `rust/s3nomi_cli/`, `.github/workflows/ci.yml`)**
+- [x] **39.1 [P1 HIGH] Build Single-Binary Static Pure-Rust `s3nomi-cli` Sharing `s3nomi_app`'s Exact `S3N\x03` / OOB QUIC / `S3S\x01` / `updater` Core (With `frb-ffi` Feature Isolation, Full 1:1 GUI/CLI Subcommand Parity, Zero-Browser `open-share`, `audit-web` Transparency Watchdog & 3-OS CI Release Matrix) (`rust/Cargo.toml`, `rust/src/lib.rs`, `rust/s3nomi_cli/`, `.github/workflows/ci.yml`)**
   - **Scope & Blast Radius:** `rust/Cargo.toml` (`crate-type = ["cdylib", "staticlib", "rlib"]`, `default-members = ["."]`, `default = ["frb-ffi"]`), `rust/src/lib.rs`, new Rust workspace member `rust/s3nomi_cli/` (`[[bin]] name = "s3nomi-cli"`, depending on `rust_lib_s3nomi_app = { path = "..", default-features = false }` with zero Flutter/FRB/OS-keychain or dynamic `.so` runtime dependencies), `tool/dev.sh`, `.github/workflows/ci.yml`, `test/repo_hygiene_test.dart`, and CLI/GUI differential integration tests.
   - **Design & Requirements:**
     1. **Cargokit-Safe `"rlib"` + `frb-ffi` Feature Gate & `100%` Bit-for-Bit Client Parity (Zero CLI/GUI Collisions)**:

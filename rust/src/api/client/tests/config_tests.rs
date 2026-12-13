@@ -521,6 +521,7 @@ fn test_validate_object_key_rejects_slash_only_and_add_object_deduplicates() {
     assert!(!valid_dots_err.contains("Path traversal error"));
 }
 
+#[cfg(feature = "frb-ffi")]
 #[test]
 fn test_init_app_is_idempotent() {
     init_app();

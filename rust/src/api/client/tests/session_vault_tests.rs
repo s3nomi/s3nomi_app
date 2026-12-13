@@ -1261,21 +1261,24 @@ fn test_zeroize_on_drop_debug_redaction_and_prederived_key_session() {
     )
     .is_configured());
 
-    // Verify LazyLock FLUTTER_RUST_BRIDGE_HANDLER initializes cleanly and frb_generated.rs
-    // uses native handler discovery + std::mem::take (zero secret String clones) + opaque GatewayListSource.
-    let _handler_ref: &flutter_rust_bridge::DefaultHandler<_> =
-        &crate::api::FLUTTER_RUST_BRIDGE_HANDLER;
-    let frb_gen = include_str!("../../../frb_generated.rs");
-    assert!(frb_gen.contains("pub use crate::api::FLUTTER_RUST_BRIDGE_HANDLER;"));
-    assert!(!frb_gen.contains("frb_generated_default_handler!()"));
-    assert!(frb_gen.contains("std::mem::take(&mut self.secret_key)"));
-    assert!(frb_gen.contains("std::mem::take(&mut self.passphrase)"));
-    assert!(!frb_gen.contains("self.secret_key.clone()"));
-    assert!(!frb_gen.contains("self.passphrase.clone()"));
-    assert!(frb_gen.contains("RustAutoOpaqueInner<GatewayListSource>"));
-    assert!(!frb_gen.contains(
-        "impl flutter_rust_bridge::IntoDart for crate::api::client::transfers::GatewayListSource"
-    ));
+    #[cfg(feature = "frb-ffi")]
+    {
+        // Verify LazyLock FLUTTER_RUST_BRIDGE_HANDLER initializes cleanly and frb_generated.rs
+        // uses native handler discovery + std::mem::take (zero secret String clones) + opaque GatewayListSource.
+        let _handler_ref: &flutter_rust_bridge::DefaultHandler<_> =
+            &crate::api::FLUTTER_RUST_BRIDGE_HANDLER;
+        let frb_gen = include_str!("../../../frb_generated.rs");
+        assert!(frb_gen.contains("pub use crate::api::FLUTTER_RUST_BRIDGE_HANDLER;"));
+        assert!(!frb_gen.contains("frb_generated_default_handler!()"));
+        assert!(frb_gen.contains("std::mem::take(&mut self.secret_key)"));
+        assert!(frb_gen.contains("std::mem::take(&mut self.passphrase)"));
+        assert!(!frb_gen.contains("self.secret_key.clone()"));
+        assert!(!frb_gen.contains("self.passphrase.clone()"));
+        assert!(frb_gen.contains("RustAutoOpaqueInner<GatewayListSource>"));
+        assert!(!frb_gen.contains(
+            "impl flutter_rust_bridge::IntoDart for crate::api::client::transfers::GatewayListSource"
+        ));
+    }
 
     cfg.zeroize();
     src.zeroize();

@@ -209,12 +209,122 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExplicitProxyConfig {
+    url: String,
+    allow_loopback_target: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn explicit_proxy_store() -> &'static std::sync::RwLock<Option<ExplicitProxyConfig>> {
+    static STORE: OnceLock<std::sync::RwLock<Option<ExplicitProxyConfig>>> = OnceLock::new();
+    STORE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Validates an explicit proxy URL (`socks5://`, `socks5h://`, `http://`, or `https://`)
+/// against empty/control/fragment inputs and missing hosts (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_explicit_proxy_url(raw: &str) -> Result<String, S3nomiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(S3nomiError::invalid_endpoint("Proxy URL cannot be empty"));
+    }
+    if trimmed.contains('\0')
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err(S3nomiError::invalid_endpoint(
+            "Proxy URL cannot contain whitespace or control characters",
+        ));
+    }
+    if trimmed.contains('#') {
+        return Err(S3nomiError::invalid_endpoint(
+            "Proxy URL cannot contain a fragment",
+        ));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| S3nomiError::invalid_endpoint(format!("Invalid proxy URL: {e}")))?;
+    if !matches!(parsed.scheme(), "socks5" | "socks5h" | "http" | "https") {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Unsupported proxy scheme '{}': expected socks5, socks5h, http, or https",
+            parsed.scheme()
+        )));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(S3nomiError::invalid_endpoint(
+            "Proxy URL must include a non-empty host",
+        ));
+    };
+    if host.trim().is_empty() {
+        return Err(S3nomiError::invalid_endpoint(
+            "Proxy URL must include a non-empty host",
+        ));
+    }
+    Ok(parsed.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn explicit_proxy_config_global() -> Option<ExplicitProxyConfig> {
+    explicit_proxy_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Sets or clears the runtime explicit proxy override (`socks5`, `socks5h`, `http`, `https`),
+/// preserving loopback target bypass unless `allow_loopback_target` is true (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_explicit_proxy_url_global_with_loopback(
+    proxy_url: Option<&str>,
+    allow_loopback_target: bool,
+) -> Result<(), S3nomiError> {
+    let next = match proxy_url {
+        Some(raw) => Some(ExplicitProxyConfig {
+            url: validate_explicit_proxy_url(raw)?,
+            allow_loopback_target,
+        }),
+        None => None,
+    };
+    let mut guard = explicit_proxy_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = next;
+    Ok(())
+}
+
+/// Sets or clears the runtime explicit proxy override (always bypassing loopback targets) (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_explicit_proxy_url_global(proxy_url: Option<&str>) -> Result<(), S3nomiError> {
+    set_explicit_proxy_url_global_with_loopback(proxy_url, false)
+}
+
+/// Returns the active runtime explicit proxy override URL, if configured (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn explicit_proxy_url_global() -> Option<String> {
+    explicit_proxy_config_global().map(|cfg| cfg.url)
+}
+
+/// Returns whether the active explicit proxy override permits proxying loopback targets (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn explicit_proxy_allows_loopback_global() -> bool {
+    explicit_proxy_config_global().is_some_and(|cfg| cfg.allow_loopback_target)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn resolve_proxy_for_url_with<F>(url: &url::Url, get_env: F) -> Option<String>
 where
     F: Fn(&str) -> Option<String>,
 {
-    if is_loopback_url(url) {
+    let explicit = explicit_proxy_config_global();
+    let allow_loopback = explicit
+        .as_ref()
+        .is_some_and(|cfg| cfg.allow_loopback_target);
+    if !allow_loopback && is_loopback_url(url) {
         return None;
+    }
+    if let Some(cfg) = explicit {
+        return Some(cfg.url);
     }
     if let Some(no_proxy) = first_non_empty_env(&["NO_PROXY", "no_proxy"], &get_env) {
         if matches_no_proxy(url, &no_proxy) {
@@ -479,6 +589,132 @@ pub(crate) fn select_shared_client_for_endpoint(
     endpoint_or_url: &str,
 ) -> Result<&'static ReqwestClient, S3nomiError> {
     select_shared_client_with_strict_pq_for_endpoint(endpoint_or_url).map(|(client, _)| client)
+}
+
+/// Builds a fresh proxy-aware, redirect-disabled (`Policy::none()`), TLS-PQ-hardened (when
+/// `*.s3nomi.net` and enterprise OS roots are disabled) blocking HTTP client for CLI tools (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_cli_http_client_for_url(
+    endpoint_or_url: &str,
+) -> Result<(ReqwestClient, bool), S3nomiError> {
+    if is_strict_pq_transport_for_endpoint(endpoint_or_url) {
+        let client = build_strict_s3nomi_pq_client().map_err(|err| {
+            S3nomiError::internal(format!("Failed to initialize strict PQ HTTP client: {err}"))
+        })?;
+        Ok((client, true))
+    } else {
+        let client = build_standard_pq_preferred_client().map_err(|err| {
+            S3nomiError::internal(format!("Failed to initialize HTTP client: {err}"))
+        })?;
+        Ok((client, false))
+    }
+}
+
+/// Extracts actionable TLS/WebPKI/PQ handshake error diagnostics from a `reqwest::Error` (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn extract_cli_transport_security_error(
+    err: &reqwest::Error,
+    is_strict_pq: bool,
+) -> Option<S3nomiError> {
+    retry::extract_transport_security_error_for_endpoint(err, is_strict_pq)
+}
+
+/// Probes `endpoint_or_url` using strict TLS 1.3 + `X25519MLKEM768` (`0x11ec`) + WebPKI-only
+/// certificate roots (redirect-disabled, proxy-aware), returning the HTTP status code on
+/// successful PQ TLS handshake (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn probe_tls13_pq_endpoint(
+    endpoint_or_url: &str,
+    timeout: Duration,
+) -> Result<u16, S3nomiError> {
+    crate::s3_utils::ensure_endpoint_secure_transport(endpoint_or_url)?;
+    let client = build_strict_s3nomi_pq_client().map_err(|err| {
+        S3nomiError::internal(format!("Failed to initialize strict PQ HTTP client: {err}"))
+    })?;
+    let effective_timeout = if timeout.is_zero() {
+        DEFAULT_METRICS_TIMEOUT
+    } else {
+        timeout
+    };
+    match client
+        .head(endpoint_or_url.trim())
+        .timeout(effective_timeout)
+        .send()
+    {
+        Ok(resp) => Ok(resp.status().as_u16()),
+        Err(err) => {
+            if let Some(sec_err) = retry::extract_transport_security_error_for_endpoint(&err, true)
+            {
+                return Err(sec_err);
+            }
+            let safe_err = crate::api::client::diagnostics::redact_diagnostic_text(err.to_string());
+            Err(S3nomiError::stream_interrupted(format!(
+                "Strict TLS 1.3 X25519MLKEM768 probe failed: {safe_err}"
+            )))
+        }
+    }
+}
+
+/// Deletes an object (or a specific `?versionId=` when provided) with SigV4 signing and retry (`39.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn delete_object_with_version(
+    s3: &S3HttpClient,
+    bucket: &str,
+    key: &str,
+    version_id: Option<&str>,
+) -> Result<(), S3nomiError> {
+    let Some(raw_vid) = version_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return s3.delete_object(bucket, key);
+    };
+    if raw_vid.contains('\0')
+        || raw_vid
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(S3nomiError::invalid_object_key(
+            "Version ID cannot contain whitespace or control characters",
+        ));
+    }
+    let clean_bucket = types::validate_non_empty_bucket(bucket)?;
+    let clean_key = normalize_object_key(key);
+    validate_object_key(clean_key)?;
+    let path = object_path(clean_bucket, clean_key);
+    let query = format!("versionId={}", uri_encode(raw_vid, false));
+    let url = format!("{}{}?{}", s3.endpoint, path, query);
+    let (client, _strict_pq) = build_cli_http_client_for_url(&s3.endpoint)?;
+
+    s3.execute_with_retry(
+        "S3 DELETE version",
+        5,
+        |_| {
+            let headers = s3.sign_request("DELETE", &path, &query, &[], &[], None);
+            client
+                .delete(&url)
+                .headers(headers)
+                .timeout(s3.control_plane_timeout)
+                .send()
+        },
+        |attempt, max_attempts, resp| {
+            let status = resp.status();
+            if status.is_success() || status.as_u16() == 404 || status.as_u16() == 204 {
+                let _ = resp.bytes();
+                return retry::RetryDecision::Done(());
+            }
+            let resp_headers = resp.headers().clone();
+            let err_text = retry::read_bounded_error_text(resp, 64 * 1024);
+            if S3HttpClient::is_slow_down_response(status.as_u16(), &err_text)
+                && attempt < max_attempts
+            {
+                return retry::RetryDecision::Retry;
+            }
+            retry::RetryDecision::Fail(S3HttpClient::classify_s3_http_error_with_headers(
+                "S3 DELETE version",
+                status,
+                &resp_headers,
+                &err_text,
+            ))
+        },
+    )
 }
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]

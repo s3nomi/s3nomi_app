@@ -1,0 +1,419 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+pub const DEFAULT_ENDPOINT: &str = "https://s3.s3nomi.net";
+pub const DEFAULT_REGION: &str = "us-east-1";
+pub const DEFAULT_WEB_ORIGIN: &str = "https://app.s3nomi.net";
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "s3nomi-cli",
+    version,
+    about = "Zero-knowledge pure-Rust CLI sharing s3nomi_app's S3N\\x03, OOB QUIC, S3S\\x01, and 2-of-2 PQ updater core"
+)]
+pub struct Cli {
+    #[command(flatten)]
+    pub global: GlobalArgs,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct GlobalArgs {
+    /// S3nomi gateway endpoint URL (env: S3NOMI_ENDPOINT)
+    #[arg(long, global = true, value_name = "URL")]
+    pub endpoint: Option<String>,
+
+    /// S3 region for SigV4 signing (env: S3NOMI_REGION, default: us-east-1)
+    #[arg(long, global = true, value_name = "REGION")]
+    pub region: Option<String>,
+
+    /// Tenant ID for Argon2id per-tenant salt derivation (env: S3NOMI_TENANT)
+    #[arg(long, global = true, value_name = "TENANT")]
+    pub tenant: Option<String>,
+
+    /// Default S3 bucket when keys omit s3://bucket/ (env: S3NOMI_BUCKET)
+    #[arg(long, global = true, value_name = "BUCKET")]
+    pub bucket: Option<String>,
+
+    /// S3 access key ID (env: S3NOMI_ACCESS_KEY)
+    #[arg(long, global = true, value_name = "ACCESS_KEY")]
+    pub access_key: Option<String>,
+
+    /// Environment variable name holding the S3 secret key (default fallback: S3NOMI_SECRET_KEY)
+    #[arg(long, global = true, value_name = "VAR_NAME")]
+    pub secret_key_env: Option<String>,
+
+    /// Read S3 secret key from stdin (first line)
+    #[arg(long, global = true)]
+    pub secret_key_stdin: bool,
+
+    /// Path to JSON or KEY=VALUE credentials file (opened with O_NOFOLLOW)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub credentials_file: Option<PathBuf>,
+
+    /// Environment variable name holding the vault passphrase (default fallback: S3NOMI_PASSPHRASE)
+    #[arg(long, global = true, value_name = "VAR_NAME")]
+    pub passphrase_env: Option<String>,
+
+    /// Path to file containing the vault passphrase (opened with O_NOFOLLOW; trailing newline stripped only)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub passphrase_file: Option<PathBuf>,
+
+    /// Read vault passphrase from stdin (verbatim except trailing newline)
+    #[arg(long, global = true)]
+    pub passphrase_stdin: bool,
+
+    /// HTTP/HTTPS/SOCKS5/SOCKS5H proxy URL (e.g. socks5h://127.0.0.1:9050; env: S3NOMI_PROXY)
+    #[arg(long, global = true, value_name = "URL")]
+    pub proxy: Option<String>,
+
+    /// Explicitly allow direct Autonomi QUIC UDP P2P alongside --proxy (OpSec risk: bypasses TCP proxy)
+    #[arg(long, global = true)]
+    pub allow_direct_udp_with_proxy: bool,
+
+    /// Trust OS enterprise/MDM root CAs instead of strict WebPKI-only TLS 1.3 X25519MLKEM768 on *.s3nomi.net
+    #[arg(long, global = true)]
+    pub allow_enterprise_os_roots: bool,
+
+    /// Custom Autonomi QUIC bootstrap multiaddr seed (repeatable)
+    #[arg(long, global = true, value_name = "MULTIADDR")]
+    pub oob_seed: Vec<String>,
+
+    /// Directory for persisted anti-rollback vault epoch and updater sequence state (env: S3NOMI_CLI_STATE_DIR)
+    #[arg(long, global = true, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    /// Encrypt and upload a local file with S3N\x03 STREAM AEAD and 38.1 x-amz-meta-s3n-bind
+    Put {
+        local_path: PathBuf,
+        target: String,
+        /// Commit as standalone < 18 MiB object (x-s3nomi-standalone: true + x-s3nomi-sync: true)
+        #[arg(long)]
+        standalone: bool,
+        /// Wait for synchronous Autonomi commit (?sync=true / x-s3nomi-sync: true)
+        #[arg(long)]
+        sync: bool,
+        /// Require successful Verify-on-Commit spot check (fails if P2P verification cannot complete)
+        #[arg(long)]
+        verify_on_commit: bool,
+        /// Overwrite existing object without prompting
+        #[arg(long)]
+        overwrite: bool,
+    },
+
+    /// Download and verify an object (Out-of-Band Autonomi QUIC P2P by default via AtomicPartFile)
+    Get {
+        target: String,
+        #[arg(short = 'o', long = "output", value_name = "DEST_PATH")]
+        output: PathBuf,
+        /// Download raw S3 ciphertext without S3N\x03 decryption (verifies 64-hex BLAKE3 ETag when present)
+        #[arg(long)]
+        raw_ciphertext: bool,
+        /// Force HTTPS gateway Range reads instead of direct Autonomi QUIC UDP P2P
+        #[arg(long)]
+        force_gateway_https: bool,
+        /// Overwrite destination file atomically if it already exists
+        #[arg(long)]
+        overwrite: bool,
+    },
+
+    /// List objects (or object versions via /_s3nomi/manifest)
+    Ls {
+        target: Option<String>,
+        /// Query GET /_s3nomi/manifest/{bucket}?versions=true to show all object versions
+        #[arg(long)]
+        versions: bool,
+    },
+
+    /// Zero-copy server-side CopyObject recomputing 38.1 x-amz-meta-s3n-bind from leading 32B header
+    Cp { src: String, dst: String },
+
+    /// Delete an object, recursive prefix, or specific version ID
+    Rm {
+        target: String,
+        /// Recursively delete all objects matching the prefix
+        #[arg(long, short = 'r')]
+        recursive: bool,
+        /// Delete a specific object version via ?versionId=...
+        #[arg(long, value_name = "VERSION_ID")]
+        version_id: Option<String>,
+    },
+
+    /// Synchronize a local directory and an S3 prefix while verifying 38.1 s3n-bind tags
+    Sync {
+        src: String,
+        dst: String,
+        /// Delete extraneous destination files/objects not present in source
+        #[arg(long)]
+        delete: bool,
+        /// Upload synced objects with standalone link-sharing commit (< 18 MiB)
+        #[arg(long)]
+        standalone: bool,
+        /// Overwrite changed local files when downloading
+        #[arg(long)]
+        overwrite: bool,
+    },
+
+    /// Query or update bucket versioning policy (unversioned | economic-coalesced | strict-s3)
+    Versioning {
+        #[command(subcommand)]
+        action: VersioningCommands,
+    },
+
+    /// Export live sovereign coordinate manifest or recover objects offline via Autonomi P2P
+    Manifest {
+        #[command(subcommand)]
+        action: ManifestCommands,
+    },
+
+    /// Show storage quota, egress usage, 64 MiB rescue reserve, deactivation advisories, and 3-word fingerprint
+    Status { target: Option<String> },
+
+    /// List and acknowledge zero-email statutory/account notices (/_s3nomi/notices)
+    Notices {
+        /// Acknowledge a specific notice ID via POST /_s3nomi/notices/{id}/ack
+        #[arg(long, value_name = "NOTICE_ID")]
+        ack: Option<String>,
+    },
+
+    /// Run cryptographic, anti-rollback, TLS 1.3 X25519MLKEM768, and Autonomi QUIC diagnostics
+    Doctor {
+        /// Run strictly offline self-checks with zero network I/O or credentials
+        #[arg(long)]
+        offline: bool,
+        /// Optional .s3nomi-profile.v3 path to verify COMPILED_SECURITY_EPOCH integrity
+        #[arg(long, value_name = "PATH")]
+        profile: Option<PathBuf>,
+    },
+
+    /// Mint, list, or revoke zero-knowledge S3S\x01 share links
+    Share {
+        #[command(subcommand)]
+        action: ShareCommands,
+    },
+
+    /// Zero-browser native QUIC P2P download of a sealed https://.../s/<id>#<key> share link
+    OpenShare {
+        share_url: String,
+        #[arg(short = 'o', long = "output", value_name = "DEST_PATH")]
+        output: PathBuf,
+        /// Override gateway origin used to fetch the sealed S3S\x01 capsule
+        #[arg(long, value_name = "URL")]
+        gateway_endpoint: Option<String>,
+        /// Overwrite destination file atomically if it already exists
+        #[arg(long)]
+        overwrite: bool,
+    },
+
+    /// Audit live web assets (app.s3nomi.net) against 2-of-2 signed release manifest and Autonomi P2P witness
+    AuditWeb {
+        /// Web origin to audit (default: https://app.s3nomi.net)
+        web_origin: Option<String>,
+        /// Signed release-manifest.v1.json URL or local file path
+        #[arg(long, value_name = "URL_OR_PATH")]
+        manifest: Option<String>,
+        /// Fail if the Autonomi P2P ML-DSA-65 Pointer witness cannot be reached over QUIC UDP
+        #[arg(long, conflicts_with = "skip_p2p_witness")]
+        require_p2p_witness: bool,
+        /// Skip the Autonomi P2P Pointer witness check (offline/HTTP-only audit)
+        #[arg(long)]
+        skip_p2p_witness: bool,
+    },
+
+    /// Offline 2-of-2 (Ed25519 + ML-DSA-65) keygen and release manifest/witness/so.sig signing
+    SignRelease {
+        /// Generate a fresh offline 2-of-2 Ed25519 + ML-DSA-65 keypair JSON (0600) and exit
+        #[arg(long, value_name = "OUT_KEY_JSON")]
+        keygen: Option<PathBuf>,
+        /// Release semantic version string
+        #[arg(long, value_name = "VERSION")]
+        version: Option<String>,
+        /// Strictly increasing TUF anti-rollback sequence number
+        #[arg(long, value_name = "SEQ")]
+        monotonic_seq: Option<u64>,
+        /// Minimum allowed compiled monotonic_seq (epoch revocation floor)
+        #[arg(long, value_name = "SEQ")]
+        min_allowed_seq: Option<u64>,
+        /// Manifest issuance UNIX timestamp (seconds; defaults to now)
+        #[arg(long, value_name = "UNIX_SECS")]
+        issued_at: Option<u64>,
+        /// Manifest expiry UNIX timestamp (seconds)
+        #[arg(long, value_name = "UNIX_SECS")]
+        expires_at: Option<u64>,
+        /// Manifest validity window in days from issued_at (default: 60)
+        #[arg(long, value_name = "DAYS")]
+        expires_in_days: Option<u64>,
+        /// Directory of release archives to discover and hash
+        #[arg(long, value_name = "DIR")]
+        artifacts_dir: Option<PathBuf>,
+        /// Explicit target archive mapping: <target_key>=<file_path>[@<inner_rel_path>:<inner_bin_path>]
+        #[arg(long = "target", value_name = "SPEC")]
+        targets: Vec<String>,
+        /// Path to web-assets-manifest.json (36.1) to embed into release-manifest.v1.json
+        #[arg(long, value_name = "PATH")]
+        web_assets_manifest: Option<PathBuf>,
+        /// Path to librust_lib_s3nomi_app.so to produce detached 2-of-2 .so.sig
+        #[arg(long, value_name = "SO_PATH")]
+        shared_lib: Option<PathBuf>,
+        /// Path to 2-of-2 signing key JSON produced by --keygen (opened with O_NOFOLLOW)
+        #[arg(long, value_name = "PATH")]
+        signing_key_file: Option<PathBuf>,
+        /// Read 2-of-2 signing key JSON from stdin
+        #[arg(long)]
+        signing_key_stdin: bool,
+        /// Output directory for release-manifest.v1.json, latest.json, SHA256SUMS, witness, and .so.sig
+        #[arg(long, value_name = "DIR", default_value = ".")]
+        out_dir: PathBuf,
+        /// Allow overwriting an existing --keygen signing key file
+        #[arg(long)]
+        overwrite: bool,
+    },
+
+    /// Verify compiled 2-of-2 root fingerprints, local release manifests, archives, and detached .so.sig
+    SelfVerify {
+        /// Release manifest path or URL (auto-checks ./release-manifest.v1.json or ./latest.json if present)
+        #[arg(long, value_name = "PATH_OR_URL")]
+        manifest: Option<String>,
+        /// Directory containing release archives / SHA256SUMS to verify against manifest
+        #[arg(long, value_name = "DIR")]
+        artifacts_dir: Option<PathBuf>,
+        /// Path to librust_lib_s3nomi_app.so for detached signature verification
+        #[arg(long, value_name = "SO_PATH")]
+        shared_lib: Option<PathBuf>,
+        /// Path to detached librust_lib_s3nomi_app.so.sig JSON
+        #[arg(long, value_name = "SIG_PATH")]
+        shared_lib_sig: Option<PathBuf>,
+        /// Perform offline checks only (skip network P2P witness)
+        #[arg(long)]
+        offline: bool,
+        /// Require live Autonomi P2P Pointer witness verification
+        #[arg(long)]
+        require_p2p_witness: bool,
+    },
+
+    /// Check for, verify (2-of-2 + P2P witness), and stage/extract verified release updates
+    Update {
+        /// Release manifest URL or local path (defaults to https://releases.s3nomi.net/latest.json)
+        #[arg(long, value_name = "URL_OR_PATH")]
+        manifest: Option<String>,
+        /// Private staging directory (0700; defaults to OS app-private local data directory)
+        #[arg(long, value_name = "DIR")]
+        staging_dir: Option<PathBuf>,
+        /// Override target key in manifest (defaults to s3nomi-cli-<platform> or platform target)
+        #[arg(long, value_name = "TARGET_KEY")]
+        target: Option<String>,
+        /// Override archive download URL (defaults to <manifest_base>/<target.filename>)
+        #[arg(long, value_name = "URL")]
+        archive_url: Option<String>,
+        /// Require live Autonomi P2P Pointer witness verification
+        #[arg(long)]
+        require_p2p_witness: bool,
+        /// Check manifest + witness only without staging or extracting archive
+        #[arg(long)]
+        check_only: bool,
+        /// Confirm staging & extraction non-interactively
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VersioningCommands {
+    /// Get bucket versioning policy
+    Get { target: Option<String> },
+    /// Set bucket versioning policy
+    Set {
+        mode: VersioningArg,
+        target: Option<String>,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersioningArg {
+    Unversioned,
+    #[value(alias = "economic", alias = "economic_coalesced")]
+    EconomicCoalesced,
+    #[value(alias = "strict", alias = "strict_s3")]
+    StrictS3,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ManifestCommands {
+    /// Export committed coordinate manifest via GET /_s3nomi/manifest/{bucket} (works under 64 MiB rescue)
+    Export {
+        target: Option<String>,
+        #[arg(short = 'o', long = "output", value_name = "DEST_PATH")]
+        output: PathBuf,
+        /// Export unsealed UTF-8 NDJSON instead of sealed S3N\x03 .s3nomi-manifest.v3
+        #[arg(long)]
+        plain_ndjson: bool,
+        /// Overwrite destination file atomically if it already exists
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Mount an offline .s3nomi-manifest.v3 / .ndjson archive and recover objects directly via Autonomi P2P
+    Recover {
+        #[arg(long, value_name = "PATH")]
+        manifest: PathBuf,
+        /// Bucket label for the recovered session
+        #[arg(long, value_name = "BUCKET")]
+        bucket: Option<String>,
+        /// Tenant ID required for Argon2id decryption of S3N\x03 manifests/objects
+        #[arg(long, value_name = "TENANT")]
+        tenant: Option<String>,
+        /// Recover raw ciphertext from plain NDJSON without passphrase
+        #[arg(long)]
+        raw_ciphertext: bool,
+        /// List recovered objects (default when --key is omitted)
+        #[arg(long)]
+        list: bool,
+        /// Object key to download directly via Autonomi P2P
+        #[arg(short = 'k', long = "key", value_name = "KEY")]
+        key: Option<String>,
+        /// Destination path for --key recovery download
+        #[arg(short = 'o', long = "output", value_name = "DEST_PATH")]
+        output: Option<PathBuf>,
+        /// Overwrite destination file atomically if it already exists
+        #[arg(long)]
+        overwrite: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ShareCommands {
+    /// Mint a zero-knowledge S3S\x01 share capsule URL (never mints S3 presigned URLs)
+    Create {
+        target: String,
+        /// Link TTL duration (e.g. 24h, 7d, 3600s, 3600)
+        #[arg(long, value_name = "DURATION")]
+        ttl: Option<String>,
+        /// Maximum number of opens before expiry
+        #[arg(long, value_name = "COUNT")]
+        max_opens: Option<u64>,
+        /// Embed sanitized display filename inside the sealed S3S\x01 capsule
+        #[arg(long)]
+        include_filename: bool,
+        /// Allow sharing raw ciphertext instead of decryptable S3N\x03 v3 payload key
+        #[arg(long)]
+        raw_ciphertext: bool,
+        /// Re-upload an existing batched object as standalone (< 18 MiB) before minting share
+        #[arg(long)]
+        reupload_standalone: bool,
+        /// Web origin for the output share link (default: https://app.s3nomi.net)
+        #[arg(long, value_name = "URL")]
+        web_origin: Option<String>,
+    },
+    /// List active share links (and surface AdminDisabled DMCA takedowns)
+    Ls { target: Option<String> },
+    /// Revoke a share link by share_id
+    Revoke { share_id: String },
+}

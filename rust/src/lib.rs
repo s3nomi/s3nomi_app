@@ -1,6 +1,10 @@
+#[cfg(not(feature = "frb-ffi"))]
+extern crate s3nomi_frb_stub as flutter_rust_bridge;
+
 pub mod api;
 pub mod crypto_v3;
 pub mod errors;
+#[cfg(feature = "frb-ffi")]
 mod frb_generated;
 pub mod fs_security;
 pub mod local_daemon;

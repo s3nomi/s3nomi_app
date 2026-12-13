@@ -1,0 +1,216 @@
+mod auth;
+mod cli;
+mod output;
+mod release_cmds;
+mod share_cmds;
+mod vault_cmds;
+
+#[cfg(test)]
+mod tests;
+
+use auth::{configure_global_transport, CliStateStore};
+use clap::Parser;
+use cli::{Cli, Commands};
+use output::scrub_error;
+use rust_lib_s3nomi_app::errors::S3nomiError;
+use std::process::ExitCode;
+
+fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
+    configure_global_transport(&cli.global)?;
+    let state = CliStateStore::open(cli.global.state_dir.as_deref())?;
+
+    match &cli.command {
+        Commands::Put {
+            local_path,
+            target,
+            standalone,
+            sync,
+            verify_on_commit,
+            overwrite,
+        } => vault_cmds::cmd_put(
+            &cli.global,
+            local_path,
+            target,
+            vault_cmds::PutOptions {
+                standalone: *standalone,
+                sync: *sync,
+                verify_on_commit: *verify_on_commit,
+                overwrite: *overwrite,
+            },
+            &state,
+        ),
+        Commands::Get {
+            target,
+            output,
+            raw_ciphertext,
+            force_gateway_https,
+            overwrite,
+        } => vault_cmds::cmd_get(
+            &cli.global,
+            target,
+            output,
+            *raw_ciphertext,
+            *force_gateway_https,
+            *overwrite,
+            &state,
+        ),
+        Commands::Ls { target, versions } => {
+            vault_cmds::cmd_ls(&cli.global, target.as_deref(), *versions)
+        }
+        Commands::Cp { src, dst } => vault_cmds::cmd_cp(&cli.global, src, dst, &state),
+        Commands::Rm {
+            target,
+            recursive,
+            version_id,
+        } => vault_cmds::cmd_rm(
+            &cli.global,
+            target,
+            *recursive,
+            version_id.as_deref(),
+            &state,
+        ),
+        Commands::Sync {
+            src,
+            dst,
+            delete,
+            standalone,
+            overwrite,
+        } => vault_cmds::cmd_sync(
+            &cli.global,
+            src,
+            dst,
+            *delete,
+            *standalone,
+            *overwrite,
+            &state,
+        ),
+        Commands::Versioning { action } => vault_cmds::cmd_versioning(&cli.global, action),
+        Commands::Manifest { action } => vault_cmds::cmd_manifest(&cli.global, action),
+        Commands::Status { target } => {
+            vault_cmds::cmd_status(&cli.global, target.as_deref(), &state)
+        }
+        Commands::Notices { ack } => vault_cmds::cmd_notices(&cli.global, ack.as_deref()),
+        Commands::Doctor { offline, profile } => {
+            release_cmds::cmd_doctor(&cli.global, *offline, profile.as_deref(), &state)
+        }
+        Commands::Share { action } => share_cmds::cmd_share(&cli.global, action, &state),
+        Commands::OpenShare {
+            share_url,
+            output,
+            gateway_endpoint,
+            overwrite,
+        } => share_cmds::cmd_open_share(
+            &cli.global,
+            share_url,
+            output,
+            gateway_endpoint.as_deref(),
+            *overwrite,
+        ),
+        Commands::AuditWeb {
+            web_origin,
+            manifest,
+            require_p2p_witness,
+            skip_p2p_witness,
+        } => release_cmds::cmd_audit_web(
+            &cli.global,
+            web_origin.as_deref(),
+            manifest.as_deref(),
+            *require_p2p_witness,
+            *skip_p2p_witness,
+            &state,
+        ),
+        Commands::SignRelease {
+            keygen,
+            version,
+            monotonic_seq,
+            min_allowed_seq,
+            issued_at,
+            expires_at,
+            expires_in_days,
+            artifacts_dir,
+            targets,
+            web_assets_manifest,
+            shared_lib,
+            signing_key_file,
+            signing_key_stdin,
+            out_dir,
+            overwrite,
+        } => release_cmds::cmd_sign_release(
+            &cli.global,
+            keygen.as_deref(),
+            version.as_deref(),
+            *monotonic_seq,
+            *min_allowed_seq,
+            *issued_at,
+            *expires_at,
+            *expires_in_days,
+            artifacts_dir.as_deref(),
+            targets,
+            web_assets_manifest.as_deref(),
+            shared_lib.as_deref(),
+            signing_key_file.as_deref(),
+            *signing_key_stdin,
+            out_dir,
+            *overwrite,
+        ),
+        Commands::SelfVerify {
+            manifest,
+            artifacts_dir,
+            shared_lib,
+            shared_lib_sig,
+            offline,
+            require_p2p_witness,
+        } => release_cmds::cmd_self_verify(
+            &cli.global,
+            manifest.as_deref(),
+            artifacts_dir.as_deref(),
+            shared_lib.as_deref(),
+            shared_lib_sig.as_deref(),
+            *offline,
+            *require_p2p_witness,
+        ),
+        Commands::Update {
+            manifest,
+            staging_dir,
+            target,
+            archive_url,
+            require_p2p_witness,
+            check_only,
+            yes,
+        } => release_cmds::cmd_update(
+            &cli.global,
+            release_cmds::UpdateCommandOptions {
+                manifest: manifest.as_deref(),
+                staging_dir: staging_dir.as_deref(),
+                target_override: target.as_deref(),
+                archive_url_override: archive_url.as_deref(),
+                require_p2p_witness: *require_p2p_witness,
+                check_only: *check_only,
+                yes: *yes,
+            },
+            &state,
+        ),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let json_mode = cli.global.json;
+    match dispatch(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let safe_msg = scrub_error(&err.message);
+            if json_mode {
+                let payload = serde_json::json!({
+                    "error": true,
+                    "code": format!("{:?}", err.code),
+                    "message": safe_msg,
+                });
+                eprintln!("{payload}");
+            } else {
+                eprintln!("ERROR [{:?}]: {safe_msg}", err.code);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

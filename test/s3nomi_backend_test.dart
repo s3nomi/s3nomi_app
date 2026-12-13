@@ -19,6 +19,75 @@ const String _kLiveMetricsToken = 'live-s3nomi-metrics-secret-2026';
 S3nomiTestFixture? _activeFixture;
 S3nomiTestFixture get fixture => _activeFixture!;
 
+String _liveCliBinaryName() =>
+    Platform.isWindows ? 's3nomi-cli.exe' : 's3nomi-cli';
+
+String _resolveLiveCargoTargetDir(String repoRoot) {
+  final rawEnv = Platform.environment['CARGO_TARGET_DIR']?.trim();
+  if (rawEnv != null && rawEnv.isNotEmpty) {
+    final envDir = Directory(rawEnv);
+    if (envDir.isAbsolute) return envDir.path;
+    return Directory('$repoRoot/rust/$rawEnv').absolute.path;
+  }
+  return Directory('$repoRoot/rust/target').absolute.path;
+}
+
+Future<String> _resolveOrBuildLiveCliBinary() async {
+  final explicit = Platform.environment['S3NOMI_CLI_BIN']?.trim();
+  if (explicit != null && explicit.isNotEmpty && File(explicit).existsSync()) {
+    return File(explicit).absolute.path;
+  }
+  final repoRoot = Directory.current.path;
+  final debugPath =
+      '${_resolveLiveCargoTargetDir(repoRoot)}/debug/${_liveCliBinaryName()}';
+  final skipRaw = (Platform.environment['S3NOMI_SKIP_CARGO_BUILD'] ?? '')
+      .trim()
+      .toLowerCase();
+  if ((skipRaw == '1' || skipRaw == 'true' || skipRaw == 'yes') &&
+      File(debugPath).existsSync()) {
+    return debugPath;
+  }
+  final env = Map<String, String>.from(Platform.environment)
+    ..['S3NOMI_DIR'] = '/nonexistent/s3nomi';
+  final res = await Process.run(
+    'cargo',
+    const <String>[
+      'build',
+      '--locked',
+      '--manifest-path',
+      'rust/Cargo.toml',
+      '-p',
+      's3nomi_cli',
+    ],
+    workingDirectory: repoRoot,
+    environment: env,
+  );
+  if (res.exitCode != 0) {
+    throw StateError(
+      'Failed building s3nomi-cli for live-daemon test:\n${res.stdout}\n${res.stderr}',
+    );
+  }
+  return debugPath;
+}
+
+Future<Map<String, dynamic>> _runLiveCliJson(
+  String cliBin,
+  List<String> args, {
+  Map<String, String>? extraEnv,
+}) async {
+  final env = Map<String, String>.from(Platform.environment)
+    ..['S3NOMI_DIR'] = '/nonexistent/s3nomi';
+  if (extraEnv != null) env.addAll(extraEnv);
+  final res = await Process.run(cliBin, args, environment: env);
+  expect(
+    res.exitCode,
+    equals(0),
+    reason:
+        's3nomi-cli ${args.join(' ')} failed (${res.exitCode}):\n${res.stdout}\n${res.stderr}',
+  );
+  return (jsonDecode('${res.stdout}') as Map).cast<String, dynamic>();
+}
+
 List<String> _discoverLiveDevnetQuicSeeds(String runDirPath) {
   final customSeeds = <String>[];
   final homeDir = Platform.environment['HOME'] ?? '';
@@ -58,10 +127,12 @@ void main() {
   final liveSkip = S3nomiTestFixture.liveDaemonSkipReason;
   late S3nomiCredentials secondTenant;
   late S3nomiCredentials onboardedUnderscore;
+  late String cliBinPath;
 
   setUpAll(() async {
     await initTestRustLib();
     if (liveSkip == null) {
+      cliBinPath = await _resolveOrBuildLiveCliBinary();
       final port = await S3nomiTestFixture.findAvailablePort();
       final f = S3nomiTestFixture(port: port, metricsToken: _kLiveMetricsToken);
       _activeFixture = f;
@@ -1340,9 +1411,7 @@ void main() {
       });
 
       recordedGetObjectPaths.clear();
-      final receiver = S3NomiSession(
-        config: ConnectionConfig.defaultConfig(),
-      );
+      final receiver = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(receiver.dispose);
       receiver.setDownloadsDirOverride(path: tempDl.path);
       if (customSeeds.isNotEmpty) {
@@ -1374,6 +1443,237 @@ void main() {
       );
       await expectLater(
         () => receiver.openSharedLinkCapsule(shareUrl: created.shareUrl),
+        throwsA(anything),
+      );
+    });
+
+    test('Live 39.1 CLI <-> GUI differential round-trip: s3nomi-cli put --standalone + cp + share create <-> S3nomiSession download / downloadOpenedShareToPath + open-share', () async {
+      final bucketName =
+          'live-cli-gui-${DateTime.now().millisecondsSinceEpoch}';
+      const pass = '  LiveCliGui!2026  ';
+      final tmp = Directory.systemTemp.createTempSync('s3nomi_live_cli_gui_');
+      addTearDown(() {
+        if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      });
+      final stateDir = '${tmp.path}/cli_state';
+      final dlDir = Directory('${tmp.path}/downloads')..createSync();
+
+      final customSeeds = _discoverLiveDevnetQuicSeeds(fixture.runDir.path);
+      final seedArgs = <String>[
+        for (final seed in customSeeds) ...<String>['--oob-seed', seed],
+      ];
+
+      final cliEnv = <String, String>{
+        'S3NOMI_SECRET_KEY': fixture.credentials.secretKey,
+        'S3NOMI_PASSPHRASE': pass,
+      };
+      final commonArgs = <String>[
+        '--endpoint',
+        fixture.credentials.endpoint,
+        '--tenant',
+        fixture.credentials.tenant,
+        '--bucket',
+        bucketName,
+        '--access-key',
+        fixture.credentials.accessKey,
+        '--state-dir',
+        stateDir,
+        ...seedArgs,
+        '--json',
+      ];
+
+      // 1. CLI put --standalone --sync
+      final cliPlain = utf8.encode(
+        'Live devnet 39.1 CLI->GUI standalone + cp + share differential round-trip! ' *
+            64,
+      );
+      final cliInput = File('${tmp.path}/live_secret.bin')
+        ..writeAsBytesSync(cliPlain);
+      final putJson = await _runLiveCliJson(cliBinPath, <String>[
+        ...commonArgs,
+        'put',
+        cliInput.path,
+        's3://$bucketName/cli/live_secret.bin',
+        '--standalone',
+        '--sync',
+      ], extraEnv: cliEnv);
+      expect(putJson['is_standalone'], isTrue);
+
+      // 2. Connect GUI S3NomiSession with identical verbatim whitespace passphrase
+      final guiSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: bucketName,
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: pass,
+        ),
+      );
+      addTearDown(guiSession.dispose);
+      guiSession.setDownloadsDirOverride(path: dlDir.path);
+      if (customSeeds.isNotEmpty) {
+        guiSession.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      }
+      expect((await guiSession.verifyAndConnect()).isConnected, isTrue);
+
+      if (!'${putJson['data_map']}'.startsWith('autonomi://')) {
+        await fixture.triggerImmediateBatchFlush();
+        for (var i = 0; i < 40; i++) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final updates = await guiSession.fetchPendingDatamaps(
+            bucket: bucketName,
+          );
+          guiSession.applyDatamapUpdates(updates: updates, bucket: bucketName);
+          final meta = guiSession.getObjectMetadata(
+            key: 'cli/live_secret.bin',
+            bucket: bucketName,
+          );
+          if (meta != null && meta.dataMap.startsWith('autonomi://')) {
+            break;
+          }
+        }
+      }
+
+      final guiDlCli = await guiSession.downloadObjectToPayload(
+        key: 'cli/live_secret.bin',
+        bucket: bucketName,
+      );
+      addTearDown(guiDlCli.dispose);
+      expect(guiDlCli.intoBytes(), equals(cliPlain));
+
+      // 3. CLI cp recomputing 38.1 x-amz-meta-s3n-bind -> GUI downloads copy cleanly
+      final cpJson = await _runLiveCliJson(cliBinPath, <String>[
+        ...commonArgs,
+        'cp',
+        's3://$bucketName/cli/live_secret.bin',
+        's3://$bucketName/cli/copied_live_secret.bin',
+      ], extraEnv: cliEnv);
+      expect(cpJson['is_standalone'], isTrue);
+      expect(
+        RegExp(r'^[0-9a-f]{64}$').hasMatch('${cpJson['s3n_bind'] ?? ''}'),
+        isTrue,
+      );
+      final guiDlCopy = await guiSession.downloadObjectToPayload(
+        key: 'cli/copied_live_secret.bin',
+        bucket: bucketName,
+      );
+      addTearDown(guiDlCopy.dispose);
+      expect(guiDlCopy.intoBytes(), equals(cliPlain));
+
+      // 4. CLI share create -> GUI openSharedLinkCapsule + downloadOpenedShareToPath
+      final cliShareJson = await _runLiveCliJson(cliBinPath, <String>[
+        ...commonArgs,
+        'share',
+        'create',
+        's3://$bucketName/cli/live_secret.bin',
+        '--ttl',
+        '1h',
+        '--max-opens',
+        '5',
+        '--include-filename',
+      ], extraEnv: cliEnv);
+      final cliShareId = cliShareJson['share_id'] as String;
+      final cliShareUrl = cliShareJson['share_url'] as String;
+      expect(cliShareUrl, contains('/s/sh_'));
+      expect(cliShareUrl, contains('#'));
+      expect(cliShareUrl, isNot(contains('X-Amz-Signature')));
+
+      final receiver = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(receiver.dispose);
+      if (customSeeds.isNotEmpty) {
+        receiver.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      }
+      final openedFromCli = await receiver.openSharedLinkCapsule(
+        shareUrl: cliShareUrl,
+      );
+      addTearDown(() {
+        if (!openedFromCli.isDisposed) openedFromCli.close();
+      });
+      final guiShareOut = '${tmp.path}/gui_from_cli_share.bin';
+      final dlShareRes = await receiver.downloadOpenedShareToPath(
+        opened: openedFromCli,
+        targetPath: guiShareOut,
+        overwrite: true,
+      );
+      expect(dlShareRes.displayFilename, equals('live_secret.bin'));
+      expect(File(guiShareOut).readAsBytesSync(), equals(cliPlain));
+
+      // 5. GUI standalone sync upload -> CLI get + GUI share create -> CLI open-share
+      final guiPlain = utf8.encode(
+        'Live devnet 39.1 GUI->CLI standalone round-trip verified via open-share! ' *
+            48,
+      );
+      final guiPayload = S3NomiPayload.fromBytesChecked(data: guiPlain);
+      addTearDown(guiPayload.dispose);
+      var guiMeta = await guiSession.uploadPayloadWithOptions(
+        key: 'gui/live_from_gui.bin',
+        payload: guiPayload,
+        isSync: true,
+        standalone: true,
+        bucket: bucketName,
+      );
+      if (!guiMeta.dataMap.startsWith('autonomi://')) {
+        await fixture.triggerImmediateBatchFlush();
+        for (
+          var i = 0;
+          i < 40 && !guiMeta.dataMap.startsWith('autonomi://');
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final updates = await guiSession.fetchPendingDatamaps(
+            bucket: bucketName,
+          );
+          guiSession.applyDatamapUpdates(updates: updates, bucket: bucketName);
+          final refreshed = guiSession.getObjectMetadata(
+            key: 'gui/live_from_gui.bin',
+            bucket: bucketName,
+          );
+          if (refreshed != null) guiMeta = refreshed;
+        }
+      }
+      expect(guiMeta.dataMap, startsWith('autonomi://'));
+
+      final cliGetOut = '${tmp.path}/cli_get_from_gui.bin';
+      await _runLiveCliJson(cliBinPath, <String>[
+        ...commonArgs,
+        'get',
+        's3://$bucketName/gui/live_from_gui.bin',
+        '-o',
+        cliGetOut,
+      ], extraEnv: cliEnv);
+      expect(File(cliGetOut).readAsBytesSync(), equals(guiPlain));
+
+      final guiCreatedShare = await guiSession.createObjectShareLink(
+        key: 'gui/live_from_gui.bin',
+        bucket: bucketName,
+        includeFilename: true,
+        ttlSecs: BigInt.from(3600),
+        maxOpens: BigInt.from(3),
+        allowRawCiphertext: false,
+      );
+      final cliOpenShareOut = '${tmp.path}/cli_open_share_from_gui.bin';
+      await _runLiveCliJson(cliBinPath, <String>[
+        '--state-dir',
+        stateDir,
+        ...seedArgs,
+        '--json',
+        'open-share',
+        guiCreatedShare.shareUrl,
+        '-o',
+        cliOpenShareOut,
+      ]);
+      expect(File(cliOpenShareOut).readAsBytesSync(), equals(guiPlain));
+
+      // 6. CLI share revoke -> GUI fails to open revoked share
+      await _runLiveCliJson(cliBinPath, <String>[
+        ...commonArgs,
+        'share',
+        'revoke',
+        cliShareId,
+      ], extraEnv: cliEnv);
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(shareUrl: cliShareUrl),
         throwsA(anything),
       );
     });
