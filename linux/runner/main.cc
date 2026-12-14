@@ -123,6 +123,21 @@ bool IsEnvTruthy(const char* name) {
   return normalized == "1" || normalized == "true" || normalized == "yes";
 }
 
+bool IsSessionDefaultWaylandX11Backend(const char* raw) {
+  if (raw == nullptr || raw[0] == '\0') {
+    return true;
+  }
+  std::string normalized;
+  for (const char* p = raw; *p != '\0'; ++p) {
+    const unsigned char ch = static_cast<unsigned char>(*p);
+    if (std::isspace(ch) != 0) {
+      continue;
+    }
+    normalized.push_back(static_cast<char>(std::tolower(ch)));
+  }
+  return normalized.empty() || normalized == "wayland,x11";
+}
+
 bool ResolveExecutablePath(std::string* out_path) {
   std::string buf(4096, '\0');
   for (;;) {
@@ -375,15 +390,22 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // Honor any explicit non-empty user GDK_BACKEND override without restricting
-  // gdk_set_allowed_backends(). Otherwise, prefer X11 (via XWayland) when DISPLAY
-  // is present (avoiding VirtIO/COSMIC Mesa Wayland EGL deadlocks) while allowing
-  // fallback to native Wayland when XWayland is absent or DISPLAY is unset.
+  // Honor explicit single-backend user GDK_BACKEND overrides (e.g. `GDK_BACKEND=wayland`,
+  // `GDK_BACKEND=x11`, or `S3NOMI_FORCE_GDK_BACKEND=1`) without restricting
+  // gdk_set_allowed_backends(). When GDK_BACKEND is unset/empty OR set to a desktop
+  // session's dual-backend default `wayland,x11` (exported globally by Pop!_OS
+  // `cosmic-session`), prefer `"x11,wayland"` whenever `DISPLAY` is present to avoid
+  // Mesa/Impeller Wayland EGL main-thread futex deadlocks while still falling back
+  // cleanly to `"wayland"` on pure-Wayland sessions without XWayland.
   const char* user_backend = std::getenv("GDK_BACKEND");
-  if (user_backend == nullptr || user_backend[0] == '\0') {
+  if (!IsEnvTruthy("S3NOMI_FORCE_GDK_BACKEND") &&
+      IsSessionDefaultWaylandX11Backend(user_backend)) {
     const char* display = std::getenv("DISPLAY");
     const bool has_display = display != nullptr && display[0] != '\0';
     const char* target_backend = has_display ? "x11,wayland" : "wayland";
+    if (user_backend != nullptr) {
+      unsetenv("GDK_BACKEND");
+    }
     setenv("GDK_BACKEND", target_backend, 0);
     gdk_set_allowed_backends(target_backend);
   }

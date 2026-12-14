@@ -3218,8 +3218,11 @@ mod tests {
       final linuxMainCc = File('linux/runner/main.cc').readAsStringSync();
       expect(linuxMainCc, contains('getenv("GDK_BACKEND")'));
       expect(linuxMainCc, contains('getenv("DISPLAY")'));
+      expect(linuxMainCc, contains('IsSessionDefaultWaylandX11Backend'));
+      expect(linuxMainCc, contains('"wayland,x11"'));
       expect(linuxMainCc, contains('"x11,wayland"'));
       expect(linuxMainCc, contains('"wayland"'));
+      expect(linuxMainCc, contains('unsetenv("GDK_BACKEND")'));
       expect(linuxMainCc, contains('setenv("GDK_BACKEND", target_backend, 0)'));
       expect(linuxMainCc, contains('gdk_set_allowed_backends(target_backend)'));
       expect(linuxMainCc, isNot(contains('setenv("GDK_BACKEND", "x11", 1)')));
