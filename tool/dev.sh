@@ -10,6 +10,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
+# Keep real Rust panic backtraces active while suppressing 26-frame `anyhow::Error`
+# capture on expected negative FFI/HTTP tests (`flutter_rust_bridge::setup_default_user_utils`
+# exports `RUST_BACKTRACE=1` automatically inside `init_app()`).
+export RUST_LIB_BACKTRACE="${RUST_LIB_BACKTRACE:-0}"
+
 CLEANUP_DIRS=()
 ACTIVE_SNAPSHOT_DIR=""
 ACTIVE_SNAPSHOT_KIND=""

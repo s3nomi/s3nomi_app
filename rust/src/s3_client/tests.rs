@@ -5057,6 +5057,17 @@ fn test_native_strict_pq_x25519mlkem768_handshake_downgrade_and_enterprise_ca_ga
         fn endpoint(&self) -> String {
             format!("https://127.0.0.1:{}", self.addr.port())
         }
+
+        fn wait_handshake_failures(&self, expected: usize) -> usize {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let count = self.handshake_failures.load(Ordering::SeqCst);
+                if count >= expected || std::time::Instant::now() >= deadline {
+                    return count;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
     }
 
     impl Drop for EphemeralTlsServer {
@@ -5157,7 +5168,7 @@ fn test_native_strict_pq_x25519mlkem768_handshake_downgrade_and_enterprise_ca_ga
         1,
         "TlsPostQuantumDowngraded must fail closed on attempt 1 without futile retries"
     );
-    assert_eq!(classical_srv.handshake_failures.load(Ordering::SeqCst), 1);
+    assert_eq!(classical_srv.wait_handshake_failures(1), 1);
 
     // 2b. TLS 1.2-only server downgrade is rejected immediately as TlsPostQuantumDowngraded
     let tls12_provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -5183,7 +5194,7 @@ fn test_native_strict_pq_x25519mlkem768_handshake_downgrade_and_enterprise_ca_ga
         "unexpected error: {tls12_err:?}"
     );
     assert_eq!(tls12_srv.accepted.load(Ordering::SeqCst), 1);
-    assert_eq!(tls12_srv.handshake_failures.load(Ordering::SeqCst), 1);
+    assert_eq!(tls12_srv.wait_handshake_failures(1), 1);
 
     // Also prove fetch_public_share_capsule_with_client fails immediately with TlsPostQuantumDowngraded
     let share_downgrade_err = fetch_public_share_capsule_with_client(

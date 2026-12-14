@@ -27,31 +27,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=S3NOMI_DIR");
 
     let manifest_dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"));
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
 
-    let s3nomi_dir = std::env::var("S3NOMI_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.join("../../../s3nomi"));
-
-    let live_inspection_dir = s3nomi_dir.join("src/gateway/inspection");
-    let live_mimetype_dir = s3nomi_dir.join("patches/mimetype/src");
-
-    let (inspection_src_dir, mimetype_src_dir) =
-        if live_inspection_dir.join("mod.rs").is_file() && live_mimetype_dir.is_dir() {
-            (live_inspection_dir, live_mimetype_dir)
-        } else {
-            let fallback_dir = manifest_dir.join("fallback");
-            (
-                fallback_dir.join("inspection"),
-                fallback_dir.join("mimetype"),
-            )
-        };
+    let fallback_dir = manifest_dir.join("fallback");
+    let inspection_src_dir = fallback_dir.join("inspection");
+    let mimetype_src_dir = fallback_dir.join("mimetype");
 
     let out_mimetype_dir = out_dir.join("mimetype");
     if out_mimetype_dir.exists() {

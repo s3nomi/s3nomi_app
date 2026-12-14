@@ -1535,6 +1535,8 @@ void main() {
           .readAsStringSync();
       expect(inspectionBuildRs, isNot(contains('frb_generated.rs')));
       expect(inspectionBuildRs, contains('fallback_dir.join("inspection")'));
+      expect(inspectionBuildRs, isNot(contains('../../../s3nomi')));
+      expect(inspectionBuildRs, isNot(contains('S3NOMI_DIR')));
 
       final genScript = File('tool/generate_frb.sh');
       expect(genScript.existsSync(), isTrue);

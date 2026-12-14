@@ -240,65 +240,89 @@ mod tests {
     }
 
     #[test]
-    fn test_fallback_sources_match_s3nomi_gateway_inspection() {
+    fn test_committed_fallback_mirror_is_complete_and_legacy_free() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert!(
             !manifest_dir.join("fallback/inspection.rs").exists(),
             "legacy single-file fallback/inspection.rs must be removed in favor of fallback/inspection/"
         );
 
-        let s3nomi_root =
-            resolve_s3nomi_root(std::env::var("S3NOMI_DIR").ok().as_deref(), manifest_dir);
-        let s3nomi_inspection_dir = s3nomi_root.join("src/gateway/inspection");
         let fallback_inspection_dir = manifest_dir.join("fallback/inspection");
-        if s3nomi_inspection_dir.is_dir() {
+        let fallback_mimetype_dir = manifest_dir.join("fallback/mimetype");
+        assert!(
+            fallback_inspection_dir.join("mod.rs").is_file(),
+            "committed fallback/inspection/mod.rs must exist for standalone builds"
+        );
+        assert!(
+            fallback_mimetype_dir.join("mime.rs").is_file(),
+            "committed fallback/mimetype/mime.rs must exist for standalone builds"
+        );
+
+        let mut fallback_inspection_files = std::collections::BTreeMap::new();
+        collect_relative_rs_files(
+            &fallback_inspection_dir,
+            &fallback_inspection_dir,
+            &mut fallback_inspection_files,
+        );
+        assert!(
+            !fallback_inspection_files.is_empty(),
+            "fallback/inspection must contain mirrored Rust source files"
+        );
+
+        let mut fallback_mimetype_files = std::collections::BTreeMap::new();
+        collect_relative_rs_files(
+            &fallback_mimetype_dir,
+            &fallback_mimetype_dir,
+            &mut fallback_mimetype_files,
+        );
+        assert!(
+            !fallback_mimetype_files.is_empty(),
+            "fallback/mimetype must contain mirrored Rust source files"
+        );
+
+        let verify_upstream = std::env::var("S3NOMI_VERIFY_UPSTREAM_SYNC")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
+        if verify_upstream {
+            let s3nomi_root =
+                resolve_s3nomi_root(std::env::var("S3NOMI_DIR").ok().as_deref(), manifest_dir);
+            let s3nomi_inspection_dir = s3nomi_root.join("src/gateway/inspection");
             let mut live_files = std::collections::BTreeMap::new();
-            let mut fallback_files = std::collections::BTreeMap::new();
             collect_relative_rs_files(
                 &s3nomi_inspection_dir,
                 &s3nomi_inspection_dir,
                 &mut live_files,
             );
-            collect_relative_rs_files(
-                &fallback_inspection_dir,
-                &fallback_inspection_dir,
-                &mut fallback_files,
-            );
             assert_eq!(
                 live_files.keys().collect::<Vec<_>>(),
-                fallback_files.keys().collect::<Vec<_>>(),
+                fallback_inspection_files.keys().collect::<Vec<_>>(),
                 "fallback/inspection file tree must match s3nomi/src/gateway/inspection \
                  (run ./tool/sync_inspection_fallback.sh)"
             );
             for (rel_path, live_src) in &live_files {
-                let fallback_src = &fallback_files[rel_path];
+                let fallback_src = &fallback_inspection_files[rel_path];
                 assert_eq!(
                     live_src, fallback_src,
                     "fallback/inspection/{rel_path} must stay in sync with s3nomi/src/gateway/inspection/{rel_path} \
                      (run ./tool/sync_inspection_fallback.sh)"
                 );
             }
-        }
 
-        let s3nomi_mimetype_dir = s3nomi_root.join("patches/mimetype/src");
-        let fallback_mimetype_dir = manifest_dir.join("fallback/mimetype");
-        if s3nomi_mimetype_dir.is_dir() {
-            let mut live_files = std::collections::BTreeMap::new();
-            let mut fallback_files = std::collections::BTreeMap::new();
-            collect_relative_rs_files(&s3nomi_mimetype_dir, &s3nomi_mimetype_dir, &mut live_files);
+            let s3nomi_mimetype_dir = s3nomi_root.join("patches/mimetype/src");
+            let mut live_mime_files = std::collections::BTreeMap::new();
             collect_relative_rs_files(
-                &fallback_mimetype_dir,
-                &fallback_mimetype_dir,
-                &mut fallback_files,
+                &s3nomi_mimetype_dir,
+                &s3nomi_mimetype_dir,
+                &mut live_mime_files,
             );
             assert_eq!(
-                live_files.keys().collect::<Vec<_>>(),
-                fallback_files.keys().collect::<Vec<_>>(),
+                live_mime_files.keys().collect::<Vec<_>>(),
+                fallback_mimetype_files.keys().collect::<Vec<_>>(),
                 "fallback/mimetype file tree must match s3nomi/patches/mimetype/src \
                  (run ./tool/sync_inspection_fallback.sh)"
             );
-            for (rel_path, live_src) in &live_files {
-                let fallback_src = &fallback_files[rel_path];
+            for (rel_path, live_src) in &live_mime_files {
+                let fallback_src = &fallback_mimetype_files[rel_path];
                 assert_eq!(
                     live_src, fallback_src,
                     "fallback/mimetype/{rel_path} must stay in sync with s3nomi/patches/mimetype/src/{rel_path}"
