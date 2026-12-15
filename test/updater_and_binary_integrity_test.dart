@@ -356,6 +356,12 @@ void main() {
             await tester.tap(find.byKey(AppKeys.openSettingsButton));
             await tester.pumpAndSettleAsync();
 
+            final diagTab = find.byKey(AppKeys.settingsCategoryDiagnostics);
+            await tester.ensureVisible(diagTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(diagTab);
+            await tester.pumpAndSettleAsync();
+
             final btnFinder = find.byKey(AppKeys.btnCheckForUpdates);
             await tester.ensureVisible(btnFinder);
             await tester.pumpAndSettleAsync();
@@ -702,6 +708,12 @@ void main() {
               isNull,
               reason: '${shell.name} ${locale.languageCode} initial overflow',
             );
+
+            final diagTab = find.byKey(AppKeys.settingsCategoryDiagnostics);
+            await tester.ensureVisible(diagTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(diagTab);
+            await tester.pumpAndSettleAsync();
 
             final btnFinder = find.byKey(AppKeys.btnCheckForUpdates);
             await tester.ensureVisible(btnFinder);

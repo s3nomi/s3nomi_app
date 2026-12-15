@@ -3065,4 +3065,37 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get nonPersistentAclVolumeWarning =>
       'यह फ़ाइल FAT32/exFAT या गैर-ACL वॉल्यूम पर सहेजी गई है जो OS उपयोगकर्ता अनुमतियाँ लागू नहीं करता। इस रिमूवेबल ड्राइव को भौतिक रूप से सुरक्षित रखें।';
+
+  @override
+  String get settingsCategoryAppearance => 'रूप-रंग';
+
+  @override
+  String get settingsCategoryStorage => 'स्टोरेज';
+
+  @override
+  String get settingsCategorySecurity => 'सुरक्षा';
+
+  @override
+  String get settingsCategoryRecovery => 'रिकवरी';
+
+  @override
+  String get settingsCategoryDiagnostics => 'डायग्नोस्टिक्स';
+
+  @override
+  String get connectionTabSignIn => 'साइन इन';
+
+  @override
+  String get connectionTabAdvanced => 'उन्नत';
+
+  @override
+  String get connectionTabRecovery => 'रिकवरी';
+
+  @override
+  String get connectionTabSharedLink => 'साझा लिंक';
+
+  @override
+  String get advancedGatewayCredentialsTitle => 'गेटवे और क्रेडेंशियल्स';
+
+  @override
+  String get advancedVaultPassphraseTitle => 'वॉल्ट पासफ़्रेज़ और एन्क्रिप्शन';
 }

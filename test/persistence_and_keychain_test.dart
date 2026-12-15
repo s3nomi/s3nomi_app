@@ -20,9 +20,9 @@ import 'test_helpers/test_rust_lib.dart';
 Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
   if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
     await tester.ensureVisible(
-      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+      find.byKey(AppKeys.connectionTabAdvanced),
     );
-    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.pumpAndSettleAsync();
   }
 }
@@ -519,6 +519,9 @@ void main() {
         await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.themeModeDark));
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.settingsCategoryStorage));
+        await tester.tap(find.byKey(AppKeys.settingsCategoryStorage));
+        await tester.pumpAndSettleAsync();
         await tester.ensureVisible(find.byKey(AppKeys.settingsFastModeToggle));
         await tester.tap(find.byKey(AppKeys.settingsFastModeToggle));
         await tester.pumpAndSettleAsync();
@@ -532,6 +535,9 @@ void main() {
         );
 
         // Click "Lock Vault" inside Settings -> zeroizes vault key in RAM and returns to ConnectionView!
+        await tester.ensureVisible(find.byKey(AppKeys.settingsCategorySecurity));
+        await tester.tap(find.byKey(AppKeys.settingsCategorySecurity));
+        await tester.pumpAndSettleAsync();
         final settingsLockBtn = find.byKey(AppKeys.btnSettingsLockVault);
         await tester.ensureVisible(settingsLockBtn);
         expect(
@@ -547,6 +553,9 @@ void main() {
         expect(find.text('Weak Passphrase'), findsOneWidget);
 
         // Click "Forget Credentials" on ConnectionView -> wipes S3 keys in memory and TextEditingControllers!
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         final forgetBtn = find.byKey(AppKeys.btnForgetCredentials);
         await tester.ensureVisible(forgetBtn);
         expect(tester.getSize(forgetBtn).height, greaterThanOrEqualTo(48.0));
@@ -556,6 +565,9 @@ void main() {
         expect(keychain.debugSecrets, isEmpty);
         expect(session1.getConfig().accessKey, isEmpty);
         expect(session1.getConfig().secretKey, isEmpty);
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
         expect(
           tester
               .widget<TextField>(find.byKey(AppKeys.inputAccessKey))

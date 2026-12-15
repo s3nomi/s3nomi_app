@@ -217,6 +217,9 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.tap(find.byKey(AppKeys.settingsCategoryDiagnostics));
+        await tester.pumpAndSettleAsync();
+
         expect(find.byKey(AppKeys.cardDiagnosticLogs), findsOneWidget);
         expect(find.text('1 recorded events'), findsOneWidget);
         expect(find.textContaining('DO_NOT_SHOW_SECRET'), findsNothing);
@@ -304,6 +307,11 @@ void main() {
               ),
             ),
           );
+          await tester.pumpAndSettleAsync();
+          final diagTab = find.byKey(AppKeys.settingsCategoryDiagnostics);
+          await tester.ensureVisible(diagTab);
+          await tester.pumpAndSettleAsync();
+          await tester.tap(diagTab);
           await tester.pumpAndSettleAsync();
           expect(
             tester.takeException(),

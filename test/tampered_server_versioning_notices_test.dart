@@ -314,6 +314,12 @@ void main() {
             await tester.tap(find.byKey(AppKeys.openSettingsButton));
             await tester.pumpAndSettleAsync();
 
+            final securityTab = find.byKey(AppKeys.settingsCategorySecurity);
+            await tester.ensureVisible(securityTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(securityTab);
+            await tester.pumpAndSettleAsync();
+
             final toggleFinder = find.byKey(
               AppKeys.settingsPrivacyProxyReadToggle,
             );
@@ -424,6 +430,12 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         await tester.tap(find.byKey(AppKeys.openSettingsButton));
+        await tester.pumpAndSettleAsync();
+
+        final storageTab = find.byKey(AppKeys.settingsCategoryStorage);
+        await tester.ensureVisible(storageTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(storageTab);
         await tester.pumpAndSettleAsync();
 
         final selectorFinder = find.byKey(
@@ -825,6 +837,11 @@ void main() {
             // Check Settings view (Privacy Proxy badge + 3-mode Versioning selector)
             await tester.tap(find.byKey(AppKeys.openSettingsButton));
             await tester.pumpAndSettleAsync();
+            final securityTab = find.byKey(AppKeys.settingsCategorySecurity);
+            await tester.ensureVisible(securityTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(securityTab);
+            await tester.pumpAndSettleAsync();
             final toggleFinder = find.byKey(
               AppKeys.settingsPrivacyProxyReadToggle,
             );
@@ -834,6 +851,11 @@ void main() {
               Directionality.of(tester.element(toggleFinder)),
               equals(expectedDir),
             );
+            final storageTab = find.byKey(AppKeys.settingsCategoryStorage);
+            await tester.ensureVisible(storageTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(storageTab);
+            await tester.pumpAndSettleAsync();
             await tester.ensureVisible(
               find.byKey(AppKeys.settingsBucketVersioningSelector),
             );
@@ -1233,6 +1255,11 @@ void main() {
           await tester.pumpAndSettleAsync();
           await tester.tap(find.byKey(AppKeys.openSettingsButton));
           await tester.pumpAndSettleAsync();
+          final storageTab = find.byKey(AppKeys.settingsCategoryStorage);
+          await tester.ensureVisible(storageTab);
+          await tester.pumpAndSettleAsync();
+          await tester.tap(storageTab);
+          await tester.pumpAndSettleAsync();
           final sel = find.byKey(AppKeys.settingsBucketVersioningSelector);
           await tester.ensureVisible(sel);
           await tester.pumpAndSettleAsync();
@@ -1603,6 +1630,12 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+
+        final storageTab = find.byKey(AppKeys.settingsCategoryStorage);
+        await tester.ensureVisible(storageTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(storageTab);
         await tester.pumpAndSettleAsync();
 
         // Wait for async _refreshGatewayTelemetry() on bucketA -> StrictS3 selected.

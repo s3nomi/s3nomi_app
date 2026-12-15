@@ -22,6 +22,8 @@ import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
 import 'package:s3nomi_app/src/utils/multipart_housekeeping.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
+import 'package:s3nomi_app/src/views/connection/keyless_onboarding_card.dart'
+    show KeylessOnboardingCard;
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
@@ -562,7 +564,11 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        final baselineBuilds = formBuilds;
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
+
+        var baselineBuilds = formBuilds;
         expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
         expect(
           tester
@@ -578,6 +584,10 @@ void main() {
         );
 
         // Type cleartext remote HTTP endpoint -> warning appears with ZERO full-form rebuilds!
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
+        baselineBuilds = formBuilds;
         await tester.enterText(
           find.byKey(AppKeys.inputEndpoint),
           'http://198.51.100.25:9000',
@@ -632,6 +642,9 @@ void main() {
           findsOneWidget,
         );
         // Keychain Lock Vault & Forget Credentials buttons dynamically enabled without full-form rebuild!
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         expect(
           tester
               .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
@@ -646,6 +659,9 @@ void main() {
         );
 
         // Connect to uninitialized bucket -> structural transition renders confirm field
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
         await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
         await tester.tap(find.byKey(AppKeys.btnConnect));
         await tester.pumpAndSettleAsync();
@@ -763,6 +779,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         final baselineBuilds = formBuilds;
 
         final scrubFuture = service.scrubLegacyKeychainSecrets(
@@ -774,6 +793,10 @@ void main() {
         expect(formBuilds, equals(baselineBuilds));
 
         // Dirty user input before scrub finishes stays completely intact.
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
+        final advancedScrubBuilds = formBuilds;
         await tester.enterText(
           find.byKey(AppKeys.inputAccessKey),
           'USER_TYPED_AK',
@@ -783,7 +806,7 @@ void main() {
           'user-typed-bucket',
         );
         await tester.pump();
-        expect(formBuilds, equals(baselineBuilds));
+        expect(formBuilds, equals(advancedScrubBuilds));
 
         deleteCompleter.complete(true);
         final scrubbedCount = await tester.runAsync(() => scrubFuture);
@@ -797,7 +820,13 @@ void main() {
             AppPersistenceService.keychainAccountVaultDerivedKey,
           ]),
         );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.bannerKeychainHydrating), findsNothing);
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
         expect(session.hasVaultKey(), isFalse);
         expect(session.getConfig().accessKey, isEmpty);
         expect(session.getConfig().secretKey, isEmpty);
@@ -823,7 +852,7 @@ void main() {
           await prefs.getBool(AppPersistenceService.prefKeyRememberVaultKey),
           isFalse,
         );
-        expect(formBuilds, equals(baselineBuilds));
+        expect(formBuilds, equals(advancedScrubBuilds + 2));
       },
     );
 
@@ -902,6 +931,12 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+
+        final securityTab = find.byKey(AppKeys.settingsCategorySecurity);
+        await tester.ensureVisible(securityTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(securityTab);
         await tester.pumpAndSettleAsync();
 
         final lockBtn = find.byKey(AppKeys.btnSettingsLockVault);
@@ -1024,19 +1059,9 @@ void main() {
                 expect(tester.takeException(), isNull);
 
                 if (postureKey == AppKeys.radioPostureColdKit) {
-                  final l10n = AppLocalizations.of(
-                    tester.element(find.byType(ConnectionView)),
-                  )!;
-                  expect(
-                    find.text(l10n.pickColdRecoveryKitFileButton),
-                    findsOneWidget,
-                  );
                   for (final btnKey in const [
-                    AppKeys.btnImportColdRecoveryKit,
-                    AppKeys.btnPickColdRecoveryKitFile,
-                    AppKeys.btnUnlockWithBip39,
-                    AppKeys.btnPickColdGuardianShares,
-                    AppKeys.btnUnlockColdGuardianShares,
+                    ValueKey('btn_posture_jump_import_kit'),
+                    ValueKey('btn_posture_jump_recovery'),
                   ]) {
                     final btnFinder = find.byKey(btnKey);
                     expect(btnFinder, findsOneWidget);
@@ -1047,23 +1072,6 @@ void main() {
                     expect(
                       tester.getSize(btnFinder).width,
                       greaterThanOrEqualTo(48),
-                    );
-                  }
-                  expect(
-                    find.byKey(AppKeys.inputColdGuardianShares),
-                    findsOneWidget,
-                  );
-                  if (system == AppDesignSystem.cupertino) {
-                    final primaryBtn = tester.widget<cupertino.CupertinoButton>(
-                      find.byKey(AppKeys.btnImportColdRecoveryKit),
-                    );
-                    expect(
-                      primaryBtn.color,
-                      equals(
-                        brightness == Brightness.dark
-                            ? const Color(0xFF7DD3FC)
-                            : const Color(0xFF0C4A6E),
-                      ),
                     );
                   }
                 } else if (postureKey == AppKeys.radioPostureSealedProfile) {
@@ -1262,24 +1270,72 @@ void main() {
           getPresetDetails(preset: AppColorPreset.oceanBlue),
           Brightness.light,
         );
+        final guardianAuth = ConnectionAuthController(
+          session: guardianSession,
+          enableAutoPairingPollTimer: false,
+        );
+        addTearDown(guardianAuth.dispose);
         await tester.pumpWidget(
           MaterialApp(
             theme: theme,
             localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
-              body: ConnectionView(
-                session: guardianSession,
-                enableDevServerOverride: false,
-                onConnected: () => connectedCount++,
+              body: ListenableBuilder(
+                listenable: guardianAuth,
+                builder: (ctx, _) => SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      if (guardianAuth.statusMessage != null)
+                        Container(
+                          key: AppKeys.statusBanner,
+                          child: Text(guardianAuth.statusMessage!),
+                        ),
+                      ColdRecoveryKitPosturePanel(
+                        session: guardianSession,
+                        isBusy: guardianAuth.isBusy,
+                        onImportKitPath: (kitPath) =>
+                            guardianAuth.importColdRecoveryKitFromPath(
+                              kitPath: kitPath,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onImportKitBytes: (kitBytes) =>
+                            guardianAuth.importColdRecoveryKitFromBytes(
+                              kitBytes: kitBytes,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onUnlockWithBip39: (phrase) =>
+                            guardianAuth.unlockWithBip39(
+                              bip39Phrase: phrase,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onUnlockWithGuardianShares: (shareInputs) =>
+                            guardianAuth.unlockWithGuardianShares(
+                              shareInputs: shareInputs,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onLocalError: (msg) =>
+                            guardianAuth.reportPostureError(msg, (_) {}),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
         );
-        await tester.pumpAndSettleAsync();
-
-        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
 
         expect(find.byKey(AppKeys.btnPickColdGuardianShares), findsOneWidget);
@@ -1368,21 +1424,65 @@ void main() {
             localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
-              body: ConnectionView(
-                session: guardianSession,
-                enableDevServerOverride: false,
-                onConnected: () => connectedCount++,
+              body: ListenableBuilder(
+                listenable: guardianAuth,
+                builder: (ctx, _) => SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      if (guardianAuth.statusMessage != null)
+                        Container(
+                          key: AppKeys.statusBanner,
+                          child: Text(guardianAuth.statusMessage!),
+                        ),
+                      ColdRecoveryKitPosturePanel(
+                        session: guardianSession,
+                        isBusy: guardianAuth.isBusy,
+                        onImportKitPath: (kitPath) =>
+                            guardianAuth.importColdRecoveryKitFromPath(
+                              kitPath: kitPath,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onImportKitBytes: (kitBytes) =>
+                            guardianAuth.importColdRecoveryKitFromBytes(
+                              kitBytes: kitBytes,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onUnlockWithBip39: (phrase) =>
+                            guardianAuth.unlockWithBip39(
+                              bip39Phrase: phrase,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onUnlockWithGuardianShares: (shareInputs) =>
+                            guardianAuth.unlockWithGuardianShares(
+                              shareInputs: shareInputs,
+                              resolveL10n: () => ctx.l10n,
+                              isMounted: () => ctx.mounted,
+                              announce: (_) {},
+                              onConnected: () => connectedCount++,
+                            ),
+                        onLocalError: (msg) =>
+                            guardianAuth.reportPostureError(msg, (_) {}),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
         );
         await tester.pumpAndSettleAsync();
         final esL10n = AppLocalizations.of(
-          tester.element(find.byType(ConnectionView)),
+          tester.element(find.byType(ColdRecoveryKitPosturePanel)),
         )!;
-        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.pumpAndSettleAsync();
 
         await tester.ensureVisible(
           find.byKey(AppKeys.btnUnlockColdGuardianShares),
@@ -1494,15 +1594,31 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+        );
+        await tester.pumpAndSettleAsync();
 
+        final claimL10n = AppLocalizations.of(
+          tester.element(find.byType(ConnectionView)),
+        )!;
+        final onboardingFinder = find.byKey(AppKeys.cardKeylessOnboarding);
         await tester.enterText(
-          find.byKey(AppKeys.inputColdRecoveryKitToken),
+          find.descendant(
+            of: onboardingFinder,
+            matching: find.byType(TextField),
+          ).first,
           bundle.setupToken,
         );
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnImportColdRecoveryKit),
-        );
-        await tester.tap(find.byKey(AppKeys.btnImportColdRecoveryKit));
+        final importKitBtn = find.descendant(
+          of: onboardingFinder,
+          matching: find.text(claimL10n.importColdRecoveryKitButton),
+        ).last;
+        await tester.ensureVisible(importKitBtn);
+        await tester.tap(importKitBtn);
         await tester.pumpAndSettleAsync();
 
         expect(claimSession.hasVaultKey(), isTrue);
@@ -1516,12 +1632,27 @@ void main() {
         // Test 24-word BIP-39 unlock against same initialized bucket
         claimSession.lockVault();
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.pumpAndSettleAsync();
         await tester.enterText(
-          find.byKey(AppKeys.inputColdBip39Phrase),
+          find.descendant(
+            of: onboardingFinder,
+            matching: find.byType(TextField),
+          ).last,
           bundle.bip39Words.join(' '),
         );
-        await tester.ensureVisible(find.byKey(AppKeys.btnUnlockWithBip39));
-        await tester.tap(find.byKey(AppKeys.btnUnlockWithBip39));
+        final bip39Btn = find.descendant(
+          of: onboardingFinder,
+          matching: find.text(claimL10n.offlineRecoveryMethodBip39),
+        );
+        await tester.ensureVisible(bip39Btn);
+        await tester.tap(bip39Btn);
         await tester.pumpAndSettleAsync();
         expect(claimSession.hasVaultKey(), isTrue);
         expect(claimConnected, equals(2));
@@ -1561,15 +1692,27 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+        );
+        await tester.pumpAndSettleAsync();
 
         await tester.enterText(
-          find.byKey(AppKeys.inputColdRecoveryKitToken),
+          find.descendant(
+            of: onboardingFinder,
+            matching: find.byType(TextField),
+          ).first,
           splitBrainConnKitJson,
         );
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnImportColdRecoveryKit),
-        );
-        await tester.tap(find.byKey(AppKeys.btnImportColdRecoveryKit));
+        final rejectImportBtn = find.descendant(
+          of: onboardingFinder,
+          matching: find.text(claimL10n.importColdRecoveryKitButton),
+        ).last;
+        await tester.ensureVisible(rejectImportBtn);
+        await tester.tap(rejectImportBtn);
         await tester.pumpAndSettleAsync();
 
         expect(connRejectConnected, equals(0));
@@ -1615,11 +1758,14 @@ void main() {
         final exportedKitFile = File(
           '${tmpDir.path}/exported-complete.s3nomi-kit',
         );
-        KeychainPersistenceCard.debugColdKitPickerOverride = () async =>
+        KeylessOnboardingCard.debugKitFilePickerOverride = () async =>
             PickedColdRecoveryKitFile(
               fileName: 'provisioned.s3nomi-kit',
               filePath: pickedConnFile.path,
             );
+        addTearDown(
+          () => KeylessOnboardingCard.debugKitFilePickerOverride = null,
+        );
         SaveCompleteRecoveryKitGateCard.debugSaveCompleteKitPathOverride = (
           _,
         ) async => exportedKitFile.path;
@@ -1648,11 +1794,20 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
-
         await tester.ensureVisible(
-          find.byKey(AppKeys.btnPickColdRecoveryKitFile),
+          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
         );
-        await tester.tap(find.byKey(AppKeys.btnPickColdRecoveryKitFile));
+        await tester.tap(
+          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final pickKitBtn = find.descendant(
+          of: onboardingFinder,
+          matching: find.text(claimL10n.importColdRecoveryKitButton),
+        ).last;
+        await tester.ensureVisible(pickKitBtn);
+        await tester.tap(pickKitBtn);
         await tester.pumpAndSettleAsync();
 
         // Gate MUST block navigation until backup is confirmed!
@@ -1820,6 +1975,10 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
+
         await tester.ensureVisible(
           find.byKey(AppKeys.radioPostureSealedProfile),
         );
@@ -1913,6 +2072,10 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
+
         // Wrong trimmed variant must NOT decrypt!
         await tester.enterText(
           find.byKey(AppKeys.inputLocalUnlockPassphrase),
@@ -1933,6 +2096,10 @@ void main() {
           verbatimLocalPass,
         );
         await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUnlockSealedLocalProfile),
+        );
+        await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnUnlockSealedLocalProfile));
         await tester.pumpAndSettleAsync();
         expect(session2.hasVaultKey(), isTrue);
@@ -1972,6 +2139,9 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
         await tester.pumpAndSettleAsync();
         await tester.enterText(
           find.byKey(AppKeys.inputLocalUnlockPassphrase),
@@ -2044,6 +2214,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
           find.byKey(AppKeys.radioPostureSealedProfile),
         );
@@ -2108,6 +2281,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         await tester.enterText(
           find.byKey(AppKeys.inputLocalUnlockPassphrase),
           verbatimLocalPass,
@@ -2148,6 +2324,9 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
         await tester.pumpAndSettleAsync();
         await tester.enterText(
           find.byKey(AppKeys.inputLocalUnlockPassphrase),
@@ -2248,10 +2427,34 @@ void main() {
               reason:
                   'SettingsView must not overflow at 375dp / 2.0x (${locale.languageCode}, ${system.name})',
             );
-            expect(find.byKey(AppKeys.cardStorageQuota), findsOneWidget);
-            expect(find.byKey(AppKeys.textQuotaStats), findsOneWidget);
             expect(find.byKey(AppKeys.layoutPrefAuto), findsOneWidget);
             expect(find.byKey(AppKeys.designSystemAuto), findsOneWidget);
+
+            final storageTab = find.byKey(AppKeys.settingsCategoryStorage);
+            await tester.ensureVisible(storageTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(storageTab);
+            await tester.pumpAndSettleAsync();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  'SettingsView Storage overflow at 375dp / 2.0x (${locale.languageCode}, ${system.name})',
+            );
+            expect(find.byKey(AppKeys.cardStorageQuota), findsOneWidget);
+            expect(find.byKey(AppKeys.textQuotaStats), findsOneWidget);
+
+            final diagTab = find.byKey(AppKeys.settingsCategoryDiagnostics);
+            await tester.ensureVisible(diagTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(diagTab);
+            await tester.pumpAndSettleAsync();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  'SettingsView Diagnostics overflow at 375dp / 2.0x (${locale.languageCode}, ${system.name})',
+            );
             expect(find.byKey(AppKeys.cardDiagnosticLogs), findsOneWidget);
           }
         }
@@ -2277,6 +2480,11 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        final diagTab = find.byKey(AppKeys.settingsCategoryDiagnostics);
+        await tester.ensureVisible(diagTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(diagTab);
+        await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.textDiagnosticsEmpty), findsOneWidget);
 
         AppDiagnosticLogger.instance.record(
@@ -2289,6 +2497,11 @@ void main() {
 
         // Verify shared VaultSessionActions locks active vault from SettingsView
         expect(session.hasVaultKey(), isTrue);
+        final securityTab = find.byKey(AppKeys.settingsCategorySecurity);
+        await tester.ensureVisible(securityTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(securityTab);
+        await tester.pumpAndSettleAsync();
         final lockBtn = find.byKey(AppKeys.btnSettingsLockVault);
         await tester.ensureVisible(lockBtn);
         await tester.tap(lockBtn);

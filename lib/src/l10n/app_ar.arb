@@ -763,5 +763,16 @@
   "heldGuardianNicknameLabel": "لقب القريب (مثل الجدة روز)",
   "importHeldGuardianShareButton": "حفظ بطاقة .s3nomi-guardian للقريب",
   "heldGuardianShareCardSubtitle": "المجموعة {setBadge} • البطاقة #{shareIndex} من {total} ({threshold} من {total})",
-  "nonPersistentAclVolumeWarning": "تم الحفظ على وحدة تخزين FAT32/exFAT لا تطبق أذونات مستخدمي نظام التشغيل (ACL). احتفظ بوسيط التخزين القابل للإزالة في مكان آمن مادياً."
+  "nonPersistentAclVolumeWarning": "تم الحفظ على وحدة تخزين FAT32/exFAT لا تطبق أذونات مستخدمي نظام التشغيل (ACL). احتفظ بوسيط التخزين القابل للإزالة في مكان آمن مادياً.",
+  "settingsCategoryAppearance": "المظهر",
+  "settingsCategoryStorage": "التخزين",
+  "settingsCategorySecurity": "الأمان",
+  "settingsCategoryRecovery": "الاسترداد",
+  "settingsCategoryDiagnostics": "التشخيص",
+  "connectionTabSignIn": "تسجيل الدخول",
+  "connectionTabAdvanced": "متقدم",
+  "connectionTabRecovery": "الاسترداد",
+  "connectionTabSharedLink": "رابط مشترك",
+  "advancedGatewayCredentialsTitle": "البوابة وبيانات الاعتماد",
+  "advancedVaultPassphraseTitle": "عبارة مرور الخزنة والتشفير"
 }

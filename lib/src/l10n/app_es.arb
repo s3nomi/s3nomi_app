@@ -763,5 +763,16 @@
   "heldGuardianNicknameLabel": "Apodo del familiar (p. ej., Abuela Rosa)",
   "importHeldGuardianShareButton": "Guardar tarjeta .s3nomi-guardian del familiar",
   "heldGuardianShareCardSubtitle": "Conjunto {setBadge} • Tarjeta #{shareIndex} de {total} ({threshold} de {total})",
-  "nonPersistentAclVolumeWarning": "Guardado en un volumen FAT32/exFAT sin permisos ACL del sistema operativo. Mantenga esta unidad extraíble físicamente protegida."
+  "nonPersistentAclVolumeWarning": "Guardado en un volumen FAT32/exFAT sin permisos ACL del sistema operativo. Mantenga esta unidad extraíble físicamente protegida.",
+  "settingsCategoryAppearance": "Apariencia",
+  "settingsCategoryStorage": "Almacenamiento",
+  "settingsCategorySecurity": "Seguridad",
+  "settingsCategoryRecovery": "Recuperación",
+  "settingsCategoryDiagnostics": "Diagnóstico",
+  "connectionTabSignIn": "Iniciar sesión",
+  "connectionTabAdvanced": "Avanzado",
+  "connectionTabRecovery": "Recuperación",
+  "connectionTabSharedLink": "Enlace compartido",
+  "advancedGatewayCredentialsTitle": "Puerta de enlace y credenciales",
+  "advancedVaultPassphraseTitle": "Frase de contraseña y cifrado"
 }

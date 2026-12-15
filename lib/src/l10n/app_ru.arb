@@ -763,5 +763,16 @@
   "heldGuardianNicknameLabel": "Псевдоним родственника (напр., Бабушка Роза)",
   "importHeldGuardianShareButton": "Сохранить карту .s3nomi-guardian родственника",
   "heldGuardianShareCardSubtitle": "Набор {setBadge} • Карта #{shareIndex} из {total} ({threshold} из {total})",
-  "nonPersistentAclVolumeWarning": "Сохранено на том FAT32/exFAT без поддержки прав доступа пользователей ОС (ACL). Храните этот съёмный носитель в физически защищённом месте."
+  "nonPersistentAclVolumeWarning": "Сохранено на том FAT32/exFAT без поддержки прав доступа пользователей ОС (ACL). Храните этот съёмный носитель в физически защищённом месте.",
+  "settingsCategoryAppearance": "Оформление",
+  "settingsCategoryStorage": "Хранилище",
+  "settingsCategorySecurity": "Безопасность",
+  "settingsCategoryRecovery": "Восстановление",
+  "settingsCategoryDiagnostics": "Диагностика",
+  "connectionTabSignIn": "Вход",
+  "connectionTabAdvanced": "Дополнительно",
+  "connectionTabRecovery": "Восстановление",
+  "connectionTabSharedLink": "Общая ссылка",
+  "advancedGatewayCredentialsTitle": "Шлюз и учётные данные",
+  "advancedVaultPassphraseTitle": "Парольная фраза и шифрование"
 }

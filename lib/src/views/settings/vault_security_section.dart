@@ -11,6 +11,7 @@ import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../connection/keyless_onboarding_card.dart';
 import 'guardian_safety_net_wizard.dart';
+import 'settings_category.dart';
 
 /// Upload durability mode (`Fast` vs `Sync`), Privacy Proxy Read (`38.1.3`),
 /// Bucket Versioning selector (`38.2`), Sovereign Recovery Manifest export +
@@ -49,6 +50,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   final ValueChanged<ObjectPathEncryptionMode>?
   onObjectPathEncryptionModeChanged;
   final String? visualVaultFingerprint;
+  final SettingsCategory? categoryFilter;
 
   const SettingsVaultSecuritySection({
     super.key,
@@ -83,6 +85,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     this.objectPathEncryptionMode = ObjectPathEncryptionMode.encryptedSiv,
     this.onObjectPathEncryptionModeChanged,
     this.visualVaultFingerprint,
+    this.categoryFilter,
   });
 
   Widget _buildVersioningOption({
@@ -806,500 +809,584 @@ class SettingsVaultSecuritySection extends StatelessWidget {
         (isRustFfiReady ? compiledReleaseAttestationInfo() : null);
     final fingerprintWords = visualVaultFingerprint?.trim();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (fingerprintWords != null && fingerprintWords.isNotEmpty) ...[
-          VisualVaultFingerprintBadge(words: fingerprintWords, style: style),
-          const SizedBox(height: 16),
-        ],
-        ObjectPathEncryptionModeSelector(
-          selectorKey: AppKeys.selectorSettingsPathEncryptionMode,
-          sivOptionKey: AppKeys.btnSettingsPathModeSiv,
-          cleartextOptionKey: AppKeys.btnSettingsPathModeCleartext,
-          selectedMode: objectPathEncryptionMode,
-          isEnabled: onObjectPathEncryptionModeChanged != null,
-          onChanged: onObjectPathEncryptionModeChanged,
-        ),
-        const SizedBox(height: 24),
-        Semantics(
-          header: true,
-          child: Text(
-            l10n.defaultUploadDurabilityTitle,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: theme.colorScheme.outlineVariant),
-          ),
-          child: SwitchListTile.adaptive(
-            key: AppKeys.settingsFastModeToggle,
-            title: Text(
-              currentFastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.bold,
+    bool includes(SettingsCategory category) =>
+        categoryFilter == null || categoryFilter == category;
+
+    final sections = <Widget>[];
+    void addSection(Widget child) {
+      if (sections.isNotEmpty) {
+        sections.add(const SizedBox(height: 24));
+      }
+      sections.add(child);
+    }
+
+    if (includes(SettingsCategory.security)) {
+      addSection(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (fingerprintWords != null && fingerprintWords.isNotEmpty) ...[
+              VisualVaultFingerprintBadge(
+                words: fingerprintWords,
+                style: style,
               ),
+              const SizedBox(height: 16),
+            ],
+            ObjectPathEncryptionModeSelector(
+              selectorKey: AppKeys.selectorSettingsPathEncryptionMode,
+              sivOptionKey: AppKeys.btnSettingsPathModeSiv,
+              cleartextOptionKey: AppKeys.btnSettingsPathModeCleartext,
+              selectedMode: objectPathEncryptionMode,
+              isEnabled: onObjectPathEncryptionModeChanged != null,
+              onChanged: onObjectPathEncryptionModeChanged,
             ),
-            subtitle: Text(
-              l10n.defaultUploadDurabilitySubtitle,
-              style: theme.textTheme.bodySmall,
-            ),
-            value: currentFastMode,
-            onChanged: onFastModeChanged,
-          ),
+          ],
         ),
-        const SizedBox(height: 24),
-        Semantics(
-          header: true,
-          child: Text(
-            l10n.privacyProxyReadSectionTitle,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: theme.colorScheme.outlineVariant),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
-            child: SwitchListTile.adaptive(
-              key: AppKeys.settingsPrivacyProxyReadToggle,
-              title: Text(
-                l10n.privacyProxyReadToggleTitle,
-                style: theme.textTheme.titleSmall?.copyWith(
+      );
+    }
+
+    if (includes(SettingsCategory.storage)) {
+      addSection(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.defaultUploadDurabilityTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              subtitle: Text(
-                l10n.privacyProxyReadToggleSubtitle,
-                style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: theme.colorScheme.outlineVariant),
               ),
-              value: privacyProxyRead,
-              onChanged: onPrivacyProxyReadChanged,
+              child: SwitchListTile.adaptive(
+                key: AppKeys.settingsFastModeToggle,
+                title: Text(
+                  currentFastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                subtitle: Text(
+                  l10n.defaultUploadDurabilitySubtitle,
+                  style: theme.textTheme.bodySmall,
+                ),
+                value: currentFastMode,
+                onChanged: onFastModeChanged,
+              ),
             ),
-          ),
+          ],
         ),
-        if (showPrivacyProxyBadge) ...[
-          const SizedBox(height: 10),
-          Semantics(
-            container: true,
-            liveRegion: true,
-            attributedLabel: AppAccessibility.attributed(
-              context,
-              l10n.privacyProxyReadActiveBadge,
-            ),
-            child: Container(
-              key: AppKeys.badgePrivacyProxyReadActive,
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF0B192C)
-                    : const Color(0xFFF0F9FF),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isDark
-                      ? const Color(0xFF38BDF8)
-                      : const Color(0xFF0369A1),
-                  width: 1.5,
+      );
+    }
+
+    if (includes(SettingsCategory.security)) {
+      addSection(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.privacyProxyReadSectionTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.vpn_lock_outlined,
-                    size: 20,
-                    color: isDark
-                        ? const Color(0xFFBAE6FD)
-                        : const Color(0xFF0C4A6E),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: theme.colorScheme.outlineVariant),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: SwitchListTile.adaptive(
+                  key: AppKeys.settingsPrivacyProxyReadToggle,
+                  title: Text(
+                    l10n.privacyProxyReadToggleTitle,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      l10n.privacyProxyReadActiveBadge,
-                      style: TextStyle(
+                  subtitle: Text(
+                    l10n.privacyProxyReadToggleSubtitle,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  value: privacyProxyRead,
+                  onChanged: onPrivacyProxyReadChanged,
+                ),
+              ),
+            ),
+            if (showPrivacyProxyBadge) ...[
+              const SizedBox(height: 10),
+              Semantics(
+                container: true,
+                liveRegion: true,
+                attributedLabel: AppAccessibility.attributed(
+                  context,
+                  l10n.privacyProxyReadActiveBadge,
+                ),
+                child: Container(
+                  key: AppKeys.badgePrivacyProxyReadActive,
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF0B192C)
+                        : const Color(0xFFF0F9FF),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF38BDF8)
+                          : const Color(0xFF0369A1),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.vpn_lock_outlined,
+                        size: 20,
                         color: isDark
                             ? const Color(0xFFBAE6FD)
                             : const Color(0xFF0C4A6E),
-                        fontWeight: FontWeight.bold,
-                        fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
                       ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ] else if (showUnverifiedNoUdpLabel) ...[
-          const SizedBox(height: 6),
-          Text(
-            l10n.commitUnverifiedNoUdpLabel,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
-            ),
-          ),
-        ],
-        const SizedBox(height: 24),
-        Semantics(
-          header: true,
-          child: Text(
-            l10n.bucketVersioningSectionTitle,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Column(
-          key: AppKeys.settingsBucketVersioningSelector,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildVersioningOption(
-              context: context,
-              style: style,
-              optionKey: AppKeys.btnVersioningUnversioned,
-              mode: BucketVersioningMode.unversioned,
-              label: l10n.versioningModeUnversionedTitle,
-              isDark: isDark,
-              isEnabled: isBucketVersioningEnabled,
-            ),
-            const SizedBox(height: 8),
-            _buildVersioningOption(
-              context: context,
-              style: style,
-              optionKey: AppKeys.btnVersioningEconomicCoalesced,
-              mode: BucketVersioningMode.economicCoalesced,
-              label: l10n.versioningModeEconomicCoalescedTitle,
-              isDark: isDark,
-              isEnabled: isBucketVersioningEnabled,
-            ),
-            const SizedBox(height: 8),
-            _buildVersioningOption(
-              context: context,
-              style: style,
-              optionKey: AppKeys.btnVersioningStrictS3,
-              mode: BucketVersioningMode.strictS3,
-              label: l10n.versioningModeStrictS3Title,
-              isDark: isDark,
-              isEnabled: isBucketVersioningEnabled,
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
-        Semantics(
-          header: true,
-          child: Text(
-            l10n.enterpriseOsRootsSectionTitle,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: theme.colorScheme.outlineVariant),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
-            child: SwitchListTile.adaptive(
-              key: AppKeys.settingsAllowEnterpriseOsRootsToggle,
-              title: Text(
-                l10n.allowEnterpriseOsRootsTitle,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              subtitle: Text(
-                l10n.allowEnterpriseOsRootsSubtitle,
-                style: theme.textTheme.bodySmall,
-              ),
-              value: allowEnterpriseOsRoots,
-              onChanged: onAllowEnterpriseOsRootsChanged,
-            ),
-          ),
-        ),
-        if (allowEnterpriseOsRoots) ...[
-          const SizedBox(height: 10),
-          Semantics(
-            container: true,
-            liveRegion: true,
-            attributedLabel: AppAccessibility.attributed(
-              context,
-              l10n.tlsInspectionActiveWarningBadge,
-            ),
-            child: Container(
-              key: AppKeys.badgeTlsInspectionActiveWarning,
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: warningBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: warningBorder, width: 1.5),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.warning_amber_rounded, size: 20, color: warningFg),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      l10n.tlsInspectionActiveWarningBadge,
-                      style: TextStyle(
-                        color: warningFg,
-                        fontWeight: FontWeight.bold,
-                        fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          l10n.privacyProxyReadActiveBadge,
+                          style: TextStyle(
+                            color: isDark
+                                ? const Color(0xFFBAE6FD)
+                                : const Color(0xFF0C4A6E),
+                            fontWeight: FontWeight.bold,
+                            fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(height: 24),
-        Semantics(
-          header: true,
-          child: Text(
-            l10n.credentialPersistenceSectionTitle,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            Semantics(
-              button: true,
-              attributedLabel: AppAccessibility.attributed(
-                context,
-                l10n.lockVaultSemantic,
-              ),
-              child: OutlinedButton(
-                key: AppKeys.btnSettingsLockVault,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(140, 48),
-                ),
-                onPressed: hasVaultKey ? onLockVault : null,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.lock_clock_outlined, size: 18),
-                    const SizedBox(width: 8),
-                    Flexible(child: Text(l10n.lockVaultButton)),
-                  ],
-                ),
-              ),
-            ),
-            Semantics(
-              button: true,
-              attributedLabel: AppAccessibility.attributed(
-                context,
-                l10n.forgetCredentialsSemantic,
-              ),
-              child: OutlinedButton(
-                key: AppKeys.btnSettingsForgetCredentials,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(160, 48),
-                  foregroundColor: theme.colorScheme.error,
-                ),
-                onPressed: onForgetCredentials,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.delete_forever_outlined, size: 18),
-                    const SizedBox(width: 8),
-                    Flexible(child: Text(l10n.forgetCredentialsButton)),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
-        FamilySafetyNetSettingsCard(session: session),
-        if (GuardianSetupWizardDialog.isHeldSharesDrawerEnabled) ...[
-          const SizedBox(height: 16),
-          FamilySharesHeldSettingsCard(session: session),
-        ],
-        const SizedBox(height: 24),
-        Semantics(
-          header: true,
-          child: Text(
-            l10n.recoveryManifestSectionTitle,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          l10n.recoveryManifestSectionHelper,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            Semantics(
-              button: true,
-              attributedLabel: AppAccessibility.attributed(
-                context,
-                l10n.exportSealedManifestButton,
-              ),
-              child: OutlinedButton(
-                key: AppKeys.btnExportSealedRecoveryManifest,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(160, 48),
-                ),
-                onPressed:
-                    (canExportSealedManifest &&
-                        !isExportingManifest &&
-                        onExportSealedManifest != null)
-                    ? onExportSealedManifest
-                    : null,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.enhanced_encryption_outlined, size: 18),
-                    const SizedBox(width: 8),
-                    Flexible(child: Text(l10n.exportSealedManifestButton)),
-                  ],
-                ),
-              ),
-            ),
-            Semantics(
-              button: true,
-              attributedLabel: AppAccessibility.attributed(
-                context,
-                l10n.exportNdjsonManifestButton,
-              ),
-              child: OutlinedButton(
-                key: AppKeys.btnExportNdjsonRecoveryManifest,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(160, 48),
-                ),
-                onPressed:
-                    (canExportNdjsonManifest &&
-                        !isExportingManifest &&
-                        onExportNdjsonManifest != null)
-                    ? onExportNdjsonManifest
-                    : null,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.file_download_outlined, size: 18),
-                    const SizedBox(width: 8),
-                    Flexible(child: Text(l10n.exportNdjsonManifestButton)),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        if (customBootstrapController != null) ...[
-          const SizedBox(height: 14),
-          Semantics(
-            textField: true,
-            attributedLabel: AppAccessibility.attributed(
-              context,
-              l10n.customOobBootstrapFieldLabel,
-            ),
-            child: TextField(
-              key: AppKeys.inputCustomOobBootstrapSeeds,
-              controller: customBootstrapController,
-              minLines: 2,
-              maxLines: 4,
-              decoration: InputDecoration(
-                labelText: l10n.customOobBootstrapFieldLabel,
-                hintText: l10n.customOobBootstrapFieldHint,
-                hintMaxLines: 2,
-                border: const OutlineInputBorder(),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              Semantics(
-                button: true,
-                attributedLabel: AppAccessibility.attributed(
-                  context,
-                  '${l10n.addUpper} ${l10n.customOobBootstrapFieldLabel}',
-                ),
-                child: OutlinedButton(
-                  key: AppKeys.btnSaveCustomOobBootstrapSeeds,
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(120, 48),
-                  ),
-                  onPressed: onSaveCustomBootstrapSeeds,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.check_circle_outline, size: 18),
-                      const SizedBox(width: 8),
-                      Flexible(child: Text(l10n.addUpper)),
                     ],
                   ),
                 ),
               ),
+            ] else if (showUnverifiedNoUdpLabel) ...[
+              const SizedBox(height: 6),
+              Text(
+                l10n.commitUnverifiedNoUdpLabel,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: isDark
+                      ? const Color(0xFFE2E8F0)
+                      : const Color(0xFF1E293B),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    if (includes(SettingsCategory.storage)) {
+      addSection(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.bucketVersioningSectionTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Column(
+              key: AppKeys.settingsBucketVersioningSelector,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildVersioningOption(
+                  context: context,
+                  style: style,
+                  optionKey: AppKeys.btnVersioningUnversioned,
+                  mode: BucketVersioningMode.unversioned,
+                  label: l10n.versioningModeUnversionedTitle,
+                  isDark: isDark,
+                  isEnabled: isBucketVersioningEnabled,
+                ),
+                const SizedBox(height: 8),
+                _buildVersioningOption(
+                  context: context,
+                  style: style,
+                  optionKey: AppKeys.btnVersioningEconomicCoalesced,
+                  mode: BucketVersioningMode.economicCoalesced,
+                  label: l10n.versioningModeEconomicCoalescedTitle,
+                  isDark: isDark,
+                  isEnabled: isBucketVersioningEnabled,
+                ),
+                const SizedBox(height: 8),
+                _buildVersioningOption(
+                  context: context,
+                  style: style,
+                  optionKey: AppKeys.btnVersioningStrictS3,
+                  mode: BucketVersioningMode.strictS3,
+                  label: l10n.versioningModeStrictS3Title,
+                  isDark: isDark,
+                  isEnabled: isBucketVersioningEnabled,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (includes(SettingsCategory.security)) {
+      addSection(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.enterpriseOsRootsSectionTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: theme.colorScheme.outlineVariant),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: SwitchListTile.adaptive(
+                  key: AppKeys.settingsAllowEnterpriseOsRootsToggle,
+                  title: Text(
+                    l10n.allowEnterpriseOsRootsTitle,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  subtitle: Text(
+                    l10n.allowEnterpriseOsRootsSubtitle,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  value: allowEnterpriseOsRoots,
+                  onChanged: onAllowEnterpriseOsRootsChanged,
+                ),
+              ),
+            ),
+            if (allowEnterpriseOsRoots) ...[
+              const SizedBox(height: 10),
               Semantics(
-                button: true,
+                container: true,
+                liveRegion: true,
                 attributedLabel: AppAccessibility.attributed(
                   context,
-                  '${l10n.deleteButton} ${l10n.customOobBootstrapFieldLabel}',
+                  l10n.tlsInspectionActiveWarningBadge,
                 ),
-                child: OutlinedButton(
-                  key: AppKeys.btnClearCustomOobBootstrapSeeds,
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(120, 48),
+                child: Container(
+                  key: AppKeys.badgeTlsInspectionActiveWarning,
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
                   ),
-                  onPressed: onClearCustomBootstrapSeeds,
+                  decoration: BoxDecoration(
+                    color: warningBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: warningBorder, width: 1.5),
+                  ),
                   child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.delete_outline, size: 18),
-                      const SizedBox(width: 8),
-                      Flexible(child: Text(l10n.deleteButton)),
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 20,
+                        color: warningFg,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          l10n.tlsInspectionActiveWarningBadge,
+                          style: TextStyle(
+                            color: warningFg,
+                            fontWeight: FontWeight.bold,
+                            fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
             ],
-          ),
-        ],
-        if (effectiveAttestation != null)
-          _buildSoftwareUpdatesSection(
-            context: context,
-            l10n: l10n,
-            style: style,
-            theme: theme,
-            isDark: isDark,
-            attestation: effectiveAttestation,
-          ),
-      ],
+            const SizedBox(height: 24),
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.credentialPersistenceSectionTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                Semantics(
+                  button: true,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    l10n.lockVaultSemantic,
+                  ),
+                  child: OutlinedButton(
+                    key: AppKeys.btnSettingsLockVault,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(140, 48),
+                    ),
+                    onPressed: hasVaultKey ? onLockVault : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.lock_clock_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(l10n.lockVaultButton)),
+                      ],
+                    ),
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    l10n.forgetCredentialsSemantic,
+                  ),
+                  child: OutlinedButton(
+                    key: AppKeys.btnSettingsForgetCredentials,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(160, 48),
+                      foregroundColor: theme.colorScheme.error,
+                    ),
+                    onPressed: onForgetCredentials,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.delete_forever_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(l10n.forgetCredentialsButton)),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (includes(SettingsCategory.recovery)) {
+      addSection(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FamilySafetyNetSettingsCard(session: session),
+            if (GuardianSetupWizardDialog.isHeldSharesDrawerEnabled) ...[
+              const SizedBox(height: 16),
+              FamilySharesHeldSettingsCard(session: session),
+            ],
+            const SizedBox(height: 24),
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.recoveryManifestSectionTitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              l10n.recoveryManifestSectionHelper,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                Semantics(
+                  button: true,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    l10n.exportSealedManifestButton,
+                  ),
+                  child: OutlinedButton(
+                    key: AppKeys.btnExportSealedRecoveryManifest,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(160, 48),
+                    ),
+                    onPressed:
+                        (canExportSealedManifest &&
+                            !isExportingManifest &&
+                            onExportSealedManifest != null)
+                        ? onExportSealedManifest
+                        : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.enhanced_encryption_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(l10n.exportSealedManifestButton)),
+                      ],
+                    ),
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  attributedLabel: AppAccessibility.attributed(
+                    context,
+                    l10n.exportNdjsonManifestButton,
+                  ),
+                  child: OutlinedButton(
+                    key: AppKeys.btnExportNdjsonRecoveryManifest,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(160, 48),
+                    ),
+                    onPressed:
+                        (canExportNdjsonManifest &&
+                            !isExportingManifest &&
+                            onExportNdjsonManifest != null)
+                        ? onExportNdjsonManifest
+                        : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.file_download_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(l10n.exportNdjsonManifestButton)),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (customBootstrapController != null) ...[
+              const SizedBox(height: 14),
+              Semantics(
+                textField: true,
+                attributedLabel: AppAccessibility.attributed(
+                  context,
+                  l10n.customOobBootstrapFieldLabel,
+                ),
+                child: TextField(
+                  key: AppKeys.inputCustomOobBootstrapSeeds,
+                  controller: customBootstrapController,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    labelText: l10n.customOobBootstrapFieldLabel,
+                    hintText: l10n.customOobBootstrapFieldHint,
+                    hintMaxLines: 2,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  Semantics(
+                    button: true,
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      '${l10n.addUpper} ${l10n.customOobBootstrapFieldLabel}',
+                    ),
+                    child: OutlinedButton(
+                      key: AppKeys.btnSaveCustomOobBootstrapSeeds,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(120, 48),
+                      ),
+                      onPressed: onSaveCustomBootstrapSeeds,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.check_circle_outline, size: 18),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(l10n.addUpper)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Semantics(
+                    button: true,
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      '${l10n.deleteButton} ${l10n.customOobBootstrapFieldLabel}',
+                    ),
+                    child: OutlinedButton(
+                      key: AppKeys.btnClearCustomOobBootstrapSeeds,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(120, 48),
+                      ),
+                      onPressed: onClearCustomBootstrapSeeds,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.delete_outline, size: 18),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(l10n.deleteButton)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    if (includes(SettingsCategory.diagnostics) && effectiveAttestation != null) {
+      addSection(
+        _buildSoftwareUpdatesSection(
+          context: context,
+          l10n: l10n,
+          style: style,
+          theme: theme,
+          isDark: isDark,
+          attestation: effectiveAttestation,
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: sections,
     );
   }
 }

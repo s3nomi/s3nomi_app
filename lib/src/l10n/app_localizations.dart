@@ -4767,6 +4767,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Saved onto a FAT32/exFAT or non-ACL volume that does not enforce OS user permissions. Keep this removable drive physically secured.'**
   String get nonPersistentAclVolumeWarning;
+
+  /// Settings category tab label for theme, color preset, layout, shell, and language.
+  ///
+  /// In en, this message translates to:
+  /// **'Appearance'**
+  String get settingsCategoryAppearance;
+
+  /// Settings category tab label for storage quota, upload durability, and bucket versioning.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage'**
+  String get settingsCategoryStorage;
+
+  /// Settings category tab label for vault fingerprint, path encryption, privacy proxy, OS roots, and credentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Security'**
+  String get settingsCategorySecurity;
+
+  /// Settings category tab label for family safety net, held shares, recovery manifests, and bootstrap seeds.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery'**
+  String get settingsCategoryRecovery;
+
+  /// Settings category tab label for software updates, release attestation, and local diagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Diagnostics'**
+  String get settingsCategoryDiagnostics;
+
+  /// Connection screen tab label for keyless onboarding, pairing, and saved local vault postures.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign In'**
+  String get connectionTabSignIn;
+
+  /// Connection screen tab label for manual S3 gateway credentials and vault passphrase setup.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced'**
+  String get connectionTabAdvanced;
+
+  /// Connection screen tab label for family guardian recovery and offline P2P recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery'**
+  String get connectionTabRecovery;
+
+  /// Connection screen tab label for opening a shared S3nomi link.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared Link'**
+  String get connectionTabSharedLink;
+
+  /// Card heading in the Connection Advanced tab for S3 endpoint, tenant, bucket, and access keys.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway & Credentials'**
+  String get advancedGatewayCredentialsTitle;
+
+  /// Card heading in the Connection Advanced tab for master passphrase and path encryption mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault Passphrase & Encryption'**
+  String get advancedVaultPassphraseTitle;
 }
 
 class _AppLocalizationsDelegate

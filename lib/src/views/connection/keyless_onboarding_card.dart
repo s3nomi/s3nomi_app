@@ -685,6 +685,7 @@ class KeylessOnboardingCard extends StatefulWidget {
   final VoidCallback onCancelPairingSession;
   final VoidCallback onClipboardScrubbed;
   final void Function(String message) onLocalError;
+  final ValueNotifier<KeylessOnboardingOption>? optionNotifier;
 
   const KeylessOnboardingCard({
     super.key,
@@ -709,6 +710,7 @@ class KeylessOnboardingCard extends StatefulWidget {
     required this.onCancelPairingSession,
     required this.onClipboardScrubbed,
     required this.onLocalError,
+    this.optionNotifier,
   });
 
   @override
@@ -733,8 +735,16 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     super.initState();
     _selectedOption = widget.activePairingInfo != null
         ? KeylessOnboardingOption.pairCode
-        : KeylessOnboardingOption.scanQr;
+        : (widget.optionNotifier?.value ?? KeylessOnboardingOption.scanQr);
+    widget.optionNotifier?.addListener(_onExternalOptionChanged);
     _qrPayloadCtrl.addListener(_onQrPayloadChanged);
+  }
+
+  void _onExternalOptionChanged() {
+    final next = widget.optionNotifier?.value;
+    if (next != null && next != _selectedOption && mounted) {
+      setState(() => _selectedOption = next);
+    }
   }
 
   void _onQrPayloadChanged() {
@@ -747,6 +757,14 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
   @override
   void didUpdateWidget(KeylessOnboardingCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.optionNotifier != widget.optionNotifier) {
+      oldWidget.optionNotifier?.removeListener(_onExternalOptionChanged);
+      widget.optionNotifier?.addListener(_onExternalOptionChanged);
+      final next = widget.optionNotifier?.value;
+      if (next != null) {
+        _selectedOption = next;
+      }
+    }
     if (oldWidget.activePairingInfo == null &&
         widget.activePairingInfo != null) {
       _selectedOption = KeylessOnboardingOption.pairCode;
@@ -755,6 +773,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
 
   @override
   void dispose() {
+    widget.optionNotifier?.removeListener(_onExternalOptionChanged);
     _qrPayloadCtrl.removeListener(_onQrPayloadChanged);
     _qrPayloadCtrl.dispose();
     _kitTokenCtrl.dispose();
@@ -1170,6 +1189,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
 
     void onTap() {
       if (!mounted) return;
+      widget.optionNotifier?.value = option;
       setState(() => _selectedOption = option);
     }
 
@@ -1427,19 +1447,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           onPressed: widget.isBusy
               ? null
               : () => unawaited(_handleImportKitTokenText()),
-        ),
-        const SizedBox(height: 8),
-        _buildUnkeyedActionButton(
-          context: context,
-          style: style,
-          useFluent: useFluent,
-          label: l10n.pickColdRecoveryKitFileButton,
-          materialIcon: Icons.file_open_outlined,
-          cupertinoIcon: cupertino.CupertinoIcons.doc_text,
-          fluentIcon: fluent.FluentIcons.open_file,
-          onPressed: widget.isBusy
-              ? null
-              : () => unawaited(_handlePickKitFile()),
         ),
         const SizedBox(height: 12),
         _buildUnkeyedTextField(

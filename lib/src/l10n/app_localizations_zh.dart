@@ -2864,4 +2864,37 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get nonPersistentAclVolumeWarning =>
       '已保存到不支持操作系统用户权限（ACL）的 FAT32/exFAT 卷。请妥善保管此移动存储设备。';
+
+  @override
+  String get settingsCategoryAppearance => '外观';
+
+  @override
+  String get settingsCategoryStorage => '存储';
+
+  @override
+  String get settingsCategorySecurity => '安全';
+
+  @override
+  String get settingsCategoryRecovery => '恢复';
+
+  @override
+  String get settingsCategoryDiagnostics => '诊断';
+
+  @override
+  String get connectionTabSignIn => '登录';
+
+  @override
+  String get connectionTabAdvanced => '高级';
+
+  @override
+  String get connectionTabRecovery => '恢复';
+
+  @override
+  String get connectionTabSharedLink => '共享链接';
+
+  @override
+  String get advancedGatewayCredentialsTitle => '网关与凭据';
+
+  @override
+  String get advancedVaultPassphraseTitle => '保险库密码与加密';
 }

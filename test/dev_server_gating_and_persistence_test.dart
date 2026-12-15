@@ -20,9 +20,9 @@ import 'package:s3nomi_app/src/constants/widget_keys.dart';
 Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
   if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
     await tester.ensureVisible(
-      find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+      find.byKey(AppKeys.connectionTabAdvanced),
     );
-    await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+    await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.pumpAndSettleAsync();
   }
 }
@@ -275,6 +275,8 @@ void main() {
             ),
           );
           await tester.pumpAndSettleAsync();
+          expect(tester.takeException(), isNull);
+          await _expandAdvancedManualEntry(tester);
           expect(tester.takeException(), isNull);
           expect(find.byKey(AppKeys.cardDevLocalServerSandbox), findsOneWidget);
           expect(find.byKey(AppKeys.noticeDevServerSandbox), findsOneWidget);

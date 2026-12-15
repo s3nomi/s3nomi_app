@@ -3045,4 +3045,37 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get nonPersistentAclVolumeWarning =>
       'Saved onto a FAT32/exFAT or non-ACL volume that does not enforce OS user permissions. Keep this removable drive physically secured.';
+
+  @override
+  String get settingsCategoryAppearance => 'Appearance';
+
+  @override
+  String get settingsCategoryStorage => 'Storage';
+
+  @override
+  String get settingsCategorySecurity => 'Security';
+
+  @override
+  String get settingsCategoryRecovery => 'Recovery';
+
+  @override
+  String get settingsCategoryDiagnostics => 'Diagnostics';
+
+  @override
+  String get connectionTabSignIn => 'Sign In';
+
+  @override
+  String get connectionTabAdvanced => 'Advanced';
+
+  @override
+  String get connectionTabRecovery => 'Recovery';
+
+  @override
+  String get connectionTabSharedLink => 'Shared Link';
+
+  @override
+  String get advancedGatewayCredentialsTitle => 'Gateway & Credentials';
+
+  @override
+  String get advancedVaultPassphraseTitle => 'Vault Passphrase & Encryption';
 }

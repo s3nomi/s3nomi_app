@@ -45,15 +45,17 @@ class KeychainPersistenceCard extends StatelessWidget {
   final ValueChanged<VaultUnlockPosture> onUnlockPostureChanged;
   final ValueChanged<bool> onAllowLowEntropyTabletPinChanged;
   final ValueChanged<bool> onWebSealedProfileConsentChanged;
-  final Future<void> Function(String kitPath) onImportColdKitPath;
-  final Future<void> Function(Uint8List kitBytes) onImportColdKitBytes;
-  final Future<void> Function(String bip39Phrase) onUnlockWithBip39;
-  final Future<void> Function(List<Uint8List> shareInputs)
+  final Future<void> Function(String kitPath)? onImportColdKitPath;
+  final Future<void> Function(Uint8List kitBytes)? onImportColdKitBytes;
+  final Future<void> Function(String bip39Phrase)? onUnlockWithBip39;
+  final Future<void> Function(List<Uint8List> shareInputs)?
   onUnlockWithGuardianShares;
   final Future<void> Function(String localPassphrase) onUnlockSealedProfile;
   final Future<bool> Function(String localPassphrase) onSealAndSaveLocalProfile;
   final Future<void> Function() onWipeSealedLocalProfile;
-  final void Function(String message) onPostureLocalError;
+  final void Function(String message)? onPostureLocalError;
+  final VoidCallback? onJumpToImportKit;
+  final VoidCallback? onJumpToRecovery;
   final ValueChanged<bool> onRememberCredentialsChanged;
   final ValueChanged<bool> onRememberVaultKeyChanged;
   final VoidCallback onLockVault;
@@ -77,14 +79,16 @@ class KeychainPersistenceCard extends StatelessWidget {
     required this.onUnlockPostureChanged,
     required this.onAllowLowEntropyTabletPinChanged,
     required this.onWebSealedProfileConsentChanged,
-    required this.onImportColdKitPath,
-    required this.onImportColdKitBytes,
-    required this.onUnlockWithBip39,
-    required this.onUnlockWithGuardianShares,
+    this.onImportColdKitPath,
+    this.onImportColdKitBytes,
+    this.onUnlockWithBip39,
+    this.onUnlockWithGuardianShares,
     required this.onUnlockSealedProfile,
     required this.onSealAndSaveLocalProfile,
     required this.onWipeSealedLocalProfile,
-    required this.onPostureLocalError,
+    this.onPostureLocalError,
+    this.onJumpToImportKit,
+    this.onJumpToRecovery,
     required this.onRememberCredentialsChanged,
     required this.onRememberVaultKeyChanged,
     required this.onLockVault,
@@ -435,16 +439,43 @@ class KeychainPersistenceCard extends StatelessWidget {
             value: VaultUnlockPosture.coldKitOrGuardian,
             title: l10n.vaultPostureColdKitTitle,
             subtitle: l10n.vaultPostureColdKitSubtitle,
-            expandedChild: ColdRecoveryKitPosturePanel(
-              session: session,
-              isBusy: isBusy,
-              filePickerOverride: debugColdKitPickerOverride,
-              onImportKitPath: onImportColdKitPath,
-              onImportKitBytes: onImportColdKitBytes,
-              onUnlockWithBip39: onUnlockWithBip39,
-              onUnlockWithGuardianShares: onUnlockWithGuardianShares,
-              onLocalError: onPostureLocalError,
-            ),
+            expandedChild: (onJumpToImportKit == null &&
+                    onJumpToRecovery == null)
+                ? null
+                : Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (onJumpToImportKit != null)
+                        buildAdaptivePostureButton(
+                          context: context,
+                          style: style,
+                          useFluent: useFluent,
+                          buttonKey: const ValueKey(
+                            'btn_posture_jump_import_kit',
+                          ),
+                          label: l10n.onboardingOptionImportKitTitle,
+                          materialIcon: Icons.vpn_key_outlined,
+                          cupertinoIcon: cupertino.CupertinoIcons.doc_text,
+                          fluentIcon: fluent.FluentIcons.permissions,
+                          onPressed: isBusy ? null : onJumpToImportKit,
+                        ),
+                      if (onJumpToRecovery != null)
+                        buildAdaptivePostureButton(
+                          context: context,
+                          style: style,
+                          useFluent: useFluent,
+                          buttonKey: const ValueKey(
+                            'btn_posture_jump_recovery',
+                          ),
+                          label: l10n.connectionTabRecovery,
+                          materialIcon: Icons.restore_outlined,
+                          cupertinoIcon: cupertino.CupertinoIcons.shield,
+                          fluentIcon: fluent.FluentIcons.shield,
+                          onPressed: isBusy ? null : onJumpToRecovery,
+                        ),
+                    ],
+                  ),
           ),
           const SizedBox(height: 8),
           _buildPostureOption(

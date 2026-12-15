@@ -3081,4 +3081,37 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get nonPersistentAclVolumeWarning =>
       'Сохранено на том FAT32/exFAT без поддержки прав доступа пользователей ОС (ACL). Храните этот съёмный носитель в физически защищённом месте.';
+
+  @override
+  String get settingsCategoryAppearance => 'Оформление';
+
+  @override
+  String get settingsCategoryStorage => 'Хранилище';
+
+  @override
+  String get settingsCategorySecurity => 'Безопасность';
+
+  @override
+  String get settingsCategoryRecovery => 'Восстановление';
+
+  @override
+  String get settingsCategoryDiagnostics => 'Диагностика';
+
+  @override
+  String get connectionTabSignIn => 'Вход';
+
+  @override
+  String get connectionTabAdvanced => 'Дополнительно';
+
+  @override
+  String get connectionTabRecovery => 'Восстановление';
+
+  @override
+  String get connectionTabSharedLink => 'Общая ссылка';
+
+  @override
+  String get advancedGatewayCredentialsTitle => 'Шлюз и учётные данные';
+
+  @override
+  String get advancedVaultPassphraseTitle => 'Парольная фраза и шифрование';
 }

@@ -3040,4 +3040,37 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get nonPersistentAclVolumeWarning =>
       'تم الحفظ على وحدة تخزين FAT32/exFAT لا تطبق أذونات مستخدمي نظام التشغيل (ACL). احتفظ بوسيط التخزين القابل للإزالة في مكان آمن مادياً.';
+
+  @override
+  String get settingsCategoryAppearance => 'المظهر';
+
+  @override
+  String get settingsCategoryStorage => 'التخزين';
+
+  @override
+  String get settingsCategorySecurity => 'الأمان';
+
+  @override
+  String get settingsCategoryRecovery => 'الاسترداد';
+
+  @override
+  String get settingsCategoryDiagnostics => 'التشخيص';
+
+  @override
+  String get connectionTabSignIn => 'تسجيل الدخول';
+
+  @override
+  String get connectionTabAdvanced => 'متقدم';
+
+  @override
+  String get connectionTabRecovery => 'الاسترداد';
+
+  @override
+  String get connectionTabSharedLink => 'رابط مشترك';
+
+  @override
+  String get advancedGatewayCredentialsTitle => 'البوابة وبيانات الاعتماد';
+
+  @override
+  String get advancedVaultPassphraseTitle => 'عبارة مرور الخزنة والتشفير';
 }

@@ -12,6 +12,7 @@ import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
+import 'package:s3nomi_app/src/views/settings_view.dart';
 
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
@@ -298,6 +299,12 @@ void main() {
             await tester.tap(find.byKey(AppKeys.openSettingsButton));
             await tester.pumpAndSettleAsync();
 
+            final securityTab = find.byKey(AppKeys.settingsCategorySecurity);
+            await tester.ensureVisible(securityTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(securityTab);
+            await tester.pumpAndSettleAsync();
+
             final toggleFinder = find.byKey(
               AppKeys.settingsAllowEnterpriseOsRootsToggle,
             );
@@ -414,6 +421,10 @@ void main() {
 
             // Re-open Settings and toggle OFF -> restores strict WebPKI PQ transport & removes both
             await tester.tap(find.byKey(AppKeys.openSettingsButton));
+            await tester.pumpAndSettleAsync();
+            await tester.ensureVisible(securityTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(securityTab);
             await tester.pumpAndSettleAsync();
             await tester.ensureVisible(toggleFinder);
             await tester.pumpAndSettleAsync();
@@ -557,6 +568,12 @@ void main() {
                   'Opening showAdaptiveSettingsSheet overflowed at 375dp / 2.0x in ${locale.languageCode} (${shell.name})',
             );
 
+            final securityTab = find.byKey(AppKeys.settingsCategorySecurity);
+            await tester.ensureVisible(securityTab);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(securityTab);
+            await tester.pumpAndSettleAsync();
+
             final badgeFinder = find.byKey(
               AppKeys.badgeTlsInspectionActiveWarning,
             );
@@ -592,6 +609,103 @@ void main() {
             );
           }
         }
+      },
+    );
+
+    testWidgets(
+      'SettingsView organizes settings by category with >= 48dp chips, isolated category content, and zero overflow at 375dp / 2.0x',
+      (tester) async {
+        tester.view.physicalSize = const Size(375, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final session = S3NomiSession(config: mockServer.config());
+        addTearDown(() => session.dispose());
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(2.0)),
+              child: child!,
+            ),
+            home: Scaffold(body: SettingsView(session: session)),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+
+        final categoryKeys = [
+          AppKeys.settingsCategoryAppearance,
+          AppKeys.settingsCategoryStorage,
+          AppKeys.settingsCategorySecurity,
+          AppKeys.settingsCategoryRecovery,
+          AppKeys.settingsCategoryDiagnostics,
+        ];
+        for (final key in categoryKeys) {
+          final finder = find.byKey(key);
+          expect(finder, findsOneWidget);
+          expect(tester.getSize(finder).height, greaterThanOrEqualTo(48.0));
+        }
+
+        // Default category is Appearance: storage/security/recovery/diagnostics widgets are not shown.
+        expect(find.byKey(AppKeys.themeModeDark), findsOneWidget);
+        expect(find.byKey(AppKeys.settingsFastModeToggle), findsNothing);
+        expect(
+          find.byKey(AppKeys.settingsAllowEnterpriseOsRootsToggle),
+          findsNothing,
+        );
+        expect(find.byKey(AppKeys.cardDiagnosticLogs), findsNothing);
+
+        // Switch to Storage
+        await tester.ensureVisible(find.byKey(AppKeys.settingsCategoryStorage));
+        await tester.tap(find.byKey(AppKeys.settingsCategoryStorage));
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(AppKeys.cardStorageQuota), findsOneWidget);
+        expect(find.byKey(AppKeys.settingsFastModeToggle), findsOneWidget);
+        expect(find.byKey(AppKeys.themeModeDark), findsNothing);
+
+        // Switch to Security
+        await tester.ensureVisible(find.byKey(AppKeys.settingsCategorySecurity));
+        await tester.tap(find.byKey(AppKeys.settingsCategorySecurity));
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(AppKeys.settingsAllowEnterpriseOsRootsToggle),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.settingsFastModeToggle), findsNothing);
+
+        // Switch to Recovery
+        await tester.ensureVisible(find.byKey(AppKeys.settingsCategoryRecovery));
+        await tester.tap(find.byKey(AppKeys.settingsCategoryRecovery));
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(AppKeys.cardSettingsFamilySafetyNet),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(AppKeys.settingsAllowEnterpriseOsRootsToggle),
+          findsNothing,
+        );
+
+        // Switch to Diagnostics
+        await tester.ensureVisible(
+          find.byKey(AppKeys.settingsCategoryDiagnostics),
+        );
+        await tester.tap(find.byKey(AppKeys.settingsCategoryDiagnostics));
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(AppKeys.cardDiagnosticLogs), findsOneWidget);
+        expect(find.byKey(AppKeys.cardSettingsFamilySafetyNet), findsNothing);
       },
     );
   });

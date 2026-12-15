@@ -20,11 +20,13 @@ import '../explorer/explorer_dialogs.dart';
 import 'appearance_section.dart';
 import 'diagnostics_card.dart';
 import 'quota_card.dart';
+import 'settings_category.dart';
 import 'vault_security_section.dart';
 
 class SettingsView extends StatefulWidget {
   final S3NomiSession session;
   final bool showHeader;
+  final SettingsCategory initialCategory;
   final VoidCallback? onThemeChanged;
   final VoidCallback? onVaultLocked;
   final VoidCallback? onClose;
@@ -45,6 +47,7 @@ class SettingsView extends StatefulWidget {
     super.key,
     required this.session,
     this.showHeader = true,
+    this.initialCategory = SettingsCategory.appearance,
     this.onThemeChanged,
     this.onVaultLocked,
     this.onClose,
@@ -79,10 +82,13 @@ class _SettingsViewState extends State<SettingsView> {
   String? _updateCheckError;
   bool _isCheckingForUpdates = false;
   FocusNode? _previousFocusNode;
+  late SettingsCategory _selectedCategory;
+  final ScrollController _bodyScrollController = ScrollController();
 
   @override
   void initState() {
     super.initState();
+    _selectedCategory = widget.initialCategory;
     _previousFocusNode =
         widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
     _syncFromSession();
@@ -300,6 +306,7 @@ class _SettingsViewState extends State<SettingsView> {
   @override
   void dispose() {
     _customOobSeedsController.dispose();
+    _bodyScrollController.dispose();
     final returnNode = widget.returnFocusNode;
     final prevNode = _previousFocusNode;
     super.dispose();
@@ -922,6 +929,276 @@ class _SettingsViewState extends State<SettingsView> {
     );
   }
 
+  void _selectCategory(SettingsCategory category) {
+    if (_selectedCategory == category) return;
+    setState(() {
+      _selectedCategory = category;
+    });
+    if (_bodyScrollController.hasClients) {
+      _bodyScrollController.jumpTo(0);
+    }
+  }
+
+  Widget _buildCategoryBar(
+    BuildContext context,
+    AppLocalizations l10n,
+    ThemeData theme,
+  ) {
+    final categories = <
+      ({
+        SettingsCategory category,
+        Key key,
+        IconData icon,
+        String label,
+      })
+    >[
+      (
+        category: SettingsCategory.appearance,
+        key: AppKeys.settingsCategoryAppearance,
+        icon: Icons.palette_outlined,
+        label: l10n.settingsCategoryAppearance,
+      ),
+      (
+        category: SettingsCategory.storage,
+        key: AppKeys.settingsCategoryStorage,
+        icon: Icons.storage_outlined,
+        label: l10n.settingsCategoryStorage,
+      ),
+      (
+        category: SettingsCategory.security,
+        key: AppKeys.settingsCategorySecurity,
+        icon: Icons.shield_outlined,
+        label: l10n.settingsCategorySecurity,
+      ),
+      (
+        category: SettingsCategory.recovery,
+        key: AppKeys.settingsCategoryRecovery,
+        icon: Icons.vpn_key_outlined,
+        label: l10n.settingsCategoryRecovery,
+      ),
+      (
+        category: SettingsCategory.diagnostics,
+        key: AppKeys.settingsCategoryDiagnostics,
+        icon: Icons.monitor_heart_outlined,
+        label: l10n.settingsCategoryDiagnostics,
+      ),
+    ];
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final item in categories)
+          _buildCategoryChip(
+            context: context,
+            theme: theme,
+            category: item.category,
+            chipKey: item.key,
+            icon: item.icon,
+            label: item.label,
+          ),
+      ],
+    );
+  }
+
+  Widget _buildCategoryChip({
+    required BuildContext context,
+    required ThemeData theme,
+    required SettingsCategory category,
+    required Key chipKey,
+    required IconData icon,
+    required String label,
+  }) {
+    final isSelected = _selectedCategory == category;
+    final bgColor = isSelected
+        ? theme.colorScheme.primaryContainer
+        : theme.colorScheme.surfaceContainerLow;
+    final fgColor = isSelected
+        ? theme.colorScheme.onPrimaryContainer
+        : theme.colorScheme.onSurfaceVariant;
+    final borderColor = isSelected
+        ? theme.colorScheme.primary
+        : theme.colorScheme.outlineVariant;
+
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      attributedLabel: AppAccessibility.attributed(context, label),
+      child: Material(
+        color: bgColor,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: borderColor, width: isSelected ? 1.5 : 1),
+        ),
+        child: InkWell(
+          key: chipKey,
+          borderRadius: BorderRadius.circular(20),
+          onTap: () => _selectCategory(category),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 18, color: fgColor),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: fgColor,
+                        fontWeight:
+                            isSelected ? FontWeight.bold : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVaultSecuritySection({SettingsCategory? categoryFilter}) {
+    return SettingsVaultSecuritySection(
+      session: widget.session,
+      currentFastMode: _currentFastMode,
+      allowEnterpriseOsRoots: _allowEnterpriseOsRoots,
+      privacyProxyRead: _privacyProxyRead,
+      latestCommitDisposition: widget.session.isDisposed
+          ? null
+          : widget.session.latestCommitVerificationDisposition(),
+      bucketVersioningMode: _bucketVersioningMode,
+      isBucketVersioningEnabled:
+          !widget.session.isDisposed &&
+          widget.session.isGatewaySessionActive() &&
+          !widget.session.isOobRecoveryOnly() &&
+          widget.session.currentBucket().trim().isNotEmpty,
+      isUpdatingBucketVersioning: _isUpdatingBucketVersioning,
+      hasVaultKey: !widget.session.isDisposed && widget.session.hasVaultKey(),
+      canExportSealedManifest:
+          !widget.session.isDisposed &&
+          widget.session.hasVaultKey() &&
+          (widget.session.isGatewaySessionActive() ||
+              widget.session.isOobRecoveryOnly()),
+      canExportNdjsonManifest:
+          !widget.session.isDisposed &&
+          (widget.session.isGatewaySessionActive() ||
+              widget.session.isOobRecoveryOnly()),
+      isExportingManifest: _isExportingManifest,
+      customBootstrapController: _customOobSeedsController,
+      onFastModeChanged: _toggleFastMode,
+      onAllowEnterpriseOsRootsChanged: _toggleAllowEnterpriseOsRoots,
+      onPrivacyProxyReadChanged: _togglePrivacyProxyRead,
+      objectPathEncryptionMode: _objectPathEncryptionMode,
+      onObjectPathEncryptionModeChanged: _selectObjectPathEncryptionMode,
+      visualVaultFingerprint: _safeVisualVaultFingerprint(widget.session),
+      onBucketVersioningModeChanged: (mode) =>
+          unawaited(_selectBucketVersioningMode(mode)),
+      onLockVault: _handleSettingsLockVault,
+      onForgetCredentials: _handleSettingsForgetCredentials,
+      onExportSealedManifest: () => unawaited(
+        _handleExportRecoveryManifest(RecoveryManifestExportFormat.sealedV3),
+      ),
+      onExportNdjsonManifest: () => unawaited(
+        _handleExportRecoveryManifest(RecoveryManifestExportFormat.plainNdjson),
+      ),
+      onSaveCustomBootstrapSeeds: () =>
+          unawaited(_handleSaveCustomOobBootstrapSeeds()),
+      onClearCustomBootstrapSeeds: () =>
+          unawaited(_handleClearCustomOobBootstrapSeeds()),
+      releaseAttestationInfo: _releaseAttestationInfo,
+      updateCheckReport: _updateCheckReport,
+      updateCheckError: _updateCheckError,
+      isCheckingForUpdates: _isCheckingForUpdates,
+      onCheckForUpdates: () => unawaited(_handleCheckForUpdates()),
+      categoryFilter: categoryFilter,
+    );
+  }
+
+  Widget _buildCategoryContent({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required ThemeData theme,
+    required AppDesignSystem active,
+  }) {
+    switch (_selectedCategory) {
+      case SettingsCategory.appearance:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primaryContainer.withAlpha(80),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: theme.colorScheme.primary),
+              ),
+              child: Text(
+                l10n.detectedPlatformBanner(
+                  defaultTargetPlatform.name,
+                  active.name.toUpperCase(),
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            SettingsAppearanceSection(
+              currentThemeMode: _currentThemeMode,
+              currentColorPreset: _currentColorPreset,
+              currentLayoutPref: _currentLayoutPref,
+              currentDesignSystem: _currentPref,
+              currentLanguagePref: _currentLanguagePref,
+              onThemeModeSelected: _selectThemeMode,
+              onColorPresetSelected: _selectColorPreset,
+              onLayoutPrefSelected: _selectLayoutPref,
+              onDesignSystemSelected: _selectSystem,
+              onLanguageSelected: _selectLanguage,
+            ),
+          ],
+        );
+      case SettingsCategory.storage:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SettingsQuotaCard(
+              session: widget.session,
+              activeDesignSystem: active,
+              skipInitialMountRefresh: true,
+              parentSyncedUtcMonthKey: _syncedUtcMonthKey,
+            ),
+            const SizedBox(height: 24),
+            _buildVaultSecuritySection(categoryFilter: SettingsCategory.storage),
+          ],
+        );
+      case SettingsCategory.security:
+        return _buildVaultSecuritySection(
+          categoryFilter: SettingsCategory.security,
+        );
+      case SettingsCategory.recovery:
+        return _buildVaultSecuritySection(
+          categoryFilter: SettingsCategory.recovery,
+        );
+      case SettingsCategory.diagnostics:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildVaultSecuritySection(
+              categoryFilter: SettingsCategory.diagnostics,
+            ),
+            const SizedBox(height: 24),
+            SettingsDiagnosticsCard(session: widget.session),
+          ],
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -952,6 +1229,7 @@ class _SettingsViewState extends State<SettingsView> {
       color: theme.scaffoldBackgroundColor,
       child: SafeArea(
         child: SingleChildScrollView(
+          controller: _bodyScrollController,
           padding: const EdgeInsets.all(20.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -988,112 +1266,20 @@ class _SettingsViewState extends State<SettingsView> {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primaryContainer.withAlpha(80),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: theme.colorScheme.primary),
-                ),
-                child: Text(
-                  l10n.detectedPlatformBanner(
-                    defaultTargetPlatform.name,
-                    active.name.toUpperCase(),
-                  ),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-              ),
+              const SizedBox(height: 12),
+              _buildCategoryBar(context, l10n, theme),
+              const SizedBox(height: 12),
+              const Divider(height: 1),
               const SizedBox(height: 16),
-              SettingsQuotaCard(
-                session: widget.session,
-                activeDesignSystem: active,
-                skipInitialMountRefresh: true,
-                parentSyncedUtcMonthKey: _syncedUtcMonthKey,
-              ),
-              const SizedBox(height: 24),
-              SettingsAppearanceSection(
-                currentThemeMode: _currentThemeMode,
-                currentColorPreset: _currentColorPreset,
-                currentLayoutPref: _currentLayoutPref,
-                currentDesignSystem: _currentPref,
-                currentLanguagePref: _currentLanguagePref,
-                onThemeModeSelected: _selectThemeMode,
-                onColorPresetSelected: _selectColorPreset,
-                onLayoutPrefSelected: _selectLayoutPref,
-                onDesignSystemSelected: _selectSystem,
-                onLanguageSelected: _selectLanguage,
-              ),
-              const SizedBox(height: 24),
-              SettingsVaultSecuritySection(
-                session: widget.session,
-                currentFastMode: _currentFastMode,
-                allowEnterpriseOsRoots: _allowEnterpriseOsRoots,
-                privacyProxyRead: _privacyProxyRead,
-                latestCommitDisposition: widget.session.isDisposed
-                    ? null
-                    : widget.session.latestCommitVerificationDisposition(),
-                bucketVersioningMode: _bucketVersioningMode,
-                isBucketVersioningEnabled:
-                    !widget.session.isDisposed &&
-                    widget.session.isGatewaySessionActive() &&
-                    !widget.session.isOobRecoveryOnly() &&
-                    widget.session.currentBucket().trim().isNotEmpty,
-                isUpdatingBucketVersioning: _isUpdatingBucketVersioning,
-                hasVaultKey:
-                    !widget.session.isDisposed && widget.session.hasVaultKey(),
-                canExportSealedManifest:
-                    !widget.session.isDisposed &&
-                    widget.session.hasVaultKey() &&
-                    (widget.session.isGatewaySessionActive() ||
-                        widget.session.isOobRecoveryOnly()),
-                canExportNdjsonManifest:
-                    !widget.session.isDisposed &&
-                    (widget.session.isGatewaySessionActive() ||
-                        widget.session.isOobRecoveryOnly()),
-                isExportingManifest: _isExportingManifest,
-                customBootstrapController: _customOobSeedsController,
-                onFastModeChanged: _toggleFastMode,
-                onAllowEnterpriseOsRootsChanged: _toggleAllowEnterpriseOsRoots,
-                onPrivacyProxyReadChanged: _togglePrivacyProxyRead,
-                objectPathEncryptionMode: _objectPathEncryptionMode,
-                onObjectPathEncryptionModeChanged:
-                    _selectObjectPathEncryptionMode,
-                visualVaultFingerprint: _safeVisualVaultFingerprint(
-                  widget.session,
+              KeyedSubtree(
+                key: ValueKey(_selectedCategory),
+                child: _buildCategoryContent(
+                  context: context,
+                  l10n: l10n,
+                  theme: theme,
+                  active: active,
                 ),
-                onBucketVersioningModeChanged: (mode) =>
-                    unawaited(_selectBucketVersioningMode(mode)),
-                onLockVault: _handleSettingsLockVault,
-                onForgetCredentials: _handleSettingsForgetCredentials,
-                onExportSealedManifest: () => unawaited(
-                  _handleExportRecoveryManifest(
-                    RecoveryManifestExportFormat.sealedV3,
-                  ),
-                ),
-                onExportNdjsonManifest: () => unawaited(
-                  _handleExportRecoveryManifest(
-                    RecoveryManifestExportFormat.plainNdjson,
-                  ),
-                ),
-                onSaveCustomBootstrapSeeds: () =>
-                    unawaited(_handleSaveCustomOobBootstrapSeeds()),
-                onClearCustomBootstrapSeeds: () =>
-                    unawaited(_handleClearCustomOobBootstrapSeeds()),
-                releaseAttestationInfo: _releaseAttestationInfo,
-                updateCheckReport: _updateCheckReport,
-                updateCheckError: _updateCheckError,
-                isCheckingForUpdates: _isCheckingForUpdates,
-                onCheckForUpdates: () => unawaited(_handleCheckForUpdates()),
               ),
-              const SizedBox(height: 24),
-              SettingsDiagnosticsCard(session: widget.session),
             ],
           ),
         ),

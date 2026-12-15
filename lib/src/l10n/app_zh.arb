@@ -763,5 +763,16 @@
   "heldGuardianNicknameLabel": "亲友昵称（例如：外婆 Rose）",
   "importHeldGuardianShareButton": "保存亲友的 .s3nomi-guardian 卡片",
   "heldGuardianShareCardSubtitle": "集合 {setBadge} • 第 #{shareIndex} / {total} 张卡片 ({threshold}-of-{total})",
-  "nonPersistentAclVolumeWarning": "已保存到不支持操作系统用户权限（ACL）的 FAT32/exFAT 卷。请妥善保管此移动存储设备。"
+  "nonPersistentAclVolumeWarning": "已保存到不支持操作系统用户权限（ACL）的 FAT32/exFAT 卷。请妥善保管此移动存储设备。",
+  "settingsCategoryAppearance": "外观",
+  "settingsCategoryStorage": "存储",
+  "settingsCategorySecurity": "安全",
+  "settingsCategoryRecovery": "恢复",
+  "settingsCategoryDiagnostics": "诊断",
+  "connectionTabSignIn": "登录",
+  "connectionTabAdvanced": "高级",
+  "connectionTabRecovery": "恢复",
+  "connectionTabSharedLink": "共享链接",
+  "advancedGatewayCredentialsTitle": "网关与凭据",
+  "advancedVaultPassphraseTitle": "保险库密码与加密"
 }

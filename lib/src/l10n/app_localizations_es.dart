@@ -3108,4 +3108,38 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get nonPersistentAclVolumeWarning =>
       'Guardado en un volumen FAT32/exFAT sin permisos ACL del sistema operativo. Mantenga esta unidad extraíble físicamente protegida.';
+
+  @override
+  String get settingsCategoryAppearance => 'Apariencia';
+
+  @override
+  String get settingsCategoryStorage => 'Almacenamiento';
+
+  @override
+  String get settingsCategorySecurity => 'Seguridad';
+
+  @override
+  String get settingsCategoryRecovery => 'Recuperación';
+
+  @override
+  String get settingsCategoryDiagnostics => 'Diagnóstico';
+
+  @override
+  String get connectionTabSignIn => 'Iniciar sesión';
+
+  @override
+  String get connectionTabAdvanced => 'Avanzado';
+
+  @override
+  String get connectionTabRecovery => 'Recuperación';
+
+  @override
+  String get connectionTabSharedLink => 'Enlace compartido';
+
+  @override
+  String get advancedGatewayCredentialsTitle =>
+      'Puerta de enlace y credenciales';
+
+  @override
+  String get advancedVaultPassphraseTitle => 'Frase de contraseña y cifrado';
 }

@@ -539,6 +539,12 @@ void main() {
                   'ConnectionView zero overflow at 375dp/2.0x (${designSystem.name}, ${locale.languageCode})',
             );
 
+            await tester.ensureVisible(
+              find.byKey(AppKeys.connectionTabRecovery),
+            );
+            await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+            await tester.pumpAndSettleAsync();
+
             final openBtn = find.byKey(AppKeys.btnOpenGuardianRecoverySheet);
             await tester.ensureVisible(openBtn);
             _expectMinTouchTargetHeights(tester, const [
@@ -803,6 +809,12 @@ void main() {
                 'SettingsView open zero overflow (${designSystem.name}, ${locale.languageCode})',
           );
 
+          final recoveryTab = find.byKey(AppKeys.settingsCategoryRecovery);
+          await tester.ensureVisible(recoveryTab);
+          await tester.pumpAndSettleAsync();
+          await tester.tap(recoveryTab);
+          await tester.pumpAndSettleAsync();
+
           await tester.ensureVisible(
             find.byKey(AppKeys.cardSettingsFamilySafetyNet),
           );
@@ -957,6 +969,12 @@ void main() {
             home: Scaffold(body: SettingsView(session: session)),
           ),
         );
+        await tester.pumpAndSettleAsync();
+
+        final recoveryTab = find.byKey(AppKeys.settingsCategoryRecovery);
+        await tester.ensureVisible(recoveryTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(recoveryTab);
         await tester.pumpAndSettleAsync();
 
         await tester.ensureVisible(
@@ -1301,6 +1319,12 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         await tester.ensureVisible(
+          find.byKey(AppKeys.connectionTabRecovery),
+        );
+        await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
           find.byKey(AppKeys.btnOpenGuardianHelperSheet),
         );
         await tester.tap(find.byKey(AppKeys.btnOpenGuardianHelperSheet));
@@ -1369,6 +1393,11 @@ void main() {
         await tester.tap(find.byKey(AppKeys.radioPostureSealedProfile));
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(
+          find.byKey(AppKeys.connectionTabRecovery),
+        );
+        await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+        await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
           find.byKey(AppKeys.btnOpenGuardianRecoverySheet),
         );
@@ -1554,11 +1583,13 @@ void main() {
         await tester.ensureVisible(
           find.byKey(AppKeys.btnSupersedeStolenGuardianSet),
         );
+        await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnSupersedeStolenGuardianSet));
         await tester.pumpUntilWidgetFound(
           find.byKey(AppKeys.dialogGuardianSetupWizard),
         );
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.dialogGuardianSetupWizard), findsOneWidget);
 
         await tester.ensureVisible(
           find.byKey(AppKeys.btnMintFamilyGuardianSet),
@@ -1701,6 +1732,11 @@ void main() {
         expect(find.byKey(AppKeys.viewBucketExplorer), findsNothing);
 
         await tester.ensureVisible(
+          find.byKey(AppKeys.connectionTabRecovery),
+        );
+        await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
           find.byKey(AppKeys.btnOpenGuardianRecoverySheet),
         );
         await tester.tap(find.byKey(AppKeys.btnOpenGuardianRecoverySheet));
@@ -1789,6 +1825,9 @@ void main() {
           find.byKey(AppKeys.bannerPostGuardianRestoreStolenDevice),
           findsOneWidget,
         );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.btnSaveSealedLocalProfile), findsOneWidget);
         expect(
           find.byKey(AppKeys.btnDeactivateStolenDeviceAccess),
@@ -1838,11 +1877,13 @@ void main() {
         await tester.ensureVisible(
           find.byKey(AppKeys.btnSupersedeStolenGuardianSet),
         );
+        await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnSupersedeStolenGuardianSet));
         await tester.pumpUntilWidgetFound(
           find.byKey(AppKeys.dialogGuardianSetupWizard),
         );
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.dialogGuardianSetupWizard), findsOneWidget);
 
         await tester.ensureVisible(
           find.byKey(AppKeys.btnMintFamilyGuardianSet),
@@ -1987,6 +2028,11 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(
+          find.byKey(AppKeys.connectionTabRecovery),
+        );
+        await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+        await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
           find.byKey(AppKeys.btnOpenGuardianRecoverySheet),
         );

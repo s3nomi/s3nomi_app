@@ -418,29 +418,26 @@ void main() {
 
               expect(find.byKey(AppKeys.cardKeylessOnboarding), findsOneWidget);
               expect(
-                find.byKey(AppKeys.selectorConnectionPathEncryptionMode),
+                find.byKey(AppKeys.connectionTabSignIn),
                 findsOneWidget,
               );
               expect(
-                find.byKey(AppKeys.cardAdvancedManualEntry),
+                find.byKey(AppKeys.connectionTabAdvanced),
                 findsOneWidget,
               );
-              expect(
-                find.byKey(AppKeys.btnToggleAdvancedManualEntry),
-                findsOneWidget,
-              );
-              // Unconfigured defaultConfig() launches start collapsed across all 3 shells.
+              // Unconfigured defaultConfig() launches start on Sign In tab across all 3 shells.
               expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
               expect(find.byKey(AppKeys.btnConnect), findsNothing);
 
-              // Tap targets >= 48x48 dp across all 3 onboarding tabs, path mode options & advanced toggle.
+              // Tap targets >= 48x48 dp across all 3 onboarding tabs & connection tabs.
               for (final key in const [
                 AppKeys.btnOnboardingTabScanQr,
                 AppKeys.btnOnboardingTabImportKit,
                 AppKeys.btnOnboardingTabPairCode,
-                AppKeys.btnConnectionPathModeSiv,
-                AppKeys.btnConnectionPathModeCleartext,
-                AppKeys.btnToggleAdvancedManualEntry,
+                AppKeys.connectionTabSignIn,
+                AppKeys.connectionTabAdvanced,
+                AppKeys.connectionTabRecovery,
+                AppKeys.connectionTabSharedLink,
               ]) {
                 final sz = tester.getSize(find.byKey(key));
                 expect(
@@ -456,6 +453,9 @@ void main() {
               }
 
               // Switch through all 3 onboarding tabs at 375dp / 2.0x and verify zero overflows.
+              await tester.ensureVisible(
+                find.byKey(AppKeys.btnOnboardingTabImportKit),
+              );
               await tester.ensureVisible(
                 find.byKey(AppKeys.btnOnboardingTabImportKit),
               );
@@ -583,30 +583,29 @@ void main() {
           expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
           expect(find.byKey(AppKeys.btnConnect), findsNothing);
 
-          // KeylessOnboardingCard sits above Advanced Manual Entry card.
-          final heroDy = tester
-              .getTopLeft(find.byKey(AppKeys.cardKeylessOnboarding))
-              .dy;
-          final manualDy = tester
-              .getTopLeft(find.byKey(AppKeys.cardAdvancedManualEntry))
-              .dy;
-          expect(heroDy, lessThan(manualDy));
-
-          // Expand Advanced Manual Entry disclosure -> 6 manual fields + btnConnect appear.
+          // Switch to Advanced tab -> manual fields, path encryption selector & btnConnect appear.
           await tester.ensureVisible(
-            find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+            find.byKey(AppKeys.connectionTabAdvanced),
           );
-          await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+          await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
           await tester.pumpAndSettleAsync();
+          expect(
+            find.byKey(AppKeys.selectorConnectionPathEncryptionMode),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(AppKeys.cardAdvancedManualEntry),
+            findsOneWidget,
+          );
           expect(find.byKey(AppKeys.inputEndpoint), findsOneWidget);
           expect(find.byKey(AppKeys.inputPassphrase), findsOneWidget);
           expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
 
-          // Collapse again -> hidden cleanly.
+          // Switch back to Sign In tab -> manual fields hidden cleanly.
           await tester.ensureVisible(
-            find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+            find.byKey(AppKeys.connectionTabSignIn),
           );
-          await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+          await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
           await tester.pumpAndSettleAsync();
           expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
         } finally {
@@ -752,6 +751,9 @@ void main() {
         await tester.ensureVisible(
           find.byKey(AppKeys.btnOnboardingTabImportKit),
         );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
 
@@ -809,6 +811,9 @@ void main() {
         await tester.ensureVisible(
           find.byKey(AppKeys.btnOnboardingTabImportKit),
         );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
         await tester.tap(
@@ -860,6 +865,9 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
         await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
@@ -964,6 +972,9 @@ void main() {
           'ak': rotatedAk,
           'sk': rotatedSk,
         });
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
+        await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
         await tester.tap(
@@ -1465,6 +1476,11 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        final securityTab = find.byKey(AppKeys.settingsCategorySecurity);
+        await tester.ensureVisible(securityTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(securityTab);
+        await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.badgeVisualVaultFingerprint), findsOneWidget);
         expect(
           find.byKey(AppKeys.selectorSettingsPathEncryptionMode),
@@ -1750,11 +1766,11 @@ void main() {
         expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
         expect(find.byKey(AppKeys.btnConnect), findsNothing);
 
-        // Expand manual entry WITHOUT touching selectorConnectionPathEncryptionMode.
+        // Switch to Advanced tab WITHOUT touching selectorConnectionPathEncryptionMode.
         await tester.ensureVisible(
-          find.byKey(AppKeys.btnToggleAdvancedManualEntry),
+          find.byKey(AppKeys.connectionTabAdvanced),
         );
-        await tester.tap(find.byKey(AppKeys.btnToggleAdvancedManualEntry));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.pumpAndSettleAsync();
 
         await tester.enterText(
@@ -2064,6 +2080,10 @@ void main() {
 
         // 2. User grants camera permission -> grayscale frame decoded in Rust Zeroizing RAM and vault connects.
         denyNext = false;
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnScanOnboardingQrCamera),
+        );
+        await tester.pumpAndSettleAsync();
         await tester.tap(find.byKey(AppKeys.btnScanOnboardingQrCamera));
         await tester.pumpAndSettleAsync();
         expect(cameraCalls, equals(2));

@@ -233,6 +233,15 @@ abstract final class AppKeys {
 
   // ── Settings & Diagnostics ─────────────────────────────────────────────────
   static const Key closeSettingsButton = Key('close_settings_button');
+  static const Key settingsCategoryAppearance = Key(
+    'settings_category_appearance',
+  );
+  static const Key settingsCategoryStorage = Key('settings_category_storage');
+  static const Key settingsCategorySecurity = Key('settings_category_security');
+  static const Key settingsCategoryRecovery = Key('settings_category_recovery');
+  static const Key settingsCategoryDiagnostics = Key(
+    'settings_category_diagnostics',
+  );
   static const Key themeModeSystem = Key('theme_mode_system');
   static const Key themeModeLight = Key('theme_mode_light');
   static const Key themeModeDark = Key('theme_mode_dark');
@@ -692,6 +701,10 @@ abstract final class AppKeys {
   static const Key btnToggleAdvancedManualEntry = Key(
     'btn_toggle_advanced_manual_entry',
   );
+  static const Key connectionTabSignIn = Key('connection_tab_sign_in');
+  static const Key connectionTabAdvanced = Key('connection_tab_advanced');
+  static const Key connectionTabRecovery = Key('connection_tab_recovery');
+  static const Key connectionTabSharedLink = Key('connection_tab_shared_link');
   static const Key selectorConnectionPathEncryptionMode = Key(
     'selector_connection_path_encryption_mode',
   );

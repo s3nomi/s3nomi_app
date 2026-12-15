@@ -457,6 +457,12 @@ void main() {
           );
           await tester.pumpAndSettleAsync();
 
+          final diagTab = find.byKey(AppKeys.settingsCategoryDiagnostics);
+          await tester.ensureVisible(diagTab);
+          await tester.pumpAndSettleAsync();
+          await tester.tap(diagTab);
+          await tester.pumpAndSettleAsync();
+
           expect(find.byKey(AppKeys.cardOobReadTelemetry), findsOneWidget);
           expect(find.byKey(AppKeys.statOobReadsCompleted), findsOneWidget);
           expect(
@@ -467,6 +473,12 @@ void main() {
             find.byKey(AppKeys.statGatewayUdpBlockedFallbacks),
             findsOneWidget,
           );
+
+          final recoveryTab = find.byKey(AppKeys.settingsCategoryRecovery);
+          await tester.ensureVisible(recoveryTab);
+          await tester.pumpAndSettleAsync();
+          await tester.tap(recoveryTab);
+          await tester.pumpAndSettleAsync();
 
           await tester.ensureVisible(
             find.byKey(AppKeys.btnExportSealedRecoveryManifest),
@@ -527,6 +539,9 @@ void main() {
           await tester.tap(find.byKey(AppKeys.btnOverwriteConfirm));
           await tester.pumpUntilWidgetFound(find.byType(SnackBar));
           await tester.pumpAndSettleAsync();
+          ScaffoldMessenger.of(tester.element(find.byType(SettingsView)))
+              .clearSnackBars();
+          await tester.pump();
           expect(
             File(existingTarget).readAsStringSync(),
             contains('"key":"vault/doc.txt"'),
@@ -535,6 +550,7 @@ void main() {
           await tester.ensureVisible(
             find.byKey(AppKeys.inputCustomOobBootstrapSeeds),
           );
+          await tester.pumpAndSettleAsync();
           await tester.enterText(
             find.byKey(AppKeys.inputCustomOobBootstrapSeeds),
             '/ip4/138.68.140.42/udp/12000/quic, /ip4/138.68.140.43/udp/12000/quic',
@@ -542,8 +558,12 @@ void main() {
           await tester.ensureVisible(
             find.byKey(AppKeys.btnSaveCustomOobBootstrapSeeds),
           );
+          await tester.pumpAndSettleAsync();
           await tester.tap(find.byKey(AppKeys.btnSaveCustomOobBootstrapSeeds));
           await tester.pumpAndSettleAsync();
+          ScaffoldMessenger.of(tester.element(find.byType(SettingsView)))
+              .clearSnackBars();
+          await tester.pump();
           expect(
             session.getCustomOobBootstrapSeeds(),
             equals(<String>[
@@ -555,6 +575,7 @@ void main() {
           await tester.ensureVisible(
             find.byKey(AppKeys.btnClearCustomOobBootstrapSeeds),
           );
+          await tester.pumpAndSettleAsync();
           await tester.tap(find.byKey(AppKeys.btnClearCustomOobBootstrapSeeds));
           await tester.pumpAndSettleAsync();
           expect(session.getCustomOobBootstrapSeeds(), isEmpty);
@@ -795,6 +816,11 @@ void main() {
 
           // Open Offline Out-of-Band Recovery modal dialog from ConnectionView.
           await tester.ensureVisible(
+            find.byKey(AppKeys.connectionTabRecovery),
+          );
+          await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(
             find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog),
           );
           await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
@@ -1018,6 +1044,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
+        await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+        await tester.pumpAndSettleAsync();
         final initialFormBuilds = formBuildCount;
 
         await tester.ensureVisible(
@@ -1184,6 +1213,11 @@ void main() {
         Future<void> openRecoveryDialog({bool pickManifest = true}) async {
           ScaffoldMessenger.of(tester.element(find.byType(ConnectionView)))
               .clearSnackBars();
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(
+            find.byKey(AppKeys.connectionTabRecovery),
+          );
+          await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
           await tester.pumpAndSettleAsync();
           await tester.ensureVisible(
             find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog),
@@ -1391,6 +1425,11 @@ void main() {
           await tester.pumpAndSettleAsync();
           expect(tester.takeException(), isNull);
 
+          await tester.ensureVisible(
+            find.byKey(AppKeys.connectionTabRecovery),
+          );
+          await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
+          await tester.pumpAndSettleAsync();
           await tester.ensureVisible(
             find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog),
           );
