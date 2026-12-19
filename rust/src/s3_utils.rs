@@ -603,11 +603,6 @@ pub fn reject_reserved_vault_sentinel_key(key: &str) -> Result<(), S3nomiError> 
     Ok(())
 }
 
-/// Backward-compatible alias delegating to [`reject_reserved_vault_sentinel_key`] (`38.1`).
-pub fn reject_reserved_canary_key(key: &str) -> Result<(), S3nomiError> {
-    reject_reserved_vault_sentinel_key(key)
-}
-
 /// Encodes arbitrary bytes as a lowercase hexadecimal string.
 pub fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(bytes.as_ref())
@@ -1084,7 +1079,7 @@ pub fn validate_upload_file_key(key: &str) -> Result<String, S3nomiError> {
             "Object key cannot end with \"/\" when uploading a file payload",
         ));
     }
-    reject_reserved_canary_key(&clean)?;
+    reject_reserved_vault_sentinel_key(&clean)?;
     Ok(clean)
 }
 

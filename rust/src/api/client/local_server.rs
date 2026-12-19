@@ -131,7 +131,7 @@ pub fn stop_local_server_preserving_data(port: u16, pid: u32) -> Result<bool, S3
 }
 
 /// Explicitly stops a local developer sandbox server AND permanently deletes its temporary
-/// `s3nomi_srv_{port}` / `s3nomi_test_{port}` directory (`s3nomi.db` and `spool/`).
+/// `s3nomi_srv_{port}` directory (`s3nomi.db` and `spool/`).
 /// Must ONLY be invoked for explicit ephemeral sandbox resets or test teardown — never on normal app exit (`29.9`).
 #[flutter_rust_bridge::frb(sync)]
 pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, S3nomiError> {

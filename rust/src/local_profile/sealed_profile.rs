@@ -261,12 +261,7 @@ struct SealedProfileWireJsonV3 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vk_b64: Option<String>,
     master_key_b64: String,
-    #[serde(default = "default_pm_wire")]
     pm: String,
-}
-
-fn default_pm_wire() -> String {
-    ProfilePathMode::Siv.as_wire_str().to_string()
 }
 
 fn derive_profile_wrap_key(

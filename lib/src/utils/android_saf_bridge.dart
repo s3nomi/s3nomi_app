@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api/client.dart';
-import 'keychain_bridge.dart';
 import 'platform_io.dart';
 import 's3nomi_error_formatter.dart';
 import 's3nomi_ffi_validators.dart';
@@ -763,24 +762,4 @@ abstract final class AndroidSafBridge {
       await FilePicker.clearTemporaryFiles();
     } catch (_) {}
   }
-
-  /// Legacy Android Keystore storage is permanently disabled (`33.1`); scrubs any legacy
-  /// entry for [account] and throws [UnsupportedError].
-  static Future<void> keystoreWrite({
-    required String account,
-    required String value,
-  }) =>
-      const AndroidKeystoreChannelBridge(channel: channel)
-          .writeSecret(account: account, value: value);
-
-  /// Legacy Android Keystore reads are disabled (`33.1`); scrubs any legacy entry for
-  /// [account] and always returns `null`.
-  static Future<String?> keystoreRead({required String account}) =>
-      const AndroidKeystoreChannelBridge(channel: channel)
-          .readSecret(account: account);
-
-  /// Removes any legacy encrypted secret entry from Android's keystore-backed store.
-  static Future<bool> keystoreDelete({required String account}) =>
-      const AndroidKeystoreChannelBridge(channel: channel)
-          .deleteSecret(account: account);
 }

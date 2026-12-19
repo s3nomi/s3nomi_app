@@ -1717,6 +1717,53 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
     assert_eq!(listed.len(), 1);
     assert!(listed[0].admin_disabled);
 
+    // Dead aliases (admin_disabled_legal, disabled_legal, is_admin_disabled) are ignored,
+    // and signed negative / invalid string u64 fields fail closed (45.3).
+    server.with_store(|store: &mut MockS3Store| {
+        store.queued_responses.push_back(
+            MockHttpResponse::status(200).with_json(format!(
+                r#"[{{"share_id":"{}","bucket":"{bucket}","key":"reports/briefing.txt","created_at_ms":100,"open_count":1,"admin_disabled_legal":true,"disabled_legal":true,"is_admin_disabled":true}}]"#,
+                created_res.share_id
+            )),
+        );
+    });
+    let listed_alias = list_share_links_with_status(
+        &S3HttpClient::new(
+            server.endpoint(),
+            "AKIA_SHARE_TEST".into(),
+            "SECRET_SHARE_TEST".into(),
+        ),
+        bucket,
+        Some("reports/briefing.txt"),
+    )
+    .expect("dead aliases must not set admin_disabled");
+    assert_eq!(listed_alias.len(), 1);
+    assert!(!listed_alias[0].admin_disabled);
+
+    for bad_num in ["-5", "\"not-a-number\"", "\"+5\"", "\"\""] {
+        server.with_store(|store: &mut MockS3Store| {
+            store.queued_responses.push_back(
+                MockHttpResponse::status(200).with_json(format!(
+                    r#"[{{"share_id":"{}","bucket":"{bucket}","key":"reports/briefing.txt","created_at_ms":{bad_num},"open_count":0}}]"#,
+                    created_res.share_id
+                )),
+            );
+        });
+        assert!(
+            list_share_links_with_status(
+                &S3HttpClient::new(
+                    server.endpoint(),
+                    "AKIA_SHARE_TEST".into(),
+                    "SECRET_SHARE_TEST".into(),
+                ),
+                bucket,
+                Some("reports/briefing.txt"),
+            )
+            .is_err(),
+            "malformed created_at_ms ({bad_num}) must fail closed"
+        );
+    }
+
     // 4. Native deep-link receiver WITHOUT S3 credentials/vault key (`ConnectionView` zero-browser P2P).
     server.with_store(|store: &mut MockS3Store| {
         assert!(store.disable_share_legal(&created_res.share_id, false));

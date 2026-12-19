@@ -15,7 +15,6 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     companion object { private const val CHANNEL = "com.s3nomi.app/storage" }
     private val safHandler = SafStorageHandler(this)
-    private val keystoreHandler = AndroidKeystoreHandler(this)
     private val transferKeepalive = TransferKeepaliveBridge(this)
     private var storageChannel: MethodChannel? = null
     private var qrCameraChannel: MethodChannel? = null
@@ -107,23 +106,7 @@ class MainActivity : FlutterFragmentActivity() {
             "openDocumentReadStream" -> safHandler.openDocumentReadStream(call, result)
             "readDocumentStreamChunk" -> safHandler.readDocumentStreamChunk(call, result)
             "closeDocumentReadStream" -> safHandler.closeDocumentReadStream(call, result)
-            "keystoreWrite" -> handleKeystore(call, result, op = "write")
-            "keystoreRead" -> handleKeystore(call, result, op = "read")
-            "keystoreDelete" -> handleKeystore(call, result, op = "delete")
             else -> result.notImplemented()
-        }
-    }
-
-    private fun handleKeystore(call: MethodCall, result: MethodChannel.Result, op: String) {
-        val account = call.argument<String>("account")?.trim()
-        val value = call.argument<String>("value")
-        if (account.isNullOrEmpty() || (op == "write" && value == null)) return result.error("invalid_args", "Missing account or value", null)
-        safHandler.runIo(result) {
-            when (op) {
-                "write" -> run { keystoreHandler.writeSecret(account, value!!); true }
-                "delete" -> keystoreHandler.deleteSecret(account)
-                else -> keystoreHandler.readSecret(account)
-            }
         }
     }
 

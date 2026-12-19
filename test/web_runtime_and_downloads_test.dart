@@ -282,8 +282,7 @@ async function flushMicrotasks() {
 }
 
 (async () => {
-  // 1. Legacy flutter_service_worker.js migration when crossOriginIsolated === true
-  // and document.currentScript becomes null immediately after sync script execution.
+  // 1. When crossOriginIsolated === true, reload marker is cleared and no legacy SW migration runs (45.4).
   {
     const registerCalls = [];
     const storage = makeStorage({ __s3nomi_coi_reloaded: '1' });
@@ -299,9 +298,6 @@ async function flushMicrotasks() {
       },
       navigator: {
         serviceWorker: {
-          getRegistration: () => Promise.resolve({
-            active: { scriptURL: 'https://app.example/flutter_service_worker.js' },
-          }),
           register: (url, opts) => {
             registerCalls.push({ url, opts });
             return Promise.resolve({});
@@ -311,15 +307,11 @@ async function flushMicrotasks() {
     };
     ctx.self = ctx;
     vm.runInNewContext(miniCoiSrc, ctx);
-    // Simulate HTML spec: document.currentScript is null outside synchronous script execution
     ctx.document.currentScript = null;
     await flushMicrotasks();
 
     assert.equal(storage.getItem('__s3nomi_coi_reloaded'), null);
-    assert.equal(registerCalls.length, 1);
-    assert.equal(registerCalls[0].url, 'https://app.example/mini-coi.js');
-    assert.equal(registerCalls[0].opts.scope, '/vault/');
-    assert.equal(registerCalls[0].opts.updateViaCache, 'none');
+    assert.equal(registerCalls.length, 0);
   }
 
   // 2. When mini-coi.js is already the active SW under crossOriginIsolated, do not re-register.
@@ -494,11 +486,7 @@ async function flushMicrotasks() {
     let activateWait;
     swListeners.activate({ waitUntil(p) { activateWait = p; } });
     await activateWait;
-    assert.deepEqual([...deletedCaches], [
-      'flutter-app-manifest',
-      'flutter-temp-cache',
-      'flutter-app-cache',
-    ]);
+    assert.deepEqual([...deletedCaches], []);
     assert.equal(claimed, true);
 
     let sameOriginPromise;

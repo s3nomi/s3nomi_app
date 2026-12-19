@@ -17,9 +17,9 @@
       "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e"
     },
     "flutter_service_worker.js": {
-      "size": 1143,
-      "sha256": "3eb5d49e81c5131ffd9ef30a6375aa0d57afd10c3262993b5d892750b43f37c4",
-      "blake3": "b35694f3a3435c0fd8b6f5da7b80c8f19b003bfdaf4ce869e98fc5b8b3b5a4f5"
+      "size": 1021,
+      "sha256": "5f1b0c63d169d05112599bb15e124f2ca513de1a6248064b2cbec42d68a96633",
+      "blake3": "37789a55a1a8448ca920a8e72dcaac449ad56c7745c2b112f6eb09dd6876bf8d"
     },
     "icons/Icon-192.png": {
       "size": 11873,
@@ -52,9 +52,9 @@
       "blake3": "f12ee7c91cfa86d92432f173d8b1253c04df0d3c2345a6f3fc5bb510f887d39c"
     },
     "mini-coi.js": {
-      "size": 4758,
-      "sha256": "0f3c7a86ef527cc8591e69b4ac85c7552494012faacbb93e1e2c1149774beb0a",
-      "blake3": "0ed085d99fe46e3b15f0b0340b02dee00a2021d0e0bc5f8d5521fa40b99d0358"
+      "size": 3840,
+      "sha256": "711d39d548e04ef97cd10a1a7e361762875bb33c28ba99915926fa60a199837b",
+      "blake3": "a887411873ae629c06c5e453ec3518c21bd68113737f12fbb3e494979db7d75e"
     },
     "pkg-oob/package.json": {
       "size": 393,
@@ -78,13 +78,13 @@
     },
     "pkg/rust_lib_s3nomi_app.js": {
       "size": 52286,
-      "sha256": "a5fa2be3fa770a9d67e0688d2f7b002b88b915e39c23db5f201ef9b1a951b66f",
-      "blake3": "4b3ff46497f1c243f4715cb895b6e7efdefe6f4e6220626f2dcb13c63bf47504"
+      "sha256": "64b4e4559bb8453049e41dac8e115c2a33f1d56873fa8d57d297af9084a350fb",
+      "blake3": "78297907c58e0897d6d64c2e8a84ed4e561327cd1a5adc1767a9f0eee6bc58b2"
     },
     "pkg/rust_lib_s3nomi_app_bg.wasm": {
-      "size": 3440629,
-      "sha256": "c9b99ef04aa75a85c0eb44a941038eaea59abd73e5dcb588c1d8d4edeee99052",
-      "blake3": "66c2a27b223b049b0f62cd3f7b5c1522423aec871788d65ce57f26aedcc2190f"
+      "size": 3435799,
+      "sha256": "0dfe19f5d3df66299449eed34be34f67a505ad915b51f5c7e749bd7df60cf30c",
+      "blake3": "916b186aaa64df8464ebe6f4cca7f97b7e2f4b327313f88b2391ab8c9b4da112"
     },
     "s3nomi_snake_icon.svg": {
       "size": 524,
@@ -92,9 +92,9 @@
       "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e"
     },
     "share.html": {
-      "size": 3145,
-      "sha256": "431699e272af7b57a4ac9b39b016b229e009610dc848b31518473c79d765ff96",
-      "blake3": "66da54b590df509dcef19ddc74a64ddd3ece86618f036e5ba7be56b8f0ae41d2"
+      "size": 3660,
+      "sha256": "10f8d858e5c683a4e7c7b45a927b3f3422115e9a354622c7fd6e9a3a3202dff7",
+      "blake3": "b7093603f33bf97622da815ce5d0847b02a6cfcf2356a072edab0e9045528deb"
     },
     "share.js": {
       "size": 11996,

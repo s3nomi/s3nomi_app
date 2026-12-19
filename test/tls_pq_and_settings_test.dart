@@ -150,7 +150,6 @@ void main() {
         final prefs = InMemoryPreferencesBackend();
         final service = AppPersistenceService(
           prefs: prefs,
-          keychain: InMemoryKeychainBackend(isSupported: false),
           forceWebMode: true,
         );
 
@@ -234,7 +233,6 @@ void main() {
         final prefs = InMemoryPreferencesBackend();
         final service = AppPersistenceService(
           prefs: prefs,
-          keychain: InMemoryKeychainBackend(isSupported: false),
           forceWebMode: true,
         );
         AppPersistenceService.debugSetInstance(service);

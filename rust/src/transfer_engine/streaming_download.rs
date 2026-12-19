@@ -214,26 +214,7 @@ pub struct StreamingDownloadCore {
 }
 
 impl StreamingDownloadCore {
-    /// Legacy HTTP `Range` `StrictV3` initializer preserved for direct callers and unit tests.
-    pub fn begin(
-        target: PreparedDownloadTarget,
-        effective_tenant: &str,
-        mut derived_key: [u8; 32],
-    ) -> Result<Self, S3nomiError> {
-        let key_guard = Zeroizing::new(derived_key);
-        derived_key.zeroize();
-        let clean_wire = target.clean_key.clone();
-        Self::begin_http_range_strict_v3(
-            target,
-            &clean_wire,
-            effective_tenant,
-            *key_guard,
-            None,
-            None,
-        )
-    }
-
-    fn begin_http_range_strict_v3(
+    pub(crate) fn begin_http_range_strict_v3(
         target: PreparedDownloadTarget,
         wire_key: &str,
         effective_tenant: &str,

@@ -28,4 +28,10 @@ ignore = [
     "RUSTSEC-2026-0580",
     "RUSTSEC-2026-0581",
     "RUSTSEC-2026-0582",
+
+    # fips204 v0.4.6 (possible 32-bit overflow in ML-DSA inv_ntt; no triggering input known,
+    # not known to forge under honest keys): locked behind SemVer bound in upstream saorsa-pqc v0.5.2
+    # (<- ant-protocol / saorsa-core / saorsa-transport). Remove once saorsa-pqc bumps
+    # fips204 to >= 0.5.1.
+    "RUSTSEC-2026-0682",
 ]

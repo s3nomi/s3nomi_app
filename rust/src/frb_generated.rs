@@ -43,7 +43,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1204846839;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1580498763;
 
 // Section: executor
 
@@ -11428,72 +11428,6 @@ fn wire__crate__api__client__config__delete_native_sealed_profile_impl(
         },
     )
 }
-fn wire__crate__api__client__keychain__desktop_keychain_delete_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "desktop_keychain_delete",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_account = <String>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
-                    let output_ok =
-                        crate::api::client::keychain::desktop_keychain_delete(api_account)?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
-fn wire__crate__api__client__keychain__desktop_keychain_scrub_legacy_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "desktop_keychain_scrub_legacy",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
-                    let output_ok = crate::api::client::keychain::desktop_keychain_scrub_legacy()?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
 fn wire__crate__api__client__diagnostics__diagnostic_log_count_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -12163,67 +12097,6 @@ fn wire__crate__api__client__config__is_committed_datamap_impl(
                 let output_ok = Ok::<_, ()>(crate::api::client::config::is_committed_datamap(
                     api_datamap,
                 ))?;
-                std::result::Result::Ok(output_ok)
-            })())
-        },
-    )
-}
-fn wire__crate__api__client__keychain__is_desktop_legacy_keychain_scrubber_supported_impl(
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "is_desktop_legacy_keychain_scrubber_supported",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            deserializer.end();
-            transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(
-                    crate::api::client::keychain::is_desktop_legacy_keychain_scrubber_supported(),
-                )?;
-                std::result::Result::Ok(output_ok)
-            })())
-        },
-    )
-}
-fn wire__crate__api__client__keychain__is_desktop_os_keychain_supported_impl(
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "is_desktop_os_keychain_supported",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            deserializer.end();
-            transform_result_sse::<_, ()>((move || {
-                let output_ok =
-                    Ok::<_, ()>(crate::api::client::keychain::is_desktop_os_keychain_supported())?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -15885,39 +15758,37 @@ fn pde_ffi_dispatcher_primary_impl(
 248 => wire__crate__api__client__session__created_share_link_default_impl(port, ptr, rust_vec_len, data_len),
 251 => wire__crate__api__client__session__delete_held_guardian_share_impl(port, ptr, rust_vec_len, data_len),
 252 => wire__crate__api__client__config__delete_native_sealed_profile_impl(port, ptr, rust_vec_len, data_len),
-253 => wire__crate__api__client__keychain__desktop_keychain_delete_impl(port, ptr, rust_vec_len, data_len),
-254 => wire__crate__api__client__keychain__desktop_keychain_scrub_legacy_impl(port, ptr, rust_vec_len, data_len),
-263 => wire__crate__api__client__config__exported_recovery_kit_bundle_default_impl(port, ptr, rust_vec_len, data_len),
-265 => wire__crate__api__client__session__gateway_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
-271 => wire__crate__api__client__config__guardian_quorum_progress_default_impl(port, ptr, rust_vec_len, data_len),
-272 => wire__crate__api__client__config__has_native_sealed_profile_impl(port, ptr, rust_vec_len, data_len),
-273 => wire__crate__api__client__config__held_guardian_share_info_default_impl(port, ptr, rust_vec_len, data_len),
-274 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
-280 => wire__crate__api__client__config__keyless_path_mode_default_impl(port, ptr, rust_vec_len, data_len),
-283 => wire__crate__api__client__session__list_held_guardian_shares_impl(port, ptr, rust_vec_len, data_len),
-284 => wire__crate__api__client__local_server__local_server_info_default_impl(port, ptr, rust_vec_len, data_len),
-285 => wire__crate__api__client__config__minted_guardian_set_summary_default_impl(port, ptr, rust_vec_len, data_len),
-286 => wire__crate__api__client__session__multipart_cleanup_result_default_impl(port, ptr, rust_vec_len, data_len),
-288 => wire__crate__api__client__metrics__object_metadata_default_impl(port, ptr, rust_vec_len, data_len),
-292 => wire__crate__api__client__config__object_path_encryption_mode_default_impl(port, ptr, rust_vec_len, data_len),
-293 => wire__crate__api__client__oob_recovery__offline_recovery_key_material_default_impl(port, ptr, rust_vec_len, data_len),
-294 => wire__crate__api__client__oob_recovery__oob_read_telemetry_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
-295 => wire__crate__api__client__config__pairing_consume_outcome_default_impl(port, ptr, rust_vec_len, data_len),
-298 => wire__crate__api__client__config__read_verified_local_secret_file_impl(port, ptr, rust_vec_len, data_len),
-299 => wire__crate__api__client__session__received_share_download_result_default_impl(port, ptr, rust_vec_len, data_len),
-302 => wire__crate__api__client__oob_recovery__recovery_manifest_bytes_export_result_default_impl(port, ptr, rust_vec_len, data_len),
-304 => wire__crate__api__client__config__release_attestation_info_default_impl(port, ptr, rust_vec_len, data_len),
-312 => wire__crate__api__client__session__save_held_guardian_share_bytes_impl(port, ptr, rust_vec_len, data_len),
-313 => wire__crate__api__client__session__save_held_guardian_share_from_path_impl(port, ptr, rust_vec_len, data_len),
-315 => wire__crate__api__client__session__share_link_list_item_default_impl(port, ptr, rust_vec_len, data_len),
-317 => wire__crate__api__client__session__signed_abort_request_default_impl(port, ptr, rust_vec_len, data_len),
-318 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
-319 => wire__crate__api__client__config__started_pairing_code_info_default_impl(port, ptr, rust_vec_len, data_len),
-322 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
-323 => wire__crate__api__client__config__unlocked_profile_summary_default_impl(port, ptr, rust_vec_len, data_len),
-324 => wire__crate__api__client__config__update_check_report_default_impl(port, ptr, rust_vec_len, data_len),
-325 => wire__crate__api__client__config__update_witness_disposition_default_impl(port, ptr, rust_vec_len, data_len),
-333 => wire__crate__api__client__config__vault_unlock_posture_default_impl(port, ptr, rust_vec_len, data_len),
+261 => wire__crate__api__client__config__exported_recovery_kit_bundle_default_impl(port, ptr, rust_vec_len, data_len),
+263 => wire__crate__api__client__session__gateway_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
+269 => wire__crate__api__client__config__guardian_quorum_progress_default_impl(port, ptr, rust_vec_len, data_len),
+270 => wire__crate__api__client__config__has_native_sealed_profile_impl(port, ptr, rust_vec_len, data_len),
+271 => wire__crate__api__client__config__held_guardian_share_info_default_impl(port, ptr, rust_vec_len, data_len),
+272 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
+276 => wire__crate__api__client__config__keyless_path_mode_default_impl(port, ptr, rust_vec_len, data_len),
+279 => wire__crate__api__client__session__list_held_guardian_shares_impl(port, ptr, rust_vec_len, data_len),
+280 => wire__crate__api__client__local_server__local_server_info_default_impl(port, ptr, rust_vec_len, data_len),
+281 => wire__crate__api__client__config__minted_guardian_set_summary_default_impl(port, ptr, rust_vec_len, data_len),
+282 => wire__crate__api__client__session__multipart_cleanup_result_default_impl(port, ptr, rust_vec_len, data_len),
+284 => wire__crate__api__client__metrics__object_metadata_default_impl(port, ptr, rust_vec_len, data_len),
+288 => wire__crate__api__client__config__object_path_encryption_mode_default_impl(port, ptr, rust_vec_len, data_len),
+289 => wire__crate__api__client__oob_recovery__offline_recovery_key_material_default_impl(port, ptr, rust_vec_len, data_len),
+290 => wire__crate__api__client__oob_recovery__oob_read_telemetry_snapshot_default_impl(port, ptr, rust_vec_len, data_len),
+291 => wire__crate__api__client__config__pairing_consume_outcome_default_impl(port, ptr, rust_vec_len, data_len),
+294 => wire__crate__api__client__config__read_verified_local_secret_file_impl(port, ptr, rust_vec_len, data_len),
+295 => wire__crate__api__client__session__received_share_download_result_default_impl(port, ptr, rust_vec_len, data_len),
+298 => wire__crate__api__client__oob_recovery__recovery_manifest_bytes_export_result_default_impl(port, ptr, rust_vec_len, data_len),
+300 => wire__crate__api__client__config__release_attestation_info_default_impl(port, ptr, rust_vec_len, data_len),
+308 => wire__crate__api__client__session__save_held_guardian_share_bytes_impl(port, ptr, rust_vec_len, data_len),
+309 => wire__crate__api__client__session__save_held_guardian_share_from_path_impl(port, ptr, rust_vec_len, data_len),
+311 => wire__crate__api__client__session__share_link_list_item_default_impl(port, ptr, rust_vec_len, data_len),
+313 => wire__crate__api__client__session__signed_abort_request_default_impl(port, ptr, rust_vec_len, data_len),
+314 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
+315 => wire__crate__api__client__config__started_pairing_code_info_default_impl(port, ptr, rust_vec_len, data_len),
+318 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
+319 => wire__crate__api__client__config__unlocked_profile_summary_default_impl(port, ptr, rust_vec_len, data_len),
+320 => wire__crate__api__client__config__update_check_report_default_impl(port, ptr, rust_vec_len, data_len),
+321 => wire__crate__api__client__config__update_witness_disposition_default_impl(port, ptr, rust_vec_len, data_len),
+329 => wire__crate__api__client__config__vault_unlock_posture_default_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -16081,54 +15952,52 @@ fn pde_ffi_dispatcher_sync_impl(
 247 => wire__crate__api__client__config__connection_config_is_valid_impl(ptr, rust_vec_len, data_len),
 249 => wire__crate__api__client__config__default_local_server_bucket_impl(ptr, rust_vec_len, data_len),
 250 => wire__crate__api__client__config__default_local_server_tenant_impl(ptr, rust_vec_len, data_len),
-255 => wire__crate__api__client__diagnostics__diagnostic_log_count_impl(ptr, rust_vec_len, data_len),
-256 => wire__crate__api__client__diagnostics__diagnostic_log_count_scoped_impl(ptr, rust_vec_len, data_len),
-257 => wire__crate__api__client__config__encode_vault_key_bip39_words_impl(ptr, rust_vec_len, data_len),
-258 => wire__crate__api__client__config__estimate_passphrase_pq_bits_impl(ptr, rust_vec_len, data_len),
-259 => wire__crate__api__client__config__evaluate_passphrase_strength_impl(ptr, rust_vec_len, data_len),
-260 => wire__crate__api__client__diagnostics__export_diagnostic_report_impl(ptr, rust_vec_len, data_len),
-261 => wire__crate__api__client__diagnostics__export_diagnostic_report_scoped_impl(ptr, rust_vec_len, data_len),
-262 => wire__crate__api__client__config__export_persisted_updater_max_seq_impl(ptr, rust_vec_len, data_len),
-264 => wire__crate__api__client__metrics__format_bytes_impl(ptr, rust_vec_len, data_len),
-266 => wire__crate__api__client__config__generate_quantum_safe_passphrase_impl(ptr, rust_vec_len, data_len),
-267 => wire__crate__api__client__config__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
-268 => wire__crate__api__client__config__get_compiled_security_epoch_impl(ptr, rust_vec_len, data_len),
-269 => wire__crate__api__client__local_server__get_platform_downloads_dir_impl(ptr, rust_vec_len, data_len),
-270 => wire__crate__api__client__config__get_preset_details_impl(ptr, rust_vec_len, data_len),
-275 => wire__crate__api__client__config__is_committed_datamap_impl(ptr, rust_vec_len, data_len),
-276 => wire__crate__api__client__keychain__is_desktop_legacy_keychain_scrubber_supported_impl(ptr, rust_vec_len, data_len),
-277 => wire__crate__api__client__keychain__is_desktop_os_keychain_supported_impl(ptr, rust_vec_len, data_len),
-278 => wire__crate__api__client__config__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
-279 => wire__crate__api__client__local_server__is_local_s3nomi_running_impl(ptr, rust_vec_len, data_len),
-281 => wire__crate__api__client__diagnostics__list_diagnostic_logs_impl(ptr, rust_vec_len, data_len),
-282 => wire__crate__api__client__diagnostics__list_diagnostic_logs_scoped_impl(ptr, rust_vec_len, data_len),
-287 => wire__crate__api__client__config__normalize_s3_folder_prefix_impl(ptr, rust_vec_len, data_len),
-289 => wire__crate__api__client__metrics__object_metadata_format_size_impl(ptr, rust_vec_len, data_len),
-290 => wire__crate__api__client__metrics__object_metadata_get_display_name_impl(ptr, rust_vec_len, data_len),
-291 => wire__crate__api__client__metrics__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
-296 => wire__crate__api__client__metrics__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
-297 => wire__crate__api__client__metrics__parse_metrics_response_for_tenant_impl(ptr, rust_vec_len, data_len),
-300 => wire__crate__api__client__diagnostics__record_diagnostic_error_impl(ptr, rust_vec_len, data_len),
-301 => wire__crate__api__client__diagnostics__record_diagnostic_error_scoped_impl(ptr, rust_vec_len, data_len),
-303 => wire__crate__api__client__diagnostics__redact_diagnostic_text_impl(ptr, rust_vec_len, data_len),
-305 => wire__crate__api__client__config__resolve_design_system_impl(ptr, rust_vec_len, data_len),
-306 => wire__crate__api__client__config__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
-307 => wire__crate__api__client__config__restore_persisted_updater_max_seq_impl(ptr, rust_vec_len, data_len),
-308 => wire__crate__api__client__config__sanitize_bridge_download_filename_impl(ptr, rust_vec_len, data_len),
-309 => wire__crate__api__client__config__sanitize_download_filename_impl(ptr, rust_vec_len, data_len),
-310 => wire__crate__api__client__config__sanitize_download_path_for_os_impl(ptr, rust_vec_len, data_len),
-311 => wire__crate__api__client__config__sanitize_local_path_segment_impl(ptr, rust_vec_len, data_len),
-314 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
-316 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(ptr, rust_vec_len, data_len),
-320 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
-321 => wire__crate__api__client__local_server__stop_local_server_preserving_data_impl(ptr, rust_vec_len, data_len),
-326 => wire__crate__api__client__config__validate_bip39_24_words_impl(ptr, rust_vec_len, data_len),
-327 => wire__crate__api__client__config__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
-328 => wire__crate__api__client__config__validate_endpoint_impl(ptr, rust_vec_len, data_len),
-329 => wire__crate__api__client__config__validate_local_unlock_passphrase_impl(ptr, rust_vec_len, data_len),
-330 => wire__crate__api__client__config__validate_object_key_impl(ptr, rust_vec_len, data_len),
-331 => wire__crate__api__client__config__validate_tenant_name_impl(ptr, rust_vec_len, data_len),
-332 => wire__crate__api__client__config__validate_upload_file_key_impl(ptr, rust_vec_len, data_len),
+253 => wire__crate__api__client__diagnostics__diagnostic_log_count_impl(ptr, rust_vec_len, data_len),
+254 => wire__crate__api__client__diagnostics__diagnostic_log_count_scoped_impl(ptr, rust_vec_len, data_len),
+255 => wire__crate__api__client__config__encode_vault_key_bip39_words_impl(ptr, rust_vec_len, data_len),
+256 => wire__crate__api__client__config__estimate_passphrase_pq_bits_impl(ptr, rust_vec_len, data_len),
+257 => wire__crate__api__client__config__evaluate_passphrase_strength_impl(ptr, rust_vec_len, data_len),
+258 => wire__crate__api__client__diagnostics__export_diagnostic_report_impl(ptr, rust_vec_len, data_len),
+259 => wire__crate__api__client__diagnostics__export_diagnostic_report_scoped_impl(ptr, rust_vec_len, data_len),
+260 => wire__crate__api__client__config__export_persisted_updater_max_seq_impl(ptr, rust_vec_len, data_len),
+262 => wire__crate__api__client__metrics__format_bytes_impl(ptr, rust_vec_len, data_len),
+264 => wire__crate__api__client__config__generate_quantum_safe_passphrase_impl(ptr, rust_vec_len, data_len),
+265 => wire__crate__api__client__config__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
+266 => wire__crate__api__client__config__get_compiled_security_epoch_impl(ptr, rust_vec_len, data_len),
+267 => wire__crate__api__client__local_server__get_platform_downloads_dir_impl(ptr, rust_vec_len, data_len),
+268 => wire__crate__api__client__config__get_preset_details_impl(ptr, rust_vec_len, data_len),
+273 => wire__crate__api__client__config__is_committed_datamap_impl(ptr, rust_vec_len, data_len),
+274 => wire__crate__api__client__config__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
+275 => wire__crate__api__client__local_server__is_local_s3nomi_running_impl(ptr, rust_vec_len, data_len),
+277 => wire__crate__api__client__diagnostics__list_diagnostic_logs_impl(ptr, rust_vec_len, data_len),
+278 => wire__crate__api__client__diagnostics__list_diagnostic_logs_scoped_impl(ptr, rust_vec_len, data_len),
+283 => wire__crate__api__client__config__normalize_s3_folder_prefix_impl(ptr, rust_vec_len, data_len),
+285 => wire__crate__api__client__metrics__object_metadata_format_size_impl(ptr, rust_vec_len, data_len),
+286 => wire__crate__api__client__metrics__object_metadata_get_display_name_impl(ptr, rust_vec_len, data_len),
+287 => wire__crate__api__client__metrics__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
+292 => wire__crate__api__client__metrics__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
+293 => wire__crate__api__client__metrics__parse_metrics_response_for_tenant_impl(ptr, rust_vec_len, data_len),
+296 => wire__crate__api__client__diagnostics__record_diagnostic_error_impl(ptr, rust_vec_len, data_len),
+297 => wire__crate__api__client__diagnostics__record_diagnostic_error_scoped_impl(ptr, rust_vec_len, data_len),
+299 => wire__crate__api__client__diagnostics__redact_diagnostic_text_impl(ptr, rust_vec_len, data_len),
+301 => wire__crate__api__client__config__resolve_design_system_impl(ptr, rust_vec_len, data_len),
+302 => wire__crate__api__client__config__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
+303 => wire__crate__api__client__config__restore_persisted_updater_max_seq_impl(ptr, rust_vec_len, data_len),
+304 => wire__crate__api__client__config__sanitize_bridge_download_filename_impl(ptr, rust_vec_len, data_len),
+305 => wire__crate__api__client__config__sanitize_download_filename_impl(ptr, rust_vec_len, data_len),
+306 => wire__crate__api__client__config__sanitize_download_path_for_os_impl(ptr, rust_vec_len, data_len),
+307 => wire__crate__api__client__config__sanitize_local_path_segment_impl(ptr, rust_vec_len, data_len),
+310 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(ptr, rust_vec_len, data_len),
+312 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(ptr, rust_vec_len, data_len),
+316 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
+317 => wire__crate__api__client__local_server__stop_local_server_preserving_data_impl(ptr, rust_vec_len, data_len),
+322 => wire__crate__api__client__config__validate_bip39_24_words_impl(ptr, rust_vec_len, data_len),
+323 => wire__crate__api__client__config__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
+324 => wire__crate__api__client__config__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+325 => wire__crate__api__client__config__validate_local_unlock_passphrase_impl(ptr, rust_vec_len, data_len),
+326 => wire__crate__api__client__config__validate_object_key_impl(ptr, rust_vec_len, data_len),
+327 => wire__crate__api__client__config__validate_tenant_name_impl(ptr, rust_vec_len, data_len),
+328 => wire__crate__api__client__config__validate_upload_file_key_impl(ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }

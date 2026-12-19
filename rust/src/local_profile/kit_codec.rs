@@ -189,12 +189,7 @@ struct KitWireJsonV1 {
     sk: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vk: Option<String>,
-    #[serde(default = "default_pm_wire")]
     pm: String,
-}
-
-fn default_pm_wire() -> String {
-    ProfilePathMode::Siv.as_wire_str().to_string()
 }
 
 fn strip_ascii_prefix_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {

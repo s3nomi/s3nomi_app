@@ -40,6 +40,90 @@ use std::time::Duration;
 
 const MAX_S3_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+#[cfg(test)]
+pub(super) fn deserialize_optional_non_negative_u64_for_test<'de, D>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_optional_non_negative_u64(deserializer)
+}
+
+fn deserialize_optional_non_negative_u64<'de, D>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptionalNonNegativeU64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptionalNonNegativeU64Visitor {
+        type Value = Option<u64>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("null or a non-negative 64-bit integer")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Some(value))
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            if value < 0 {
+                Err(E::custom(format!("negative integer {value} is forbidden")))
+            } else {
+                Ok(Some(value as u64))
+            }
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(E::custom(format!(
+                    "invalid non-negative integer '{value}'"
+                )));
+            }
+            trimmed
+                .parse::<u64>()
+                .map(Some)
+                .map_err(|_| E::custom(format!("integer out of u64 range: '{value}'")))
+        }
+    }
+
+    deserializer.deserialize_any(OptionalNonNegativeU64Visitor)
+}
+
 impl S3HttpClient {
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), S3nomiError> {
         validate_non_empty_bucket(bucket)?;
@@ -939,13 +1023,10 @@ impl S3HttpClient {
         )
     }
 
-    /// Streams the bucket manifest in NDJSON mode (`GET /_s3nomi/manifest/{bucket}?format=ndjson&...`)
+    /// Streams the bucket manifest in strict NDJSON mode (`GET /_s3nomi/manifest/{bucket}?format=ndjson&...`)
     /// over a bounded `64 KiB` `BufReader`, skipping `datamap_json` via `serde::de::IgnoredAny`
-    /// and failing closed on structured mid-stream gateway error records
-    /// (`{"type":"s3nomi:stream-error"|"s3nomi:item-error",...}`) (`34.1`).
-    ///
-    /// Also transparently accepts JSON-array `[...]` responses when talking to legacy or custom
-    /// test endpoints that ignore `?format=ndjson`.
+    /// and failing closed on JSON-array responses or structured mid-stream gateway error records
+    /// (`{"type":"s3nomi:stream-error"|"s3nomi:item-error",...}`) (`34.1`, `45.3`).
     pub fn fold_bucket_manifest_ndjson<S, Init, Fold>(
         &self,
         bucket: &str,
@@ -965,14 +1046,11 @@ impl S3HttpClient {
             status: Option<u16>,
             #[serde(default)]
             message: Option<String>,
-            #[serde(default)]
-            key: String,
-            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
-            size: u64,
-            #[serde(default)]
-            etag: String,
-            #[serde(default)]
-            datamap: String,
+            key: Option<String>,
+            #[serde(deserialize_with = "deserialize_optional_non_negative_u64", default)]
+            size: Option<u64>,
+            etag: Option<String>,
+            datamap: Option<String>,
             #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
             batch_offset: u64,
             #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
@@ -1109,89 +1187,9 @@ impl S3HttpClient {
                                     };
 
                                 if first_byte == b'[' {
-                                    struct ArrayFallbackVisitor<'a, F> {
-                                        on_entry: &'a mut F,
-                                        max_items: Option<usize>,
-                                        accepted: &'a mut usize,
-                                        push_err: &'a mut Option<S3nomiError>,
-                                    }
-                                    impl<'de, F> serde::de::Visitor<'de>
-                                        for ArrayFallbackVisitor<'_, F>
-                                    where
-                                        F: FnMut(ManifestEntry) -> Result<(), S3nomiError>,
-                                    {
-                                        type Value = ();
-                                        fn expecting(
-                                            &self,
-                                            f: &mut std::fmt::Formatter,
-                                        ) -> std::fmt::Result {
-                                            f.write_str("a JSON array of manifest entries")
-                                        }
-                                        fn visit_seq<A>(
-                                            self,
-                                            mut seq: A,
-                                        ) -> Result<Self::Value, A::Error>
-                                        where
-                                            A: serde::de::SeqAccess<'de>,
-                                        {
-                                            while let Some(mut entry) =
-                                                seq.next_element::<ManifestEntry>()?
-                                            {
-                                                if self
-                                                    .max_items
-                                                    .is_some_and(|cap| *self.accepted >= cap)
-                                                {
-                                                    zeroize_manifest_entry(&mut entry);
-                                                    continue;
-                                                }
-                                                if validate_object_key(&entry.key).is_ok() {
-                                                    let clean_key =
-                                                        normalize_object_key(&entry.key);
-                                                    if clean_key.len() != entry.key.len() {
-                                                        entry.key = clean_key.to_string();
-                                                    }
-                                                    entry.etag = normalize_etag(&entry.etag);
-                                                    if let Err(err) = (self.on_entry)(entry) {
-                                                        let msg = err.message.clone();
-                                                        *self.push_err = Some(err);
-                                                        return Err(serde::de::Error::custom(msg));
-                                                    }
-                                                    *self.accepted += 1;
-                                                } else {
-                                                    zeroize_manifest_entry(&mut entry);
-                                                }
-                                            }
-                                            Ok(())
-                                        }
-                                    }
-
-                                    let mut push_err: Option<S3nomiError> = None;
-                                    let mut on_entry =
-                                        |entry: ManifestEntry| push_entry(&mut attempt_page, entry);
-                                    let mut de = serde_json::Deserializer::from_reader(buf_reader);
-                                    let parse_res = serde::Deserializer::deserialize_seq(
-                                        &mut de,
-                                        ArrayFallbackVisitor {
-                                            on_entry: &mut on_entry,
-                                            max_items: page_cap,
-                                            accepted: &mut accepted,
-                                            push_err: &mut push_err,
-                                        },
-                                    );
-                                    if let Some(err) = push_err {
-                                        return Err(err);
-                                    }
-                                    parse_res.map_err(|e| {
-                                        S3nomiError::internal(format!(
-                                            "Failed to parse bucket manifest JSON: {e}"
-                                        ))
-                                    })?;
-                                    de.end().map_err(|e| {
-                                        S3nomiError::internal(format!(
-                                            "Failed to parse bucket manifest JSON: {e}"
-                                        ))
-                                    })?;
-                                    return Ok(());
+                                    return Err(S3nomiError::internal(
+                                        "Manifest endpoint returned JSON array instead of required NDJSON stream",
+                                    ));
                                 }
 
                                 let stream = serde_json::Deserializer::from_reader(buf_reader)
@@ -1218,21 +1216,41 @@ impl S3HttpClient {
                                             _ => S3nomiError::stream_interrupted(detail),
                                         });
                                     }
+                                    let rec_key = rec.key.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'key'",
+                                        )
+                                    })?;
+                                    let rec_size = rec.size.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'size'",
+                                        )
+                                    })?;
+                                    let rec_etag = rec.etag.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'etag'",
+                                        )
+                                    })?;
+                                    let rec_datamap = rec.datamap.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'datamap'",
+                                        )
+                                    })?;
                                     if page_cap.is_some_and(|cap| accepted >= cap) {
                                         continue;
                                     }
-                                    if validate_object_key(&rec.key).is_ok() {
-                                        let clean_key = normalize_object_key(&rec.key);
-                                        let key = if clean_key.len() != rec.key.len() {
+                                    if validate_object_key(&rec_key).is_ok() {
+                                        let clean_key = normalize_object_key(&rec_key);
+                                        let key = if clean_key.len() != rec_key.len() {
                                             clean_key.to_string()
                                         } else {
-                                            rec.key
+                                            rec_key
                                         };
                                         let entry = ManifestEntry {
                                             key,
-                                            size: rec.size,
-                                            etag: normalize_etag(&rec.etag),
-                                            datamap: rec.datamap,
+                                            size: rec_size,
+                                            etag: normalize_etag(&rec_etag),
+                                            datamap: rec_datamap,
                                             batch_offset: rec.batch_offset,
                                             file_length: rec.file_length,
                                             created_at: rec.created_at,
@@ -1355,14 +1373,11 @@ impl S3HttpClient {
             status: Option<u16>,
             #[serde(default)]
             message: Option<String>,
-            #[serde(default)]
-            key: String,
-            #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
-            size: u64,
-            #[serde(default)]
-            etag: String,
-            #[serde(default)]
-            datamap: String,
+            key: Option<String>,
+            #[serde(deserialize_with = "deserialize_optional_non_negative_u64", default)]
+            size: Option<u64>,
+            etag: Option<String>,
+            datamap: Option<String>,
             #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
             batch_offset: u64,
             #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
@@ -1615,11 +1630,31 @@ impl S3HttpClient {
                                             _ => S3nomiError::stream_interrupted(detail),
                                         });
                                     }
+                                    let rec_key = rec.key.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'key'",
+                                        )
+                                    })?;
+                                    let rec_size = rec.size.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'size'",
+                                        )
+                                    })?;
+                                    let rec_etag = rec.etag.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'etag'",
+                                        )
+                                    })?;
+                                    let rec_datamap = rec.datamap.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Bucket manifest NDJSON record missing required field 'datamap'",
+                                        )
+                                    })?;
                                     stage_one(ManifestEntry {
-                                        key: rec.key,
-                                        size: rec.size,
-                                        etag: rec.etag,
-                                        datamap: rec.datamap,
+                                        key: rec_key,
+                                        size: rec_size,
+                                        etag: rec_etag,
+                                        datamap: rec_datamap,
                                         batch_offset: rec.batch_offset,
                                         file_length: rec.file_length,
                                         created_at: rec.created_at,

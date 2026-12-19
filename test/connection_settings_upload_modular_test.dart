@@ -54,7 +54,6 @@ void main() {
     AppPersistenceService.debugSetInstance(
       AppPersistenceService(
         prefs: InMemoryPreferencesBackend(),
-        keychain: InMemoryKeychainBackend(),
         forceWebMode: false,
       ),
     );
@@ -702,180 +701,15 @@ void main() {
     );
 
     testWidgets(
-      'Post-first-frame legacy keychain wipe shows accessible scrub banner without 375dp/2.0x overflow, preserves dirty edits, incurs zero full-form rebuilds, and deletes legacy secrets without hydrating RAM',
-      (tester) async {
-        addTearDown(() => AppPersistenceService.debugSetInstance(null));
-
-        final prefs = InMemoryPreferencesBackend();
-        await prefs.setString(
-          AppPersistenceService.prefKeyEndpoint,
-          mockServer.endpoint,
-        );
-        await prefs.setString(
-          AppPersistenceService.prefKeyTenant,
-          'test-tenant',
-        );
-        await prefs.setString(
-          AppPersistenceService.prefKeyBucket,
-          'scrub-bucket',
-        );
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberCredentials,
-          true,
-        );
-        await prefs.setBool(
-          AppPersistenceService.prefKeyRememberVaultKey,
-          true,
-        );
-
-        final deleteCompleter = Completer<bool>();
-        final deletedAccounts = <String>[];
-        final keychain = _DelayedScrubKeychainBackend(
-          onDelete: (account) {
-            deletedAccounts.add(account);
-            if (account == AppPersistenceService.keychainAccountS3Credentials) {
-              return deleteCompleter.future;
-            }
-            return Future<bool>.value(true);
-          },
-        );
-        final service = AppPersistenceService(
-          prefs: prefs,
-          keychain: keychain,
-          forceWebMode: false,
-        );
-        AppPersistenceService.debugSetInstance(service);
-
-        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-        addTearDown(session.dispose);
-        await service.restorePreferencesIntoSession(session);
-
-        await tester.binding.setSurfaceSize(const Size(375, 812));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
-        var formBuilds = 0;
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: ThemeColors.buildMaterialTheme(
-              getPresetDetails(preset: AppColorPreset.oceanBlue),
-              Brightness.light,
-            ),
-            localizationsDelegates: s3nomiLocalizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: MediaQuery(
-              data: const MediaQueryData(
-                size: Size(375, 812),
-                textScaler: TextScaler.linear(2.0),
-              ),
-              child: Scaffold(
-                body: ConnectionView(
-                  session: session,
-                  enableDevServerOverride: false,
-                  onFormBuilt: () => formBuilds++,
-                  onConnected: () {},
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.pumpAndSettleAsync();
-        final baselineBuilds = formBuilds;
-
-        final scrubFuture = service.scrubLegacyKeychainSecrets(
-          timeout: const Duration(seconds: 2),
-        );
-        await tester.pump();
-        expect(find.byKey(AppKeys.bannerKeychainHydrating), findsOneWidget);
-        expect(tester.takeException(), isNull);
-        expect(formBuilds, equals(baselineBuilds));
-
-        // Dirty user input before scrub finishes stays completely intact.
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
-        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
-        await tester.pumpAndSettleAsync();
-        final advancedScrubBuilds = formBuilds;
-        await tester.enterText(
-          find.byKey(AppKeys.inputAccessKey),
-          'USER_TYPED_AK',
-        );
-        await tester.enterText(
-          find.byKey(AppKeys.inputBucket),
-          'user-typed-bucket',
-        );
-        await tester.pump();
-        expect(formBuilds, equals(advancedScrubBuilds));
-
-        deleteCompleter.complete(true);
-        final scrubbedCount = await tester.runAsync(() => scrubFuture);
-        await tester.pumpAndSettleAsync();
-
-        expect(scrubbedCount, equals(2));
-        expect(
-          deletedAccounts,
-          containsAll(<String>[
-            AppPersistenceService.keychainAccountS3Credentials,
-            AppPersistenceService.keychainAccountVaultDerivedKey,
-          ]),
-        );
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.bannerKeychainHydrating), findsNothing);
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
-        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
-        await tester.pumpAndSettleAsync();
-        expect(session.hasVaultKey(), isFalse);
-        expect(session.getConfig().accessKey, isEmpty);
-        expect(session.getConfig().secretKey, isEmpty);
-        expect(
-          tester
-              .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
-              .controller
-              ?.text,
-          equals('USER_TYPED_AK'),
-        );
-        expect(
-          tester
-              .widget<TextField>(find.byKey(AppKeys.inputBucket))
-              .controller
-              ?.text,
-          equals('user-typed-bucket'),
-        );
-        expect(
-          await prefs.getBool(AppPersistenceService.prefKeyRememberCredentials),
-          isFalse,
-        );
-        expect(
-          await prefs.getBool(AppPersistenceService.prefKeyRememberVaultKey),
-          isFalse,
-        );
-        expect(formBuilds, equals(advancedScrubBuilds + 2));
-      },
-    );
-
-    testWidgets(
-      'SettingsView Lock Vault and Forget Credentials wipe RAM secrets and never populate OS keychain across securityRevision bumps',
+      'SettingsView Lock Vault and Forget Credentials wipe RAM secrets across securityRevision bumps',
       (tester) async {
         addTearDown(() => AppPersistenceService.debugSetInstance(null));
         await tester.binding.setSurfaceSize(const Size(1024, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final prefs = InMemoryPreferencesBackend();
-        final keychain = InMemoryKeychainBackend(
-          initialLegacySecrets: <String, String>{
-            AppPersistenceService.keychainAccountS3Credentials: jsonEncode({
-              'endpoint': mockServer.endpoint,
-              'accessKey': 'OLD_AK',
-              'secretKey': 'OLD_SK',
-            }),
-          },
-        );
         final service = AppPersistenceService(
           prefs: prefs,
-          keychain: keychain,
           forceWebMode: false,
         );
         AppPersistenceService.debugSetInstance(service);
@@ -979,7 +813,6 @@ void main() {
               ?.text,
           isEmpty,
         );
-        expect(keychain.debugSecrets, isEmpty);
       },
     );
 
@@ -1112,7 +945,6 @@ void main() {
 
         final webService = AppPersistenceService(
           prefs: InMemoryPreferencesBackend(),
-          keychain: InMemoryKeychainBackend(),
           forceWebMode: true,
         );
         AppPersistenceService.debugSetInstance(webService);
@@ -1936,7 +1768,6 @@ void main() {
         final prefs = InMemoryPreferencesBackend();
         final service = AppPersistenceService(
           prefs: prefs,
-          keychain: InMemoryKeychainBackend(),
           forceWebMode: false,
         );
         AppPersistenceService.debugSetInstance(service);
@@ -2194,7 +2025,6 @@ void main() {
         final webPrefs = InMemoryPreferencesBackend();
         final webService = AppPersistenceService(
           prefs: webPrefs,
-          keychain: InMemoryKeychainBackend(),
           forceWebMode: true,
         );
         AppPersistenceService.debugSetInstance(webService);
@@ -3020,27 +2850,4 @@ final class _UnitStubPlatformFile extends PlatformFile {
 
   @override
   Stream<Uint8List> readAsByteStream() => const Stream<Uint8List>.empty();
-}
-
-class _DelayedScrubKeychainBackend implements KeychainBackend {
-  final Future<bool> Function(String account) onDelete;
-
-  _DelayedScrubKeychainBackend({required this.onDelete});
-
-  @override
-  bool get isSupported => false;
-
-  @override
-  bool get isScrubberSupported => true;
-
-  @override
-  Future<String?> readSecret(String account) async => null;
-
-  @override
-  Future<void> writeSecret(String account, String value) {
-    throw UnsupportedError('OS Keychain secret storage is disabled (33.1)');
-  }
-
-  @override
-  Future<bool> deleteSecret(String account) => onDelete(account);
 }

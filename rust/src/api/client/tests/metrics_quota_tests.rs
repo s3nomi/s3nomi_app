@@ -2246,42 +2246,49 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
         "finish_object_sync(true, false) must clear unverified_pre_metrics_bytes"
     );
 
-    // 4. start_local_s3nomi_gateway_with_env continues past mismatched s3nomi_srv_{port}/credentials.env
-    //    to reuse a matching s3nomi_test_{port}/credentials.env when server is already running.
+    // 4. start_local_s3nomi_gateway_with_env ignores legacy s3nomi_test_{port}/credentials.env
+    //    and only discovers canonical s3nomi_srv_{port}/credentials.env (45.2).
     let sandbox = TempTestDir::new("mismatched_srv_fallback");
     let running_srv = TestS3Server::from_responses([
         MockHttpResponse::http10(200).with_text("s3nomi_spool_max_bytes 50\n")
     ]);
     let port = running_srv.port();
     let srv_dir = sandbox.join(format!("s3nomi_srv_{port}"));
-    let test_dir = sandbox.join(format!("s3nomi_test_{port}"));
+    let legacy_test_dir = sandbox.join(format!("s3nomi_test_{port}"));
     std::fs::create_dir_all(&srv_dir).unwrap();
-    std::fs::create_dir_all(&test_dir).unwrap();
+    std::fs::create_dir_all(&legacy_test_dir).unwrap();
     crate::local_daemon::write_secure_server_file(
         &srv_dir.join("credentials.env"),
         b"export AWS_ACCESS_KEY_ID=\"AK_WRONG\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_WRONG\"\nexport S3NOMI_TEST_TENANT=\"wrong-tenant\"\nexport S3NOMI_TEST_BUCKET=\"wrong-bucket\"\n",
     )
     .unwrap();
     crate::local_daemon::write_secure_server_file(
-        &test_dir.join("credentials.env"),
-        b"export AWS_ACCESS_KEY_ID=\"AK_MATCH\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_MATCH\"\nexport S3NOMI_TEST_TENANT=\"match-tenant\"\nexport S3NOMI_TEST_BUCKET=\"match-bucket\"\n",
+        &legacy_test_dir.join("credentials.env"),
+        b"export AWS_ACCESS_KEY_ID=\"AK_LEGACY\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_LEGACY\"\nexport S3NOMI_TEST_TENANT=\"match-tenant\"\nexport S3NOMI_TEST_BUCKET=\"match-bucket\"\n",
     )
     .unwrap();
-    crate::local_daemon::write_secure_server_file(&test_dir.join("server.pid"), b"54321\n")
+    crate::local_daemon::write_secure_server_file(&legacy_test_dir.join("server.pid"), b"54321\n")
         .unwrap();
 
     let env = DaemonEnvConfig::hermetic(sandbox.path().to_path_buf());
-    let reused: LocalServerInfo = start_local_s3nomi_gateway_with_env(
+    let err = start_local_s3nomi_gateway_with_env(
         port,
         "match-tenant".into(),
         "match-bucket".into(),
         &env,
     )
-    .unwrap()
-    .into();
-    assert_eq!(reused.access_key, "AK_MATCH");
-    assert_eq!(reused.secret_key, "SK_MATCH");
-    assert_eq!(reused.pid, 54321);
+    .expect_err("legacy s3nomi_test_{port} credentials.env must not be reused");
+    assert!(
+        !err.message.contains("AK_LEGACY"),
+        "unexpected error: {}",
+        err.message
+    );
+    assert!(
+        err.message.contains("already in use")
+            || err.message.contains("Cannot find 'onboard' binary"),
+        "unexpected error: {}",
+        err.message
+    );
 }
 
 #[test]

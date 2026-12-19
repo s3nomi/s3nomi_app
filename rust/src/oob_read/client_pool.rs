@@ -70,7 +70,7 @@ pub const SERVICE_DEVNET_MANIFEST_PATH: &str =
 /// [`open_verified_regular_file_read`] (`O_NOFOLLOW` + `(dev, ino)` verified).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiscoveryFileTrust {
-    /// Files inside shared `/tmp` sandbox directories (`s3nomi_srv_{port}` / `s3nomi_test_{port}`)
+    /// Files inside shared `/tmp` sandbox directories (`s3nomi_srv_{port}`)
     /// MUST be owned strictly by the calling process's effective UID (`geteuid()`).
     CurrentUidOnly,
     /// User/service config & manifest files (`S3NOMI_DEVNET_MANIFEST`, `ant_core::config`,
@@ -621,7 +621,6 @@ pub(crate) fn discover_local_devnet_peers_with_dirs(
     if let Some(port) = port_hint {
         for dir_name in [
             format!("s3nomi_srv_{port}"),
-            format!("s3nomi_test_{port}"),
             format!("s3nomi_fixture_{port}"),
         ] {
             let log_path = temp_dir.join(dir_name).join("server.log");

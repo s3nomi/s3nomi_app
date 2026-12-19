@@ -499,8 +499,15 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
         clean_key: "streamed.bin".to_string(),
         expected_size: done.total_wire_bytes,
     };
-    let download =
-        StreamingDownloadCore::begin(dl_target.clone(), "test-tenant", TEST_KEY).unwrap();
+    let download = StreamingDownloadCore::begin_http_range_strict_v3(
+        dl_target.clone(),
+        &dl_target.clean_key,
+        "test-tenant",
+        TEST_KEY,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(download.total_chunks(), 2);
     let out0 = download.read_next_chunk().unwrap().unwrap();
     assert_eq!(out0.len(), crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN);
@@ -515,7 +522,15 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
     // Truncated Range response on chunk 1 surfaces `StreamInterrupted`.
     srv.truncate_range_after_first
         .store(true, Ordering::Release);
-    let dl_trunc = StreamingDownloadCore::begin(dl_target, "test-tenant", TEST_KEY).unwrap();
+    let dl_trunc = StreamingDownloadCore::begin_http_range_strict_v3(
+        dl_target.clone(),
+        &dl_target.clean_key,
+        "test-tenant",
+        TEST_KEY,
+        None,
+        None,
+    )
+    .unwrap();
     let _ = dl_trunc.read_next_chunk().unwrap().unwrap();
     assert_eq!(
         dl_trunc.read_next_chunk().unwrap_err().code,
@@ -1696,9 +1711,9 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
 
     // 3. JSON array import, adversarial input rejections, and Unix symlink rejection
     let json_array_raw = br#"[
-        {"key":"alpha.bin","size":10,"datamap":"dm-old","is_latest":false},
-        {"key":"alpha.bin","size":20,"datamap":"dm-latest","batch_offset":64,"file_length":20,"is_latest":true},
-        {"key":"spooled.bin","size":15,"datamap":""}
+        {"key":"alpha.bin","size":10,"etag":"e1","datamap":"dm-old","is_latest":false},
+        {"key":"alpha.bin","size":20,"etag":"e2","datamap":"dm-latest","batch_offset":64,"file_length":20,"is_latest":true},
+        {"key":"spooled.bin","size":15,"etag":"e3","datamap":""}
     ]"#;
     let imported_arr =
         import_offline_manifest_from_bytes(json_array_raw, None, None, None).expect("JSON array");
@@ -1712,7 +1727,7 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
 
     // Incomplete `curl ?format=ndjson` dump containing `s3nomi:stream-error` must fail closed
     let aborted_dump = concat!(
-        r#"{"key":"ok.bin","size":10,"datamap":"dm-1"}"#,
+        r#"{"key":"ok.bin","size":10,"etag":"e1","datamap":"dm-1"}"#,
         "\n",
         r#"{"type":"s3nomi:stream-error","status":500,"message":"db locked"}"#,
         "\n"
@@ -1736,9 +1751,52 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
     assert!(
         import_offline_manifest_from_bytes(overflow_line.as_bytes(), None, None, None).is_err()
     );
+    for (label, bad_size_json) in [
+        (
+            "null",
+            r#"{"key":"nullsize.bin","size":null,"etag":"e1","datamap":"dm"}"#.to_string(),
+        ),
+        (
+            "empty",
+            r#"{"key":"emptysize.bin","size":"","etag":"e1","datamap":"dm"}"#.to_string(),
+        ),
+        (
+            "whitespace",
+            r#"{"key":"wssize.bin","size":"   ","etag":"e1","datamap":"dm"}"#.to_string(),
+        ),
+        (
+            "negative",
+            r#"{"key":"negsize.bin","size":-1,"etag":"e1","datamap":"dm"}"#.to_string(),
+        ),
+        (
+            "leading-plus",
+            r#"{"key":"plussize.bin","size":"+5","etag":"e1","datamap":"dm"}"#.to_string(),
+        ),
+        (
+            "float",
+            r#"{"key":"floatsize.bin","size":1.5,"etag":"e1","datamap":"dm"}"#.to_string(),
+        ),
+        (
+            "bool",
+            r#"{"key":"boolsize.bin","size":true,"etag":"e1","datamap":"dm"}"#.to_string(),
+        ),
+    ] {
+        assert!(
+            import_offline_manifest_from_bytes(bad_size_json.as_bytes(), None, None, None).is_err(),
+            "offline manifest import must reject size={label}"
+        );
+    }
+    let max_size_line = format!(
+        r#"{{"key":"maxsize.bin","size":{},"etag":"e1","datamap":"dm"}}"#,
+        u64::MAX
+    );
+    let max_imported =
+        import_offline_manifest_from_bytes(max_size_line.as_bytes(), None, None, None)
+            .expect("offline manifest import must accept size=u64::MAX");
+    assert_eq!(max_imported.objects[0].size_bytes, u64::MAX);
     assert_eq!(
         import_offline_manifest_from_bytes(
-            b"{\"key\":\"bad\\u0000key.bin\",\"size\":10,\"datamap\":\"dm\"}\n",
+            b"{\"key\":\"bad\\u0000key.bin\",\"size\":10,\"etag\":\"e1\",\"datamap\":\"dm\"}\n",
             None,
             None,
             None,
@@ -1783,11 +1841,11 @@ fn test_manifest_archive_sealed_v3_multiframe_ndjson_json_roundtrip_and_security
 
     // 5. Concatenated unversioned NDJSON log: newer spooled overwrite evicts stale earlier committed coordinate
     let concat_ndjson = concat!(
-        r#"{"key":"mutable.bin","size":50,"datamap":"dm-stale-v1","batch_offset":32,"file_length":50}"#,
+        r#"{"key":"mutable.bin","size":50,"etag":"e1","datamap":"dm-stale-v1","batch_offset":32,"file_length":50}"#,
         "\n",
-        r#"{"key":"keep.bin","size":80,"datamap":"dm-keep","batch_offset":0,"file_length":80}"#,
+        r#"{"key":"keep.bin","size":80,"etag":"e2","datamap":"dm-keep","batch_offset":0,"file_length":80}"#,
         "\n",
-        r#"{"key":"mutable.bin","size":90,"datamap":"spooled","batch_offset":0,"file_length":90}"#,
+        r#"{"key":"mutable.bin","size":90,"etag":"e3","datamap":"spooled","batch_offset":0,"file_length":90}"#,
         "\n"
     );
     let imported_concat =
@@ -2740,7 +2798,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         );
         let recovery_session = S3nomiSession::new(ConnectionConfig::default_config());
         let offline_ndjson = format!(
-            "{{\"key\":\"offline.bin\",\"size\":{},\"datamap\":{},\"batch_offset\":{},\"file_length\":{}}}\n",
+            "{{\"key\":\"offline.bin\",\"size\":{},\"etag\":\"e-off\",\"datamap\":{},\"batch_offset\":{},\"file_length\":{}}}\n",
             wire.len(),
             serde_json::to_string(&dm_uri).unwrap(),
             batch_offset,
@@ -3148,7 +3206,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         assert!(!collected.contains(&VAULT_CANARY_OBJECT_KEY.to_string()));
 
         let ndjson_with_sentinel = format!(
-            "{{\"key\":\"{VAULT_EPOCH_OBJECT_KEY}\",\"size\":12,\"datamap\":\"autonomi://bad\"}}\n{{\"key\":\"docs/keep.bin\",\"size\":12,\"datamap\":\"autonomi://keep\"}}\n"
+            "{{\"key\":\"{VAULT_EPOCH_OBJECT_KEY}\",\"size\":12,\"etag\":\"ee\",\"datamap\":\"autonomi://bad\"}}\n{{\"key\":\"docs/keep.bin\",\"size\":12,\"etag\":\"ek\",\"datamap\":\"autonomi://keep\"}}\n"
         );
         let imported =
             import_offline_manifest_from_bytes(ndjson_with_sentinel.as_bytes(), None, None, None)

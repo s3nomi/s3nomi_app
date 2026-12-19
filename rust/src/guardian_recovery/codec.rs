@@ -152,12 +152,7 @@ struct GuardianClaimWireJsonV1 {
     ak: String,
     sk: String,
     vk: String,
-    #[serde(default = "default_pm_wire")]
     pm: String,
-}
-
-fn default_pm_wire() -> String {
-    GuardianPathMode::Siv.as_wire_str().to_string()
 }
 
 fn decode_vault_key_field(raw_vk: &str) -> Result<Zeroizing<[u8; 32]>, S3nomiError> {
@@ -181,21 +176,8 @@ fn decode_vault_key_field(raw_vk: &str) -> Result<Zeroizing<[u8; 32]>, S3nomiErr
         return Ok(out);
     }
 
-    if trimmed.len() == 64 {
-        let mut out = Zeroizing::new([0u8; 32]);
-        hex::decode_to_slice(trimmed.as_bytes(), &mut *out).map_err(|_| {
-            S3nomiError::guardian_share_corrupt("Malformed hex vault key in guardian claim")
-        })?;
-        if ct_eq_bytes(&out, &[0u8; 32]) {
-            return Err(S3nomiError::guardian_share_corrupt(
-                "All-zero vault key in guardian claim is rejected",
-            ));
-        }
-        return Ok(out);
-    }
-
     Err(S3nomiError::guardian_share_corrupt(
-        "Guardian claim vault key must be 43-char base64url_nopad or 64-char hex",
+        "Guardian claim vault key must be 43-char base64url_nopad",
     ))
 }
 

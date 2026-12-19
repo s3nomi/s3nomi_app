@@ -53,7 +53,6 @@ final class S3nomiIosStorageBridge: NSObject,
   private let channel: FlutterMethodChannel
   private let ioQueue = DispatchQueue(label: "com.s3nomi.app.ios_storage_io", qos: .userInitiated)
   private let stateLock = NSLock()
-  private let keychainHandler: S3nomiKeychainHandler
   private let scopedDirTracker = S3nomiSecurityScopedTracker()
 
   private var nextHandleId: Int = 1
@@ -71,7 +70,6 @@ final class S3nomiIosStorageBridge: NSObject,
       name: Self.channelName,
       binaryMessenger: registrar.messenger()
     )
-    self.keychainHandler = S3nomiKeychainHandler(queue: self.ioQueue)
     super.init()
     self.channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
@@ -173,12 +171,6 @@ final class S3nomiIosStorageBridge: NSObject,
       handleReleaseSecurityScopedDirectory(args: args, result: result)
     case "scrubPickerTempFiles":
       handleScrubPickerTempFiles(result: result)
-    case "keychainWrite":
-      keychainHandler.write(args: args, result: result)
-    case "keychainRead":
-      keychainHandler.read(args: args, result: result)
-    case "keychainDelete":
-      keychainHandler.delete(args: args, result: result)
     default:
       result(FlutterMethodNotImplemented)
     }

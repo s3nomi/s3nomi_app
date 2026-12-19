@@ -769,7 +769,6 @@ struct PairSealRequestJson<'a> {
 #[derive(Serialize, Zeroize, ZeroizeOnDrop)]
 struct PairConsumeRequestJson {
     slot_id: String,
-    consume_token: String,
 }
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -946,7 +945,6 @@ pub fn poll_consume_pairing_slot(
 
     let req_struct = PairConsumeRequestJson {
         slot_id: active.slot_id().to_string(),
-        consume_token: active.consume_token.clone(),
     };
     let mut req_body = Zeroizing::new(serde_json::to_vec(&req_struct).map_err(|e| {
         S3nomiError::internal(format!("Failed serializing /api/pair/consume request: {e}"))

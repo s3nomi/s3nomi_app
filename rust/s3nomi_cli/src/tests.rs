@@ -1996,13 +1996,20 @@ impl MockRelayServer {
                         } else if method == "POST" && target == "/api/pair/consume" {
                             let req: serde_json::Value =
                                 serde_json::from_slice(&body).expect("json consume");
+                            assert!(
+                                req.get("consume_token").is_none(),
+                                "consume_token must not be sent in /api/pair/consume JSON body"
+                            );
                             let sid = req["slot_id"].as_str().unwrap_or("");
+                            let auth_hdr = hdrs
+                                .get("authorization")
+                                .map(String::as_str)
+                                .unwrap_or("");
                             let mut st = st_bg.lock().expect("lock relay");
                             if let Some(entry) = st.slots.get(sid).cloned() {
-                                if req["consume_token"].as_str()
-                                    != Some(entry.consume_token.as_str())
-                                {
-                                    (403, "Forbidden", "{}".to_string())
+                                let expected_auth = format!("Bearer {}", entry.consume_token);
+                                if auth_hdr != expected_auth {
+                                    (401, "Unauthorized", "{}".to_string())
                                 } else if let Some(blob) = entry.sealed {
                                     st.slots.remove(sid);
                                     (

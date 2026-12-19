@@ -2,10 +2,9 @@
 /*!
  * Custom S3nomi Service Worker overriding Flutter's generated `flutter_service_worker.js`.
  *
- * Purges legacy Flutter <= 3.38 offline caches WITHOUT unregistering the Service Worker
- * and preserves Cross-Origin Isolation (`Cross-Origin-Opener-Policy: same-origin` and
+ * Preserves Cross-Origin Isolation (`Cross-Origin-Opener-Policy: same-origin` and
  * `Cross-Origin-Embedder-Policy: require-corp`) across upgrades and subsequent navigations
- * when `flutter_bootstrap.js` refreshes an existing `flutter_service_worker.js` registration.
+ * when `flutter_bootstrap.js` loads `flutter_service_worker.js`.
  */
 // Never hijack the Flutter-free standalone `/s/*` drop-page, its assets, or public capsule
 // metadata fetches into `index.html` or COI-wrapped cache state (`35.2`).

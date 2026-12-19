@@ -276,17 +276,14 @@ pub enum BucketVersioningMode {
 /// Sanitized zero-email statutory/account notice returned by `GET /_s3nomi/notices` (`38.2`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccountNoticeItem {
-    #[serde(default, alias = "id")]
     pub notice_id: String,
-    #[serde(default)]
     pub created_at_ms: u64,
-    #[serde(default)]
     pub kind: String,
     #[serde(default)]
     pub share_id: Option<String>,
     #[serde(default)]
     pub bucket: Option<String>,
-    #[serde(default, alias = "reason", alias = "message")]
+    #[serde(default)]
     pub reason_code: Option<String>,
     #[serde(default)]
     pub restore_eligible_after_ms: Option<u64>,

@@ -386,16 +386,12 @@ fn test_shared_envelope_codec_and_visual_vault_build_fingerprint() {
         ParsedClaimOrPairingPayloadV1::RecoveryKit(claim_clear.clone())
     );
 
-    // Default "pm" -> "siv" when omitted from JSON.
+    // Omitted "pm" is rejected (45.5: pm is required, no default fallback).
     let json_no_pm = r#"{"v":1,"m":"claim","ep":"https://s3.s3nomi.net","tid":"tenant-alpha","bkt":"vault-01","ak":"AK1","sk":"SK1","vk":"QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI"}"#;
-    let parsed_default_pm =
-        ParsedClaimOrPairingPayloadV1::parse_str(json_no_pm).expect("parse default pm");
-    match &parsed_default_pm {
-        ParsedClaimOrPairingPayloadV1::RecoveryKit(k) => {
-            assert_eq!(k.path_mode, ProfilePathMode::Siv);
-        }
-        _ => panic!("expected RecoveryKit"),
-    }
+    assert!(
+        ParsedClaimOrPairingPayloadV1::parse_str(json_no_pm).is_err(),
+        "claim kit JSON without required pm field must be rejected"
+    );
 
     // Rotate kit allows empty bucket and forbids vk.
     let rotate = sample_rotate_kit("");
@@ -1164,30 +1160,23 @@ mod relay_http_tests {
                                 }
                                 let req: serde_json::Value =
                                     serde_json::from_slice(&body).expect("consume json");
+                                assert!(
+                                    req.get("consume_token").is_none(),
+                                    "consume_token must not be sent in /api/pair/consume JSON body"
+                                );
                                 let slot_id = req["slot_id"].as_str().unwrap_or("");
-                                let tok = req["consume_token"].as_str().unwrap_or("");
                                 let auth_hdr = headers
                                     .get("authorization")
                                     .map(String::as_str)
                                     .unwrap_or("");
-                                let expected_auth = format!("Bearer {tok}");
-                                if auth_hdr != expected_auth {
-                                    write_http_response(
-                                        &mut stream,
-                                        401,
-                                        "Unauthorized",
-                                        br#"{"error":"bad auth"}"#,
-                                        None,
-                                    );
-                                    continue;
-                                }
                                 if let Some(slot) = st.slots.get_mut(slot_id) {
-                                    if slot.consume_token != tok {
+                                    let expected_auth = format!("Bearer {}", slot.consume_token);
+                                    if auth_hdr != expected_auth {
                                         write_http_response(
                                             &mut stream,
-                                            403,
-                                            "Forbidden",
-                                            br#"{"error":"bad token"}"#,
+                                            401,
+                                            "Unauthorized",
+                                            br#"{"error":"bad auth"}"#,
                                             None,
                                         );
                                     } else if slot.consumed {

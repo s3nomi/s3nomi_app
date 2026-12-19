@@ -119,7 +119,6 @@ void main() {
     AppPersistenceService.debugSetInstance(
       AppPersistenceService(
         prefs: InMemoryPreferencesBackend(),
-        keychain: InMemoryKeychainBackend(isSupported: true),
         forceWebMode: false,
       ),
     );

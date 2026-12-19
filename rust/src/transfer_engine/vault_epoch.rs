@@ -543,22 +543,6 @@ pub fn advance_bucket_vault_epoch_once(
             Ok(None) => {
                 continue;
             }
-            Err(e)
-                if e.code == S3nomiErrorCode::Internal
-                    && local_clock == 0
-                    && (e.message.contains("returned status 501")
-                        || e.message.contains("returned status 405")
-                        || e.message.contains("501 Not Implemented")
-                        || e.message.contains("405 Method Not Allowed")
-                        || e.message.contains("HTTP 501")
-                        || e.message.contains("HTTP 405")
-                        || e.message.contains("NotImplemented")
-                        || e.message.contains("MethodNotAllowed")) =>
-            {
-                // Graceful no-op only on custom/legacy non-S3nomi servers lacking conditional PUT
-                // when this device has not yet initialized a bucket epoch (`local_clock == 0`).
-                return Ok(0);
-            }
             Err(e) => return Err(e),
         }
     }

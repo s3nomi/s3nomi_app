@@ -52,7 +52,6 @@ pub struct VaultEpochDocumentV1 {
     pub v: u32,
     pub bucket: String,
     pub clocks: BTreeMap<String, u64>,
-    #[serde(default)]
     pub lru: Vec<String>,
 }
 

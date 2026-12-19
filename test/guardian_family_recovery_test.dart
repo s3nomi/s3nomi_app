@@ -187,8 +187,13 @@ class _LoopbackGuardianRelayServer {
 
     if (req.method == 'POST' && path == '/api/pair/consume') {
       final parsed = jsonDecode(bodyStr) as Map<String, dynamic>;
+      if (parsed.containsKey('consume_token')) {
+        await _sendJson(req.response, HttpStatus.badRequest, <String, Object?>{
+          'error': 'consume_token must not be in request body',
+        });
+        return;
+      }
       final slotId = (parsed['slot_id'] as String? ?? '').toUpperCase();
-      final tok = parsed['consume_token'] as String? ?? '';
       final authHeader = req.headers.value('authorization') ?? '';
       final rec = _slots[slotId];
       if (rec == null || rec.consumed) {
@@ -197,8 +202,7 @@ class _LoopbackGuardianRelayServer {
         });
         return;
       }
-      if (rec.consumeToken != tok ||
-          authHeader != 'Bearer ${rec.consumeToken}') {
+      if (authHeader != 'Bearer ${rec.consumeToken}') {
         await _sendJson(req.response, HttpStatus.forbidden, <String, Object?>{
           'error': 'invalid consume token',
         });

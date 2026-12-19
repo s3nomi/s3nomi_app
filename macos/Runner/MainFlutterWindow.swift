@@ -7,7 +7,6 @@ import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
   private let ioQueue = DispatchQueue(label: "com.s3nomi.app.macos_storage_io", qos: .userInitiated)
-  private lazy var keychainHandler = S3nomiKeychainHandler(queue: ioQueue)
   private var appleStorageChannel: FlutterMethodChannel?
   private var qrCameraBridge: S3nomiMacQrCameraBridge?
 
@@ -32,7 +31,6 @@ class MainFlutterWindow: NSWindow {
 
   private func configureAppleStorageChannel(controller: FlutterViewController) {
     let ioQueue = self.ioQueue
-    let keychainHandler = self.keychainHandler
     let channel = FlutterMethodChannel(
       name: "com.s3nomi.app/apple_storage",
       binaryMessenger: controller.engine.binaryMessenger
@@ -83,12 +81,6 @@ class MainFlutterWindow: NSWindow {
             result(ok)
           }
         }
-      case "keychainWrite":
-        keychainHandler.write(args: args, result: result)
-      case "keychainRead":
-        keychainHandler.read(args: args, result: result)
-      case "keychainDelete":
-        keychainHandler.delete(args: args, result: result)
       default:
         result(FlutterMethodNotImplemented)
       }

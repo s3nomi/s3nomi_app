@@ -704,14 +704,8 @@ void main() {
         });
 
         final prefs = InMemoryPreferencesBackend();
-        final keychain = InMemoryKeychainBackend(
-          initialLegacySecrets: <String, String>{
-            AppPersistenceService.keychainAccountVaultDerivedKey: 'legacy',
-          },
-        );
         final persistence = AppPersistenceService(
           prefs: prefs,
-          keychain: keychain,
           forceWebMode: false,
         );
         AppPersistenceService.debugSetInstance(persistence);
@@ -744,11 +738,8 @@ void main() {
         await tester.runAsync(
           () => persistence.persistConnectionSuccess(
             session: session,
-            rememberCredentials: true,
-            rememberVaultKey: true,
           ),
         );
-        expect(keychain.debugSecrets, isEmpty);
         expect(session.hasCachedVaultKey(), isTrue);
 
         await tester.pumpWidget(
@@ -773,7 +764,6 @@ void main() {
 
         // Stale pre-derived key must be evicted via S3nomiErrorCode.vaultPassphraseMismatch,
         // and the Spanish localized summary must be rendered in the status banner!
-        expect(keychain.debugSecrets, isEmpty);
         expect(session.hasCachedVaultKey(), isFalse);
         expect(
           find.textContaining(

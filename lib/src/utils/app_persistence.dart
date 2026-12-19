@@ -8,7 +8,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/app_language.dart';
 import '../rust/api/client.dart';
-import 'keychain_bridge.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart' show isRustFfiReady;
 
@@ -129,167 +128,6 @@ class SharedPreferencesBackend implements PreferencesBackend {
   }
 }
 
-/// Abstract wipe-only legacy OS Keychain backend (`33.1`).
-///
-/// Secret storage (`isSupported`) is disabled across all platforms; [deleteSecret]
-/// scrubs any legacy pre-`33.1` entries when [isScrubberSupported] is `true`.
-abstract interface class KeychainBackend {
-  bool get isSupported;
-  bool get isScrubberSupported;
-  Future<void> writeSecret(String account, String value);
-  Future<String?> readSecret(String account);
-  Future<bool> deleteSecret(String account);
-}
-
-/// Test-only in-memory [KeychainBackend] for deterministic unit & widget tests (`33.1`).
-class InMemoryKeychainBackend implements KeychainBackend {
-  @override
-  final bool isSupported;
-  @override
-  final bool isScrubberSupported;
-  final Map<String, String> _secrets = <String, String>{};
-
-  InMemoryKeychainBackend({
-    this.isSupported = false,
-    bool? isScrubberSupported,
-    Map<String, String>? initialLegacySecrets,
-  }) : isScrubberSupported = isScrubberSupported ?? true {
-    if (initialLegacySecrets != null && initialLegacySecrets.isNotEmpty) {
-      _secrets.addAll(initialLegacySecrets);
-    }
-  }
-
-  @visibleForTesting
-  Map<String, String> get debugSecrets =>
-      Map<String, String>.unmodifiable(_secrets);
-
-  @override
-  Future<void> writeSecret(String account, String value) async {
-    if (!isSupported) {
-      throw UnsupportedError('OS Keychain secret storage is disabled (33.1)');
-    }
-    _secrets[account] = value;
-  }
-
-  @override
-  Future<String?> readSecret(String account) async {
-    if (!isSupported) return null;
-    return _secrets[account];
-  }
-
-  @override
-  Future<bool> deleteSecret(String account) async {
-    if (!isSupported && !isScrubberSupported) return false;
-    return _secrets.remove(account) != null;
-  }
-}
-
-/// Production wipe-only OS Keychain scrubber across macOS, iOS, Android, Linux, Windows, and Web (`33.1`).
-class PlatformOsKeychainBackend implements KeychainBackend {
-  final NativeKeychainBridge androidBridge;
-  final NativeKeychainBridge appleBridge;
-  final NativeKeychainBridge desktopBridge;
-
-  const PlatformOsKeychainBackend({
-    this.androidBridge = const AndroidKeystoreChannelBridge(),
-    this.appleBridge = const AppleKeychainChannelBridge(),
-    this.desktopBridge = const DesktopRustKeychainBridge(),
-  });
-
-  @override
-  bool get isSupported => false;
-
-  @override
-  bool get isScrubberSupported {
-    if (kIsWeb) return false;
-    switch (defaultTargetPlatform) {
-      case TargetPlatform.android:
-        return androidBridge.isScrubberSupported;
-      case TargetPlatform.iOS:
-      case TargetPlatform.macOS:
-        return appleBridge.isScrubberSupported;
-      case TargetPlatform.linux:
-      case TargetPlatform.windows:
-        try {
-          return desktopBridge.isScrubberSupported;
-        } catch (_) {
-          return false;
-        }
-      case TargetPlatform.fuchsia:
-        return false;
-    }
-  }
-
-  @override
-  Future<void> writeSecret(String account, String value) async {
-    if (kIsWeb) {
-      throw UnsupportedError(
-        'Secrets must never be persisted to browser storage on Web',
-      );
-    }
-    switch (defaultTargetPlatform) {
-      case TargetPlatform.android:
-        await androidBridge.writeSecret(account: account, value: value);
-      case TargetPlatform.iOS:
-      case TargetPlatform.macOS:
-        await appleBridge.writeSecret(account: account, value: value);
-      case TargetPlatform.linux:
-      case TargetPlatform.windows:
-        await desktopBridge.writeSecret(account: account, value: value);
-      case TargetPlatform.fuchsia:
-        throw UnsupportedError('OS Keychain unsupported on Fuchsia');
-    }
-  }
-
-  @override
-  Future<String?> readSecret(String account) async {
-    if (kIsWeb) return null;
-    try {
-      switch (defaultTargetPlatform) {
-        case TargetPlatform.android:
-          return await androidBridge.readSecret(account: account);
-        case TargetPlatform.iOS:
-        case TargetPlatform.macOS:
-          return await appleBridge.readSecret(account: account);
-        case TargetPlatform.linux:
-        case TargetPlatform.windows:
-          return await desktopBridge.readSecret(account: account);
-        case TargetPlatform.fuchsia:
-          return null;
-      }
-    } on MissingPluginException {
-      return null;
-    } catch (e) {
-      debugPrint('PlatformOsKeychainBackend.readSecret error ($account): $e');
-      return null;
-    }
-  }
-
-  @override
-  Future<bool> deleteSecret(String account) async {
-    if (kIsWeb) return false;
-    try {
-      switch (defaultTargetPlatform) {
-        case TargetPlatform.android:
-          return await androidBridge.deleteSecret(account: account);
-        case TargetPlatform.iOS:
-        case TargetPlatform.macOS:
-          return await appleBridge.deleteSecret(account: account);
-        case TargetPlatform.linux:
-        case TargetPlatform.windows:
-          return await desktopBridge.deleteSecret(account: account);
-        case TargetPlatform.fuchsia:
-          return false;
-      }
-    } on MissingPluginException {
-      return false;
-    } catch (e) {
-      debugPrint('PlatformOsKeychainBackend.deleteSecret error ($account): $e');
-      return false;
-    }
-  }
-}
-
 class PersistedPreferenceSnapshot {
   final String endpoint;
   final String tenant;
@@ -302,8 +140,6 @@ class PersistedPreferenceSnapshot {
   final bool fastMode;
   final bool allowEnterpriseOsRoots;
   final bool privacyProxyRead;
-  final bool rememberCredentials;
-  final bool rememberVaultKey;
   final VaultUnlockPosture vaultUnlockPosture;
   final int? maxSeenSecurityEpoch;
   final bool securityEpochDowngradeDetected;
@@ -325,8 +161,6 @@ class PersistedPreferenceSnapshot {
     required this.fastMode,
     this.allowEnterpriseOsRoots = false,
     this.privacyProxyRead = false,
-    this.rememberCredentials = false,
-    this.rememberVaultKey = false,
     this.vaultUnlockPosture = VaultUnlockPosture.ephemeralRamOnly,
     this.maxSeenSecurityEpoch,
     this.securityEpochDowngradeDetected = false,
@@ -340,8 +174,7 @@ class PersistedPreferenceSnapshot {
 
 /// Manages persistence of non-sensitive connection/UI preferences (`SharedPreferences`),
 /// local vault unlock posture, monotonic `SECURITY_EPOCH` anti-downgrade floors,
-/// explicit opt-in Web `.s3nomi-profile.v3` AEAD blobs, and wipe-only scrubbing of
-/// legacy pre-`33.1` OS Keychain entries.
+/// and explicit opt-in Web `.s3nomi-profile.v3` AEAD blobs.
 class AppPersistenceService {
   static const String prefKeyEndpoint = 's3nomi.pref.endpoint';
   static const String prefKeyTenant = 's3nomi.pref.tenant';
@@ -355,10 +188,6 @@ class AppPersistenceService {
   static const String prefKeyAllowEnterpriseOsRoots =
       's3nomi.ui.allow_enterprise_os_roots';
   static const String prefKeyPrivacyProxyRead = 's3nomi.ui.privacy_proxy_read';
-  static const String prefKeyRememberCredentials =
-      's3nomi.pref.remember_credentials';
-  static const String prefKeyRememberVaultKey =
-      's3nomi.pref.remember_vault_key';
   static const String prefKeyVaultUnlockPosture =
       's3nomi.pref.vault_unlock_posture';
   static const String prefKeyMaxSeenSecurityEpoch =
@@ -377,9 +206,6 @@ class AppPersistenceService {
   static const String prefKeyObjectPathEncryptionMode =
       's3nomi.pref.object_path_encryption_mode';
 
-  static const String keychainAccountS3Credentials = 's3_credentials_v1';
-  static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
-  static const Duration defaultKeychainHydrationTimeout = Duration(seconds: 4);
   static const List<int> sealedProfileMagic = <int>[
     0x53,
     0x33,
@@ -406,26 +232,10 @@ class AppPersistenceService {
   }
 
   final PreferencesBackend _prefs;
-  final KeychainBackend _keychain;
   final bool _forceWebMode;
-  final ValueNotifier<bool> _isScrubbingLegacyKeychainNotifier =
-      ValueNotifier<bool>(false);
-  int _activeScrubCount = 0;
-  Future<void>? _pendingLegacyPrefsWrite;
   Future<void>? _pendingVaultEpochWrite;
   Future<void>? _pendingUpdaterSeqWrite;
   Future<void>? _pendingSecurityEpochWrite;
-
-  ValueListenable<bool> get isScrubbingLegacyKeychainListenable =>
-      _isScrubbingLegacyKeychainNotifier;
-  bool get isScrubbingLegacyKeychain =>
-      _isScrubbingLegacyKeychainNotifier.value;
-
-  /// Legacy alias kept so existing UI progress banners bind uniformly while
-  /// scrubbing pre-`33.1` OS Keychain entries (`33.1`).
-  ValueListenable<bool> get isHydratingKeychainListenable =>
-      _isScrubbingLegacyKeychainNotifier;
-  bool get isHydratingKeychain => _isScrubbingLegacyKeychainNotifier.value;
 
   bool get isWebEnvironment => _forceWebMode || kIsWeb;
 
@@ -475,29 +285,6 @@ class AppPersistenceService {
     return next;
   }
 
-  Future<void> _enqueueLegacyPrefsWrite(Future<void> Function() writeFn) {
-    final prior = _pendingLegacyPrefsWrite;
-    late final Future<void> next;
-    Future<void> runWrite() async {
-      if (prior != null) {
-        try {
-          await prior;
-        } catch (_) {}
-      }
-      try {
-        await writeFn();
-      } finally {
-        if (identical(_pendingLegacyPrefsWrite, next)) {
-          _pendingLegacyPrefsWrite = null;
-        }
-      }
-    }
-
-    next = runWrite();
-    _pendingLegacyPrefsWrite = next;
-    return next;
-  }
-
   Future<void> _enqueueSecurityEpochWrite(Future<void> Function() writeFn) {
     final prior = _pendingSecurityEpochWrite;
     late final Future<void> next;
@@ -523,19 +310,12 @@ class AppPersistenceService {
 
   AppPersistenceService({
     PreferencesBackend? prefs,
-    KeychainBackend? keychain,
     bool? forceWebMode,
   }) : _prefs = prefs ?? SharedPreferencesBackend(),
-       _keychain = keychain ?? const PlatformOsKeychainBackend(),
        _forceWebMode = forceWebMode ?? kIsWeb;
 
   /// OS Keychain secret storage is permanently disabled in `33.1`.
   bool isOsKeychainSupported() => false;
-
-  /// Returns `true` when the platform provides a wipe-only scrubber for legacy
-  /// pre-`33.1` OS Keychain / Keystore entries.
-  bool isLegacyKeychainScrubberSupported() =>
-      !_forceWebMode && _keychain.isScrubberSupported;
 
   static String _sanitizePersistedEndpoint(String? raw) {
     final fallback = ConnectionConfig.defaultConfig().endpoint;
@@ -602,7 +382,6 @@ class AppPersistenceService {
 
   Future<void> _awaitPendingPreferenceWrites() async {
     for (final pending in <Future<void>?>[
-      _pendingLegacyPrefsWrite,
       _pendingVaultEpochWrite,
       _pendingUpdaterSeqWrite,
       _pendingSecurityEpochWrite,
@@ -706,8 +485,6 @@ class AppPersistenceService {
       fastMode: fastMode,
       allowEnterpriseOsRoots: allowEnterpriseOsRoots,
       privacyProxyRead: privacyProxyRead,
-      rememberCredentials: false,
-      rememberVaultKey: false,
       vaultUnlockPosture: vaultUnlockPosture,
       maxSeenSecurityEpoch: maxSeenSecurityEpoch,
       securityEpochDowngradeDetected: securityEpochDowngradeDetected,
@@ -1044,73 +821,11 @@ class AppPersistenceService {
     }
   }
 
-  /// Non-blocking wipe-only scrubber removing legacy pre-`33.1` secrets
-  /// (`s3_credentials_v1` and `vault_derived_key_v1`) from the OS Keychain / Keystore
-  /// and resetting legacy remember-toggle preferences (`33.1`).
-  ///
-  /// Never reads or imports any secrets into [S3NomiSession].
-  Future<int> scrubLegacyKeychainSecrets({
-    Duration timeout = defaultKeychainHydrationTimeout,
-  }) async {
-    final scrubberSupported = isLegacyKeychainScrubberSupported();
-    if (scrubberSupported) {
-      _activeScrubCount++;
-      _isScrubbingLegacyKeychainNotifier.value = true;
-    }
-    var scrubbed = 0;
-    try {
-      await _enqueueLegacyPrefsWrite(() async {
-        await _prefs.setBool(prefKeyRememberCredentials, false);
-        await _prefs.setBool(prefKeyRememberVaultKey, false);
-      });
-      if (!scrubberSupported) {
-        return 0;
-      }
-
-      final sw = Stopwatch()..start();
-
-      Future<bool> deleteBounded(String account) async {
-        final remaining = timeout - sw.elapsed;
-        if (remaining <= Duration.zero) {
-          return false;
-        }
-        try {
-          return await _keychain.deleteSecret(account).timeout(remaining);
-        } catch (e) {
-          debugPrint(
-            'AppPersistenceService.scrubLegacyKeychainSecrets($account) error: $e',
-          );
-          return false;
-        }
-      }
-
-      if (await deleteBounded(keychainAccountS3Credentials)) {
-        scrubbed++;
-      }
-      if (await deleteBounded(keychainAccountVaultDerivedKey)) {
-        scrubbed++;
-      }
-    } finally {
-      if (scrubberSupported) {
-        if (_activeScrubCount > 0) {
-          _activeScrubCount--;
-        }
-        _isScrubbingLegacyKeychainNotifier.value = _activeScrubCount > 0;
-      }
-    }
-    return scrubbed;
-  }
-
-  /// Restores non-sensitive preferences into [session] and scrubs any legacy
-  /// OS Keychain entries without ever importing secrets into [session] (`33.1`).
+  /// Restores non-sensitive preferences into [session] (`33.1`, `45.1`).
   Future<PersistedPreferenceSnapshot> restoreIntoSession(
-    S3NomiSession session, {
-    Duration keychainTimeout = defaultKeychainHydrationTimeout,
-  }) async {
-    final snap = await restorePreferencesIntoSession(session);
-    await scrubLegacyKeychainSecrets(timeout: keychainTimeout);
-    return snap;
-  }
+    S3NomiSession session,
+  ) =>
+      restorePreferencesIntoSession(session);
 
   Future<void> persistUiPreferencesFromSession(S3NomiSession session) async {
     if (session.isDisposed) return;
@@ -1138,22 +853,11 @@ class AppPersistenceService {
     await _prefs.setString(prefKeyBucket, clean);
   }
 
-  /// Legacy toggle setter retained strictly to scrub any stale OS Keychain entries
-  /// and force `rememberCredentials`/`rememberVaultKey` preferences to `false` (`33.1`).
-  Future<void> setRememberToggles({
-    required bool rememberCredentials,
-    required bool rememberVaultKey,
-  }) async {
-    await scrubLegacyKeychainSecrets();
-  }
-
   /// Persists non-sensitive connection profile, active [VaultUnlockPosture],
   /// monotonic `SECURITY_EPOCH`, and UI preferences on successful gateway
-  /// authentication while scrubbing any legacy OS Keychain entries (`33.1`).
+  /// authentication (`33.1`, `45.1`).
   Future<void> persistConnectionSuccess({
     required S3NomiSession session,
-    bool rememberCredentials = false,
-    bool rememberVaultKey = false,
   }) async {
     final cfg = session.getConfig();
     final activeBucket = session.currentBucket().trim().isNotEmpty
@@ -1169,41 +873,23 @@ class AppPersistenceService {
       prefKeyBucket,
       _sanitizePersistedBucket(activeBucket),
     );
-    var posture = VaultUnlockPosture.ephemeralRamOnly;
-    try {
-      posture = session.getUnlockPosture();
-    } on NoSuchMethodError {
-      // Minimal test session mocks may not implement 33.1 posture methods.
-    }
+    final posture = session.getUnlockPosture();
     await persistVaultUnlockPosture(posture);
     await persistUiPreferencesFromSession(session);
     await persistVaultEpochState();
     await updateMaxSeenSecurityEpoch();
-    await scrubLegacyKeychainSecrets();
   }
 
-  /// Locks the vault immediately (`session.lockVault()`) and scrubs legacy OS
-  /// Keychain vault entries (`33.1`).
+  /// Locks the vault immediately (`session.lockVault()`) and scrubs platform OOB web caches.
   Future<void> lockVault(S3NomiSession session) async {
     session.lockVault();
     scrubPlatformOobWebCaches();
-    await _enqueueLegacyPrefsWrite(() async {
-      await _prefs.setBool(prefKeyRememberVaultKey, false);
-    });
-    if (isLegacyKeychainScrubberSupported()) {
-      try {
-        await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
-      } catch (e) {
-        debugPrint('AppPersistenceService.lockVault scrub warning: $e');
-      }
-    }
   }
 
   /// Zeroizes all S3 credentials + vault key in memory (`session.forgetCredentials()`)
-  /// and scrubs all legacy secrets from the OS Keychain (`33.1`).
+  /// and scrubs platform OOB web caches.
   Future<void> forgetAllCredentials(S3NomiSession session) async {
     session.forgetCredentials();
     scrubPlatformOobWebCaches();
-    await scrubLegacyKeychainSecrets();
   }
 }

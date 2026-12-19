@@ -1,8 +1,6 @@
 pub mod config;
 pub mod diagnostics;
 pub mod errors;
-#[cfg(feature = "frb-ffi")]
-pub mod keychain;
 pub mod local_server;
 pub mod metrics;
 pub mod oob_recovery;
@@ -15,8 +13,6 @@ mod tests;
 pub use config::*;
 pub use diagnostics::*;
 pub use errors::*;
-#[cfg(feature = "frb-ffi")]
-pub use keychain::*;
 pub use local_server::*;
 pub use metrics::*;
 pub use oob_recovery::*;

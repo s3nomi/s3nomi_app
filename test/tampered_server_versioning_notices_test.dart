@@ -193,7 +193,6 @@ void main() {
       final prefs = InMemoryPreferencesBackend();
       final service = AppPersistenceService(
         prefs: prefs,
-        keychain: InMemoryKeychainBackend(isSupported: false),
         forceWebMode: true,
       );
 
@@ -251,7 +250,6 @@ void main() {
         final prefs = InMemoryPreferencesBackend();
         final service = AppPersistenceService(
           prefs: prefs,
-          keychain: InMemoryKeychainBackend(isSupported: false),
           forceWebMode: true,
         );
         AppPersistenceService.debugSetInstance(service);
@@ -1001,7 +999,6 @@ void main() {
       final prefs = InMemoryPreferencesBackend();
       final persistence1 = AppPersistenceService(
         prefs: prefs,
-        keychain: InMemoryKeychainBackend(isSupported: false),
         forceWebMode: true,
       );
 
@@ -1062,7 +1059,6 @@ void main() {
 
       final persistence2 = AppPersistenceService(
         prefs: prefs,
-        keychain: InMemoryKeychainBackend(isSupported: false),
         forceWebMode: true,
       );
       final coldSession = S3NomiSession(

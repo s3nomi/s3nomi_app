@@ -2314,9 +2314,10 @@ mod tests {
       expect(customFlutterSw, contains("importScripts('mini-coi.js')"));
       expect(customFlutterSw.contains('registration.unregister'), isFalse);
 
-      expect(miniCoi, contains('flutter-app-manifest'));
-      expect(miniCoi, contains('flutter-temp-cache'));
-      expect(miniCoi, contains('flutter-app-cache'));
+      expect(miniCoi.contains('LEGACY_FLUTTER_CACHES'), isFalse);
+      expect(miniCoi.contains('flutter-app-manifest'), isFalse);
+      expect(miniCoi.contains('flutter-temp-cache'), isFalse);
+      expect(miniCoi.contains('flutter-app-cache'), isFalse);
       expect(miniCoi.contains('registration.unregister'), isFalse);
       expect(miniCoi, contains("'Cross-Origin-Opener-Policy', 'same-origin'"));
       expect(
@@ -2400,24 +2401,20 @@ mod tests {
       expect(
         dCurrentScriptIdx,
         lessThan(isolatedBranchIdx),
-        reason: 'd.currentScript must be captured before entering crossOriginIsolated / getRegistration().then',
+        reason: 'd.currentScript must be captured before entering crossOriginIsolated branch',
       );
-      expect(
-        dCurrentScriptIdx,
-        lessThan(getRegIdx),
-        reason: 'd.currentScript must be captured synchronously before s.getRegistration()',
-      );
+      expect(getRegIdx, equals(-1), reason: 'legacy flutter_service_worker.js migration removed (45.4)');
       final registerCalls = RegExp(r'\bs\.register\s*\(')
           .allMatches(miniCoi)
           .length;
       final updateViaCacheNone = RegExp(r"updateViaCache\s*:\s*'none'")
           .allMatches(miniCoi)
           .length;
-      expect(registerCalls, equals(2));
+      expect(registerCalls, equals(1));
       expect(
         updateViaCacheNone,
         equals(registerCalls),
-        reason: 'Both legacy migration and fallback s.register() calls in web/mini-coi.js must pass updateViaCache: \'none\'',
+        reason: 's.register() call in web/mini-coi.js must pass updateViaCache: \'none\'',
       );
 
       // 31.4 / 36.1: Externalized COI bootstrap in web/coi_bootstrap.js waits on SW ready with generous fallback + WCAG AAA DOM diagnostic
@@ -2537,7 +2534,7 @@ mod tests {
         mainDart,
         contains('RustLib.init(externalLibrary: webExternalLib)'),
       );
-      expect(mainDart, contains('scrubLegacyKeychainSecrets'));
+      expect(mainDart, isNot(contains('scrubLegacyKeychainSecrets')));
       expect(mainDart, isNot(contains('hydrateKeychainSecretsIntoSession')));
       for (final loaderPath in const <String>[
         'lib/src/utils/csp_rust_lib_loader.dart',
@@ -3362,26 +3359,9 @@ mod tests {
           .readAsStringSync();
       expect(webTestServersSrc, contains('if (!Platform.isWindows)'));
 
-      final keychainRs = File('rust/src/api/client/keychain.rs')
-          .readAsStringSync();
-      expect(keychainRs, contains('com.s3nomi.app.Secret'));
-      expect(keychainRs, contains('com.s3nomi.app:{clean}'));
-      expect(keychainRs, contains('secret_password_clearv_sync'));
-      expect(keychainRs, contains('CredDeleteW'));
-      for (final forbiddenWriteRead in <String>[
-        'CredWriteW',
-        'CredReadW',
-        'secret_password_store',
-        'secret_password_lookup',
-      ]) {
-        expect(
-          keychainRs,
-          isNot(contains(forbiddenWriteRead)),
-          reason:
-              'rust/src/api/client/keychain.rs must be wipe-only and not contain $forbiddenWriteRead',
-        );
-      }
-      expect(keychainRs, isNot(contains('com.autonomi')));
+      expect(File('rust/src/api/client/keychain.rs').existsSync(), isFalse);
+      expect(File('lib/src/rust/api/client/keychain.dart').existsSync(), isFalse);
+      expect(File('lib/src/utils/keychain_bridge.dart').existsSync(), isFalse);
 
       final licenseMit = File('LICENSE-MIT').readAsStringSync();
       expect(licenseMit, contains('Copyright (c) 2026 S3nomi Contributors'));
@@ -3572,9 +3552,8 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(iosPbx, isNot(contains('s3nomiApp')));
       expect(macPbx, contains('PrivacyInfo.xcprivacy in Resources'));
       expect(iosPbx, contains('PrivacyInfo.xcprivacy in Resources'));
-      expect(macPbx, contains('S3nomiKeychainHandler.swift in Sources'));
-      expect(iosPbx, contains('S3nomiKeychainHandler.swift in Sources'));
-      expect(macPbx, contains('../../ios/Runner/S3nomiKeychainHandler.swift'));
+      expect(macPbx, isNot(contains('S3nomiKeychainHandler.swift')));
+      expect(iosPbx, isNot(contains('S3nomiKeychainHandler.swift')));
 
       final iosPlist = File('ios/Runner/Info.plist').readAsStringSync();
       final macPlist = File('macos/Runner/Info.plist').readAsStringSync();
@@ -3919,25 +3898,13 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       ).readAsStringSync();
       expect(webDownloadsSrc, contains('pumpStreamingDownloadToSink('));
 
-      // Verify Darwin S3nomiKeychainHandler (wipe-only legacy scrubber), Apple storage bridges, & Android ActivityResultContracts/SAF/Keystore boundaries
-      final swiftHandlerSrc = File('ios/Runner/S3nomiKeychainHandler.swift')
-          .readAsStringSync();
-      expect(swiftHandlerSrc, contains('com.s3nomi.app.keychain'));
-      expect(swiftHandlerSrc, contains('queue.async'));
-      expect(swiftHandlerSrc, contains('DispatchQueue.main.async'));
-      expect(swiftHandlerSrc, contains('SecItemDelete'));
-      for (final forbiddenSecWriteRead in <String>[
-        'SecItemAdd',
-        'SecItemUpdate',
-        'SecItemCopyMatching',
-      ]) {
-        expect(
-          swiftHandlerSrc,
-          isNot(contains(forbiddenSecWriteRead)),
-          reason:
-              'S3nomiKeychainHandler.swift must be wipe-only and not contain $forbiddenSecWriteRead',
-        );
-      }
+      // Verify Apple storage bridges & Android ActivityResultContracts/SAF boundaries (pre-33.1 keychain scrubbers removed in 45.1)
+      expect(File('ios/Runner/S3nomiKeychainHandler.swift').existsSync(), isFalse);
+      expect(
+        File('android/app/src/main/kotlin/com/s3nomi/app/AndroidKeystoreHandler.kt')
+            .existsSync(),
+        isFalse,
+      );
 
       final iosAppDelegate = File('ios/Runner/AppDelegate.swift')
           .readAsStringSync();
@@ -3957,7 +3924,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         ('ios/Runner/AppDelegate.swift', iosAppDelegate),
         ('macos/Runner/MainFlutterWindow.swift', macWindow),
       ]) {
-        expect(src, contains('S3nomiKeychainHandler'), reason: darwinRunner);
+        expect(src, isNot(contains('S3nomiKeychainHandler')), reason: darwinRunner);
         for (final secCall in <String>[
           'SecItemCopyMatching',
           'SecItemAdd',
@@ -3968,7 +3935,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
             src,
             isNot(contains(secCall)),
             reason:
-                '$darwinRunner must delegate $secCall to S3nomiKeychainHandler',
+                '$darwinRunner must not contain Security.framework keychain call $secCall',
           );
         }
       }
@@ -3989,6 +3956,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(mainActivitySrc, isNot(contains('startActivityForResult')));
       expect(mainActivitySrc, isNot(contains('onActivityResult')));
       expect(mainActivitySrc, isNot(contains('DEPRECATION')));
+      expect(mainActivitySrc, isNot(contains('AndroidKeystoreHandler')));
 
       final safHandlerSrc = File(
         'android/app/src/main/kotlin/com/s3nomi/app/SafStorageHandler.kt',
@@ -3997,16 +3965,6 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(safHandlerSrc, contains('directoryCache'));
       expect(safHandlerSrc, contains('queryDirectoryChildrenByName'));
       expect(safHandlerSrc, contains('putIfAbsent'));
-
-      final keystoreHandlerSrc = File(
-        'android/app/src/main/kotlin/com/s3nomi/app/AndroidKeystoreHandler.kt',
-      ).readAsStringSync();
-      expect(keystoreHandlerSrc, contains('package com.s3nomi.app'));
-      expect(keystoreHandlerSrc, contains('com.s3nomi.app.keystore_master_v1'));
-      expect(keystoreHandlerSrc, contains('com.s3nomi.app.keystore_blobs_v1'));
-      expect(keystoreHandlerSrc, contains('plain.fill(0)'));
-      expect(keystoreHandlerSrc, isNot(contains('Cipher.ENCRYPT_MODE')));
-      expect(keystoreHandlerSrc, isNot(contains('Cipher.DECRYPT_MODE')));
 
       // Verify headless --s3nomi-self-test runners and non-stub native test suites (41.2)
       final linuxMainSelfTestSrc = File('linux/runner/main.cc')
@@ -4056,14 +4014,13 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         final swiftTestSrc = File(runnerTestsPath).readAsStringSync();
         expect(swiftTestSrc, contains('XCTestCase'));
         expect(swiftTestSrc, contains(moduleImport));
-        expect(swiftTestSrc, contains('S3nomiKeychainHandler'));
-        expect(swiftTestSrc, contains('FakeKeychainStore'));
+        expect(swiftTestSrc, isNot(contains('S3nomiKeychainHandler')));
+        expect(swiftTestSrc, isNot(contains('FakeKeychainStore')));
         expect(swiftTestSrc, contains('resolvingSymlinksInPath'));
         expect(swiftTestSrc, contains('func test'));
         expect(swiftTestSrc, isNot(contains('func testExample()')));
       }
 
-      expect(swiftHandlerSrc, contains('protocol S3nomiKeychainStore'));
       final winCmakeSrc = File('windows/runner/CMakeLists.txt')
           .readAsStringSync();
       expect(winCmakeSrc, contains('"shell32.lib"'));
@@ -4093,12 +4050,12 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(safUnitTestSrc, contains('@Test'));
       expect(safUnitTestSrc, contains('SafStorageHandler'));
       expect(safUnitTestSrc, isNot(contains('org.mockito')));
-
-      final keystoreUnitTestSrc = File(
-        'android/app/src/test/kotlin/com/s3nomi/app/AndroidKeystoreHandlerTest.kt',
-      ).readAsStringSync();
-      expect(keystoreUnitTestSrc, contains('@Test'));
-      expect(keystoreUnitTestSrc, contains('AndroidKeystoreHandler'));
+      expect(
+        File(
+          'android/app/src/test/kotlin/com/s3nomi/app/AndroidKeystoreHandlerTest.kt',
+        ).existsSync(),
+        isFalse,
+      );
     });
 
     test('Legacy template shims, SQLite docs, removed FFI/offline-sandbox APIs, and retired client-side DRM vault artifacts are absent', () {

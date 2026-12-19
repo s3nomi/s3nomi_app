@@ -458,13 +458,10 @@ pub(crate) fn parse_raw_response_headers(raw_headers: &str) -> HeaderMap {
 /// `serde::de::IgnoredAny` without allocating `serde_json::Value` ASTs (`31.1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManifestEntry {
-    #[serde(default)]
     pub key: String,
-    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+    #[serde(deserialize_with = "deserialize_non_negative_u64")]
     pub size: u64,
-    #[serde(default)]
     pub etag: String,
-    #[serde(default)]
     pub datamap: String,
     #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
     pub batch_offset: u64,

@@ -373,7 +373,7 @@ pub struct StoredMockShare {
     pub expires_at_ms: Option<u64>,
     pub max_opens: Option<u64>,
     pub open_count: u64,
-    pub admin_disabled_legal: bool,
+    pub admin_disabled: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -539,7 +539,7 @@ impl MockS3Store {
 
     pub fn disable_share_legal(&mut self, share_id: &str, disabled: bool) -> bool {
         if let Some(share) = self.shares.get_mut(share_id) {
-            share.admin_disabled_legal = disabled;
+            share.admin_disabled = disabled;
             true
         } else {
             false
@@ -918,7 +918,7 @@ impl MockS3Store {
                             r#"{"code":"ShareLinkExpiredOrRevoked","message":"Share link not found or revoked"}"#,
                         );
                     };
-                    if share.admin_disabled_legal {
+                    if share.admin_disabled {
                         return MockHttpResponse::status(451).with_json(
                             r#"{"code":"ShareLinkDisabledLegal","message":"Share link unavailable for legal reasons"}"#,
                         );
@@ -1056,7 +1056,7 @@ impl MockS3Store {
                     expires_at_ms,
                     max_opens,
                     open_count: 0,
-                    admin_disabled_legal: false,
+                    admin_disabled: false,
                 };
                 self.shares.insert(share_id.clone(), rec);
                 let resp_json = serde_json::json!({
@@ -1100,6 +1100,7 @@ impl MockS3Store {
                             "expires_at_ms": s.expires_at_ms,
                             "max_opens": s.max_opens,
                             "open_count": s.open_count,
+                            "admin_disabled": s.admin_disabled,
                         })
                     })
                     .collect();

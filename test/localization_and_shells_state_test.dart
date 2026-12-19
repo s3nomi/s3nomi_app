@@ -588,7 +588,6 @@ void main() {
           final prefs = InMemoryPreferencesBackend();
           final persistence = AppPersistenceService(
             prefs: prefs,
-            keychain: InMemoryKeychainBackend(isSupported: false),
             forceWebMode: false,
           );
           AppPersistenceService.debugSetInstance(persistence);

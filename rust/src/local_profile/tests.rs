@@ -48,9 +48,14 @@ fn test_kit_codec_claim_conn_rotate_json_token_qr_and_validation() {
     tampered_token.push(if last == 'A' { 'B' } else { 'A' });
     assert!(ParsedRecoveryKitV1::parse_str(&tampered_token).is_err());
 
-    // Omitted "pm" defaults to "siv"; "conn" omits "vk"; "rotate" permits empty "bkt"
-    let conn_json = br#"{"v":1,"m":"conn","ep":"https://s3.s3nomi.net","tid":"alice-vault","bkt":"my-bkt","ak":"AK1","sk":"SK1"}"#;
-    let conn = ParsedRecoveryKitV1::parse_bytes(conn_json).expect("conn without pm");
+    // Omitted "pm" is rejected (45.5: pm is required, no default fallback); explicit "pm" succeeds.
+    let conn_no_pm = br#"{"v":1,"m":"conn","ep":"https://s3.s3nomi.net","tid":"alice-vault","bkt":"my-bkt","ak":"AK1","sk":"SK1"}"#;
+    assert!(
+        ParsedRecoveryKitV1::parse_bytes(conn_no_pm).is_err(),
+        "conn kit JSON without required pm field must be rejected"
+    );
+    let conn_json = br#"{"v":1,"m":"conn","ep":"https://s3.s3nomi.net","tid":"alice-vault","bkt":"my-bkt","ak":"AK1","sk":"SK1","pm":"siv"}"#;
+    let conn = ParsedRecoveryKitV1::parse_bytes(conn_json).expect("conn with explicit pm");
     assert_eq!(conn.mode, KitMode::Conn);
     assert_eq!(conn.path_mode, ProfilePathMode::Siv);
     assert!(conn.vault_key.is_none());
@@ -71,7 +76,7 @@ fn test_kit_codec_claim_conn_rotate_json_token_qr_and_validation() {
     assert!(ParsedRecoveryKitV1::parse_bytes(unknown_field).is_err());
 
     // Claim without vk or all-zero vk rejected; conn/rotate with vk rejected
-    let claim_no_vk = br#"{"v":1,"m":"claim","ep":"https://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s"}"#;
+    let claim_no_vk = br#"{"v":1,"m":"claim","ep":"https://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s","pm":"siv"}"#;
     assert_eq!(
         ParsedRecoveryKitV1::parse_bytes(claim_no_vk)
             .unwrap_err()
@@ -80,7 +85,7 @@ fn test_kit_codec_claim_conn_rotate_json_token_qr_and_validation() {
     );
     let zero_vk_b64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let claim_zero_vk = format!(
-        r#"{{"v":1,"m":"claim","ep":"https://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s","vk":"{zero_vk_b64}"}}"#
+        r#"{{"v":1,"m":"claim","ep":"https://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s","vk":"{zero_vk_b64}","pm":"siv"}}"#
     );
     assert_eq!(
         ParsedRecoveryKitV1::parse_str(&claim_zero_vk)
@@ -88,23 +93,23 @@ fn test_kit_codec_claim_conn_rotate_json_token_qr_and_validation() {
             .code,
         S3nomiErrorCode::MissingVaultKey
     );
-    let conn_with_vk = br#"{"v":1,"m":"conn","ep":"https://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s","vk":"TVqQAAMAAAAEAAAA//8AALgAAAAAAAAAQAAAAAAAAAA"}"#;
+    let conn_with_vk = br#"{"v":1,"m":"conn","ep":"https://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s","vk":"TVqQAAMAAAAEAAAA//8AALgAAAAAAAAAQAAAAAAAAAA","pm":"siv"}"#;
     assert!(ParsedRecoveryKitV1::parse_bytes(conn_with_vk).is_err());
 
     // Insecure http endpoint & SSRF IP rejected
-    let insecure = br#"{"v":1,"m":"conn","ep":"http://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s"}"#;
+    let insecure = br#"{"v":1,"m":"conn","ep":"http://s3.s3nomi.net","tid":"alice","bkt":"b","ak":"a","sk":"s","pm":"siv"}"#;
     assert_eq!(
         ParsedRecoveryKitV1::parse_bytes(insecure).unwrap_err().code,
         S3nomiErrorCode::InsecureEndpoint
     );
-    let ssrf = br#"{"v":1,"m":"conn","ep":"https://169.254.169.254","tid":"alice","bkt":"b","ak":"a","sk":"s"}"#;
+    let ssrf = br#"{"v":1,"m":"conn","ep":"https://169.254.169.254","tid":"alice","bkt":"b","ak":"a","sk":"s","pm":"siv"}"#;
     assert_eq!(
         ParsedRecoveryKitV1::parse_bytes(ssrf).unwrap_err().code,
         S3nomiErrorCode::InvalidEndpoint
     );
 
     // Control / bidi chars in ak/sk rejected
-    let bidi_ak = "{\"v\":1,\"m\":\"conn\",\"ep\":\"https://s3.s3nomi.net\",\"tid\":\"alice\",\"bkt\":\"b\",\"ak\":\"AK\u{202e}1\",\"sk\":\"SK1\"}";
+    let bidi_ak = "{\"v\":1,\"m\":\"conn\",\"ep\":\"https://s3.s3nomi.net\",\"tid\":\"alice\",\"bkt\":\"b\",\"ak\":\"AK\u{202e}1\",\"sk\":\"SK1\",\"pm\":\"siv\"}";
     assert_eq!(
         ParsedRecoveryKitV1::parse_str(bidi_ak).unwrap_err().code,
         S3nomiErrorCode::AuthFailed

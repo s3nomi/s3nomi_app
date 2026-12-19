@@ -306,7 +306,7 @@ fn classify_share_management_http_error(
     base
 }
 
-fn deserialize_u64_flexible<'de, D>(deserializer: D) -> Result<u64, D::Error>
+fn deserialize_u64_strict<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -314,14 +314,21 @@ where
     #[serde(untagged)]
     enum FlexU64 {
         Num(u64),
-        Signed(i64),
         Text(String),
     }
     match <FlexU64 as serde::Deserialize>::deserialize(deserializer)? {
         FlexU64::Num(v) => Ok(v),
-        FlexU64::Signed(v) if v >= 0 => Ok(v as u64),
-        FlexU64::Signed(_) => Ok(0),
-        FlexU64::Text(s) => Ok(s.trim().parse::<u64>().unwrap_or(0)),
+        FlexU64::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(serde::de::Error::custom(
+                    "expected non-negative integer u64",
+                ));
+            }
+            trimmed
+                .parse::<u64>()
+                .map_err(|_| serde::de::Error::custom("expected non-negative integer u64"))
+        }
     }
 }
 
@@ -332,20 +339,15 @@ struct RawShareWireItem {
     bucket: String,
     #[serde(default)]
     key: String,
-    #[serde(default, deserialize_with = "deserialize_u64_flexible")]
+    #[serde(default, deserialize_with = "deserialize_u64_strict")]
     created_at_ms: u64,
     #[serde(default)]
     expires_at_ms: Option<u64>,
     #[serde(default)]
     max_opens: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_u64_flexible")]
+    #[serde(default, deserialize_with = "deserialize_u64_strict")]
     open_count: u64,
-    #[serde(
-        default,
-        alias = "admin_disabled_legal",
-        alias = "disabled_legal",
-        alias = "is_admin_disabled"
-    )]
+    #[serde(default)]
     admin_disabled: bool,
     #[serde(default)]
     status: Option<String>,

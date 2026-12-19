@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api/client.dart';
-import 'keychain_bridge.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart';
 import 'streaming_download_pump.dart';
@@ -492,24 +491,4 @@ abstract final class AppleStorageBridge {
       await channel.invokeMethod<bool>('scrubPickerTempFiles');
     } catch (_) {}
   }
-
-  /// Legacy OS Keychain storage is permanently disabled (`33.1`); scrubs any legacy
-  /// entry for [account] and throws [UnsupportedError].
-  static Future<void> keychainWrite({
-    required String account,
-    required String value,
-  }) =>
-      const AppleKeychainChannelBridge(channel: channel)
-          .writeSecret(account: account, value: value);
-
-  /// Legacy OS Keychain reads are disabled (`33.1`); scrubs any legacy entry for
-  /// [account] and always returns `null`.
-  static Future<String?> keychainRead({required String account}) =>
-      const AppleKeychainChannelBridge(channel: channel)
-          .readSecret(account: account);
-
-  /// Deletes any legacy secret entry from Apple `Security.framework` Keychain.
-  static Future<bool> keychainDelete({required String account}) =>
-      const AppleKeychainChannelBridge(channel: channel)
-          .deleteSecret(account: account);
 }

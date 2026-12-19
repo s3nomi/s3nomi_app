@@ -128,12 +128,6 @@ Future<void> main() async {
   }
 
   runApp(S3nomiApp(session: session));
-
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (!session.isDisposed) {
-      unawaited(AppPersistenceService.instance.scrubLegacyKeychainSecrets());
-    }
-  });
 }
 
 class S3nomiApp extends StatefulWidget {

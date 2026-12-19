@@ -288,9 +288,9 @@ flutter test -d linux integration_test/live_driver_walkthrough_test.dart
 - **Cause:** `s3nomi_app` enforces decoupled `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` imports ([`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)) and centralized `AppKeys` constants ([`test/widget_keys_hygiene_test.dart`](test/widget_keys_hygiene_test.dart)).
 - **Remedy:** Replace framework Material/Cupertino imports with `package:material_ui` / `package:cupertino_ui` and move widget keys into [`lib/src/constants/widget_keys.dart`](lib/src/constants/widget_keys.dart).
 
-### 5. Linux Pure-Wayland Startup & Keyring Hydration (`31.11`)
+### 5. Linux Pure-Wayland Startup (`31.11`)
 - **Pure-Wayland Sessions:** [`linux/runner/main.cc`](linux/runner/main.cc) honors any explicit non-empty `GDK_BACKEND` override without restricting `gdk_set_allowed_backends()`. When unset, it prefers `"x11,wayland"` if `DISPLAY` is non-empty (avoiding Mesa/XWayland EGL stalls) and falls back cleanly to `"wayland"` on pure-Wayland systems without XWayland.
-- **Locked/Stalled Keyring (`libsecret`):** [`lib/main.dart`](lib/main.dart) restores non-sensitive `SharedPreferences` pre-`runApp()` via `restorePreferencesIntoSession` and hydrates OS Keychain secrets post-first-frame (`addPostFrameCallback` -> `hydrateKeychainSecretsIntoSession`), bounded on Linux by a `4s` `GCancellable` D-Bus watchdog in [`rust/src/api/client/keychain.rs`](rust/src/api/client/keychain.rs) so a locked or unresponsive keyring never blocks startup.
+- **No OS Keychain Storage (`45.1`):** [`lib/main.dart`](lib/main.dart) restores only non-sensitive `SharedPreferences` pre-`runApp()` via `restorePreferencesIntoSession`. The pre-`33.1` wipe-only OS Keychain / Keystore scrubber stack has been removed.
 
 ### 6. Enterprise Proxies & Private OS CA Roots (`31.9`)
 - **Loopback Proxy Bypass:** `S3HttpClient` ([`rust/src/s3_client.rs`](rust/src/s3_client.rs)) configures `reqwest::Proxy::custom(resolve_proxy_for_url)` to unconditionally bypass `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` for loopback targets (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`, `localhost`, `*.localhost`) while honoring `NO_PROXY` for remote endpoints, and initializes the shared client fallibly via `OnceLock<Result<ReqwestClient, String>>` (`Policy::none()` always enforced).

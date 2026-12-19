@@ -1471,13 +1471,10 @@ class _ConnectionViewState extends State<ConnectionView> {
           lowEntropyPinWarningActive: _auth.lowEntropyPinWarningActive,
           webSealedProfileConsent: _auth.webSealedProfileConsent,
           hasSavedSealedProfile: _auth.hasSavedSealedProfile,
-          rememberCredentials: _auth.rememberCredentials,
-          rememberVaultKey: _auth.rememberVaultKey,
           isBusy: _auth.isBusy,
           hasPassphraseTextListenable: _auth.hasPassphraseTextListenable,
           hasCredentialTextListenable: _auth.hasCredentialTextListenable,
           canSaveSealedProfileListenable: _auth.canSaveSealedProfileListenable,
-          isHydratingKeychainListenable: _auth.isHydratingKeychainListenable,
           onUnlockPostureChanged: _auth.setUnlockPosture,
           onAllowLowEntropyTabletPinChanged: _auth.setAllowLowEntropyTabletPin,
           onWebSealedProfileConsentChanged: (consented) =>
@@ -1504,8 +1501,6 @@ class _ConnectionViewState extends State<ConnectionView> {
             resolveL10n: () => context.l10n,
             announce: _announceIfMounted,
           ),
-          onRememberCredentialsChanged: _auth.setRememberCredentials,
-          onRememberVaultKeyChanged: _auth.setRememberVaultKey,
           onLockVault: () =>
               _auth.lockVault(context, onVaultLocked: widget.onVaultLocked),
           onForgetCredentials: () => _auth.forgetCredentials(

@@ -119,8 +119,6 @@ cleanup_existing_dir() {
 }
 
 RUN_DIR="/tmp/s3nomi_srv_${PORT}"
-LEGACY_RUN_DIR="/tmp/s3nomi_test_${PORT}"
-cleanup_existing_dir "$LEGACY_RUN_DIR"
 cleanup_existing_dir "$RUN_DIR"
 
 mkdir -p "$RUN_DIR/spool"

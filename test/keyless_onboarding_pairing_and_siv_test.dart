@@ -192,8 +192,13 @@ class _LoopbackPairingRelayServer {
         return;
       }
       final parsed = jsonDecode(bodyStr) as Map<String, dynamic>;
+      if (parsed.containsKey('consume_token')) {
+        await _sendJson(req.response, HttpStatus.badRequest, <String, Object?>{
+          'error': 'consume_token must not be in request body',
+        });
+        return;
+      }
       final slotId = (parsed['slot_id'] as String? ?? '').toUpperCase();
-      final tok = parsed['consume_token'] as String? ?? '';
       final authHeader = req.headers.value('authorization') ?? '';
       final rec = _slots[slotId];
       if (rec == null || rec.consumed) {
@@ -202,8 +207,7 @@ class _LoopbackPairingRelayServer {
         });
         return;
       }
-      if (rec.consumeToken != tok ||
-          authHeader != 'Bearer ${rec.consumeToken}') {
+      if (authHeader != 'Bearer ${rec.consumeToken}') {
         await _sendJson(req.response, HttpStatus.forbidden, <String, Object?>{
           'error': 'invalid consume token',
         });
@@ -971,6 +975,7 @@ void main() {
           'bkt': '',
           'ak': rotatedAk,
           'sk': rotatedSk,
+          'pm': 'siv',
         });
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
         await tester.tap(find.byKey(AppKeys.connectionTabSignIn));

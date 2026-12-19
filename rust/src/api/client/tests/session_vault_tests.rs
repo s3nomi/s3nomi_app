@@ -3782,7 +3782,8 @@ fn test_38_1_cross_device_same_size_overwrite_and_delete_bucket_clears_epoch() {
         .expect("recreated bucket epoch verify ok");
 
     // Plain-text HTTP 501 / 405 on `.s3nomi-vault-epoch.v3` PUT when `local_clock == 0`
-    // degrades gracefully (`Ok(0)`) instead of aborting initial uploads on custom/legacy servers.
+    // Anti-rollback epoch CAS fails closed on HTTP 501/405 plain-text errors instead of
+    // silently skipping `.s3nomi-vault-epoch.v3` via substring matching (`45.5`).
     for status_code in [501u16, 405u16] {
         let legacy_bucket = format!("legacy-bkt-{status_code}");
         let legacy_srv = TestS3Server::with_hook(move |req, _st| {
@@ -3811,9 +3812,10 @@ fn test_38_1_cross_device_same_size_overwrite_and_delete_bucket_clears_epoch() {
         legacy_sess
             .verify_and_connect()
             .expect("legacy verify_and_connect");
-        legacy_sess
+        let err = legacy_sess
             .upload_object("legacy/ok.bin".to_string(), b"legacy-payload".to_vec())
-            .expect("upload on plain-text 501/405 legacy server must succeed when clock == 0");
+            .expect_err("501/405 epoch CAS error must fail closed (45.5)");
+        assert_eq!(err.code, crate::errors::S3nomiErrorCode::Internal);
         assert_eq!(
             persisted_bucket_vault_epoch_clock(&legacy_srv.endpoint(), tenant, &legacy_bucket),
             0

@@ -1703,6 +1703,8 @@ fn test_manifest_entry_deserializes_negative_i64_and_null_and_u64_fields() {
         {
             "key": "null_and_string_numbers.bin",
             "size": null,
+            "etag": "etag-null",
+            "datamap": "",
             "batch_offset": "-5",
             "file_length": "2048"
         }
@@ -4563,7 +4565,7 @@ fn test_manifest_cursor_pagination_prefix_filter_retry_isolation_and_cycle_guard
     // 3. Cycle & missing-cursor guards fail closed
     let missing_cursor_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
         .with_header("x-s3nomi-has-more", "true")
-        .with_json(r#"[{"key":"a.bin","size":4,"datamap":"dm"}]"#)]);
+        .with_json(r#"[{"key":"a.bin","size":4,"etag":"e1","datamap":"dm"}]"#)]);
     let missing_client = S3HttpClient::new(missing_cursor_srv.endpoint(), "ak".into(), "sk".into());
     let missing_err = missing_client
         .get_bucket_manifest("b1")
@@ -4575,11 +4577,11 @@ fn test_manifest_cursor_pagination_prefix_filter_retry_isolation_and_cycle_guard
         MockHttpResponse::status(200)
             .with_header("x-s3nomi-has-more", "true")
             .with_header("x-s3nomi-next-cursor", "sn1:1")
-            .with_json(r#"[{"key":"a.bin","size":4,"datamap":"dm"}]"#),
+            .with_json(r#"[{"key":"a.bin","size":4,"etag":"e1","datamap":"dm"}]"#),
         MockHttpResponse::status(200)
             .with_header("x-s3nomi-has-more", "true")
             .with_header("x-s3nomi-next-cursor", "sn1:1")
-            .with_json(r#"[{"key":"b.bin","size":4,"datamap":"dm"}]"#),
+            .with_json(r#"[{"key":"b.bin","size":4,"etag":"e2","datamap":"dm"}]"#),
     ]);
     let dup_client = S3HttpClient::new(dup_cursor_srv.endpoint(), "ak".into(), "sk".into());
     let dup_err = dup_client
@@ -4634,28 +4636,49 @@ fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed
     assert_eq!(collected[0].etag, "etag-0");
     assert_eq!(collected[4].key, "file_4.bin");
 
-    // 2. Legacy JSON-array `[...]` fallback when endpoint ignores `?format=ndjson`
+    // 2. JSON-array `[...]` responses are rejected in strict NDJSON mode (45.3).
     let array_fallback_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
         .with_json(
             r#"  [{"key":"legacy.bin","size":99,"etag":"\"e1\"","datamap":"dm-leg","datamap_json":{"chunks":[1,2,3]},"batch_offset":128,"file_length":99}]"#,
         )]);
     let fb_client = S3HttpClient::new(array_fallback_srv.endpoint(), "ak".into(), "sk".into());
-    let fb_entries = fb_client
+    let array_err = fb_client
         .fold_bucket_manifest_ndjson(
             "b1",
             &ManifestQueryOptions::default(),
             Vec::new,
             |acc, entry| acc.push(entry),
         )
-        .expect("JSON array fallback in fold_bucket_manifest_ndjson must succeed");
-    assert_eq!(fb_entries.len(), 1);
-    assert_eq!(fb_entries[0].key, "legacy.bin");
-    assert_eq!(fb_entries[0].batch_offset, 128);
+        .expect_err("JSON array response must be rejected by fold_bucket_manifest_ndjson");
+    assert!(
+        array_err.message.contains("NDJSON"),
+        "unexpected error: {}",
+        array_err.message
+    );
+
+    // 2b. NDJSON record missing mandatory `etag` fails closed (45.5).
+    let missing_etag_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_header("Content-Type", "application/x-ndjson")
+        .with_body(r#"{"key":"no-etag.bin","size":10,"datamap":"dm-1"}"#)]);
+    let me_client = S3HttpClient::new(missing_etag_srv.endpoint(), "ak".into(), "sk".into());
+    let me_err = me_client
+        .fold_bucket_manifest_ndjson(
+            "b1",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect_err("NDJSON record missing mandatory etag must fail");
+    assert!(
+        me_err.message.contains("etag"),
+        "unexpected error: {}",
+        me_err.message
+    );
 
     // 3. Trailing `s3nomi:stream-error` fails closed (`status: 403` -> AuthFailed without retry;
     //    `status: 500` -> StreamInterrupted after retry exhaustion)
     let auth_err_body = concat!(
-        r#"{"key":"partial.bin","size":10,"datamap":"dm-1"}"#,
+        r#"{"key":"partial.bin","size":10,"etag":"e1","datamap":"dm-1"}"#,
         "\n",
         r#"{"type":"s3nomi:stream-error","status":403,"message":"Token expired mid-stream"}"#,
         "\n"
@@ -4691,7 +4714,7 @@ fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed
     // 4. Explicit `s3nomi:item-error` mid-stream NDJSON error record (`status: 429` -> RateLimited;
     //    `status: 500` -> StreamInterrupted)
     let item_err_429_body = concat!(
-        r#"{"key":"first.bin","size":10,"datamap":"dm-1"}"#,
+        r#"{"key":"first.bin","size":10,"etag":"e1","datamap":"dm-1"}"#,
         "\n",
         r#"{"type":"s3nomi:item-error","status":429,"message":"Per-tenant rate limit exceeded"}"#,
         "\n"
@@ -4721,19 +4744,19 @@ fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed
             .with_header("x-s3nomi-next-cursor", "sn1:4")
             .with_json(
                 r#"[
-                    {"key":".s3nomi-vault-canary.v3","size":64,"datamap":"dm-canary","is_latest":true},
-                    {"key":"a_spooled.bin","size":10,"datamap":"spooled","is_latest":true},
-                    {"key":"b_empty.bin","size":10,"datamap":"","is_latest":true},
-                    {"key":"dup.bin","size":100,"datamap":"dm-dup-v1"}
+                    {"key":".s3nomi-vault-canary.v3","size":64,"etag":"ec","datamap":"dm-canary","is_latest":true},
+                    {"key":"a_spooled.bin","size":10,"etag":"ea","datamap":"spooled","is_latest":true},
+                    {"key":"b_empty.bin","size":10,"etag":"eb","datamap":"","is_latest":true},
+                    {"key":"dup.bin","size":100,"etag":"ed1","datamap":"dm-dup-v1"}
                 ]"#,
             ),
         MockHttpResponse::status(200)
             .with_header("x-s3nomi-has-more", "false")
             .with_json(
                 r#"[
-                    {"key":"dup.bin","size":100,"datamap":"dm-dup-v2","is_latest":true},
-                    {"key":"second_committed.bin","size":200,"datamap":"dm-second","is_latest":true},
-                    {"key":"third_committed.bin","size":300,"datamap":"dm-third","is_latest":true}
+                    {"key":"dup.bin","size":100,"etag":"ed2","datamap":"dm-dup-v2","is_latest":true},
+                    {"key":"second_committed.bin","size":200,"etag":"es","datamap":"dm-second","is_latest":true},
+                    {"key":"third_committed.bin","size":300,"etag":"et","datamap":"dm-third","is_latest":true}
                 ]"#,
             ),
     ]);
@@ -5454,6 +5477,22 @@ fn test_38_2_mock_versioning_notices_clearing_clamping_and_strict_mode_headers()
     };
     use std::sync::Arc;
 
+    // 45.3: AccountNoticeItem requires canonical mandatory fields and ignores removed aliases.
+    assert!(
+        serde_json::from_str::<AccountNoticeItem>(r#"{"id":"n1","created_at_ms":1,"kind":"k"}"#)
+            .is_err()
+    );
+    assert!(serde_json::from_str::<AccountNoticeItem>(r#"{"notice_id":"n1","kind":"k"}"#).is_err());
+    assert!(
+        serde_json::from_str::<AccountNoticeItem>(r#"{"notice_id":"n1","created_at_ms":1}"#)
+            .is_err()
+    );
+    let notice_with_legacy_reason: AccountNoticeItem = serde_json::from_str(
+        r#"{"notice_id":"n1","created_at_ms":1,"kind":"dmca","reason":"old","message":"msg"}"#,
+    )
+    .expect("valid canonical fields");
+    assert_eq!(notice_with_legacy_reason.reason_code, None);
+
     let mut store = MockS3Store::default();
     store.buckets.insert("ver-bkt".to_string());
     store.objects.insert(
@@ -5779,4 +5818,135 @@ fn test_38_2_data_plane_lapsed_natural_expiry_403_and_error_redaction() {
     );
     assert!(!redacted_lapsed.message.contains("secret-tok-123456"));
     assert!(!redacted_lapsed.message.contains("deadbeef1234567890"));
+}
+
+#[test]
+fn test_ndjson_optional_size_rejects_negative_float_bool_empty_plus_and_accepts_u64_max_and_null() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    #[derive(Debug, serde::Deserialize)]
+    struct Wrapper {
+        #[serde(
+            default,
+            deserialize_with = "super::control_plane::deserialize_optional_non_negative_u64_for_test"
+        )]
+        size: Option<u64>,
+    }
+
+    let missing: Wrapper = serde_json::from_str("{}").expect("missing field -> None");
+    assert_eq!(missing.size, None);
+    let null_val: Wrapper = serde_json::from_str(r#"{"size":null}"#).expect("null -> None");
+    assert_eq!(null_val.size, None);
+    let zero: Wrapper = serde_json::from_str(r#"{"size":0}"#).expect("0 -> Some(0)");
+    assert_eq!(zero.size, Some(0));
+    let max_val: Wrapper =
+        serde_json::from_str(&format!(r#"{{"size":{}}}"#, u64::MAX)).expect("u64::MAX");
+    assert_eq!(max_val.size, Some(u64::MAX));
+    let max_str: Wrapper =
+        serde_json::from_str(&format!(r#"{{"size":"{}"}}"#, u64::MAX)).expect("u64::MAX str");
+    assert_eq!(max_str.size, Some(u64::MAX));
+
+    for bad in [
+        r#"{"size":-1}"#,
+        r#"{"size":1.5}"#,
+        r#"{"size":true}"#,
+        r#"{"size":""}"#,
+        r#"{"size":"   "}"#,
+        r#"{"size":"+5"}"#,
+        r#"{"size":"-1"}"#,
+        r#"{"size":"abc"}"#,
+        r#"{"size":"18446744073709551616"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Wrapper>(bad).is_err(),
+            "expected invalid optional size payload {bad} to fail closed"
+        );
+    }
+
+    // End-to-end NDJSON manifest stream: negative size rejected, u64::MAX accepted.
+    let neg_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_header("Content-Type", "application/x-ndjson")
+        .with_body(r#"{"key":"neg.bin","size":-1,"etag":"e1","datamap":"dm-1"}"#)]);
+    let neg_client = S3HttpClient::new(neg_srv.endpoint(), "ak".into(), "sk".into());
+    assert!(neg_client
+        .fold_bucket_manifest_ndjson(
+            "b1",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .is_err());
+
+    let max_body = format!(
+        r#"{{"key":"max.bin","size":{},"etag":"e1","datamap":"dm-1"}}"#,
+        u64::MAX
+    );
+    let max_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_header("Content-Type", "application/x-ndjson")
+        .with_body(max_body)]);
+    let max_client = S3HttpClient::new(max_srv.endpoint(), "ak".into(), "sk".into());
+    let entries = max_client
+        .fold_bucket_manifest_ndjson(
+            "b1",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect("u64::MAX NDJSON record should succeed");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].size, u64::MAX);
+
+    // Export streaming: missing each mandatory field fails closed, and stream-error still classifies.
+    for (label, body) in [
+        (
+            "key",
+            r#"{"size":10,"etag":"e1","datamap":"dm-1"}"#.to_string(),
+        ),
+        (
+            "size",
+            r#"{"key":"a.bin","etag":"e1","datamap":"dm-1"}"#.to_string(),
+        ),
+        (
+            "size-null",
+            r#"{"key":"a.bin","size":null,"etag":"e1","datamap":"dm-1"}"#.to_string(),
+        ),
+        (
+            "etag",
+            r#"{"key":"a.bin","size":10,"datamap":"dm-1"}"#.to_string(),
+        ),
+        (
+            "datamap",
+            r#"{"key":"a.bin","size":10,"etag":"e1"}"#.to_string(),
+        ),
+    ] {
+        let srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+            .with_header("Content-Type", "application/x-ndjson")
+            .with_body(body)]);
+        let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+        let err = client
+            .stream_bucket_manifest_pages_for_export(
+                "b1",
+                &ManifestQueryOptions::default(),
+                true,
+                |_| Ok(()),
+            )
+            .expect_err(&format!("export NDJSON missing {label} must fail closed"));
+        assert_eq!(err.code, S3nomiErrorCode::Internal, "case {label}");
+    }
+
+    let err_marker_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
+        .with_header("Content-Type", "application/x-ndjson")
+        .with_body(r#"{"type":"s3nomi:stream-error","status":403,"message":"denied"}"#)]);
+    let err_marker_client =
+        S3HttpClient::new(err_marker_srv.endpoint(), "ak".into(), "sk".into());
+    let marker_err = err_marker_client
+        .stream_bucket_manifest_pages_for_export(
+            "b1",
+            &ManifestQueryOptions::default(),
+            true,
+            |_| Ok(()),
+        )
+        .expect_err("stream-error marker must still fail with AuthFailed");
+    assert_eq!(marker_err.code, S3nomiErrorCode::AuthFailed);
 }

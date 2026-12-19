@@ -267,11 +267,9 @@ void main() {
         final semanticsHandle = tester.ensureSemantics();
 
         final prefs = InMemoryPreferencesBackend();
-        final keychain = InMemoryKeychainBackend(isSupported: true);
         final service = AppPersistenceService(
           prefs: prefs,
-          keychain: keychain,
-          forceWebMode: false,
+            forceWebMode: false,
         );
         AppPersistenceService.debugSetInstance(service);
 
@@ -756,11 +754,9 @@ void main() {
         );
 
         final prefs = InMemoryPreferencesBackend();
-        final keychain = InMemoryKeychainBackend(isSupported: true);
         final service = AppPersistenceService(
           prefs: prefs,
-          keychain: keychain,
-          forceWebMode: false,
+            forceWebMode: false,
         );
         AppPersistenceService.debugSetInstance(service);
 

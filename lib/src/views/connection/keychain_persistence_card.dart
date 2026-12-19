@@ -10,7 +10,6 @@ import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
-import '../../utils/app_persistence.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import 'vault_posture_panels.dart';
 
@@ -35,13 +34,10 @@ class KeychainPersistenceCard extends StatelessWidget {
   final bool lowEntropyPinWarningActive;
   final bool webSealedProfileConsent;
   final bool hasSavedSealedProfile;
-  final bool rememberCredentials;
-  final bool rememberVaultKey;
   final bool isBusy;
   final ValueListenable<bool> hasPassphraseTextListenable;
   final ValueListenable<bool> hasCredentialTextListenable;
   final ValueListenable<bool> canSaveSealedProfileListenable;
-  final ValueListenable<bool>? isHydratingKeychainListenable;
   final ValueChanged<VaultUnlockPosture> onUnlockPostureChanged;
   final ValueChanged<bool> onAllowLowEntropyTabletPinChanged;
   final ValueChanged<bool> onWebSealedProfileConsentChanged;
@@ -56,8 +52,6 @@ class KeychainPersistenceCard extends StatelessWidget {
   final void Function(String message)? onPostureLocalError;
   final VoidCallback? onJumpToImportKit;
   final VoidCallback? onJumpToRecovery;
-  final ValueChanged<bool> onRememberCredentialsChanged;
-  final ValueChanged<bool> onRememberVaultKeyChanged;
   final VoidCallback onLockVault;
   final VoidCallback onForgetCredentials;
 
@@ -69,13 +63,10 @@ class KeychainPersistenceCard extends StatelessWidget {
     required this.lowEntropyPinWarningActive,
     required this.webSealedProfileConsent,
     required this.hasSavedSealedProfile,
-    this.rememberCredentials = false,
-    this.rememberVaultKey = false,
     required this.isBusy,
     required this.hasPassphraseTextListenable,
     required this.hasCredentialTextListenable,
     required this.canSaveSealedProfileListenable,
-    this.isHydratingKeychainListenable,
     required this.onUnlockPostureChanged,
     required this.onAllowLowEntropyTabletPinChanged,
     required this.onWebSealedProfileConsentChanged,
@@ -89,8 +80,6 @@ class KeychainPersistenceCard extends StatelessWidget {
     this.onPostureLocalError,
     this.onJumpToImportKit,
     this.onJumpToRecovery,
-    required this.onRememberCredentialsChanged,
-    required this.onRememberVaultKeyChanged,
     required this.onLockVault,
     required this.onForgetCredentials,
   });
@@ -260,8 +249,6 @@ class KeychainPersistenceCard extends StatelessWidget {
     final style = context.adaptiveStyleFor(session: session);
     final useFluent =
         style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
-    final keychainSupported = AppPersistenceService.instance
-        .isOsKeychainSupported();
     final headerIcon = style.isCupertino
         ? cupertino.CupertinoIcons.lock_shield
         : (useFluent ? fluent.FluentIcons.permissions : Icons.vpn_key_outlined);
@@ -310,126 +297,33 @@ class KeychainPersistenceCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          if (isHydratingKeychainListenable != null)
-            ValueListenableBuilder<bool>(
-              valueListenable: isHydratingKeychainListenable!,
-              builder: (hydratingCtx, isHydrating, _) {
-                if (!isHydrating) return const SizedBox.shrink();
-                final isDark =
-                    Theme.of(hydratingCtx).brightness == Brightness.dark;
-                final fg = isDark
-                    ? Colors.lightBlue.shade100
-                    : const Color(0xFF1E3A8A);
-                final bg = Colors.blue.withAlpha(isDark ? 30 : 20);
-                final Widget spinner;
-                if (style.isCupertino) {
-                  spinner = const cupertino.CupertinoActivityIndicator();
-                } else if (useFluent) {
-                  spinner = const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: fluent.ProgressRing(strokeWidth: 2),
-                  );
-                } else {
-                  spinner = SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: fg),
-                  );
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Semantics(
-                    liveRegion: true,
-                    attributedLabel: AppAccessibility.attributed(
-                      hydratingCtx,
-                      l10n.keychainHydratingBannerLabel,
-                    ),
-                    child: Container(
-                      key: AppKeys.bannerKeychainHydrating,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: bg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: fg),
-                      ),
-                      child: Row(
-                        children: [
-                          spinner,
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              l10n.keychainHydratingBannerLabel,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: fg,
-                                fontFamily: style.fontFamily,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+          Container(
+            key: AppKeys.noticeKeychainUnavailable,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: noticeBg,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(infoIcon, size: 18, color: noticeFg),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    kIsWeb
+                        ? l10n.webKeychainUnavailableNotice
+                        : l10n.desktopKeychainUnavailableNotice,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: noticeFg,
+                      fontFamily: style.fontFamily,
                     ),
                   ),
-                );
-              },
+                ),
+              ],
             ),
-          if (keychainSupported) ...[
-            buildAdaptivePostureSwitchRow(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              switchKey: AppKeys.switchRememberCredentials,
-              title: l10n.rememberCredentialsTitle,
-              subtitle: l10n.rememberCredentialsSubtitle,
-              value: rememberCredentials,
-              onChanged: isBusy ? null : onRememberCredentialsChanged,
-            ),
-            buildAdaptivePostureSwitchRow(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              switchKey: AppKeys.switchRememberVaultKey,
-              title: l10n.rememberVaultKeyTitle,
-              subtitle: l10n.rememberVaultKeySubtitle,
-              value: rememberVaultKey,
-              onChanged: (!rememberCredentials || isBusy)
-                  ? null
-                  : onRememberVaultKeyChanged,
-            ),
-          ] else ...[
-            Container(
-              key: AppKeys.noticeKeychainUnavailable,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: noticeBg,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(infoIcon, size: 18, color: noticeFg),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      kIsWeb
-                          ? l10n.webKeychainUnavailableNotice
-                          : l10n.desktopKeychainUnavailableNotice,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: noticeFg,
-                        fontFamily: style.fontFamily,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+          ),
           const SizedBox(height: 12),
           _buildPostureOption(
             context: context,

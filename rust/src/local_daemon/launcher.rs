@@ -42,7 +42,6 @@ pub struct ValidatedLaunchRequest {
     pub tenant: String,
     pub bucket: String,
     pub srv_dir: PathBuf,
-    pub legacy_test_dir: PathBuf,
     pub run_dir: String,
     pub spool_dir: PathBuf,
     pub db_path: PathBuf,
@@ -117,13 +116,9 @@ pub fn validate_launch_request(
 
     let endpoint = format!("http://127.0.0.1:{port}");
     let srv_dir = env.temp_dir.join(format!("s3nomi_srv_{port}"));
-    let legacy_test_dir = env.temp_dir.join(format!("s3nomi_test_{port}"));
 
     if let Ok(meta) = std::fs::symlink_metadata(&srv_dir) {
         verify_secure_server_dir_meta(&srv_dir, &meta)?;
-    }
-    if let Ok(meta) = std::fs::symlink_metadata(&legacy_test_dir) {
-        verify_secure_server_dir_meta(&legacy_test_dir, &meta)?;
     }
 
     let run_dir = srv_dir.to_string_lossy().to_string();
@@ -139,7 +134,6 @@ pub fn validate_launch_request(
         tenant: tenant_clean,
         bucket: bucket_clean,
         srv_dir,
-        legacy_test_dir,
         run_dir,
         spool_dir,
         db_path,
@@ -150,7 +144,7 @@ pub fn validate_launch_request(
 }
 
 /// Checks whether a compatible `s3nomi` daemon is already serving `req.port` with matching
-/// tenant and bucket credentials (`s3nomi_srv_{port}` or `s3nomi_test_{port}`).
+/// tenant and bucket credentials in `s3nomi_srv_{port}`.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub fn try_reuse_running_gateway(
     req: &ValidatedLaunchRequest,
@@ -159,80 +153,47 @@ pub fn try_reuse_running_gateway(
     use super::credentials_env::parse_credentials_env_file_zeroizing;
     use super::discovery::is_local_s3nomi_running_with_env;
     use super::process_tree::read_secure_server_file_to_string;
-    #[cfg(unix)]
-    use super::process_tree::{is_pid_alive, pid_uses_run_dir};
     use crate::s3_utils::{DEFAULT_LOCAL_SERVER_BUCKET, DEFAULT_LOCAL_SERVER_TENANT};
 
     if !is_local_s3nomi_running_with_env(req.port, env) {
         return Ok(None);
     }
 
-    let candidate_dirs = [&req.srv_dir, &req.legacy_test_dir];
     let mut access_key = Zeroizing::new(String::new());
     let mut secret_key = Zeroizing::new(String::new());
-    let mut active_dir = &req.srv_dir;
     let mut can_reuse = false;
-    let mut active_pid_verified = false;
     let mut saw_any_valid_creds = false;
 
-    for cand_dir in candidate_dirs {
-        let cand_env = cand_dir.join("credentials.env");
-        if let Some(mut parsed) = parse_credentials_env_file_zeroizing(&cand_env) {
-            let has_valid_creds = !parsed.access_key.is_empty() && !parsed.secret_key.is_empty();
-            if has_valid_creds {
-                saw_any_valid_creds = true;
-            }
-            let effective_env_tenant = if parsed.tenant.is_empty() {
-                DEFAULT_LOCAL_SERVER_TENANT
-            } else {
-                parsed.tenant.as_str()
-            };
-            let effective_env_bucket = if parsed.bucket.is_empty() {
-                DEFAULT_LOCAL_SERVER_BUCKET
-            } else {
-                parsed.bucket.as_str()
-            };
-            let matches_target = has_valid_creds
-                && effective_env_tenant == req.tenant
-                && effective_env_bucket == req.bucket;
-            if matches_target {
-                let cand_pid: u32 = read_secure_server_file_to_string(&cand_dir.join("server.pid"))
-                    .ok()
-                    .and_then(|s| s.trim().parse().ok())
-                    .unwrap_or(0);
-                #[cfg(unix)]
-                let pid_verified = cand_pid > 0
-                    && is_pid_alive(cand_pid)
-                    && pid_uses_run_dir(cand_pid, &cand_dir.to_string_lossy());
-                #[cfg(not(unix))]
-                let pid_verified = cand_pid > 0;
-
-                if !can_reuse || (pid_verified && !active_pid_verified) {
-                    access_key.zeroize();
-                    secret_key.zeroize();
-                    *access_key = std::mem::take(&mut *parsed.access_key);
-                    *secret_key = std::mem::take(&mut *parsed.secret_key);
-                    active_dir = cand_dir;
-                    can_reuse = true;
-                    active_pid_verified = pid_verified;
-                    if pid_verified {
-                        break;
-                    }
-                    continue;
-                }
-            }
+    let cand_env = req.srv_dir.join("credentials.env");
+    if let Some(mut parsed) = parse_credentials_env_file_zeroizing(&cand_env) {
+        let has_valid_creds = !parsed.access_key.is_empty() && !parsed.secret_key.is_empty();
+        if has_valid_creds {
+            saw_any_valid_creds = true;
+        }
+        let effective_env_tenant = if parsed.tenant.is_empty() {
+            DEFAULT_LOCAL_SERVER_TENANT
+        } else {
+            parsed.tenant.as_str()
+        };
+        let effective_env_bucket = if parsed.bucket.is_empty() {
+            DEFAULT_LOCAL_SERVER_BUCKET
+        } else {
+            parsed.bucket.as_str()
+        };
+        let matches_target = has_valid_creds
+            && effective_env_tenant == req.tenant
+            && effective_env_bucket == req.bucket;
+        if matches_target {
+            *access_key = std::mem::take(&mut *parsed.access_key);
+            *secret_key = std::mem::take(&mut *parsed.secret_key);
+            can_reuse = true;
         }
     }
 
-    let has_fjall_db = req.srv_dir.join("s3nomi.db").join("version").exists()
-        || req
-            .legacy_test_dir
-            .join("s3nomi.db")
-            .join("version")
-            .exists();
+    let has_fjall_db = req.srv_dir.join("s3nomi.db").join("version").exists();
 
     if can_reuse {
-        let pid: u32 = read_secure_server_file_to_string(&active_dir.join("server.pid"))
+        let pid: u32 = read_secure_server_file_to_string(&req.pid_path)
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
@@ -277,13 +238,6 @@ pub fn prepare_sandbox_dirs(
     #[cfg(unix)]
     {
         terminate_existing_server_for_dir(&req.run_dir, &req.pid_path.to_string_lossy());
-        if req.legacy_test_dir.exists() {
-            let legacy_pid = req.legacy_test_dir.join("server.pid");
-            terminate_existing_server_for_dir(
-                &req.legacy_test_dir.to_string_lossy(),
-                &legacy_pid.to_string_lossy(),
-            );
-        }
     }
 
     let bind_probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], req.port));

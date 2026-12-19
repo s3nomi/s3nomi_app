@@ -513,27 +513,23 @@ pub fn stop_local_server_preserving_data_with_env(
             }
         }
         if port > 0 {
-            for prefix in ["s3nomi_srv_", "s3nomi_test_"] {
-                let run_path = env.temp_dir.join(format!("{prefix}{port}"));
-                let Ok(meta) = std::fs::symlink_metadata(&run_path) else {
-                    continue;
-                };
-                if verify_secure_server_dir_meta(&run_path, &meta).is_err() {
-                    continue;
-                }
-                let pid_path = run_path.join("server.pid");
-                #[cfg(unix)]
-                {
-                    if terminate_existing_server_for_dir(
-                        &run_path.to_string_lossy(),
-                        &pid_path.to_string_lossy(),
-                    ) {
-                        did_stop = true;
+            let run_path = env.temp_dir.join(format!("s3nomi_srv_{port}"));
+            if let Ok(meta) = std::fs::symlink_metadata(&run_path) {
+                if verify_secure_server_dir_meta(&run_path, &meta).is_ok() {
+                    let pid_path = run_path.join("server.pid");
+                    #[cfg(unix)]
+                    {
+                        if terminate_existing_server_for_dir(
+                            &run_path.to_string_lossy(),
+                            &pid_path.to_string_lossy(),
+                        ) {
+                            did_stop = true;
+                        }
                     }
-                }
-                if let Ok(pid_meta) = std::fs::symlink_metadata(&pid_path) {
-                    if pid_meta.file_type().is_file() && !pid_meta.file_type().is_symlink() {
-                        let _ = std::fs::remove_file(&pid_path);
+                    if let Ok(pid_meta) = std::fs::symlink_metadata(&pid_path) {
+                        if pid_meta.file_type().is_file() && !pid_meta.file_type().is_symlink() {
+                            let _ = std::fs::remove_file(&pid_path);
+                        }
                     }
                 }
             }
@@ -561,25 +557,21 @@ pub fn shutdown_and_cleanup_local_server_with_env(
             }
         }
         if port > 0 {
-            for prefix in ["s3nomi_srv_", "s3nomi_test_"] {
-                let run_path = env.temp_dir.join(format!("{prefix}{port}"));
-                let Ok(meta) = std::fs::symlink_metadata(&run_path) else {
-                    continue;
-                };
-                if verify_secure_server_dir_meta(&run_path, &meta).is_err() {
-                    continue;
-                }
-                #[cfg(unix)]
-                {
-                    let pid_path = run_path.join("server.pid");
-                    if terminate_existing_server_for_dir(
-                        &run_path.to_string_lossy(),
-                        &pid_path.to_string_lossy(),
-                    ) {
-                        did_stop = true;
+            let run_path = env.temp_dir.join(format!("s3nomi_srv_{port}"));
+            if let Ok(meta) = std::fs::symlink_metadata(&run_path) {
+                if verify_secure_server_dir_meta(&run_path, &meta).is_ok() {
+                    #[cfg(unix)]
+                    {
+                        let pid_path = run_path.join("server.pid");
+                        if terminate_existing_server_for_dir(
+                            &run_path.to_string_lossy(),
+                            &pid_path.to_string_lossy(),
+                        ) {
+                            did_stop = true;
+                        }
                     }
+                    let _ = std::fs::remove_dir_all(&run_path);
                 }
-                let _ = std::fs::remove_dir_all(&run_path);
             }
         }
         Ok(did_stop || port > 0)

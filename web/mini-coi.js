@@ -1,5 +1,5 @@
 /*!
- * Unified S3nomi Cross-Origin Isolation & Legacy Flutter Service Worker Cleanup
+ * Unified S3nomi Cross-Origin Isolation Service Worker
  * Derived from mini-coi (MIT, Andrea Giammarchi) & coi-serviceworker (MIT, Guido Zuidhof).
  *
  * Served as both `mini-coi.js` and `flutter_service_worker.js` so Flutter Web bootstrap
@@ -9,11 +9,6 @@
  *   Cross-Origin-Embedder-Policy: require-corp
  */
 ((globalScope) => {
-  const LEGACY_FLUTTER_CACHES = [
-    'flutter-app-manifest',
-    'flutter-temp-cache',
-    'flutter-app-cache',
-  ];
   const RELOAD_SESSION_KEY = '__s3nomi_coi_reloaded';
 
   if (typeof globalScope.document !== 'undefined') {
@@ -30,19 +25,6 @@
       try {
         globalScope.sessionStorage.removeItem(RELOAD_SESSION_KEY);
       } catch (_) {}
-      if (s && typeof s.getRegistration === 'function') {
-        s.getRegistration()
-          .then((reg) => {
-            const activeUrl = (reg && reg.active && reg.active.scriptURL) || '';
-            if (activeUrl.includes('flutter_service_worker.js') && scriptSrc) {
-              s.register(scriptSrc, {
-                scope: scriptScope,
-                updateViaCache: 'none',
-              }).catch(() => {});
-            }
-          })
-          .catch(() => {});
-      }
       return;
     }
 
@@ -81,18 +63,7 @@
     });
 
     globalScope.addEventListener('activate', (event) => {
-      event.waitUntil(
-        (async () => {
-          if (typeof caches !== 'undefined') {
-            try {
-              await Promise.all(
-                LEGACY_FLUTTER_CACHES.map((name) => caches.delete(name)),
-              );
-            } catch (_) {}
-          }
-          await globalScope.clients.claim();
-        })(),
-      );
+      event.waitUntil(globalScope.clients.claim());
     });
 
     globalScope.addEventListener('fetch', (event) => {

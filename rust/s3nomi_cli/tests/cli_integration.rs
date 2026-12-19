@@ -179,16 +179,23 @@ fn test_cli_binary_version_doctor_offline_profile_and_proxy_warning() {
     assert_eq!(doc_json["healthy"], true);
     assert_eq!(doc_json["compiled_security_epoch"], 1);
 
+    // Build minimal canonical sealed binary `.s3nomi-profile.v3` fixtures (magic + v + kdf + reserved + u32 BE epoch + payload) (45.3).
+    fn make_sealed_profile_fixture(epoch: u32) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(
+            rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_HEADER_LEN + 24,
+        );
+        buf.extend_from_slice(&rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_MAGIC);
+        buf.push(rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_VERSION);
+        buf.push(rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_KDF_ARGON2ID_64MIB);
+        buf.extend_from_slice(&[0u8; 2]);
+        buf.extend_from_slice(&epoch.to_be_bytes());
+        buf.extend_from_slice(&[0u8; rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_HEADER_LEN - 12]);
+        buf.extend_from_slice(&[0xABu8; 24]);
+        buf
+    }
+
     let good_profile = tmp.path().join("good.s3nomi-profile.v3");
-    std::fs::write(
-        &good_profile,
-        serde_json::json!({
-            "schema": "s3nomi-profile-v3",
-            "security_epoch": 1
-        })
-        .to_string(),
-    )
-    .expect("write good profile");
+    std::fs::write(&good_profile, make_sealed_profile_fixture(1)).expect("write good profile");
     let ok_prof = Command::new(cli_bin())
         .args([
             "--state-dir",
@@ -203,15 +210,7 @@ fn test_cli_binary_version_doctor_offline_profile_and_proxy_warning() {
     assert!(ok_prof.status.success());
 
     let bad_profile = tmp.path().join("downgraded.s3nomi-profile.v3");
-    std::fs::write(
-        &bad_profile,
-        serde_json::json!({
-            "schema": "s3nomi-profile-v3",
-            "security_epoch": 0
-        })
-        .to_string(),
-    )
-    .expect("write bad profile");
+    std::fs::write(&bad_profile, make_sealed_profile_fixture(0)).expect("write bad profile");
     let bad_prof = Command::new(cli_bin())
         .args([
             "--state-dir",
@@ -224,6 +223,30 @@ fn test_cli_binary_version_doctor_offline_profile_and_proxy_warning() {
         .output()
         .expect("doctor downgraded profile");
     assert!(!bad_prof.status.success());
+
+    // Legacy plaintext JSON profile must be rejected (45.3).
+    let legacy_json_profile = tmp.path().join("legacy.s3nomi-profile.v3");
+    std::fs::write(
+        &legacy_json_profile,
+        serde_json::json!({
+            "schema": "s3nomi-profile-v3",
+            "security_epoch": 1
+        })
+        .to_string(),
+    )
+    .expect("write legacy json profile");
+    let legacy_prof = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "doctor",
+            "--offline",
+            "--profile",
+            &legacy_json_profile.display().to_string(),
+        ])
+        .output()
+        .expect("doctor legacy json profile");
+    assert!(!legacy_prof.status.success());
 
     let proxy_proc = Command::new(cli_bin())
         .args([
@@ -1098,12 +1121,19 @@ fn test_cli_binary_claim_pair_rotate_profile_and_siv_interop() {
                         } else if method == "POST" && path == "/api/pair/consume" {
                             let req: serde_json::Value =
                                 serde_json::from_slice(&body).expect("pair consume");
+                            assert!(
+                                req.get("consume_token").is_none(),
+                                "consume_token must not be sent in /api/pair/consume JSON body"
+                            );
                             let sid = req["slot_id"].as_str().unwrap_or("");
+                            let auth_hdr = hdrs
+                                .get("authorization")
+                                .map(String::as_str)
+                                .unwrap_or("");
                             if let Some(entry) = st.slots.get(sid).cloned() {
-                                if req["consume_token"].as_str()
-                                    != Some(entry.consume_token.as_str())
-                                {
-                                    (403, vec![], b"{}".to_vec())
+                                let expected_auth = format!("Bearer {}", entry.consume_token);
+                                if auth_hdr != expected_auth {
+                                    (401, vec![], b"{}".to_vec())
                                 } else if let Some(blob) = entry.sealed {
                                     st.slots.remove(sid);
                                     (

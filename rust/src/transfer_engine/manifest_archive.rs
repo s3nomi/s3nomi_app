@@ -1329,14 +1329,11 @@ struct StrictManifestImportWireRecord {
     status: Option<u16>,
     #[serde(default)]
     message: Option<String>,
-    #[serde(default)]
-    key: String,
-    #[serde(default, deserialize_with = "deserialize_strict_u64")]
-    size: u64,
-    #[serde(default)]
-    etag: String,
-    #[serde(default)]
-    datamap: String,
+    key: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_strict_u64")]
+    size: Option<u64>,
+    etag: Option<String>,
+    datamap: Option<String>,
     #[serde(default, deserialize_with = "deserialize_strict_u64")]
     batch_offset: u64,
     #[serde(default, deserialize_with = "deserialize_strict_u64")]
@@ -1349,6 +1346,65 @@ struct StrictManifestImportWireRecord {
     standalone: bool,
     #[serde(default)]
     s3n_bind: Option<String>,
+}
+
+fn deserialize_optional_strict_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptionalStrictU64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptionalStrictU64Visitor {
+        type Value = Option<u64>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("null or a non-negative 64-bit integer")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+            Ok(Some(value))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+            if value < 0 {
+                Err(E::custom(format!(
+                    "negative coordinate integer {value} is forbidden"
+                )))
+            } else {
+                Ok(Some(value as u64))
+            }
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(E::custom(format!(
+                    "invalid or negative coordinate integer '{value}'"
+                )));
+            }
+            trimmed
+                .parse::<u64>()
+                .map(Some)
+                .map_err(|_| E::custom(format!("invalid or negative coordinate integer '{value}'")))
+        }
+    }
+
+    deserializer.deserialize_any(OptionalStrictU64Visitor)
 }
 
 struct StagedImportEntry {
@@ -1404,13 +1460,26 @@ impl<'a> ManifestImportAccumulator<'a> {
             )));
         }
 
-        if rec.key.is_empty() {
+        let rec_key = rec.key.ok_or_else(|| {
+            S3nomiError::invalid_object_key("Offline manifest entry missing required field 'key'")
+        })?;
+        let rec_size = rec.size.ok_or_else(|| {
+            S3nomiError::internal("Offline manifest entry missing required field 'size'")
+        })?;
+        let rec_etag = rec.etag.ok_or_else(|| {
+            S3nomiError::internal("Offline manifest entry missing required field 'etag'")
+        })?;
+        let rec_datamap = rec.datamap.ok_or_else(|| {
+            S3nomiError::internal("Offline manifest entry missing required field 'datamap'")
+        })?;
+
+        if rec_key.is_empty() {
             return Err(S3nomiError::invalid_object_key(
                 "Offline manifest entry missing object key",
             ));
         }
-        validate_object_key(&rec.key)?;
-        let clean_raw_key = normalize_object_key(&rec.key);
+        validate_object_key(&rec_key)?;
+        let clean_raw_key = normalize_object_key(&rec_key);
         if is_empty_or_slash_only_key(clean_raw_key)
             || is_reserved_vault_sentinel_key(clean_raw_key)
         {
@@ -1439,7 +1508,7 @@ impl<'a> ManifestImportAccumulator<'a> {
                 .insert(clean_key_owned.clone(), clean_raw_key.to_string());
         }
         let clean_key = clean_key_owned.as_str();
-        let normalized_dm = normalize_manifest_datamap(&rec.datamap);
+        let normalized_dm = normalize_manifest_datamap(&rec_datamap);
         if !is_committed_datamap(&normalized_dm) {
             self.skipped_uncommitted_count = self.skipped_uncommitted_count.saturating_add(1);
             if self
@@ -1455,9 +1524,9 @@ impl<'a> ManifestImportAccumulator<'a> {
         let file_length = if rec.file_length > 0 {
             rec.file_length
         } else {
-            rec.size
+            rec_size
         };
-        let size_bytes = if rec.size > 0 { rec.size } else { file_length };
+        let size_bytes = if rec_size > 0 { rec_size } else { file_length };
         if rec.batch_offset.checked_add(file_length).is_none() {
             return Err(S3nomiError::internal(format!(
                 "Offline manifest coordinate overflow on '{clean_key}': batch_offset ({}) + file_length ({file_length}) exceeds u64",
@@ -1496,7 +1565,7 @@ impl<'a> ManifestImportAccumulator<'a> {
         let coords = ResolvedObjectCoordinates {
             key: clean_key_owned.clone(),
             size_bytes,
-            etag: normalize_etag(&rec.etag),
+            etag: normalize_etag(&rec_etag),
             data_map: normalized_dm,
             batch_offset: rec.batch_offset,
             file_length,

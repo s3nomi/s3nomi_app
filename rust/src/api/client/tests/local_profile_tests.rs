@@ -3223,13 +3223,22 @@ fn test_guardian_offline_krec_manifest_rescue_mounts_siv_recovery_explorer_and_c
     handle.close();
 
     // Tampered sealed_manifest_b64 in kit2 fails cleanly without unlocking.
+    // Mutate a non-trailing base64url character inside the AEAD tag/ciphertext so canonical
+    // unpadded base64url trailing padding bits always stay valid.
     let mut parsed_kit2 = GuardianKitFileV1::from_json_bytes(&kit2).expect("parse kit2");
     let mut tampered_b64 = parsed_kit2
         .sealed_manifest_b64
         .clone()
         .expect("manifest b64");
-    let last_ch = tampered_b64.pop().expect("non-empty");
-    tampered_b64.push(if last_ch == 'A' { 'B' } else { 'A' });
+    let tamper_idx = tampered_b64.len().saturating_sub(5);
+    assert!(tamper_idx > 16, "sealed_manifest_b64 unexpectedly short");
+    let mut b64_bytes = tampered_b64.into_bytes();
+    b64_bytes[tamper_idx] = if b64_bytes[tamper_idx] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
+    tampered_b64 = String::from_utf8(b64_bytes).expect("ascii base64url");
     parsed_kit2.sealed_manifest_b64 = Some(tampered_b64);
     let bad_kit2 = parsed_kit2.to_json_bytes().expect("bad kit2 json").to_vec();
     let tampered_sess = S3nomiSession::new(ConnectionConfig::default_config());

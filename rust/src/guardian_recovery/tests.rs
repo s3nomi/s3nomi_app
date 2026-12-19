@@ -369,15 +369,33 @@ fn test_guardian_claim_json_canonical_validation_and_redacted_debug() {
         GuardianClaimPayloadV1::from_canonical_claim_json(&json_bytes).expect("roundtrip");
     assert_eq!(roundtrip, claim);
 
-    // 64-char hex `vk` and omitted `pm` defaulting to `"siv"` must also be accepted on decode.
+    // Legacy 64-char hex `vk` and omitted `pm` must be rejected (45.3).
     let hex_vk = hex::encode(claim.vault_key);
     let legacy_vk_json = format!(
-        r#"{{"v":1,"m":"claim","ep":"{}","tid":"{}","bkt":"{}","ak":"{}","sk":"{}","vk":"{}"}}"#,
+        r#"{{"v":1,"m":"claim","ep":"{}","tid":"{}","bkt":"{}","ak":"{}","sk":"{}","vk":"{}","pm":"siv"}}"#,
         claim.endpoint, claim.tenant, claim.bucket, claim.access_key, claim.secret_key, hex_vk
     );
-    let decoded_hex = GuardianClaimPayloadV1::from_canonical_claim_json(legacy_vk_json.as_bytes())
-        .expect("64-char hex vk + default pm=siv");
-    assert_eq!(decoded_hex, claim);
+    assert_eq!(
+        GuardianClaimPayloadV1::from_canonical_claim_json(legacy_vk_json.as_bytes())
+            .expect_err("64-char hex vk must be rejected")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+    let missing_pm_json = format!(
+        r#"{{"v":1,"m":"claim","ep":"{}","tid":"{}","bkt":"{}","ak":"{}","sk":"{}","vk":"{}"}}"#,
+        claim.endpoint,
+        claim.tenant,
+        claim.bucket,
+        claim.access_key,
+        claim.secret_key,
+        vk_b64.as_str()
+    );
+    assert_eq!(
+        GuardianClaimPayloadV1::from_canonical_claim_json(missing_pm_json.as_bytes())
+            .expect_err("omitted pm must be rejected")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
 
     // Unknown JSON fields rejected (`deny_unknown_fields`).
     let extra_field = format!(

@@ -252,64 +252,33 @@ fn verify_profile_security_epoch(
     };
     let raw = read_verified_bytes(profile_path, 1024 * 1024)?;
     let effective_floor = COMPILED_SECURITY_EPOCH.max(u64::from(min_floor_u32));
-    if raw.starts_with(&SEALED_PROFILE_MAGIC) {
-        if raw.len() > SEALED_PROFILE_MAX_BYTES || raw.len() < SEALED_PROFILE_HEADER_LEN + 18 {
-            return Err(S3nomiError::update_rollback_rejected(format!(
-                "Truncated or oversized .s3nomi-profile.v3 '{}'",
-                profile_path.display()
-            )));
-        }
-        if raw[4] != SEALED_PROFILE_VERSION || raw[5] != SEALED_PROFILE_KDF_ARGON2ID_64MIB {
-            return Err(S3nomiError::update_rollback_rejected(format!(
-                "Unsupported .s3nomi-profile.v3 version/KDF header in '{}'",
-                profile_path.display()
-            )));
-        }
-        let sealed_epoch = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
-        let epoch_u64 = u64::from(sealed_epoch);
-        if epoch_u64 < effective_floor || sealed_epoch > PROFILE_COMPILED_EPOCH {
-            return Err(S3nomiError::update_rollback_rejected(format!(
-                "Profile '{}' security_epoch {sealed_epoch} violates anti-downgrade range {effective_floor}..={PROFILE_COMPILED_EPOCH}",
-                profile_path.display()
-            )));
-        }
-        return Ok(epoch_u64);
-    }
-
-    #[derive(Deserialize)]
-    struct ProfileDoc {
-        #[serde(default)]
-        schema: Option<String>,
-        #[serde(default, alias = "compiled_security_epoch", alias = "epoch")]
-        security_epoch: Option<u64>,
-    }
-    let parsed: ProfileDoc = serde_json::from_slice(&raw).map_err(|e| {
-        S3nomiError::update_rollback_rejected(format!(
-            "Malformed .s3nomi-profile.v3 '{}': {e}",
-            profile_path.display()
-        ))
-    })?;
-    if let Some(ref schema) = parsed.schema {
-        if schema != "s3nomi-profile-v3" {
-            return Err(S3nomiError::update_rollback_rejected(format!(
-                "Unsupported profile schema '{schema}' in '{}'",
-                profile_path.display()
-            )));
-        }
-    }
-    let epoch = parsed.security_epoch.ok_or_else(|| {
-        S3nomiError::update_rollback_rejected(format!(
-            "Profile '{}' missing security_epoch field",
-            profile_path.display()
-        ))
-    })?;
-    if epoch < effective_floor {
+    if !raw.starts_with(&SEALED_PROFILE_MAGIC) {
         return Err(S3nomiError::update_rollback_rejected(format!(
-            "Profile '{}' security_epoch {epoch} < required floor {effective_floor}",
+            "Profile '{}' must use canonical sealed binary format (.s3nomi-profile.v3)",
             profile_path.display()
         )));
     }
-    Ok(epoch)
+    if raw.len() > SEALED_PROFILE_MAX_BYTES || raw.len() < SEALED_PROFILE_HEADER_LEN + 18 {
+        return Err(S3nomiError::update_rollback_rejected(format!(
+            "Truncated or oversized .s3nomi-profile.v3 '{}'",
+            profile_path.display()
+        )));
+    }
+    if raw[4] != SEALED_PROFILE_VERSION || raw[5] != SEALED_PROFILE_KDF_ARGON2ID_64MIB {
+        return Err(S3nomiError::update_rollback_rejected(format!(
+            "Unsupported .s3nomi-profile.v3 version/KDF header in '{}'",
+            profile_path.display()
+        )));
+    }
+    let sealed_epoch = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
+    let epoch_u64 = u64::from(sealed_epoch);
+    if epoch_u64 < effective_floor || sealed_epoch > PROFILE_COMPILED_EPOCH {
+        return Err(S3nomiError::update_rollback_rejected(format!(
+            "Profile '{}' security_epoch {sealed_epoch} violates anti-downgrade range {effective_floor}..={PROFILE_COMPILED_EPOCH}",
+            profile_path.display()
+        )));
+    }
+    Ok(epoch_u64)
 }
 
 fn run_crypto_kat_self_test() -> Result<(), S3nomiError> {

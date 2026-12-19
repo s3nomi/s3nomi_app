@@ -50,8 +50,6 @@ class ConnectionAuthController extends ChangeNotifier {
   final ValueNotifier<bool> _hasTrackedServerNotifier = ValueNotifier<bool>(
     false,
   );
-  final ValueNotifier<bool> _isScrubbingLegacyKeychainNotifier =
-      ValueNotifier<bool>(false);
   final ValueNotifier<bool> _hasGeneratedPassphraseNotifier =
       ValueNotifier<bool>(false);
 
@@ -308,12 +306,6 @@ class ConnectionAuthController extends ChangeNotifier {
     passphraseCtrl.addListener(_onControllerTextEdited);
     confirmPassphraseCtrl.addListener(_onControllerTextEdited);
 
-    _isScrubbingLegacyKeychainNotifier.value =
-        _persistence.isScrubbingLegacyKeychain;
-    _persistence.isScrubbingLegacyKeychainListenable.addListener(
-      _onScrubProgressChanged,
-    );
-
     unawaited(syncPersistenceToggles());
   }
 
@@ -325,9 +317,6 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get isRotatingStolenDevice => _isRotatingStolenDevice;
   bool get isBusy =>
       _isConnecting || _isStartingServer || _isRotatingStolenDevice;
-  bool get isHydratingKeychain => _isScrubbingLegacyKeychainNotifier.value;
-  bool get isScrubbingLegacyKeychain =>
-      _isScrubbingLegacyKeychainNotifier.value;
   String? get statusMessage => _statusMessage;
   bool get isSuccess => _isSuccess;
   bool get isConfirmPromptBanner => _isConfirmPromptBanner;
@@ -335,8 +324,6 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get showPassphrase => _showPassphrase;
   bool get showConfirmPassphrase => _showConfirmPassphrase;
   bool get awaitingNewVaultConfirmation => _awaitingNewVaultConfirmation;
-  bool get rememberCredentials => false;
-  bool get rememberVaultKey => false;
   VaultUnlockPosture get unlockPosture => _unlockPosture;
   bool get allowLowEntropyTabletPin => _allowLowEntropyTabletPin;
   bool get lowEntropyPinWarningActive => _lowEntropyPinWarningActive;
@@ -376,10 +363,6 @@ class ConnectionAuthController extends ChangeNotifier {
       _canSaveSealedProfileNotifier;
   ValueListenable<bool> get hasTrackedServerListenable =>
       _hasTrackedServerNotifier;
-  ValueListenable<bool> get isHydratingKeychainListenable =>
-      _isScrubbingLegacyKeychainNotifier;
-  ValueListenable<bool> get isScrubbingLegacyKeychainListenable =>
-      _isScrubbingLegacyKeychainNotifier;
   ValueListenable<bool> get hasGeneratedPassphraseListenable =>
       _hasGeneratedPassphraseNotifier;
 
@@ -488,12 +471,6 @@ class ConnectionAuthController extends ChangeNotifier {
     if (stateChanged) {
       notifyListeners();
     }
-  }
-
-  void _onScrubProgressChanged() {
-    if (_isDisposed) return;
-    _isScrubbingLegacyKeychainNotifier.value =
-        _persistence.isScrubbingLegacyKeychain;
   }
 
   /// Evaluates whether [rawEndpoint] is a valid non-loopback cleartext `http://`
@@ -875,17 +852,6 @@ class ConnectionAuthController extends ChangeNotifier {
     await AppPersistenceService.instance.setSecurityEpochDowngradeDetected(
       false,
     );
-  }
-
-  /// Legacy no-op toggle setters retained for backwards API compatibility (`33.1`).
-  void setRememberCredentials(bool enabled) {
-    if (isBusy || _isDisposed) return;
-    unawaited(AppPersistenceService.instance.scrubLegacyKeychainSecrets());
-  }
-
-  void setRememberVaultKey(bool enabled) {
-    if (isBusy || _isDisposed) return;
-    unawaited(AppPersistenceService.instance.scrubLegacyKeychainSecrets());
   }
 
   ConnectionConfig buildConfig({
@@ -3101,9 +3067,6 @@ class ConnectionAuthController extends ChangeNotifier {
   void dispose() {
     _isDisposed = true;
     _cancelActivePairingInternal(notify: false);
-    _persistence.isScrubbingLegacyKeychainListenable.removeListener(
-      _onScrubProgressChanged,
-    );
     endpointCtrl.removeListener(_onControllerTextEdited);
     tenantCtrl.removeListener(_onControllerTextEdited);
     bucketCtrl.removeListener(_onControllerTextEdited);
@@ -3123,7 +3086,6 @@ class ConnectionAuthController extends ChangeNotifier {
     _canPreservePrederivedKeyNotifier.dispose();
     _canSaveSealedProfileNotifier.dispose();
     _hasTrackedServerNotifier.dispose();
-    _isScrubbingLegacyKeychainNotifier.dispose();
     _hasGeneratedPassphraseNotifier.dispose();
     super.dispose();
   }
