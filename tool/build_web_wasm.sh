@@ -22,6 +22,8 @@ MAX_WASM_MEMORY_PAGES=$((MAX_WASM_MEMORY_BYTES / 65536))
 # 3.5 MiB = 3,670,016 bytes strict IP-free WASM binary ceiling (29.10d).
 MAX_WASM_BINARY_BYTES=3670016
 
+CARGO_HOME_PATH="${CARGO_HOME:-${HOME}/.cargo}"
+RUSTUP_HOME_PATH="${RUSTUP_HOME:-${HOME}/.rustup}"
 WASM_RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
 -C link-args=--shared-memory \
 -C link-args=--max-memory=${MAX_WASM_MEMORY_BYTES} \
@@ -30,7 +32,10 @@ WASM_RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
 -C link-args=--export=__wasm_init_tls \
 -C link-args=--export=__tls_size \
 -C link-args=--export=__tls_align \
--C link-args=--export=__tls_base"
+-C link-args=--export=__tls_base \
+--remap-path-prefix=${REPO_ROOT}=/s3nomi-src \
+--remap-path-prefix=${CARGO_HOME_PATH}=/cargo \
+--remap-path-prefix=${RUSTUP_HOME_PATH}=/rustup"
 
 echo "Building release WebAssembly package in web/pkg/ (max shared memory: ${MAX_WASM_MEMORY_PAGES} pages / 256 MiB)..."
 flutter_rust_bridge_codegen build-web \
@@ -56,6 +61,10 @@ if grep -q "s3nomiIt" web/pkg/rust_lib_s3nomi_app.js; then
 fi
 if grep -aq "s3nomiIt" web/pkg/rust_lib_s3nomi_app_bg.wasm; then
   echo "Error: web/pkg/rust_lib_s3nomi_app_bg.wasm exports test-only integration hooks (s3nomiIt*)." >&2
+  exit 1
+fi
+if grep -aEq "(/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/)" web/pkg/rust_lib_s3nomi_app_bg.wasm; then
+  echo "Error: web/pkg/rust_lib_s3nomi_app_bg.wasm leaks host filesystem path strings (/home/ or /Users/)." >&2
   exit 1
 fi
 

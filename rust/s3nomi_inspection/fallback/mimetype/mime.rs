@@ -1,21 +1,8 @@
-use std::{
-    fmt::Debug,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::fmt::Debug;
 
 use crate::{magic::base::EmptyDetector, tree::ROOT};
 
 const DEFAULT_LIMIT: usize = 65_536;
-
-static RATE_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_LIMIT);
-
-/// Set the rate limit for the MIME detection.
-/// If the content is larger than the limit, only the first `limit` bytes will be used.
-/// The default limit is 65536 bytes.
-/// If the limit is set to 0, the whole content will be used.
-pub fn set_rate_limit(limit: usize) {
-    RATE_LIMIT.store(limit, Ordering::Relaxed);
-}
 
 pub(crate) trait MimeDetector: Send + Sync {
     fn detect(&self, content: &[u8], limit: usize) -> bool;
@@ -91,11 +78,8 @@ impl Clone for Mime {
     }
 }
 
-/// Detect the MIME type of the content.
-/// If the content is larger than the rate limit, only the first `limit` bytes will be used.
-/// The default limit is 65536 bytes.
-pub fn detect(content: &[u8]) -> Mime {
-    let limit = RATE_LIMIT.load(Ordering::Relaxed);
+/// Detect the MIME type of the content using an explicit byte limit (`0` inspects the entire slice).
+pub fn detect_with_limit(content: &[u8], limit: usize) -> Mime {
     let mut content = content;
     if limit > 0 && content.len() > limit {
         content = &content[..limit];
@@ -104,26 +88,27 @@ pub fn detect(content: &[u8]) -> Mime {
     ROOT.match_mime(content, limit)
 }
 
+/// Detect the MIME type of the content.
+/// If the content is larger than 65536 bytes, only the first 65536 bytes will be used.
+pub fn detect(content: &[u8]) -> Mime {
+    detect_with_limit(content, DEFAULT_LIMIT)
+}
+
 #[cfg(feature = "async")]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 #[cfg(feature = "async")]
 /// Detect the MIME type of the content from an async reader.
-/// If the content is larger than the rate limit, only the first `limit` bytes will be used.
-/// The default limit is 65536 bytes.
+/// Only up to the first 65536 bytes will be read.
 pub async fn detect_from_async_reader<T: AsyncRead + Unpin>(reader: T) -> Mime {
-    let limit = RATE_LIMIT.load(Ordering::Relaxed);
+    let limit = DEFAULT_LIMIT;
     let mut reader = reader;
     let mut content = Vec::new();
-    let n = if limit > 0 {
-        (&mut reader)
-            .take(limit as u64)
-            .read_to_end(&mut content)
-            .await
-            .unwrap_or(0)
-    } else {
-        reader.read_to_end(&mut content).await.unwrap_or(0)
-    };
+    let n = (&mut reader)
+        .take(limit as u64)
+        .read_to_end(&mut content)
+        .await
+        .unwrap_or(0);
     if n == 0 {
         return ROOT.clone();
     }
@@ -133,8 +118,7 @@ pub async fn detect_from_async_reader<T: AsyncRead + Unpin>(reader: T) -> Mime {
 
 #[cfg(feature = "async")]
 /// Detect the MIME type of the content.
-/// If the content is larger than the rate limit, only the first `limit` bytes will be used.
-/// The default limit is 65536 bytes.
+/// Only up to the first 65536 bytes will be read.
 pub async fn detech_from_reader<T: AsyncRead + Unpin>(reader: T) -> Mime {
     detect_from_async_reader(reader).await
 }
@@ -144,21 +128,16 @@ use std::io::Read;
 
 #[cfg(feature = "sync")]
 /// Detect the MIME type of the content from a synchronous reader.
-/// If the content is larger than the rate limit, only the first `limit` bytes will be used.
-/// The default limit is 65536 bytes.
+/// Only up to the first 65536 bytes will be read.
 pub fn detect_from_sync_reader<T: Read>(reader: T) -> Mime {
-    let limit = RATE_LIMIT.load(Ordering::Relaxed);
+    let limit = DEFAULT_LIMIT;
     let mut reader = reader;
     let mut content = Vec::new();
-    let n = if limit > 0 {
-        reader
-            .by_ref()
-            .take(limit as u64)
-            .read_to_end(&mut content)
-            .unwrap_or(0)
-    } else {
-        reader.read_to_end(&mut content).unwrap_or(0)
-    };
+    let n = reader
+        .by_ref()
+        .take(limit as u64)
+        .read_to_end(&mut content)
+        .unwrap_or(0);
     if n == 0 {
         return ROOT.clone();
     }

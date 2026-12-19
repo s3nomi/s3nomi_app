@@ -13,6 +13,7 @@ fn sample_claim(pm: GuardianPathMode) -> GuardianClaimPayloadV1 {
         access_key: "AKIA_TEST_GUARDIAN_KEY".to_string(),
         secret_key: "sk_test_super_secret_guardian_access_key_value".to_string(),
         vault_key: [0x42u8; 32],
+        keyless_vault_key: None,
         path_mode: pm,
     }
 }
@@ -358,7 +359,9 @@ fn test_guardian_claim_json_canonical_validation_and_redacted_debug() {
         .to_canonical_claim_json()
         .expect("canonical claim JSON");
     let json_str = std::str::from_utf8(&json_bytes).expect("utf8");
-    assert!(json_str.starts_with(r#"{"v":1,"m":"claim","ep":"#));
+    assert!(json_str.starts_with(r#"{"v":1,"m":"guardian_claim","ep":"#));
+    assert!(json_str.contains(r#""mk":"#));
+    assert!(!json_str.contains(r#""vk":"#));
     assert!(json_str.contains(r#""pm":"siv""#));
 
     let vk_b64 = encode_base64url_nopad(&claim.vault_key).expect("b64");
@@ -366,8 +369,57 @@ fn test_guardian_claim_json_canonical_validation_and_redacted_debug() {
     assert!(json_str.contains(vk_b64.as_str()));
 
     let roundtrip =
-        GuardianClaimPayloadV1::from_canonical_claim_json(&json_bytes).expect("roundtrip");
+        GuardianClaimPayloadV1::from_guardian_claim_json_strict(&json_bytes).expect("roundtrip");
     assert_eq!(roundtrip, claim);
+
+    // Pre-44.1 legacy `{"v":1,"m":"claim",...,"vk":...}` inside an S3G\x01 frame still decodes via
+    // `from_canonical_claim_json`, while standalone strict Guardian import rejects it.
+    let legacy_claim_json = format!(
+        r#"{{"v":1,"m":"claim","ep":"{}","tid":"{}","bkt":"{}","ak":"{}","sk":"{}","vk":"{}","pm":"siv"}}"#,
+        claim.endpoint,
+        claim.tenant,
+        claim.bucket,
+        claim.access_key,
+        claim.secret_key,
+        vk_b64.as_str()
+    );
+    assert_eq!(
+        GuardianClaimPayloadV1::from_canonical_claim_json(legacy_claim_json.as_bytes())
+            .expect("legacy container claim"),
+        claim
+    );
+    assert_eq!(
+        GuardianClaimPayloadV1::from_guardian_claim_json_strict(legacy_claim_json.as_bytes())
+            .expect_err("strict guardian import must reject legacy m=claim kit")
+            .code,
+        S3nomiErrorCode::GuardianShareCorrupt
+    );
+
+    // Recovery Kit parser must reject Guardian claim JSON so it is never double-derived (44.1).
+    let kit_err =
+        crate::local_profile::ParsedRecoveryKitV1::from_canonical_json_bytes(&json_bytes)
+            .expect_err("Recovery Kit parser must reject guardian_claim");
+    assert!(
+        kit_err.message.contains("post-KDF") && kit_err.message.contains("--guardian-claim"),
+        "unexpected error: {}",
+        kit_err.message
+    );
+    let kd_master_json = format!(
+        r#"{{"v":1,"m":"claim","kd":"master","ep":"{}","tid":"{}","bkt":"{}","ak":"{}","sk":"{}","vk":"{}","pm":"siv"}}"#,
+        claim.endpoint,
+        claim.tenant,
+        claim.bucket,
+        claim.access_key,
+        claim.secret_key,
+        vk_b64.as_str()
+    );
+    assert!(
+        crate::local_profile::ParsedRecoveryKitV1::from_canonical_json_bytes(
+            kd_master_json.as_bytes()
+        )
+        .is_err(),
+        "Recovery Kit parser must reject kd=master"
+    );
 
     // Legacy 64-char hex `vk` and omitted `pm` must be rejected (45.3).
     let hex_vk = hex::encode(claim.vault_key);
@@ -565,8 +617,8 @@ fn test_mint_combine_qr_svg_and_macro_free_frame_parser_roundtrip() {
 
 #[test]
 fn test_qr_encoder_compact_size_and_full_matrix_rs_roundtrip_across_payload_sizes() {
-    // 1. Compact <= 288 B share fits strictly in QR Version <= 13 (<= 69x69 modules) at ECC Level M,
-    //    and a ~311 B share fits cleanly in QR Version 14-M (73x73 modules) with exact RS roundtrip.
+    // 1. Compact unambiguous `"m":"guardian_claim"` share (`44.1`, +9 B vs legacy `"m":"claim"`)
+    //    fits cleanly in QR Version <= 14 (<= 73x73 modules) at ECC Level M with exact RS roundtrip.
     let compact_claim = GuardianClaimPayloadV1 {
         endpoint: "https://s3.s3nomi.net".to_string(),
         tenant: "alice".to_string(),
@@ -574,19 +626,20 @@ fn test_qr_encoder_compact_size_and_full_matrix_rs_roundtrip_across_payload_size
         access_key: "ak_12345".to_string(),
         secret_key: "sk_1234567890abcdef".to_string(),
         vault_key: [0x77u8; 32],
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let compact_minted = mint_guardian_share_set(&compact_claim, 2, 3).expect("compact mint");
     assert!(
-        compact_minted.shares[0].wire.len() <= 288,
-        "Expected <= 288 B wire frame, got {}",
+        compact_minted.shares[0].wire.len() <= 296,
+        "Expected <= 296 B wire frame, got {}",
         compact_minted.shares[0].wire.len()
     );
     let compact_qr =
         encode_qr_alphanumeric_m(&compact_minted.shares[0].qr_uri).expect("compact QR");
     assert!(
-        compact_qr.version <= 13 && compact_qr.size <= 69,
-        "Expected compact QR <= v13 (69x69), got v{} ({}x{})",
+        compact_qr.version <= 14 && compact_qr.size <= 73,
+        "Expected compact QR <= v14 (73x73), got v{} ({}x{})",
         compact_qr.version,
         compact_qr.size,
         compact_qr.size

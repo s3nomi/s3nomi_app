@@ -79,6 +79,10 @@ pub struct GlobalArgs {
     #[arg(long, global = true, value_name = "PATH")]
     pub kit: Option<PathBuf>,
 
+    /// Path to post-KDF Guardian claim JSON emitted by `guardian combine -o` (opened with O_NOFOLLOW)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub guardian_claim: Option<PathBuf>,
+
     /// Object path obfuscation mode (siv | cleartext); overrides profile/kit default
     #[arg(long, global = true, value_enum, value_name = "MODE")]
     pub path_mode: Option<PathModeArg>,
@@ -545,11 +549,23 @@ pub enum ShareCommands {
 pub enum GuardianCommands {
     /// Mint a T-of-N S3G\x01 Guardian share set, printable 21:1 SVG fridge sheet, and optional K_rec-sealed manifest kits
     Mint {
-        /// 256-bit vault key as 64-char hex or 43-char base64url_nopad (prefer --vault-key-file or passphrase)
-        #[arg(long, value_name = "HEX_OR_B64", conflicts_with = "vault_key_file")]
-        vault_key_hex: Option<String>,
-        /// Path to file containing 256-bit vault key (opened with O_NOFOLLOW; 64 hex or 43 base64url chars)
+        /// Post-KDF 256-bit master_key (64-char hex or 43-char base64url_nopad; prefer --master-key-file or passphrase)
+        #[arg(long, value_name = "HEX_OR_B64", conflicts_with_all = ["master_key_file", "keyless_vault_key_hex", "keyless_vault_key_file"])]
+        master_key_hex: Option<String>,
+        /// Path to file containing post-KDF 256-bit master_key (opened with O_NOFOLLOW; 64 hex or 43 base64url chars)
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["keyless_vault_key_hex", "keyless_vault_key_file"])]
+        master_key_file: Option<PathBuf>,
+        /// Pre-KDF 256-bit keyless vault key (vk) from a Complete Recovery Kit (derived with tenant before sealing; prefer --keyless-vault-key-file)
+        #[arg(long, value_name = "HEX_OR_B64", conflicts_with = "keyless_vault_key_file")]
+        keyless_vault_key_hex: Option<String>,
+        /// Path to file containing pre-KDF 256-bit keyless vault key (vk) (opened with O_NOFOLLOW; 64 hex or 43 base64url chars)
         #[arg(long, value_name = "PATH")]
+        keyless_vault_key_file: Option<PathBuf>,
+        /// Removed ambiguous flag (use --master-key-hex or --keyless-vault-key-hex)
+        #[arg(long, hide = true, value_name = "HEX_OR_B64")]
+        vault_key_hex: Option<String>,
+        /// Removed ambiguous flag (use --master-key-file or --keyless-vault-key-file)
+        #[arg(long, hide = true, value_name = "PATH")]
         vault_key_file: Option<PathBuf>,
         /// Minimum distinct shares required to reconstruct K_rec (2 <= threshold <= total <= 5)
         #[arg(long, default_value_t = 2)]

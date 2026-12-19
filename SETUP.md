@@ -34,12 +34,49 @@ sudo apt-get install -y \
   pkg-config \
   libgtk-3-dev \
   liblzma-dev \
-  libpulse-dev \
-  libsecret-1-dev \
+  perl \
+  make \
   curl \
   git \
   python3
 ```
+
+### Linux (Fedora / RHEL)
+```bash
+sudo dnf install -y \
+  gcc-c++ \
+  clang \
+  cmake \
+  ninja-build \
+  pkgconf-pkg-config \
+  gtk3-devel \
+  xz-devel \
+  perl \
+  perl-IPC-Cmd \
+  perl-FindBin \
+  make \
+  curl \
+  git \
+  python3
+```
+
+### Linux (Arch Linux)
+```bash
+sudo pacman -S --needed \
+  base-devel \
+  clang \
+  cmake \
+  ninja \
+  pkgconf \
+  gtk3 \
+  xz \
+  perl \
+  curl \
+  git \
+  python
+```
+
+> **Note:** Vendored `openssl-src` (via `ant-core`) requires `perl` (including `IPC::Cmd` and `FindBin` on Fedora/RHEL) and `make` during `cargo build`. When running Dart tests directly, use `flutter test --preset fast` to skip opt-in `@Tags(['build-smoke'])` / `@Tags(['live-daemon'])` targets.
 
 ### macOS
 ```bash
@@ -49,7 +86,7 @@ brew install cmake ninja
 
 ### Windows
 1. Install [Visual Studio 2022](https://visualstudio.microsoft.com/) with the **"Desktop development with C++"** workload selected.
-2. Ensure CMake, Ninja, and Python 3 are available in `PATH`.
+2. Ensure CMake, Ninja, Python 3, and **Perl** (Strawberry Perl or Git for Windows `usr/bin/perl.exe`, required by vendored `openssl-src` via `ant-core`) are available in `PATH`.
 3. `s3nomi-cli.exe` embeds [`rust/s3nomi_cli/s3nomi-cli.exe.manifest`](rust/s3nomi_cli/s3nomi-cli.exe.manifest) (`<longPathAware>true</longPathAware>` + `<activeCodePage>UTF-8</activeCodePage>`) via [`rust/s3nomi_cli/build.rs`](rust/s3nomi_cli/build.rs), and [`windows/runner/main.cpp`](windows/runner/main.cpp) enforces `SetDefaultDllDirectories` + write-locked (`FILE_SHARE_READ`) detached `rust_lib_s3nomi_app.dll.sig` (`Ed25519 + ML-DSA-65`) verification via `s3nomi_verify_detached_lib_handle` (when `S3NOMI_REQUIRE_SIGNED_LIBS=1` or `.sig` is present).
 
 ---

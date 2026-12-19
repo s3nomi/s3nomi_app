@@ -42,7 +42,7 @@ fn main() {
     }
     copy_dir_recursive(&mimetype_src_dir, &out_mimetype_dir);
 
-    let mimetype_mod_rs = "pub(crate) mod magic;\npub mod mime;\npub(crate) mod tree;\n\npub use mime::{detect, set_rate_limit};\n";
+    let mimetype_mod_rs = "pub(crate) mod magic;\npub mod mime;\npub(crate) mod tree;\n\npub use mime::{detect, detect_with_limit};\n";
     fs::write(out_mimetype_dir.join("mod.rs"), mimetype_mod_rs)
         .expect("Failed to write OUT_DIR/mimetype/mod.rs");
 

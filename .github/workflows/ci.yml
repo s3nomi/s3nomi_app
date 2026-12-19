@@ -28,8 +28,6 @@ jobs:
   rust-checks:
     name: Rust Unit Tests, Clippy & Security Audit
     runs-on: ubuntu-latest
-    env:
-      S3NOMI_DIR: /nonexistent/s3nomi
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -49,9 +47,9 @@ jobs:
 
       - name: Verify hermetic standalone build & tracked source immutability
         run: |
-          (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --workspace --all-targets --locked)
-          (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --lib --no-default-features --locked)
-          (cd rust/s3nomi_oob_wasm && S3NOMI_DIR=/nonexistent/s3nomi cargo check --all-targets --locked)
+          (cd rust && cargo check --workspace --all-targets --locked)
+          (cd rust && cargo check --lib --no-default-features --locked)
+          (cd rust/s3nomi_oob_wasm && cargo check --all-targets --locked)
           git diff --exit-code rust/src/frb_generated.rs
 
       - name: Run Rust unit tests
@@ -215,8 +213,6 @@ jobs:
 
       - name: Build native Rust FFI library (dev-ffi profile) & s3nomi-cli
         working-directory: rust
-        env:
-          S3NOMI_DIR: /nonexistent/s3nomi
         run: |
           cargo build --profile dev-ffi --lib --locked
           cargo build --locked -p s3nomi_cli
@@ -351,8 +347,6 @@ jobs:
       - name: Build & smoke-verify deterministic s3nomi-cli release binary (${{ matrix.target }})
         if: matrix.target == 'linux' || matrix.target == 'macos' || matrix.target == 'windows'
         shell: bash
-        env:
-          S3NOMI_DIR: /nonexistent/s3nomi
         run: |
           cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli
           CLI_BIN="./rust/target/release/s3nomi-cli"
@@ -378,8 +372,6 @@ jobs:
       - name: Execute native Rust non-Unix security & CLI tests (${{ matrix.target }})
         if: matrix.target == 'windows' || matrix.target == 'macos'
         shell: bash
-        env:
-          S3NOMI_DIR: /nonexistent/s3nomi
         run: |
           cargo test --manifest-path rust/Cargo.toml --locked --no-default-features fs_security
           cargo test --manifest-path rust/Cargo.toml --locked --no-default-features mlock_secret

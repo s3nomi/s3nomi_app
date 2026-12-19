@@ -557,14 +557,22 @@ impl MimeDetector for CrxDetector {
     }
 }
 
-// InstallShieldCab matches an InstallShield Cabinet archive file.
+// InstallShieldCab matches an InstallShield Cabinet archive file (`ISCABHeader` >= 20 bytes).
 pub(crate) struct InstallShieldCabDetector;
 
 impl MimeDetector for InstallShieldCabDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() >= 8
-            && &content[0..4] == b"ISc("
-            && content[6] == 0
-            && (content[7] == 1 || content[7] == 2 || content[7] == 4)
+        if content.len() < 20
+            || &content[0..4] != b"ISc("
+            || content[6] != 0
+            || !matches!(content[7], 1 | 2 | 4)
+            || content[8..12] != [0u8; 4]
+        {
+            return false;
+        }
+        let cab_desc_off = LittleEndian::read_u32(&content[12..16]);
+        let cab_desc_size = LittleEndian::read_u32(&content[16..20]);
+        (512..64 * 1024 * 1024).contains(&cab_desc_off)
+            && cab_desc_size <= 64 * 1024 * 1024
     }
 }

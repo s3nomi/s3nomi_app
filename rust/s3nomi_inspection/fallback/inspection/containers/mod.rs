@@ -105,3 +105,25 @@ pub fn extract_encrypted_container_payload(
 ) -> Option<Cow<'_, [u8]>> {
     inspect_container(slice).into_payload()
 }
+
+/// Scans an XML metadata buffer (`META-INF/*.xml` or PDF `/Metadata /XML`) for any embedded non-XML
+/// binary magic signature, advancing past leading `<?xml version=` matches so an opening XML prolog
+/// cannot short-circuit interior magic detection.
+pub(in crate::gateway::inspection) fn find_non_xml_interior_magic(
+    mut data: &[u8],
+) -> Option<&'static str> {
+    while data.len() >= 16 {
+        match super::signatures::scan_interior_unaligned_magics(data, &[]) {
+            Some("text/xml" | "application/xml") => {
+                if let Some(pos) = find_subslice(data, b"<?xml version=") {
+                    data = &data[pos + 14..];
+                } else {
+                    data = &data[1..];
+                }
+            }
+            Some(fmt) => return Some(fmt),
+            None => return None,
+        }
+    }
+    None
+}

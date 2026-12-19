@@ -2571,11 +2571,13 @@ fn test_request_timeout_does_not_trigger_slow_down_retry_on_fast_mode_upload() {
     use crate::errors::S3nomiErrorCode;
     use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
 
-    let srv = TestS3Server::from_responses([MockHttpResponse::s3_error(
-        400,
-        "RequestTimeout",
-        "Your socket connection to the server was not read from or written to within the timeout period.",
-    )]);
+    let srv = TestS3Server::from_responses((0..4).map(|_| {
+        MockHttpResponse::s3_error(
+            400,
+            "RequestTimeout",
+            "Your socket connection to the server was not read from or written to within the timeout period.",
+        )
+    }));
 
     let client = S3HttpClient::new(srv.endpoint(), "ak".to_string(), "sk".to_string());
     let err = client
@@ -2585,12 +2587,12 @@ fn test_request_timeout_does_not_trigger_slow_down_retry_on_fast_mode_upload() {
             bytes::Bytes::from_static(b"payload"),
             false,
         )
-        .expect_err("400 RequestTimeout on fast-mode upload must fail immediately");
+        .expect_err("400 RequestTimeout on fast-mode upload must fail after bounded retries");
     assert_eq!(err.code, S3nomiErrorCode::StreamInterrupted);
     assert_eq!(
         srv.request_count(),
-        1,
-        "400 RequestTimeout must NOT be misclassified as RateLimited/SlowDown"
+        4,
+        "400 RequestTimeout must retry at most 3 times (4 total attempts), never SlowDown's 6"
     );
 }
 
@@ -2883,12 +2885,122 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
         "doc.bin",
         8192,
     )
-    .expect("sync 408 RequestTimeout must downgrade to spooled");
+    .expect("sync 408 explicit spooled message must downgrade to spooled");
     assert_eq!(downgraded.data_map, SPOOLED_DATAMAP);
     assert_eq!(downgraded.etag, "hdr-etag-99");
     assert_eq!(downgraded.batch_offset, 0);
     assert_eq!(downgraded.file_length, 8192);
     assert!(downgraded.is_standalone);
+
+    // 43.1: Bare `<Code>RequestTimeout</Code>`, throughput-floor aborts, idle socket aborts,
+    // and rollbacks MUST NEVER be downgraded to `"spooled"` (prevents silent data loss).
+    for abort_body in [
+        "<Error><Code>RequestTimeout</Code></Error>",
+        "<Error><Code>RequestTimeout</Code><Message>Upload stream throughput dropped below 32 KiB/s</Message></Error>",
+        "<Error><Code>RequestTimeout</Code><Message>Idle connections closed before upload finished</Message></Error>",
+        "<Error><Code>RequestTimeout</Code><Message>Upload spooled but timed out and was rolled back</Message></Error>",
+        "<Error><Code>RequestTimeout</Code><Message>Upload aborted by gateway</Message></Error>",
+    ] {
+        assert!(
+            S3HttpClient::try_downgrade_sync_commit_timeout(
+                true, true, 408, &hdrs, abort_body, "doc.bin", 8192
+            )
+            .is_none(),
+            "Must NOT downgrade aborted/bare RequestTimeout body: {abort_body}"
+        );
+    }
+
+    // Explicit `x-s3nomi-spooled: false` overrides even a matching message.
+    let mut not_spooled_hdrs = hdrs.clone();
+    not_spooled_hdrs.insert("x-s3nomi-spooled", HeaderValue::from_static("false"));
+    assert!(S3HttpClient::try_downgrade_sync_commit_timeout(
+        true,
+        true,
+        408,
+        &not_spooled_hdrs,
+        "<Error><Code>RequestTimeout</Code><Message>Upload spooled but timed out</Message></Error>",
+        "doc.bin",
+        8192,
+    )
+    .is_none());
+
+    // Explicit `x-s3nomi-spooled: true` downgrades cleanly even on bare XML.
+    let mut spooled_hdrs = hdrs.clone();
+    spooled_hdrs.insert("x-s3nomi-spooled", HeaderValue::from_static("true"));
+    assert!(S3HttpClient::try_downgrade_sync_commit_timeout(
+        true,
+        true,
+        408,
+        &spooled_hdrs,
+        "<Error><Code>RequestTimeout</Code></Error>",
+        "doc.bin",
+        8192,
+    )
+    .is_some());
+
+    // 43.1: Non-spooled UploadPart RequestTimeout retries up to 3 times and succeeds without abort.
+    let retry_srv = TestS3Server::from_responses([
+        MockHttpResponse::status(408)
+            .with_body(b"<Error><Code>RequestTimeout</Code><Message>Upload stream throughput dropped below 32 KiB/s</Message></Error>".to_vec()),
+        MockHttpResponse::status(408)
+            .with_body(b"<Error><Code>RequestTimeout</Code><Message>Idle connections closed</Message></Error>".to_vec()),
+        MockHttpResponse::status(200)
+            .with_header("ETag", "\"part-3-etag\"")
+            .with_body(Vec::new()),
+    ]);
+    let retry_client = S3HttpClient::new(retry_srv.endpoint(), "ak".into(), "sk".into());
+    let part_etag = retry_client
+        .upload_part("b1", "big.bin", "uid-1", 3, bytes::Bytes::from_static(b"hello"))
+        .expect("upload_part must retry transient RequestTimeout and succeed");
+    assert_eq!(part_etag, "part-3-etag");
+    assert_eq!(retry_srv.take_requests().len(), 3);
+
+    // 43.1: Clock-skew offset formatting & HTTP `Date` header diagnostic enrichment.
+    assert_eq!(
+        crate::s3_client::retry::format_clock_skew_offset_message(-42 * 60 * 1_000).as_deref(),
+        Some("System clock is 42m behind UTC")
+    );
+    assert_eq!(
+        crate::s3_client::retry::format_clock_skew_offset_message(65 * 60 * 1_000).as_deref(),
+        Some("System clock is 1h 5m ahead of UTC")
+    );
+    let mut skew_hdrs = HeaderMap::new();
+    let past_dt = crate::utc_time::UtcDateTime::from_unix_millis(
+        crate::utc_time::now_unix_millis() - 45 * 60 * 1_000,
+    );
+    const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let dow = WEEKDAYS[(crate::utc_time::days_from_civil(
+        past_dt.year,
+        past_dt.month,
+        past_dt.day,
+    )
+    .rem_euclid(7)) as usize];
+    let date_hdr = format!(
+        "{dow}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+        past_dt.day,
+        MONTHS[(past_dt.month - 1) as usize],
+        past_dt.year,
+        past_dt.hour,
+        past_dt.minute,
+        past_dt.second
+    );
+    skew_hdrs.insert("date", HeaderValue::from_str(&date_hdr).expect("date hdr"));
+    let skew_err = S3HttpClient::classify_s3_http_error_with_headers(
+        "S3 PUT",
+        http::StatusCode::FORBIDDEN,
+        &skew_hdrs,
+        "<Error><Code>RequestTimeTooSkewed</Code><Message>Request time too skewed</Message></Error>",
+    );
+    assert_eq!(skew_err.code, S3nomiErrorCode::ClockSkewed);
+    assert!(
+        skew_err.message.contains("System clock is") && skew_err.message.contains("ahead of UTC"),
+        "expected measured clock skew hint in: {}",
+        skew_err.message
+    );
+
     assert!(S3HttpClient::try_downgrade_sync_commit_timeout(
         false,
         false,

@@ -46,18 +46,18 @@ const UPDATER_SEQ_STATE_FILENAME: &str = "updater_max_seq.json";
 const PROFILE_EPOCH_STATE_FILENAME: &str = "profile_security_epoch.v3.json";
 
 #[derive(Default, Zeroize, ZeroizeOnDrop)]
-struct LoadedCredentialsFile {
-    endpoint: Option<String>,
-    region: Option<String>,
-    tenant: Option<String>,
-    bucket: Option<String>,
-    access_key: Option<String>,
-    secret_key: Option<String>,
-    passphrase: Option<String>,
-    vault_key: Option<[u8; 32]>,
-    prederived_master_key: Option<[u8; 32]>,
+pub struct LoadedCredentialsFile {
+    pub(crate) endpoint: Option<String>,
+    pub(crate) region: Option<String>,
+    pub(crate) tenant: Option<String>,
+    pub(crate) bucket: Option<String>,
+    pub(crate) access_key: Option<String>,
+    pub(crate) secret_key: Option<String>,
+    pub(crate) passphrase: Option<String>,
+    pub(crate) vault_key: Option<[u8; 32]>,
+    pub(crate) prederived_master_key: Option<[u8; 32]>,
     #[zeroize(skip)]
-    path_mode: Option<ProfilePathMode>,
+    pub(crate) path_mode: Option<ProfilePathMode>,
 }
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -570,6 +570,33 @@ pub fn load_recovery_kit_file(path: &Path) -> Result<ParsedRecoveryKitV1, S3nomi
     ParsedRecoveryKitV1::parse_str(&raw)
 }
 
+pub fn load_guardian_claim_file(path: &Path) -> Result<LoadedCredentialsFile, S3nomiError> {
+    let raw = read_verified_secret_file(path, MAX_KIT_INPUT_BYTES as u64)?;
+    let trimmed = raw.trim().trim_start_matches('\u{FEFF}').trim();
+    let mut claim =
+        rust_lib_s3nomi_app::guardian_recovery::GuardianClaimPayloadV1::from_guardian_claim_json_strict(
+            trimmed.as_bytes(),
+        )?;
+    let path_mode = match claim.path_mode {
+        rust_lib_s3nomi_app::guardian_recovery::GuardianPathMode::Siv => ProfilePathMode::Siv,
+        rust_lib_s3nomi_app::guardian_recovery::GuardianPathMode::Cleartext => {
+            ProfilePathMode::Cleartext
+        }
+    };
+    Ok(LoadedCredentialsFile {
+        endpoint: Some(std::mem::take(&mut claim.endpoint)),
+        region: None,
+        tenant: Some(std::mem::take(&mut claim.tenant)),
+        bucket: (!claim.bucket.trim().is_empty()).then(|| std::mem::take(&mut claim.bucket)),
+        access_key: Some(std::mem::take(&mut claim.access_key)),
+        secret_key: Some(std::mem::take(&mut claim.secret_key)),
+        passphrase: None,
+        vault_key: claim.keyless_vault_key.take(),
+        prederived_master_key: Some(claim.vault_key),
+        path_mode: Some(path_mode),
+    })
+}
+
 fn loaded_from_parsed_kit(
     mut kit: ParsedRecoveryKitV1,
 ) -> Result<LoadedCredentialsFile, S3nomiError> {
@@ -634,8 +661,10 @@ fn load_credentials_file(path: &Path) -> Result<LoadedCredentialsFile, S3nomiErr
                 path_mode: None,
             });
         }
-        if let Ok(kit) = ParsedRecoveryKitV1::from_canonical_json_bytes(trimmed.as_bytes()) {
-            return loaded_from_parsed_kit(kit);
+        match ParsedRecoveryKitV1::from_canonical_json_bytes(trimmed.as_bytes()) {
+            Ok(kit) => return loaded_from_parsed_kit(kit),
+            Err(kit_err) if kit_err.message.contains("--guardian-claim") => return Err(kit_err),
+            Err(_) => {}
         }
         let err = serde_json::from_str::<JsonCredentialsFile>(trimmed)
             .err()
@@ -1072,7 +1101,14 @@ impl ResolvedCliConfig {
         };
 
         let active_kit_loaded = if load_kit_flag {
-            if let Some(kit_path) = args.kit.as_deref() {
+            if args.guardian_claim.is_some() && (args.profile.is_some() || args.kit.is_some()) {
+                return Err(S3nomiError::auth_failed(
+                    "--guardian-claim cannot be combined with --profile or --kit",
+                ));
+            }
+            if let Some(claim_path) = args.guardian_claim.as_deref() {
+                Some(load_guardian_claim_file(claim_path)?)
+            } else if let Some(kit_path) = args.kit.as_deref() {
                 if args.profile.is_some() {
                     return Err(S3nomiError::auth_failed(
                         "--profile and --kit cannot both be passed as primary credentials",

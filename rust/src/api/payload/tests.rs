@@ -633,11 +633,18 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
         &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'],
         b"GIF87a\x01\x00\x01\x00",
         b"GIF89a\x01\x00\x01\x00",
-        b"RIFF\x24\x00\x00\x00WAVE",
+        b"RIFF\x24\x00\x00\x00WAVEfmt ",
         b"ID3\x04\x00\x00\x00\x00\x00\x00",
-        &[0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03],
+        // Valid RFC 1952 gzip wrapping DEFLATE("hello world\n") + CRC32 + ISIZE
+        &[
+            0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xCB, 0x48, 0xCD, 0xC9,
+            0xC9, 0x57, 0x28, 0xCF, 0x2F, 0xCA, 0x49, 0xE1, 0x02, 0x00, 0x2D, 0x3B, 0x08, 0xAF,
+            0x0C, 0x00, 0x00, 0x00,
+        ],
         b"BZh91AY&SY",
-        &[0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00],
+        // Valid RFC 8878 Zstd frame header wrapping the 1024-byte `high_entropy_tail` raw last block
+        // (`fhd=0x60` single_segment + 2-byte FCS where FCS = 256 + 768 = 1024; `bh = (1024 << 3) | 1`).
+        &[0x28, 0xB5, 0x2F, 0xFD, 0x60, 0x00, 0x03, 0x01, 0x20, 0x00],
         &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x00],
         &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04, 0x00, 0x00],
         &[0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00],
@@ -868,8 +875,8 @@ fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
         .map(|i| ((i.wrapping_mul(197).wrapping_add(53)) & 0xFF) as u8)
         .collect();
 
-    // 1. 256 KiB (MAX_INSPECTION_BYTES) window cap:
-    //    High entropy in first 256 KiB + low-entropy tail passes, while low entropy in first 256 KiB fails.
+    // 1. Full-stream TailEntropyScanner (43.1):
+    //    High entropy in first 256 KiB + low-entropy tail AND low entropy in first 256 KiB are both rejected.
     let mut high_head_low_tail = Vec::with_capacity(MAX_INSPECTION_BYTES + 65_536);
     while high_head_low_tail.len() < MAX_INSPECTION_BYTES {
         let mut blk = high_entropy_block.clone();
@@ -881,7 +888,7 @@ fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
     }
     high_head_low_tail.extend(std::iter::repeat_n(0u8, 65_536));
     let p_high_head = S3nomiPayload::new(high_head_low_tail);
-    assert!(p_high_head.is_entropy_valid());
+    assert!(!p_high_head.is_entropy_valid());
 
     let mut low_head_high_tail = vec![0u8; MAX_INSPECTION_BYTES];
     low_head_high_tail.extend_from_slice(&high_entropy_block);
@@ -921,10 +928,21 @@ fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
 
     // 3. Additional unencrypted magic headers (ELF, WASM, SQLite, Ogg, FLAC, WebM, JXL) must be rejected
     let extra_magics: &[&[u8]] = &[
-        b"\x7FELF\x02\x01\x01\x00\x00\x00",
+        // Valid 64-byte ELF64 ET_EXEC x86-64 header (e_ident, e_type=2, e_machine=0x3E, e_version=1, e_ehsize=64)
+        &[
+            0x7F, b'E', b'L', b'F', 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x02, 0x00, 0x3E, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x38, 0x00,
+            0x01, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
         b"\0asm\x01\x00\x00\x00\x00\x00",
         b"SQLite format 3\0",
-        b"OggS\x00\x02\x00\x00\x00\x00",
+        // Valid 28-byte OggS BOS page header (version=0, flags=0x02, page_seq=0, 1 segment)
+        &[
+            b'O', b'g', b'g', b'S', 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x01, 0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x1E,
+        ],
         b"fLaC\x00\x00\x00\x22\x10\x00",
         b"\x1A\x45\xDF\xA3\x93\x42\x82\x88matroska",
         b"\x1A\x45\xDF\xA3\x93\x42\x82\x84webm",
@@ -1494,15 +1512,34 @@ fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
     }
 
     let rust_manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let s3nomi_root = resolve_s3nomi_root_from_rust_manifest(
-        std::env::var("S3NOMI_DIR").ok().as_deref(),
-        rust_manifest_dir,
-    );
     let fallback_root = rust_manifest_dir.join("s3nomi_inspection/fallback");
 
     assert!(
         !fallback_root.join("inspection.rs").exists(),
         "legacy single-file s3nomi_inspection/fallback/inspection.rs must not coexist with fallback/inspection/"
+    );
+    assert!(
+        fallback_root.join("inspection/mod.rs").is_file(),
+        "committed s3nomi_inspection/fallback/inspection/mod.rs must exist for standalone builds"
+    );
+    assert!(
+        fallback_root.join("mimetype/mime.rs").is_file(),
+        "committed s3nomi_inspection/fallback/mimetype/mime.rs must exist for standalone builds"
+    );
+
+    // Cross-repo drift assertions run only when explicitly opted in (e.g. via
+    // `S3NOMI_VERIFY_UPSTREAM_SYNC=1` or `./tool/sync_inspection_fallback.sh --check`)
+    // so bare `cargo test` remains 100% hermetic even when `../s3nomi` exists on disk (`42.4`).
+    let verify_upstream = std::env::var("S3NOMI_VERIFY_UPSTREAM_SYNC")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
+    if !verify_upstream {
+        return;
+    }
+
+    let s3nomi_root = resolve_s3nomi_root_from_rust_manifest(
+        std::env::var("S3NOMI_DIR").ok().as_deref(),
+        rust_manifest_dir,
     );
 
     let live_inspection = s3nomi_root.join("src/gateway/inspection");
@@ -1586,4 +1623,36 @@ fn test_encrypt_chacha20_zeroizing_relocation_roundtrip() {
 
     payload.decrypt_chacha20(key, nonce).expect("decrypt");
     assert_eq!(payload.into_bytes(), plaintext);
+}
+
+#[test]
+fn test_full_stream_tail_entropy_scanner_rejects_two_mib_hollow_ciphertext_sandwich() {
+    // 43.1: High-entropy leading 512 KiB passes the old 256 KiB-only preflight, but an
+    // unencrypted low-entropy interior block (and trailing plaintext) must be rejected locally
+    // by `S3nomiPayload::is_entropy_valid` before any network upload.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next_random = |n: usize| -> Vec<u8> {
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            out.push((state >> 24) as u8);
+        }
+        out
+    };
+
+    let pure_cipher = next_random(2 * 1024 * 1024);
+    assert!(
+        S3nomiPayload::new(pure_cipher.clone()).is_entropy_valid(),
+        "2 MiB high-entropy ciphertext must pass full-stream preflight"
+    );
+
+    let mut hollow = pure_cipher;
+    let hole_start = 1024 * 1024;
+    hollow[hole_start..hole_start + 128 * 1024].fill(b'A');
+    assert!(
+        !S3nomiPayload::new(hollow).is_entropy_valid(),
+        "2 MiB hollow ciphertext sandwich must be rejected locally by TailEntropyScanner"
+    );
 }

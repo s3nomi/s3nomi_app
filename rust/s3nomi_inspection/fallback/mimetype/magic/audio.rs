@@ -17,7 +17,8 @@ impl MimeDetector for Mp3Detector {
             // ID3v1 tags, however appear at the end of the file.
             return true;
         }
-        let Ok(v) = std::io::Cursor::new(&content[..2]).read_u16::<BigEndian>() else {
+        let Ok(v) = std::io::Cursor::new(&content[..2]).read_u16::<BigEndian>()
+        else {
             return false;
         };
         match v & 0xFFFE {
@@ -111,10 +112,57 @@ pub(crate) struct MpegDetector;
 
 impl MimeDetector for MpegDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() > 3
-            && content.starts_with(&[0x00, 0x00, 0x01])
-            && content[3] >= 0xB0
-            && content[3] <= 0xBF
+        if content.len() < 12 || !content.starts_with(&[0x00, 0x00, 0x01]) {
+            return false;
+        }
+        match content[3] {
+            // MPEG-1/2 Video Sequence Header
+            0xB3 => {
+                let h_size =
+                    ((content[4] as u16) << 4) | ((content[5] >> 4) as u16);
+                let v_size =
+                    (((content[5] & 0x0F) as u16) << 8) | (content[6] as u16);
+                let aspect = content[7] >> 4;
+                let fps = content[7] & 0x0F;
+                let bitrate = ((content[8] as u32) << 10)
+                    | ((content[9] as u32) << 2)
+                    | ((content[10] >> 6) as u32);
+                let marker = (content[10] & 0x20) != 0;
+                h_size >= 16
+                    && v_size >= 16
+                    && (1..=14).contains(&aspect)
+                    && (1..=8).contains(&fps)
+                    && bitrate > 0
+                    && marker
+            }
+            // MPEG-1 / MPEG-2 Program Stream Pack Header
+            0xBA => {
+                if (content[4] & 0xF0) == 0x20 {
+                    // MPEG-1 pack header (12 bytes)
+                    (content[4] & 0xF1) == 0x21
+                        && (content[6] & 0x01) == 1
+                        && (content[8] & 0x01) == 1
+                        && (content[9] & 0x80) != 0
+                        && (content[11] & 0x01) == 1
+                } else if (content[4] & 0xC0) == 0x40 {
+                    // MPEG-2 pack header (14 bytes + stuffing)
+                    content.len() >= 14
+                        && (content[4] & 0xC4) == 0x44
+                        && (content[6] & 0x04) != 0
+                        && (content[8] & 0x04) != 0
+                        && (content[9] & 0x01) == 1
+                        && (content[12] & 0x03) == 0x03
+                        && (content[13] & 0xF8) == 0xF8
+                } else {
+                    false
+                }
+            }
+            // MPEG-4 Visual Object Sequence Start
+            0xB0 => {
+                content[4] != 0 && content[5..9] == [0x00, 0x00, 0x01, 0xB5]
+            }
+            _ => false,
+        }
     }
 }
 
@@ -186,7 +234,9 @@ pub(crate) struct AviDetector;
 
 impl MimeDetector for AviDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() >= 16 && &content[..4] == b"RIFF" && &content[8..16] == b"AVI LIST"
+        content.len() >= 16
+            && &content[..4] == b"RIFF"
+            && &content[8..16] == b"AVI LIST"
     }
 }
 

@@ -66,7 +66,11 @@ fn is_valid_bom_text(content: &[u8], enc: &str, truncated: bool) -> bool {
             }
             let valid_str = match std::str::from_utf8(body) {
                 Ok(s) => s,
-                Err(e) if truncated && e.error_len().is_none() && e.valid_up_to() > 0 => {
+                Err(e)
+                    if truncated
+                        && e.error_len().is_none()
+                        && e.valid_up_to() > 0 =>
+                {
                     match std::str::from_utf8(&body[..e.valid_up_to()]) {
                         Ok(s) => s,
                         Err(_) => return false,
@@ -116,7 +120,8 @@ fn is_valid_bom_text(content: &[u8], enc: &str, truncated: bool) -> bool {
                     }
                     idx += 1;
                     let cp = 0x10000
-                        + (((unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                        + (((unit as u32 - 0xD800) << 10)
+                            | (low as u32 - 0xDC00));
                     if is_whatwg_binary_codepoint(cp) {
                         return false;
                     }
@@ -150,7 +155,9 @@ fn is_valid_bom_text(content: &[u8], enc: &str, truncated: bool) -> bool {
                 } else {
                     u32::from_le_bytes(bytes)
                 };
-                if char::from_u32(cp).is_none() || is_whatwg_binary_codepoint(cp) {
+                if char::from_u32(cp).is_none()
+                    || is_whatwg_binary_codepoint(cp)
+                {
                     return false;
                 }
             }
@@ -174,7 +181,11 @@ impl MimeDetector for TextDetector {
         }
         // Binary data bytes as defined here: https://mimesniff.spec.whatwg.org/#binary-data-byte
         for &b in content {
-            if b <= 0x08 || b == 0x0B || (0x0E..=0x1A).contains(&b) || (0x1C..=0x1F).contains(&b) {
+            if b <= 0x08
+                || b == 0x0B
+                || (0x0E..=0x1A).contains(&b)
+                || (0x1C..=0x1F).contains(&b)
+            {
                 return false;
             }
         }
@@ -188,7 +199,11 @@ pub(crate) struct PhpDetector;
 impl MimeDetector for PhpDetector {
     fn detect(&self, content: &[u8], limit: usize) -> bool {
         let php_page_f = SheBangDetector {
-            sigs: vec![b"/usr/local/bin/php", b"/usr/bin/php", b"/usr/bin/env php"],
+            sigs: vec![
+                b"/usr/local/bin/php",
+                b"/usr/bin/php",
+                b"/usr/bin/env php",
+            ],
         };
         if php_page_f.detect(content, limit) {
             return true;
@@ -326,7 +341,8 @@ impl MimeDetector for HarDetector {
         // Skip any whitespace after the colon.
         content = trim_left_ws(&content[1..]);
 
-        let har_jsontypes: Vec<&[u8]> = vec![br#""version""#, br#""creator""#, br#""entries""#];
+        let har_jsontypes: Vec<&[u8]> =
+            vec![br#""version""#, br#""creator""#, br#""entries""#];
         for t in har_jsontypes {
             let si = content.index(t);
             if si.is_some() {
@@ -381,7 +397,9 @@ impl MimeDetector for P7sDetector {
         // Check if Header is correct. There are multiple valid headers.
         for (i, m) in start_header.iter().enumerate() {
             // If first bytes match, then check for ASN.1 Object Type.
-            if content.starts_with(m) && content[i + 2..].starts_with(signed_data_match) {
+            if content.starts_with(m)
+                && content[i + 2..].starts_with(signed_data_match)
+            {
                 return true;
             }
         }

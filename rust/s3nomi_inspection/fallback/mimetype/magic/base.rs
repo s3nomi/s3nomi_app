@@ -43,7 +43,8 @@ pub(crate) struct OffsetDetector {
 
 impl MimeDetector for OffsetDetector {
     fn detect(&self, content: &[u8], _limit: usize) -> bool {
-        content.len() > self.offset && content[self.offset..].starts_with(self.sig)
+        content.len() > self.offset
+            && content[self.offset..].starts_with(self.sig)
     }
 }
 

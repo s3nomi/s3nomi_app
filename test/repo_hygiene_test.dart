@@ -1982,6 +1982,7 @@ void main() {
       expect(devScriptRaw, contains('resolve_rust_test_floor'));
       expect(devScriptRaw, contains('S3NOMI_APP_MIN_RUST_TESTS'));
       expect(devScriptRaw, contains('S3NOMI_APP_MIN_DART_TESTS'));
+
       if (!Platform.isWindows) {
         expect(
           devScript.statSync().mode & 0x49,
@@ -3022,6 +3023,37 @@ mod tests {
           hex64.hasMatch('${meta['blake3']}'),
           isTrue,
           reason: 'Invalid BLAKE3 hex digest for web/$rel: ${meta['blake3']}',
+        );
+      }
+
+      // 42.4: No shipped WASM bundle may leak local host paths, and no Cargo manifest
+      // or generated package.json may retain stale `LicenseRef-Proprietary` metadata.
+      final hostPathLeak = RegExp(r'(/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/)');
+      for (final wasmRel in const <String>[
+        'web/pkg/rust_lib_s3nomi_app_bg.wasm',
+        'web/pkg-oob/s3nomi_oob_wasm_bg.wasm',
+      ]) {
+        final rawLatin1 = latin1.decode(File(wasmRel).readAsBytesSync());
+        expect(
+          hostPathLeak.hasMatch(rawLatin1),
+          isFalse,
+          reason: '$wasmRel must not embed host filesystem paths (--remap-path-prefix)',
+        );
+      }
+      for (final manifestPath in const <String>[
+        'rust/Cargo.toml',
+        'rust/s3nomi_cli/Cargo.toml',
+        'rust/s3nomi_inspection/Cargo.toml',
+        'rust/s3nomi_loader_verify/Cargo.toml',
+        'rust/s3nomi_frb_stub/Cargo.toml',
+        'rust/s3nomi_oob_wasm/Cargo.toml',
+        'web/pkg-oob/package.json',
+      ]) {
+        final text = File(manifestPath).readAsStringSync();
+        expect(
+          text,
+          isNot(contains('LicenseRef-Proprietary')),
+          reason: '$manifestPath must use dual MIT OR Apache-2.0 licensing',
         );
       }
 

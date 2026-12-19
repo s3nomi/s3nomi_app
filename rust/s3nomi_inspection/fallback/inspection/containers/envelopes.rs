@@ -319,6 +319,67 @@ fn is_valid_decoded_age_key_material(bytes: &[u8]) -> bool {
         })
 }
 
+/// Validates a single stanza header line (`-> <stanza-type> [args...]`) in an `age-encryption.org/v1` envelope.
+pub(in crate::gateway::inspection) fn is_valid_age_stanza_header(
+    line: &[u8],
+) -> bool {
+    let Some(args_part) = line.strip_prefix(b"-> ") else {
+        return false;
+    };
+    if args_part.is_empty()
+        || args_part.starts_with(b" ")
+        || args_part.ends_with(b" ")
+        || contains_subslice(args_part, b"  ")
+    {
+        return false;
+    }
+    let mut tokens = args_part.split(|&b| b == b' ');
+    let Some(stanza_type) = tokens.next() else {
+        return false;
+    };
+    if !(1..=32).contains(&stanza_type.len())
+        || !stanza_type.iter().all(|&b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')
+        })
+    {
+        return false;
+    }
+    if stanza_type == b"mlkem768x25519" {
+        let Some(arg) = tokens.next() else {
+            return false;
+        };
+        if tokens.next().is_some()
+            || line.len() != 1_512
+            || arg.len() != 1_494
+            || !arg
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        {
+            return false;
+        }
+        return decode_age_base64_bounded(arg, 1_120).is_some_and(|dec| {
+            dec.len() == 1_120 && is_valid_decoded_age_key_material(&dec)
+        });
+    }
+    if !(4..=116).contains(&line.len()) {
+        return false;
+    }
+    let mut arg_count = 0usize;
+    for arg in tokens {
+        arg_count += 1;
+        if arg_count > 3
+            || !(1..=88).contains(&arg.len())
+            || !arg.iter().all(|&b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'+' | b'/' | b'=' | b'.' | b'_' | b'-')
+            })
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Validates all recipient stanza header (`-> ...`) and Base64 body lines inside an `age-encryption.org/v1` header,
 /// enforcing compact stanza arguments, canonical 64-column wrapping, and high-entropy decoded key material.
 pub(in crate::gateway::inspection) fn validate_age_stanza_lines(
@@ -339,7 +400,7 @@ pub(in crate::gateway::inspection) fn validate_age_stanza_lines(
     for raw_line in stanza_region.split(|&b| b == b'\n') {
         let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         if line.starts_with(b"-> ") {
-            if last_was_stanza_header || !(4..=116).contains(&line.len()) {
+            if last_was_stanza_header || !is_valid_age_stanza_header(line) {
                 return false;
             }
             if stanza_count > 0
@@ -347,43 +408,8 @@ pub(in crate::gateway::inspection) fn validate_age_stanza_lines(
             {
                 return false;
             }
-            let args_part = &line[3..];
-            if args_part.starts_with(b" ")
-                || args_part.ends_with(b" ")
-                || contains_subslice(args_part, b"  ")
-            {
-                return false;
-            }
-            let mut tokens = args_part.split(|&b| b == b' ');
-            let Some(stanza_type) = tokens.next() else {
-                return false;
-            };
-            if !(1..=32).contains(&stanza_type.len())
-                || !stanza_type.iter().all(|&b| {
-                    b.is_ascii_alphanumeric()
-                        || matches!(b, b'.' | b'_' | b'+' | b'-')
-                })
-            {
-                return false;
-            }
-            let mut arg_count = 0usize;
-            for arg in tokens {
-                arg_count += 1;
-                if arg_count > 3
-                    || !(1..=88).contains(&arg.len())
-                    || !arg.iter().all(|&b| {
-                        b.is_ascii_alphanumeric()
-                            || matches!(
-                                b,
-                                b'+' | b'/' | b'=' | b'.' | b'_' | b'-'
-                            )
-                    })
-                {
-                    return false;
-                }
-            }
             stanza_count += 1;
-            if stanza_count > 8 {
+            if stanza_count > 16 {
                 return false;
             }
             cur_stanza_b64.clear();
@@ -429,11 +455,11 @@ pub(in crate::gateway::inspection) fn validate_age_header_mac(
         })
 }
 
-/// Extracts the binary ciphertext payload following an `age-encryption.org/v1` header (`cipher_len >= 16`
-/// to support 0..15-byte plaintexts carrying a 16-byte Poly1305 authentication tag).
-pub(in crate::gateway::inspection) fn extract_age_ciphertext(
+/// Finds the end byte offset (`body_start <= 16_384`) of a validated `age-encryption.org/v1` header,
+/// independent of remaining ciphertext length (allowing streaming header boundary detection).
+pub(in crate::gateway::inspection) fn find_age_ciphertext_start(
     slice: &[u8],
-) -> Option<Cow<'_, [u8]>> {
+) -> Option<usize> {
     let first_nl = if slice.starts_with(b"age-encryption.org/v1\n") {
         21
     } else if slice.starts_with(b"age-encryption.org/v1\r\n") {
@@ -441,7 +467,7 @@ pub(in crate::gateway::inspection) fn extract_age_ciphertext(
     } else {
         return None;
     };
-    let search_limit = slice.len().min(4096);
+    let search_limit = slice.len().min(16_384);
     let header_window = &slice[..search_limit];
     let dash_pos = find_subslice(header_window, b"\n--- ")?;
     if dash_pos <= first_nl {
@@ -467,10 +493,18 @@ pub(in crate::gateway::inspection) fn extract_age_ciphertext(
     }
 
     let body_start = after_dash + rel_nl + 1;
+    (body_start <= 16_384).then_some(body_start)
+}
+
+/// Extracts the binary ciphertext payload following an `age-encryption.org/v1` header (`cipher_len >= 16`
+/// to support 0..15-byte plaintexts carrying a 16-byte Poly1305 authentication tag).
+pub(in crate::gateway::inspection) fn extract_age_ciphertext(
+    slice: &[u8],
+) -> Option<Cow<'_, [u8]>> {
+    let body_start = find_age_ciphertext_start(slice)?;
     let cipher_len = slice.len().saturating_sub(body_start);
-    (cipher_len >= 16
-        && body_start <= cipher_len.saturating_mul(4).clamp(1_600, 4_096))
-    .then(|| Cow::Borrowed(&slice[body_start..]))
+    (cipher_len >= 16 && body_start <= 16_384)
+        .then(|| Cow::Borrowed(&slice[body_start..]))
 }
 
 /// Inspects an `age-encryption.org/v1` binary container under the unified [`ContainerVerdict`] contract.
@@ -1093,6 +1127,237 @@ pub(in crate::gateway::inspection) fn extract_openpgp_ciphertext(
     None
 }
 
+/// Resolves the byte offset (`<= 4_096`) where the inner encrypted stream begins inside a binary OpenPGP message,
+/// returning `None` if headers are invalid or incomplete.
+pub(in crate::gateway::inspection) fn find_openpgp_ciphertext_start(
+    data: &[u8],
+) -> Option<usize> {
+    let mut pos = 0usize;
+    let mut saw_key_pkt = false;
+    let mut key_pkt_count = 0usize;
+    let mut skesk_pkt_count = 0usize;
+    let mut header_bytes = 0usize;
+
+    while pos < data.len() {
+        let (tag, hdr_len, len_kind) = parse_openpgp_packet_header(data, pos)?;
+        let body_start = pos.checked_add(hdr_len)?;
+        if body_start > data.len() {
+            return None;
+        }
+        match tag {
+            10 => {
+                let PgpBodyLength::Exact(3) = len_kind else {
+                    return None;
+                };
+                if pos != 0
+                    || data.get(body_start..body_start + 3) != Some(b"PGP")
+                {
+                    return None;
+                }
+                header_bytes += hdr_len + 3;
+                pos = body_start + 3;
+            }
+            1 | 3 => {
+                let PgpBodyLength::Exact(len) = len_kind else {
+                    return None;
+                };
+                let max_len = if tag == 1 { 1_088 } else { 96 };
+                let end = body_start.checked_add(len)?;
+                if len == 0 || len > max_len || end > data.len() {
+                    return None;
+                }
+                let body = &data[body_start..end];
+                if !is_valid_openpgp_session_key_packet(tag, body) {
+                    return None;
+                }
+                key_pkt_count += 1;
+                if tag == 3 {
+                    skesk_pkt_count += 1;
+                }
+                if key_pkt_count > 16 || skesk_pkt_count > 4 {
+                    return None;
+                }
+                saw_key_pkt = true;
+                header_bytes += hdr_len + len;
+                pos = end;
+            }
+            18 | 20 | 9 => {
+                if !saw_key_pkt {
+                    return None;
+                }
+                let sub_hdr = match tag {
+                    18 => match data.get(body_start).copied() {
+                        Some(1) => 1usize,
+                        Some(2) => {
+                            let hdr = data.get(body_start..body_start + 36)?;
+                            if !(7..=13).contains(&hdr[1])
+                                || !(1..=3).contains(&hdr[2])
+                                || hdr[3] > 16
+                                || !is_plausible_encrypted_substream(
+                                    &hdr[4..36],
+                                )
+                                || has_long_ascii_prose_run(&hdr[4..36], 24)
+                            {
+                                return None;
+                            }
+                            36usize
+                        }
+                        _ => return None,
+                    },
+                    20 => {
+                        let hdr = data.get(body_start..body_start + 4)?;
+                        if hdr[0] != 1
+                            || !(7..=13).contains(&hdr[1])
+                            || !(1..=3).contains(&hdr[2])
+                            || hdr[3] > 16
+                        {
+                            return None;
+                        }
+                        4usize
+                    }
+                    9 => 0usize,
+                    _ => return None,
+                };
+                let cipher_start = body_start + sub_hdr;
+                let total_hdr = header_bytes + hdr_len + sub_hdr;
+                if total_hdr > 4_096 {
+                    return None;
+                }
+                let cipher_avail = data.len().saturating_sub(cipher_start);
+                let min_cipher = if tag == 9 { 26 } else { 16 };
+                if cipher_avail >= min_cipher
+                    || !matches!(len_kind, PgpBodyLength::Partial(_))
+                {
+                    if let PgpBodyLength::Exact(len) = len_kind
+                        && len < sub_hdr + min_cipher
+                    {
+                        return None;
+                    }
+                    return Some(cipher_start);
+                }
+                return Some(cipher_start);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Returns `true` when `data` (`< 4_160 B`) is a structurally valid but still-incomplete prefix of
+/// binary OpenPGP session-key packets (`Marker` / `PKESK` / `SKESK`) awaiting the `SEIPD` / `AED` / `SED` header.
+pub(in crate::gateway::inspection) fn is_incomplete_openpgp_header_prefix(
+    data: &[u8],
+) -> bool {
+    if data.is_empty() || data.len() >= 4_160 || (data[0] & 0x80) == 0 {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut key_pkt_count = 0usize;
+    let mut skesk_pkt_count = 0usize;
+    let mut header_bytes = 0usize;
+    let mut saw_key_pkt = false;
+
+    while pos < data.len() {
+        let b0 = data[pos];
+        if (b0 & 0x80) == 0 {
+            return false;
+        }
+        let raw_tag = if (b0 & 0x40) != 0 {
+            b0 & 0x3F
+        } else {
+            (b0 >> 2) & 0x0F
+        };
+        if !matches!(raw_tag, 1 | 3 | 10 | 18 | 20 | 9) {
+            return false;
+        }
+        let Some((tag, hdr_len, len_kind)) =
+            parse_openpgp_packet_header(data, pos)
+        else {
+            return pos + 6 >= data.len();
+        };
+        let Some(body_start) = pos.checked_add(hdr_len) else {
+            return false;
+        };
+        if header_bytes + hdr_len > 4_096 {
+            return false;
+        }
+        match tag {
+            10 => {
+                let PgpBodyLength::Exact(3) = len_kind else {
+                    return false;
+                };
+                if pos != 0 {
+                    return false;
+                }
+                if body_start + 3 > data.len() {
+                    return data[body_start..]
+                        .iter()
+                        .zip(b"PGP")
+                        .all(|(a, b)| a == b);
+                }
+                if &data[body_start..body_start + 3] != b"PGP" {
+                    return false;
+                }
+                header_bytes += hdr_len + 3;
+                pos = body_start + 3;
+            }
+            1 | 3 => {
+                let PgpBodyLength::Exact(len) = len_kind else {
+                    return false;
+                };
+                let max_len = if tag == 1 { 1_088 } else { 96 };
+                if len == 0
+                    || len > max_len
+                    || header_bytes + hdr_len + len > 4_096
+                {
+                    return false;
+                }
+                let Some(end) = body_start.checked_add(len) else {
+                    return false;
+                };
+                if end > data.len() {
+                    // Validate version byte on the partial PKESK/SKESK packet as soon as available.
+                    if let Some(&ver) = data.get(body_start) {
+                        let ver_ok = if tag == 1 {
+                            matches!(ver, 3 | 6)
+                        } else {
+                            matches!(ver, 4..=6)
+                        };
+                        if !ver_ok {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                if !is_valid_openpgp_session_key_packet(
+                    tag,
+                    &data[body_start..end],
+                ) {
+                    return false;
+                }
+                key_pkt_count += 1;
+                if tag == 3 {
+                    skesk_pkt_count += 1;
+                }
+                if key_pkt_count > 16 || skesk_pkt_count > 4 {
+                    return false;
+                }
+                saw_key_pkt = true;
+                header_bytes += hdr_len + len;
+                pos = end;
+            }
+            18 | 20 | 9 => {
+                if !saw_key_pkt {
+                    return false;
+                }
+                return data.len().saturating_sub(body_start) < 64;
+            }
+            _ => return false,
+        }
+    }
+    saw_key_pkt
+}
+
 /// Validates a single RFC 4880 ASCII-armor `Key: Value` header line.
 fn is_valid_pgp_armor_header_line(line: &[u8]) -> bool {
     let Some(colon) = line.iter().position(|&b| b == b':') else {
@@ -1198,38 +1463,7 @@ pub(in crate::gateway::inspection) fn is_binary_age_or_openpgp_container(
     )
 }
 
-const DECODED_ARMOR_WINDOW_BYTES: usize = 196_608;
-const DECODED_ARMOR_HDR_SKIP_BYTES: u64 = 1_024;
-
-fn check_decoded_armor_remainder(
-    window_counts: &[u32; 256],
-    window_len: usize,
-    rem_ascii_only: bool,
-) -> bool {
-    if window_len >= 24 && rem_ascii_only {
-        return false;
-    }
-    if window_len >= 32 {
-        let rem_ent =
-            crate::gateway::inspection::entropy::entropy_from_u32_counts(
-                window_counts,
-                window_len,
-            );
-        let min_rem_ent = if window_len < 256 {
-            (window_len as f64).log2() * 0.78
-        } else if window_len < 512 {
-            6.4
-        } else if window_len < 1_024 {
-            6.8
-        } else {
-            7.0
-        };
-        if rem_ent < min_rem_ent {
-            return false;
-        }
-    }
-    true
-}
+const DECODED_ARMOR_WINDOW_BYTES: usize = super::super::CIPHERTEXT_WINDOW_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ArmorPhase {
@@ -1251,12 +1485,10 @@ struct ArmorActiveState {
     quad_len: u8,
     raw_bytes_seen: u64,
     decoded_seen: u64,
-    decoded_post_hdr_bytes: u64,
-    decoded_total_counts: [u64; 256],
-    decoded_window_counts: [u32; 256],
-    decoded_window_len: usize,
-    min_decoded_window_entropy: f64,
-    decoded_rem_ascii_only: bool,
+    header_buf: Vec<u8>,
+    verified_hdr_end: Option<usize>,
+    header_invalid: bool,
+    verifier: super::super::BlockCipherVerifier,
 }
 
 impl ArmorActiveState {
@@ -1279,56 +1511,62 @@ impl ArmorActiveState {
             quad_len: 0,
             raw_bytes_seen: initial_raw_bytes,
             decoded_seen: 0,
-            decoded_post_hdr_bytes: 0,
-            decoded_total_counts: [0u64; 256],
-            decoded_window_counts: [0u32; 256],
-            decoded_window_len: 0,
-            min_decoded_window_entropy: 8.0,
-            decoded_rem_ascii_only: true,
+            header_buf: Vec::new(),
+            verified_hdr_end: None,
+            header_invalid: false,
+            verifier: super::super::BlockCipherVerifier::new(),
         }
     }
 
-    fn record_decoded_byte(&mut self, b: u8) {
-        let idx = self.decoded_seen;
-        self.decoded_seen += 1;
-        if idx >= DECODED_ARMOR_HDR_SKIP_BYTES {
-            self.decoded_total_counts[b as usize] += 1;
-            self.decoded_post_hdr_bytes += 1;
+    fn record_decoded_bytes(&mut self, bytes: &[u8]) {
+        self.decoded_seen =
+            self.decoded_seen.saturating_add(bytes.len() as u64);
+        if self.header_invalid {
+            return;
         }
-        if self.raw_bytes_seen > super::super::HEAD_INSPECTION_BYTES as u64 {
-            self.decoded_window_counts[b as usize] += 1;
-            if self.decoded_rem_ascii_only
-                && !(b.is_ascii_graphic() || b.is_ascii_whitespace())
+        if self.verified_hdr_end.is_some() {
+            self.verifier.push_bytes(bytes);
+            return;
+        }
+        self.header_buf.extend_from_slice(bytes);
+        let max_hdr = if self.is_pgp { 8_192 } else { 16_384 };
+        if !self.is_pgp {
+            if self.header_buf.len() >= 23
+                && !self.header_buf.starts_with(b"age-encryption.org/v1\n")
+                && !self.header_buf.starts_with(b"age-encryption.org/v1\r\n")
             {
-                self.decoded_rem_ascii_only = false;
+                self.header_invalid = true;
+                return;
             }
-            self.decoded_window_len += 1;
-            if self.decoded_window_len == DECODED_ARMOR_WINDOW_BYTES {
-                let ent =
-                    crate::gateway::inspection::entropy::entropy_from_u32_counts(
-                        &self.decoded_window_counts,
-                        self.decoded_window_len,
-                    );
-                if ent < self.min_decoded_window_entropy {
-                    self.min_decoded_window_entropy = ent;
+            if let Some(body_start) =
+                find_age_ciphertext_start(&self.header_buf)
+            {
+                self.verified_hdr_end = Some(body_start);
+                if body_start < self.header_buf.len() {
+                    self.verifier.push_bytes(&self.header_buf[body_start..]);
                 }
-                self.decoded_window_counts = [0u32; 256];
-                self.decoded_window_len = 0;
-                self.decoded_rem_ascii_only = true;
+                self.header_buf.clear();
+                self.header_buf.shrink_to_fit();
+                return;
             }
+        } else if let Some(cipher_start) =
+            find_openpgp_ciphertext_start(&self.header_buf)
+        {
+            self.verified_hdr_end = Some(cipher_start);
+            if cipher_start < self.header_buf.len() {
+                self.verifier.push_bytes(&self.header_buf[cipher_start..]);
+            }
+            self.header_buf.clear();
+            self.header_buf.shrink_to_fit();
+            return;
+        }
+        if self.header_buf.len() > max_hdr {
+            self.header_invalid = true;
         }
     }
 
-    fn push_sextet(&mut self, val: u8) {
-        self.quad[self.quad_len as usize] = val;
-        self.quad_len += 1;
-        if self.quad_len == 4 {
-            let q = self.quad;
-            self.quad_len = 0;
-            self.record_decoded_byte((q[0] << 2) | (q[1] >> 4));
-            self.record_decoded_byte((q[1] << 4) | (q[2] >> 2));
-            self.record_decoded_byte((q[2] << 6) | q[3]);
-        }
+    fn has_streaming_violation(&self) -> bool {
+        self.header_invalid || self.verifier.violation().is_some()
     }
 
     fn flush_remaining_quad(&mut self, pad: usize) -> bool {
@@ -1344,7 +1582,7 @@ impl ArmorActiveState {
                 }
                 let b0 = (self.quad[0] << 2) | (self.quad[1] >> 4);
                 self.quad_len = 0;
-                self.record_decoded_byte(b0);
+                self.record_decoded_bytes(&[b0]);
                 true
             }
             3 => {
@@ -1354,8 +1592,7 @@ impl ArmorActiveState {
                 let b0 = (self.quad[0] << 2) | (self.quad[1] >> 4);
                 let b1 = (self.quad[1] << 4) | (self.quad[2] >> 2);
                 self.quad_len = 0;
-                self.record_decoded_byte(b0);
-                self.record_decoded_byte(b1);
+                self.record_decoded_bytes(&[b0, b1]);
                 true
             }
             _ => false,
@@ -1456,6 +1693,8 @@ impl ArmorActiveState {
                         }
                     }
                 }
+                let mut dec = [0u8; 64];
+                let mut dec_len = 0usize;
                 for &b in body {
                     let sextet = match b {
                         b'A'..=b'Z' => b - b'A',
@@ -1465,7 +1704,19 @@ impl ArmorActiveState {
                         b'/' => 63,
                         _ => return false,
                     };
-                    self.push_sextet(sextet);
+                    self.quad[self.quad_len as usize] = sextet;
+                    self.quad_len += 1;
+                    if self.quad_len == 4 {
+                        let q = self.quad;
+                        self.quad_len = 0;
+                        dec[dec_len] = (q[0] << 2) | (q[1] >> 4);
+                        dec[dec_len + 1] = (q[1] << 4) | (q[2] >> 2);
+                        dec[dec_len + 2] = (q[2] << 6) | q[3];
+                        dec_len += 3;
+                    }
+                }
+                if dec_len > 0 {
+                    self.record_decoded_bytes(&dec[..dec_len]);
                 }
                 if pad > 0 && !self.flush_remaining_quad(pad) {
                     return false;
@@ -1515,12 +1766,7 @@ struct ArmorQuadPhaseDecoder {
     quad: [u8; 4],
     quad_len: u8,
     primed: bool,
-    decoded_bytes: u64,
-    total_counts: [u64; 256],
-    window_counts: [u32; 256],
-    window_len: usize,
-    min_window_entropy: f64,
-    rem_ascii_only: bool,
+    verifier: super::super::BlockCipherVerifier,
     head_sample: [u8; 256],
     head_sample_len: u16,
 }
@@ -1531,59 +1777,46 @@ impl ArmorQuadPhaseDecoder {
             quad: [0u8; 4],
             quad_len: initial_quad_len,
             primed: initial_quad_len == 0,
-            decoded_bytes: 0,
-            total_counts: [0u64; 256],
-            window_counts: [0u32; 256],
-            window_len: 0,
-            min_window_entropy: 8.0,
-            rem_ascii_only: true,
+            verifier: super::super::BlockCipherVerifier::new(),
             head_sample: [0u8; 256],
             head_sample_len: 0,
         }
     }
 
-    fn record_byte(&mut self, b: u8) {
-        if (self.head_sample_len as usize) < self.head_sample.len() {
-            self.head_sample[self.head_sample_len as usize] = b;
-            self.head_sample_len += 1;
-        }
-        self.decoded_bytes += 1;
-        self.total_counts[b as usize] += 1;
-        self.window_counts[b as usize] += 1;
-        if self.rem_ascii_only
-            && !(b.is_ascii_graphic() || b.is_ascii_whitespace())
-        {
-            self.rem_ascii_only = false;
-        }
-        self.window_len += 1;
-        if self.window_len == DECODED_ARMOR_WINDOW_BYTES {
-            let ent =
-                crate::gateway::inspection::entropy::entropy_from_u32_counts(
-                    &self.window_counts,
-                    self.window_len,
-                );
-            if ent < self.min_window_entropy {
-                self.min_window_entropy = ent;
+    fn record_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if (self.head_sample_len as usize) < self.head_sample.len() {
+                self.head_sample[self.head_sample_len as usize] = b;
+                self.head_sample_len += 1;
             }
-            self.window_counts = [0u32; 256];
-            self.window_len = 0;
-            self.rem_ascii_only = true;
         }
+        self.verifier.push_bytes(bytes);
     }
 
-    fn push_sextet(&mut self, sextet: u8) {
-        self.quad[self.quad_len as usize] = sextet;
-        self.quad_len += 1;
-        if self.quad_len == 4 {
-            let q = self.quad;
-            self.quad_len = 0;
-            if self.primed {
-                self.record_byte((q[0] << 2) | (q[1] >> 4));
-                self.record_byte((q[1] << 4) | (q[2] >> 2));
-                self.record_byte((q[2] << 6) | q[3]);
-            } else {
-                self.primed = true;
+    fn push_sextets(&mut self, sextets: &[u8], pad: usize) {
+        let mut out = [0u8; 64];
+        let mut out_len = 0usize;
+        for &sextet in sextets {
+            self.quad[self.quad_len as usize] = sextet;
+            self.quad_len += 1;
+            if self.quad_len == 4 {
+                let q = self.quad;
+                self.quad_len = 0;
+                if self.primed {
+                    out[out_len] = (q[0] << 2) | (q[1] >> 4);
+                    out[out_len + 1] = (q[1] << 4) | (q[2] >> 2);
+                    out[out_len + 2] = (q[2] << 6) | q[3];
+                    out_len += 3;
+                } else {
+                    self.primed = true;
+                }
             }
+        }
+        if out_len > 0 {
+            self.record_bytes(&out[..out_len]);
+        }
+        if pad > 0 {
+            self.flush_padded_tail(pad);
         }
     }
 
@@ -1600,53 +1833,36 @@ impl ArmorQuadPhaseDecoder {
         if rem == 2 && (self.quad[1] & 0x0F) == 0 {
             let b0 = (self.quad[0] << 2) | (self.quad[1] >> 4);
             self.quad_len = 0;
-            self.record_byte(b0);
+            self.record_bytes(&[b0]);
         } else if rem == 3 && (self.quad[2] & 0x03) == 0 {
             let b0 = (self.quad[0] << 2) | (self.quad[1] >> 4);
             let b1 = (self.quad[1] << 4) | (self.quad[2] >> 2);
             self.quad_len = 0;
-            self.record_byte(b0);
-            self.record_byte(b1);
+            self.record_bytes(&[b0, b1]);
         }
     }
 
     fn meets_entropy_bounds(&self, saw_end_footer: bool) -> bool {
-        if self.decoded_bytes >= 4_096 {
-            let whole_ent =
-                crate::gateway::inspection::entropy::entropy_from_u64_counts(
-                    &self.total_counts,
-                    self.decoded_bytes,
-                );
-            if whole_ent < 7.8 || self.min_window_entropy < 7.5 {
-                return false;
-            }
-            check_decoded_armor_remainder(
-                &self.window_counts,
-                self.window_len,
-                self.rem_ascii_only,
-            )
-        } else if saw_end_footer && self.decoded_bytes >= 16 {
+        let decoded = self.verifier.total_bytes();
+        if decoded >= DECODED_ARMOR_WINDOW_BYTES as u64 {
+            return self
+                .verifier
+                .evaluate_eof(false, DECODED_ARMOR_WINDOW_BYTES as u64)
+                .is_ok();
+        }
+        if decoded >= 4_096 {
+            return self.verifier.evaluate_eof(false, 4_096).is_ok();
+        }
+        if saw_end_footer && decoded >= 16 {
             let sample = &self.head_sample[..self.head_sample_len as usize];
             if !is_plausible_encrypted_substream(sample)
                 || has_long_ascii_prose_run(sample, 24)
             {
                 return false;
             }
-            let whole_ent =
-                crate::gateway::inspection::entropy::entropy_from_u64_counts(
-                    &self.total_counts,
-                    self.decoded_bytes,
-                );
-            let min_ent =
-                crate::gateway::inspection::effective_entropy_threshold(
-                    self.decoded_bytes as usize,
-                    7.8,
-                )
-                .min(7.5);
-            whole_ent >= min_ent && !self.rem_ascii_only
-        } else {
-            false
+            return self.verifier.evaluate_eof(false, 16).is_ok();
         }
+        false
     }
 }
 
@@ -1670,6 +1886,7 @@ struct ArmorContinuationState {
     expected_wrap_width: Option<u8>,
     saw_short_or_padded: bool,
     b64_body_chars: u64,
+    pinned_decoder: Option<u8>,
     decoders: [ArmorQuadPhaseDecoder; 4],
 }
 
@@ -1686,6 +1903,7 @@ impl ArmorContinuationState {
             expected_wrap_width: None,
             saw_short_or_padded: false,
             b64_body_chars: 0,
+            pinned_decoder: None,
             decoders: [
                 ArmorQuadPhaseDecoder::with_initial_offset(0),
                 ArmorQuadPhaseDecoder::with_initial_offset(1),
@@ -1799,8 +2017,9 @@ impl ArmorContinuationState {
                 } else if pad > 0 {
                     self.saw_short_or_padded = true;
                 }
-                for &b in body {
-                    let sextet = match b {
+                let mut sextets = [0u8; 76];
+                for (i, &b) in body.iter().enumerate() {
+                    sextets[i] = match b {
                         b'A'..=b'Z' => b - b'A',
                         b'a'..=b'z' => b - b'a' + 26,
                         b'0'..=b'9' => b - b'0' + 52,
@@ -1808,14 +2027,21 @@ impl ArmorContinuationState {
                         b'/' => 63,
                         _ => return false,
                     };
-                    self.b64_body_chars += 1;
-                    for dec in &mut self.decoders {
-                        dec.push_sextet(sextet);
-                    }
                 }
-                if pad > 0 {
+                self.b64_body_chars += body.len() as u64;
+                if self.pinned_decoder.is_none()
+                    && (self.b64_line_count >= 2 || self.first_b64_line_had_pad)
+                    && let Some(first_len) = self.first_b64_line_len
+                {
+                    self.pinned_decoder =
+                        Some(((4 - ((first_len as usize) % 4)) % 4) as u8);
+                }
+                if let Some(pin) = self.pinned_decoder {
+                    self.decoders[pin as usize]
+                        .push_sextets(&sextets[..body.len()], pad);
+                } else {
                     for dec in &mut self.decoders {
-                        dec.flush_padded_tail(pad);
+                        dec.push_sextets(&sextets[..body.len()], pad);
                     }
                 }
                 true
@@ -1933,17 +2159,21 @@ impl ArmorContinuationState {
 
         // Determine the exact initial Base64 quartet phase:
         // 1. In `CompleteMultipartUpload`, `exact_initial_quad_len` supplies the exact `0..=3` sextets carried from prior parts.
-        // 2. Otherwise, because complete Base64 lines in both PEM `age` and RFC 4880 `OpenPGP` are 4-char aligned,
-        //    whenever >= 2 Base64 lines exist, the first Base64 line had `=` padding, or the stream reaches CRC24 / `-----END ...-----`,
-        //    `first_b64_line_len` uniquely determines `(4 - (len % 4)) % 4` (never allowing bit-shifted ASCII prose to pass).
+        // 2. Otherwise, because complete non-terminal Base64 lines in both PEM `age` and RFC 4880 `OpenPGP` are 4-char aligned,
+        //    whenever >= 2 Base64 lines exist or the first Base64 line had `=` padding (note: a single unpadded final Base64 line
+        //    before `-----END ...-----` may legitimately have `len % 4 in {2, 3}` when `cur_phase == 0`),
+        //    `first_b64_line_len` uniquely determines `(4 - (len % 4)) % 4`.
+        let saw_pgp_end = matches!(
+            eval_ref.phase,
+            ContPhase::ExpectPgpEnd | ContPhase::AfterEnd { is_pgp: true, .. }
+        );
         let pinned_phase: Option<usize> =
             if let Some(q) = exact_initial_quad_len {
                 Some((q & 3) as usize)
             } else if let Some(first_len) = eval_ref.first_b64_line_len
                 && (eval_ref.b64_line_count >= 2
                     || eval_ref.first_b64_line_had_pad
-                    || saw_end
-                    || matches!(eval_ref.phase, ContPhase::ExpectPgpEnd))
+                    || saw_pgp_end)
             {
                 Some((4 - ((first_len as usize) % 4)) % 4)
             } else {
@@ -1951,7 +2181,14 @@ impl ArmorContinuationState {
             };
 
         match pinned_phase {
-            Some(idx) => eval_ref.decoders[idx].meets_entropy_bounds(saw_end),
+            Some(idx) => {
+                if let Some(active_pin) = eval_ref.pinned_decoder
+                    && active_pin as usize != idx
+                {
+                    return false;
+                }
+                eval_ref.decoders[idx].meets_entropy_bounds(saw_end)
+            }
             None => eval_ref
                 .decoders
                 .iter()
@@ -2083,7 +2320,181 @@ impl ArmorStreamTracker {
         }
     }
 
-    /// Evaluates EOF completion and decoded binary ciphertext entropy across all `256 KiB` windows.
+    /// Returns `Some(label)` immediately mid-stream if decoded armor framing or any completed
+    /// `64 KiB` decoded-binary window violated Track A inspection.
+    pub(in crate::gateway::inspection) fn streaming_violation(
+        &self,
+    ) -> Option<&'static str> {
+        match &self.state {
+            ArmorTrackState::Invalid => Some("Invalid ASCII-Armored Stream"),
+            ArmorTrackState::Active(active)
+                if active.has_streaming_violation() =>
+            {
+                if let Some(
+                    super::super::BlockViolation::UnencryptedPlaintext(fmt),
+                ) = active.verifier.violation()
+                {
+                    Some(fmt)
+                } else {
+                    Some(if active.is_pgp {
+                        "OpenPGP Message"
+                    } else {
+                        "ASCII-Armored Age File"
+                    })
+                }
+            }
+            ArmorTrackState::Continuation(cont) => {
+                let saw_pgp_end = matches!(
+                    cont.phase,
+                    ContPhase::ExpectPgpEnd
+                        | ContPhase::AfterEnd { is_pgp: true, .. }
+                );
+                let pinned = cont
+                    .first_b64_line_len
+                    .filter(|_| {
+                        cont.b64_line_count >= 2
+                            || cont.first_b64_line_had_pad
+                            || saw_pgp_end
+                    })
+                    .map(|first_len| (4 - ((first_len as usize) % 4)) % 4);
+                if let Some(idx) = pinned {
+                    if let Some(v) = cont.decoders[idx].verifier.violation() {
+                        return Some(match v {
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                fmt,
+                            ) => fmt,
+                            super::super::BlockViolation::LowEntropy => {
+                                "ASCII-Armored Continuation"
+                            }
+                        });
+                    }
+                } else if cont
+                    .decoders
+                    .iter()
+                    .all(|d| d.verifier.violation().is_some())
+                {
+                    return Some("ASCII-Armored Continuation");
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Captures O(1) armor continuation summary for `MultipartPartInspectionSummary`.
+    pub(in crate::gateway::inspection) fn summarize_armor_part(
+        &self,
+    ) -> Option<crate::db::ArmorPartSummary> {
+        match &self.state {
+            ArmorTrackState::Active(active) => {
+                let mut exit_quad = active.quad_len;
+                if matches!(active.phase, ArmorPhase::Body)
+                    && active.line_len > 0
+                {
+                    let raw = &active.line_buf[..active.line_len as usize];
+                    let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+                    let b64_in_buf = line
+                        .iter()
+                        .take_while(|&&b| {
+                            b.is_ascii_alphanumeric()
+                                || matches!(b, b'+' | b'/')
+                        })
+                        .count();
+                    exit_quad =
+                        ((active.quad_len as usize + b64_in_buf) % 4) as u8;
+                }
+                Some(crate::db::ArmorPartSummary {
+                    is_part1_banner: true,
+                    is_pgp: Some(active.is_pgp),
+                    saw_end_footer: matches!(
+                        active.phase,
+                        ArmorPhase::AfterEnd { .. }
+                    ),
+                    exit_quad_len: exit_quad,
+                    candidate_phase_blocks_ok: [!active
+                        .has_streaming_violation();
+                        4],
+                    candidate_phase_decoded_bytes: [active
+                        .verifier
+                        .total_bytes();
+                        4],
+                    pinned_phase: Some(0),
+                })
+            }
+            ArmorTrackState::Continuation(cont) => {
+                let is_pgp = match cont.phase {
+                    ContPhase::ExpectPgpEnd => Some(true),
+                    ContPhase::AfterEnd { is_pgp, .. } => Some(is_pgp),
+                    ContPhase::Body => None,
+                };
+                let saw_end = matches!(
+                    cont.phase,
+                    ContPhase::AfterEnd { .. } | ContPhase::ExpectPgpEnd
+                );
+                let saw_pgp_end = matches!(
+                    cont.phase,
+                    ContPhase::ExpectPgpEnd
+                        | ContPhase::AfterEnd { is_pgp: true, .. }
+                );
+                let pinned = cont
+                    .first_b64_line_len
+                    .filter(|_| {
+                        cont.b64_line_count >= 2
+                            || cont.first_b64_line_had_pad
+                            || saw_pgp_end
+                    })
+                    .map(|first_len| {
+                        ((4 - ((first_len as usize) % 4)) % 4) as u8
+                    });
+                let mut total_b64_chars = cont.b64_body_chars;
+                if matches!(cont.phase, ContPhase::Body) && cont.line_len > 0 {
+                    let raw = &cont.line_buf[..cont.line_len as usize];
+                    let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+                    if !line.is_empty()
+                        && !b"-----END".starts_with(line)
+                        && !line.starts_with(b"-----END")
+                        && !line.starts_with(b"=")
+                    {
+                        let uncommitted =
+                            line.iter()
+                                .take_while(|&&b| {
+                                    b.is_ascii_alphanumeric()
+                                        || matches!(b, b'+' | b'/')
+                                })
+                                .count() as u64;
+                        total_b64_chars =
+                            total_b64_chars.saturating_add(uncommitted);
+                    }
+                }
+                let _ = saw_end;
+                Some(crate::db::ArmorPartSummary {
+                    is_part1_banner: false,
+                    is_pgp,
+                    saw_end_footer: matches!(
+                        cont.phase,
+                        ContPhase::AfterEnd { .. }
+                    ),
+                    exit_quad_len: (total_b64_chars % 4) as u8,
+                    candidate_phase_blocks_ok: [
+                        cont.decoders[0].verifier.violation().is_none(),
+                        cont.decoders[1].verifier.violation().is_none(),
+                        cont.decoders[2].verifier.violation().is_none(),
+                        cont.decoders[3].verifier.violation().is_none(),
+                    ],
+                    candidate_phase_decoded_bytes: [
+                        cont.decoders[0].verifier.total_bytes(),
+                        cont.decoders[1].verifier.total_bytes(),
+                        cont.decoders[2].verifier.total_bytes(),
+                        cont.decoders[3].verifier.total_bytes(),
+                    ],
+                    pinned_phase: pinned,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluates EOF completion and decoded binary ciphertext entropy across all `64 KiB` windows.
     pub(in crate::gateway::inspection) fn is_valid_encrypted_eof(
         &self,
     ) -> bool {
@@ -2110,23 +2521,24 @@ impl ArmorStreamTracker {
         };
 
         if !matches!(active.phase, ArmorPhase::AfterEnd { .. })
-            || active.decoded_post_hdr_bytes < 4_096
+            || active.header_invalid
         {
             return false;
         }
-        let whole_ent =
-            crate::gateway::inspection::entropy::entropy_from_u64_counts(
-                &active.decoded_total_counts,
-                active.decoded_post_hdr_bytes,
-            );
-        if whole_ent < 7.8 || active.min_decoded_window_entropy < 7.5 {
-            return false;
+        if active.verified_hdr_end.is_some() {
+            return active.verifier.evaluate_eof(false, 16).is_ok();
         }
-        check_decoded_armor_remainder(
-            &active.decoded_window_counts,
-            active.decoded_window_len,
-            active.decoded_rem_ascii_only,
-        )
+        let maybe_cipher = if active.is_pgp {
+            extract_openpgp_ciphertext(&active.header_buf, true)
+        } else {
+            extract_age_ciphertext(&active.header_buf).map(|c| c.into_owned())
+        };
+        let Some(cipher) = maybe_cipher else {
+            return false;
+        };
+        let mut v = super::super::BlockCipherVerifier::new();
+        v.push_bytes(&cipher);
+        v.evaluate_eof(false, 16).is_ok()
     }
 
     /// Validates `part_number == 1` of a multi-part ASCII-armored `age` or `OpenPGP` upload
@@ -2142,7 +2554,10 @@ impl ArmorStreamTracker {
             return false;
         };
         if !matches!(active.phase, ArmorPhase::Body | ArmorPhase::ExpectEnd)
-            || active.decoded_post_hdr_bytes < 4_096
+            || active.header_invalid
+            || active.verified_hdr_end.is_none()
+            || active.verifier.violation().is_some()
+            || active.verifier.total_bytes() < 4_096
         {
             return false;
         }
@@ -2174,19 +2589,7 @@ impl ArmorStreamTracker {
                 return false;
             }
         }
-        let whole_ent =
-            crate::gateway::inspection::entropy::entropy_from_u64_counts(
-                &active.decoded_total_counts,
-                active.decoded_post_hdr_bytes,
-            );
-        if whole_ent < 7.8 || active.min_decoded_window_entropy < 7.5 {
-            return false;
-        }
-        check_decoded_armor_remainder(
-            &active.decoded_window_counts,
-            active.decoded_window_len,
-            active.decoded_rem_ascii_only,
-        )
+        active.verifier.evaluate_eof(false, 4_096).is_ok()
     }
 
     /// Returns the number of buffered Base64 sextets (`0..=3`) at the current stream boundary

@@ -3036,7 +3036,7 @@ Codegen, WASM & Full Pre-PR Gate Subcommands:
       Prints this usage guide.
 
 Environment Knobs:
-  S3NOMI_DIR=<path>              Override sibling `s3nomi` checkout (defaults to `/nonexistent/s3nomi` in `quick`, `codegen`, `wasm`, `ci`, and `linux-smoke`; defaults to `../s3nomi` in `live-daemon`)
+  S3NOMI_DIR=<path>              Override sibling `s3nomi` checkout (used strictly by `live-daemon` and `tool/sync_inspection_fallback.sh`)
   S3NOMI_SKIP_CARGO_BUILD=1      Reuse prebuilt `rust/target/{dev-ffi,release}/` in `flutter test`
   S3NOMI_TEST_CONCURRENCY=<N>    Override hardware-paced `flutter test --concurrency` (default: min(4, cpus/2))
   S3NOMI_APP_MIN_RUST_TESTS=<N>  Minimum executed Rust test floor in unfiltered `./tool/dev.sh rust`/`ci` (default: 455)
@@ -3084,7 +3084,6 @@ cmd_web_manifest() {
 }
 
 cmd_quick() {
-  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local skip_wasm=0
   if [[ "${S3NOMI_SKIP_WASM:-0}" == "1" || "${S3NOMI_SKIP_WASM:-}" == "true" ]]; then
     skip_wasm=1
@@ -3169,7 +3168,6 @@ cmd_quick() {
 }
 
 cmd_rust() {
-  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local default_rust_floor="${S3NOMI_APP_MIN_RUST_TESTS:-455}"
   run_py_helper "run-rust-tests" "${REPO_ROOT}" "${default_rust_floor}" "$@"
 
@@ -3236,7 +3234,6 @@ cmd_linux_smoke() {
     echo "Error: ./tool/dev.sh linux-smoke requires a Linux host (found $(uname -s))." >&2
     return 1
   fi
-  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   echo "==> Running Linux bundle & headless --s3nomi-self-test smoke suite..."
   run_py_helper "run-flutter-tests" "${REPO_ROOT}" "1" "1" \
     --tags=build-smoke test/linux_and_windows_packaging_test.dart "$@"
@@ -3320,7 +3317,6 @@ cmd_live_daemon() {
 }
 
 cmd_codegen() {
-  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local check_only=0
   local git_clean=0
   while [[ $# -gt 0 ]]; do
@@ -3393,7 +3389,6 @@ cmd_codegen() {
 }
 
 cmd_wasm() {
-  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local check_only=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -3484,7 +3479,6 @@ cmd_wasm() {
 }
 
 cmd_wasm_it() {
-  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   if [[ $# -gt 0 ]]; then
     echo "Error: Unknown option for 'wasm-it': $1" >&2
     exit 2
@@ -3534,7 +3528,6 @@ cmd_fmt() {
 }
 
 cmd_ci() {
-  export S3NOMI_DIR="${S3NOMI_DIR:-/nonexistent/s3nomi}"
   local skip_wasm=0
   if [[ "${S3NOMI_SKIP_WASM:-0}" == "1" || "${S3NOMI_SKIP_WASM:-}" == "true" ]]; then
     skip_wasm=1
@@ -3565,17 +3558,17 @@ cmd_ci() {
   frb_sha_before="$(run_py_helper "sha256" "${REPO_ROOT}/rust/src/frb_generated.rs")"
   (
     cd "${REPO_ROOT}/rust"
-    S3NOMI_DIR=/nonexistent/s3nomi cargo check \
+    cargo check \
       --workspace \
       --all-targets \
       --locked \
       --target-dir "${hermetic_target_dir}"
-    S3NOMI_DIR=/nonexistent/s3nomi cargo check \
+    cargo check \
       --no-default-features \
       --lib \
       --locked \
       --target-dir "${hermetic_target_dir}"
-    S3NOMI_DIR=/nonexistent/s3nomi cargo check \
+    cargo check \
       -p s3nomi_cli \
       --all-targets \
       --locked \
@@ -3583,7 +3576,7 @@ cmd_ci() {
   )
   (
     cd "${REPO_ROOT}/rust/s3nomi_oob_wasm"
-    S3NOMI_DIR=/nonexistent/s3nomi cargo check \
+    cargo check \
       --all-targets \
       --locked \
       --target-dir "${hermetic_target_dir}_oob"

@@ -79,7 +79,8 @@ pub const GUARDIAN_QR_URI_PREFIX: &str = "S3NOMI://GUARDIAN/V1/";
 pub const GUARDIAN_FRAGMENT_URI_PREFIX: &str = "s3nomi://guardian/v1#";
 
 const CLAIM_JSON_VERSION_V1: u8 = 1;
-const CLAIM_JSON_MODE_CLAIM: &str = "claim";
+const CLAIM_JSON_MODE_LEGACY_CLAIM: &str = "claim";
+pub const CLAIM_JSON_MODE_GUARDIAN_CLAIM: &str = "guardian_claim";
 const BASE32_UPPER_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// Vault object-key path obfuscation mode stored inside the sealed Guardian claim (`40.1`).
@@ -115,7 +116,13 @@ impl GuardianPathMode {
     }
 }
 
-/// Decrypted canonical vault claim restored from `>= T` `S3G\x01` Guardian shares (`40.1`).
+/// Decrypted canonical vault claim restored from `>= T` `S3G\x01` Guardian shares (`40.1`, `44.1`).
+///
+/// Key-domain invariant (`44.1`):
+/// - `vault_key` always stores the **post-KDF** `master_key` (`mk` on the wire).
+/// - `keyless_vault_key`, when minted from a keyless session, stores the **pre-KDF**
+///   keyless vault key (`kvk` on the wire) so post-recovery Complete Recovery Kit export
+///   and 24-word BIP-39 display work without confusing it with `master_key`.
 #[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct GuardianClaimPayloadV1 {
     pub endpoint: String,
@@ -124,6 +131,7 @@ pub struct GuardianClaimPayloadV1 {
     pub access_key: String,
     pub secret_key: String,
     pub vault_key: [u8; 32],
+    pub keyless_vault_key: Option<[u8; 32]>,
     pub path_mode: GuardianPathMode,
 }
 
@@ -136,6 +144,10 @@ impl fmt::Debug for GuardianClaimPayloadV1 {
             .field("access_key", &"***REDACTED***")
             .field("secret_key", &"***REDACTED***")
             .field("vault_key", &"***REDACTED***")
+            .field(
+                "keyless_vault_key",
+                &self.keyless_vault_key.as_ref().map(|_| "***REDACTED***"),
+            )
             .field("path_mode", &self.path_mode)
             .finish()
     }
@@ -143,7 +155,23 @@ impl fmt::Debug for GuardianClaimPayloadV1 {
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
-struct GuardianClaimWireJsonV1 {
+struct GuardianClaimWireJsonV2 {
+    v: u8,
+    m: String,
+    ep: String,
+    tid: String,
+    bkt: String,
+    ak: String,
+    sk: String,
+    mk: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kvk: Option<String>,
+    pm: String,
+}
+
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(deny_unknown_fields)]
+struct LegacyGuardianClaimWireJsonV1 {
     v: u8,
     m: String,
     ep: String,
@@ -223,27 +251,53 @@ impl GuardianClaimPayloadV1 {
 
         if ct_eq_bytes(&self.vault_key, &[0u8; 32]) {
             return Err(S3nomiError::missing_vault_key(
-                "Guardian claim vault_key cannot be all zeros",
+                "Guardian claim master_key cannot be all zeros",
             ));
+        }
+
+        if let Some(ref kvk) = self.keyless_vault_key {
+            if ct_eq_bytes(kvk, &[0u8; 32]) {
+                return Err(S3nomiError::missing_vault_key(
+                    "Guardian claim keyless_vault_key cannot be all zeros",
+                ));
+            }
+            let expected_mk =
+                Zeroizing::new(crate::crypto_v3::derive_master_key_from_vault_key(
+                    kvk,
+                    &self.tenant,
+                )?);
+            if !ct_eq_bytes(&expected_mk, &self.vault_key) {
+                return Err(S3nomiError::guardian_share_corrupt(
+                    "Guardian claim keyless_vault_key (kvk) does not derive master_key (mk) for tenant",
+                ));
+            }
         }
 
         Ok(())
     }
 
-    /// Serializes this claim into canonical compact JSON inside `Zeroizing<Vec<u8>>`:
-    /// `{"v":1,"m":"claim","ep":...,"tid":...,"bkt":...,"ak":...,"sk":...,"vk":...,"pm":"siv"|"cleartext"}`.
+    /// Serializes this claim into canonical compact Guardian JSON inside `Zeroizing<Vec<u8>>`:
+    /// `{"v":1,"m":"guardian_claim","ep":...,"tid":...,"bkt":...,"ak":...,"sk":...,"mk":...,"kvk"?:...,"pm":"siv"|"cleartext"}`.
+    ///
+    /// Uses `"m":"guardian_claim"` and `"mk"` (never `"m":"claim"` / `"vk"`) so Complete Recovery
+    /// Kit importers can never mistake a post-KDF `master_key` for a pre-KDF keyless `vk` (`44.1`).
     pub fn to_canonical_claim_json(&self) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
         self.validate()?;
-        let vk_b64 = encode_base64url_nopad(&self.vault_key)?;
-        let wire = GuardianClaimWireJsonV1 {
+        let mk_b64 = encode_base64url_nopad(&self.vault_key)?;
+        let kvk_b64 = match self.keyless_vault_key {
+            Some(ref kvk) => Some(encode_base64url_nopad(kvk)?.to_string()),
+            None => None,
+        };
+        let wire = GuardianClaimWireJsonV2 {
             v: CLAIM_JSON_VERSION_V1,
-            m: CLAIM_JSON_MODE_CLAIM.to_string(),
+            m: CLAIM_JSON_MODE_GUARDIAN_CLAIM.to_string(),
             ep: self.endpoint.clone(),
             tid: self.tenant.clone(),
             bkt: self.bucket.clone(),
             ak: self.access_key.clone(),
             sk: self.secret_key.clone(),
-            vk: vk_b64.to_string(),
+            mk: mk_b64.to_string(),
+            kvk: kvk_b64,
             pm: self.path_mode.as_wire_str().to_string(),
         };
         let bytes = Zeroizing::new(serde_json::to_vec(&wire).map_err(|e| {
@@ -252,19 +306,70 @@ impl GuardianClaimPayloadV1 {
         Ok(bytes)
     }
 
-    /// Parses and validates a canonical `v = 1, m = "claim"` JSON payload.
+    /// Parses and validates a **strict** standalone Guardian claim JSON (`v = 1, m = "guardian_claim"`).
+    ///
+    /// Rejects `"m":"claim"` Recovery Kits so callers importing a post-KDF Guardian `-o` file can
+    /// never silently accept a pre-KDF Complete Recovery Kit (`44.1`).
+    pub fn from_guardian_claim_json_strict(raw: &[u8]) -> Result<Self, S3nomiError> {
+        let mut parsed: GuardianClaimWireJsonV2 = serde_json::from_slice(raw).map_err(|_| {
+            S3nomiError::guardian_share_corrupt(
+                "Guardian claim payload must use {\"v\":1,\"m\":\"guardian_claim\",...,\"mk\":...} format (use Recovery Kit import for {\"m\":\"claim\",\"vk\":...} kits)",
+            )
+        })?;
+        if parsed.v != CLAIM_JSON_VERSION_V1 || parsed.m != CLAIM_JSON_MODE_GUARDIAN_CLAIM {
+            return Err(S3nomiError::guardian_share_corrupt(
+                "Unsupported guardian claim version or mode tag (expected v=1, m=\"guardian_claim\")",
+            ));
+        }
+        let mk_guard = decode_vault_key_field(&parsed.mk)?;
+        let keyless_vault_key = match parsed.kvk.as_deref() {
+            Some(raw_kvk) => Some(*decode_vault_key_field(raw_kvk)?),
+            None => None,
+        };
+        let path_mode = GuardianPathMode::from_wire_str(&parsed.pm)?;
+        let claim = Self {
+            endpoint: std::mem::take(&mut parsed.ep),
+            tenant: std::mem::take(&mut parsed.tid),
+            bucket: std::mem::take(&mut parsed.bkt),
+            access_key: std::mem::take(&mut parsed.ak),
+            secret_key: std::mem::take(&mut parsed.sk),
+            vault_key: *mk_guard,
+            keyless_vault_key,
+            path_mode,
+        };
+        claim
+            .validate()
+            .map_err(|e| S3nomiError::guardian_share_corrupt(e.message))?;
+        Ok(claim)
+    }
+
+    /// Parses and validates a decrypted `S3G\x01`-sealed Guardian claim payload.
+    ///
+    /// Accepts the unambiguous `v = 1, m = "guardian_claim"` format (`mk` + optional `kvk`) as
+    /// well as legacy `S3G\x01`-contained `v = 1, m = "claim"` (`vk`) frames minted prior to `44.1`.
     pub fn from_canonical_claim_json(raw: &[u8]) -> Result<Self, S3nomiError> {
-        let mut parsed: GuardianClaimWireJsonV1 = serde_json::from_slice(raw).map_err(|_| {
+        #[derive(Deserialize)]
+        struct ModePeek {
+            #[serde(default)]
+            m: String,
+        }
+        let is_v2_guardian_mode = serde_json::from_slice::<ModePeek>(raw)
+            .map(|p| p.m == CLAIM_JSON_MODE_GUARDIAN_CLAIM)
+            .unwrap_or(false);
+        if is_v2_guardian_mode {
+            return Self::from_guardian_claim_json_strict(raw);
+        }
+        let mut parsed: LegacyGuardianClaimWireJsonV1 = serde_json::from_slice(raw).map_err(|_| {
             S3nomiError::guardian_share_corrupt(
                 "Decrypted guardian claim payload is malformed JSON or has unknown fields",
             )
         })?;
-        if parsed.v != CLAIM_JSON_VERSION_V1 || parsed.m != CLAIM_JSON_MODE_CLAIM {
+        if parsed.v != CLAIM_JSON_VERSION_V1 || parsed.m != CLAIM_JSON_MODE_LEGACY_CLAIM {
             return Err(S3nomiError::guardian_share_corrupt(
                 "Unsupported guardian claim version or mode tag",
             ));
         }
-        let vk_guard = decode_vault_key_field(&parsed.vk)?;
+        let mk_guard = decode_vault_key_field(&parsed.vk)?;
         let path_mode = GuardianPathMode::from_wire_str(&parsed.pm)?;
 
         let claim = Self {
@@ -273,7 +378,8 @@ impl GuardianClaimPayloadV1 {
             bucket: std::mem::take(&mut parsed.bkt),
             access_key: std::mem::take(&mut parsed.ak),
             secret_key: std::mem::take(&mut parsed.sk),
-            vault_key: *vk_guard,
+            vault_key: *mk_guard,
+            keyless_vault_key: None,
             path_mode,
         };
         claim

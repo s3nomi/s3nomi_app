@@ -411,6 +411,7 @@ fn test_shared_envelope_codec_and_visual_vault_build_fingerprint() {
         access_key: "S3NOMIAK123456".to_string(),
         secret_key: "S3NOMISK987654321".to_string(),
         vault_key: [0x42u8; 32],
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted = mint_guardian_share_set(&claim, 2, 3).expect("mint guardian shares");
@@ -522,6 +523,7 @@ fn test_qr_byte_and_alphanumeric_encode_decode_single_path_svg_and_extractor() {
         access_key: "S3NOMIAK123456".to_string(),
         secret_key: "S3NOMISK987654321".to_string(),
         vault_key: [0x42u8; 32],
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted = mint_guardian_share_set(&g_claim, 2, 3).expect("mint");
@@ -743,6 +745,7 @@ fn test_decode_qr_from_grayscale_frame_byte_alphanum_noisy_scaled_tilted_and_rej
         access_key: "S3NOMIAK123456".to_string(),
         secret_key: "S3NOMISK987654321".to_string(),
         vault_key: [0x42u8; 32],
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted = mint_guardian_share_set(&g_claim, 2, 3).expect("mint guardian");
@@ -1368,6 +1371,7 @@ mod relay_http_tests {
             access_key: "S3NOMIAK123456".to_string(),
             secret_key: "S3NOMISK987654321".to_string(),
             vault_key: [0x42u8; 32],
+            keyless_vault_key: None,
             path_mode: GuardianPathMode::Siv,
         };
         let minted = mint_guardian_share_set(&g_claim, 2, 3).expect("mint");

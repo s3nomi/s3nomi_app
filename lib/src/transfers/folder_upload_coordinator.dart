@@ -207,11 +207,24 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
       if (slots > workers) {
         TransferWorkerPoolLimiter.releaseWorkerSlots(slots - workers);
       }
+      int targetWorkers = workers;
+      int activeWorkers = workers;
       int nextIdx = 0;
+
+      bool isThroughputFloorTimeout(Object err) {
+        final msg = err.toString().toLowerCase();
+        return msg.contains('requesttimeout') ||
+            msg.contains('request timeout') ||
+            msg.contains('dropped below') ||
+            msg.contains('throughput');
+      }
 
       Future<void> runStreamWorker() async {
         try {
           while (!isCancelled && ctx.isSameBucket) {
+            if (activeWorkers > targetWorkers) {
+              break;
+            }
             final i = nextIdx++;
             if (i >= entries.length) break;
             final entry = entries[i];
@@ -264,6 +277,11 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                 isCancelled = true;
                 break;
               }
+              if (targetWorkers > 1 && isThroughputFloorTimeout(e)) {
+                // Step down parallel folder-upload concurrency (`43.1`) so
+                // remaining streams stay above the gateway's 32 KiB/s floor.
+                targetWorkers = (targetWorkers ~/ 2).clamp(1, workers);
+              }
               lastError = e;
               errorCount++;
               forceNotify = true;
@@ -306,6 +324,7 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
             }
           }
         } finally {
+          activeWorkers--;
           TransferWorkerPoolLimiter.releaseWorkerSlots(1);
         }
       }

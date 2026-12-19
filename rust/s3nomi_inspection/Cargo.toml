@@ -2,6 +2,7 @@
 name = "s3nomi_inspection"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [features]
 default = ["sync"]
@@ -9,9 +10,13 @@ sync = []
 async = []
 
 [dependencies]
+blake3 = "1.8.5"
 byteorder = "1"
 serde = "1.0"
 serde_json = "1.0"
 
 [dev-dependencies]
 hex = "0.4"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

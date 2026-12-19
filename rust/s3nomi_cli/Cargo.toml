@@ -3,6 +3,7 @@ name = "s3nomi_cli"
 version = "0.1.0"
 edition = "2021"
 authors = ["S3nomi Contributors <info@s3nomi.net>"]
+license = "MIT OR Apache-2.0"
 
 [[bin]]
 name = "s3nomi-cli"

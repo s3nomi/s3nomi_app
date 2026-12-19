@@ -344,6 +344,30 @@ impl ParsedRecoveryKitV1 {
                 raw.len()
             )));
         }
+        // Fail closed with an actionable diagnostic if a user tries to feed a post-KDF Guardian
+        // claim (`"m":"guardian_claim"`, `"mk"`, or `"kd":"master"`) into the pre-KDF Recovery
+        // Kit parser, preventing silent double-KDF vault lockout (`44.1`).
+        // Peek only non-secret discriminator fields (`IgnoredAny` skips `mk` bytes without
+        // allocating secret material into an unzeroized `serde_json::Value`).
+        #[derive(Deserialize)]
+        struct GuardianDomainPeek {
+            #[serde(default)]
+            m: String,
+            #[serde(default)]
+            kd: String,
+            #[serde(default)]
+            mk: Option<serde::de::IgnoredAny>,
+        }
+        if let Ok(peek) = serde_json::from_slice::<GuardianDomainPeek>(raw) {
+            if peek.m == "guardian_claim"
+                || peek.mk.is_some()
+                || peek.kd.eq_ignore_ascii_case("master")
+            {
+                return Err(S3nomiError::guardian_share_corrupt(
+                    "This file is a post-KDF Guardian-recovered claim (holds master_key, not a pre-KDF Recovery Kit vk). Import it via the Guardian claim importer (`s3nomi-cli --guardian-claim <path>`), not Recovery Kit import, to avoid double-deriving the key.",
+                ));
+            }
+        }
         let mut parsed: KitWireJsonV1 = serde_json::from_slice(raw).map_err(|_| {
             S3nomiError::internal("Recovery kit JSON is malformed or contains unknown fields")
         })?;

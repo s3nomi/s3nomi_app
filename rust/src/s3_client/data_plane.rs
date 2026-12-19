@@ -254,6 +254,7 @@ impl S3HttpClient {
         let payload_hash = sha256_hex(&payload_bytes);
         let req_timeout = self.upload_timeout_for(payload_len, effective_sync);
         let client = self.http_client()?;
+        let mut timeout_retries = 0u32;
 
         self.execute_with_retry(
             "S3 PUT",
@@ -312,6 +313,16 @@ impl S3HttpClient {
 
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
+                    return RetryDecision::Retry;
+                }
+                if Self::is_retryable_upload_timeout_response(
+                    status.as_u16(),
+                    &resp_headers,
+                    &err_text,
+                ) && timeout_retries < 3
+                    && attempt < max_attempts
+                {
+                    timeout_retries += 1;
                     return RetryDecision::Retry;
                 }
 
@@ -446,6 +457,7 @@ impl S3HttpClient {
         let payload_hash = sha256_hex(&part_bytes);
         let req_timeout = self.upload_timeout_for(part_bytes.len() as u64, false);
         let client = self.http_client()?;
+        let mut timeout_retries = 0u32;
 
         self.execute_with_retry(
             "S3 UploadPart",
@@ -489,6 +501,16 @@ impl S3HttpClient {
                 let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
+                    return RetryDecision::Retry;
+                }
+                if Self::is_retryable_upload_timeout_response(
+                    status.as_u16(),
+                    &resp_headers,
+                    &err_text,
+                ) && timeout_retries < 3
+                    && attempt < max_attempts
+                {
+                    timeout_retries += 1;
                     return RetryDecision::Retry;
                 }
                 RetryDecision::Fail(Self::classify_s3_http_error_with_headers(

@@ -1,6 +1,172 @@
-//! Shannon entropy calculation, ASCII prose-run guards, WHATWG binary sniffing, and substream plausibility checks.
+//! Shannon entropy calculation, exact Q32.32 fixed-point integer entropy gating, ASCII prose-run guards, WHATWG binary sniffing, and substream plausibility checks.
 
 use super::{InspectionBuffer, extract_encrypted_container_payload};
+
+/// Exact Q32.32 representation of the `7.9` bits/byte minimum ciphertext threshold (`floor(7.9 * 2^32)`).
+pub(crate) const TAU_7_9_Q32: u64 = 33_930_241_638;
+
+/// Computes `floor(2^32 * log2(x))` without floating point or heap allocation using
+/// bit-length normalization and 32-step Q1.63 integer mantissa squaring.
+pub(crate) const fn ilog2_q32(x: u64) -> u64 {
+    if x <= 1 {
+        return 0;
+    }
+    let k = 63 - x.leading_zeros() as u64;
+    if x.is_power_of_two() {
+        return k << 32;
+    }
+    let mut y = if k >= 63 {
+        x >> (k - 63)
+    } else {
+        x << (63 - k)
+    };
+    let mut frac = 0u64;
+    let mut step = 0usize;
+    while step < 32 {
+        frac <<= 1;
+        let y_sq = ((y as u128) * (y as u128)) >> 63;
+        if y_sq >= (1u128 << 64) {
+            frac |= 1;
+            y = (y_sq >> 1) as u64;
+        } else {
+            y = y_sq as u64;
+        }
+        step += 1;
+    }
+    (k << 32) | frac
+}
+
+const ILOG2_Q32_LUT: [u64; 513] = {
+    let mut lut = [0u64; 513];
+    let mut i = 0usize;
+    while i < 513 {
+        lut[i] = ilog2_q32(i as u64);
+        i += 1;
+    }
+    lut
+};
+
+#[inline(always)]
+fn ilog2_q32_cached(x: u64) -> u64 {
+    if (x as usize) < ILOG2_Q32_LUT.len() {
+        ILOG2_Q32_LUT[x as usize]
+    } else {
+        ilog2_q32(x)
+    }
+}
+
+/// Returns the canonical Q32.32 fixed-point Shannon entropy threshold `tau_q32(total_len)`
+/// matching the 7-tier curve specified in `SPECIFICATION.md` §15.1.B.
+pub(crate) const fn spec_tau_q32(total_len: usize) -> u64 {
+    if total_len < 256 {
+        let ilog2_len = ilog2_q32(total_len as u64);
+        (ilog2_len * 82) / 100
+    } else if total_len < 512 {
+        28_346_784_154
+    } else if total_len < 1024 {
+        30_494_267_802
+    } else if total_len < 2048 {
+        32_212_254_720
+    } else if total_len < 4096 {
+        33_285_996_544
+    } else if total_len < 8192 {
+        33_715_493_274
+    } else {
+        TAU_7_9_Q32
+    }
+}
+
+/// Converts a clamped `f64` entropy threshold (`0.0..=8.0`) to Q32.32 integer precision.
+#[inline]
+pub(crate) fn f64_threshold_to_q32(thresh: f64) -> u64 {
+    if !thresh.is_finite() || thresh <= 0.0 {
+        return 0;
+    }
+    if (thresh - 7.9).abs() <= f64::EPSILON * 8.0 {
+        return TAU_7_9_Q32;
+    }
+    let scaled = (thresh.clamp(0.0, 8.0) * 4_294_967_296.0).floor();
+    scaled as u64
+}
+
+/// Evaluates `H(counts) >= tau(eval_len)` via exact zero-allocation `u128` Q32.32 fixed-point arithmetic.
+pub(crate) fn spec_entropy_passes_q32(
+    counts: &[u32; 256],
+    eval_len: usize,
+) -> bool {
+    spec_entropy_passes_q32_with_tau(counts, eval_len, TAU_7_9_Q32)
+}
+
+/// Evaluates `H(counts) >= min(tau(eval_len), tau_cap_q32)` via exact zero-allocation `u128` Q32.32 arithmetic.
+pub(crate) fn spec_entropy_passes_q32_with_tau(
+    counts: &[u32; 256],
+    eval_len: usize,
+    tau_cap_q32: u64,
+) -> bool {
+    if eval_len < 10 {
+        return false;
+    }
+    let len_u64 = eval_len as u64;
+    let ilog2_len = ilog2_q32_cached(len_u64);
+    let tau = spec_tau_q32(eval_len).min(tau_cap_q32);
+    if ilog2_len < tau {
+        return false;
+    }
+    let mut sum_c_ilog2: u128 = 0;
+    for &c in counts {
+        if c > 1 {
+            sum_c_ilog2 +=
+                u128::from(c) * u128::from(ilog2_q32_cached(u64::from(c)));
+        }
+    }
+    let rhs = u128::from(len_u64) * u128::from(ilog2_len - tau);
+    sum_c_ilog2 <= rhs
+}
+
+/// Builds a stack-allocated 256-bin byte frequency histogram without heap allocation.
+#[inline]
+pub(crate) fn counts_from_slice(slice: &[u8]) -> [u32; 256] {
+    let mut counts = [0u32; 256];
+    for &b in slice {
+        counts[b as usize] += 1;
+    }
+    counts
+}
+
+/// Evaluates Shannon entropy of `slice` against `spec_tau_q32(slice.len())` with zero heap allocation.
+#[inline]
+pub(crate) fn slice_entropy_passes_q32(slice: &[u8]) -> bool {
+    if slice.len() < 10 {
+        return false;
+    }
+    let counts = counts_from_slice(slice);
+    spec_entropy_passes_q32(&counts, slice.len())
+}
+
+/// Evaluates Shannon entropy of a `u64` histogram against `spec_tau_q32(min(eval_len, usize::MAX))`.
+pub(crate) fn u64_counts_entropy_passes_q32(
+    counts: &[u64; 256],
+    total: u64,
+    tau_cap_q32: u64,
+) -> bool {
+    if total < 10 {
+        return false;
+    }
+    let eval_len = total.min(usize::MAX as u64) as usize;
+    let ilog2_len = ilog2_q32_cached(total);
+    let tau = spec_tau_q32(eval_len).min(tau_cap_q32);
+    if ilog2_len < tau {
+        return false;
+    }
+    let mut sum_c_ilog2: u128 = 0;
+    for &c in counts {
+        if c > 1 {
+            sum_c_ilog2 += u128::from(c) * u128::from(ilog2_q32_cached(c));
+        }
+    }
+    let rhs = u128::from(total) * u128::from(ilog2_len - tau);
+    sum_c_ilog2 <= rhs
+}
 
 /// Computes Shannon entropy from a 256-bin `u32` byte-frequency histogram.
 pub(in crate::gateway::inspection) fn entropy_from_u32_counts(
@@ -59,24 +225,62 @@ pub(in crate::gateway::inspection) fn has_long_ascii_prose_run(
     false
 }
 
+/// Returns `true` if `data` contains `min_chars` or more consecutive UTF-16LE or UTF-16BE
+/// printable-ASCII / whitespace code units (`min_chars * 2` bytes; `< 2^-223` random collision rate at `min_chars = 24`).
+pub(in crate::gateway::inspection) fn has_utf16_ascii_prose_run(
+    data: &[u8],
+    min_chars: usize,
+) -> bool {
+    if min_chars == 0 {
+        return true;
+    }
+    if data.len() < min_chars.saturating_mul(2) {
+        return false;
+    }
+    let is_ascii_text = |b: u8| {
+        b.is_ascii_graphic() || matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+    };
+    for align in [0usize, 1usize] {
+        let mut le_run = 0usize;
+        let mut be_run = 0usize;
+        for pair in data[align..].chunks_exact(2) {
+            if is_ascii_text(pair[0]) && pair[1] == 0 {
+                le_run += 1;
+                if le_run >= min_chars {
+                    return true;
+                }
+            } else {
+                le_run = 0;
+            }
+            if pair[0] == 0 && is_ascii_text(pair[1]) {
+                be_run += 1;
+                if be_run >= min_chars {
+                    return true;
+                }
+            } else {
+                be_run = 0;
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` if `bytes` contains a contiguous valid UTF-8 text span of `min_bytes` or more
-/// composed predominantly (`>= 75%` by byte length) of non-control Unicode text characters with non-trivial variety (`H >= 2.5`).
+/// containing zero disallowed control characters (`c.is_control()` other than `\n`, `\r`, `\t`) and non-trivial variety (`H >= 2.5`).
 pub(in crate::gateway::inspection) fn has_utf8_prose_span(
     bytes: &[u8],
     min_bytes: usize,
 ) -> bool {
     for chunk in bytes.utf8_chunks() {
         let valid_str = chunk.valid();
-        let valid = valid_str.as_bytes();
-        if valid.len() >= min_bytes {
-            let text_bytes: usize = valid_str
-                .chars()
-                .filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
-                .map(char::len_utf8)
-                .sum();
-            if text_bytes * 4 >= valid.len() * 3
-                && calculate_entropy_slice(valid) >= 2.5
-            {
+        if valid_str.len() < min_bytes {
+            continue;
+        }
+        for span_str in valid_str
+            .split(|c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            let span = span_str.as_bytes();
+            if span.len() >= min_bytes && calculate_entropy_slice(span) >= 2.5 {
                 return true;
             }
         }

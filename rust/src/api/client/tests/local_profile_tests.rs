@@ -380,6 +380,7 @@ fn test_33_1_guardian_shares_and_sealed_profile_disk_roundtrip_and_downgrade_gua
         access_key: "AKIA_GUARDIAN".to_string(),
         secret_key: "SECRET_GUARDIAN_789".to_string(),
         vault_key: master_key,
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted = mint_guardian_share_set(&claim, 2, 3).unwrap();
@@ -640,6 +641,7 @@ fn test_33_1_keyless_offline_manifest_recovery_all_five_materials_and_guardian_s
         access_key: "AKIA_OFF".to_string(),
         secret_key: "SECRET_OFF".to_string(),
         vault_key: keyless_mk,
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted = mint_guardian_share_set(&g_claim, 2, 3).unwrap();
@@ -1485,6 +1487,7 @@ fn test_pairing_relay_handle_qr_svg_visual_fingerprint_and_site_rotation() {
         access_key: "AKIA_G".to_string(),
         secret_key: "SK_G".to_string(),
         vault_key: derive_master_key_from_vault_key(&vk, "pair-tenant").unwrap(),
+        keyless_vault_key: Some(vk),
         path_mode: GuardianPathMode::Siv,
     };
     let minted_g = mint_guardian_share_set(&g_claim, 2, 3).unwrap();
@@ -1974,6 +1977,7 @@ fn test_guardian_share_staging_quorum_mismatch_duplicate_clear_and_lock_zeroizat
         access_key: "AKIA_STAGE".to_string(),
         secret_key: "SK_STAGE_SECRET".to_string(),
         vault_key: mk,
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted_a = crate::guardian_recovery::mint_guardian_share_set_with_secrets(
@@ -2382,6 +2386,7 @@ fn test_session_import_claim_qr_luma_frame_and_stage_guardian_qr_luma_frames_unl
         access_key: "AKIA_QR_GUARD".to_string(),
         secret_key: "SK_QR_GUARD_SECRET".to_string(),
         vault_key: expected_mk,
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted = mint_guardian_share_set(&g_claim, 2, 3).expect("mint guardian");
@@ -2698,6 +2703,7 @@ fn test_family_shares_held_drawer_crud_adversarial_guards_and_loopback_relay_for
         access_key: "AKIA_HELD_VAULT".to_string(),
         secret_key: "SK_HELD_VAULT_SECRET".to_string(),
         vault_key: [0x55u8; 32],
+        keyless_vault_key: None,
         path_mode: GuardianPathMode::Siv,
     };
     let minted = mint_guardian_share_set(&claim, 2, 3).expect("mint 2-of-3");
@@ -3318,4 +3324,101 @@ fn test_guardian_offline_krec_manifest_rescue_mounts_siv_recovery_explorer_and_c
             .code,
         S3nomiErrorCode::NotFound
     );
+}
+
+#[test]
+fn test_keyless_guardian_recovery_preserves_kvk_and_rejects_kit_double_derivation() {
+    let tenant = "keyless-guardian-44-1";
+    let bucket = "bkt-guardian-44-1";
+    let vk = [0x39u8; 32];
+    let expected_mk = derive_master_key_from_vault_key(&vk, tenant).expect("derive mk");
+
+    // 1. Seed a keyless session from a Complete Recovery Kit (`m: "claim"`, pre-KDF `vk`).
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_KEYLESS_44".to_string(),
+        secret_key: "SK_KEYLESS_44".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let origin = S3nomiSession::new(ConnectionConfig::default_config());
+    origin
+        .import_kit_or_token_from_bytes(
+            kit.to_canonical_json_bytes().expect("kit json").to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("import keyless kit");
+    assert_eq!(origin.derive_vault_key().expect("origin mk"), expected_mk);
+
+    // 2. Mint a 2-of-3 Guardian share set from the keyless session (carries `mk` + `kvk`).
+    let (handle, _summary) = origin
+        .mint_family_guardian_set(2, 3, false)
+        .expect("mint keyless guardian set");
+    let wire1 = handle.export_share_file_bytes(1, false).expect("s1");
+    let wire2 = handle.export_share_file_bytes(2, false).expect("s2");
+
+    // 3. Recover via Guardian combine into a fresh session: must match `expected_mk` AND allow
+    //    Complete Recovery Kit export whose kit re-imports to the exact same `master_key`.
+    let recovered = S3nomiSession::new(ConnectionConfig::default_config());
+    recovered
+        .stage_guardian_share_or_unlock(wire1.clone(), VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage s1");
+    recovered
+        .stage_guardian_share_or_unlock(wire2.clone(), VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage s2");
+    assert_eq!(
+        recovered.derive_vault_key().expect("recovered mk"),
+        expected_mk
+    );
+    let reexported = recovered
+        .export_complete_recovery_kit_bundle()
+        .expect("keyless guardian recovery must preserve kvk for kit export");
+    let reimported = S3nomiSession::new(ConnectionConfig::default_config());
+    reimported
+        .import_kit_or_token_from_bytes(
+            reexported.kit_json.as_bytes().to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("reimport exported kit");
+    assert_eq!(
+        reimported.derive_vault_key().expect("reimported mk"),
+        expected_mk
+    );
+
+    // 4. Guardian claim JSON (`m: "guardian_claim"`, `mk`) must be REJECTED by Recovery Kit
+    //    import (preventing double-KDF lockout) and SUCCEED via explicit Guardian claim import.
+    let (combined_claim, _k_rec) =
+        crate::guardian_recovery::combine_guardian_share_inputs(&[&wire1, &wire2])
+            .expect("combine");
+    assert_eq!(combined_claim.vault_key, expected_mk);
+    assert_eq!(combined_claim.keyless_vault_key, Some(vk));
+    let claim_json = combined_claim
+        .to_canonical_claim_json()
+        .expect("guardian claim json");
+
+    let wrong_import = S3nomiSession::new(ConnectionConfig::default_config())
+        .import_kit_or_token_from_bytes(
+            claim_json.to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect_err("kit importer must reject guardian_claim");
+    assert!(wrong_import.message.contains("--guardian-claim"));
+
+    let explicit_import = S3nomiSession::new(ConnectionConfig::default_config());
+    explicit_import
+        .import_guardian_claim_from_bytes(
+            claim_json.to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("explicit guardian claim import");
+    assert_eq!(
+        explicit_import.derive_vault_key().expect("explicit mk"),
+        expected_mk
+    );
+    assert!(explicit_import
+        .export_complete_recovery_kit_bundle()
+        .is_ok());
 }

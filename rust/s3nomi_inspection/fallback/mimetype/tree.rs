@@ -1,7 +1,10 @@
 use std::{sync::LazyLock, vec};
 
 use crate::{
-    magic::{archive::*, audio::*, base::*, binary::*, ftyp::QuickTimeDetector, image::*, text::*},
+    magic::{
+        archive::*, audio::*, base::*, binary::*, ftyp::QuickTimeDetector,
+        image::*, text::*,
+    },
     mime::Mime,
 };
 // use crate::base::text::HTML;
@@ -27,7 +30,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
 
     // xlsx
     let xlsx = Mime::new(
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            .to_string(),
         ".xlsx".to_string(),
         XlsxDetector {},
     );
@@ -141,7 +145,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         "application/vnd.oasis.opendocument.graphics-template".to_string(),
         ".otg".to_string(),
         OffsetDetector {
-            sig: b"mimetypeapplication/vnd.oasis.opendocument.graphics-template",
+            sig:
+                b"mimetypeapplication/vnd.oasis.opendocument.graphics-template",
             offset: 30,
         },
     )
@@ -378,7 +383,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
     );
 
     // Jxl matches JPEG XL image file.
-    let jxl = Mime::new("image/jxl".to_string(), ".jxl".to_string(), JxlDetector {});
+    let jxl =
+        Mime::new("image/jxl".to_string(), ".jxl".to_string(), JxlDetector {});
 
     // Jp2 matches a JPEG 2000 Image file (ISO 15444-1).
     let jp2 = Mime::new(
@@ -413,7 +419,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         ".jxs".to_string(),
         PrefixDetector {
             sigs: vec![&[
-                0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x53, 0x20, 0x0D, 0x0A, 0x87, 0x0A,
+                0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x53, 0x20, 0x0D, 0x0A,
+                0x87, 0x0A,
             ]],
         },
     );
@@ -487,7 +494,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         ".deb".to_string(),
         OffsetDetector {
             sig: &[
-                0x64, 0x65, 0x62, 0x69, 0x61, 0x6E, 0x2D, 0x62, 0x69, 0x6E, 0x61, 0x72, 0x79,
+                0x64, 0x65, 0x62, 0x69, 0x61, 0x6E, 0x2D, 0x62, 0x69, 0x6E,
+                0x61, 0x72, 0x79,
             ],
             offset: 8,
         },
@@ -534,9 +542,9 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         ".fits".to_string(),
         PrefixDetector {
             sigs: vec![&[
-                0x53, 0x49, 0x4D, 0x50, 0x4C, 0x45, 0x20, 0x20, 0x3D, 0x20, 0x20, 0x20, 0x20, 0x20,
-                0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
-                0x20, 0x54,
+                0x53, 0x49, 0x4D, 0x50, 0x4C, 0x45, 0x20, 0x20, 0x3D, 0x20,
+                0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+                0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x54,
             ]],
         },
     );
@@ -564,14 +572,13 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
     let ico = Mime::new(
         "image/x-icon".to_string(),
         ".ico".to_string(),
-        PrefixDetector {
-            sigs: vec![&[0x00, 0x00, 0x01, 0x00], &[0x00, 0x00, 0x02, 0x00]],
-        },
+        IcoDetector {},
     );
 
     // Mp3 matches an mp3 file.
-    let mp3 = Mime::new("audio/mpeg".to_string(), ".mp3".to_string(), Mp3Detector {})
-        .aliases(vec!["audio/x-mpeg", "audio/mp3"]);
+    let mp3 =
+        Mime::new("audio/mpeg".to_string(), ".mp3".to_string(), Mp3Detector {})
+            .aliases(vec!["audio/x-mpeg", "audio/mp3"]);
 
     // Flac matches a Free Lossless Audio Codec file.
     let flac = Mime::new(
@@ -620,11 +627,9 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
     .aliases(vec!["audio/amr-nb"]);
 
     // Wav matches a Waveform Audio File Format file.
-    let wav = Mime::new("audio/wav".to_string(), ".wav".to_string(), WavDetector {}).aliases(vec![
-        "audio/x-wav",
-        "audio/vnd.wave",
-        "audio/wave",
-    ]);
+    let wav =
+        Mime::new("audio/wav".to_string(), ".wav".to_string(), WavDetector {})
+            .aliases(vec!["audio/x-wav", "audio/vnd.wave", "audio/wave"]);
 
     // Aiff matches Audio Interchange File Format file.
     let aiff = Mime::new(
@@ -672,10 +677,10 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         ".mp4".to_string(),
         FtypDetector {
             sigs: vec![
-                b"avc1", b"dash", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"isom", b"mmp4",
-                b"mp41", b"mp42", b"mp4v", b"mp71", b"MSNV", b"NDAS", b"NDSC", b"NSDC", b"NSDH",
-                b"NDSM", b"NDSP", b"NDSS", b"NDXC", b"NDXH", b"NDXM", b"NDXP", b"NDXS", b"F4V ",
-                b"F4P ",
+                b"avc1", b"dash", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6",
+                b"isom", b"mmp4", b"mp41", b"mp42", b"mp4v", b"mp71", b"MSNV",
+                b"NDAS", b"NDSC", b"NSDC", b"NSDH", b"NDSM", b"NDSP", b"NDSS",
+                b"NDXC", b"NDXH", b"NDXM", b"NDXP", b"NDXS", b"F4V ", b"F4P ",
             ],
         },
     );
@@ -694,8 +699,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         ".3gp".to_string(),
         FtypDetector {
             sigs: vec![
-                b"3gp1", b"3gp2", b"3gp3", b"3gp4", b"3gp5", b"3gp6", b"3gp7", b"3gs7", b"3ge6",
-                b"3ge7", b"3gg6",
+                b"3gp1", b"3gp2", b"3gp3", b"3gp4", b"3gp5", b"3gp6", b"3gp7",
+                b"3gs7", b"3ge6", b"3ge7", b"3gg6",
             ],
         },
     )
@@ -743,8 +748,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         ".asf".to_string(),
         PrefixDetector {
             sigs: vec![&[
-                0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62,
-                0xCE, 0x6C,
+                0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9,
+                0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
             ]],
         },
     )
@@ -862,11 +867,13 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
     );
 
     // Ttf matches a TrueType font file.
-    let ttf = Mime::new("font/ttf".to_string(), ".ttf".to_string(), TtfDetector {}).aliases(vec![
-        "font/sfnt",
-        "application/x-font-ttf",
-        "application/font-sfnt",
-    ]);
+    let ttf =
+        Mime::new("font/ttf".to_string(), ".ttf".to_string(), TtfDetector {})
+            .aliases(vec![
+                "font/sfnt",
+                "application/x-font-ttf",
+                "application/font-sfnt",
+            ]);
 
     // Woff matches a Web Open Font Format file.
     let woff = Mime::new(
@@ -1001,8 +1008,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         ".sqlite".to_string(),
         PrefixDetector {
             sigs: vec![&[
-                0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20,
-                0x33, 0x00,
+                0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72,
+                0x6d, 0x61, 0x74, 0x20, 0x33, 0x00,
             ]],
         },
     )
@@ -1351,7 +1358,8 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
     );
 
     // Php matches a PHP: Hypertext Preprocessor file.
-    let php = Mime::new("text/x-php".to_string(), ".php".to_string(), PhpDetector {});
+    let php =
+        Mime::new("text/x-php".to_string(), ".php".to_string(), PhpDetector {});
 
     // Js matches a Javascript file.
     let js = Mime::new(
@@ -1375,7 +1383,11 @@ pub(crate) static ROOT: LazyLock<Mime> = LazyLock::new(|| {
         "text/x-lua".to_string(),
         ".lua".to_string(),
         SheBangDetector {
-            sigs: vec![b"/usr/bin/lua", b"/usr/local/bin/lua", b"/usr/bin/env lua"],
+            sigs: vec![
+                b"/usr/bin/lua",
+                b"/usr/local/bin/lua",
+                b"/usr/bin/env lua",
+            ],
         },
     );
 

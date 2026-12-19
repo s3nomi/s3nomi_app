@@ -11,119 +11,119 @@ hi:'S3nomi|भाषा|फ़ाइल|आकार|मोड|सीमा|र�
 };
 const detectLang=()=>[Q.get('lang'),...(navigator.languages||[]),navigator.language].map((x)=>String(x||'').trim().toLowerCase().split('-')[0]).find((x)=>LANGS.includes(x))||'en';
 const fmt=(n,u)=>{n=+n||0;let i=0,v=n;for(;v>=1024&&i<4;i++)v/=1024;return i?`${v.toFixed(1)} ${' KMGT'[i]}iB (${n})`:`${n} ${u}`;};
-async function readBounded(res,max=MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES){
-  const fail=()=>{throw new Error(`${P}shareCapsuleInvalid] >8192B`);},cl=res.headers.get('content-length');
-  if(cl!==null&&(!/^\d+$/.test(cl.trim())||+cl.trim()>max)){await drop(res);fail();}
-  if(!res.body?.getReader){const b=new Uint8Array(await res.arrayBuffer());if(b.byteLength>max){b.fill(0);fail();}return b;}
-  const r=res.body.getReader(),buf=new Uint8Array(max);let tot=0;
-  try{for(;;){const{value,done}=await r.read();if(done)break;if(!value?.byteLength)continue;if(tot+value.byteLength>max){value.fill(0);await r.cancel().catch(()=>{});fail();}buf.set(value,tot);tot+=value.byteLength;value.fill(0);}const o=buf.slice(0,tot);buf.fill(0);return o;}catch(e){buf.fill(0);throw e;}
+async function readBounded(r0,mx=MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES){
+const fl=()=>{throw new Error(`${P}shareCapsuleInvalid] >8192B`);},cl=r0.headers.get('content-length');
+if(cl!==null&&(!/^\d+$/.test(cl.trim())||+cl.trim()>mx)){await drop(r0);fl();}
+if(!r0.body?.getReader){const b=new Uint8Array(await r0.arrayBuffer());if(b.byteLength>mx){b.fill(0);fl();}return b;}
+const r=r0.body.getReader(),bf=new Uint8Array(mx);let n=0;
+try{for(;;){const{value:v,done:d}=await r.read();if(d)break;if(!v?.byteLength)continue;if(n+v.byteLength>mx){v.fill(0);await r.cancel().catch(()=>{});fl();}bf.set(v,n);n+=v.byteLength;v.fill(0);}const o=bf.slice(0,n);bf.fill(0);return o;}catch(e){bf.fill(0);throw e;}
 }
-let wasmReady=false,t=[];
+let wr0=false,t=[];
 function installSsrf(){
-  const p=window.RTCPeerConnection?.prototype,sym=Symbol.for('s3nomi.share.ssrf');
-  if(!p||p[sym])return;
-  for(const[k,pick]of[['setRemoteDescription',(d)=>typeof d?.sdp==='string'?d.sdp:''],['addIceCandidate',(c)=>typeof c?.candidate==='string'?c.candidate:typeof c==='string'?c:'']]){
-    const orig=p[k];
-    p[k]=function(a,...r){
-      try{const s=pick(a);if(s){if(!wasmReady)throw new Error(`${P}invalidEndpoint] WebRTC blocked`);validateShareSdpAndIce(s);}}
-      catch(err){return Promise.reject(err);}
-      return orig.call(this,a,...r);
-    };
-  }
-  Object.defineProperty(p,sym,{value:true});
+const p=window.RTCPeerConnection?.prototype,s0=Symbol.for('s3nomi.share.ssrf');
+if(!p||p[s0])return;
+for(const[k,pk]of[['setRemoteDescription',(d)=>typeof d?.sdp==='string'?d.sdp:''],['addIceCandidate',(c)=>typeof c?.candidate==='string'?c.candidate:typeof c==='string'?c:'']]){
+const o=p[k];
+p[k]=function(a,...r){
+try{const s=pk(a);if(s){if(!wr0)throw new Error(`${P}invalidEndpoint] WebRTC blocked`);validateShareSdpAndIce(s);}}
+catch(err){return Promise.reject(err);}
+return o.call(this,a,...r);
+};
 }
-function renderStrings(lang){
-  t=(L[lang]||L.en).split('|');document.documentElement.lang=lang;document.documentElement.dir=RTL.has(lang)?'rtl':'ltr';document.title=t[0];
-  for(let i=0;i<=8;i++)txt(`t${i}`,t[i]);
-  txt('deep-link-btn',txt('edl',t[9]));txt('t10',txt('ecp',t[10]));txt('opsec-title',t[11]);txt('opsec-body',t[12]);$('lang-select').value=lang;
+Object.defineProperty(p,s0,{value:true});
+}
+function renderStrings(l){
+t=(L[l]||L.en).split('|');document.documentElement.lang=l;document.documentElement.dir=RTL.has(l)?'rtl':'ltr';document.title=t[0];
+for(let i=0;i<=8;i++)txt(`t${i}`,t[i]);
+txt('deep-link-btn',txt('edl',t[9]));txt('t10',txt('ecp',t[10]));txt('opsec-title',t[11]);txt('opsec-body',t[12]);$('lang-select').value=l;
 }
 async function main(){
-  let lang=detectLang(),handle=0,abort=null,streamBusy=false,meta,view,tot=0,name='';
-  renderStrings(lang);installSsrf();
-  const m=(location.pathname||'').match(/^\/s\/(sh_[A-Za-z0-9_-]+)\/?$/),shareId=m?m[1]:Q.get('id')||'',frag=(location.hash||'').replace(/^#/,'');
-  const deep=SHARE_RE.test(shareId)&&FRAG_RE.test(frag)?`s3nomi://share/${shareId}#${frag}`:null;
-  const closeH=()=>{if(handle){try{closeShareCapsule(handle);}catch(_){}handle=0;}};
-  const show=(err,st,ti,bi,opt='')=>{
-    if(err)closeH();
-    view=[err,st,ti,bi,opt];$('share-main').dataset.shareState=st;
-    if(!err){$('sb').className=opt?`c ${opt}`:'c';hid('sb',0);txt('status-title',t[ti]);txt('status-body',bi!==null?t[bi]:'');return;}
-    hid('sb',hid('rp',1));hid('ep',0);
-    txt('error-title',st==='legal-takedown'?`HTTP 451 — ${t[ti]}`:t[ti]);
-    const b=bi!==null?t[bi]+(st==='legal-takedown'?' (ShareLinkDisabledLegal)':st==='udp-blocked'?' (OutOfBandUdpBlocked)':''):'';
-    txt('error-body',b&&opt?`${b} (${opt})`:b||opt);
-    const dp=st==='udp-blocked'||st==='error';hid('ea',!(dp&&deep));if(dp&&deep)$('edl').href=deep;
-  };
-  const onErr=(e,rawDet)=>{
-    const s=String(e?.message||e);
-    if(s.includes(`${P}shareLinkExpiredOrRevoked]`))show(1,'expired-or-revoked',25,26);
-    else if(s.includes(`${P}outOfBandUdpBlocked]`))show(1,'udp-blocked',27,28);
-    else if(BAD_CAP.test(s))show(1,'invalid',29,32,rawDet?s:'');
-    else show(1,'error',33,null,s);
-  };
-  const renderMeta=()=>{
-    const isRaw=meta.mode==='rawCiphertext';
-    txt('meta-filename-val',name);txt('msz',fmt(tot,t[34]));txt('meta-mode-val',isRaw?t[6]:t[16]);
-    txt('mex',typeof meta.expiresAtUnixMs==='number'?new Date(meta.expiresAtUnixMs).toLocaleString(lang):t[17]);
-    hid('raw-warning',!isRaw);hid('rel',!meta.expectedBlake3EtagHex);
-    if(isRaw&&meta.expectedBlake3EtagHex)txt('raw-etag-val',`BLAKE3 ETag: ${meta.expectedBlake3EtagHex}`);
-    if(deep)$('deep-link-btn').href=deep;
-    txt('db',abort?t[19]:t[18]);
-  };
-  on('lang-select','change',(ev)=>{if(!LANGS.includes(ev.target.value))return;lang=ev.target.value;renderStrings(lang);show(...view);if(meta)renderMeta();});
-  const cp=async(b)=>{try{await navigator.clipboard.writeText(location.href);const p=b.textContent;b.textContent=t[20];setTimeout(()=>{b.textContent=p;},2e3);}catch(_){}};
-  on('t10','click',()=>cp($('t10')));on('ecp','click',()=>cp($('ecp')));
-  const bye=()=>{abort?.abort();abort=null;closeH();try{scrubOobWebrtcCaches();}catch(_){}};
-  for(const ev of['pagehide','beforeunload'])addEventListener(ev,bye);
-  show(0,'loading',13,null);
-  if(!SHARE_RE.test(shareId))return show(1,'invalid',29,31);
-  if(!FRAG_RE.test(frag))return show(1,'invalid',29,30);
-  let res;
-  try{res=await fetch(`/_s3nomi/shares/${encodeURIComponent(shareId)}`,{method:'GET',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});}
-  catch(e){return show(1,'error',33,null,String(e?.message||e));}
-  if(res.status === 451)return await drop(res),show(1,'legal-takedown',23,24);
-  if(res.status===404||res.status===410)return await drop(res),show(1,'expired-or-revoked',25,26);
-  if(!res.ok){
-    let code='';try{const eb=await readBounded(res);code=JSON.parse(new TextDecoder().decode(eb))?.code||'';eb.fill(0);}catch(_){}
-    return code==='ShareLinkDisabledLegal'?show(1,'legal-takedown',23,24):show(1,'error',33,null,`HTTP ${res.status}`);
-  }
-  let raw=null;
-  try{
-    raw=await readBounded(res); // Binary S3S\x01 or capsule_b64 JSON unwrapped in WASM.
-    await initOob('/pkg-oob/s3nomi_oob_wasm_bg.wasm');s3nomi_oob_get_rust_content_hash();
-    wasmReady=true;meta=openSealedShareCapsule(raw,shareId,frag,Date.now());handle=meta.handle;
-    tot=meta.mode==='v3Subkey'&&typeof meta.plaintextSize==='number'?meta.plaintextSize:meta.fileLength;
-    name=(meta.displayFilename||'').replace(CTL_RE,'').trim().slice(0,255)||(meta.mode==='rawCiphertext'?'shared-object.s3nomi-enc':'shared-object.bin');
-  }catch(e){return onErr(e,0);}finally{raw?.fill(0);}
-  hid('rp',0);hid('ep',1);renderMeta();show(0,'ready',14,15,'o');
-  on('t8','click',()=>abort?.abort());
-  on('db','click',async()=>{
-    if(!handle||!meta||abort||streamBusy)return;
-    streamBusy = true;$('db').disabled=1;
-    const parts=[];let wr=null;
-    if(window.showSaveFilePicker){
-      try{wr=await(await window.showSaveFilePicker({suggestedName:name})).createWritable();}
-      catch(e){if(e?.name==='AbortError'){streamBusy=false;$('db').disabled=!handle;return;}wr=null;}
-    }
-    abort=new AbortController();hid('t8',0);hid('pw',0);$('dp').max=Math.max(1,tot);
-    const prog=(rx)=>{$('dp').value=Math.min($('dp').max,rx);txt('pt',`${fmt(rx,t[34])} / ${fmt(tot,t[34])}`);};
-    let rx=0;prog(0);renderMeta();show(0,'downloading',19,null);
-    try{
-      await streamSharedObject(handle,async(chunk)=>{
-        const copy=new Uint8Array(chunk);chunk.fill(0);rx+=copy.byteLength;prog(rx);
-        if(wr){try{await wr.write(copy);}finally{copy.fill(0);}}else parts.push(copy);
-      },abort.signal);
-      if(wr){await wr.close();wr=null;}
-      else{
-        const u=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'})),a=document.createElement('a');
-        scrub(parts);a.href=u;a.download=name;a.rel='noopener';
-        document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1e4);
-      }
-      show(0,'complete',21,null,'o');closeH();
-    }catch(e){
-      if(wr)await wr.abort().catch(()=>{});
-      if(String(e?.message||e).includes(`${P}cancelled]`)||abort.signal.aborted)show(0,'ready',14,22,'w');
-      else onErr(e,1);
-    }finally{scrub(parts);streamBusy=false;abort=null;hid('t8',1);$('db').disabled=!handle;if(meta)renderMeta();}
-  });
+let lang=detectLang(),h=0,ab=null,streamBusy=false,meta,vw,tot=0,nm='';
+renderStrings(lang);installSsrf();
+const m=(location.pathname||'').match(/^\/s\/(sh_[A-Za-z0-9_-]+)\/?$/),id=m?m[1]:Q.get('id')||'',fg=(location.hash||'').replace(/^#/,'');
+const dp=SHARE_RE.test(id)&&FRAG_RE.test(fg)?`s3nomi://share/${id}#${fg}`:null;
+const clH=()=>{if(h){try{closeShareCapsule(h);}catch(_){}h=0;}};
+const sh=(er,st,ti,bi,op='')=>{
+if(er)clH();
+vw=[er,st,ti,bi,op];$('share-main').dataset.shareState=st;
+if(!er){$('sb').className=op?`c ${op}`:'c';hid('sb',0);txt('status-title',t[ti]);txt('status-body',bi!==null?t[bi]:'');return;}
+hid('sb',hid('rp',1));hid('ep',0);
+txt('error-title',st==='legal-takedown'?`HTTP 451 — ${t[ti]}`:t[ti]);
+const b=bi!==null?t[bi]+(st==='legal-takedown'?' (ShareLinkDisabledLegal)':st==='udp-blocked'?' (OutOfBandUdpBlocked)':''):'';
+txt('error-body',b&&op?`${b} (${op})`:b||op);
+const q=st==='udp-blocked'||st==='error';hid('ea',!(q&&dp));if(q&&dp)$('edl').href=dp;
+};
+const onE=(e,rd)=>{
+const s=String(e?.message||e);
+if(s.includes(`${P}shareLinkExpiredOrRevoked]`))sh(1,'expired-or-revoked',25,26);
+else if(s.includes(`${P}outOfBandUdpBlocked]`))sh(1,'udp-blocked',27,28);
+else if(BAD_CAP.test(s))sh(1,'invalid',29,32,rd?s:'');
+else sh(1,'error',33,null,s);
+};
+const rnM=()=>{
+const rw=meta.mode==='rawCiphertext';
+txt('meta-filename-val',nm);txt('msz',fmt(tot,t[34]));txt('meta-mode-val',rw?t[6]:t[16]);
+txt('mex',typeof meta.expiresAtUnixMs==='number'?new Date(meta.expiresAtUnixMs).toLocaleString(lang):t[17]);
+hid('raw-warning',!rw);hid('rel',!meta.expectedBlake3EtagHex);
+if(rw&&meta.expectedBlake3EtagHex)txt('raw-etag-val',`BLAKE3 ETag: ${meta.expectedBlake3EtagHex}`);
+if(dp)$('deep-link-btn').href=dp;
+txt('db',ab?t[19]:t[18]);
+};
+on('lang-select','change',(e)=>{if(!LANGS.includes(e.target.value))return;lang=e.target.value;renderStrings(lang);sh(...vw);if(meta)rnM();});
+const cp=async(b)=>{try{await navigator.clipboard.writeText(location.href);const p=b.textContent;b.textContent=t[20];setTimeout(()=>{b.textContent=p;},2e3);}catch(_){}};
+on('t10','click',()=>cp($('t10')));on('ecp','click',()=>cp($('ecp')));
+const by=()=>{ab?.abort();ab=null;clH();try{scrubOobWebrtcCaches();}catch(_){}};
+for(const ev of['pagehide','beforeunload'])addEventListener(ev,by);
+sh(0,'loading',13,null);
+if(!SHARE_RE.test(id))return sh(1,'invalid',29,31);
+if(!FRAG_RE.test(fg))return sh(1,'invalid',29,30);
+let res;
+try{res=await fetch(`/_s3nomi/shares/${encodeURIComponent(id)}`,{method:'GET',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});}
+catch(e){return sh(1,'error',33,null,String(e?.message||e));}
+if(res.status === 451)return await drop(res),sh(1,'legal-takedown',23,24);
+if(res.status===404||res.status===410)return await drop(res),sh(1,'expired-or-revoked',25,26);
+if(!res.ok){
+let c='';try{const eb=await readBounded(res);c=JSON.parse(new TextDecoder().decode(eb))?.code||'';eb.fill(0);}catch(_){}
+return c==='ShareLinkDisabledLegal'?sh(1,'legal-takedown',23,24):sh(1,'error',33,null,`HTTP ${res.status}`);
+}
+let rwB=null;
+try{
+rwB=await readBounded(res);//capsule_b64
+await initOob('/pkg-oob/s3nomi_oob_wasm_bg.wasm');s3nomi_oob_get_rust_content_hash();
+wr0=true;meta=openSealedShareCapsule(rwB,id,fg,Date.now());h=meta.handle;
+tot=meta.mode==='v3Subkey'&&typeof meta.plaintextSize==='number'?meta.plaintextSize:meta.fileLength;
+nm=(meta.displayFilename||'').replace(CTL_RE,'').trim().slice(0,255)||(meta.mode==='rawCiphertext'?'shared-object.s3nomi-enc':'shared-object.bin');
+}catch(e){return onE(e,0);}finally{rwB?.fill(0);}
+hid('rp',0);hid('ep',1);rnM();sh(0,'ready',14,15,'o');
+on('t8','click',()=>ab?.abort());
+on('db','click',async()=>{
+if(!h||!meta||ab||streamBusy)return;
+streamBusy = true;$('db').disabled=1;
+const ps=[];let w=null;
+if(window.showSaveFilePicker){
+try{w=await(await window.showSaveFilePicker({suggestedName:nm})).createWritable();}
+catch(e){if(e?.name==='AbortError'){streamBusy=false;$('db').disabled=!h;return;}w=null;}
+}
+ab=new AbortController();hid('t8',0);hid('pw',0);$('dp').max=Math.max(1,tot);
+const pg=(rx)=>{$('dp').value=Math.min($('dp').max,rx);txt('pt',`${fmt(rx,t[34])} / ${fmt(tot,t[34])}`);};
+let rx=0;pg(0);rnM();sh(0,'downloading',19,null);
+try{
+await streamSharedObject(h,async(ch)=>{
+const c=new Uint8Array(ch);ch.fill(0);rx+=c.byteLength;pg(rx);
+if(w){try{await w.write(c);}finally{c.fill(0);}}else ps.push(c);
+},ab.signal);
+if(w){await w.close();w=null;}
+else{
+const u=URL.createObjectURL(new Blob(ps,{type:'application/octet-stream'})),a=document.createElement('a');
+scrub(ps);a.href=u;a.download=nm;a.rel='noopener';
+document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1e4);
+}
+sh(0,'complete',21,null,'o');clH();
+}catch(e){
+if(w)await w.abort().catch(()=>{});
+if(String(e?.message||e).includes(`${P}cancelled]`)||ab.signal.aborted)sh(0,'ready',14,22,'w');
+else onE(e,1);
+}finally{scrub(ps);streamBusy=false;ab=null;hid('t8',1);$('db').disabled=!h;if(meta)rnM();}
+});
 }
 main();

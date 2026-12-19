@@ -199,8 +199,10 @@ int LoadAndVerifyBundledRustLibrary(bool self_test_mode) {
   if ((dir_st.st_mode & 0022) != 0) {
     std::fprintf(
         stderr,
-        "s3nomi loader failed: library directory '%s' has unsafe writable mode %04o\n",
-        lib_dir.c_str(), static_cast<unsigned int>(dir_st.st_mode & 0777));
+        "s3nomi loader failed: library directory '%s' has unsafe writable mode %04o "
+        "(hint: on umask 0002 systems after `cp -r`, run `chmod -R go-w '%s'` or copy with `cp -a`)\n",
+        lib_dir.c_str(), static_cast<unsigned int>(dir_st.st_mode & 0777),
+        lib_dir.c_str());
     return 1;
   }
 
@@ -230,8 +232,10 @@ int LoadAndVerifyBundledRustLibrary(bool self_test_mode) {
   if ((so_st.st_mode & 0022) != 0) {
     std::fprintf(
         stderr,
-        "s3nomi loader failed: '%s/librust_lib_s3nomi_app.so' has unsafe writable mode %04o\n",
-        lib_dir.c_str(), static_cast<unsigned int>(so_st.st_mode & 0777));
+        "s3nomi loader failed: '%s/librust_lib_s3nomi_app.so' has unsafe writable mode %04o "
+        "(hint: on umask 0002 systems after `cp -r`, run `chmod -R go-w '%s'` or copy with `cp -a`)\n",
+        lib_dir.c_str(), static_cast<unsigned int>(so_st.st_mode & 0777),
+        lib_dir.c_str());
     return 1;
   }
   if (so_st.st_size <= 0) {
@@ -280,8 +284,10 @@ int LoadAndVerifyBundledRustLibrary(bool self_test_mode) {
     if ((sig_st.st_mode & 0022) != 0) {
       std::fprintf(
           stderr,
-          "s3nomi loader failed: '%s/librust_lib_s3nomi_app.so.sig' has unsafe writable mode %04o\n",
-          lib_dir.c_str(), static_cast<unsigned int>(sig_st.st_mode & 0777));
+          "s3nomi loader failed: '%s/librust_lib_s3nomi_app.so.sig' has unsafe writable mode %04o "
+          "(hint: on umask 0002 systems after `cp -r`, run `chmod -R go-w '%s'` or copy with `cp -a`)\n",
+          lib_dir.c_str(), static_cast<unsigned int>(sig_st.st_mode & 0777),
+          lib_dir.c_str());
       return 1;
     }
     if (sig_st.st_size <= 0) {

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use super::{ContainerVerdict, find_subslice};
+use super::{ContainerVerdict, contains_subslice, find_subslice};
 use crate::gateway::inspection::entropy::{
     calculate_entropy_slice, is_plausible_encrypted_substream,
 };
@@ -227,6 +227,84 @@ fn has_unencrypted_inner_format_signature(bytes: &[u8]) -> bool {
     .is_some()
 }
 
+/// Validates a bounded (`<= 16,384 B`) PDF 1.5+ `/Type /XRef` cross-reference stream payload,
+/// rejecting ASCII/UTF-8/UTF-16 prose, zero/identical-byte padding tunnels, interior unaligned
+/// magics, shifted 151-format inner payloads, and zlib-compressed plaintext/contraband.
+pub(in crate::gateway::inspection) fn inspect_pdf_xref_stream_payload(
+    stream_bytes: &[u8],
+) -> Result<(), &'static str> {
+    if stream_bytes.is_empty() || stream_bytes.len() > 16_384 {
+        return Err("PDF Document");
+    }
+    if let Some(fmt) = super::super::signatures::scan_interior_unaligned_magics(
+        stream_bytes,
+        &[],
+    ) {
+        return Err(fmt);
+    }
+    if stream_bytes
+        .iter()
+        .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
+        || super::super::entropy::has_long_ascii_prose_run(stream_bytes, 64)
+        || super::super::entropy::has_utf8_prose_span(stream_bytes, 64)
+        || super::super::entropy::has_utf16_ascii_prose_run(stream_bytes, 20)
+        || super::super::has_zero_byte_run(stream_bytes, 64)
+        || super::super::has_identical_byte_run(stream_bytes, 96)
+        || has_unencrypted_inner_format_signature(stream_bytes)
+    {
+        return Err("PDF Document");
+    }
+    let mut probe_offsets = Vec::with_capacity(48);
+    for off in 0..=16usize.min(stream_bytes.len().saturating_sub(1)) {
+        probe_offsets.push(off);
+    }
+    let mut stride_off = 32usize;
+    while stride_off + 10 <= stream_bytes.len() {
+        probe_offsets.push(stride_off);
+        stride_off += 32;
+    }
+    for off in probe_offsets {
+        let sub = &stream_bytes[off..];
+        if sub.len() < 10 {
+            continue;
+        }
+        let ent = calculate_entropy_slice(sub);
+        let thr = super::super::effective_entropy_threshold(sub.len(), 7.9);
+        if let Some(fmt) =
+            super::super::signatures::detect_unencrypted_format_slice(
+                sub, ent, thr,
+            )
+        {
+            if off == 0
+                && matches!(fmt, "Zlib Compressed Stream" | "application/zlib")
+            {
+                continue;
+            }
+            return Err(fmt);
+        }
+    }
+    if let Some(inflated) =
+        super::super::zlib::try_inflate_zlib_prefix(stream_bytes, 32_768)
+    {
+        if let Some(fmt) =
+            super::super::signatures::scan_interior_unaligned_magics(
+                &inflated,
+                &[],
+            )
+        {
+            return Err(fmt);
+        }
+        if super::super::entropy::has_long_ascii_prose_run(&inflated, 64)
+            || super::super::entropy::has_utf8_prose_span(&inflated, 64)
+            || super::super::entropy::has_utf16_ascii_prose_run(&inflated, 20)
+            || has_unencrypted_inner_format_signature(&inflated)
+        {
+            return Err("PDF Document");
+        }
+    }
+    Ok(())
+}
+
 /// Returns `true` if a PDF stream is an unencrypted XRef or XMP metadata stream that is permitted in an encrypted PDF.
 pub(in crate::gateway::inspection) fn is_skippable_pdf_meta_or_xref_stream(
     stream_dict_tokens: &[&[u8]],
@@ -242,18 +320,7 @@ pub(in crate::gateway::inspection) fn is_skippable_pdf_meta_or_xref_stream(
         .windows(2)
         .any(|w| w == [b"/Type", b"/XRef"])
     {
-        if stream_bytes.is_empty()
-            || stream_bytes.len() > 16_384
-            || stream_bytes
-                .iter()
-                .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
-            || super::super::entropy::has_long_ascii_prose_run(stream_bytes, 64)
-            || super::super::entropy::has_utf8_prose_span(stream_bytes, 64)
-            || has_unencrypted_inner_format_signature(stream_bytes)
-        {
-            return false;
-        }
-        return true;
+        return inspect_pdf_xref_stream_payload(stream_bytes).is_ok();
     }
     let is_meta_dict = stream_dict_tokens.windows(2).any(|w| {
         (w[0] == b"/Type" && w[1] == b"/Metadata")
@@ -261,7 +328,8 @@ pub(in crate::gateway::inspection) fn is_skippable_pdf_meta_or_xref_stream(
     });
     if is_meta_dict || starts_with_xmp_or_xml_packet(stream_bytes) {
         return stream_bytes.len() <= 8_192
-            && starts_with_xmp_or_xml_packet(stream_bytes);
+            && starts_with_xmp_or_xml_packet(stream_bytes)
+            && super::find_non_xml_interior_magic(stream_bytes).is_none();
     }
     false
 }
@@ -274,6 +342,13 @@ pub(in crate::gateway::inspection) fn is_disqualifying_unencrypted_pdf_stream(
     if stream_dict_tokens
         .windows(2)
         .any(|w| w[0] == b"/Name" && w[1] == b"/Identity")
+    {
+        return true;
+    }
+    if stream_dict_tokens
+        .windows(2)
+        .any(|w| w == [b"/Type", b"/XRef"])
+        && inspect_pdf_xref_stream_payload(stream_bytes).is_err()
     {
         return true;
     }
@@ -2732,4 +2807,1423 @@ pub(in crate::gateway::inspection) fn inspect_pdf_container(
         Some(payload) => ContainerVerdict::EncryptedPayload(payload),
         None => ContainerVerdict::Unencrypted("PDF Document"),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PdfStreamPhase {
+    InContinuationProbe {
+        buf: Vec<u8>,
+    },
+    Outside,
+    AwaitStreamEol {
+        pending_cr: bool,
+    },
+    InStream {
+        is_xmp: bool,
+        is_xref_stream: bool,
+        cur_stream_len: u64,
+        sample: Vec<u8>,
+        dict_tokens_joined: Vec<u8>,
+    },
+}
+
+/// Streaming Track B inspector for encrypted PDF documents (`Part 1`, single-stream, or `Part 2..N`),
+/// verifying every inner `stream ... endstream` payload at `64 KiB` Q32.32 `7.9` + interior magic checks,
+/// bounding unencrypted XMP metadata (`<= 8 KiB`), dicts/`xref` tables, and blocking hollow non-stream gaps.
+#[derive(Clone, Debug)]
+pub(in crate::gateway::inspection) struct PdfStreamInspector {
+    phase: PdfStreamPhase,
+    outside_line: Vec<u8>,
+    outside_magic_window: Vec<u8>,
+    outside_non_dict_prose_window: Vec<u8>,
+    outside_prev_byte: u8,
+    outside_dict_depth: usize,
+    outside_array_depth: usize,
+    outside_paren_depth: usize,
+    outside_paren_escape: bool,
+    outside_in_hex_string: bool,
+    outside_pending_lt: bool,
+    outside_string_buf: Vec<u8>,
+    outside_string_bytes: usize,
+    outside_low_entropy_string_bytes: usize,
+    current_dict_raw_len: usize,
+    dict_bare_alpha_words: usize,
+    dict_slash_names: usize,
+    outside_bare_alpha_words: usize,
+    word_was_slash_prefixed: bool,
+    in_pdf_comment: bool,
+    comment_len: u64,
+    last_dict_bytes: Vec<u8>,
+    current_dict_bytes: Vec<u8>,
+    word_buf: Vec<u8>,
+    stream_tail_ring: Vec<u8>,
+    in_xref_section: bool,
+    contiguous_non_xref_outside: u64,
+    total_non_xref_outside: u64,
+    total_xref_outside: u64,
+    xmp_bytes_total: u64,
+    xref_stream_total: u64,
+    total_bytes: u64,
+    is_continuation: bool,
+    started_in_cipher_stream: bool,
+    saw_pdf_header: bool,
+    verifier: super::super::BlockCipherVerifier,
+    violation: Option<super::super::BlockViolation>,
+}
+
+impl PdfStreamInspector {
+    pub(in crate::gateway::inspection) fn new() -> Self {
+        Self::with_mode(false)
+    }
+
+    pub(in crate::gateway::inspection) fn new_continuation() -> Self {
+        Self::with_mode(true)
+    }
+
+    fn with_mode(is_continuation: bool) -> Self {
+        Self {
+            phase: if is_continuation {
+                PdfStreamPhase::InContinuationProbe { buf: Vec::new() }
+            } else {
+                PdfStreamPhase::Outside
+            },
+            outside_line: Vec::with_capacity(128),
+            outside_magic_window: Vec::with_capacity(4_096),
+            outside_non_dict_prose_window: Vec::with_capacity(1_024),
+            outside_prev_byte: 0,
+            outside_dict_depth: 0,
+            outside_array_depth: 0,
+            outside_paren_depth: 0,
+            outside_paren_escape: false,
+            outside_in_hex_string: false,
+            outside_pending_lt: false,
+            outside_string_buf: Vec::new(),
+            outside_string_bytes: 0,
+            outside_low_entropy_string_bytes: 0,
+            current_dict_raw_len: 0,
+            dict_bare_alpha_words: 0,
+            dict_slash_names: 0,
+            outside_bare_alpha_words: 0,
+            word_was_slash_prefixed: false,
+            in_pdf_comment: false,
+            comment_len: 0,
+            last_dict_bytes: Vec::new(),
+            current_dict_bytes: Vec::new(),
+            word_buf: Vec::with_capacity(32),
+            stream_tail_ring: Vec::with_capacity(16),
+            in_xref_section: false,
+            contiguous_non_xref_outside: 0,
+            total_non_xref_outside: 0,
+            total_xref_outside: 0,
+            xmp_bytes_total: 0,
+            xref_stream_total: 0,
+            total_bytes: 0,
+            is_continuation,
+            started_in_cipher_stream: false,
+            saw_pdf_header: !is_continuation,
+            verifier: super::super::BlockCipherVerifier::new(),
+            violation: None,
+        }
+    }
+
+    fn validate_outside_decoded_string(
+        &mut self,
+        decoded: &[u8],
+        is_hex: bool,
+    ) -> bool {
+        self.outside_string_bytes =
+            self.outside_string_bytes.saturating_add(decoded.len());
+        if self.outside_string_bytes > 65_536 {
+            return false;
+        }
+        if decoded.len() > 64
+            && decoded
+                .iter()
+                .all(|&c| c.is_ascii_graphic() || c.is_ascii_whitespace())
+        {
+            return false;
+        }
+        let min_ent_len = if is_hex { 128 } else { 96 };
+        if decoded.len() > min_ent_len && calculate_entropy_slice(decoded) < 5.5
+        {
+            return false;
+        }
+        if !is_individually_encrypted_pdf_string(decoded) {
+            self.outside_low_entropy_string_bytes = self
+                .outside_low_entropy_string_bytes
+                .saturating_add(decoded.len());
+            if self.outside_low_entropy_string_bytes > 2_048 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn flush_outside_magic_window(&mut self) -> bool {
+        if !self.outside_magic_window.is_empty()
+            && let Some(fmt) =
+                super::super::signatures::scan_interior_unaligned_magics(
+                    &self.outside_magic_window,
+                    &[],
+                )
+        {
+            self.violation =
+                Some(super::super::BlockViolation::UnencryptedPlaintext(fmt));
+            return false;
+        }
+        true
+    }
+
+    fn is_likely_xref_line(line: &[u8]) -> bool {
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() || trimmed == b"xref" {
+            return true;
+        }
+        let mut parts = trimmed.split(|&b| b == b' ').filter(|p| !p.is_empty());
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(a), Some(b), None, None) => {
+                a.len() <= 10
+                    && b.len() <= 10
+                    && a.iter().all(|c| c.is_ascii_digit())
+                    && b.iter().all(|c| c.is_ascii_digit())
+            }
+            (Some(off), Some(gen_num), Some(flag), None) => {
+                off.len() == 10
+                    && gen_num.len() == 5
+                    && matches!(flag, b"n" | b"f")
+                    && off.iter().all(|c| c.is_ascii_digit())
+                    && gen_num.iter().all(|c| c.is_ascii_digit())
+            }
+            _ => false,
+        }
+    }
+
+    fn process_outside_byte(&mut self, b: u8) {
+        if self.outside_line.len() < 512 {
+            self.outside_line.push(b);
+        }
+        if b == b'\n' || b == b'\r' {
+            let line = std::mem::take(&mut self.outside_line);
+            let trimmed = line.trim_ascii();
+            if trimmed == b"xref" {
+                self.in_xref_section = true;
+                self.outside_non_dict_prose_window.clear();
+            } else if trimmed == b"trailer"
+                || trimmed.starts_with(b"trailer<<")
+                || trimmed.starts_with(b"trailer ")
+                || trimmed == b"startxref"
+            {
+                self.in_xref_section = false;
+            }
+            if self.in_xref_section && Self::is_likely_xref_line(&line) {
+                self.total_xref_outside =
+                    self.total_xref_outside.saturating_add(line.len() as u64);
+                self.contiguous_non_xref_outside = 0;
+            } else {
+                if self.in_xref_section && !Self::is_likely_xref_line(&line) {
+                    self.in_xref_section = false;
+                }
+                self.contiguous_non_xref_outside = self
+                    .contiguous_non_xref_outside
+                    .saturating_add(line.len() as u64);
+                self.total_non_xref_outside = self
+                    .total_non_xref_outside
+                    .saturating_add(line.len() as u64);
+            }
+        } else if self.outside_line.len() == 512 {
+            self.in_xref_section = false;
+            self.contiguous_non_xref_outside =
+                self.contiguous_non_xref_outside.saturating_add(1);
+            self.total_non_xref_outside =
+                self.total_non_xref_outside.saturating_add(1);
+        }
+
+        // Ignore the initial `%PDF-` magic header at bytes 0..16, then scan outside gaps
+        // for any smuggled PNG/ZIP/7z/RAR/embedded PDF/prose payload.
+        if self.total_bytes > 16 || !self.saw_pdf_header {
+            self.outside_magic_window.push(b);
+            if self.outside_magic_window.len() >= 4_096 {
+                if let Some(fmt) =
+                    super::super::signatures::scan_interior_unaligned_magics(
+                        &self.outside_magic_window,
+                        &[],
+                    )
+                {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(fmt),
+                    );
+                    return;
+                }
+                let keep_from =
+                    self.outside_magic_window.len().saturating_sub(320);
+                self.outside_magic_window.drain(..keep_from);
+            }
+            if self.outside_dict_depth == 0
+                && self.outside_paren_depth == 0
+                && !self.outside_in_hex_string
+                && !self.in_xref_section
+            {
+                self.outside_non_dict_prose_window.push(b);
+                if self.outside_non_dict_prose_window.len() >= 1_024 {
+                    if !self.is_outside_non_dict_prose_clean() {
+                        self.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return;
+                    }
+                    let keep_from = self
+                        .outside_non_dict_prose_window
+                        .len()
+                        .saturating_sub(512);
+                    self.outside_non_dict_prose_window.drain(..keep_from);
+                }
+            }
+        }
+
+        if self.contiguous_non_xref_outside > 65_536
+            || (self.total_bytes > 262_144
+                && self.total_non_xref_outside > 131_072 + self.total_bytes / 6)
+            || self.total_xref_outside > 524_288 + self.total_bytes / 2
+        {
+            self.violation =
+                Some(super::super::BlockViolation::UnencryptedPlaintext(
+                    "PDF Document",
+                ));
+            return;
+        }
+
+        if self.in_pdf_comment {
+            if b == b'\n' || b == b'\r' {
+                self.in_pdf_comment = false;
+            } else {
+                self.comment_len += 1;
+                if self.comment_len > 256 {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                }
+            }
+            self.outside_prev_byte = 0;
+            return;
+        }
+
+        if self.outside_paren_depth > 0 {
+            if self.outside_dict_depth > 0 {
+                self.current_dict_raw_len += 1;
+                if self.current_dict_raw_len > 32_768 {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                    return;
+                }
+            }
+            if self.outside_paren_escape {
+                self.outside_string_buf.push(b);
+                self.outside_paren_escape = false;
+            } else if b == b'\\' {
+                self.outside_string_buf.push(b);
+                self.outside_paren_escape = true;
+            } else if b == b'(' {
+                self.outside_paren_depth += 1;
+                self.outside_string_buf.push(b);
+            } else if b == b')' {
+                self.outside_paren_depth -= 1;
+                if self.outside_paren_depth == 0 {
+                    let raw = std::mem::take(&mut self.outside_string_buf);
+                    let unescaped = unescape_pdf_literal_string(&raw);
+                    if !self.validate_outside_decoded_string(&unescaped, false)
+                    {
+                        self.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return;
+                    }
+                    if self.outside_dict_depth > 0
+                        && self.current_dict_bytes.len() < 8_192
+                    {
+                        self.current_dict_bytes.extend_from_slice(b" () ");
+                    }
+                } else {
+                    self.outside_string_buf.push(b);
+                }
+            } else {
+                self.outside_string_buf.push(b);
+            }
+            if self.outside_string_buf.len() > 16_384 {
+                self.violation =
+                    Some(super::super::BlockViolation::UnencryptedPlaintext(
+                        "PDF Document",
+                    ));
+            }
+            self.outside_prev_byte = 0;
+            return;
+        }
+
+        if self.outside_in_hex_string {
+            if self.outside_dict_depth > 0 {
+                self.current_dict_raw_len += 1;
+                if self.current_dict_raw_len > 32_768 {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                    return;
+                }
+            }
+            if b == b'>' {
+                self.outside_in_hex_string = false;
+                let raw = std::mem::take(&mut self.outside_string_buf);
+                let Some(decoded) = decode_pdf_hex_string(&raw) else {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                    return;
+                };
+                if !self.validate_outside_decoded_string(&decoded, true) {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                    return;
+                }
+                if self.outside_dict_depth > 0
+                    && self.current_dict_bytes.len() < 8_192
+                {
+                    self.current_dict_bytes.extend_from_slice(b" <> ");
+                }
+            } else {
+                self.outside_string_buf.push(b);
+                if self.outside_string_buf.len() > 32_768 {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                }
+            }
+            self.outside_prev_byte = 0;
+            return;
+        }
+
+        if self.outside_pending_lt {
+            self.outside_pending_lt = false;
+            if b == b'<' {
+                self.outside_dict_depth += 1;
+                if !self.is_outside_non_dict_prose_clean() {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                    return;
+                }
+                self.outside_non_dict_prose_window.clear();
+                self.dict_bare_alpha_words = 0;
+                self.outside_bare_alpha_words = 0;
+                if self.outside_dict_depth == 1 {
+                    self.dict_slash_names = 0;
+                    self.current_dict_bytes.clear();
+                    self.current_dict_raw_len = 2;
+                } else {
+                    self.current_dict_raw_len += 2;
+                }
+                if self.current_dict_bytes.len() < 8_192 {
+                    self.current_dict_bytes.extend_from_slice(b"<<");
+                }
+                self.outside_prev_byte = 0;
+                return;
+            } else if b == b'>' {
+                if self.outside_dict_depth > 0
+                    && self.current_dict_bytes.len() < 8_192
+                {
+                    self.current_dict_bytes.extend_from_slice(b" <> ");
+                }
+                self.outside_prev_byte = 0;
+                return;
+            } else {
+                self.outside_in_hex_string = true;
+                self.outside_string_buf.clear();
+                self.outside_string_buf.push(b);
+                if self.outside_dict_depth > 0 {
+                    self.current_dict_raw_len += 2;
+                }
+                self.outside_prev_byte = 0;
+                return;
+            }
+        }
+
+        let finish_word = |this: &mut Self| -> bool {
+            if this.word_buf.is_empty() {
+                return false;
+            }
+            if this.outside_dict_depth > 0 {
+                if this.word_was_slash_prefixed {
+                    this.dict_slash_names += 1;
+                    if this.word_buf.len() > 96 || this.dict_slash_names > 96 {
+                        this.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return true;
+                    }
+                    this.dict_bare_alpha_words = 0;
+                } else if this.word_buf.iter().all(|c| c.is_ascii_alphabetic())
+                    && !matches!(
+                        this.word_buf.as_slice(),
+                        b"R" | b"true" | b"false" | b"null"
+                    )
+                {
+                    this.dict_bare_alpha_words += 1;
+                    if this.word_buf.len() > 24
+                        || this.dict_bare_alpha_words >= 4
+                    {
+                        this.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return true;
+                    }
+                } else {
+                    this.dict_bare_alpha_words = 0;
+                }
+            } else if !this.in_xref_section {
+                if this.word_was_slash_prefixed {
+                    this.dict_slash_names += 1;
+                    if this.word_buf.len() > 96 || this.dict_slash_names > 32 {
+                        this.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return true;
+                    }
+                } else if this.word_buf.iter().all(|c| c.is_ascii_alphabetic())
+                    && !matches!(
+                        this.word_buf.as_slice(),
+                        b"obj"
+                            | b"endobj"
+                            | b"stream"
+                            | b"endstream"
+                            | b"xref"
+                            | b"trailer"
+                            | b"startxref"
+                            | b"true"
+                            | b"false"
+                            | b"null"
+                            | b"R"
+                            | b"n"
+                            | b"f"
+                    )
+                {
+                    this.outside_bare_alpha_words += 1;
+                    if this.word_buf.len() > 24
+                        || this.outside_bare_alpha_words >= 4
+                    {
+                        this.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        if b == b'%' {
+            if finish_word(self) {
+                return;
+            }
+            self.word_buf.clear();
+            self.word_was_slash_prefixed = false;
+            self.in_pdf_comment = true;
+            self.comment_len = 0;
+            self.outside_prev_byte = 0;
+            return;
+        }
+        if b == b'(' {
+            if finish_word(self) {
+                return;
+            }
+            self.word_buf.clear();
+            self.word_was_slash_prefixed = false;
+            self.dict_bare_alpha_words = 0;
+            self.outside_paren_depth = 1;
+            self.outside_paren_escape = false;
+            self.outside_string_buf.clear();
+            self.outside_prev_byte = 0;
+            return;
+        }
+        if b == b'<' {
+            if finish_word(self) {
+                return;
+            }
+            self.word_buf.clear();
+            self.word_was_slash_prefixed = false;
+            self.dict_bare_alpha_words = 0;
+            self.outside_pending_lt = true;
+            self.outside_prev_byte = 0;
+            return;
+        }
+
+        if self.outside_prev_byte == b'>'
+            && b == b'>'
+            && self.outside_dict_depth > 0
+        {
+            self.outside_dict_depth -= 1;
+            self.dict_bare_alpha_words = 0;
+            if self.outside_dict_depth == 0 {
+                self.dict_slash_names = 0;
+                self.outside_bare_alpha_words = 0;
+                self.outside_non_dict_prose_window.clear();
+                self.current_dict_raw_len = 0;
+                self.last_dict_bytes =
+                    std::mem::take(&mut self.current_dict_bytes);
+                if contains_subslice(&self.last_dict_bytes, b"/Identity") {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                    return;
+                }
+            }
+            self.outside_prev_byte = 0;
+            return;
+        } else if self.outside_dict_depth == 0 {
+            if b == b'[' {
+                if finish_word(self) {
+                    return;
+                }
+                self.word_buf.clear();
+                self.word_was_slash_prefixed = false;
+                self.outside_array_depth += 1;
+            } else if b == b']' && self.outside_array_depth > 0 {
+                if finish_word(self) {
+                    return;
+                }
+                self.word_buf.clear();
+                self.word_was_slash_prefixed = false;
+                self.outside_array_depth -= 1;
+                if self.outside_array_depth == 0 {
+                    self.dict_slash_names = 0;
+                }
+            }
+        }
+        if self.outside_dict_depth > 0 {
+            self.current_dict_raw_len += 1;
+            if self.current_dict_raw_len > 16_384 {
+                self.violation =
+                    Some(super::super::BlockViolation::UnencryptedPlaintext(
+                        "PDF Document",
+                    ));
+                return;
+            }
+            if self.current_dict_bytes.len() < 8_192 {
+                self.current_dict_bytes.push(if b.is_ascii_whitespace() {
+                    b' '
+                } else {
+                    b
+                });
+            }
+        }
+        self.outside_prev_byte = b;
+
+        let is_delim = matches!(
+            b,
+            0 | b'\t'
+                | b'\n'
+                | 0x0C
+                | b'\r'
+                | b' '
+                | b'('
+                | b')'
+                | b'<'
+                | b'>'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'/'
+                | b'%'
+        );
+        if is_delim {
+            if self.outside_dict_depth == 0 && self.word_buf == b"stream" {
+                self.word_buf.clear();
+                self.word_was_slash_prefixed = false;
+                match b {
+                    b'\r' => {
+                        self.phase =
+                            PdfStreamPhase::AwaitStreamEol { pending_cr: true };
+                        return;
+                    }
+                    b'\n' => {
+                        self.enter_in_stream();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if finish_word(self) {
+                return;
+            }
+            self.word_buf.clear();
+            self.word_was_slash_prefixed = b == b'/';
+        } else if self.word_buf.len() < 130 {
+            self.word_buf.push(b);
+        }
+    }
+
+    fn is_outside_non_dict_prose_clean(&self) -> bool {
+        let w = &self.outside_non_dict_prose_window;
+        if w.is_empty() {
+            return true;
+        }
+        !(super::super::entropy::has_long_ascii_prose_run(w, 384)
+            || super::super::entropy::has_utf8_prose_span(w, 384)
+            || super::super::entropy::has_utf16_ascii_prose_run(w, 32)
+            || super::super::has_zero_byte_run(w, 64)
+            || super::super::has_identical_byte_run(w, 96))
+    }
+
+    fn enter_in_stream(&mut self) {
+        if !self.is_outside_non_dict_prose_clean() {
+            self.violation =
+                Some(super::super::BlockViolation::UnencryptedPlaintext(
+                    "PDF Document",
+                ));
+            return;
+        }
+        self.outside_non_dict_prose_window.clear();
+        self.dict_slash_names = 0;
+        self.outside_bare_alpha_words = 0;
+        if !self.flush_outside_magic_window() {
+            return;
+        }
+        self.outside_magic_window.clear();
+        let dict = self.last_dict_bytes.clone();
+        let has_dict_tok =
+            |target: &[u8]| dict.split(|&c| c == b' ').any(|tok| tok == target);
+        let is_xmp = has_dict_tok(b"/Metadata") && has_dict_tok(b"/XML");
+        let is_xref_stream = has_dict_tok(b"/XRef")
+            || (self.is_continuation
+                && (has_dict_tok(b"/Root")
+                    || has_dict_tok(b"/Encrypt")
+                    || has_dict_tok(b"/Size")
+                    || has_dict_tok(b"/W")));
+        self.contiguous_non_xref_outside = 0;
+        self.in_xref_section = false;
+        self.outside_line.clear();
+        self.outside_non_dict_prose_window.clear();
+        self.stream_tail_ring.clear();
+        self.phase = PdfStreamPhase::InStream {
+            is_xmp,
+            is_xref_stream,
+            cur_stream_len: 0,
+            sample: Vec::new(),
+            dict_tokens_joined: dict,
+        };
+    }
+
+    fn flush_stream_payload_byte(&mut self, b: u8) {
+        let (is_xmp, is_xref_stream, overflow_to_cipher) = match &mut self.phase
+        {
+            PdfStreamPhase::InStream {
+                is_xmp,
+                is_xref_stream,
+                cur_stream_len,
+                sample,
+                ..
+            } => {
+                *cur_stream_len += 1;
+                let sample_cap = if *is_xmp || *is_xref_stream {
+                    16_384
+                } else {
+                    4_096
+                };
+                if sample.len() < sample_cap {
+                    sample.push(b);
+                }
+                if *is_xmp {
+                    self.xmp_bytes_total += 1;
+                    if self.xmp_bytes_total > 8_192 {
+                        self.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return;
+                    }
+                    (true, false, false)
+                } else if *is_xref_stream {
+                    self.xref_stream_total += 1;
+                    if self.xref_stream_total > 16_384 {
+                        self.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                "PDF Document",
+                            ),
+                        );
+                        return;
+                    }
+                    if (*cur_stream_len).is_multiple_of(4_096)
+                        && let Err(fmt) =
+                            inspect_pdf_xref_stream_payload(sample)
+                    {
+                        self.violation = Some(
+                            super::super::BlockViolation::UnencryptedPlaintext(
+                                fmt,
+                            ),
+                        );
+                        return;
+                    }
+                    (false, true, false)
+                } else {
+                    (false, false, true)
+                }
+            }
+            _ => return,
+        };
+        let _ = (is_xmp, is_xref_stream);
+        if overflow_to_cipher {
+            self.verifier.push_byte(b);
+            if let Some(v) = self.verifier.violation() {
+                self.violation = Some(v);
+            }
+        }
+    }
+
+    fn close_in_stream(&mut self) {
+        if let PdfStreamPhase::InStream {
+            is_xmp,
+            is_xref_stream,
+            sample,
+            dict_tokens_joined,
+            ..
+        } = std::mem::replace(&mut self.phase, PdfStreamPhase::Outside)
+        {
+            let tokens: Vec<&[u8]> = dict_tokens_joined
+                .split(|&c| c == b' ')
+                .filter(|t| !t.is_empty())
+                .collect();
+            if !sample.is_empty() && !(is_xmp || is_xref_stream) {
+                let disqual = (!self.is_continuation
+                    && is_disqualifying_unencrypted_pdf_stream(
+                        &tokens, &sample,
+                    ))
+                    || (self.is_continuation
+                        && sample.len() >= 64
+                        && !is_plausible_encrypted_substream(&sample)
+                        && !is_skippable_pdf_meta_or_xref_stream(
+                            &tokens, &sample,
+                        ));
+                if disqual {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                }
+            } else if is_xmp && !sample.is_empty() {
+                if !starts_with_xmp_or_xml_packet(&sample) {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(
+                            "PDF Document",
+                        ),
+                    );
+                } else if let Some(fmt) =
+                    super::find_non_xml_interior_magic(&sample)
+                {
+                    self.violation = Some(
+                        super::super::BlockViolation::UnencryptedPlaintext(fmt),
+                    );
+                }
+            } else if is_xref_stream
+                && !sample.is_empty()
+                && let Err(fmt) = inspect_pdf_xref_stream_payload(&sample)
+            {
+                self.violation = Some(
+                    super::super::BlockViolation::UnencryptedPlaintext(fmt),
+                );
+            }
+        }
+        self.stream_tail_ring.clear();
+        self.outside_non_dict_prose_window.clear();
+        self.outside_line.clear();
+        self.word_buf.clear();
+        self.word_was_slash_prefixed = false;
+    }
+
+    fn find_outside_marker_before_endstream(buf: &[u8]) -> Option<usize> {
+        let endstream_pos = find_subslice(buf, b"endstream");
+        let limit = endstream_pos.unwrap_or(buf.len());
+        let prefix = &buf[..limit];
+        let mut earliest: Option<usize> = None;
+        let mut note = |pos: usize| {
+            earliest = Some(earliest.map_or(pos, |cur| cur.min(pos)));
+        };
+
+        for kw in [
+            b"stream\n".as_slice(),
+            b"stream\r\n".as_slice(),
+            b"endobj".as_slice(),
+            b"startxref".as_slice(),
+            b"trailer<<".as_slice(),
+            b"trailer ".as_slice(),
+            b"trailer\n".as_slice(),
+            b"trailer\r".as_slice(),
+            b"%%EOF".as_slice(),
+        ] {
+            if let Some(pos) = find_subslice(prefix, kw) {
+                let valid_start = pos == 0
+                    || matches!(
+                        prefix[pos - 1],
+                        b'\n' | b'\r' | b' ' | b'\t' | b'>' | b']'
+                    );
+                if valid_start {
+                    note(pos);
+                }
+            }
+        }
+        if prefix.starts_with(b"xref\n") || prefix.starts_with(b"xref\r") {
+            note(0);
+        }
+        if let Some(pos) = find_subslice(prefix, b"\nxref\n") {
+            note(pos);
+        }
+        if let Some(pos) = find_subslice(prefix, b"\nxref\r") {
+            note(pos);
+        }
+
+        let marker_pos = earliest?;
+        // Only treat as `Outside` if bytes preceding the marker are printable ASCII / PDF whitespace
+        // (never arbitrary binary control chars inside an encrypted PDF stream).
+        let has_binary_ctrl = prefix[..marker_pos]
+            .iter()
+            .any(|&b| b < 9 || (b > 13 && b < 32 && b != 27) || b == 127);
+        (!has_binary_ctrl).then_some(marker_pos)
+    }
+
+    fn resolve_continuation_probe(
+        &mut self,
+        incoming: &[u8],
+    ) -> Option<Vec<u8>> {
+        let PdfStreamPhase::InContinuationProbe { ref mut buf } = self.phase
+        else {
+            return None;
+        };
+        buf.extend_from_slice(incoming);
+        if Self::find_outside_marker_before_endstream(buf).is_some() {
+            let mut taken = std::mem::take(buf);
+            let close_pos = find_subslice(&taken, b">>");
+            let open_pos = find_subslice(&taken, b"<<");
+            if let Some(c) = close_pos
+                && open_pos.is_none_or(|o| c < o)
+            {
+                self.outside_dict_depth = 1;
+                self.current_dict_bytes.clear();
+            }
+            self.phase = PdfStreamPhase::Outside;
+            return Some(std::mem::take(&mut taken));
+        }
+        if let Some(end_pos) = find_subslice(buf, b"endstream")
+            && (buf.len() >= 4_096
+                || buf.len() >= end_pos + 256
+                || contains_subslice_local(&buf[end_pos + 9..], b"%%EOF"))
+        {
+            let taken = std::mem::take(buf);
+            let after_end = &taken[end_pos + 9..];
+            let looks_like_xref_tail = end_pos <= 16_384
+                && !super::super::entropy::has_long_ascii_prose_run(
+                    &taken[..end_pos],
+                    64,
+                )
+                && !super::super::entropy::has_utf8_prose_span(
+                    &taken[..end_pos],
+                    64,
+                )
+                && super::super::signatures::scan_interior_unaligned_magics(
+                    &taken[..end_pos],
+                    &[],
+                )
+                .is_none()
+                && (contains_subslice_local(after_end, b"startxref")
+                    || contains_subslice_local(after_end, b"%%EOF")
+                    || contains_subslice_local(after_end, b"trailer"));
+            self.started_in_cipher_stream = !looks_like_xref_tail;
+            self.phase = PdfStreamPhase::InStream {
+                is_xmp: false,
+                is_xref_stream: looks_like_xref_tail,
+                cur_stream_len: 0,
+                sample: Vec::new(),
+                dict_tokens_joined: Vec::new(),
+            };
+            return Some(taken);
+        }
+        if buf.len() >= 4_096 {
+            let taken = std::mem::take(buf);
+            self.started_in_cipher_stream = true;
+            self.phase = PdfStreamPhase::InStream {
+                is_xmp: false,
+                is_xref_stream: false,
+                cur_stream_len: 0,
+                sample: Vec::new(),
+                dict_tokens_joined: Vec::new(),
+            };
+            return Some(taken);
+        }
+        None
+    }
+
+    pub(in crate::gateway::inspection) fn push_bytes(&mut self, chunk: &[u8]) {
+        if self.violation.is_some() || chunk.is_empty() {
+            return;
+        }
+        if matches!(self.phase, PdfStreamPhase::InContinuationProbe { .. }) {
+            if let Some(replay) = self.resolve_continuation_probe(chunk) {
+                self.push_bytes_resolved(&replay);
+            }
+            return;
+        }
+        self.push_bytes_resolved(chunk);
+    }
+
+    fn push_bytes_resolved(&mut self, mut chunk: &[u8]) {
+        while !chunk.is_empty() && self.violation.is_none() {
+            if let PdfStreamPhase::InStream {
+                is_xmp,
+                is_xref_stream,
+                ref mut cur_stream_len,
+                ref mut sample,
+                ..
+            } = self.phase
+                && !is_xmp
+                && !is_xref_stream
+            {
+                if chunk.len() <= 14 {
+                    let tail_take = chunk.len();
+                    let mut stepped = 0usize;
+                    for &b in &chunk[..tail_take] {
+                        stepped += 1;
+                        self.total_bytes = self.total_bytes.saturating_add(1);
+                        self.push_stream_ring_byte(b);
+                        if self.violation.is_some() {
+                            return;
+                        }
+                        if !matches!(
+                            self.phase,
+                            PdfStreamPhase::InStream { .. }
+                        ) {
+                            break;
+                        }
+                    }
+                    chunk = &chunk[stepped..];
+                    continue;
+                }
+
+                // Check whether `endstream` (with up to 2 preceding CR/LF bytes) straddles `stream_tail_ring ++ chunk[..16]`.
+                let carry_len = self.stream_tail_ring.len();
+                if carry_len > 0 {
+                    let probe_len = chunk.len().min(16);
+                    let mut seam = [0u8; 32];
+                    let c_copy = carry_len.min(16);
+                    seam[..c_copy].copy_from_slice(
+                        &self.stream_tail_ring[carry_len - c_copy..],
+                    );
+                    seam[c_copy..c_copy + probe_len]
+                        .copy_from_slice(&chunk[..probe_len]);
+                    if let Some(seam_pos) =
+                        find_subslice(&seam[..c_copy + probe_len], b"endstream")
+                        && seam_pos < c_copy + 2
+                    {
+                        let mut stepped = 0usize;
+                        for &b in &chunk[..probe_len] {
+                            stepped += 1;
+                            self.total_bytes =
+                                self.total_bytes.saturating_add(1);
+                            self.push_stream_ring_byte(b);
+                            if self.violation.is_some() {
+                                return;
+                            }
+                            if !matches!(
+                                self.phase,
+                                PdfStreamPhase::InStream { .. }
+                            ) {
+                                break;
+                            }
+                        }
+                        chunk = &chunk[stepped..];
+                        continue;
+                    }
+                    // Safe seam: all bytes currently in `stream_tail_ring` are stream payload.
+                    let flushed = std::mem::take(&mut self.stream_tail_ring);
+                    let n = flushed.len();
+                    *cur_stream_len += n as u64;
+                    if sample.len() < 4_096 {
+                        let k = (4_096 - sample.len()).min(n);
+                        sample.extend_from_slice(&flushed[..k]);
+                    }
+                    self.verifier.push_bytes(&flushed);
+                    if let Some(v) = self.verifier.violation() {
+                        self.violation = Some(v);
+                        return;
+                    }
+                }
+
+                // Now `stream_tail_ring` is empty and `chunk.len() > 14`; run `find_subslice` once per chunk.
+                if let Some(rel_end) = find_subslice(chunk, b"endstream") {
+                    let safe_end = rel_end.saturating_sub(2);
+                    if safe_end > 0 {
+                        let bulk = &chunk[..safe_end];
+                        self.total_bytes =
+                            self.total_bytes.saturating_add(bulk.len() as u64);
+                        *cur_stream_len += bulk.len() as u64;
+                        if sample.len() < 4_096 {
+                            let k = (4_096 - sample.len()).min(bulk.len());
+                            sample.extend_from_slice(&bulk[..k]);
+                        }
+                        self.verifier.push_bytes(bulk);
+                        if let Some(v) = self.verifier.violation() {
+                            self.violation = Some(v);
+                            return;
+                        }
+                        chunk = &chunk[safe_end..];
+                    }
+                    let tail_take = chunk.len().min(16);
+                    let mut stepped = 0usize;
+                    for &b in &chunk[..tail_take] {
+                        stepped += 1;
+                        self.total_bytes = self.total_bytes.saturating_add(1);
+                        self.push_stream_ring_byte(b);
+                        if self.violation.is_some() {
+                            return;
+                        }
+                        if !matches!(
+                            self.phase,
+                            PdfStreamPhase::InStream { .. }
+                        ) {
+                            break;
+                        }
+                    }
+                    chunk = &chunk[stepped..];
+                    continue;
+                } else {
+                    let safe_len = chunk.len() - 14;
+                    let bulk = &chunk[..safe_len];
+                    self.total_bytes =
+                        self.total_bytes.saturating_add(bulk.len() as u64);
+                    *cur_stream_len += bulk.len() as u64;
+                    if sample.len() < 4_096 {
+                        let k = (4_096 - sample.len()).min(bulk.len());
+                        sample.extend_from_slice(&bulk[..k]);
+                    }
+                    self.verifier.push_bytes(bulk);
+                    if let Some(v) = self.verifier.violation() {
+                        self.violation = Some(v);
+                        return;
+                    }
+                    self.stream_tail_ring.extend_from_slice(&chunk[safe_len..]);
+                    self.total_bytes = self.total_bytes.saturating_add(14);
+                    return;
+                }
+            }
+
+            let b = chunk[0];
+            chunk = &chunk[1..];
+            self.total_bytes = self.total_bytes.saturating_add(1);
+            match self.phase {
+                PdfStreamPhase::InContinuationProbe { .. } => {}
+                PdfStreamPhase::Outside => self.process_outside_byte(b),
+                PdfStreamPhase::AwaitStreamEol { pending_cr } => {
+                    if pending_cr && b == b'\n' {
+                        self.enter_in_stream();
+                    } else if pending_cr {
+                        self.enter_in_stream();
+                        self.push_stream_ring_byte(b);
+                    } else {
+                        self.phase = PdfStreamPhase::Outside;
+                        self.process_outside_byte(b);
+                    }
+                }
+                PdfStreamPhase::InStream { .. } => {
+                    self.push_stream_ring_byte(b);
+                }
+            }
+        }
+    }
+
+    fn push_stream_ring_byte(&mut self, b: u8) {
+        self.stream_tail_ring.push(b);
+        if self.stream_tail_ring.ends_with(b"endstream") {
+            let prefix_len = self.stream_tail_ring.len() - 9;
+            // Only treat as PDF `endstream` keyword if preceded by PDF EOL/delimiter or start of stream.
+            let prev_is_boundary = prefix_len == 0
+                || matches!(
+                    self.stream_tail_ring[prefix_len - 1],
+                    b'\n' | b'\r' | b' ' | b'\t' | b'>' | b']'
+                );
+            if prev_is_boundary {
+                // Strip single optional CR/LF preceding `endstream`.
+                let flush_end = if prefix_len >= 2
+                    && self.stream_tail_ring[prefix_len - 2] == b'\r'
+                    && self.stream_tail_ring[prefix_len - 1] == b'\n'
+                {
+                    prefix_len - 2
+                } else if prefix_len >= 1
+                    && matches!(
+                        self.stream_tail_ring[prefix_len - 1],
+                        b'\n' | b'\r'
+                    )
+                {
+                    prefix_len - 1
+                } else {
+                    prefix_len
+                };
+                for i in 0..flush_end {
+                    let byte = self.stream_tail_ring[i];
+                    self.flush_stream_payload_byte(byte);
+                    if self.violation.is_some() {
+                        return;
+                    }
+                }
+                self.close_in_stream();
+                return;
+            }
+        }
+        if self.stream_tail_ring.len() > 14 {
+            let out = self.stream_tail_ring.remove(0);
+            self.flush_stream_payload_byte(out);
+        }
+    }
+
+    pub(in crate::gateway::inspection) fn streaming_violation(
+        &self,
+    ) -> Option<super::super::BlockViolation> {
+        if !self.outside_magic_window.is_empty()
+            && let Some(fmt) =
+                super::super::signatures::scan_interior_unaligned_magics(
+                    &self.outside_magic_window,
+                    &[],
+                )
+        {
+            return Some(super::super::BlockViolation::UnencryptedPlaintext(
+                fmt,
+            ));
+        }
+        if let PdfStreamPhase::InContinuationProbe { ref buf } = self.phase {
+            if let Some(fmt) =
+                super::super::signatures::scan_interior_unaligned_magics(
+                    buf,
+                    &[],
+                )
+            {
+                return Some(
+                    super::super::BlockViolation::UnencryptedPlaintext(fmt),
+                );
+            }
+            if !contains_xref_or_trailer_fragment(buf)
+                && super::super::entropy::has_long_ascii_prose_run(buf, 128)
+            {
+                return Some(
+                    super::super::BlockViolation::UnencryptedPlaintext(
+                        "PDF Document",
+                    ),
+                );
+            }
+        }
+        self.violation
+            .or_else(|| self.verifier.violation())
+            .map(|v| match v {
+                super::super::BlockViolation::LowEntropy => {
+                    super::super::BlockViolation::UnencryptedPlaintext(
+                        "PDF Document",
+                    )
+                }
+                other => other,
+            })
+    }
+
+    pub(in crate::gateway::inspection) fn is_stream_tail_encrypted(
+        &self,
+    ) -> bool {
+        if self.streaming_violation().is_some() {
+            return false;
+        }
+        if (self.outside_paren_depth > 0 || self.outside_in_hex_string)
+            && (self.outside_string_buf.len() > 64
+                || super::super::entropy::has_long_ascii_prose_run(
+                    &self.outside_string_buf,
+                    48,
+                ))
+        {
+            return false;
+        }
+        if !self.is_outside_non_dict_prose_clean() {
+            return false;
+        }
+        if let PdfStreamPhase::InStream {
+            is_xmp,
+            is_xref_stream,
+            ref sample,
+            ..
+        } = self.phase
+            && (is_xmp || is_xref_stream)
+        {
+            let mut combined = sample.clone();
+            if combined.len() < 16_384 && !self.stream_tail_ring.is_empty() {
+                let take =
+                    (16_384 - combined.len()).min(self.stream_tail_ring.len());
+                combined.extend_from_slice(&self.stream_tail_ring[..take]);
+            }
+            if !combined.is_empty() {
+                if is_xmp
+                    && (!starts_with_xmp_or_xml_packet(&combined)
+                        || super::find_non_xml_interior_magic(&combined)
+                            .is_some())
+                {
+                    return false;
+                }
+                if is_xref_stream
+                    && inspect_pdf_xref_stream_payload(&combined).is_err()
+                {
+                    return false;
+                }
+            }
+        }
+        if let PdfStreamPhase::InContinuationProbe { ref buf } = self.phase {
+            if let Some(end_pos) = find_subslice(buf, b"endstream") {
+                let after_end = &buf[end_pos + 9..];
+                let looks_like_xref_tail = end_pos <= 16_384
+                    && !super::super::entropy::has_long_ascii_prose_run(
+                        &buf[..end_pos],
+                        64,
+                    )
+                    && !super::super::entropy::has_utf8_prose_span(
+                        &buf[..end_pos],
+                        64,
+                    )
+                    && super::super::signatures::scan_interior_unaligned_magics(
+                        &buf[..end_pos],
+                        &[],
+                    )
+                    .is_none()
+                    && (contains_subslice_local(after_end, b"startxref")
+                        || contains_subslice_local(after_end, b"%%EOF")
+                        || contains_subslice_local(after_end, b"trailer"));
+                if looks_like_xref_tail {
+                    return true;
+                }
+            } else if (contains_xref_or_trailer_fragment(buf)
+                && (is_pdf_xref_rows_prefix(buf)
+                    || !super::super::entropy::has_long_ascii_prose_run(
+                        buf, 256,
+                    )))
+                || buf.len() < 16
+            {
+                return true;
+            }
+            let mut v = super::super::BlockCipherVerifier::new();
+            v.push_bytes(buf);
+            return v.evaluate_eof(false, 16).is_ok();
+        }
+        if self.verifier.total_bytes()
+            >= super::super::CIPHERTEXT_WINDOW_BYTES as u64
+        {
+            self.verifier
+                .evaluate_eof(
+                    false,
+                    super::super::CIPHERTEXT_WINDOW_BYTES as u64,
+                )
+                .is_ok()
+        } else if self.verifier.total_bytes() >= 16 {
+            self.verifier.evaluate_eof(false, 16).is_ok()
+        } else {
+            true
+        }
+    }
+
+    pub(in crate::gateway::inspection) fn xmp_bytes_total(&self) -> u64 {
+        self.xmp_bytes_total
+    }
+
+    pub(in crate::gateway::inspection) fn xref_stream_total(&self) -> u64 {
+        self.xref_stream_total
+    }
+
+    pub(in crate::gateway::inspection) fn outside_low_entropy_string_bytes(
+        &self,
+    ) -> u64 {
+        self.outside_low_entropy_string_bytes as u64
+    }
+
+    pub(in crate::gateway::inspection) fn started_in_cipher_stream(
+        &self,
+    ) -> bool {
+        if self.started_in_cipher_stream {
+            return true;
+        }
+        if let PdfStreamPhase::InContinuationProbe { ref buf } = self.phase {
+            return !buf.is_empty() && !contains_xref_or_trailer_fragment(buf);
+        }
+        false
+    }
+
+    pub(in crate::gateway::inspection) fn ended_in_cipher_stream(
+        &self,
+    ) -> bool {
+        match self.phase {
+            PdfStreamPhase::InStream {
+                is_xmp: false,
+                is_xref_stream: false,
+                ..
+            } => true,
+            PdfStreamPhase::InContinuationProbe { ref buf } => {
+                !buf.is_empty() && !contains_xref_or_trailer_fragment(buf)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::gateway::inspection) fn eof_unencrypted_format(
+        &self,
+    ) -> Option<&'static str> {
+        if self.verifier.total_bytes() >= 16
+            && let Err(super::super::BlockViolation::UnencryptedPlaintext(fmt)) =
+                self.verifier.evaluate_eof(false, 16)
+        {
+            return Some(fmt);
+        }
+        None
+    }
+}
+
+/// Returns `true` if `tail` looks like a PDF cross-reference table or trailer/`%%EOF` fragment
+/// (used to avoid false mid-stream aborts on `< 4 KiB` out-of-order `Part 2..N` PDF tail probes).
+pub(in crate::gateway::inspection) fn contains_xref_or_trailer_fragment(
+    tail: &[u8],
+) -> bool {
+    contains_subslice_local(tail, b"\nxref\n")
+        || contains_subslice_local(tail, b"\nxref\r\n")
+        || contains_subslice_local(tail, b"\ntrailer")
+        || contains_subslice_local(tail, b"\rtrailer")
+        || contains_subslice_local(tail, b"startxref")
+        || is_pdf_xref_rows_prefix(tail)
+}
+
+fn contains_subslice_local(haystack: &[u8], needle: &[u8]) -> bool {
+    find_subslice(haystack, needle).is_some()
 }

@@ -15,6 +15,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
+fn format_clock_skew_hint_from_headers(headers: &HeaderMap) -> Option<String> {
+    let raw_date = headers.get("date").and_then(|v| v.to_str().ok())?;
+    let server_ms = crate::utc_time::parse_http_date_to_epoch_millis(raw_date)?;
+    let client_ms = now_unix_millis();
+    format_clock_skew_offset_message(client_ms.saturating_sub(server_ms))
+}
+
+pub(crate) fn format_clock_skew_offset_message(diff_ms: i64) -> Option<String> {
+    let abs_secs = diff_ms.unsigned_abs() / 1_000;
+    if abs_secs < 60 {
+        return None;
+    }
+    let direction = if diff_ms < 0 { "behind" } else { "ahead of" };
+    let total_mins = abs_secs / 60;
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    let span = if hours > 0 && mins > 0 {
+        format!("{hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h")
+    } else {
+        format!("{mins}m")
+    };
+    Some(format!("System clock is {span} {direction} UTC"))
+}
+
 const MAX_GATEWAY_ADVISORY_STORE_ENTRIES: usize = 128;
 
 fn gateway_advisory_store() -> &'static RwLock<HashMap<(String, String), GatewayAdvisoryHeaders>> {
@@ -734,7 +760,13 @@ impl S3HttpClient {
                 "{op_prefix} returned status {status} (lapsed_natural_expiry): {redacted}"
             ));
         }
-        Self::classify_s3_http_error(op_prefix, status, &redacted)
+        let err = Self::classify_s3_http_error(op_prefix, status, &redacted);
+        if err.code == S3nomiErrorCode::ClockSkewed {
+            if let Some(skew_note) = format_clock_skew_hint_from_headers(headers) {
+                return S3nomiError::new(err.code, format!("{} ({skew_note})", err.message));
+            }
+        }
+        err
     }
 
     pub(crate) fn classify_s3_http_error(
@@ -791,27 +823,73 @@ impl S3HttpClient {
         }
     }
 
+    /// Strict `43.1` sync-spool detector (`../s3nomi` `17.2`):
+    ///
+    /// A `400`/`408` sync error may ONLY be treated as `"spooled"` when the server explicitly
+    /// sends `x-s3nomi-spooled: true` OR (for older servers that omit the header) the message
+    /// explicitly confirms spooling without any abort/rollback/throughput-floor tokens.
+    /// Bare `<Code>RequestTimeout</Code>` responses MUST NEVER be downgraded to `"spooled"`.
     pub(crate) fn is_sync_commit_timeout_response(
         is_sync: bool,
         status: u16,
+        resp_headers: &HeaderMap,
         err_text: &str,
     ) -> bool {
         if !is_sync || (status != 400 && status != 408) {
             return false;
         }
+        if let Some(hdr_val) = resp_headers
+            .get("x-s3nomi-spooled")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return hdr_val.eq_ignore_ascii_case("true");
+        }
+        let msg = match parse_s3_error_xml(err_text) {
+            Some(xml_err) => xml_err.message,
+            None => err_text.to_string(),
+        };
+        let msg_lc = msg.to_ascii_lowercase();
+        let has_abort_or_rollback_token = msg_lc.contains("rolled back")
+            || msg_lc.contains("aborted")
+            || msg_lc.contains("dropped below")
+            || msg_lc.contains("idle connections");
+        if has_abort_or_rollback_token {
+            return false;
+        }
+        msg.contains("Upload spooled but timed out")
+            || msg.contains("timed out waiting for decentralized Autonomi commit")
+    }
+
+    /// Returns `true` when an upload HTTP response is a transient non-spooled `RequestTimeout`
+    /// (`400`/`408`) eligible for bounded per-part / replayable-PUT retry (`43.1`).
+    pub(crate) fn is_retryable_upload_timeout_response(
+        status: u16,
+        resp_headers: &HeaderMap,
+        err_text: &str,
+    ) -> bool {
+        if status != 400 && status != 408 {
+            return false;
+        }
+        if resp_headers
+            .get("x-s3nomi-spooled")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        {
+            return false;
+        }
+        if Self::is_sync_commit_timeout_response(true, status, resp_headers, err_text) {
+            return false;
+        }
         match parse_s3_error_xml(err_text) {
             Some(xml_err) => {
-                xml_err.code == "RequestTimeout"
-                    || xml_err.message.contains("Upload spooled but timed out")
-                    || xml_err
-                        .message
-                        .contains("timed out waiting for decentralized Autonomi commit")
+                matches!(
+                    xml_err.code.trim(),
+                    "RequestTimeout" | "RequestTimeoutException"
+                ) || status == 408
             }
-            None => {
-                err_text.contains("RequestTimeout")
-                    || err_text.contains("Upload spooled but timed out")
-                    || err_text.contains("timed out waiting for decentralized Autonomi commit")
-            }
+            None => status == 408 || err_text.contains("RequestTimeout"),
         }
     }
 
@@ -859,7 +937,7 @@ impl S3HttpClient {
         clean_key: &str,
         fallback_file_length: u64,
     ) -> Option<PutObjectResult> {
-        if !Self::is_sync_commit_timeout_response(is_sync, status, err_text) {
+        if !Self::is_sync_commit_timeout_response(is_sync, status, resp_headers, err_text) {
             return None;
         }
         let commit_hdrs = parse_s3nomi_commit_headers(resp_headers);

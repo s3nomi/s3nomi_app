@@ -138,10 +138,26 @@ impl S3nomiPayload {
     }
 
     /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules,
-    /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid`.
+    /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid` and running a full-stream
+    /// `64 KiB` `TailEntropyScanner` pass across payloads larger than `MAX_INSPECTION_BYTES` (`43.1`).
     #[frb(sync)]
     pub fn is_entropy_valid(&self) -> bool {
-        s3nomi_inspection::is_slice_entropy_valid(self.inspection_slice())
+        if !s3nomi_inspection::is_slice_entropy_valid(self.inspection_slice()) {
+            return false;
+        }
+        if self.data.len() <= MAX_INSPECTION_BYTES {
+            return true;
+        }
+        let mut head = s3nomi_inspection::InspectionBuffer::new();
+        head.extend_from_slice(self.inspection_slice());
+        let mut scanner = s3nomi_inspection::TailEntropyScanner::new();
+        for chunk in self.data.chunks(65_536) {
+            scanner.push_chunk(chunk);
+            if scanner.streaming_violation().is_some() {
+                return false;
+            }
+        }
+        scanner.is_tail_encrypted(&head)
     }
 
     /// Computes BLAKE3 cryptographic hash of the payload in hex format.

@@ -1,6 +1,6 @@
 use byteorder::{BigEndian, ByteOrder, LittleEndian, ReadBytesExt};
 
-use crate::{magic::base::OffsetDetector, mime::MimeDetector};
+use crate::mime::MimeDetector;
 
 fn class_or_mach_ofat(content: &[u8]) -> bool {
     if content.len() < 8 {
@@ -15,7 +15,9 @@ pub(crate) struct ClassDetector;
 
 impl MimeDetector for ClassDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        class_or_mach_ofat(content) && content[7] > 30
+        class_or_mach_ofat(content)
+            && content[6] == 0
+            && (45..=95).contains(&content[7])
     }
 }
 
@@ -24,7 +26,10 @@ pub(crate) struct MachODetector;
 
 impl MimeDetector for MachODetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        if class_or_mach_ofat(content) && content[7] < 20 {
+        if class_or_mach_ofat(content)
+            && content[4..7] == [0, 0, 0]
+            && (1..=20).contains(&content[7])
+        {
             return true;
         }
 
@@ -32,14 +37,19 @@ impl MimeDetector for MachODetector {
             return false;
         }
 
-        let Ok(be) = std::io::Cursor::new(&content).read_u32::<BigEndian>() else {
+        let Ok(be) = std::io::Cursor::new(&content).read_u32::<BigEndian>()
+        else {
             return false;
         };
-        let Ok(le) = std::io::Cursor::new(&content).read_u32::<LittleEndian>() else {
+        let Ok(le) = std::io::Cursor::new(&content).read_u32::<LittleEndian>()
+        else {
             return false;
         };
 
-        be == 0xfeedface || le == 0xfeedface || be == 0xfeedfacf || le == 0xfeedfacf
+        be == 0xfeedface
+            || le == 0xfeedface
+            || be == 0xfeedfacf
+            || le == 0xfeedfacf
     }
 }
 
@@ -91,20 +101,27 @@ impl MimeDetector for ElfDumpDetector {
 pub(crate) struct TtfDetector;
 
 impl MimeDetector for TtfDetector {
-    fn detect(&self, content: &[u8], limit: usize) -> bool {
-        if !content.starts_with(&[0x00, 0x01, 0x00, 0x00]) {
+    fn detect(&self, content: &[u8], _limit: usize) -> bool {
+        if content.len() < 16 || !content.starts_with(&[0x00, 0x01, 0x00, 0x00])
+        {
             return false;
         }
-        !OffsetDetector {
-            sig: b"Standard ACE DB",
-            offset: 4,
+        if content[4..].starts_with(b"Standard ACE DB")
+            || content[4..].starts_with(b"Standard Jet DB")
+        {
+            return false;
         }
-        .detect(content, limit)
-            && !OffsetDetector {
-                sig: b"Standard Jet DB",
-                offset: 4,
-            }
-            .detect(content, limit)
+        let num_tables = BigEndian::read_u16(&content[4..6]);
+        if !(1..=128).contains(&num_tables) {
+            return false;
+        }
+        let entry_selector = num_tables.ilog2() as u16;
+        let expected_search_range = (1u16 << entry_selector) * 16;
+        let expected_range_shift = num_tables * 16 - expected_search_range;
+        BigEndian::read_u16(&content[6..8]) == expected_search_range
+            && BigEndian::read_u16(&content[8..10]) == entry_selector
+            && BigEndian::read_u16(&content[10..12]) == expected_range_shift
+            && content[12..16].iter().all(|&b| (0x20..=0x7E).contains(&b))
     }
 }
 
@@ -120,16 +137,25 @@ impl MimeDetector for TtcDetector {
     }
 }
 
-// Eot matches an Embedded OpenType font file.
+// Eot matches an Embedded OpenType font file (W3C EOT 82-byte fixed header).
 pub(crate) struct EotDetector;
 
 impl MimeDetector for EotDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() >= 36
-            && content[34..36] == [0x4C, 0x50]
-            && (content[8..11] == [0x02, 0x00, 0x01]
-                || content[8..11] == [0x01, 0x00, 0x00]
-                || content[8..11] == [0x02, 0x00, 0x02])
+        if content.len() < 82
+            || content[34..36] != [0x4C, 0x50]
+            || content[26] > 1
+        {
+            return false;
+        }
+        let eot_size = LittleEndian::read_u32(&content[0..4]);
+        let font_data_size = LittleEndian::read_u32(&content[4..8]);
+        let version = LittleEndian::read_u32(&content[8..12]);
+        eot_size >= 82
+            && font_data_size > 0
+            && font_data_size <= eot_size - 82
+            && matches!(version, 0x0001_0000 | 0x0002_0001 | 0x0002_0002)
+            && content[64..82] == [0u8; 18]
     }
 }
 
@@ -144,12 +170,19 @@ impl MimeDetector for DbfDetector {
         }
 
         // 3rd and 4th bytes contain the last update month and day of month.
-        if !(0 < content[2] && content[2] < 13 && 0 < content[3] && content[3] < 32) {
+        if !(0 < content[2]
+            && content[2] < 13
+            && 0 < content[3]
+            && content[3] < 32)
+        {
             return false;
         }
 
         // 12, 13, 30, 31 are reserved bytes and always filled with 0x00.
-        if content[12] != 0x00 || content[13] != 0x00 || content[30] != 0x00 || content[31] != 0x00
+        if content[12] != 0x00
+            || content[13] != 0x00
+            || content[30] != 0x00
+            || content[31] != 0x00
         {
             return false;
         }
@@ -162,8 +195,8 @@ impl MimeDetector for DbfDetector {
 
         // dbf type is dictated by the first byte.
         let dbf_types = &[
-            0x02, 0x03, 0x04, 0x05, 0x30, 0x31, 0x32, 0x42, 0x62, 0x7B, 0x82, 0x83, 0x87, 0x8A,
-            0x8B, 0x8E, 0xB3, 0xCB, 0xE5, 0xF5, 0xF4, 0xFB,
+            0x02, 0x03, 0x04, 0x05, 0x30, 0x31, 0x32, 0x42, 0x62, 0x7B, 0x82,
+            0x83, 0x87, 0x8A, 0x8B, 0x8E, 0xB3, 0xCB, 0xE5, 0xF5, 0xF4, 0xFB,
         ];
         for &b in dbf_types {
             if content[0] == b {
@@ -192,7 +225,9 @@ impl MimeDetector for DjVuDetector {
         if content.len() < 16 {
             return false;
         }
-        if !content.starts_with(&[0x41, 0x54, 0x26, 0x54, 0x46, 0x4F, 0x52, 0x4D]) {
+        if !content
+            .starts_with(&[0x41, 0x54, 0x26, 0x54, 0x46, 0x4F, 0x52, 0x4D])
+        {
             return false;
         }
         &content[12..16] == b"DJVM"
@@ -234,14 +269,90 @@ impl MimeDetector for MarcDetector {
     }
 }
 
-// Zstd matches a Zstandard archive file.
+// Zstd matches an RFC 8878 Zstandard archive file.
 pub(crate) struct ZstdDetector;
+
+fn is_valid_rfc8878_zstd_header(slice: &[u8]) -> bool {
+    if slice.len() < 8 || !slice.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        return false;
+    }
+    let fhd = slice[4];
+    if (fhd & 0x18) != 0 {
+        return false;
+    }
+    let single_segment = (fhd & 0x20) != 0;
+    let did_size = match fhd & 0x03 {
+        0 => 0usize,
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let fcs_size = match (fhd >> 6, single_segment) {
+        (0, false) => 0usize,
+        (0, true) => 1,
+        (1, _) => 2,
+        (2, _) => 4,
+        _ => 8,
+    };
+    let mut pos = 5usize;
+    let mut window_size = if !single_segment {
+        if pos >= slice.len() {
+            return false;
+        }
+        let wd = slice[pos];
+        pos += 1;
+        let exp = (wd >> 3) as u32;
+        if exp > 21 {
+            return false;
+        }
+        let base = 1u64 << (10 + exp);
+        base + (base / 8) * u64::from(wd & 0x07)
+    } else {
+        0
+    };
+    pos += did_size;
+    if pos + fcs_size + 3 > slice.len() {
+        return false;
+    }
+    let fcs = match fcs_size {
+        0 => 0u64,
+        1 => u64::from(slice[pos]),
+        2 => u64::from(LittleEndian::read_u16(&slice[pos..pos + 2])) + 256,
+        4 => u64::from(LittleEndian::read_u32(&slice[pos..pos + 4])),
+        _ => LittleEndian::read_u64(&slice[pos..pos + 8]),
+    };
+    pos += fcs_size;
+    if single_segment {
+        window_size = fcs;
+    }
+    let bh = u32::from(slice[pos])
+        | (u32::from(slice[pos + 1]) << 8)
+        | (u32::from(slice[pos + 2]) << 16);
+    let block_type = (bh >> 1) & 0x03;
+    let block_size = u64::from(bh >> 3);
+    block_type != 3 && block_size <= window_size.min(131_072)
+}
 
 impl MimeDetector for ZstdDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() >= 4
-            && (0x22 <= content[0] && content[0] <= 0x28 || content[0] == 0x1E)
-            && content[1..].starts_with(&[0xB5, 0x2F, 0xFD])
+        let mut cur = content;
+        let mut hops = 0usize;
+        while cur.len() >= 8
+            && (0x50..=0x5F).contains(&cur[0])
+            && cur[1..4] == [0x2A, 0x4D, 0x18]
+            && hops < 8
+        {
+            let skip_len = LittleEndian::read_u32(&cur[4..8]) as usize;
+            let Some(next) = 8usize.checked_add(skip_len) else {
+                return false;
+            };
+            if next >= cur.len() {
+                return false;
+            }
+            cur = &cur[next..];
+            hops += 1;
+        }
+        is_valid_rfc8878_zstd_header(cur)
     }
 }
 

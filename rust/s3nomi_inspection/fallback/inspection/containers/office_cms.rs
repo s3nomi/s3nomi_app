@@ -177,7 +177,7 @@ pub(in crate::gateway::inspection) fn is_valid_or_empty_ole2_dir_entry(
         }
         if matches!(
             code_unit,
-            0x0006..=0x001F
+            0x0007..=0x001F
                 | 0x007F
                 | 0xD800..=0xDFFF
                 | 0xFFFE..=0xFFFF
@@ -210,6 +210,13 @@ pub(in crate::gateway::inspection) fn is_ole2_directory_sector(
         b"E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0I\0n\0f\0o\0",
         b"E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e\0",
         b"E\0n\0c\0r\0y\0p\0t\0e\0d\0S\0u\0m\0m\0a\0r\0y\0",
+        b"\x06\0D\0a\0t\0a\0S\0p\0a\0c\0e\0s\0",
+        b"D\0a\0t\0a\0S\0p\0a\0c\0e\0M\0a\0p\0",
+        b"D\0a\0t\0a\0S\0p\0a\0c\0e\0I\0n\0f\0o\0",
+        b"S\0t\0r\0o\0n\0g\0E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0D\0a\0t\0a\0S\0p\0a\0c\0e\0",
+        b"T\0r\0a\0n\0s\0f\0o\0r\0m\0I\0n\0f\0o\0",
+        b"S\0t\0r\0o\0n\0g\0E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0T\0r\0a\0n\0s\0f\0o\0r\0m\0",
+        b"\x06\0P\0r\0i\0m\0a\0r\0y\0",
         b"W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t\0",
         b"W\0o\0r\0k\0b\0o\0o\0k\0",
         b"B\0o\0o\0k\0",
@@ -308,6 +315,88 @@ pub(in crate::gateway::inspection) fn is_ole2_agile_encryption_xml_sector(
         )
 }
 
+/// Validates a `[MS-CFB]` §2.3 / §2.6 FAT, Mini-FAT, or DIFAT sector (`512 B` in v3, `4,096 B` in v4),
+/// including partially-populated FAT/Mini-FAT sectors in real MS Office / LibreOffice encrypted `.docx`/`.xlsx`/`.pptx`
+/// files where `0xFFFF_FFFF` (`FREESECT`) entries occupy `< 90%` of the sector.
+///
+/// Every `u32_le` entry must be either a reserved CFB marker (`0xFFFF_FFFC..=0xFFFF_FFFF`) or a unique
+/// bounded sector index `< 0x0010_0000` (`byte[3] == 0x00 && byte[2] <= 0x0F`, structurally forbidding
+/// ASCII, UTF-8, and UTF-16LE text words), with at most one pointer to sector `0`, at least one special
+/// marker (`ENDOFCHAIN`/`FATSECT`/`FREESECT`), and zero interior magic signatures.
+fn is_ole2_fat_or_minifat_sector(sector: &[u8], sector_size: usize) -> bool {
+    if sector.len() != sector_size || !matches!(sector_size, 512 | 4096) {
+        return false;
+    }
+    let ff_count = sector.iter().filter(|&&b| b == 0xFF).count();
+    if ff_count == sector.len() {
+        return true;
+    }
+    if super::super::entropy::has_long_ascii_prose_run(sector, 16)
+        || super::super::entropy::has_utf8_prose_span(sector, 24)
+        || super::super::signatures::scan_interior_unaligned_magics(sector, &[])
+            .is_some()
+    {
+        return false;
+    }
+    let mut zero_words = 0usize;
+    let mut special_words = 0usize;
+    let mut freesect_words = 0usize;
+    let mut allocated = Vec::with_capacity(64);
+    for chunk in sector.chunks_exact(4) {
+        let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if w >= 0xFFFF_FFFC {
+            special_words += 1;
+            if w == 0xFFFF_FFFF {
+                freesect_words += 1;
+            }
+        } else if w < 0x0010_0000 {
+            if w == 0 {
+                zero_words += 1;
+                if zero_words > 1 {
+                    return false;
+                }
+            }
+            allocated.push(w);
+        } else {
+            return false;
+        }
+    }
+    if special_words == 0 || freesect_words == 0 {
+        return false;
+    }
+    allocated.sort_unstable();
+    allocated.windows(2).all(|pair| pair[0] != pair[1])
+}
+
+/// Validates a bounded `[MS-OFFCRYPTO]` §2.2 / §2.3 `\x06DataSpaces` or Standard `EncryptionInfo`
+/// Mini-Stream sector (`512 B` or `4,096 B`) inside a verified encrypted Office Compound Document.
+fn is_ole2_offcrypto_dataspaces_sector(
+    sector: &[u8],
+    sector_size: usize,
+) -> bool {
+    if sector.len() != sector_size || !matches!(sector_size, 512 | 4096) {
+        return false;
+    }
+    if super::super::signatures::scan_interior_unaligned_magics(sector, &[])
+        .is_some()
+    {
+        return false;
+    }
+    const MARKERS: &[&[u8]] = &[
+        b"D\0a\0t\0a\0S\0p\0a\0c\0e\0M\0a\0p\0",
+        b"S\0t\0r\0o\0n\0g\0E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0D\0a\0t\0a\0S\0p\0a\0c\0e\0",
+        b"S\0t\0r\0o\0n\0g\0E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0T\0r\0a\0n\0s\0f\0o\0r\0m\0",
+        b"M\0i\0c\0r\0o\0s\0o\0f\0t\0.\0C\0o\0n\0t\0a\0i\0n\0e\0r\0.\0E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0T\0r\0a\0n\0s\0f\0o\0r\0m\0",
+        b"M\0i\0c\0r\0o\0s\0o\0f\0t\0 \0E\0n\0h\0a\0n\0c\0e\0d\0 \0R\0S\0A\0 \0a\0n\0d\0 \0A\0E\0S\0",
+    ];
+    let has_offcrypto_marker =
+        MARKERS.iter().any(|m| contains_subslice(sector, m));
+    has_offcrypto_marker
+        && !super::super::entropy::has_long_ascii_prose_run(sector, 48)
+        && !super::super::entropy::has_utf8_prose_span(sector, 48)
+        && !super::super::entropy::has_utf16_ascii_prose_run(sector, 48)
+}
+
 /// Extracts non-metadata encrypted sectors from an encrypted OLE2 Compound Document.
 pub(in crate::gateway::inspection) fn extract_ole2_ciphertext(
     slice: &[u8],
@@ -321,6 +410,7 @@ pub(in crate::gateway::inspection) fn extract_ole2_ciphertext(
     let mut dir_sectors = 0usize;
     let mut fat_sectors = 0usize;
     let mut xml_sectors = 0usize;
+    let mut ds_sectors = 0usize;
     for sector in body.chunks(sector_size) {
         if dir_sectors < 4 && is_ole2_directory_sector(sector) {
             dir_sectors += 1;
@@ -330,12 +420,15 @@ pub(in crate::gateway::inspection) fn extract_ole2_ciphertext(
             xml_sectors += 1;
             continue;
         }
-        let ff_count = sector.iter().filter(|&&b| b == 0xFF).count();
-        if fat_sectors < 4
-            && sector.len() == sector_size
-            && ff_count * 10 >= sector.len() * 9
+        if fat_sectors < 6 && is_ole2_fat_or_minifat_sector(sector, sector_size)
         {
             fat_sectors += 1;
+            continue;
+        }
+        if ds_sectors < 4
+            && is_ole2_offcrypto_dataspaces_sector(sector, sector_size)
+        {
+            ds_sectors += 1;
             continue;
         }
         filtered.extend_from_slice(sector);
@@ -581,5 +674,394 @@ pub(in crate::gateway::inspection) fn inspect_cms_container(
     match extract_cms_ciphertext(slice) {
         Some(payload) => ContainerVerdict::EncryptedPayload(payload),
         None => ContainerVerdict::NotMatched,
+    }
+}
+
+/// Resolves the verified inner ciphertext byte offset (`<= 2_048`) inside a streaming DER PKCS#7 / CMS
+/// `EnvelopedData` / `AuthEnvelopedData` / `EncryptedData` container even when the first chunk is `< 64 KiB`
+/// and `raw_cipher_end > slice.len()`.
+pub(in crate::gateway::inspection) fn find_cms_streaming_ciphertext_start(
+    slice: &[u8],
+) -> Option<usize> {
+    let ver_end = parse_cms_encrypted_content_info_start(slice)?;
+    let mut search_pos = ver_end;
+    let search_limit = slice.len().min(2048);
+    while search_pos + 11 <= search_limit {
+        let Some(rel_pos) = slice[search_pos..search_limit]
+            .iter()
+            .position(|&b| b == 0x06)
+        else {
+            break;
+        };
+        let oid_pos = search_pos + rel_pos;
+        if let Some(oid_len) =
+            match_cms_inner_content_type_oid(&slice[oid_pos..])
+            && cms_prefix_to_inner_oid_is_valid_der(slice, ver_end, oid_pos)
+        {
+            let alg_pos = oid_pos + oid_len;
+            if let Some((0x30, alg_len, alg_body_start)) =
+                parse_der_header(slice, alg_pos)
+                && alg_len >= 2
+                && slice.get(alg_body_start) == Some(&0x06)
+            {
+                let enc_pos = alg_body_start.saturating_add(alg_len);
+                if let Some((tag, mut enc_len, mut cipher_start)) =
+                    parse_der_header(slice, enc_pos)
+                    && matches!(tag, 0x80 | 0xA0 | 0x04)
+                {
+                    if tag == 0xA0
+                        && let Some((0x04, inner_len, inner_start)) =
+                            parse_der_header(slice, cipher_start)
+                    {
+                        cipher_start = inner_start;
+                        enc_len = inner_len;
+                    }
+                    if cipher_start <= 2048 && enc_len >= 16 {
+                        let avail = slice.len().saturating_sub(cipher_start);
+                        if avail >= 32 {
+                            let head = &slice
+                                [cipher_start..cipher_start + avail.min(512)];
+                            if super::super::entropy::is_plausible_encrypted_substream(
+                                head,
+                            ) && !super::super::entropy::has_long_ascii_prose_run(
+                                head, 32,
+                            ) {
+                                return Some(cipher_start);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        search_pos = oid_pos + 1;
+    }
+    None
+}
+
+/// Streaming Track B inspector for OLE2 Compound Documents (`EncryptedPackage` / Word / Excel / PPT encryption),
+/// permitting bounded CFB header, directory, FAT, and Agile `EncryptionInfo` XML sectors while checking
+/// all payload sectors continuously in `64 KiB` Q32.32 `7.9` blocks.
+#[derive(Clone, Debug)]
+pub(in crate::gateway::inspection) struct Ole2StreamInspector {
+    sector_size: usize,
+    buf: Vec<u8>,
+    header_done: bool,
+    saw_enc_info: bool,
+    saw_enc_pkg: bool,
+    saw_enc_summary: bool,
+    saw_word_doc: bool,
+    saw_workbook: bool,
+    saw_current_user: bool,
+    saw_stream_enc_flag: bool,
+    dir_sectors: usize,
+    xml_sectors: usize,
+    fat_sectors: usize,
+    ds_sectors: usize,
+    total_sectors: usize,
+    total_bytes: u64,
+    verifier: super::super::BlockCipherVerifier,
+    violation: Option<super::super::BlockViolation>,
+}
+
+impl Ole2StreamInspector {
+    pub(in crate::gateway::inspection) fn new() -> Self {
+        Self {
+            sector_size: 0,
+            buf: Vec::with_capacity(4_096),
+            header_done: false,
+            saw_enc_info: false,
+            saw_enc_pkg: false,
+            saw_enc_summary: false,
+            saw_word_doc: false,
+            saw_workbook: false,
+            saw_current_user: false,
+            saw_stream_enc_flag: false,
+            dir_sectors: 0,
+            xml_sectors: 0,
+            fat_sectors: 0,
+            ds_sectors: 0,
+            total_sectors: 0,
+            total_bytes: 0,
+            verifier: super::super::BlockCipherVerifier::new(),
+            violation: None,
+        }
+    }
+
+    fn has_encryption_indicator(&self) -> bool {
+        (self.saw_enc_info && self.saw_enc_pkg)
+            || (self.saw_enc_summary
+                && !self.saw_word_doc
+                && !self.saw_workbook
+                && !self.saw_current_user)
+            || self.saw_stream_enc_flag
+    }
+
+    fn process_body_sector(&mut self, sector: &[u8]) {
+        const ENC_INFO_NAME: &[u8] =
+            b"E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0I\0n\0f\0o\0";
+        const ENC_PKG_NAME: &[u8] =
+            b"E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e\0";
+        const ENC_SUMMARY_NAME: &[u8] =
+            b"E\0n\0c\0r\0y\0p\0t\0e\0d\0S\0u\0m\0m\0a\0r\0y\0";
+        const WORD_DOC_NAME: &[u8] = b"W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t\0";
+        const WORKBOOK_NAME: &[u8] = b"W\0o\0r\0k\0b\0o\0o\0k\0";
+        const BOOK_NAME: &[u8] = b"B\0o\0o\0k\0";
+        const CURRENT_USER_NAME: &[u8] =
+            b"C\0u\0r\0r\0e\0n\0t\0 \0U\0s\0e\0r\0";
+
+        self.total_sectors += 1;
+        if sector.len() == self.sector_size {
+            for entry in sector.chunks_exact(128) {
+                if is_ole2_dir_entry_named(entry, ENC_INFO_NAME) {
+                    self.saw_enc_info = true;
+                } else if is_ole2_dir_entry_named(entry, ENC_PKG_NAME) {
+                    self.saw_enc_pkg = true;
+                } else if is_ole2_dir_entry_named(entry, ENC_SUMMARY_NAME) {
+                    self.saw_enc_summary = true;
+                } else if is_ole2_dir_entry_named(entry, WORD_DOC_NAME) {
+                    self.saw_word_doc = true;
+                } else if is_ole2_dir_entry_named(entry, WORKBOOK_NAME)
+                    || is_ole2_dir_entry_named(entry, BOOK_NAME)
+                {
+                    self.saw_workbook = true;
+                } else if is_ole2_dir_entry_named(entry, CURRENT_USER_NAME) {
+                    self.saw_current_user = true;
+                }
+            }
+            if self.saw_word_doc
+                && sector.len() >= 68
+                && sector[0..2] == [0xEC, 0xA5]
+                && matches!(
+                    u16::from_le_bytes([sector[2], sector[3]]),
+                    0x0065..=0x0200
+                )
+                && (sector[11] & 0x01) != 0
+            {
+                self.saw_stream_enc_flag = true;
+            }
+            if self.saw_workbook && has_biff8_filepass_record(sector) {
+                self.saw_stream_enc_flag = true;
+            }
+            if self.saw_current_user
+                && sector.len() >= 20
+                && sector[2..4] == [0xF6, 0x0F]
+                && sector[12..16] == [0xDF, 0xC4, 0xD1, 0xF3]
+            {
+                self.saw_stream_enc_flag = true;
+            }
+        }
+
+        if self.dir_sectors < 8 && is_ole2_directory_sector(sector) {
+            self.dir_sectors += 1;
+            return;
+        }
+        if self.xml_sectors < 2 && is_ole2_agile_encryption_xml_sector(sector) {
+            self.xml_sectors += 1;
+            return;
+        }
+        let max_fat = 8 + self.total_sectors / 64;
+        if self.fat_sectors < max_fat
+            && is_ole2_fat_or_minifat_sector(sector, self.sector_size)
+        {
+            self.fat_sectors += 1;
+            return;
+        }
+        if self.ds_sectors < 4
+            && self.saw_enc_info
+            && self.saw_enc_pkg
+            && is_ole2_offcrypto_dataspaces_sector(sector, self.sector_size)
+        {
+            self.ds_sectors += 1;
+            return;
+        }
+
+        self.verifier.push_bytes(sector);
+        if let Some(v) = self.verifier.violation() {
+            self.violation = Some(v);
+        }
+    }
+
+    pub(in crate::gateway::inspection) fn push_bytes(&mut self, chunk: &[u8]) {
+        if self.violation.is_some() || chunk.is_empty() {
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(chunk.len() as u64);
+        self.buf.extend_from_slice(chunk);
+
+        if !self.header_done {
+            if self.buf.len() >= 28 {
+                let is_v4 = self.buf[26..28] == [0x04, 0x00];
+                let need = if is_v4 { 4_097 } else { 513 };
+                if self.buf.len() < need {
+                    return;
+                }
+                self.sector_size = ole2_effective_sector_size(&self.buf);
+                if self.buf.len() < self.sector_size {
+                    return;
+                }
+                self.buf.drain(..self.sector_size);
+                self.header_done = true;
+            } else {
+                return;
+            }
+        }
+
+        while self.buf.len() >= self.sector_size && self.violation.is_none() {
+            let sector: Vec<u8> = self.buf.drain(..self.sector_size).collect();
+            self.process_body_sector(&sector);
+        }
+        if self.total_bytes >= 262_144 && !self.has_encryption_indicator() {
+            self.violation =
+                Some(super::super::BlockViolation::UnencryptedPlaintext(
+                    "Unencrypted OLE2 Compound Document",
+                ));
+        }
+    }
+
+    pub(in crate::gateway::inspection) fn streaming_violation(
+        &self,
+    ) -> Option<super::super::BlockViolation> {
+        self.violation.or_else(|| self.verifier.violation())
+    }
+
+    pub(in crate::gateway::inspection) fn is_valid_eof(&self) -> bool {
+        if self.streaming_violation().is_some()
+            || !self.header_done
+            || !self.has_encryption_indicator()
+        {
+            return false;
+        }
+        let mut v_clone;
+        let eval_v = if !self.buf.is_empty() {
+            v_clone = self.verifier.clone();
+            v_clone.push_bytes(&self.buf);
+            &v_clone
+        } else {
+            &self.verifier
+        };
+        eval_v.evaluate_eof(false, self.sector_size as u64).is_ok()
+    }
+
+    pub(in crate::gateway::inspection) fn is_valid_multipart_part1_prefix(
+        &self,
+    ) -> bool {
+        self.is_valid_eof()
+    }
+}
+
+/// Streaming continuation inspector for `Part 2..N` of a multi-part encrypted `[MS-CFB]` `OLE2`
+/// upload (`Part1ContainerKind::Ole2`), permitting bounded `0xFFFF_FFFF`-padded FAT/DIFAT sectors
+/// (including across non-512-aligned multipart cuts) while enforcing `64 KiB` Q32.32 ciphertext
+/// entropy and interior magic/prose checks on all payload bytes; `CompleteMultipartUpload` also
+/// re-verifies the assembled `Part 1..N` stream end-to-end through [`Ole2StreamInspector`].
+#[derive(Clone, Debug)]
+pub(in crate::gateway::inspection) struct Ole2ContinuationInspector {
+    buf: Vec<u8>,
+    fat_slices_skipped: usize,
+    total_bytes: u64,
+    verifier: super::super::BlockCipherVerifier,
+    violation: Option<super::super::BlockViolation>,
+}
+
+impl Ole2ContinuationInspector {
+    pub(in crate::gateway::inspection) fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(8_192),
+            fat_slices_skipped: 0,
+            total_bytes: 0,
+            verifier: super::super::BlockCipherVerifier::new(),
+            violation: None,
+        }
+    }
+
+    fn drain_buffer(&mut self, flush_all: bool) {
+        let min_keep = if flush_all { 0 } else { 1_024 };
+        while self.buf.len() > min_keep && self.violation.is_none() {
+            let max_fat = 16 + (self.total_bytes as usize) / 32_768;
+            if self.buf.len() >= 512 && self.fat_slices_skipped < max_fat {
+                if is_ole2_fat_or_minifat_sector(&self.buf[..512], 512)
+                    || is_ole2_directory_sector(&self.buf[..512])
+                {
+                    self.buf.drain(..512);
+                    self.fat_slices_skipped += 1;
+                    continue;
+                }
+                // Handle non-512-aligned multipart part cuts where a `0xFFFF_FFFF`-padded FAT/DIFAT
+                // sector begins inside `buf[1..512]`.
+                let search_end = self.buf.len().saturating_sub(512).min(511);
+                let mut found_unaligned = None;
+                if search_end >= 1
+                    && self.buf[..search_end + 512]
+                        .windows(32)
+                        .any(|w| w == [0xFF; 32])
+                {
+                    for off in 1..=search_end {
+                        if is_ole2_fat_or_minifat_sector(
+                            &self.buf[off..off + 512],
+                            512,
+                        ) {
+                            found_unaligned = Some(off);
+                            break;
+                        }
+                    }
+                }
+                if let Some(off) = found_unaligned {
+                    self.verifier.push_bytes(&self.buf[..off]);
+                    self.buf.drain(..off + 512);
+                    self.fat_slices_skipped += 1;
+                    if let Some(v) = self.verifier.violation() {
+                        self.violation = Some(v);
+                        return;
+                    }
+                    continue;
+                }
+            }
+            let push_len = if flush_all {
+                self.buf.len()
+            } else {
+                (self.buf.len() - min_keep).clamp(1, 4_096)
+            };
+            self.verifier.push_bytes(&self.buf[..push_len]);
+            self.buf.drain(..push_len);
+            if let Some(v) = self.verifier.violation() {
+                self.violation = Some(v);
+                return;
+            }
+        }
+    }
+
+    pub(in crate::gateway::inspection) fn push_bytes(&mut self, chunk: &[u8]) {
+        if self.violation.is_some() || chunk.is_empty() {
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(chunk.len() as u64);
+        self.buf.extend_from_slice(chunk);
+        if self.buf.len() >= 4_096 {
+            self.drain_buffer(false);
+        }
+    }
+
+    pub(in crate::gateway::inspection) fn streaming_violation(
+        &self,
+    ) -> Option<super::super::BlockViolation> {
+        self.violation.or_else(|| self.verifier.violation())
+    }
+
+    pub(in crate::gateway::inspection) fn is_valid_continuation_eof(
+        &self,
+    ) -> bool {
+        if self.streaming_violation().is_some() || self.total_bytes == 0 {
+            return false;
+        }
+        let mut cloned = self.clone();
+        cloned.drain_buffer(true);
+        if cloned.streaming_violation().is_some() {
+            return false;
+        }
+        if cloned.verifier.total_bytes() == 0 {
+            return cloned.fat_slices_skipped > 0
+                && cloned.total_bytes <= 8_192;
+        }
+        cloned.verifier.evaluate_eof(false, 16).is_ok()
     }
 }

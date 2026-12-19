@@ -89,6 +89,7 @@ fn test_global_args(endpoint: &str, state_dir: &Path) -> GlobalArgs {
         local_passphrase_file: None,
         local_passphrase_stdin: false,
         kit: None,
+        guardian_claim: None,
         path_mode: None,
         proxy: None,
         allow_direct_udp_with_proxy: false,
@@ -1529,6 +1530,10 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     crate::guardian_cmds::cmd_guardian(
         &args,
         &crate::cli::GuardianCommands::Mint {
+            master_key_hex: None,
+            master_key_file: None,
+            keyless_vault_key_hex: None,
+            keyless_vault_key_file: None,
             vault_key_hex: None,
             vault_key_file: None,
             threshold: 2,
@@ -1641,6 +1646,7 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
         local_passphrase_file: None,
         local_passphrase_stdin: false,
         kit: None,
+        guardian_claim: None,
         path_mode: None,
         proxy: None,
         allow_direct_udp_with_proxy: false,
@@ -1756,6 +1762,10 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     crate::guardian_cmds::cmd_guardian(
         &kit_mint_args,
         &crate::cli::GuardianCommands::Mint {
+            master_key_hex: None,
+            master_key_file: None,
+            keyless_vault_key_hex: None,
+            keyless_vault_key_file: None,
             vault_key_hex: None,
             vault_key_file: None,
             threshold: 2,
@@ -2979,4 +2989,116 @@ fn cli_apply_staged_binary_swap_and_stale_old_sweep() {
     assert_eq!(swept, 1);
     assert!(!stale_dead.exists());
     assert!(aside.exists());
+}
+
+#[test]
+fn cli_guardian_key_domains_separate_keyless_vk_from_master_key() {
+    use rust_lib_s3nomi_app::crypto_v3::derive_master_key_from_vault_key;
+
+    let tmp = TempDirGuard::new("cli_guardian_44_1");
+    let state_dir = tmp.path().join("state");
+    let out_dir = tmp.path().join("cards");
+    let claim_out = tmp.path().join("recovered.guardian-claim.json");
+    let kvk = [0x6Au8; 32];
+    let expected_mk = derive_master_key_from_vault_key(&kvk, "cli-test-tenant").expect("derive mk");
+
+    let kvk_file = tmp.path().join("kvk.hex");
+    std::fs::write(&kvk_file, hex::encode(kvk)).expect("write kvk");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&kvk_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod kvk");
+    }
+
+    let creds_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &creds_file,
+        serde_json::json!({
+            "endpoint": "https://s3.s3nomi.net",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-cli",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_44_1_SECRET"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&creds_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod creds");
+    }
+
+    let mut args = test_global_args("https://s3.s3nomi.net", &state_dir);
+    args.credentials_file = Some(creds_file);
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    // 1. Ambiguous legacy --vault-key-file must fail closed with guidance.
+    let legacy_err = crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Mint {
+            master_key_hex: None,
+            master_key_file: None,
+            keyless_vault_key_hex: None,
+            keyless_vault_key_file: None,
+            vault_key_hex: None,
+            vault_key_file: Some(kvk_file.clone()),
+            threshold: 2,
+            total: 3,
+            manifest: None,
+            out_dir: out_dir.clone(),
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect_err("legacy flag must be rejected");
+    assert!(legacy_err.message.contains("--master-key-file"));
+    assert!(legacy_err.message.contains("--keyless-vault-key-file"));
+
+    // 2. Mint with --keyless-vault-key-file derives master_key and preserves kvk inside claim.
+    crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Mint {
+            master_key_hex: None,
+            master_key_file: None,
+            keyless_vault_key_hex: None,
+            keyless_vault_key_file: Some(kvk_file),
+            vault_key_hex: None,
+            vault_key_file: None,
+            threshold: 2,
+            total: 3,
+            manifest: None,
+            out_dir: out_dir.clone(),
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("mint with keyless vk");
+
+    crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Combine {
+            shares: vec![
+                out_dir.join("share-1.s3nomi-guardian").display().to_string(),
+                out_dir.join("share-2.s3nomi-guardian").display().to_string(),
+            ],
+            output: Some(claim_out.clone()),
+            overwrite: false,
+            reveal_secrets: false,
+        },
+        &state,
+    )
+    .expect("combine");
+
+    // 3. --kit rejects the combine -o output (never double-derives).
+    let kit_err = crate::auth::load_recovery_kit_file(&claim_out)
+        .expect_err("--kit must reject guardian_claim");
+    assert!(kit_err.message.contains("--guardian-claim"));
+
+    // 4. --guardian-claim loads exact post-KDF master_key AND preserves pre-KDF kvk.
+    let loaded = crate::auth::load_guardian_claim_file(&claim_out).expect("load guardian claim");
+    assert_eq!(loaded.prederived_master_key, Some(expected_mk));
+    assert_eq!(loaded.vault_key, Some(kvk));
 }

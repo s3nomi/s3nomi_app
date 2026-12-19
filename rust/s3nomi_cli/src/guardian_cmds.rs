@@ -4,7 +4,9 @@ use crate::auth::{
 };
 use crate::cli::{GlobalArgs, GuardianCommands, PathModeArg};
 use crate::output::{print_json, scrub, scrub_diagnostic_inline, three_word_fingerprint};
-use rust_lib_s3nomi_app::crypto_v3::{ct_eq_bytes, derive_key_from_passphrase_sync};
+use rust_lib_s3nomi_app::crypto_v3::{
+    ct_eq_bytes, derive_key_from_passphrase_sync, derive_master_key_from_vault_key,
+};
 use rust_lib_s3nomi_app::errors::S3nomiError;
 use rust_lib_s3nomi_app::fs_security::open_verified_regular_file_read;
 use rust_lib_s3nomi_app::guardian_recovery::{
@@ -136,31 +138,75 @@ fn decode_vault_key_text(raw: &str) -> Result<Zeroizing<[u8; 32]>, S3nomiError> 
     ))
 }
 
-fn resolve_mint_vault_key(
+type ResolvedMintKeys = (Zeroizing<[u8; 32]>, Option<Zeroizing<[u8; 32]>>);
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_mint_keys(
     cfg: &mut ResolvedCliConfig,
     tenant: &str,
-    vault_key_hex: Option<&str>,
-    vault_key_file: Option<&Path>,
-) -> Result<Zeroizing<[u8; 32]>, S3nomiError> {
-    if let Some(raw_hex) = vault_key_hex {
-        eprintln!(
-            "WARNING [OpSec]: Passing --vault-key-hex on the command line can expose secrets in process listings; prefer --vault-key-file or passphrase derivation"
-        );
-        return decode_vault_key_text(raw_hex);
+    master_key_hex: Option<&str>,
+    master_key_file: Option<&Path>,
+    keyless_vault_key_hex: Option<&str>,
+    keyless_vault_key_file: Option<&Path>,
+    legacy_vault_key_hex: Option<&str>,
+    legacy_vault_key_file: Option<&Path>,
+) -> Result<ResolvedMintKeys, S3nomiError> {
+    if legacy_vault_key_hex.is_some() || legacy_vault_key_file.is_some() {
+        return Err(S3nomiError::missing_vault_key(
+            "Ambiguous legacy flags --vault-key-hex / --vault-key-file were removed to prevent double-KDF vault lockouts. Pass --master-key-hex/--master-key-file for a post-KDF master_key, or --keyless-vault-key-hex/--keyless-vault-key-file for a pre-KDF Complete Recovery Kit vk.",
+        ));
     }
-    if let Some(vk_path) = vault_key_file {
-        let content = read_verified_secret_file(vk_path, MAX_VAULT_KEY_FILE_BYTES)?;
-        return decode_vault_key_text(&content);
-    }
-    if let Ok(env_vk) = std::env::var("S3NOMI_VAULT_KEY_HEX") {
-        let env_guard = Zeroizing::new(env_vk);
+    if let Ok(env_legacy) = std::env::var("S3NOMI_VAULT_KEY_HEX") {
+        let env_guard = Zeroizing::new(env_legacy);
         if !env_guard.trim().is_empty() {
-            return decode_vault_key_text(&env_guard);
+            return Err(S3nomiError::missing_vault_key(
+                "Ambiguous legacy env var S3NOMI_VAULT_KEY_HEX was removed to prevent double-KDF vault lockouts. Set S3NOMI_MASTER_KEY_HEX (post-KDF) or S3NOMI_KEYLESS_VAULT_KEY_HEX (pre-KDF).",
+            ));
+        }
+    }
+
+    if let Some(raw_hex) = master_key_hex {
+        eprintln!(
+            "WARNING [OpSec]: Passing --master-key-hex on the command line can expose secrets in process listings; prefer --master-key-file or passphrase derivation"
+        );
+        return Ok((decode_vault_key_text(raw_hex)?, None));
+    }
+    if let Some(mk_path) = master_key_file {
+        let content = read_verified_secret_file(mk_path, MAX_VAULT_KEY_FILE_BYTES)?;
+        return Ok((decode_vault_key_text(&content)?, None));
+    }
+    if let Some(raw_hex) = keyless_vault_key_hex {
+        eprintln!(
+            "WARNING [OpSec]: Passing --keyless-vault-key-hex on the command line can expose secrets in process listings; prefer --keyless-vault-key-file"
+        );
+        let kvk = decode_vault_key_text(raw_hex)?;
+        let mk = Zeroizing::new(derive_master_key_from_vault_key(&kvk, tenant)?);
+        return Ok((mk, Some(kvk)));
+    }
+    if let Some(kvk_path) = keyless_vault_key_file {
+        let content = read_verified_secret_file(kvk_path, MAX_VAULT_KEY_FILE_BYTES)?;
+        let kvk = decode_vault_key_text(&content)?;
+        let mk = Zeroizing::new(derive_master_key_from_vault_key(&kvk, tenant)?);
+        return Ok((mk, Some(kvk)));
+    }
+    if let Ok(env_mk) = std::env::var("S3NOMI_MASTER_KEY_HEX") {
+        let env_guard = Zeroizing::new(env_mk);
+        if !env_guard.trim().is_empty() {
+            return Ok((decode_vault_key_text(&env_guard)?, None));
+        }
+    }
+    if let Ok(env_kvk) = std::env::var("S3NOMI_KEYLESS_VAULT_KEY_HEX") {
+        let env_guard = Zeroizing::new(env_kvk);
+        if !env_guard.trim().is_empty() {
+            let kvk = decode_vault_key_text(&env_guard)?;
+            let mk = Zeroizing::new(derive_master_key_from_vault_key(&kvk, tenant)?);
+            return Ok((mk, Some(kvk)));
         }
     }
 
     if let Some(mk) = cfg.prederived_master_key {
-        return Ok(Zeroizing::new(mk));
+        let kvk = cfg.keyless_vault_key.map(Zeroizing::new);
+        return Ok((Zeroizing::new(mk), kvk));
     }
 
     if cfg.passphrase.trim().is_empty() && std::io::stdin().is_terminal() {
@@ -169,14 +215,14 @@ fn resolve_mint_vault_key(
     }
     if cfg.passphrase.trim().is_empty() {
         return Err(S3nomiError::missing_vault_key(
-            "Vault key or passphrase is required to mint Guardian shares (pass --vault-key-file, --vault-key-hex, S3NOMI_VAULT_KEY_HEX, or S3NOMI_PASSPHRASE / --passphrase-*)",
+            "Key or passphrase is required to mint Guardian shares (pass --master-key-file, --keyless-vault-key-file, --master-key-hex, --keyless-vault-key-hex, S3NOMI_MASTER_KEY_HEX, S3NOMI_KEYLESS_VAULT_KEY_HEX, or S3NOMI_PASSPHRASE / --passphrase-*)",
         ));
     }
 
     let key = Zeroizing::new(derive_key_from_passphrase_sync(&cfg.passphrase, tenant)?);
     cfg.passphrase.zeroize();
     cfg.passphrase.clear();
-    Ok(key)
+    Ok((key, None))
 }
 
 fn load_single_share_or_kit(
@@ -255,6 +301,10 @@ pub fn cmd_guardian(
 ) -> Result<(), S3nomiError> {
     match action {
         GuardianCommands::Mint {
+            master_key_hex,
+            master_key_file,
+            keyless_vault_key_hex,
+            keyless_vault_key_file,
             vault_key_hex,
             vault_key_file,
             threshold,
@@ -282,16 +332,20 @@ pub fn cmd_guardian(
             validate_tenant_name(&tenant)?;
             validate_bucket_name(&bucket)?;
 
-            let vk = resolve_mint_vault_key(
+            let (mk, opt_kvk) = resolve_mint_keys(
                 &mut cfg,
                 &tenant,
+                master_key_hex.as_deref(),
+                master_key_file.as_deref(),
+                keyless_vault_key_hex.as_deref(),
+                keyless_vault_key_file.as_deref(),
                 vault_key_hex.as_deref(),
                 vault_key_file.as_deref(),
             )?;
 
             let effective_path_mode: GuardianPathMode = if let Some(pm) = args.path_mode {
                 pm.into()
-            } else if args.profile.is_some() || args.kit.is_some() {
+            } else if args.profile.is_some() || args.kit.is_some() || args.guardian_claim.is_some() {
                 match cfg.path_mode {
                     ProfilePathMode::Siv => GuardianPathMode::Siv,
                     ProfilePathMode::Cleartext => GuardianPathMode::Cleartext,
@@ -305,7 +359,8 @@ pub fn cmd_guardian(
                 bucket: bucket.clone(),
                 access_key: cfg.access_key.clone(),
                 secret_key: cfg.secret_key.clone(),
-                vault_key: *vk,
+                vault_key: *mk,
+                keyless_vault_key: opt_kvk.map(|k| *k),
                 path_mode: effective_path_mode,
             };
             claim.validate()?;

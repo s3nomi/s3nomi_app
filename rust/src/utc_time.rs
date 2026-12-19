@@ -287,6 +287,52 @@ pub fn parse_rfc3339_to_epoch_millis(raw: &str) -> Option<i64> {
     utc_secs.checked_mul(1_000)?.checked_add(millis)
 }
 
+/// Parses an HTTP `Date` header (RFC 7231 IMF-fixdate, e.g. `"Sun, 06 Nov 1994 08:49:37 GMT"`)
+/// into UTC Unix epoch milliseconds (`43.1`).
+pub fn parse_http_date_to_epoch_millis(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    // IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
+    let after_comma = match trimmed.split_once(',') {
+        Some((_, rest)) => rest.trim(),
+        None => trimmed,
+    };
+    let mut parts = after_comma.split_ascii_whitespace();
+    let day_str = parts.next()?;
+    let mon_str = parts.next()?;
+    let year_str = parts.next()?;
+    let time_str = parts.next()?;
+    let tz_str = parts.next()?;
+    if parts.next().is_some() || !tz_str.eq_ignore_ascii_case("GMT") {
+        return None;
+    }
+    let day: u8 = day_str.parse().ok()?;
+    let month: u8 = match mon_str.to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i32 = year_str.parse().ok()?;
+    let t = time_str.as_bytes();
+    if t.len() != 8 || t[2] != b':' || t[5] != b':' {
+        return None;
+    }
+    let hour = parse_two_digits(t[0], t[1])?;
+    let minute = parse_two_digits(t[3], t[4])?;
+    let second = parse_two_digits(t[6], t[7])?;
+    UtcDateTime::from_ymd_hms(year, month, day, hour, minute, second)
+        .map(|dt| dt.timestamp_millis())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

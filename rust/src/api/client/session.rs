@@ -3269,6 +3269,51 @@ impl S3nomiSession {
         self.apply_parsed_recovery_kit(parsed?, posture)
     }
 
+    /// Imports a standalone post-KDF Guardian claim JSON (`{"v":1,"m":"guardian_claim",...,"mk":...}`)
+    /// emitted by `s3nomi-cli guardian combine -o` without double-deriving `master_key` (`44.1`).
+    ///
+    /// Preserves optional pre-KDF `keyless_vault_key` (`kvk`) so Complete Recovery Kit export and
+    /// 24-word BIP-39 display continue working after keyless Guardian recovery.
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn import_guardian_claim_from_bytes(
+        &self,
+        claim_bytes: Vec<u8>,
+        posture: VaultUnlockPosture,
+    ) -> Result<UnlockedProfileSummary, S3nomiError> {
+        let mut claim_guard = Zeroizing::new(claim_bytes);
+        let parsed_res =
+            crate::guardian_recovery::GuardianClaimPayloadV1::from_guardian_claim_json_strict(
+                &claim_guard,
+            );
+        claim_guard.zeroize();
+        let mut claim = parsed_res?;
+        let master_key = Zeroizing::new(claim.vault_key);
+        let keyless_vk = claim.keyless_vault_key.take();
+        let path_mode = match claim.path_mode {
+            crate::guardian_recovery::GuardianPathMode::Siv => ProfilePathMode::Siv,
+            crate::guardian_recovery::GuardianPathMode::Cleartext => ProfilePathMode::Cleartext,
+        };
+        let cfg = ConnectionConfig {
+            endpoint: std::mem::take(&mut claim.endpoint),
+            tenant: std::mem::take(&mut claim.tenant),
+            bucket: std::mem::take(&mut claim.bucket),
+            access_key: std::mem::take(&mut claim.access_key),
+            secret_key: std::mem::take(&mut claim.secret_key),
+            passphrase: String::new(),
+        };
+        drop(claim);
+        Ok(self.install_unlocked_profile_into_session(
+            cfg,
+            *master_key,
+            keyless_vk,
+            path_mode,
+            posture,
+            false,
+            false,
+            false,
+        ))
+    }
+
     fn apply_parsed_recovery_kit(
         &self,
         mut kit: ParsedRecoveryKitV1,
@@ -3539,6 +3584,7 @@ impl S3nomiSession {
         validate_s3_credential_pair(&access_key, &secret_key)?;
 
         let master_key = Zeroizing::new(self.derive_vault_key()?);
+        let keyless_vault_key = self.read_inner().vault_auth.keyless_vault_key();
         let claim = crate::guardian_recovery::GuardianClaimPayloadV1 {
             endpoint,
             tenant,
@@ -3546,6 +3592,7 @@ impl S3nomiSession {
             access_key,
             secret_key: std::mem::take(&mut *secret_key),
             vault_key: *master_key,
+            keyless_vault_key,
             path_mode: match path_mode {
                 ProfilePathMode::Siv => crate::guardian_recovery::GuardianPathMode::Siv,
                 ProfilePathMode::Cleartext => crate::guardian_recovery::GuardianPathMode::Cleartext,
@@ -4150,6 +4197,7 @@ impl S3nomiSession {
         };
 
         let master_key = Zeroizing::new(claim.vault_key);
+        let keyless_vk = claim.keyless_vault_key.take();
         let path_mode = match claim.path_mode {
             crate::guardian_recovery::GuardianPathMode::Siv => ProfilePathMode::Siv,
             crate::guardian_recovery::GuardianPathMode::Cleartext => ProfilePathMode::Cleartext,
@@ -4167,7 +4215,7 @@ impl S3nomiSession {
         let summary = self.install_unlocked_profile_into_session(
             cfg,
             *master_key,
-            None,
+            keyless_vk,
             path_mode,
             posture,
             false,

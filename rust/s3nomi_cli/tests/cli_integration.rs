@@ -776,7 +776,7 @@ fn test_cli_binary_guardian_mint_combine_and_offline_rescue() {
             "--json",
             "guardian",
             "mint",
-            "--vault-key-file",
+            "--master-key-file",
             &vk_file.display().to_string(),
             "--path-mode",
             "siv",

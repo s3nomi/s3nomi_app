@@ -8,6 +8,63 @@ pub(crate) mod tracing {
     pub(crate) use info;
 }
 
+/// Minimal standalone mirrors of server-only `s3nomi::db` multipart summary types referenced by
+/// the synced `fallback/inspection/` sources so `s3nomi_inspection` compiles 100% hermetically.
+#[allow(dead_code)]
+pub(crate) mod db {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct ArmorPartSummary {
+        pub is_part1_banner: bool,
+        pub is_pgp: Option<bool>,
+        pub saw_end_footer: bool,
+        pub exit_quad_len: u8,
+        pub candidate_phase_blocks_ok: [bool; 4],
+        pub candidate_phase_decoded_bytes: [u64; 4],
+        pub pinned_phase: Option<u8>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct MultipartPartInspectionSummary {
+        pub total_bytes: u64,
+        pub total_counts: Vec<u64>,
+        pub min_full_window_entropy_micro: u64,
+        pub rem_window_len: usize,
+        pub rem_ascii_only: bool,
+        pub rem_window_counts: Vec<u64>,
+        pub leading_sample: Vec<u8>,
+        pub trailing_sample: Vec<u8>,
+        pub streamed_unencrypted_format: Option<String>,
+        pub streamed_is_encrypted_blob: bool,
+        pub streamed_tail_ok: bool,
+        pub binary_container_tail_entropy_ok: bool,
+        pub starts_with_pdf_magic: bool,
+        pub pdf_head_stream_dominance_ok: bool,
+        pub pdf_tail_eof_clean: bool,
+        pub armor_part1_prefix_ok: bool,
+        pub armor_cont_any_ok: bool,
+        pub had_block_violation: bool,
+        pub block_violation_format: Option<String>,
+        pub armor_part_summary: Option<ArmorPartSummary>,
+        pub pdf_xmp_bytes: u64,
+        pub pdf_xref_stream_bytes: u64,
+        pub pdf_low_entropy_string_bytes: u64,
+        pub pdf_started_in_cipher_stream: bool,
+        pub pdf_ended_in_cipher_stream: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct MultipartPartRecord {
+        pub upload_id: String,
+        pub part_number: i64,
+        pub part_path: String,
+        pub etag: String,
+        pub size_bytes: i64,
+        pub created_at: String,
+        pub sort_timestamp_ns: u64,
+        pub inspection_summary: Option<MultipartPartInspectionSummary>,
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/inspection.rs"));
 
 /// Maximum number of leading bytes inspected for magic headers and Shannon entropy,

@@ -36,6 +36,41 @@ class TransferForegroundService : Service() {
         internal val nextToken = AtomicInteger(1)
 
         /**
+         * Tracks whether [TransferForegroundService.promoteToForeground] has successfully
+         * executed `startForeground(...)` for the current service lifecycle. Calling
+         * `Context.stopService()` before promotion crashes Android 8–15 processes with
+         * `ForegroundServiceDidNotStartInTimeException` (`44.2`).
+         */
+        @Volatile
+        internal var foregroundPromoted: Boolean = false
+
+        internal fun markPromotedAndShouldStop(isStopAction: Boolean): Boolean =
+            synchronized(lock) {
+                foregroundPromoted = true
+                val shouldStop = isStopAction || activeTokens.isEmpty()
+                if (shouldStop) {
+                    foregroundPromoted = false
+                }
+                shouldStop
+            }
+
+        internal fun markStopped() {
+            synchronized(lock) {
+                foregroundPromoted = false
+            }
+        }
+
+        internal fun consumeStopServicePermission(): Boolean =
+            synchronized(lock) {
+                if (activeTokens.isEmpty() && foregroundPromoted) {
+                    foregroundPromoted = false
+                    true
+                } else {
+                    false
+                }
+            }
+
+        /**
          * Sentinel passed to [handleDataSyncTimeout] when the single-argument
          * `Service.onTimeout(startId)` (API 34) fires and no foreground-service
          * type is reported. The platform's `TYPE_NONE` constant is prohibited
@@ -104,11 +139,16 @@ class TransferForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_STOP || !hasActiveTokens()) {
+        if (markPromotedAndShouldStop(intent?.action == ACTION_STOP)) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        markStopped()
+        super.onDestroy()
     }
 
     /**
@@ -164,6 +204,7 @@ class TransferForegroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         clearAllTokens()
+        markStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -208,6 +249,7 @@ class TransferForegroundService : Service() {
                 }
             }
         }
+        markStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
@@ -265,7 +307,11 @@ class TransferForegroundService : Service() {
     private fun legacyNotificationBuilder(): Notification.Builder = Notification.Builder(this)
 }
 
-internal class TransferKeepaliveBridge(private val context: Context) {
+internal class TransferKeepaliveBridge(
+    private val context: Context?,
+    private val startServiceOverride: ((String?) -> Boolean)? = null,
+    private val stopServiceOverride: (() -> Unit)? = null,
+) {
     companion object {
         private const val TAG = "TransferKeepaliveBridge"
     }
@@ -283,13 +329,22 @@ internal class TransferKeepaliveBridge(private val context: Context) {
         ownedTokens.add(tokenId)
 
         if (wasEmpty) {
-            val intent = Intent(context, TransferForegroundService::class.java).apply {
-                action = TransferForegroundService.ACTION_START
-                if (!reason.isNullOrBlank()) {
-                    putExtra(TransferForegroundService.EXTRA_REASON, reason.trim())
+            val started = if (startServiceOverride != null) {
+                startServiceOverride.invoke(reason?.trim())
+            } else {
+                val ctx = context ?: run {
+                    TransferForegroundService.activeTokens.remove(tokenId)
+                    ownedTokens.remove(tokenId)
+                    return@synchronized null
                 }
+                val intent = Intent(ctx, TransferForegroundService::class.java).apply {
+                    action = TransferForegroundService.ACTION_START
+                    if (!reason.isNullOrBlank()) {
+                        putExtra(TransferForegroundService.EXTRA_REASON, reason.trim())
+                    }
+                }
+                startServiceCompat(ctx, intent)
             }
-            val started = startServiceCompat(intent)
             if (!started) {
                 TransferForegroundService.activeTokens.remove(tokenId)
                 ownedTokens.remove(tokenId)
@@ -303,7 +358,7 @@ internal class TransferKeepaliveBridge(private val context: Context) {
         if (tokenId == null) return@synchronized false
         ownedTokens.remove(tokenId)
         val removed = TransferForegroundService.activeTokens.remove(tokenId)
-        if (removed && TransferForegroundService.activeTokens.isEmpty()) {
+        if (removed && TransferForegroundService.consumeStopServicePermission()) {
             stopServiceQuietly()
         }
         removed
@@ -314,18 +369,18 @@ internal class TransferKeepaliveBridge(private val context: Context) {
             if (ownedTokens.isEmpty()) return
             TransferForegroundService.activeTokens.removeAll(ownedTokens)
             ownedTokens.clear()
-            if (TransferForegroundService.activeTokens.isEmpty()) {
+            if (TransferForegroundService.consumeStopServicePermission()) {
                 stopServiceQuietly()
             }
         }
     }
 
-    private fun startServiceCompat(intent: Intent): Boolean {
+    private fun startServiceCompat(ctx: Context, intent: Intent): Boolean {
         return when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> startForegroundServiceApi31(intent)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> startForegroundServiceApi31(ctx, intent)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                 try {
-                    context.startForegroundService(intent)
+                    ctx.startForegroundService(intent)
                     true
                 } catch (e: SecurityException) {
                     Log.w(TAG, "Foreground service start denied: ${e.message}")
@@ -337,7 +392,7 @@ internal class TransferKeepaliveBridge(private val context: Context) {
             }
             else -> {
                 try {
-                    context.startService(intent)
+                    ctx.startService(intent)
                     true
                 } catch (e: SecurityException) {
                     Log.w(TAG, "Background service start denied: ${e.message}")
@@ -351,9 +406,9 @@ internal class TransferKeepaliveBridge(private val context: Context) {
     }
 
     @TargetApi(Build.VERSION_CODES.S)
-    private fun startForegroundServiceApi31(intent: Intent): Boolean {
+    private fun startForegroundServiceApi31(ctx: Context, intent: Intent): Boolean {
         return try {
-            context.startForegroundService(intent)
+            ctx.startForegroundService(intent)
             true
         } catch (e: ForegroundServiceStartNotAllowedException) {
             Log.w(TAG, "Foreground service start not allowed by OS: ${e.message}")
@@ -368,8 +423,13 @@ internal class TransferKeepaliveBridge(private val context: Context) {
     }
 
     private fun stopServiceQuietly() {
+        if (stopServiceOverride != null) {
+            stopServiceOverride.invoke()
+            return
+        }
+        val ctx = context ?: return
         try {
-            context.stopService(Intent(context, TransferForegroundService::class.java))
+            ctx.stopService(Intent(ctx, TransferForegroundService::class.java))
         } catch (_: SecurityException) {
         } catch (_: IllegalStateException) {
         }

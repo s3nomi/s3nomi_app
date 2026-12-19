@@ -3,7 +3,7 @@ name = "s3nomi_oob_wasm"
 version = "0.1.0"
 edition = "2021"
 description = "Standalone single-threaded WebRTC Direct Autonomi out-of-band range reader sidecar for S3nomi Web Vault (34.3)"
-license = "LicenseRef-Proprietary"
+license = "MIT OR Apache-2.0"
 publish = false
 
 # Standalone workspace intentionally isolated from `rust/Cargo.toml` so `flutter_rust_bridge_codegen`

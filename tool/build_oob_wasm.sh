@@ -21,8 +21,12 @@ unset S3NOMI_EMBED_SERVER_VAULT
 
 # Strictly clear any ambient threaded-WASM / test-hook RUSTFLAGS so `+atomics`,
 # `--shared-memory`, or `--cfg s3nomi_it_hooks` can never leak into `web/pkg-oob/`.
-unset RUSTFLAGS
+# Apply deterministic `--remap-path-prefix` flags so shipped `.wasm` binaries never
+# embed local host `/home/<user>` or `/Users/<user>` paths (`42.4`).
 unset CARGO_ENCODED_RUSTFLAGS
+CARGO_HOME_PATH="${CARGO_HOME:-${HOME}/.cargo}"
+RUSTUP_HOME_PATH="${RUSTUP_HOME:-${HOME}/.rustup}"
+export RUSTFLAGS="--remap-path-prefix=${REPO_ROOT}=/s3nomi-src --remap-path-prefix=${CARGO_HOME_PATH}=/cargo --remap-path-prefix=${RUSTUP_HOME_PATH}=/rustup"
 
 # Strict < 1.4 MiB = floor(1.4 * 1024 * 1024) = 1,468,006 bytes ceiling (34.3, 35.2).
 MAX_OOB_WASM_BINARY_BYTES=1468006
@@ -46,6 +50,10 @@ if grep -q "s3nomiIt" "${OUT_DIR}/s3nomi_oob_wasm.js"; then
 fi
 if grep -aq "s3nomiIt" "${OUT_DIR}/s3nomi_oob_wasm_bg.wasm"; then
   echo "Error: web/pkg-oob/s3nomi_oob_wasm_bg.wasm exports test-only integration hooks (s3nomiIt*)." >&2
+  exit 1
+fi
+if grep -aEq "(/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/)" "${OUT_DIR}/s3nomi_oob_wasm_bg.wasm"; then
+  echo "Error: web/pkg-oob/s3nomi_oob_wasm_bg.wasm leaks host filesystem path strings (/home/ or /Users/)." >&2
   exit 1
 fi
 

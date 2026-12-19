@@ -5216,8 +5216,10 @@ version = "0.1.0"
 name = "s3nomi_inspection"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "byteorder",
  "hex",
+ "libc",
  "serde",
  "serde_json",
 ]
