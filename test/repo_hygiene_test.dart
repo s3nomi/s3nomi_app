@@ -1769,6 +1769,28 @@ void main() {
       expect(jobs.containsKey('dart-analyze-and-test'), isTrue);
       expect(jobs.containsKey('release-smoke-builds'), isTrue);
 
+      expect(
+        raw,
+        isNot(contains('actions/checkout@v4')),
+        reason:
+            'actions/checkout@v4 initializes SHA-1 repos and fails on object-format=sha256 GitHub repositories',
+      );
+      for (final jobName in const <String>[
+        'rust-checks',
+        'wasm-verification',
+        'dart-analyze-and-test',
+        'release-smoke-builds',
+      ]) {
+        final jobSteps = ((jobs[jobName] as YamlMap)['steps'] as YamlList)
+            .cast<YamlMap>();
+        expect(
+          jobSteps.any((s) => s['uses'] == 'actions/checkout@v7'),
+          isTrue,
+          reason:
+              '$jobName must check out the repository using actions/checkout@v7 for SHA-256 Git object-format support',
+        );
+      }
+
       expect(raw, contains('cargo test'));
       expect(raw, contains('cargo clippy'));
       expect(raw, contains('cargo audit'));
@@ -1821,13 +1843,13 @@ void main() {
         reason: 'wasm-verification Swatinem/rust-cache@v2 must key on rustc +nightly -vV',
       );
       expect(
-        wasmSteps.any((s) => s['uses'] == 'actions/cache@v4'),
+        wasmSteps.any((s) => s['uses'] == 'actions/cache@v6'),
         isTrue,
         reason:
             'wasm-verification must cache flutter_rust_bridge_codegen binary',
       );
       expect(
-        wasmSteps.any((s) => s['uses'] == 'actions/upload-artifact@v4'),
+        wasmSteps.any((s) => s['uses'] == 'actions/upload-artifact@v7'),
         isTrue,
         reason: 'wasm-verification must upload verified web/pkg artifact',
       );
@@ -1867,7 +1889,7 @@ void main() {
         reason: 'release-smoke-builds Swatinem/rust-cache@v2 must key on matrix.target',
       );
       expect(
-        smokeSteps.any((s) => s['uses'] == 'actions/download-artifact@v4'),
+        smokeSteps.any((s) => s['uses'] == 'actions/download-artifact@v8'),
         isTrue,
         reason: 'release-smoke-builds (web) must download verified web-wasm-pkg artifact',
       );

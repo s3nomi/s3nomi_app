@@ -22,6 +22,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   FRB_CODEGEN_VERSION: "2.13.0"
 
 jobs:
@@ -30,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -79,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install system packages (LLVM / Binaryen)
         run: |
@@ -115,7 +116,7 @@ jobs:
           tool: wasm-pack
 
       - name: Cache flutter_rust_bridge_codegen binary
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/frb-codegen-${{ env.FRB_CODEGEN_VERSION }}
           key: frb-codegen-${{ runner.os }}-${{ runner.arch }}-${{ env.FRB_CODEGEN_VERSION }}
@@ -152,9 +153,9 @@ jobs:
           ./tool/dev.sh verify-web-pkg --compare-manifest "${RUNNER_TEMP}/committed_web_pkg.manifest"
 
       - name: Set up Node.js for real-artifact WASM integration test
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Build test-only WASM artifacts & run real-artifact XHR + WebRTC OOB integration tests
         run: |
@@ -164,7 +165,7 @@ jobs:
           node test/web/wasm_oob_range_it.mjs
 
       - name: Upload verified WebAssembly package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-wasm-pkg
           path: |
@@ -175,7 +176,7 @@ jobs:
           retention-days: 1
 
       - name: Upload verified WebRTC Out-of-Band WebAssembly sidecar artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-oob-wasm-pkg
           path: |
@@ -190,7 +191,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux FFI & GTK dependencies
         run: |
@@ -268,7 +269,7 @@ jobs:
             build_cmd: "flutter build web --release --no-web-resources-cdn"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux build dependencies
         if: matrix.target == 'linux'
@@ -278,7 +279,7 @@ jobs:
 
       - name: Set up Java 17 for Android Gradle build
         if: matrix.target == 'apk'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -307,23 +308,23 @@ jobs:
 
       - name: Download verified WebAssembly package artifact
         if: matrix.target == 'web'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: web-wasm-pkg
           path: web/pkg
 
       - name: Download verified WebRTC Out-of-Band WebAssembly sidecar artifact
         if: matrix.target == 'web'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: web-oob-wasm-pkg
           path: web/pkg-oob
 
       - name: Set up Node.js for built web E2E smoke test
         if: matrix.target == 'web'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Configure reproducible build environment (SOURCE_DATE_EPOCH & --remap-path-prefix)
         shell: bash
