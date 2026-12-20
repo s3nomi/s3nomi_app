@@ -932,12 +932,8 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         display_filename: Some("doc.txt".to_string()),
         payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x99u8; 32], 30),
     };
-    let sealed_capsule = seal_share_capsule_v1(
-        &capsule_val,
-        &capsule_key,
-        &derived_share_id,
-    )
-    .unwrap();
+    let sealed_capsule =
+        seal_share_capsule_v1(&capsule_val, &capsule_key, &derived_share_id).unwrap();
 
     // Private batched object (`standalone = false`) rejected by `POST /_s3nomi/shares` with `409`.
     let _ = session_upload_object_with_options(
@@ -953,7 +949,8 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
     let cap_root = derive_share_capability_root_from_master_key(&[0x42u8; 32]);
     let slot_0 =
         derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 0).unwrap();
-    let sealed_slot_0 = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_0.share_id).unwrap();
+    let sealed_slot_0 =
+        seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_0.share_id).unwrap();
     server.take_requests();
     let created = client
         .create_share_capsule(&CreateShareCapsuleRequest {
@@ -977,11 +974,11 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
     let bad_gw_slot =
         derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 1).unwrap();
     server.with_store(|store: &mut MockS3Store| {
-        store.queued_responses.push_back(
-            MockHttpResponse::status(201).with_json(
+        store
+            .queued_responses
+            .push_back(MockHttpResponse::status(201).with_json(
                 r#"{"share_id":"sh_attacker_swapped_id","created_day_utc":1,"open_count":0}"#,
-            ),
-        );
+            ));
     });
     let swap_err = client
         .create_share_capsule(&CreateShareCapsuleRequest {
@@ -1061,7 +1058,8 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
     // Create a second slot share, revoke it with `X-S3nomi-Share-Revoke-Token`, and verify public fetch fails.
     let slot_2 =
         derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 2).unwrap();
-    let sealed_slot_2 = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_2.share_id).unwrap();
+    let sealed_slot_2 =
+        seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_2.share_id).unwrap();
     let created_2 = client
         .create_share_capsule(&CreateShareCapsuleRequest {
             capsule_id_token: *slot_2.capsule_id_token,
@@ -1093,7 +1091,8 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
     // Create a third slot share and cascade-revoke it client-side (zero server object index).
     let slot_3 =
         derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 3).unwrap();
-    let sealed_slot_3 = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_3.share_id).unwrap();
+    let sealed_slot_3 =
+        seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_3.share_id).unwrap();
     let created_3 = client
         .create_share_capsule(&CreateShareCapsuleRequest {
             capsule_id_token: *slot_3.capsule_id_token,
@@ -2094,11 +2093,288 @@ fn tampered_child_datamap_commitment_fails_closed_before_wrapper_chunk_fetches()
         None,
     )
     .expect_err("tampered Child DataMap commitment must fail closed");
-    assert_eq!(err.code, crate::errors::S3nomiErrorCode::ShareCapsuleInvalid);
+    assert_eq!(
+        err.code,
+        crate::errors::S3nomiErrorCode::ShareCapsuleInvalid
+    );
     assert_eq!(
         fetcher.calls(),
         fetches_before,
         "must reject mismatched Child DataMap before fetching any wrapper chunks"
+    );
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn share_mint_rejects_swapped_v3_header_from_gateway_range_before_subkey_derivation() {
+    let server = TestS3Server::start();
+    let bucket = "share-swap-detect-bucket";
+    let session = S3nomiSession::new(ConnectionConfig {
+        endpoint: server.endpoint(),
+        tenant: "dev-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_SWAP_TEST".to_string(),
+        secret_key: "SECRET_SWAP_TEST".to_string(),
+        passphrase: "SwapDetectPass!2026".to_string(),
+    });
+    assert!(session.verify_and_connect().unwrap().is_connected);
+
+    let brochure_plain = b"public brochure plaintext contents for share swap test".repeat(8);
+    let secret_plain = b"top secret private vault object plaintext contents!".repeat(8);
+    session
+        .upload_object_with_options(
+            "docs/brochure.pdf".to_string(),
+            brochure_plain,
+            true,
+            true,
+            None,
+        )
+        .expect("upload brochure.pdf");
+    session
+        .upload_object_with_options(
+            "private/secret.pdf".to_string(),
+            secret_plain,
+            true,
+            true,
+            None,
+        )
+        .expect("upload secret.pdf");
+
+    let (secret_wire, secret_bind) = server.with_store(|store: &mut MockS3Store| {
+        let obj = store.get_object(bucket, "private/secret.pdf").unwrap();
+        (obj.bytes.clone(), obj.s3n_bind.clone())
+    });
+    let (brochure_dm, _) = InMemorySelfEncFetcher::from_payload(&server.with_store(|store| {
+        store
+            .get_object(bucket, "docs/brochure.pdf")
+            .unwrap()
+            .bytes
+            .clone()
+    }));
+    // Subcase A: gateway keeps brochure.pdf's s3n-bind while serving secret.pdf's 32-byte header.
+    let orig_brochure_bind = server.with_store(|store: &mut MockS3Store| {
+        let obj = store.get_object_mut(bucket, "docs/brochure.pdf").unwrap();
+        obj.datamap = brochure_dm.clone();
+        obj.standalone = true;
+        obj.batch_offset = 0;
+        obj.file_length = obj.bytes.len() as u64;
+        let orig_bind = obj.s3n_bind.clone();
+        obj.bytes[..ENVELOPE_HEADER_LEN].copy_from_slice(&secret_wire[..ENVELOPE_HEADER_LEN]);
+        orig_bind
+    });
+    assert!(orig_brochure_bind.is_some());
+
+    server.take_requests();
+    let err_a = mint_and_register_object_share_link(
+        &session,
+        "docs/brochure.pdf",
+        Some(bucket.to_string()),
+        true,
+        Some(3600),
+        Some(1),
+        false,
+        None,
+    )
+    .expect_err("swapped v3 header must fail closed");
+    assert_eq!(err_a.code, S3nomiErrorCode::ServerObjectSwapDetected);
+    assert!(
+        server
+            .take_requests()
+            .iter()
+            .all(|r| !(r.method == "POST" && r.path.starts_with("/_s3nomi/shares"))),
+        "must issue zero POST /_s3nomi/shares calls on swapped v3 header"
+    );
+
+    // Subcase B: gateway swaps BOTH secret.pdf's 32-byte header AND secret.pdf's s3n-bind tag.
+    assert!(secret_bind.is_some());
+    server.with_store(|store: &mut MockS3Store| {
+        let obj = store.get_object_mut(bucket, "docs/brochure.pdf").unwrap();
+        obj.s3n_bind = secret_bind.clone();
+    });
+    server.take_requests();
+    let err_b = mint_and_register_object_share_link(
+        &session,
+        "docs/brochure.pdf",
+        Some(bucket.to_string()),
+        true,
+        Some(3600),
+        Some(1),
+        false,
+        None,
+    )
+    .expect_err("cross-object header + s3n-bind swap must fail closed");
+    assert_eq!(err_b.code, S3nomiErrorCode::ServerObjectSwapDetected);
+    assert!(
+        server
+            .take_requests()
+            .iter()
+            .all(|r| !(r.method == "POST" && r.path.starts_with("/_s3nomi/shares"))),
+        "must issue zero POST /_s3nomi/shares calls on cross-object header + s3n-bind swap"
+    );
+}
+
+#[test]
+fn share_mint_rejects_missing_s3n_bind_on_v3_object_even_at_zero_epoch_clock() {
+    let server = TestS3Server::start();
+    let bucket = "share-missing-bind-zero-epoch";
+    let pass = "MissingBindZeroEpoch!2026";
+    let uploader = S3nomiSession::new(ConnectionConfig {
+        endpoint: server.endpoint(),
+        tenant: "dev-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_ZERO_EPOCH".to_string(),
+        secret_key: "SECRET_ZERO_EPOCH".to_string(),
+        passphrase: pass.to_string(),
+    });
+    assert!(uploader.verify_and_connect().unwrap().is_connected);
+
+    let payload = b"standalone object whose s3n-bind gets stripped at epoch 0".repeat(8);
+    uploader
+        .upload_object_with_options("docs/unbound.txt".to_string(), payload, true, true, None)
+        .expect("upload unbound.txt");
+
+    let wire_bytes = server.with_store(|store: &mut MockS3Store| {
+        store
+            .get_object(bucket, "docs/unbound.txt")
+            .unwrap()
+            .bytes
+            .clone()
+    });
+    let (dm_uri, _) = InMemorySelfEncFetcher::from_payload(&wire_bytes);
+    server.with_store(|store: &mut MockS3Store| {
+        let obj = store.get_object_mut(bucket, "docs/unbound.txt").unwrap();
+        obj.datamap = dm_uri;
+        obj.standalone = true;
+        obj.batch_offset = 0;
+        obj.file_length = wire_bytes.len() as u64;
+        obj.s3n_bind = None;
+    });
+    crate::transfer_engine::vault_epoch::record_object_s3n_bind(
+        &server.endpoint(),
+        "dev-tenant",
+        bucket,
+        "docs/unbound.txt",
+        None,
+    );
+
+    // Fresh session at epoch clock == 0 with zero cached s3n-bind.
+    let fresh_session = S3nomiSession::new(ConnectionConfig {
+        endpoint: server.endpoint(),
+        tenant: "dev-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_ZERO_EPOCH".to_string(),
+        secret_key: "SECRET_ZERO_EPOCH".to_string(),
+        passphrase: pass.to_string(),
+    });
+    assert!(fresh_session.verify_and_connect().unwrap().is_connected);
+
+    server.take_requests();
+    let err = mint_and_register_object_share_link(
+        &fresh_session,
+        "docs/unbound.txt",
+        Some(bucket.to_string()),
+        true,
+        Some(3600),
+        Some(1),
+        false,
+        None,
+    )
+    .expect_err("missing x-amz-meta-s3n-bind on S3N\\x03 object must fail closed even at epoch 0");
+    assert_eq!(err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+    assert!(
+        server
+            .take_requests()
+            .iter()
+            .all(|r| !(r.method == "POST" && r.path.starts_with("/_s3nomi/shares"))),
+        "must issue zero POST /_s3nomi/shares calls when x-amz-meta-s3n-bind is missing"
+    );
+}
+
+#[test]
+fn share_mint_retains_oob_header_bytes_without_gateway_range_fallback() {
+    let server = TestS3Server::start();
+    let bucket = "share-oob-retain-bucket";
+    let session = S3nomiSession::new(ConnectionConfig {
+        endpoint: server.endpoint(),
+        tenant: "dev-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_OOB_RETAIN".to_string(),
+        secret_key: "SECRET_OOB_RETAIN".to_string(),
+        passphrase: "OobRetainPass!2026".to_string(),
+    });
+    assert!(session.verify_and_connect().unwrap().is_connected);
+
+    let plain_payload = b"authentic OOB header retained without gateway Range fallback!".repeat(16);
+    session
+        .upload_object_with_options(
+            "reports/oob_share.txt".to_string(),
+            plain_payload.clone(),
+            true,
+            true,
+            None,
+        )
+        .expect("upload oob_share.txt");
+
+    let wire_bytes = server.with_store(|store: &mut MockS3Store| {
+        store
+            .get_object(bucket, "reports/oob_share.txt")
+            .unwrap()
+            .bytes
+            .clone()
+    });
+    let (v3_dm_uri, v3_fetcher) = InMemorySelfEncFetcher::from_payload(&wire_bytes);
+    server.with_store(|store: &mut MockS3Store| {
+        let obj = store
+            .get_object_mut(bucket, "reports/oob_share.txt")
+            .unwrap();
+        obj.datamap = v3_dm_uri;
+        obj.standalone = true;
+        obj.batch_offset = 0;
+        obj.file_length = wire_bytes.len() as u64;
+    });
+
+    server.take_requests();
+    let created = crate::share_links::native_open::mint_and_register_object_share_link_impl(
+        &session,
+        "reports/oob_share.txt",
+        Some(bucket.to_string()),
+        true,
+        Some(3600),
+        Some(1),
+        false,
+        None,
+        Some(&v3_fetcher),
+    )
+    .expect("OOB share mint must succeed using retained OOB header bytes");
+    let reqs = server.take_requests();
+    assert!(
+        reqs.iter()
+            .all(|r| !(r.method == "GET" && r.path.contains("oob_share.txt"))),
+        "must not issue gateway GetObject Range requests when OOB probe succeeds; got: {reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .any(|r| r.method == "POST" && r.path.starts_with("/_s3nomi/shares")),
+        "expected POST /_s3nomi/shares registration"
+    );
+
+    let unsealed = fetch_and_unseal_share_link(&created.share_url, None, None)
+        .expect("fetch_and_unseal_share_link");
+    let temp_dir =
+        std::env::temp_dir().join(format!("s3nomi_oob_retain_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let outcome = download_unsealed_share_with_fetcher_to_downloads_dir(
+        &unsealed,
+        &v3_fetcher,
+        &temp_dir.to_string_lossy(),
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .expect("download OOB-minted share");
+    assert_eq!(
+        std::fs::read(outcome.committed_path.unwrap()).unwrap(),
+        plain_payload
     );
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

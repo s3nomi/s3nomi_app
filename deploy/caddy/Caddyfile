@@ -26,10 +26,17 @@ app.s3nomi.example.com {
 	header @entrypoints Cache-Control "no-cache, must-revalidate"
 
 	# Share-drop routes are strictly isolated onto `s3nomi.link` (separate eTLD+1) (`42.3`).
-	@isolated_share_routes path /s/* /share.html /share.js /_s3nomi/shares/*
-	respond @isolated_share_routes 404
+	# Use `route` so method restriction (`405`) and share-route isolation (`404`) execute strictly
+	# ahead of `try_files` and `file_server`.
+	route {
+		@disallowed_methods {
+			not method GET HEAD
+		}
+		respond @disallowed_methods 405
 
-	handle {
+		@isolated_share_routes path /s /s/* /share.html /share.js /_s3nomi/shares /_s3nomi/shares/*
+		respond @isolated_share_routes 404
+
 		try_files {path} /index.html
 		file_server
 	}
@@ -60,49 +67,58 @@ s3nomi.link {
 		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 	}
 
-	@share_root path /
-	redir @share_root https://s3nomi.net 308
-
 	@share_entrypoints path /share.html /share.js /s/* /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
 	header @share_entrypoints Cache-Control "no-cache, must-revalidate"
 
-	@share_drop path /s/*
-	handle @share_drop {
-		rewrite * /share.html
-		header X-Robots-Tag "noindex, nofollow, noarchive"
-		encode zstd gzip
-		file_server
-	}
-
-	@public_share_read {
-		method GET HEAD
-		path /_s3nomi/shares/*
-	}
-	handle @public_share_read {
-		header Cache-Control "private, no-store"
-		reverse_proxy 127.0.0.1:8080 {
-			trusted_proxies 127.0.0.1/8 ::1
-			header_down -Cache-Control
-			header_up -Authorization
-			header_up Host {http.request.hostport}
-			header_up X-Real-IP {client_ip}
-			header_up X-Forwarded-Proto {scheme}
+	# Use `route` so non-GET/HEAD requests fail closed with `405` and invalid share API paths fail
+	# closed with `404` strictly ahead of `reverse_proxy` and `file_server`.
+	route {
+		@public_share_write {
+			not method GET HEAD
 		}
-	}
+		respond @public_share_write 405
 
-	@public_share_write {
-		not method GET HEAD
-		path /_s3nomi/shares/*
-	}
-	respond @public_share_write 405
+		@share_root path /
+		redir @share_root https://s3nomi.net 308
 
-	@share_static path /share.html /share.js /favicon.png /icons/* /pkg-oob/*
-	handle @share_static {
-		encode zstd gzip
-		file_server
-	}
+		@share_drop path /s/*
+		handle @share_drop {
+			rewrite * /share.html
+			header X-Robots-Tag "noindex, nofollow, noarchive"
+			encode zstd gzip
+			file_server
+		}
 
-	respond 404
+		@public_share_read {
+			method GET HEAD
+			path /_s3nomi/shares/*
+		}
+		handle @public_share_read {
+			@invalid_share_read_path {
+				not path_regexp ^/_s3nomi/shares/sh_[A-Za-z0-9_-]{32}$
+			}
+			route {
+				respond @invalid_share_read_path 404
+				header Cache-Control "private, no-store"
+				reverse_proxy 127.0.0.1:8080 {
+					trusted_proxies 127.0.0.1/8 ::1
+					header_down -Cache-Control
+					header_up -Authorization
+					header_up Host {http.request.hostport}
+					header_up X-Real-IP {client_ip}
+					header_up X-Forwarded-Proto {scheme}
+				}
+			}
+		}
+
+		@share_static path /share.html /share.js /favicon.png /icons/* /pkg-oob/*
+		handle @share_static {
+			encode zstd gzip
+			file_server
+		}
+
+		respond 404
+	}
 }
 
 s3.s3nomi.example.com {

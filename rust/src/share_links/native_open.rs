@@ -20,11 +20,12 @@ use super::mint::{
     derive_deterministic_share_slot, derive_raw_share_capability_root_from_secret,
     derive_share_capability_root_from_master_key,
     mint_share_capsule_from_header_probe_with_id_token, validate_standalone_share_eligibility,
-    MintedShareCapsule, ShareCapabilitySlot, ShareMintCoordinates, MAX_SHARE_SLOTS_PER_OBJECT,
+    verify_v3_share_header_bind_ct, MintedShareCapsule, ShareCapabilitySlot, ShareMintCoordinates,
+    MAX_SHARE_SLOTS_PER_OBJECT,
 };
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
-use crate::crypto_v3::ENVELOPE_HEADER_LEN;
+use crate::crypto_v3::{ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_client::retry::{
     read_bounded_error_text, read_bounded_utf8_lossy_checked, RetryDecision,
@@ -205,7 +206,11 @@ pub fn parse_share_link_url(
         let candidate_origin = origin_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| canonicalize_official_www_url(s).trim_end_matches('/').to_string())
+            .map(|s| {
+                canonicalize_official_www_url(s)
+                    .trim_end_matches('/')
+                    .to_string()
+            })
             .or_else(|| {
                 parsed
                     .query_pairs()
@@ -603,19 +608,24 @@ fn probe_leading_header_via_gateway_range(
     bucket: &str,
     clean_key: &str,
     coords: &ShareMintCoordinates,
-) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
+) -> Result<(Zeroizing<Vec<u8>>, Option<String>), S3nomiError> {
     let probe_len = coords.file_length.min(ENVELOPE_HEADER_LEN as u64);
     if probe_len == 0 {
-        return Ok(Zeroizing::new(Vec::new()));
+        return Ok((Zeroizing::new(Vec::new()), None));
     }
-    let range_res = http_client.get_object_range(
+    let (range_res, range_bind) = http_client.get_object_range_with_bind(
         bucket,
         clean_key,
         0,
         probe_len - 1,
         coords.etag.as_deref(),
     )?;
-    Ok(Zeroizing::new(range_res.bytes))
+    let clean_bind = range_bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    Ok((Zeroizing::new(range_res.bytes), clean_bind))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -628,6 +638,47 @@ pub fn mint_and_register_object_share_link(
     max_opens: Option<u64>,
     allow_raw_ciphertext: bool,
     share_origin: Option<&str>,
+) -> Result<MintShareSessionResult, S3nomiError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        mint_and_register_object_share_link_impl(
+            session,
+            key,
+            bucket,
+            include_filename,
+            ttl_secs,
+            max_opens,
+            allow_raw_ciphertext,
+            share_origin,
+            None,
+        )
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        mint_and_register_object_share_link_impl(
+            session,
+            key,
+            bucket,
+            include_filename,
+            ttl_secs,
+            max_opens,
+            allow_raw_ciphertext,
+            share_origin,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mint_and_register_object_share_link_impl(
+    session: &S3nomiSession,
+    key: &str,
+    bucket: Option<String>,
+    include_filename: bool,
+    ttl_secs: Option<u64>,
+    max_opens: Option<u64>,
+    allow_raw_ciphertext: bool,
+    share_origin: Option<&str>,
+    #[cfg(not(target_arch = "wasm32"))] oob_fetcher_override: Option<&dyn ChunkFetcher>,
 ) -> Result<MintShareSessionResult, S3nomiError> {
     let clean_key = validate_single_file_download_key(key)?;
     if ttl_secs == Some(0) {
@@ -733,6 +784,8 @@ pub fn mint_and_register_object_share_link(
         None => true,
         Some(c) => c.etag.is_none(),
     };
+    let mut head_s3n_bind_fetched = false;
+    let mut head_s3n_bind: Option<String> = None;
     if needs_head {
         let head = http_client.head_object(&target_bucket, &wire_key)?;
         let head_size = head
@@ -747,6 +800,14 @@ pub fn mint_and_register_object_share_link(
         let clean_head_etag = normalize_etag(&head.etag);
         let dm = normalize_manifest_datamap(&head.data_map);
         let standalone = head.is_standalone && head.batch_offset == 0 && !clean_key.ends_with('/');
+        let clean_bind = head
+            .s3n_bind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        head_s3n_bind_fetched = true;
+        head_s3n_bind = clean_bind.clone();
         let resolved_coords = ShareMintCoordinates {
             data_map: dm.clone(),
             is_standalone: standalone,
@@ -756,12 +817,6 @@ pub fn mint_and_register_object_share_link(
         };
 
         if is_committed_datamap(&dm) {
-            let clean_bind = head
-                .s3n_bind
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_ascii_lowercase());
             crate::transfer_engine::vault_epoch::record_object_s3n_bind(
                 &http_client.endpoint,
                 &tenant,
@@ -830,86 +885,237 @@ pub fn mint_and_register_object_share_link(
     let version_or_etag = mint_coords.etag.as_deref().unwrap_or("");
     let slots = derive_slots_for_object(&cap_root, &target_bucket, &wire_key, version_or_etag)?;
 
-    // Pre-fetch leading header bytes once over HTTPS when needed (or use native OOB when available),
-    // then seal a fresh OsRng `#<capsule_key>` per slot attempt until `POST /_s3nomi/shares` accepts
-    // a free slot (`0..16`), advancing on `409 Conflict` (`42.2`, `43.2`).
-    let (resolved_root_size, resolved_root_digest, leading_wire_bytes): (
-        u64,
-        Option<[u8; 32]>,
-        Zeroizing<Vec<u8>>,
-    ) = {
+    // Pre-fetch leading header bytes once via native OOB P2P QUIC when available (retaining the
+    // authentic OOB header bytes directly with zero gateway Range re-fetch), falling back to
+    // gateway HTTPS Range strictly when OOB is unavailable, privacy proxy is active, wasm32 is
+    // active, or OOB returns `OutOfBandUdpBlocked`.
+    type HeaderProbeOutcome = (u64, Option<[u8; 32]>, Zeroizing<Vec<u8>>, Option<String>);
+    let (resolved_root_size, resolved_root_digest, leading_wire_bytes, range_s3n_bind): HeaderProbeOutcome = {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if !crate::s3_utils::privacy_proxy_read_global()
-                && check_oob_bootstrap_available(&http_client.endpoint, &custom_seeds)?
-            {
-                match connect_native_oob_fetcher(Some(&http_client.endpoint), &custom_seeds) {
-                    Ok(fetcher) => {
-                        match super::mint::mint_share_capsule_oob_with_fetcher(
-                            fetcher.as_ref(),
-                            &mint_coords,
-                            master_key_ref,
-                            allow_raw_ciphertext,
-                            display_filename.as_deref(),
-                            Some(effective_ttl_secs),
-                            OobRangeRetryPolicy::default(),
-                            Some(http_client.cancel_flag.as_ref()),
-                        ) {
-                            Ok(oob_m) => {
-                                let leading = probe_leading_header_via_gateway_range(
-                                    &http_client,
-                                    &target_bucket,
-                                    &wire_key,
-                                    &mint_coords,
-                                )
-                                .unwrap_or_else(|_| Zeroizing::new(Vec::new()));
-                                (oob_m.wire_size_bytes, Some(oob_m.datamap_root_blake3), leading)
-                            }
-                            Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
-                                let leading = probe_leading_header_via_gateway_range(
-                                    &http_client,
-                                    &target_bucket,
-                                    &wire_key,
-                                    &mint_coords,
-                                )?;
-                                (mint_coords.file_length, None, leading)
-                            }
-                            Err(e) => return Err(e),
-                        }
+            if let Some(fetcher) = oob_fetcher_override {
+                match super::mint::probe_share_header_oob_with_fetcher(
+                    fetcher,
+                    &mint_coords,
+                    OobRangeRetryPolicy::default(),
+                    Some(http_client.cancel_flag.as_ref()),
+                ) {
+                    Ok((root_size, root_digest, leading)) => {
+                        (root_size, Some(root_digest), leading, None)
                     }
                     Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
-                        let leading = probe_leading_header_via_gateway_range(
+                        let (leading, range_bind) = probe_leading_header_via_gateway_range(
                             &http_client,
                             &target_bucket,
                             &wire_key,
                             &mint_coords,
                         )?;
-                        (mint_coords.file_length, None, leading)
+                        (mint_coords.file_length, None, leading, range_bind)
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else if !crate::s3_utils::privacy_proxy_read_global()
+                && check_oob_bootstrap_available(&http_client.endpoint, &custom_seeds)?
+            {
+                match connect_native_oob_fetcher(Some(&http_client.endpoint), &custom_seeds) {
+                    Ok(fetcher) => {
+                        match super::mint::probe_share_header_oob_with_fetcher(
+                            fetcher.as_ref(),
+                            &mint_coords,
+                            OobRangeRetryPolicy::default(),
+                            Some(http_client.cancel_flag.as_ref()),
+                        ) {
+                            Ok((root_size, root_digest, leading)) => {
+                                (root_size, Some(root_digest), leading, None)
+                            }
+                            Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                                let (leading, range_bind) = probe_leading_header_via_gateway_range(
+                                    &http_client,
+                                    &target_bucket,
+                                    &wire_key,
+                                    &mint_coords,
+                                )?;
+                                (mint_coords.file_length, None, leading, range_bind)
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                        let (leading, range_bind) = probe_leading_header_via_gateway_range(
+                            &http_client,
+                            &target_bucket,
+                            &wire_key,
+                            &mint_coords,
+                        )?;
+                        (mint_coords.file_length, None, leading, range_bind)
                     }
                     Err(e) => return Err(e),
                 }
             } else {
-                let leading = probe_leading_header_via_gateway_range(
+                let (leading, range_bind) = probe_leading_header_via_gateway_range(
                     &http_client,
                     &target_bucket,
                     &wire_key,
                     &mint_coords,
                 )?;
-                (mint_coords.file_length, None, leading)
+                (mint_coords.file_length, None, leading, range_bind)
             }
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = &custom_seeds;
-            let leading = probe_leading_header_via_gateway_range(
+            let (leading, range_bind) = probe_leading_header_via_gateway_range(
                 &http_client,
                 &target_bucket,
                 &wire_key,
                 &mint_coords,
             )?;
-            (mint_coords.file_length, None, leading)
+            (mint_coords.file_length, None, leading, range_bind)
         }
     };
+
+    // Unconditional constant-time `x-amz-meta-s3n-bind` verification on every `S3N\x03` share mint
+    // BEFORE any `derive_payload_key_v3` or `POST /_s3nomi/shares` call (zero `local_clock == 0`
+    // exemption). Non-v3 `RawCiphertext` objects bypass this check cleanly.
+    let expected_prefix_len = mint_coords.file_length.min(ENVELOPE_HEADER_LEN as u64) as usize;
+    if leading_wire_bytes.len() < expected_prefix_len {
+        return Err(S3nomiError::out_of_band_p2p_failed(format!(
+            "Leading header probe returned {} bytes (expected {expected_prefix_len} bytes)",
+            leading_wire_bytes.len()
+        )));
+    }
+    let has_v3_magic = leading_wire_bytes.len() >= ENVELOPE_MAGIC_V3.len()
+        && leading_wire_bytes[..ENVELOPE_MAGIC_V3.len()] == ENVELOPE_MAGIC_V3;
+    if has_v3_magic {
+        if mint_coords.file_length < ENVELOPE_OVERHEAD_LEN as u64
+            || leading_wire_bytes.len() < ENVELOPE_HEADER_LEN
+        {
+            return Err(S3nomiError::aead_decryption_failed(format!(
+                "Truncated S3N\\x03 v3 envelope ({} wire bytes < minimum {} bytes)",
+                mint_coords.file_length, ENVELOPE_OVERHEAD_LEN
+            )));
+        }
+        let Some(mk) = master_key_ref else {
+            return Err(S3nomiError::missing_vault_key(
+                "Vault must be unlocked to derive a per-object share key for an S3N\\x03 object",
+            ));
+        };
+        let hdr32: &[u8; ENVELOPE_HEADER_LEN] = leading_wire_bytes[..ENVELOPE_HEADER_LEN]
+            .try_into()
+            .map_err(|_| S3nomiError::aead_decryption_failed("Invalid S3N\\x03 header length"))?;
+
+        // If gateway Range returned an inline `x-amz-meta-s3n-bind` header, it must verify first
+        // so a swapped inline header can never be masked by a cached or HEAD tag.
+        if let Some(ref inline_bind) = range_s3n_bind {
+            verify_v3_share_header_bind_ct(
+                mk,
+                &target_bucket,
+                &wire_key,
+                hdr32,
+                Some(inline_bind.as_str()),
+                "share mint Range response",
+            )?;
+        }
+
+        if head_s3n_bind_fetched {
+            verify_v3_share_header_bind_ct(
+                mk,
+                &target_bucket,
+                &wire_key,
+                hdr32,
+                head_s3n_bind.as_deref(),
+                "share mint HeadObject response",
+            )?;
+            if let Some(ref tag) = head_s3n_bind {
+                crate::transfer_engine::vault_epoch::record_object_s3n_bind(
+                    &http_client.endpoint,
+                    &tenant,
+                    &target_bucket,
+                    &wire_key,
+                    Some(tag.as_str()),
+                );
+            }
+        } else {
+            let cached_bind = cached_obj
+                .as_ref()
+                .and_then(|o| o.s3n_bind.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .or_else(|| {
+                    cached_hydrated
+                        .as_ref()
+                        .and_then(|h| h.s3n_bind.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_ascii_lowercase())
+                })
+                .or_else(|| {
+                    crate::transfer_engine::vault_epoch::lookup_object_s3n_bind(
+                        &http_client.endpoint,
+                        &tenant,
+                        &target_bucket,
+                        &wire_key,
+                    )
+                });
+            let cached_verified = match cached_bind.as_deref() {
+                Some(tag) => verify_v3_share_header_bind_ct(
+                    mk,
+                    &target_bucket,
+                    &wire_key,
+                    hdr32,
+                    Some(tag),
+                    "share mint cached binding",
+                )
+                .is_ok(),
+                None => false,
+            };
+            if cached_verified {
+                if let Some(ref tag) = cached_bind {
+                    crate::transfer_engine::vault_epoch::record_object_s3n_bind(
+                        &http_client.endpoint,
+                        &tenant,
+                        &target_bucket,
+                        &wire_key,
+                        Some(tag.as_str()),
+                    );
+                }
+            } else if cached_bind.is_none() && range_s3n_bind.is_some() {
+                crate::transfer_engine::vault_epoch::record_object_s3n_bind(
+                    &http_client.endpoint,
+                    &tenant,
+                    &target_bucket,
+                    &wire_key,
+                    range_s3n_bind.as_deref(),
+                );
+            } else {
+                // Either cached `s3n-bind` was absent (with no inline Range tag) or mismatched
+                // (e.g., cross-device overwrite). Probe live HeadObject and enforce strictly.
+                let fresh_head = http_client.head_object(&target_bucket, &wire_key)?;
+                let fresh_bind = fresh_head
+                    .s3n_bind
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase());
+                verify_v3_share_header_bind_ct(
+                    mk,
+                    &target_bucket,
+                    &wire_key,
+                    hdr32,
+                    fresh_bind.as_deref(),
+                    "share mint HeadObject refresh",
+                )?;
+                crate::transfer_engine::vault_epoch::record_object_s3n_bind(
+                    &http_client.endpoint,
+                    &tenant,
+                    &target_bucket,
+                    &wire_key,
+                    fresh_bind.as_deref(),
+                );
+            }
+        }
+    }
 
     let mut last_conflict = false;
     let mut created_pair: Option<(MintedShareCapsule, crate::s3_client::ShareCapsuleRecord)> = None;
@@ -1034,7 +1240,15 @@ pub fn list_object_share_links_for_session(
             }
             _ => (None, None, None),
         };
-        (tb, client, wire_key_opt, clean_key_opt, etag_opt, has_key, mk)
+        (
+            tb,
+            client,
+            wire_key_opt,
+            clean_key_opt,
+            etag_opt,
+            has_key,
+            mk,
+        )
     };
     let Some(wire_key) = wire_filter else {
         // Object-blind gateways maintain zero `(tenant, bucket) -> share_id` indexes (`42.2`).
@@ -1047,10 +1261,8 @@ pub fn list_object_share_links_for_session(
     } else {
         None
     };
-    let cap_root = derive_session_share_cap_root(
-        master_key_guard.as_deref(),
-        http_client.secret_key.as_str(),
-    );
+    let cap_root =
+        derive_session_share_cap_root(master_key_guard.as_deref(), http_client.secret_key.as_str());
     let mut versions: Vec<String> = Vec::new();
     if let Some(ref e) = cached_etag {
         versions.push(e.clone());
@@ -1151,10 +1363,8 @@ pub fn revoke_object_share_link_for_session(
     } else {
         None
     };
-    let cap_root = derive_session_share_cap_root(
-        master_key_guard.as_deref(),
-        http_client.secret_key.as_str(),
-    );
+    let cap_root =
+        derive_session_share_cap_root(master_key_guard.as_deref(), http_client.secret_key.as_str());
     let mut candidates = candidates;
     if candidates.is_empty() && !target_bucket.trim().is_empty() {
         if let Ok(objs) = http_client.list_objects(&target_bucket, "") {
