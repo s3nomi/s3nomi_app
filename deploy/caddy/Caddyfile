@@ -16,7 +16,7 @@ app.s3nomi.example.com {
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://s3.s3nomi.net https://s3nomi.net; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
 		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 	}
 
@@ -71,8 +71,12 @@ s3nomi.link {
 	handle @public_share_read {
 		header Cache-Control "private, no-store"
 		reverse_proxy 127.0.0.1:8080 {
+			trusted_proxies 127.0.0.1/8 ::1
 			header_down -Cache-Control
 			header_up -Authorization
+			header_up Host {http.request.hostport}
+			header_up X-Real-IP {client_ip}
+			header_up X-Forwarded-Proto {scheme}
 		}
 	}
 
@@ -82,7 +86,7 @@ s3nomi.link {
 	}
 	respond @public_share_write 405
 
-	@share_static path /share.html /share.js /pkg-oob/*
+	@share_static path /share.html /share.js /favicon.png /icons/* /pkg-oob/*
 	handle @share_static {
 		file_server
 	}
@@ -110,14 +114,18 @@ s3.s3nomi.example.com {
 		Access-Control-Allow-Methods "GET, HEAD, PUT, POST, DELETE, OPTIONS"
 		Access-Control-Allow-Headers "Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode, x-s3nomi-share-revoke-token, x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone"
 		# Explicit header list (WHATWG Fetch does not support `x-s3nomi-*` prefix wildcards)
-		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens"
+		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens"
 		Access-Control-Max-Age "86400"
 	}
 
 	respond @cors_preflight 204
 
 	reverse_proxy 127.0.0.1:8080 {
+		trusted_proxies 127.0.0.1/8 ::1
 		flush_interval -1
+		header_up Host {http.request.hostport}
+		header_up X-Real-IP {client_ip}
+		header_up X-Forwarded-Proto {scheme}
 		# Upstream response ceiling must cover the client's scaled `CompleteMultipartUpload` /
 		# `x-s3nomi-sync: true` commit windows (`S3HttpClient::upload_timeout_for` scales to hours
 		# for multi-ten-GiB assemblies at the 512 KiB/s floor), so a verbatim deploy never answers

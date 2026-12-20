@@ -214,11 +214,15 @@ The Web build runs `64 MiB` Argon2id KDF and `8 MiB` streaming AEAD transfers on
 # Interactive Chrome run
 flutter run -d chrome
 
-# Production Web bundle (256 MiB threaded main WASM + < 1.2 MiB single-threaded OOB WebRTC Direct sidecar)
+# Production Web bundle (256 MiB threaded main WASM + < 1.2 MiB single-threaded OOB WebRTC Direct sidecar, 0 CDN requests)
 ./tool/build_web_wasm.sh
 ./tool/build_oob_wasm.sh
-flutter build web --release
+flutter build web --release --no-web-resources-cdn
+cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js
+./tool/dev.sh web-manifest --dir build/web
+./tool/dev.sh web-manifest --dir build/web --check
 ```
+*(Flutter `>=3.47.0` deprecated `--pwa-strategy` and no longer auto-generates `flutter_service_worker.js`; the `cmp -s` check ensures the shipped worker is always our custom `web/flutter_service_worker.js`. On older Flutter SDKs that still overwrite it, pass `--pwa-strategy=none`.)*
 
 > [!IMPORTANT]
 > **Mandatory Production Web & Reverse-Proxy Headers:**

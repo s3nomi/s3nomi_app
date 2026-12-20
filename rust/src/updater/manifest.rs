@@ -168,13 +168,49 @@ pub struct ReleaseTargetEntry {
     pub inner_binary_blake3: Option<String>,
 }
 
-/// Attested static Web asset digest entry consumed by `s3nomi-cli audit-web` (`39.1`, `39.2`).
+/// Deployment surface ownership tag for dual-surface `s3nomi-cli audit-web` (`43.4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebAssetSurface {
+    Vault,
+    Share,
+    Shared,
+}
+
+impl WebAssetSurface {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vault => "vault",
+            Self::Share => "share",
+            Self::Shared => "shared",
+        }
+    }
+}
+
+/// Deterministic fallback surface classification matching `tool/dev.sh` `web-manifest`.
+pub fn classify_web_asset_surface(rel_path: &str) -> WebAssetSurface {
+    let trimmed = rel_path.trim_start_matches('/');
+    if trimmed == "share.html" || trimmed == "share.js" {
+        WebAssetSurface::Share
+    } else if trimmed == "favicon.png"
+        || trimmed.starts_with("pkg-oob/")
+        || trimmed.starts_with("icons/")
+    {
+        WebAssetSurface::Shared
+    } else {
+        WebAssetSurface::Vault
+    }
+}
+
+/// Attested static Web asset digest entry consumed by `s3nomi-cli audit-web` (`39.1`, `39.2`, `43.4`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseAssetDigest {
     pub sha256: String,
     pub blake3: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<WebAssetSurface>,
 }
 
 /// Deterministic unsigned manifest structure whose canonical JSON representation (`BTreeMap` keys

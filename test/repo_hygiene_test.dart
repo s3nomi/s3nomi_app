@@ -2582,10 +2582,11 @@ mod tests {
         'x-s3nomi-pending-notices',
         'x-s3nomi-deactivation-reason',
         'x-s3nomi-versioning-mode',
+        'x-s3nomi-spooled',
         'x-s3nomi-share-expires-at-ms',
         'x-s3nomi-share-remaining-opens',
       ];
-      expect(requiredExposedHeaders.length, equals(23));
+      expect(requiredExposedHeaders.length, equals(24));
       final expectedSet = requiredExposedHeaders.toSet();
 
       Set<String> parseHeaderList(String raw) => raw
@@ -2696,6 +2697,13 @@ mod tests {
       const expectedStrictCsp =
           "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
           "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+          "font-src 'self' data:; connect-src 'self' https://s3.s3nomi.net https://s3nomi.net; "
+          "worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; "
+          "base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
+
+      const expectedShareCsp =
+          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+          "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
           "font-src 'self' data:; connect-src 'self' https: wss:; "
           "worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; "
           "base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
@@ -2800,6 +2808,9 @@ mod tests {
       final cspHeaderPattern = RegExp(
         'add_header\\s+Content-Security-Policy\\s+"${RegExp.escape(expectedStrictCsp)}"\\s+always;',
       );
+      final shareCspHeaderPattern = RegExp(
+        'add_header\\s+Content-Security-Policy\\s+"${RegExp.escape(expectedShareCsp)}"\\s+always;',
+      );
       final xFramePattern = RegExp(
         r'add_header\s+X-Frame-Options\s+"DENY"\s+always;',
       );
@@ -2855,10 +2866,10 @@ mod tests {
         'location ^~ /_s3nomi/shares/': sharesApiLocBody,
       }.entries.map((e) => (e.key, e.value))) {
         expect(
-          cspHeaderPattern.hasMatch(locBody),
+          shareCspHeaderPattern.hasMatch(locBody),
           isTrue,
           reason:
-              '$locLabel must re-declare strict Content-Security-Policy always;',
+              '$locLabel must re-declare strict share Content-Security-Policy always;',
         );
         expect(
           xFramePattern.hasMatch(locBody),
@@ -2934,10 +2945,48 @@ mod tests {
         ).hasMatch(caddyConf),
         isTrue,
       );
+      // Ensure Caddyfile has balanced braces (excluding `#` comment lines).
+      int caddyBraceDepth = 0;
+      for (final rawLine in caddyConf.split('\n')) {
+        final line = rawLine.trim();
+        if (line.startsWith('#')) continue;
+        for (int i = 0; i < line.length; i++) {
+          if (line[i] == '{') caddyBraceDepth++;
+          if (line[i] == '}') caddyBraceDepth--;
+          expect(
+            caddyBraceDepth,
+            greaterThanOrEqualTo(0),
+            reason: 'Unbalanced closing brace in deploy/caddy/Caddyfile: $line',
+          );
+        }
+      }
+      expect(
+        caddyBraceDepth,
+        equals(0),
+        reason: 'Unclosed block brace in deploy/caddy/Caddyfile',
+      );
+      final caddyAppHeaderBlock = extractBraceBlock(
+        extractBraceBlock(caddyConf, 'app.s3nomi.example.com'),
+        'header',
+      );
+      expect(
+        caddyAppHeaderBlock,
+        contains(
+          'Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"',
+        ),
+      );
       expect(
         caddyConf,
         contains('Content-Security-Policy "$expectedStrictCsp"'),
       );
+      expect(
+        caddyConf,
+        contains('Content-Security-Policy "$expectedShareCsp"'),
+      );
+      expect(caddyConf, contains('trusted_proxies 127.0.0.1/8 ::1'));
+      expect(caddyConf, contains('header_up X-Real-IP {client_ip}'));
+      expect(caddyConf, contains('x-s3nomi-spooled'));
+      expect(nginxConf, contains('x-s3nomi-spooled'));
       expect(caddyConf, contains('X-Frame-Options "DENY"'));
       expect(
         caddyConf,
@@ -2988,6 +3037,8 @@ mod tests {
         reason: 'Asset keys must be canonically sorted',
       );
       expect(keys, isNot(contains('web-assets-manifest.json')));
+      expect(keys, isNot(contains('pkg/package.json')));
+      expect(keys, isNot(contains('pkg-oob/package.json')));
       expect(keys.any((k) => k.endsWith('.gitignore')), isFalse);
 
       for (final requiredAsset in const <String>[
@@ -3004,10 +3055,8 @@ mod tests {
         'icons/Icon-512.png',
         'icons/Icon-maskable-192.png',
         'icons/Icon-maskable-512.png',
-        'pkg/package.json',
         'pkg/rust_lib_s3nomi_app.js',
         'pkg/rust_lib_s3nomi_app_bg.wasm',
-        'pkg-oob/package.json',
         'pkg-oob/s3nomi_oob_wasm.js',
         'pkg-oob/s3nomi_oob_wasm_bg.wasm',
       ]) {
@@ -3018,10 +3067,25 @@ mod tests {
         );
       }
 
+      const allowedSurfaces = <String>{'vault', 'share', 'shared'};
       final hex64 = RegExp(r'^[0-9a-f]{64}$');
       for (final entry in assets.entries) {
         final rel = entry.key;
         final meta = entry.value as Map<String, dynamic>;
+        expect(
+          allowedSurfaces,
+          contains(meta['surface']),
+          reason: 'Invalid surface tag for web/$rel: ${meta['surface']}',
+        );
+        if (rel == 'share.html' || rel == 'share.js') {
+          expect(meta['surface'], equals('share'));
+        } else if (rel == 'favicon.png' ||
+            rel.startsWith('pkg-oob/') ||
+            rel.startsWith('icons/')) {
+          expect(meta['surface'], equals('shared'));
+        } else {
+          expect(meta['surface'], equals('vault'));
+        }
         final assetFile = File('web/$rel');
         expect(assetFile.existsSync(), isTrue, reason: 'Missing web/$rel');
         final bytes = assetFile.readAsBytesSync();
@@ -3085,6 +3149,61 @@ mod tests {
               './tool/dev.sh web-manifest --check failed:\n${checkRes.stdout}\n${checkRes.stderr}',
         );
       }
+    });
+
+    test('Offline OFL-1.1 fonts are bundled in pubspec.yaml and web/ has zero external font/CDN URLs', () {
+      final pubspecText = File('pubspec.yaml').readAsStringSync();
+      for (final fontAsset in const <String>[
+        'assets/fonts/OFL-1.1.txt',
+        'assets/fonts/NotoSans-Regular.ttf',
+        'assets/fonts/NotoSans-Bold.ttf',
+        'assets/fonts/NotoSansArabic-Regular.ttf',
+        'assets/fonts/NotoSansDevanagari-Regular.ttf',
+        'assets/fonts/NotoSansMono-Regular.ttf',
+      ]) {
+        expect(
+          File(fontAsset).existsSync(),
+          isTrue,
+          reason: 'Missing bundled OFL-1.1 font asset $fontAsset',
+        );
+        expect(
+          pubspecText,
+          contains(fontAsset),
+          reason: 'pubspec.yaml must declare $fontAsset',
+        );
+      }
+      final ciYml = File('.github/workflows/ci.yml').readAsStringSync();
+      expect(
+        ciYml,
+        contains('cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js'),
+      );
+      expect(ciYml, contains('--no-web-resources-cdn'));
+
+      final webDir = Directory('web');
+      for (final entity in webDir.listSync(recursive: true)) {
+        if (entity is! File) continue;
+        final rel = entity.path.replaceAll('\\', '/');
+        if (rel.endsWith('web-assets-manifest.json') ||
+            rel.endsWith('package.json') ||
+            rel.split('/').any((p) => p.startsWith('.'))) {
+          continue;
+        }
+        final lower = latin1.decode(entity.readAsBytesSync()).toLowerCase();
+        expect(
+          lower,
+          isNot(contains('gstatic.com')),
+          reason: '$rel must not reference gstatic.com',
+        );
+        expect(
+          lower,
+          isNot(contains('googleapis.com')),
+          reason: '$rel must not reference googleapis.com',
+        );
+      }
+      expect(
+        File('web/flutter_bootstrap.js').readAsStringSync(),
+        contains('fontFallbackBaseUrl'),
+      );
     });
 
     test('Production Nginx and Caddy upstream timeouts cover multi-GiB multipart finalization and sync commits', () {

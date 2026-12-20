@@ -2,7 +2,7 @@ use crate::auth::{
     ensure_safe_non_symlink_dir, prompt_confirm_tty, write_atomic_file_with_mode, CliStateStore,
     ResolvedCliConfig,
 };
-use crate::cli::{GlobalArgs, DEFAULT_WEB_ORIGIN};
+use crate::cli::{AuditSurfaceArg, GlobalArgs, DEFAULT_WEB_ORIGIN};
 use crate::output::{print_json, scrub, scrub_diagnostic_inline, three_word_fingerprint};
 use ant_protocol::pqc::api::MlDsaPublicKey;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -28,16 +28,17 @@ use rust_lib_s3nomi_app::updater::{
     fetch_live_autonomi_pointer_witness, fetch_release_manifest_bytes_from_url,
     mint_autonomi_release_pointer_witness, restore_persisted_updater_max_seq,
     sign_release_manifest_v1, stage_and_extract_verified_update_from_reader,
-    verify_release_manifest_bytes_with_root, ReleaseAssetDigest, ReleaseTargetEntry,
-    UnsignedReleaseManifestV1, UpdateWitnessFetchResult, WitnessDisposition, COMPILED_APP_VERSION,
-    COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT, MAX_RELEASE_MANIFEST_JSON_BYTES,
-    RELEASE_MANIFEST_SCHEMA_V1,
+    verify_release_manifest_bytes_with_root, classify_web_asset_surface, ReleaseAssetDigest,
+    ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult, WebAssetSurface,
+    WitnessDisposition, COMPILED_APP_VERSION, COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT,
+    MAX_RELEASE_MANIFEST_JSON_BYTES, RELEASE_MANIFEST_SCHEMA_V1,
 };
 use rust_lib_s3nomi_app::utc_time::now_unix_millis;
 use s3nomi_loader_verify::{
     resolve_loader_root_pubkey, sign_detached_library_digest,
     verify_detached_library_digest_with_root, ReleaseRootPubkey, CODEBERG_RELEASES_MIRROR_URL,
     DEFAULT_RELEASE_MANIFEST_URL, ED25519_PUBKEY_LEN, ML_DSA_65_PRIVKEY_LEN, ML_DSA_65_PUBKEY_LEN,
+    RELEASE_ROOT_PUBKEY,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -89,6 +90,7 @@ pub struct WebAuditDiffItem {
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditWebOutput {
     pub web_origin: String,
+    pub surface: String,
     pub manifest_source: String,
     pub manifest_version: String,
     pub manifest_monotonic_seq: u64,
@@ -131,9 +133,22 @@ struct SignReleaseOutput {
     sha256sums_path: String,
     witness_path: String,
     shared_lib_sig_path: Option<String>,
+    shared_lib_sig_paths: Vec<String>,
     manifest_blake3_hex: String,
     target_count: usize,
     web_asset_count: usize,
+}
+
+#[derive(Serialize)]
+struct VerifyEmbeddedRootOutput {
+    embedded_root_matches: bool,
+    ed25519_pubkey_hex: String,
+    ml_dsa_65_pubkey_blake3_hex: String,
+    composite_blake3_hex: String,
+    autonomi_pointer_address_hex: String,
+    binary_fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rust_pubkey_literal: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -691,10 +706,64 @@ fn fetch_no_cache_bounded(
     ))
 }
 
+fn fetch_expect_404(
+    client: &reqwest::blocking::Client,
+    is_strict_pq: bool,
+    url: &str,
+) -> Result<(), String> {
+    let resp = client
+        .get(url)
+        .header("cache-control", "no-cache")
+        .header("pragma", "no-cache")
+        .timeout(Duration::from_secs(30))
+        .send()
+        .map_err(|e| {
+            if let Some(sec) = extract_cli_transport_security_error(&e, is_strict_pq) {
+                return format!("probe failed (transport security): {}", scrub(&sec.message));
+            }
+            format!(
+                "probe request failed: {}",
+                scrub_diagnostic_inline(&e.to_string())
+            )
+        })?;
+    let status = resp.status().as_u16();
+    if status != 404 {
+        return Err(format!(
+            "isolated route must return HTTP 404, got HTTP {status}"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_audit_surface(origin: &str, requested: AuditSurfaceArg) -> AuditSurfaceArg {
+    match requested {
+        AuditSurfaceArg::Vault => AuditSurfaceArg::Vault,
+        AuditSurfaceArg::Share => AuditSurfaceArg::Share,
+        AuditSurfaceArg::Auto => {
+            if let Ok(parsed) = url::Url::parse(origin) {
+                if let Some(host) = parsed.host_str() {
+                    let norm = host.trim_end_matches('.').to_ascii_lowercase();
+                    if norm == "s3nomi.link" || norm.ends_with(".s3nomi.link") {
+                        return AuditSurfaceArg::Share;
+                    }
+                }
+            }
+            AuditSurfaceArg::Vault
+        }
+    }
+}
+
+fn effective_asset_surface(rel_path: &str, digest: &ReleaseAssetDigest) -> WebAssetSurface {
+    digest
+        .surface
+        .unwrap_or_else(|| classify_web_asset_surface(rel_path))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn audit_web_with_root<FW>(
     web_origin_raw: &str,
     manifest_source: &str,
+    surface_arg: AuditSurfaceArg,
     root_pubkey: &ReleaseRootPubkey,
     persisted_max_seen_seq: u64,
     now_unix: u64,
@@ -708,6 +777,11 @@ where
 {
     let clean_origin = web_origin_raw.trim().trim_end_matches('/');
     ensure_endpoint_secure_transport(clean_origin)?;
+    let surface = resolve_audit_surface(clean_origin, surface_arg);
+    let surface_label = match surface {
+        AuditSurfaceArg::Share => "share",
+        AuditSurfaceArg::Vault | AuditSurfaceArg::Auto => "vault",
+    };
 
     let raw_manifest = load_manifest_bytes_from_source(manifest_source)?;
     let verified = verify_release_manifest_bytes_with_root(
@@ -767,64 +841,131 @@ where
         ));
     }
 
-    let (client, is_strict_pq) = build_cli_http_client_for_url(clean_origin)?;
-    let live_manifest_url = format!("{clean_origin}/web-assets-manifest.json");
-    let (_, _, _, live_manifest_bytes) = fetch_no_cache_bounded(
-        &client,
-        is_strict_pq,
-        &live_manifest_url,
-        MAX_WEB_ASSETS_MANIFEST_JSON_BYTES as u64,
-    )?;
+    let expected_assets: BTreeMap<&String, &ReleaseAssetDigest> = attested_assets
+        .iter()
+        .filter(|(rel, digest)| {
+            let s = effective_asset_surface(rel, digest);
+            match surface {
+                AuditSurfaceArg::Share => matches!(s, WebAssetSurface::Share | WebAssetSurface::Shared),
+                AuditSurfaceArg::Vault | AuditSurfaceArg::Auto => {
+                    matches!(s, WebAssetSurface::Vault | WebAssetSurface::Shared)
+                }
+            }
+        })
+        .collect();
 
-    let live_manifest: WebAssetsManifestFile = serde_json::from_slice(&live_manifest_bytes)
-        .map_err(|e| {
-            S3nomiError::update_archive_tampered(format!(
-                "Malformed live web-assets-manifest.json from {}: {e}",
-                scrub(clean_origin)
-            ))
-        })?;
-    if live_manifest.schema != WEB_ASSETS_SCHEMA_V1 {
-        return Err(S3nomiError::update_archive_tampered(format!(
-            "Unexpected live web-assets-manifest.json schema '{}'",
-            scrub(&live_manifest.schema)
+    if expected_assets.is_empty() {
+        return Err(S3nomiError::update_signature_invalid(format!(
+            "Signed release manifest contains zero assets for surface '{surface_label}'"
         )));
     }
 
+    let (client, is_strict_pq) = build_cli_http_client_for_url(clean_origin)?;
     let mut diffs: Vec<WebAuditDiffItem> = Vec::new();
-    let attested_keys: BTreeSet<&String> = attested_assets.keys().collect();
-    let live_keys: BTreeSet<&String> = live_manifest.assets.keys().collect();
 
-    for missing in attested_keys.difference(&live_keys) {
-        diffs.push(WebAuditDiffItem {
-            path: scrub(missing),
-            reason: "missing from live web-assets-manifest.json".to_string(),
-        });
-    }
-    for extra in live_keys.difference(&attested_keys) {
-        diffs.push(WebAuditDiffItem {
-            path: scrub(extra),
-            reason: "unattested extra entry in live web-assets-manifest.json".to_string(),
-        });
-    }
+    match surface {
+        AuditSurfaceArg::Vault | AuditSurfaceArg::Auto => {
+            let live_manifest_url = format!("{clean_origin}/web-assets-manifest.json");
+            let (_, _, _, live_manifest_bytes) = fetch_no_cache_bounded(
+                &client,
+                is_strict_pq,
+                &live_manifest_url,
+                MAX_WEB_ASSETS_MANIFEST_JSON_BYTES as u64,
+            )?;
 
-    for (rel_path, expected) in attested_assets {
-        if let Some(live_entry) = live_manifest.assets.get(rel_path) {
-            if live_entry != expected {
-                diffs.push(WebAuditDiffItem {
-                    path: scrub(rel_path),
-                    reason: format!(
-                        "manifest entry mismatch: expected size={} sha256={} blake3={}, live size={} sha256={} blake3={}",
-                        expected.size,
-                        expected.sha256,
-                        expected.blake3,
-                        live_entry.size,
-                        scrub(&live_entry.sha256),
-                        scrub(&live_entry.blake3),
-                    ),
-                });
+            let live_manifest: WebAssetsManifestFile = serde_json::from_slice(&live_manifest_bytes)
+                .map_err(|e| {
+                    S3nomiError::update_archive_tampered(format!(
+                        "Malformed live web-assets-manifest.json from {}: {e}",
+                        scrub(clean_origin)
+                    ))
+                })?;
+            if live_manifest.schema != WEB_ASSETS_SCHEMA_V1 {
+                return Err(S3nomiError::update_archive_tampered(format!(
+                    "Unexpected live web-assets-manifest.json schema '{}'",
+                    scrub(&live_manifest.schema)
+                )));
+            }
+
+            for (rel_path, expected) in &expected_assets {
+                match live_manifest.assets.get(*rel_path) {
+                    None => diffs.push(WebAuditDiffItem {
+                        path: scrub(rel_path),
+                        reason: "missing from live web-assets-manifest.json".to_string(),
+                    }),
+                    Some(live_entry) if live_entry != *expected => {
+                        diffs.push(WebAuditDiffItem {
+                            path: scrub(rel_path),
+                            reason: format!(
+                                "manifest entry mismatch: expected size={} sha256={} blake3={} surface={:?}, live size={} sha256={} blake3={} surface={:?}",
+                                expected.size,
+                                expected.sha256,
+                                expected.blake3,
+                                expected.surface,
+                                live_entry.size,
+                                scrub(&live_entry.sha256),
+                                scrub(&live_entry.blake3),
+                                live_entry.surface,
+                            ),
+                        });
+                    }
+                    Some(_) => {}
+                }
+            }
+
+            for (live_key, live_entry) in &live_manifest.assets {
+                match attested_assets.get(live_key) {
+                    None => diffs.push(WebAuditDiffItem {
+                        path: scrub(live_key),
+                        reason: "unattested extra entry in live web-assets-manifest.json"
+                            .to_string(),
+                    }),
+                    Some(attested_entry)
+                        if !expected_assets.contains_key(live_key)
+                            && live_entry != attested_entry =>
+                    {
+                        diffs.push(WebAuditDiffItem {
+                            path: scrub(live_key),
+                            reason: format!(
+                                "non-vault manifest entry mismatch: expected size={} sha256={} blake3={}, live size={} sha256={} blake3={}",
+                                attested_entry.size,
+                                attested_entry.sha256,
+                                attested_entry.blake3,
+                                live_entry.size,
+                                scrub(&live_entry.sha256),
+                                scrub(&live_entry.blake3),
+                            ),
+                        });
+                    }
+                    Some(_) => {}
+                }
+            }
+
+            for probe_path in ["/s/sh_probe", "/share.html", "/share.js"] {
+                let probe_url = format!("{clean_origin}{probe_path}");
+                if let Err(reason) = fetch_expect_404(&client, is_strict_pq, &probe_url) {
+                    diffs.push(WebAuditDiffItem {
+                        path: probe_path.to_string(),
+                        reason,
+                    });
+                }
             }
         }
+        AuditSurfaceArg::Share => {
+            // Share-drop origins never serve `/web-assets-manifest.json` or `/index.html` (`43.4`).
+            for probe_path in ["/index.html", "/web-assets-manifest.json"] {
+                let probe_url = format!("{clean_origin}{probe_path}");
+                if let Err(reason) = fetch_expect_404(&client, is_strict_pq, &probe_url) {
+                    diffs.push(WebAuditDiffItem {
+                        path: probe_path.to_string(),
+                        reason,
+                    });
+                }
+            }
+        }
+    }
 
+    for (rel_path, expected) in &expected_assets {
         let asset_url = format!("{clean_origin}/{}", rel_path.trim_start_matches('/'));
         match fetch_no_cache_bounded(
             &client,
@@ -857,12 +998,13 @@ where
 
     Ok(AuditWebOutput {
         web_origin: scrub(clean_origin),
+        surface: surface_label.to_string(),
         manifest_source: scrub(manifest_source),
         manifest_version: scrub(&verified.manifest.version),
         manifest_monotonic_seq: verified.manifest.monotonic_seq,
         manifest_blake3_hex: verified.manifest_blake3_hex,
         witness_disposition: witness_label(witness_disposition).to_string(),
-        verified_asset_count: attested_assets.len(),
+        verified_asset_count: expected_assets.len(),
         passed: diffs.is_empty(),
         diffs,
     })
@@ -872,6 +1014,7 @@ pub fn cmd_audit_web(
     args: &GlobalArgs,
     web_origin: Option<&str>,
     manifest: Option<&str>,
+    surface: AuditSurfaceArg,
     require_p2p_witness: bool,
     skip_p2p_witness: bool,
     state: &CliStateStore,
@@ -897,6 +1040,7 @@ pub fn cmd_audit_web(
     let out = audit_web_with_root(
         origin,
         manifest_source,
+        surface,
         &root,
         persisted_seq,
         now_unix,
@@ -922,8 +1066,9 @@ pub fn cmd_audit_web(
         print_json(&out).map_err(S3nomiError::internal)?;
     } else if out.passed {
         println!(
-            "AUDIT-WEB PASS: {} ({} assets verified against signed manifest v{} seq={}, witness={})",
+            "AUDIT-WEB PASS: {} [surface={}] ({} assets verified against signed manifest v{} seq={}, witness={})",
             out.web_origin,
+            out.surface,
             out.verified_asset_count,
             out.manifest_version,
             out.manifest_monotonic_seq,
@@ -931,8 +1076,9 @@ pub fn cmd_audit_web(
         );
     } else {
         eprintln!(
-            "AUDIT-WEB FAIL: {} ({} discrepancy/ies detected):",
+            "AUDIT-WEB FAIL: {} [surface={}] ({} discrepancy/ies detected):",
             out.web_origin,
+            out.surface,
             out.diffs.len()
         );
         for d in &out.diffs {
@@ -942,8 +1088,9 @@ pub fn cmd_audit_web(
 
     if !out.passed {
         return Err(S3nomiError::update_archive_tampered(format!(
-            "audit-web failed for {} with {} mismatch(es)",
+            "audit-web failed for {} [surface={}] with {} mismatch(es)",
             out.web_origin,
+            out.surface,
             out.diffs.len()
         )));
     }
@@ -1073,6 +1220,14 @@ fn load_signing_keys(
     root.validate().map_err(|e| {
         S3nomiError::update_signature_invalid(format!("Invalid signing public keys: {e}"))
     })?;
+    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..]).map_err(|_| {
+        S3nomiError::update_signature_invalid("Invalid Ed25519 signing seed")
+    })?;
+    if ed_pair.public_key().as_ref() != ed_pk {
+        return Err(S3nomiError::update_signature_invalid(
+            "Signing key JSON ed25519_seed_hex does not match ed25519_pubkey_hex",
+        ));
+    }
     Ok(ReleaseSigningKeyBundle {
         ed_seed,
         ml_sk,
@@ -1157,10 +1312,48 @@ fn parse_target_spec(spec: &str) -> Result<(String, ReleaseTargetEntry, PathBuf)
     ))
 }
 
+fn format_rust_byte_array(bytes: &[u8], indent: &str) -> String {
+    let mut out = String::new();
+    for chunk in bytes.chunks(16) {
+        out.push_str(indent);
+        for (idx, b) in chunk.iter().enumerate() {
+            if idx > 0 {
+                out.push(' ');
+            }
+            out.push_str(&format!("0x{b:02x},"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn format_rust_release_root_pubkey(root: &ReleaseRootPubkey) -> String {
+    format!(
+        "pub const RELEASE_ROOT_PUBKEY: ReleaseRootPubkey = ReleaseRootPubkey {{\n    ed25519_pubkey: [\n{}    ],\n    ml_dsa_65_pubkey: [\n{}    ],\n}};",
+        format_rust_byte_array(&root.ed25519_pubkey, "        "),
+        format_rust_byte_array(&root.ml_dsa_65_pubkey, "        "),
+    )
+}
+
+fn verify_embedded_root_matches(root: &ReleaseRootPubkey) -> Result<(), S3nomiError> {
+    let ed_matches = root.ed25519_pubkey == RELEASE_ROOT_PUBKEY.ed25519_pubkey;
+    let ml_matches = root.ml_dsa_65_pubkey == RELEASE_ROOT_PUBKEY.ml_dsa_65_pubkey;
+    if ed_matches && ml_matches {
+        return Ok(());
+    }
+    Err(S3nomiError::update_signature_invalid(format!(
+        "Signing key root pubkey does NOT match compiled s3nomi_loader_verify::RELEASE_ROOT_PUBKEY (ed25519_match={ed_matches}, ml_dsa_65_match={ml_matches}; key composite={}, embedded composite={})",
+        root.composite_blake3_hex(),
+        RELEASE_ROOT_PUBKEY.composite_blake3_hex(),
+    )))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_sign_release(
     args: &GlobalArgs,
     keygen: Option<&Path>,
+    verify_embedded_root: bool,
+    print_rust_pubkey: bool,
     version: Option<&str>,
     monotonic_seq: Option<u64>,
     min_allowed_seq: Option<u64>,
@@ -1170,7 +1363,7 @@ pub fn cmd_sign_release(
     artifacts_dir: Option<&Path>,
     targets_specs: &[String],
     web_assets_manifest: Option<&Path>,
-    shared_lib: Option<&Path>,
+    shared_libs: &[PathBuf],
     signing_key_file: Option<&Path>,
     signing_key_stdin: bool,
     out_dir: &Path,
@@ -1200,6 +1393,47 @@ pub fn cmd_sign_release(
         return Ok(());
     }
 
+    let ReleaseSigningKeyBundle {
+        ed_seed,
+        ml_sk,
+        root,
+    } = load_signing_keys(signing_key_file, signing_key_stdin)?;
+
+    if verify_embedded_root {
+        verify_embedded_root_matches(&root)?;
+    }
+
+    let wants_sign = version.is_some() || monotonic_seq.is_some();
+    if (verify_embedded_root || print_rust_pubkey) && !wants_sign {
+        let rust_literal = print_rust_pubkey.then(|| format_rust_release_root_pubkey(&root));
+        if args.json {
+            let out = VerifyEmbeddedRootOutput {
+                embedded_root_matches: verify_embedded_root
+                    || (root.ed25519_pubkey == RELEASE_ROOT_PUBKEY.ed25519_pubkey
+                        && root.ml_dsa_65_pubkey == RELEASE_ROOT_PUBKEY.ml_dsa_65_pubkey),
+                ed25519_pubkey_hex: root.ed25519_pubkey_hex(),
+                ml_dsa_65_pubkey_blake3_hex: root.ml_dsa_65_pubkey_blake3_hex(),
+                composite_blake3_hex: root.composite_blake3_hex(),
+                autonomi_pointer_address_hex: root.autonomi_pointer_address_hex(),
+                binary_fingerprint: three_word_fingerprint(&root.composite_blake3_bytes()),
+                rust_pubkey_literal: rust_literal,
+            };
+            print_json(&out).map_err(S3nomiError::internal)?;
+        } else {
+            if verify_embedded_root {
+                println!(
+                    "EMBEDDED ROOT OK: signing key matches compiled s3nomi_loader_verify::RELEASE_ROOT_PUBKEY (composite={}, fingerprint={})",
+                    root.composite_blake3_hex(),
+                    three_word_fingerprint(&root.composite_blake3_bytes())
+                );
+            }
+            if let Some(literal) = rust_literal {
+                println!("{literal}");
+            }
+        }
+        return Ok(());
+    }
+
     let version_str = version
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1212,12 +1446,6 @@ pub fn cmd_sign_release(
     let eff_issued = issued_at.unwrap_or(now_unix);
     let eff_expires = expires_at
         .unwrap_or_else(|| eff_issued.saturating_add(expires_in_days.unwrap_or(60) * 86_400));
-
-    let ReleaseSigningKeyBundle {
-        ed_seed,
-        ml_sk,
-        root,
-    } = load_signing_keys(signing_key_file, signing_key_stdin)?;
 
     let mut targets: BTreeMap<String, ReleaseTargetEntry> = BTreeMap::new();
     if let Some(dir) = artifacts_dir {
@@ -1323,22 +1551,36 @@ pub fn cmd_sign_release(
         }
     }
 
-    let shared_lib_sig_path = if let Some(so_path) = shared_lib {
-        let (so_size, so_sha, so_b3) = hash_verified_file(so_path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
-        let detached = sign_detached_library_digest(so_size, &so_b3, &ed_seed, &ml_sk)
+    let mut shared_lib_sig_paths: Vec<String> = Vec::new();
+    let mut seen_shared_lib_names: BTreeSet<String> = BTreeSet::new();
+    for lib_path in shared_libs {
+        let lib_name = lib_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                S3nomiError::filesystem_security(format!(
+                    "Invalid --shared-lib filename '{}'",
+                    scrub(&lib_path.display().to_string())
+                ))
+            })?;
+        if !seen_shared_lib_names.insert(lib_name.to_string()) {
+            return Err(S3nomiError::update_signature_invalid(format!(
+                "Duplicate --shared-lib filename '{lib_name}'"
+            )));
+        }
+        let (lib_size, lib_sha, lib_b3) =
+            hash_verified_file(lib_path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
+        let detached = sign_detached_library_digest(lib_size, &lib_b3, &ed_seed, &ml_sk)
             .map_err(|e| S3nomiError::update_signature_invalid(e.to_string()))?;
         let sig_json = serde_json::to_vec_pretty(&detached).map_err(|e| {
             S3nomiError::internal(format!("Failed serializing detached lib sig: {e}"))
         })?;
-        let sig_path = verified_out_dir.join("librust_lib_s3nomi_app.so.sig");
+        let sig_path = verified_out_dir.join(format!("{lib_name}.sig"));
         write_atomic_file_with_mode(&verified_out_dir, &sig_path, &sig_json, 0o644)?;
-        if let Some(so_name) = so_path.file_name().and_then(|s| s.to_str()) {
-            sums_lines.push(format!("{so_sha}  {so_name}"));
-        }
-        Some(sig_path.display().to_string())
-    } else {
-        None
-    };
+        sums_lines.push(format!("{lib_sha}  {lib_name}"));
+        shared_lib_sig_paths.push(scrub(&sig_path.display().to_string()));
+    }
 
     sums_lines.sort();
     let sums_body = format!("{}\n", sums_lines.join("\n"));
@@ -1357,7 +1599,8 @@ pub fn cmd_sign_release(
         latest_path: scrub(&latest_path.display().to_string()),
         sha256sums_path: scrub(&sha256sums_path.display().to_string()),
         witness_path: scrub(&witness_path.display().to_string()),
-        shared_lib_sig_path: shared_lib_sig_path.as_deref().map(scrub),
+        shared_lib_sig_path: shared_lib_sig_paths.first().cloned(),
+        shared_lib_sig_paths,
         manifest_blake3_hex: hex::encode(manifest_b3),
         target_count: signed.targets.len(),
         web_asset_count,
@@ -1378,8 +1621,8 @@ pub fn cmd_sign_release(
         println!("  latest:   {}", out.latest_path);
         println!("  sums:     {}", out.sha256sums_path);
         println!("  witness:  {}", out.witness_path);
-        if let Some(ref sp) = out.shared_lib_sig_path {
-            println!("  so.sig:   {sp}");
+        for sp in &out.shared_lib_sig_paths {
+            println!("  lib.sig:  {sp}");
         }
     }
     Ok(())

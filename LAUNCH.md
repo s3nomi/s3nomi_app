@@ -27,10 +27,18 @@ Confirm:
 ```bash
 ./tool/build_web_wasm.sh
 ./tool/build_oob_wasm.sh
-flutter build web --release
+flutter build web --release --no-web-resources-cdn
+cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js
+grep -Fq '"useLocalCanvasKit":true' build/web/flutter_bootstrap.js
+grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
+./tool/dev.sh web-manifest --dir build/web
+./tool/dev.sh web-manifest --dir build/web --check
 ```
+- **Offline Fonts & Zero CDN Requests:** Bundled `OFL-1.1` Noto Sans fonts live in `assets/fonts/` (`NotoSans`, `NotoSansArabic`, `NotoSansDevanagari`, `NotoSansMono`); `--no-web-resources-cdn` disables Flutter's CanvasKit/font CDN downloads.
+- **Custom COI Service Worker:** Flutter `>=3.47.0` deprecated `--pwa-strategy` and no longer auto-generates `flutter_service_worker.js`. The `cmp -s` assertion guarantees `build/web/flutter_service_worker.js` is the exact custom COI + share-bypass worker from `web/flutter_service_worker.js` (if using an older Flutter version that still generates a service worker, pass `--pwa-strategy=none`).
 - Stage `build/web/` onto `/var/www/s3nomi_app` behind Caddy (`deploy/caddy/Caddyfile`) or Nginx (`deploy/nginx/s3nomi.conf`).
 - Verify `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` are served on `https://app.s3nomi.net` (`window.crossOriginIsolated === true` on first load) and `Cache-Control: no-cache, must-revalidate` is active on `index.html`, `mini-coi.js`, `flutter_service_worker.js`, `/pkg/*`, and `/pkg-oob/*`.
+- Run `./tool/dev.sh verify-web-pkg` after any `web/` change to ensure `web/web-assets-manifest.json` stays fresh before committing.
 
 ### 2.2 Linux Desktop (`x86_64`)
 ```bash

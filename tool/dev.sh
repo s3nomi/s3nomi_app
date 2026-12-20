@@ -590,6 +590,80 @@ def verify_oob_web_pkg(repo_root: Path) -> dict:
 
 WEB_ASSETS_MANIFEST_SCHEMA = "s3nomi-web-assets-v1"
 WEB_ASSETS_MANIFEST_NAME = "web-assets-manifest.json"
+EXCLUDED_WEB_MANIFEST_PATHS = frozenset({"pkg/package.json", "pkg-oob/package.json"})
+FORBIDDEN_WEB_CDN_SUBSTRINGS = (b"gstatic.com", b"googleapis.com")
+FLUTTER_SDK_BUILD_CDN_FILES = frozenset({
+    "flutter.js",
+    "flutter.js.map",
+    "flutter_bootstrap.js",
+    "main.dart.js",
+})
+ALLOWED_FLUTTER_SDK_CDN_PATTERNS = (
+    re.compile(r'https://www\.gstatic\.com/flutter-canvaskit'),
+    re.compile(r'https://fonts\.gstatic\.com/s/'),
+)
+
+
+def classify_web_asset_surface(rel: str) -> str:
+    if rel in ("share.html", "share.js"):
+        return "share"
+    if rel == "favicon.png" or rel.startswith("pkg-oob/") or rel.startswith("icons/"):
+        return "shared"
+    return "vault"
+
+
+def assert_no_external_font_cdn_refs(web_dir: Path) -> None:
+    if not web_dir.is_dir():
+        return
+    is_build_web = web_dir.name == "web" and web_dir.parent.name == "build"
+    hits: list[str] = []
+    for child in sorted(web_dir.rglob("*")):
+        if child.is_symlink() or not child.is_file():
+            continue
+        rel_parts = child.relative_to(web_dir).parts
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        rel = child.relative_to(web_dir).as_posix()
+        if rel == WEB_ASSETS_MANIFEST_NAME or rel in EXCLUDED_WEB_MANIFEST_PATHS:
+            continue
+        raw_bytes = child.read_bytes()
+        raw_lower = raw_bytes.lower()
+        if is_build_web and rel in FLUTTER_SDK_BUILD_CDN_FILES:
+            # Strip only Flutter's own unreachable SDK fallback literals (guarded by
+            # `useLocalCanvasKit: true` and `fontFallbackBaseUrl: "assets/fonts/fallback/"`).
+            cleaned = raw_bytes.decode("latin-1")
+            for pat in ALLOWED_FLUTTER_SDK_CDN_PATTERNS:
+                cleaned = pat.sub("", cleaned)
+            raw_lower = cleaned.lower().encode("latin-1")
+        for needle in FORBIDDEN_WEB_CDN_SUBSTRINGS:
+            if needle in raw_lower:
+                hits.append(f"{rel} ({needle.decode('ascii')})")
+    if hits:
+        raise RuntimeError(
+            f"Forbidden external CDN/font reference(s) found in {web_dir}: {', '.join(hits)}"
+        )
+    if is_build_web:
+        bootstrap_path = web_dir / "flutter_bootstrap.js"
+        if bootstrap_path.is_file():
+            bs_text = bootstrap_path.read_text(encoding="utf-8", errors="replace")
+            if '"useLocalCanvasKit":true' not in bs_text:
+                raise RuntimeError(
+                    f"{bootstrap_path} is missing \"useLocalCanvasKit\":true "
+                    "(build with `--no-web-resources-cdn`)."
+                )
+            if "fontFallbackBaseUrl" not in bs_text:
+                raise RuntimeError(
+                    f"{bootstrap_path} is missing fontFallbackBaseUrl override "
+                    "(required to prevent runtime fonts.gstatic.com requests)."
+                )
+        font_manifest_path = web_dir / "assets/FontManifest.json"
+        if font_manifest_path.is_file():
+            fm_text = font_manifest_path.read_text(encoding="utf-8")
+            for fam in ("NotoSans", "NotoSansArabic", "NotoSansDevanagari", "NotoSansMono"):
+                if f'"family":"{fam}"' not in fm_text:
+                    raise RuntimeError(
+                        f"{font_manifest_path} is missing bundled offline font family '{fam}'."
+                    )
 
 BLAKE3_IV = (
     0x6A09E667,
@@ -724,7 +798,7 @@ def build_web_assets_manifest(web_dir: Path) -> tuple[dict, str]:
         if any(part.startswith(".") for part in rel_parts):
             continue
         rel = child.relative_to(web_dir).as_posix()
-        if rel == WEB_ASSETS_MANIFEST_NAME:
+        if rel == WEB_ASSETS_MANIFEST_NAME or rel in EXCLUDED_WEB_MANIFEST_PATHS:
             continue
         collected.append((rel, child))
 
@@ -736,6 +810,7 @@ def build_web_assets_manifest(web_dir: Path) -> tuple[dict, str]:
             "size": len(raw),
             "sha256": hashlib.sha256(raw).hexdigest(),
             "blake3": blake3_hex(raw),
+            "surface": classify_web_asset_surface(rel),
         }
 
     manifest = {
@@ -746,7 +821,32 @@ def build_web_assets_manifest(web_dir: Path) -> tuple[dict, str]:
     return manifest, rendered
 
 
-def verify_or_write_web_assets_manifest(web_dir: Path, check_only: bool = False) -> dict:
+def assert_custom_service_worker_intact(repo_root: Path, web_dir: Path) -> None:
+    src_sw = repo_root / "web/flutter_service_worker.js"
+    dst_sw = web_dir / "flutter_service_worker.js"
+    if not src_sw.is_file() or src_sw.resolve() == dst_sw.resolve():
+        return
+    if not dst_sw.is_file():
+        raise RuntimeError(
+            f"Missing custom COI service worker {dst_sw} (expected copy of {src_sw})."
+        )
+    if src_sw.read_bytes() != dst_sw.read_bytes():
+        raise RuntimeError(
+            f"Service worker mismatch: {dst_sw} does not match {src_sw} "
+            "(Flutter's service-worker generator must not overwrite the custom COI worker; "
+            "pass `--pwa-strategy=none` if using an older Flutter SDK)."
+        )
+
+
+def verify_or_write_web_assets_manifest(
+    web_dir: Path,
+    check_only: bool = False,
+    repo_root: Path | None = None,
+) -> dict:
+    assert_no_external_font_cdn_refs(web_dir)
+    if web_dir.name == "web" and web_dir.parent.name == "build":
+        effective_root = repo_root if repo_root is not None else web_dir.parent.parent
+        assert_custom_service_worker_intact(effective_root, web_dir)
     manifest, rendered = build_web_assets_manifest(web_dir)
     manifest_path = web_dir / WEB_ASSETS_MANIFEST_NAME
     if check_only:
@@ -2542,22 +2642,73 @@ def run_self_tests(repo_root: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         wdir = Path(tmp) / "web"
         (wdir / "pkg").mkdir(parents=True)
+        (wdir / "pkg-oob").mkdir(parents=True)
+        (wdir / "icons").mkdir(parents=True)
         (wdir / "index.html").write_text("<html></html>\n", encoding="utf-8")
         (wdir / "coi_bootstrap.js").write_text("// boot\n", encoding="utf-8")
+        (wdir / "share.html").write_text("<html>share</html>\n", encoding="utf-8")
+        (wdir / "share.js").write_text("// share\n", encoding="utf-8")
+        (wdir / "favicon.png").write_bytes(b"\x89PNG")
+        (wdir / "icons/Icon-192.png").write_bytes(b"\x89PNG")
+        (wdir / "pkg/package.json").write_text("{}\n", encoding="utf-8")
         (wdir / "pkg/rust_lib_s3nomi_app_bg.wasm").write_bytes(bytes(i % 251 for i in range(2048)))
         (wdir / "pkg/.gitignore").write_text("*\n", encoding="utf-8")
+        (wdir / "pkg-oob/package.json").write_text("{}\n", encoding="utf-8")
+        (wdir / "pkg-oob/s3nomi_oob_wasm.js").write_text("// oob\n", encoding="utf-8")
         (wdir / ".DS_Store").write_bytes(b"junk")
 
         m1 = verify_or_write_web_assets_manifest(wdir, check_only=False)
         assert m1["schema"] == WEB_ASSETS_MANIFEST_SCHEMA
         assert list(m1["assets"].keys()) == [
             "coi_bootstrap.js",
+            "favicon.png",
+            "icons/Icon-192.png",
             "index.html",
+            "pkg-oob/s3nomi_oob_wasm.js",
             "pkg/rust_lib_s3nomi_app_bg.wasm",
+            "share.html",
+            "share.js",
         ]
+        assert m1["assets"]["index.html"]["surface"] == "vault"
+        assert m1["assets"]["coi_bootstrap.js"]["surface"] == "vault"
+        assert m1["assets"]["pkg/rust_lib_s3nomi_app_bg.wasm"]["surface"] == "vault"
+        assert m1["assets"]["share.html"]["surface"] == "share"
+        assert m1["assets"]["share.js"]["surface"] == "share"
+        assert m1["assets"]["favicon.png"]["surface"] == "shared"
+        assert m1["assets"]["icons/Icon-192.png"]["surface"] == "shared"
+        assert m1["assets"]["pkg-oob/s3nomi_oob_wasm.js"]["surface"] == "shared"
         assert m1["assets"]["pkg/rust_lib_s3nomi_app_bg.wasm"]["blake3"] == blake3_vectors[2048]
         assert m1["assets"]["pkg/rust_lib_s3nomi_app_bg.wasm"]["size"] == 2048
         verify_or_write_web_assets_manifest(wdir, check_only=True)
+
+        # Forbidden external CDN font reference fails closed.
+        (wdir / "bad.js").write_text("fetch('https://fonts.gstatic.com/s/roboto.woff2')", encoding="utf-8")
+        try:
+            verify_or_write_web_assets_manifest(wdir, check_only=True)
+            raise AssertionError("Expected RuntimeError on gstatic.com reference")
+        except RuntimeError as exc:
+            assert "gstatic.com" in str(exc)
+        (wdir / "bad.js").unlink()
+
+        # Overwritten or missing build/web/flutter_service_worker.js fails closed against web/flutter_service_worker.js.
+        build_wdir = Path(tmp) / "build/web"
+        build_wdir.mkdir(parents=True)
+        (wdir / "flutter_service_worker.js").write_text("// custom COI worker\n", encoding="utf-8")
+        (build_wdir / "index.html").write_text("<html></html>\n", encoding="utf-8")
+        try:
+            verify_or_write_web_assets_manifest(build_wdir, check_only=False, repo_root=Path(tmp))
+            raise AssertionError("Expected RuntimeError on missing flutter_service_worker.js")
+        except RuntimeError as exc:
+            assert "Missing custom COI service worker" in str(exc)
+        (build_wdir / "flutter_service_worker.js").write_text("// generated overwrite\n", encoding="utf-8")
+        try:
+            verify_or_write_web_assets_manifest(build_wdir, check_only=False, repo_root=Path(tmp))
+            raise AssertionError("Expected RuntimeError on overwritten flutter_service_worker.js")
+        except RuntimeError as exc:
+            assert "Service worker mismatch" in str(exc)
+        (build_wdir / "flutter_service_worker.js").write_text("// custom COI worker\n", encoding="utf-8")
+        verify_or_write_web_assets_manifest(build_wdir, check_only=False, repo_root=Path(tmp))
+        (wdir / "flutter_service_worker.js").unlink()
 
         raw_m1 = (wdir / WEB_ASSETS_MANIFEST_NAME).read_text(encoding="utf-8")
         m2 = verify_or_write_web_assets_manifest(wdir, check_only=False)
@@ -2872,7 +3023,10 @@ try:
     elif mode == "web-manifest":
         target_dir = Path(sys.argv[2])
         check_only = len(sys.argv) > 3 and sys.argv[3] == "1"
-        manifest = verify_or_write_web_assets_manifest(target_dir, check_only=check_only)
+        explicit_repo = Path(sys.argv[4]) if len(sys.argv) > 4 else None
+        manifest = verify_or_write_web_assets_manifest(
+            target_dir, check_only=check_only, repo_root=explicit_repo
+        )
         verb = "Verified" if check_only else "Generated"
         print(
             f"{verb} {target_dir / WEB_ASSETS_MANIFEST_NAME} "
@@ -2997,8 +3151,9 @@ Fast Inner-Loop & Cone-Scoped Subcommands:
 
   web-manifest [--dir <dir>] [--check]
       Generates (or verifies with `--check`) deterministic `web-assets-manifest.json`
-      (`schema: "s3nomi-web-assets-v1"`, sorted POSIX paths -> `{ size, sha256, blake3 }`)
-      for `<dir>` (default: `web`).
+      (`schema: "s3nomi-web-assets-v1"`, sorted POSIX paths -> `{ size, sha256, blake3, surface }`,
+      excluding `pkg/package.json` and `pkg-oob/package.json`, and asserting zero
+      `gstatic.com` / `googleapis.com` references) for `<dir>` (default: `web`).
 
 Codegen, WASM & Full Pre-PR Gate Subcommands:
   codegen [--check] [--git-clean]
@@ -3080,7 +3235,7 @@ cmd_web_manifest() {
   if [[ "${target_dir}" != /* ]]; then
     target_dir="${REPO_ROOT}/${target_dir}"
   fi
-  run_py_helper "web-manifest" "${target_dir}" "${check_only}"
+  run_py_helper "web-manifest" "${target_dir}" "${check_only}" "${REPO_ROOT}"
 }
 
 cmd_quick() {

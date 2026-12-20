@@ -105,6 +105,7 @@ fn build_sample_unsigned_manifest(
             sha256: hex::encode(Sha256::digest(b"<html>s3nomi</html>")),
             blake3: hex::encode(blake3::hash(b"<html>s3nomi</html>").as_bytes()),
             size: 19,
+            surface: Some(WebAssetSurface::Vault),
         },
     );
     UnsignedReleaseManifestV1 {

@@ -455,10 +455,11 @@ jobs:
             exit 1
           fi
 
-      - name: Verify Web COI Service Worker, manifest & WASM cap on Web release
+      - name: Verify Web COI Service Worker, manifest, offline fonts & WASM cap on Web release
         if: matrix.target == 'web'
         run: |
           test -f build/web/flutter_service_worker.js
+          cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js
           test -f build/web/mini-coi.js
           test -f build/web/coi_bootstrap.js
           test -f build/web/pkg/rust_lib_s3nomi_app_bg.wasm
@@ -466,6 +467,14 @@ jobs:
           grep -Eq "maximum:[[:space:]]*4096[^0-9]" build/web/pkg/rust_lib_s3nomi_app.js
           cmp -s web/pkg/rust_lib_s3nomi_app_bg.wasm build/web/pkg/rust_lib_s3nomi_app_bg.wasm
           cmp -s web/pkg-oob/s3nomi_oob_wasm_bg.wasm build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
+          grep -Fq '"useLocalCanvasKit":true' build/web/flutter_bootstrap.js
+          grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
+          if grep -rIlE "gstatic\.com|googleapis\.com" build/web/ \
+            --exclude=flutter.js --exclude=flutter.js.map \
+            --exclude=flutter_bootstrap.js --exclude=main.dart.js; then
+            echo "ERROR: Forbidden external font/CDN URL found in build/web/" >&2
+            exit 1
+          fi
           ./tool/dev.sh web-manifest --dir build/web
           ./tool/dev.sh web-manifest --dir build/web --check
 

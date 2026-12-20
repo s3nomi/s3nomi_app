@@ -1,6 +1,6 @@
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use rust_lib_s3nomi_app::updater::{current_platform_target_key, ReleaseAssetDigest};
+use rust_lib_s3nomi_app::updater::{current_platform_target_key, ReleaseAssetDigest, WebAssetSurface};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -335,6 +335,8 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
 
     let so_path = out_dir.join("librust_lib_s3nomi_app.so");
     std::fs::write(&so_path, b"ELF-dummy-shared-object-39.1").expect("write dummy so");
+    let dll_path = out_dir.join("rust_lib_s3nomi_app.dll");
+    std::fs::write(&dll_path, b"MZ-dummy-shared-library-43.4").expect("write dummy dll");
 
     let index_bytes = b"<!doctype html><html><title>S3nomi</title></html>".to_vec();
     let wasm_bytes = b"\x00asm\x01\x00\x00\x00verified-wasm-bytes".to_vec();
@@ -342,6 +344,7 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
         size: bytes.len() as u64,
         sha256: hex::encode(Sha256::digest(bytes)),
         blake3: hex::encode(blake3::hash(bytes).as_bytes()),
+        surface: Some(WebAssetSurface::Vault),
     };
     let web_manifest_file = tmp.path().join("web-assets-manifest.json");
     let web_manifest_json = serde_json::json!({
@@ -377,6 +380,8 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
             &web_manifest_file.display().to_string(),
             "--shared-lib",
             &so_path.display().to_string(),
+            "--shared-lib",
+            &dll_path.display().to_string(),
             "--signing-key-file",
             &key_file.display().to_string(),
             "--out-dir",
@@ -389,6 +394,61 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
         "sign-release failed: {}",
         String::from_utf8_lossy(&sign_out.stderr)
     );
+    assert!(
+        out_dir.join("librust_lib_s3nomi_app.so.sig").is_file(),
+        "expected librust_lib_s3nomi_app.so.sig"
+    );
+    assert!(
+        out_dir.join("rust_lib_s3nomi_app.dll.sig").is_file(),
+        "expected rust_lib_s3nomi_app.dll.sig"
+    );
+    let sums_text = std::fs::read_to_string(out_dir.join("SHA256SUMS")).expect("read SHA256SUMS");
+    assert!(sums_text.contains("  librust_lib_s3nomi_app.so"));
+    assert!(sums_text.contains("  rust_lib_s3nomi_app.dll"));
+
+    // `--verify-embedded-root` must reject a freshly generated keypair that doesn't match compiled RELEASE_ROOT_PUBKEY.
+    let verify_mismatch = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "sign-release",
+            "--verify-embedded-root",
+            "--signing-key-file",
+            &key_file.display().to_string(),
+        ])
+        .output()
+        .expect("run verify-embedded-root");
+    assert!(
+        !verify_mismatch.status.success(),
+        "sign-release --verify-embedded-root must reject mismatched signing key"
+    );
+    let mismatch_stderr = String::from_utf8_lossy(&verify_mismatch.stderr);
+    assert!(
+        mismatch_stderr.contains("RELEASE_ROOT_PUBKEY"),
+        "expected RELEASE_ROOT_PUBKEY mismatch error, got: {mismatch_stderr}"
+    );
+
+    // `--print-rust-pubkey` emits a copy-pasteable RELEASE_ROOT_PUBKEY literal.
+    let print_pk = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "sign-release",
+            "--print-rust-pubkey",
+            "--signing-key-file",
+            &key_file.display().to_string(),
+        ])
+        .output()
+        .expect("run print-rust-pubkey");
+    assert!(
+        print_pk.status.success(),
+        "print-rust-pubkey failed: {}",
+        String::from_utf8_lossy(&print_pk.stderr)
+    );
+    let print_stdout = String::from_utf8_lossy(&print_pk.stdout);
+    assert!(print_stdout.contains("pub const RELEASE_ROOT_PUBKEY: ReleaseRootPubkey ="));
+    assert!(print_stdout.contains("ed25519_pubkey:"));
+    assert!(print_stdout.contains("ml_dsa_65_pubkey:"));
 
     // Re-running `--keygen` against an existing key file must fail closed unless `--overwrite` is passed!
     let keygen_dup = Command::new(cli_bin())

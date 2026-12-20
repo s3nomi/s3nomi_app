@@ -26,6 +26,13 @@ pub enum PathModeArg {
     Cleartext,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditSurfaceArg {
+    Auto,
+    Vault,
+    Share,
+}
+
 #[derive(Args, Debug, Clone)]
 pub struct GlobalArgs {
     /// S3nomi gateway endpoint URL (env: S3NOMI_ENDPOINT)
@@ -249,13 +256,16 @@ pub enum Commands {
         overwrite: bool,
     },
 
-    /// Audit live web assets (app.s3nomi.net) against 2-of-2 signed release manifest and Autonomi P2P witness
+    /// Audit live web assets (app.s3nomi.net or s3nomi.link) against 2-of-2 signed release manifest and Autonomi P2P witness
     AuditWeb {
         /// Web origin to audit (default: https://app.s3nomi.net)
         web_origin: Option<String>,
-        /// Signed release-manifest.v1.json URL or local file path
-        #[arg(long, value_name = "URL_OR_PATH")]
+        /// Signed release-manifest.v1.json URL or local file path (default: https://releases.s3nomi.net/latest.json)
+        #[arg(long = "manifest", alias = "manifest-url", value_name = "URL_OR_PATH")]
         manifest: Option<String>,
+        /// Origin surface mode (auto: share for s3nomi.link / *.s3nomi.link, vault otherwise)
+        #[arg(long, value_enum, default_value_t = AuditSurfaceArg::Auto, value_name = "SURFACE")]
+        surface: AuditSurfaceArg,
         /// Fail if the Autonomi P2P ML-DSA-65 Pointer witness cannot be reached over QUIC UDP
         #[arg(long, conflicts_with = "skip_p2p_witness")]
         require_p2p_witness: bool,
@@ -264,11 +274,17 @@ pub enum Commands {
         skip_p2p_witness: bool,
     },
 
-    /// Offline 2-of-2 (Ed25519 + ML-DSA-65) keygen and release manifest/witness/so.sig signing
+    /// Offline 2-of-2 (Ed25519 + ML-DSA-65) keygen, root verification, and release manifest/witness/lib.sig signing
     SignRelease {
         /// Generate a fresh offline 2-of-2 Ed25519 + ML-DSA-65 keypair JSON (0600) and exit
         #[arg(long, value_name = "OUT_KEY_JSON")]
         keygen: Option<PathBuf>,
+        /// Verify signing key pubkey matches compiled s3nomi_loader_verify::RELEASE_ROOT_PUBKEY byte-for-byte
+        #[arg(long)]
+        verify_embedded_root: bool,
+        /// Print Rust RELEASE_ROOT_PUBKEY const literal for the signing key's public key
+        #[arg(long)]
+        print_rust_pubkey: bool,
         /// Release semantic version string
         #[arg(long, value_name = "VERSION")]
         version: Option<String>,
@@ -296,9 +312,9 @@ pub enum Commands {
         /// Path to web-assets-manifest.json (36.1) to embed into release-manifest.v1.json
         #[arg(long, value_name = "PATH")]
         web_assets_manifest: Option<PathBuf>,
-        /// Path to librust_lib_s3nomi_app.so to produce detached 2-of-2 .so.sig
-        #[arg(long, value_name = "SO_PATH")]
-        shared_lib: Option<PathBuf>,
+        /// Path to native shared library (e.g. librust_lib_s3nomi_app.so or rust_lib_s3nomi_app.dll) to emit <filename>.sig (repeatable)
+        #[arg(long = "shared-lib", value_name = "LIB_PATH")]
+        shared_libs: Vec<PathBuf>,
         /// Path to 2-of-2 signing key JSON produced by --keygen (opened with O_NOFOLLOW)
         #[arg(long, value_name = "PATH")]
         signing_key_file: Option<PathBuf>,

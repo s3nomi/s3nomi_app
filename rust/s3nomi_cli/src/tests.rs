@@ -15,7 +15,7 @@ use rust_lib_s3nomi_app::s3_client::{
 use rust_lib_s3nomi_app::s3_utils::privacy_proxy_read_global;
 use rust_lib_s3nomi_app::updater::{
     mint_autonomi_release_pointer_witness, sign_release_manifest_v1, ReleaseAssetDigest,
-    ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult,
+    ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult, WebAssetSurface,
     RELEASE_MANIFEST_SCHEMA_V1,
 };
 use rust_lib_s3nomi_app::utc_time::now_unix_millis;
@@ -931,6 +931,7 @@ fn test_in_process_audit_web_with_p2p_pointer_witness() {
         size: bytes.len() as u64,
         sha256: hex::encode(Sha256::digest(bytes)),
         blake3: hex::encode(blake3::hash(bytes).as_bytes()),
+        surface: Some(WebAssetSurface::Vault),
     };
 
     let (root2, ed_seed2, ml_sk2) = make_test_root_keys();
@@ -986,11 +987,18 @@ fn test_in_process_audit_web_with_p2p_pointer_witness() {
         "/index.html".to_string(),
         (200, "text/html".to_string(), index_bytes),
     );
+    for isolated in ["/s/sh_probe", "/share.html", "/share.js"] {
+        store.static_routes.insert(
+            isolated.to_string(),
+            (404, "text/plain".to_string(), b"Not Found".to_vec()),
+        );
+    }
     let srv = MockServer::start(store);
 
     let audit_p2p = audit_web_with_root(
         &srv.url(),
         &m2_path.display().to_string(),
+        crate::cli::AuditSurfaceArg::Vault,
         &root2,
         0,
         now_u,
@@ -1001,7 +1009,285 @@ fn test_in_process_audit_web_with_p2p_pointer_witness() {
     )
     .expect("audit with pointer");
     assert!(audit_p2p.passed);
+    assert_eq!(audit_p2p.surface, "vault");
     assert_eq!(audit_p2p.witness_disposition, "verified_p2p");
+}
+
+#[test]
+fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
+    let tmp = TempDirGuard::new("dual_surface_audit");
+    let index_bytes = b"<!doctype html><html><title>Vault</title></html>".to_vec();
+    let share_html = b"<!doctype html><html><title>Share</title></html>".to_vec();
+    let share_js = b"// share.js".to_vec();
+    let oob_wasm = b"\x00asm\x01\x00\x00\x00oob".to_vec();
+    let favicon_png = b"\x89PNG\r\n\x1a\nicon".to_vec();
+
+    let tagged = |bytes: &[u8], surface: WebAssetSurface| ReleaseAssetDigest {
+        size: bytes.len() as u64,
+        sha256: hex::encode(Sha256::digest(bytes)),
+        blake3: hex::encode(blake3::hash(bytes).as_bytes()),
+        surface: Some(surface),
+    };
+
+    let (root, ed_seed, ml_sk) = make_test_root_keys();
+    let now_u = (now_unix_millis().max(0) as u64) / 1_000;
+    let mut wa = BTreeMap::new();
+    wa.insert("index.html".to_string(), tagged(&index_bytes, WebAssetSurface::Vault));
+    wa.insert("share.html".to_string(), tagged(&share_html, WebAssetSurface::Share));
+    wa.insert("share.js".to_string(), tagged(&share_js, WebAssetSurface::Share));
+    wa.insert(
+        "pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+        tagged(&oob_wasm, WebAssetSurface::Shared),
+    );
+    wa.insert("favicon.png".to_string(), tagged(&favicon_png, WebAssetSurface::Shared));
+
+    let mut targets = BTreeMap::new();
+    targets.insert(
+        "linux-x86_64".to_string(),
+        ReleaseTargetEntry {
+            filename: "s3nomi.tar.gz".into(),
+            sha256: hex::encode(Sha256::digest(b"pkg")),
+            blake3: hex::encode(blake3::hash(b"pkg").as_bytes()),
+            size: 3,
+            inner_binary_rel_path: None,
+            inner_binary_blake3: None,
+        },
+    );
+    let unsigned = UnsignedReleaseManifestV1 {
+        schema: RELEASE_MANIFEST_SCHEMA_V1.to_string(),
+        version: "0.4.0".to_string(),
+        monotonic_seq: 12,
+        min_allowed_seq: 1,
+        issued_at_unix: now_u,
+        expires_at_unix: now_u + 86_400,
+        targets,
+        web_assets: Some(wa.clone()),
+    };
+    let (_signed, raw_manifest, _b3) =
+        sign_release_manifest_v1(unsigned, &ed_seed, &ml_sk).expect("sign");
+    let manifest_path = tmp.path().join("release-manifest.v1.json");
+    std::fs::write(&manifest_path, &raw_manifest).expect("write manifest");
+
+    // 1. Isolated Vault origin passes (shared `web-assets-manifest.json` OK; /share.html, /share.js, /s/sh_probe -> 404).
+    let full_manifest_json = serde_json::json!({
+        "schema": "s3nomi-web-assets-v1",
+        "assets": wa,
+    })
+    .to_string()
+    .into_bytes();
+    let mut vault_store = MockStore::default();
+    vault_store.static_routes.insert(
+        "/web-assets-manifest.json".to_string(),
+        (200, "application/json".to_string(), full_manifest_json),
+    );
+    vault_store
+        .static_routes
+        .insert("/index.html".to_string(), (200, "text/html".to_string(), index_bytes.clone()));
+    vault_store.static_routes.insert(
+        "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+        (200, "application/wasm".to_string(), oob_wasm.clone()),
+    );
+    vault_store
+        .static_routes
+        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png.clone()));
+    for isolated in ["/s/sh_probe", "/share.html", "/share.js"] {
+        vault_store.static_routes.insert(
+            isolated.to_string(),
+            (404, "text/plain".to_string(), b"Not Found".to_vec()),
+        );
+    }
+    let vault_srv = MockServer::start(vault_store);
+
+    let vault_ok = audit_web_with_root(
+        &vault_srv.url(),
+        &manifest_path.display().to_string(),
+        crate::cli::AuditSurfaceArg::Vault,
+        &root,
+        0,
+        now_u,
+        false,
+        false,
+        true,
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("vault audit");
+    assert!(vault_ok.passed, "expected vault pass, diffs={:?}", vault_ok.diffs);
+    assert_eq!(vault_ok.surface, "vault");
+    assert_eq!(vault_ok.verified_asset_count, 3);
+
+    // 2. Vault origin leaking /share.html (HTTP 200) MUST fail closed.
+    let mut leaky_vault_store = MockStore::default();
+    leaky_vault_store.static_routes.insert(
+        "/web-assets-manifest.json".to_string(),
+        (
+            200,
+            "application/json".to_string(),
+            serde_json::json!({ "schema": "s3nomi-web-assets-v1", "assets": wa })
+                .to_string()
+                .into_bytes(),
+        ),
+    );
+    leaky_vault_store
+        .static_routes
+        .insert("/index.html".to_string(), (200, "text/html".to_string(), index_bytes.clone()));
+    leaky_vault_store.static_routes.insert(
+        "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+        (200, "application/wasm".to_string(), oob_wasm.clone()),
+    );
+    leaky_vault_store
+        .static_routes
+        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png.clone()));
+    leaky_vault_store
+        .static_routes
+        .insert("/share.html".to_string(), (200, "text/html".to_string(), share_html.clone()));
+    for isolated in ["/s/sh_probe", "/share.js"] {
+        leaky_vault_store.static_routes.insert(
+            isolated.to_string(),
+            (404, "text/plain".to_string(), b"Not Found".to_vec()),
+        );
+    }
+    let leaky_vault_srv = MockServer::start(leaky_vault_store);
+
+    let vault_leaked = audit_web_with_root(
+        &leaky_vault_srv.url(),
+        &manifest_path.display().to_string(),
+        crate::cli::AuditSurfaceArg::Vault,
+        &root,
+        0,
+        now_u,
+        false,
+        false,
+        true,
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("leaky vault audit returns diffs");
+    assert!(!vault_leaked.passed);
+    assert!(
+        vault_leaked
+            .diffs
+            .iter()
+            .any(|d| d.path == "/share.html" && d.reason.contains("HTTP 404")),
+        "expected /share.html 404 violation, got {:?}",
+        vault_leaked.diffs
+    );
+
+    // 3. Isolated Share origin passes (share + shared verified; /index.html and /web-assets-manifest.json -> 404).
+    let mut share_store = MockStore::default();
+    share_store
+        .static_routes
+        .insert("/share.html".to_string(), (200, "text/html".to_string(), share_html.clone()));
+    share_store.static_routes.insert(
+        "/share.js".to_string(),
+        (200, "application/javascript".to_string(), share_js.clone()),
+    );
+    share_store.static_routes.insert(
+        "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+        (200, "application/wasm".to_string(), oob_wasm.clone()),
+    );
+    share_store
+        .static_routes
+        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png.clone()));
+    for isolated in ["/index.html", "/web-assets-manifest.json"] {
+        share_store.static_routes.insert(
+            isolated.to_string(),
+            (404, "text/plain".to_string(), b"Not Found".to_vec()),
+        );
+    }
+    let share_srv = MockServer::start(share_store);
+
+    let share_ok = audit_web_with_root(
+        &share_srv.url(),
+        &manifest_path.display().to_string(),
+        crate::cli::AuditSurfaceArg::Share,
+        &root,
+        0,
+        now_u,
+        false,
+        false,
+        true,
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("share audit");
+    assert!(share_ok.passed, "expected share pass, diffs={:?}", share_ok.diffs);
+    assert_eq!(share_ok.surface, "share");
+    assert_eq!(share_ok.verified_asset_count, 4);
+
+    // 4. Share origin leaking /index.html (HTTP 200) MUST fail closed.
+    let mut leaky_share_store = MockStore::default();
+    leaky_share_store
+        .static_routes
+        .insert("/share.html".to_string(), (200, "text/html".to_string(), share_html));
+    leaky_share_store
+        .static_routes
+        .insert("/share.js".to_string(), (200, "application/javascript".to_string(), share_js));
+    leaky_share_store.static_routes.insert(
+        "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+        (200, "application/wasm".to_string(), oob_wasm),
+    );
+    leaky_share_store
+        .static_routes
+        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png));
+    leaky_share_store
+        .static_routes
+        .insert("/index.html".to_string(), (200, "text/html".to_string(), index_bytes));
+    leaky_share_store.static_routes.insert(
+        "/web-assets-manifest.json".to_string(),
+        (404, "text/plain".to_string(), b"Not Found".to_vec()),
+    );
+    let leaky_share_srv = MockServer::start(leaky_share_store);
+
+    let share_leaked = audit_web_with_root(
+        &leaky_share_srv.url(),
+        &manifest_path.display().to_string(),
+        crate::cli::AuditSurfaceArg::Share,
+        &root,
+        0,
+        now_u,
+        false,
+        false,
+        true,
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("leaky share audit returns diffs");
+    assert!(!share_leaked.passed);
+    assert!(
+        share_leaked
+            .diffs
+            .iter()
+            .any(|d| d.path == "/index.html" && d.reason.contains("HTTP 404")),
+        "expected /index.html 404 violation, got {:?}",
+        share_leaked.diffs
+    );
+
+    // 5. Auto-surface resolution matches s3nomi.link / *.s3nomi.link strictly (no suffix-spoofing).
+    assert_eq!(
+        crate::release_cmds::resolve_audit_surface(
+            "https://app.s3nomi.net",
+            crate::cli::AuditSurfaceArg::Auto
+        ),
+        crate::cli::AuditSurfaceArg::Vault
+    );
+    assert_eq!(
+        crate::release_cmds::resolve_audit_surface(
+            "https://s3nomi.link",
+            crate::cli::AuditSurfaceArg::Auto
+        ),
+        crate::cli::AuditSurfaceArg::Share
+    );
+    assert_eq!(
+        crate::release_cmds::resolve_audit_surface(
+            "https://www.s3nomi.link",
+            crate::cli::AuditSurfaceArg::Auto
+        ),
+        crate::cli::AuditSurfaceArg::Share
+    );
+    assert_eq!(
+        crate::release_cmds::resolve_audit_surface(
+            "https://evil-s3nomi.link",
+            crate::cli::AuditSurfaceArg::Auto
+        ),
+        crate::cli::AuditSurfaceArg::Vault
+    );
 }
 
 #[test]
@@ -2950,6 +3236,7 @@ fn private_overwrite_enforces_strict_owner_permissions_and_rejects_unsafe_window
     }
 
     let empty_targets: Vec<String> = Vec::new();
+    let empty_libs: Vec<PathBuf> = Vec::new();
     let sign_args = GlobalArgs {
         json: true,
         ..test_global_args("https://s3.s3nomi.net", tmp.path())
@@ -2957,6 +3244,8 @@ fn private_overwrite_enforces_strict_owner_permissions_and_rejects_unsafe_window
     crate::release_cmds::cmd_sign_release(
         &sign_args,
         Some(&key_out),
+        false,
+        false,
         None,
         Some(1),
         Some(1),
@@ -2966,7 +3255,7 @@ fn private_overwrite_enforces_strict_owner_permissions_and_rejects_unsafe_window
         None,
         &empty_targets,
         None,
-        None,
+        &empty_libs,
         None,
         false,
         tmp.path(),

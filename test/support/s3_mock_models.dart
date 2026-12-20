@@ -21,6 +21,7 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-s3nomi-pending-notices',
   'x-s3nomi-deactivation-reason',
   'x-s3nomi-versioning-mode',
+  'x-s3nomi-spooled',
   'x-s3nomi-share-expires-at-ms',
   'x-s3nomi-share-remaining-opens',
 ];

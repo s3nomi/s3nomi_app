@@ -46,7 +46,7 @@ const REQUIRED_CORS_EXPOSE_HEADERS =
   'x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, ' +
   'x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, ' +
   'x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, ' +
-  'x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens';
+  'x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens';
 
 const ALLOWED_CORS_HEADERS_LIST = [
   'authorization',
@@ -914,7 +914,10 @@ const WASM_E2E_HTML = `<!DOCTYPE html>
  *     fetched as a Service Worker (`Service-Worker: script`), testing immediate register() rejection.
  */
 async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false }) {
-  const realBootstrapExists = fs.existsSync(path.join(webRoot, 'flutter_bootstrap.js'));
+  const bootstrapPath = path.join(webRoot, 'flutter_bootstrap.js');
+  const realBootstrapExists =
+    fs.existsSync(bootstrapPath) &&
+    !fs.readFileSync(bootstrapPath, 'utf8').includes('{{flutter_js}}');
   const usesStubBootstrap = forceStubBootstrap || !realBootstrapExists;
   const stats = {
     indexHits: 0,
@@ -2193,6 +2196,38 @@ async function runSuiteA({ driver, originA, originB, originC, originD }) {
     originB.stats.miniCoiSwHits >= 1,
     'Origin B must fetch mini-coi.js as a Service Worker script',
   );
+
+  // Reload twice more on Origin B and assert exactly one SW registration with the expected script URL (`44.5`).
+  for (let reloadIdx = 1; reloadIdx <= 2; reloadIdx++) {
+    await driver.navigate(`${originB.origin}/index.html`);
+    await waitForPageState(
+      driver,
+      `document.readyState === 'complete' && window.crossOriginIsolated === true && ` +
+        `typeof SharedArrayBuffer === 'function'`,
+      10000,
+      `Origin B reload #${reloadIdx} crossOriginIsolated check`,
+    );
+    await sleep(300);
+    await assertNoBrowserErrors(driver, `SuiteA-OriginB-Reload${reloadIdx}`);
+    const swInfo = await driver.evalSync(`(async () => {
+      if (!('serviceWorker' in navigator)) return { count: -1, urls: [] };
+      const regs = await navigator.serviceWorker.getRegistrations();
+      return {
+        count: regs.length,
+        urls: regs.map((r) => (r.active || r.waiting || r.installing)?.scriptURL || ''),
+      };
+    })()`);
+    assert.equal(
+      swInfo.count,
+      1,
+      `Origin B reload #${reloadIdx} must retain exactly 1 SW registration, got ${JSON.stringify(swInfo)}`,
+    );
+    assert.equal(
+      swInfo.urls[0],
+      `${originB.origin}/mini-coi.js`,
+      `Origin B reload #${reloadIdx} SW scriptURL mismatch: ${JSON.stringify(swInfo)}`,
+    );
+  }
 
   // (a.3) Origin D (Immediate SW register rejection -> immediate #s3nomi-coi-diagnostic banner)
   await driver.navigate(`${originD.origin}/index.html`);

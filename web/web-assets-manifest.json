@@ -4,102 +4,116 @@
     "coi_bootstrap.js": {
       "size": 6967,
       "sha256": "0740689a76eae2b086dcca271ccfd6d4a69ee590e9b18d17cc14c61ec0f6eabf",
-      "blake3": "e43a541fb7a0bf26c3d5d2e713b5e22624e0a48f39d1cb67894974cf10590d7b"
+      "blake3": "e43a541fb7a0bf26c3d5d2e713b5e22624e0a48f39d1cb67894974cf10590d7b",
+      "surface": "vault"
     },
     "favicon.png": {
       "size": 3405,
       "sha256": "3bd47f469cfa86a47807881596c6c54dfeb5a587f1c39c9f0e919b5eccd2d4f9",
-      "blake3": "ef7f3a86062c6acb79c7939a833cc021dd014be17275247cc43fabf7bb7ee99b"
+      "blake3": "ef7f3a86062c6acb79c7939a833cc021dd014be17275247cc43fabf7bb7ee99b",
+      "surface": "shared"
     },
     "favicon.svg": {
       "size": 524,
       "sha256": "b7876169ce89687aa67785f8750e2943af7ed7d13a6cd26a8788109dd917e1a1",
-      "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e"
+      "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e",
+      "surface": "vault"
+    },
+    "flutter_bootstrap.js": {
+      "size": 306,
+      "sha256": "b9a882b92a2a4943be70a563f1058bdb4dfc750122d7a8756bdc94b20d7ba527",
+      "blake3": "4cdbbc6aef2e95186416493d5e260bcf47843c0fb46ede6d17f3d154f220c965",
+      "surface": "vault"
     },
     "flutter_service_worker.js": {
       "size": 1021,
       "sha256": "5f1b0c63d169d05112599bb15e124f2ca513de1a6248064b2cbec42d68a96633",
-      "blake3": "37789a55a1a8448ca920a8e72dcaac449ad56c7745c2b112f6eb09dd6876bf8d"
+      "blake3": "37789a55a1a8448ca920a8e72dcaac449ad56c7745c2b112f6eb09dd6876bf8d",
+      "surface": "vault"
     },
     "icons/Icon-192.png": {
       "size": 11873,
       "sha256": "3014cc28b378c38572c97f08735d5ad1f6790a8bf81a91ba2141107c0e92c121",
-      "blake3": "dcfe9c4a9a911c28fd267ae8f45737420e270c41eb3dd97702cbb03e3085a50a"
+      "blake3": "dcfe9c4a9a911c28fd267ae8f45737420e270c41eb3dd97702cbb03e3085a50a",
+      "surface": "shared"
     },
     "icons/Icon-512.png": {
       "size": 31823,
       "sha256": "a33be920d4ce3882272770d04e0950bdd27a5a025ab2c9cbf89ed2ef401e2339",
-      "blake3": "f6086bb7f03696ec668d9cde9da2b82ff8fc3ed731655774db5fccdced34fe80"
+      "blake3": "f6086bb7f03696ec668d9cde9da2b82ff8fc3ed731655774db5fccdced34fe80",
+      "surface": "shared"
     },
     "icons/Icon-maskable-192.png": {
       "size": 11873,
       "sha256": "3014cc28b378c38572c97f08735d5ad1f6790a8bf81a91ba2141107c0e92c121",
-      "blake3": "dcfe9c4a9a911c28fd267ae8f45737420e270c41eb3dd97702cbb03e3085a50a"
+      "blake3": "dcfe9c4a9a911c28fd267ae8f45737420e270c41eb3dd97702cbb03e3085a50a",
+      "surface": "shared"
     },
     "icons/Icon-maskable-512.png": {
       "size": 31823,
       "sha256": "a33be920d4ce3882272770d04e0950bdd27a5a025ab2c9cbf89ed2ef401e2339",
-      "blake3": "f6086bb7f03696ec668d9cde9da2b82ff8fc3ed731655774db5fccdced34fe80"
+      "blake3": "f6086bb7f03696ec668d9cde9da2b82ff8fc3ed731655774db5fccdced34fe80",
+      "surface": "shared"
     },
     "index.html": {
       "size": 1128,
       "sha256": "ea8bde2239986f5b512515852555a271644a2a9a9ea9b994599ea26307a3afa5",
-      "blake3": "7c598167b5ae98c78ac241779b86337d2036f204a8e24168038a150f2758ec78"
+      "blake3": "7c598167b5ae98c78ac241779b86337d2036f204a8e24168038a150f2758ec78",
+      "surface": "vault"
     },
     "manifest.json": {
       "size": 955,
       "sha256": "1c329f832bcc8251213fcc8346727e73593fe5c1f14ff18294a5965e50f1a199",
-      "blake3": "f12ee7c91cfa86d92432f173d8b1253c04df0d3c2345a6f3fc5bb510f887d39c"
+      "blake3": "f12ee7c91cfa86d92432f173d8b1253c04df0d3c2345a6f3fc5bb510f887d39c",
+      "surface": "vault"
     },
     "mini-coi.js": {
       "size": 3840,
       "sha256": "711d39d548e04ef97cd10a1a7e361762875bb33c28ba99915926fa60a199837b",
-      "blake3": "a887411873ae629c06c5e453ec3518c21bd68113737f12fbb3e494979db7d75e"
-    },
-    "pkg-oob/package.json": {
-      "size": 388,
-      "sha256": "5f22376aec4e70dfe4ede0963914f01c24e4315171453b442d2c46f6b077c6d9",
-      "blake3": "259108bc263ee894e305df6f74f1c8f1649c8602be49cd97b93788e250d79774"
+      "blake3": "a887411873ae629c06c5e453ec3518c21bd68113737f12fbb3e494979db7d75e",
+      "surface": "vault"
     },
     "pkg-oob/s3nomi_oob_wasm.js": {
       "size": 42192,
       "sha256": "7eed4d658f74dc39b1c038d0a2631a41d2ff77119cf4e55dd926b28dd7315372",
-      "blake3": "828835df30965a9bca5fcd5b781480077ef00b9ddf6e920b1eb9465aefcce34e"
+      "blake3": "828835df30965a9bca5fcd5b781480077ef00b9ddf6e920b1eb9465aefcce34e",
+      "surface": "shared"
     },
     "pkg-oob/s3nomi_oob_wasm_bg.wasm": {
       "size": 1313918,
       "sha256": "ae336fb741fb76b44314aab84cd7e754fa245dffe617dad007f389a1c8715d56",
-      "blake3": "ef02fa883f6ab3923f49723ea63d65ef38fa4e5e83c295220e65f620b14967b5"
-    },
-    "pkg/package.json": {
-      "size": 283,
-      "sha256": "56aee107ad41826ac0b1c6f848fc45bb026d60172025a5ed1af8f6d2a9bb391b",
-      "blake3": "010e2f7bf7f48128f41b7bf1439b519e4d1d99f28d6c6b2ebbdf8d6d1be12b05"
+      "blake3": "ef02fa883f6ab3923f49723ea63d65ef38fa4e5e83c295220e65f620b14967b5",
+      "surface": "shared"
     },
     "pkg/rust_lib_s3nomi_app.js": {
       "size": 52286,
       "sha256": "df765548b57d4d5b9d735c09712717207dcdfbbab45b1024289f30f0b7de3713",
-      "blake3": "7bc4ae9a4bb9e076e5f3e1a52dd522e96f30f1af5e2e148b823e960515f55562"
+      "blake3": "7bc4ae9a4bb9e076e5f3e1a52dd522e96f30f1af5e2e148b823e960515f55562",
+      "surface": "vault"
     },
     "pkg/rust_lib_s3nomi_app_bg.wasm": {
       "size": 3651759,
       "sha256": "65774361ad2b4a9cf06c0d559dfafa9c20b8b59da452ce7d488451dfb3f16bc9",
-      "blake3": "0ecb172ce388b9d7e3259ba23654fa1bcfc07987cdc786e62f280d887fe13319"
+      "blake3": "0ecb172ce388b9d7e3259ba23654fa1bcfc07987cdc786e62f280d887fe13319",
+      "surface": "vault"
     },
     "s3nomi_snake_icon.svg": {
       "size": 524,
       "sha256": "b7876169ce89687aa67785f8750e2943af7ed7d13a6cd26a8788109dd917e1a1",
-      "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e"
+      "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e",
+      "surface": "vault"
     },
     "share.html": {
       "size": 3660,
       "sha256": "10f8d858e5c683a4e7c7b45a927b3f3422115e9a354622c7fd6e9a3a3202dff7",
-      "blake3": "b7093603f33bf97622da815ce5d0847b02a6cfcf2356a072edab0e9045528deb"
+      "blake3": "b7093603f33bf97622da815ce5d0847b02a6cfcf2356a072edab0e9045528deb",
+      "surface": "share"
     },
     "share.js": {
       "size": 11450,
       "sha256": "3cbb81aacda2e41ac21f9d1a98d267fe832382296249ab0eae70f6f2d2cd088d",
-      "blake3": "a764ae4a77bcc2f991951e716d895d0cf552316bd9e977adb3cc5031e5163ee0"
+      "blake3": "a764ae4a77bcc2f991951e716d895d0cf552316bd9e977adb3cc5031e5163ee0",
+      "surface": "share"
     }
   }
 }

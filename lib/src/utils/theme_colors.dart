@@ -65,6 +65,11 @@ class ThemeColors {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: colorScheme,
+      fontFamily: 'NotoSans',
+      fontFamilyFallback: const <String>[
+        'NotoSansArabic',
+        'NotoSansDevanagari',
+      ],
       visualDensity: material.VisualDensity.standard,
       materialTapTargetSize: material.MaterialTapTargetSize.padded,
       scaffoldBackgroundColor: isDark
