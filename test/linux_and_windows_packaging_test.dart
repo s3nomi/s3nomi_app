@@ -499,7 +499,7 @@ void main() {
         }
 
         final buildEnv = Map<String, String>.from(Platform.environment)
-          ..['S3NOMI_DIR'] = '/nonexistent/s3nomi';
+          ..remove('S3NOMI_DIR');
         final buildRes = await Process.run(resolveFlutterBinary(), const [
           'build',
           'linux',
@@ -680,7 +680,7 @@ void main() {
         //            and flipping 1 byte in `.so.sig` OR `.so` fails closed!
         final debugRootFile = File('${tempCopy.path}/debug_root_pubkey.json');
         final mintEnv = Map<String, String>.from(Platform.environment)
-          ..['S3NOMI_DIR'] = '/nonexistent/s3nomi';
+          ..remove('S3NOMI_DIR');
         final mintRes = await Process.run('cargo', <String>[
           'run',
           '--locked',

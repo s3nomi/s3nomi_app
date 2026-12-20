@@ -3592,6 +3592,15 @@
       }
     }
   },
+  "storeManagedUpdateNotice": "App updates are managed by your device app store (installed v{version}). In-app binary self-updates are disabled on store-distributed builds.",
+  "@storeManagedUpdateNotice": {
+    "description": "Notice shown in Settings on iOS and store-distributed Android builds where in-app binary self-updates are disabled.",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "checkForUpdatesButton": "Check for Updates",
   "@checkForUpdatesButton": {
     "description": "Primary button label triggering a verified release manifest and P2P witness check."

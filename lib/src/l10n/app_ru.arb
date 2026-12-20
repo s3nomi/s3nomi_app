@@ -611,6 +611,7 @@
   "releaseRootFingerprintLabel": "BLAKE3 офлайн-корня: {fingerprint}",
   "updatesRequireUserConfirmationNote": "Проверяется офлайн-корнем 2 из 2 Ed25519 + FIPS 204 ML-DSA-65; обновления никогда не устанавливаются без вашего явного подтверждения.",
   "webOriginAttestedUpdateNotice": "Сборки Web/WASM заверяются на источнике (v{version}). Проверяйте развёрнутые файлы через s3nomi-cli audit-web; нативное самообновление в браузере не используется.",
+  "storeManagedUpdateNotice": "Обновления приложения управляются магазином приложений устройства (установлена v{version}). Встроенное самообновление бинарного файла отключено в сборках из магазина.",
   "checkForUpdatesButton": "Проверить обновления",
   "checkingForUpdatesButton": "Проверка обновлений...",
   "updateUpToDateTitle": "Актуальная версия (v{version})",

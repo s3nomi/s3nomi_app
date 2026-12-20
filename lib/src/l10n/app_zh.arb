@@ -611,6 +611,7 @@
   "releaseRootFingerprintLabel": "离线根公钥 BLAKE3：{fingerprint}",
   "updatesRequireUserConfirmationNote": "由 2-of-2 Ed25519 + FIPS 204 ML-DSA-65 离线根公钥验证；未经您明确确认，更新绝不会静默自动安装。",
   "webOriginAttestedUpdateNotice": "浏览器 Web/WASM 构建在源站进行认证（v{version}）。请通过 s3nomi-cli audit-web 审计已部署资产；Web 端不使用原生二进制自更新。",
+  "storeManagedUpdateNotice": "应用更新由设备应用商店管理（已安装 v{version}）。商店分发版本已禁用应用内二进制自更新。",
   "checkForUpdatesButton": "检查更新",
   "checkingForUpdatesButton": "正在检查更新...",
   "updateUpToDateTitle": "已是最新版本 (v{version})",

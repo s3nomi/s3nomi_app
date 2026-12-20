@@ -666,8 +666,19 @@ impl ActivePairingSession {
 
 fn normalize_pairing_site_origin(site_origin: &str) -> Result<String, S3nomiError> {
     let trimmed = site_origin.trim().trim_end_matches('/');
-    ensure_endpoint_secure_transport(trimmed)?;
-    Ok(trimmed.to_string())
+    let canonical = crate::s3_client::canonicalize_official_www_url(trimmed);
+    let normalized = canonical.trim_end_matches('/');
+    ensure_endpoint_secure_transport(normalized)?;
+    Ok(normalized.to_string())
+}
+
+fn format_retry_after_suffix(headers: &HeaderMap) -> String {
+    headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|s| format!(" (Retry-After: {}s)", s.clamp(1, 300)))
+        .unwrap_or_default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -877,11 +888,12 @@ pub fn init_pairing_slot_on_relay(
         ));
     }
     if !status.is_success() {
+        let retry_suffix = format_retry_after_suffix(resp.headers());
         let err_text = read_bounded_error_text(resp, 8 * 1024);
         let safe = redact_diagnostic_text(err_text);
         if code == 429 {
             return Err(S3nomiError::rate_limited(format!(
-                "Pairing relay rate limited /api/pair/init: {safe}"
+                "Pairing relay rate limited /api/pair/init{retry_suffix}: {safe}"
             )));
         }
         return Err(S3nomiError::stream_interrupted(format!(
@@ -987,20 +999,12 @@ pub fn poll_consume_pairing_slot(
         ));
     }
     if !status.is_success() {
-        let retry_after_secs = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|s| s.clamp(1, 300));
+        let retry_suffix = format_retry_after_suffix(resp.headers());
         let err_text = read_bounded_error_text(resp, 8 * 1024);
         let safe = redact_diagnostic_text(err_text);
         if code == 429 {
-            let suffix = retry_after_secs
-                .map(|s| format!(" (Retry-After: {s}s)"))
-                .unwrap_or_default();
             return Err(S3nomiError::rate_limited(format!(
-                "Pairing relay rate limited /api/pair/consume{suffix}: {safe}"
+                "Pairing relay rate limited /api/pair/consume{retry_suffix}: {safe}"
             )));
         }
         if code == 401 || code == 403 {
@@ -1142,11 +1146,12 @@ pub fn seal_payload_to_pairing_code(
         ));
     }
     if !lookup_status.is_success() {
+        let retry_suffix = format_retry_after_suffix(lookup_resp.headers());
         let err_text = read_bounded_error_text(lookup_resp, 8 * 1024);
         let safe = redact_diagnostic_text(err_text);
         if lookup_code == 429 {
             return Err(S3nomiError::rate_limited(format!(
-                "Pairing relay rate limited /api/pair/lookup: {safe}"
+                "Pairing relay rate limited /api/pair/lookup{retry_suffix}: {safe}"
             )));
         }
         return Err(S3nomiError::stream_interrupted(format!(
@@ -1258,11 +1263,12 @@ pub fn seal_payload_to_pairing_code(
         ));
     }
     if !seal_status.is_success() {
+        let retry_suffix = format_retry_after_suffix(seal_resp.headers());
         let err_text = read_bounded_error_text(seal_resp, 8 * 1024);
         let safe = redact_diagnostic_text(err_text);
         if seal_code == 429 {
             return Err(S3nomiError::rate_limited(format!(
-                "Pairing relay rate limited /api/pair/seal: {safe}"
+                "Pairing relay rate limited /api/pair/seal{retry_suffix}: {safe}"
             )));
         }
         return Err(S3nomiError::stream_interrupted(format!(

@@ -679,9 +679,11 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             context: context,
             boxKey: AppKeys.cardSoftwareUpdatesAttestation,
             icon: Icons.verified_outlined,
-            message: l10n.webOriginAttestedUpdateNotice(
-              attestation.compiledVersion,
-            ),
+            message: kIsWeb
+                ? l10n.webOriginAttestedUpdateNotice(
+                    attestation.compiledVersion,
+                  )
+                : l10n.storeManagedUpdateNotice(attestation.compiledVersion),
             bg: infoBg,
             fg: infoFg,
             border: infoBorder,

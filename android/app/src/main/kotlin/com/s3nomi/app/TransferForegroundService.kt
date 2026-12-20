@@ -44,10 +44,26 @@ class TransferForegroundService : Service() {
         @Volatile
         internal var foregroundPromoted: Boolean = false
 
+        @Volatile
+        internal var pendingStartCount: Int = 0
+
+        internal fun markStartDispatched() {
+            synchronized(lock) {
+                pendingStartCount += 1
+            }
+        }
+
+        internal fun cancelPendingStart() {
+            synchronized(lock) {
+                pendingStartCount = (pendingStartCount - 1).coerceAtLeast(0)
+            }
+        }
+
         internal fun markPromotedAndShouldStop(isStopAction: Boolean): Boolean =
             synchronized(lock) {
+                pendingStartCount = (pendingStartCount - 1).coerceAtLeast(0)
                 foregroundPromoted = true
-                val shouldStop = isStopAction || activeTokens.isEmpty()
+                val shouldStop = (isStopAction || activeTokens.isEmpty()) && pendingStartCount == 0
                 if (shouldStop) {
                     foregroundPromoted = false
                 }
@@ -57,12 +73,13 @@ class TransferForegroundService : Service() {
         internal fun markStopped() {
             synchronized(lock) {
                 foregroundPromoted = false
+                pendingStartCount = 0
             }
         }
 
         internal fun consumeStopServicePermission(): Boolean =
             synchronized(lock) {
-                if (activeTokens.isEmpty() && foregroundPromoted) {
+                if (activeTokens.isEmpty() && foregroundPromoted && pendingStartCount == 0) {
                     foregroundPromoted = false
                     true
                 } else {
@@ -350,6 +367,7 @@ internal class TransferKeepaliveBridge(
                 ownedTokens.remove(tokenId)
                 return@synchronized null
             }
+            TransferForegroundService.markStartDispatched()
         }
         tokenId
     }

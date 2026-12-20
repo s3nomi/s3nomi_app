@@ -2495,6 +2495,11 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String storeManagedUpdateNotice(String version) {
+    return 'Las actualizaciones se gestionan a través de la tienda de aplicaciones de tu dispositivo (instalada v$version). Las autoactualizaciones binarias dentro de la app están deshabilitadas en compilaciones de tienda.';
+  }
+
+  @override
   String get checkForUpdatesButton => 'Buscar actualizaciones';
 
   @override

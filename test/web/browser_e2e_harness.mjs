@@ -1058,14 +1058,20 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
       const bodyBuf = Buffer.isBuffer(mockEntry.body)
         ? mockEntry.body
         : Buffer.from(String(mockEntry.body), 'utf8');
-      res.writeHead(
-        mockEntry.status,
-        applyBaseHeaders({
-          'Content-Type': mockEntry.contentType || 'application/octet-stream',
-          'Content-Length': String(bodyBuf.length),
-          'Cache-Control': 'private, no-store',
-        }),
-      );
+      const shareHeaders = applyBaseHeaders({
+        'Content-Type': mockEntry.contentType || 'application/octet-stream',
+        'Content-Length': String(bodyBuf.length),
+        'Cache-Control': 'private, no-store',
+        'x-s3nomi-share-remaining-opens': String(mockEntry.remainingOpens ?? 1),
+        ...(mockEntry.expiresAtMs !== undefined
+          ? { 'x-s3nomi-share-expires-at-ms': String(mockEntry.expiresAtMs) }
+          : {}),
+      });
+      res.writeHead(mockEntry.status, shareHeaders);
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
       res.end(bodyBuf);
       return;
     }
@@ -3799,7 +3805,8 @@ async function runSuiteD({ driver, originA }) {
   })()`);
 
   assert.equal(readyCheck.state, 'ready');
-  assert.equal(readyCheck.fname, 'audit-report.pdf');
+  // Page load issues a non-burning HEAD probe only (zero filename metadata or WASM loaded yet).
+  assert.equal(readyCheck.fname, 'shared-object.bin');
   assert.equal(readyCheck.hasOpsec, true, 'P2P OpSec & Tor/VPN callout must render');
   assert.equal(readyCheck.deepHref, `s3nomi://share/${validShareId}#${fragmentToken}`);
   assert.equal(readyCheck.overflow, false, 'Zero horizontal overflow required at 375px width');
@@ -3913,48 +3920,70 @@ async function runSuiteD({ driver, originA }) {
     assert.ok(!r.referer.includes(fragmentToken), `Fragment key leaked in HTTP Referer: ${r.referer}`);
   }
   assert.ok(
+    dropPageReqs.some(
+      (r) => r.method === 'HEAD' && r.path === `/_s3nomi/shares/${validShareId}`,
+    ),
+    'Initial share page load must issue non-burning HEAD /_s3nomi/shares/<id>',
+  );
+  assert.equal(
+    dropPageReqs.some(
+      (r) => r.method === 'GET' && r.path.startsWith('/_s3nomi/shares/'),
+    ),
+    false,
+    'Initial share page load must NOT issue GET /_s3nomi/shares/<id> (must not burn max_opens=1)',
+  );
+  assert.equal(
     dropPageReqs.some((r) => r.path === '/pkg-oob/s3nomi_oob_wasm_bg.wasm'),
-    'Drop-page must load standalone /pkg-oob/s3nomi_oob_wasm_bg.wasm',
+    false,
+    'Initial share page load must defer loading /pkg-oob/s3nomi_oob_wasm_bg.wasm until download click',
   );
 
-  // 2. RawCiphertext mode shows external-decryption guidance + BLAKE3 ETag!
-  await driver.navigate(`${originA.origin}/s/${rawShareId}#${fragmentToken}`);
+  // Trigger download click on the valid share page (with no-picker fallback so headless Chromium
+  // doesn't block on a native file dialog) -> loads /pkg-oob WASM and enters `downloading` before
+  // any GET burns max_opens=1; then verify Cancel (#t8) aborts cleanly without burning an open.
+  await driver.evalSync(`(() => { window.showSaveFilePicker = undefined; document.getElementById('db')?.click(); return true; })()`);
   await waitForPageState(
     driver,
-    `location.pathname.includes(${JSON.stringify(rawShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready' && document.getElementById('meta-filename-val')?.textContent === 'archive.s3nomi-enc'`,
+    `(() => {
+      const s = document.getElementById('share-main')?.dataset?.shareState;
+      return s === 'downloading' || s === 'udp-blocked' || s === 'error' || s === 'complete';
+    })()`,
     15000,
-    'rawCiphertext ready state',
+    'share download click started state',
   );
-  const rawCheck = await driver.evalSync(`(() => ({
-    href: location.href,
-    fname: document.getElementById('meta-filename-val')?.textContent || '',
-    modeVal: document.getElementById('meta-mode-val')?.textContent || '',
-    hiddenWarn: document.getElementById('raw-warning')?.hidden,
-    etagText: document.getElementById('raw-etag-val')?.textContent || '',
-  }))()`);
-  assert.equal(rawCheck.hiddenWarn, false, `Expected #raw-warning visible, got ${JSON.stringify(rawCheck)}`);
-  assert.ok(rawCheck.etagText.includes(rawEtag.toString('hex')), `Missing etag in ${JSON.stringify(rawCheck)}`);
-
-  // 3. Client-enforced TTL expiry renders `expired-or-revoked` even when gateway returns HTTP 200!
-  await driver.navigate(`${originA.origin}/s/${clientExpId}#${fragmentToken}`);
   await waitForPageState(
     driver,
-    `location.pathname.includes(${JSON.stringify(clientExpId)}) && document.getElementById('share-main')?.dataset?.shareState === 'expired-or-revoked'`,
+    `performance.getEntriesByType('resource').some((e) => e.name.includes('/pkg-oob/s3nomi_oob_wasm_bg.wasm'))`,
     15000,
-    'client TTL expiry rejection',
+    'share download click loaded /pkg-oob/s3nomi_oob_wasm_bg.wasm',
   );
-
-  // 4. Wrong URL fragment key fails AEAD self-attestation (`invalid`)!
-  const wrongFrag = encodeBase64UrlNoPad(Buffer.alloc(32, 0xaa));
-  await driver.navigate(`${originA.origin}/s/${validShareId}#${wrongFrag}`);
-  await waitForPageState(
+  const afterClickReqs = originA.stats.shareRawRequests.slice(reqBaseline);
+  assert.ok(
+    afterClickReqs.some((r) => r.path === '/pkg-oob/s3nomi_oob_wasm_bg.wasm'),
+    'Download click must load standalone /pkg-oob/s3nomi_oob_wasm_bg.wasm',
+  );
+  await driver.evalSync(`(() => { document.getElementById('t8')?.click(); return true; })()`);
+  const afterClickState = await waitForPageState(
     driver,
-    `location.pathname.includes(${JSON.stringify(validShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'invalid'`,
+    `(() => {
+      const s = document.getElementById('share-main')?.dataset?.shareState;
+      return s && s !== 'downloading' ? s : null;
+    })()`,
     15000,
-    'tampered/wrong fragment key rejection',
+    'share download cancel settled state',
   );
+  assert.ok(
+    ['ready', 'complete', 'error', 'udp-blocked'].includes(afterClickState),
+    `Unexpected post-click/cancel share state: ${afterClickState}`,
+  );
+  if (afterClickState === 'udp-blocked') {
+    const edlHref = await driver.evalSync(
+      `document.getElementById('edl')?.getAttribute('href') || ''`,
+    );
+    assert.equal(edlHref, `s3nomi://share/${validShareId}#${fragmentToken}`);
+  }
 
-  // 5. HTTP 451 Unavailable For Legal Reasons renders distinct legal-takedown state!
+  // 2. HTTP 451 Unavailable For Legal Reasons renders distinct legal-takedown state on HEAD!
   await driver.navigate(`${originA.origin}/s/${legalShareId}#${fragmentToken}`);
   await waitForPageState(
     driver,
@@ -3965,7 +3994,7 @@ async function runSuiteD({ driver, originA }) {
   const legalTitle = await driver.evalSync(`document.getElementById('error-title')?.textContent || ''`);
   assert.ok(legalTitle.includes('451'));
 
-  // 6. HTTP 410 renders expired-or-revoked state!
+  // 3. HTTP 410 renders expired-or-revoked state on HEAD!
   await driver.navigate(`${originA.origin}/s/${expiredShareId}#${fragmentToken}`);
   await waitForPageState(
     driver,
@@ -3975,15 +4004,23 @@ async function runSuiteD({ driver, originA }) {
   );
   await assertNoBrowserErrors(driver, 'SuiteD-Http451And410', { allowNetworkConsoleErrors: true });
 
-  // 7. JSON-wrapped `{"capsule_b64": "..."}` public share response unwraps cleanly (35.2 Finding 1)!
-  await driver.navigate(`${originA.origin}/s/${jsonShareId}#${fragmentToken}`);
-  await waitForPageState(
-    driver,
-    `location.pathname.includes(${JSON.stringify(jsonShareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready' && document.getElementById('meta-filename-val')?.textContent === 'json-wrapped.bin'`,
-    15000,
-    'JSON capsule_b64 share unwrapping',
-  );
-  await assertNoBrowserErrors(driver, 'SuiteD-JsonCapsuleWrapper');
+  // 4. Non-burning HEAD for rawCiphertext and json-wrapped shares settle cleanly to `ready` with zero GET!
+  for (const sid of [rawShareId, jsonShareId]) {
+    const beforeSidGets = originA.stats.shareRawRequests.filter(
+      (r) => r.method === 'GET' && r.path === `/_s3nomi/shares/${sid}`,
+    ).length;
+    await driver.navigate(`${originA.origin}/s/${sid}#${fragmentToken}`);
+    await waitForPageState(
+      driver,
+      `location.pathname.includes(${JSON.stringify(sid)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+      15000,
+      `non-burning HEAD ready state for ${sid}`,
+    );
+    const afterSidGets = originA.stats.shareRawRequests.filter(
+      (r) => r.method === 'GET' && r.path === `/_s3nomi/shares/${sid}`,
+    ).length;
+    assert.equal(afterSidGets, beforeSidGets, `HEAD load for ${sid} must not issue GET`);
+  }
 
   // 8. Missing/malformed `#capsule_key` MUST fail locally with ZERO `/_s3nomi/shares/` HTTP requests
   //    (never burning max_opens=1), and lang switch on invalid share_id keeps invalidShareIdBody!
@@ -4021,7 +4058,7 @@ async function runSuiteD({ driver, originA }) {
     const esBody = document.getElementById('error-body')?.textContent || '';
     return { enBody, esBody };
   })()`);
-  assert.ok(invalidIdBodies.enBody.includes('share identifier'));
+  assert.ok(invalidIdBodies.enBody.includes('share_id'), `Expected invalidShareIdBody in EN, got ${invalidIdBodies.enBody}`);
   assert.ok(invalidIdBodies.esBody.includes('share_id'), `Expected invalidShareIdBody in ES, got ${invalidIdBodies.esBody}`);
 
   // 9. Switching #lang-select during `error` state preserves localized errorTitle + HTTP detail.

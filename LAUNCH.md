@@ -63,7 +63,7 @@ Sign `s3nomi_app.exe` and `rust_lib_s3nomi_app.dll` with your EV/OV Authenticode
 ```bash
 flutter build apk --release
 ```
-Sign with your offline release upload keystore (`apksigner sign` -> `s3nomi-app-${VER}-android.apk`), verifying `TransferForegroundService` (`dataSync`) and `AndroidKeystoreHandler` permissions.
+Sign with your offline release upload keystore (`apksigner sign` -> `s3nomi-app-${VER}-android.apk`), verifying `TransferForegroundService` (`dataSync`) permissions.
 
 ### 2.6 iOS & iPadOS (`IPA` / App Store Connect)
 1. Inject your `ITSEncryptionExportComplianceCode` (`ITSAppUsesNonExemptEncryption = true` is declared in `ios/Runner/Info.plist`, and `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`, `NSPrivacyCollectedDataTypes = []`, and Required Reason APIs `C617.1`, `35F9.1`, `CA92.1`).

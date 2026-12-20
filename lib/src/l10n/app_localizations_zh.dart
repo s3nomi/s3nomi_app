@@ -2317,6 +2317,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String storeManagedUpdateNotice(String version) {
+    return '应用更新由设备应用商店管理（已安装 v$version）。商店分发版本已禁用应用内二进制自更新。';
+  }
+
+  @override
   String get checkForUpdatesButton => '检查更新';
 
   @override

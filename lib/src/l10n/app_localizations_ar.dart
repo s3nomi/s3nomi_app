@@ -2446,6 +2446,11 @@ class AppLocalizationsAr extends AppLocalizations {
   }
 
   @override
+  String storeManagedUpdateNotice(String version) {
+    return 'تُدار تحديثات التطبيق عبر متجر التطبيقات على جهازك (الإصدار المثبّت v$version). التحديثات الثنائية داخل التطبيق معطّلة في نسخ المتجر.';
+  }
+
+  @override
   String get checkForUpdatesButton => 'التحقق من التحديثات';
 
   @override

@@ -3837,6 +3837,12 @@ abstract class AppLocalizations {
   /// **'Browser Web/WASM builds are attested at origin (v{version}). Audit deployed assets via s3nomi-cli audit-web; native binary self-updates are not used on Web.'**
   String webOriginAttestedUpdateNotice(String version);
 
+  /// Notice shown in Settings on iOS and store-distributed Android builds where in-app binary self-updates are disabled.
+  ///
+  /// In en, this message translates to:
+  /// **'App updates are managed by your device app store (installed v{version}). In-app binary self-updates are disabled on store-distributed builds.'**
+  String storeManagedUpdateNotice(String version);
+
   /// Primary button label triggering a verified release manifest and P2P witness check.
   ///
   /// In en, this message translates to:

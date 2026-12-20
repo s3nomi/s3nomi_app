@@ -2462,6 +2462,11 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
+  String storeManagedUpdateNotice(String version) {
+    return 'ऐप अपडेट आपके डिवाइस ऐप स्टोर द्वारा प्रबंधित होते हैं (इंस्टॉल संस्करण v$version)। स्टोर-वितरित बिल्ड में इन-ऐप बाइनरी स्व-अपडेट अक्षम हैं।';
+  }
+
+  @override
   String get checkForUpdatesButton => 'अपडेट की जाँच करें';
 
   @override

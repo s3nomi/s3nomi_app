@@ -209,8 +209,22 @@ class _ConnectionViewState extends State<ConnectionView> {
         });
       }
     } else if (lower.startsWith('s3nomi://claim/')) {
-      // Clear handled/unsupported claim URIs so #fragment secrets are not retained on pendingUri.
-      DeepLinkBridge.instance.consumePendingUri();
+      final consumed = DeepLinkBridge.instance.consumePendingUri();
+      if (consumed != null) {
+        setState(() {
+          _selectedTab = ConnectionTab.signIn;
+          _onboardingOptionNotifier.value = KeylessOnboardingOption.importKit;
+        });
+        unawaited(
+          _auth.importOnboardingClaimQr(
+            rawQrInput: consumed,
+            resolveL10n: () => context.l10n,
+            isMounted: () => mounted,
+            announce: _announceIfMounted,
+            onConnected: widget.onConnected,
+          ),
+        );
+      }
     }
   }
 

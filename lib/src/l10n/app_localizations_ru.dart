@@ -2473,6 +2473,11 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
+  String storeManagedUpdateNotice(String version) {
+    return 'Обновления приложения управляются магазином приложений устройства (установлена v$version). Встроенное самообновление бинарного файла отключено в сборках из магазина.';
+  }
+
+  @override
   String get checkForUpdatesButton => 'Проверить обновления';
 
   @override

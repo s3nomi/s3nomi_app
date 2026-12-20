@@ -611,6 +611,7 @@
   "releaseRootFingerprintLabel": "Raíz sin conexión BLAKE3: {fingerprint}",
   "updatesRequireUserConfirmationNote": "Verificado con raíz sin conexión 2 de 2 Ed25519 + FIPS 204 ML-DSA-65; las actualizaciones nunca se instalan automáticamente sin tu confirmación explícita.",
   "webOriginAttestedUpdateNotice": "Las compilaciones Web/WASM se atestan en origen (v{version}). Audita los archivos publicados con s3nomi-cli audit-web; las autoactualizaciones nativas no se usan en Web.",
+  "storeManagedUpdateNotice": "Las actualizaciones se gestionan a través de la tienda de aplicaciones de tu dispositivo (instalada v{version}). Las autoactualizaciones binarias dentro de la app están deshabilitadas en compilaciones de tienda.",
   "checkForUpdatesButton": "Buscar actualizaciones",
   "checkingForUpdatesButton": "Buscando actualizaciones...",
   "updateUpToDateTitle": "Actualizado (v{version})",

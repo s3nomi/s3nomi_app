@@ -85,4 +85,35 @@ class TransferForegroundServiceTest {
         bridge.releaseAll()
         assertEquals(1, stops.get())
     }
+
+    @Test
+    fun releaseAfterFirstPromotionWaitsForSecondPendingStartIntentBeforeStopping() {
+        val t1 = bridge.acquire("first-tiny")
+        assertNotNull(t1)
+        assertEquals(1, TransferForegroundService.pendingStartCount)
+
+        // Released before Intent1 promotes -> no stopService() call.
+        assertTrue(bridge.release(t1))
+        assertEquals(0, stops.get())
+
+        // Second acquire dispatches Intent2 while Intent1 is still queued.
+        val t2 = bridge.acquire("second-tiny")
+        assertNotNull(t2)
+        assertEquals(2, starts.get())
+        assertEquals(2, TransferForegroundService.pendingStartCount)
+
+        // Intent1 runs and promotes; T2 is active so it stays running.
+        assertFalse(TransferForegroundService.markPromotedAndShouldStop(isStopAction = false))
+        assertTrue(TransferForegroundService.foregroundPromoted)
+        assertEquals(1, TransferForegroundService.pendingStartCount)
+
+        // T2 finishes before Intent2 executes -> must NOT call stopService() while Intent2 is pending.
+        assertTrue(bridge.release(t2))
+        assertEquals(0, stops.get())
+
+        // Intent2 finally delivers, sees zero tokens & zero pending starts, and self-stops.
+        assertTrue(TransferForegroundService.markPromotedAndShouldStop(isStopAction = false))
+        assertFalse(TransferForegroundService.foregroundPromoted)
+        assertEquals(0, TransferForegroundService.pendingStartCount)
+    }
 }

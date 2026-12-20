@@ -1735,6 +1735,15 @@ class ConnectionAuthController extends ChangeNotifier {
         _pairingBackoffTicksRemaining = backoff;
         return;
       }
+      if (S3nomiErrorFormatter.codeOf(e) == S3nomiErrorCode.missingVaultKey) {
+        // Keep the active pairing handle alive (preserving the stashed rotation kit in
+        // zeroizing Rust memory) and pause periodic polling until the user unlocks (`44.6`).
+        _pairingTimer?.cancel();
+        _pairingTimer = null;
+        final l10n = resolveL10n();
+        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+        return;
+      }
       if (S3nomiErrorFormatter.isPairingSlotExpired(e) ||
           S3nomiErrorFormatter.isPairingSasMismatch(e)) {
         _cancelActivePairingInternal(notify: false);

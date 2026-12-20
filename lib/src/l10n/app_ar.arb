@@ -611,6 +611,7 @@
   "releaseRootFingerprintLabel": "بصمة الجذر غير المتصل BLAKE3: {fingerprint}",
   "updatesRequireUserConfirmationNote": "موثّق بمفتاح جذر غير متصل 2 من 2 Ed25519 + FIPS 204 ML-DSA-65؛ لا يتم تثبيت أي تحديث تلقائياً دون تأكيدك الصريح.",
   "webOriginAttestedUpdateNotice": "يتم توثيق إصدارات المتصفح Web/WASM عند المصدر (v{version}). راجع الأصول المنشورة عبر s3nomi-cli audit-web؛ التحديثات الثنائية الأصلية غير مستخدمة على الويب.",
+  "storeManagedUpdateNotice": "تُدار تحديثات التطبيق عبر متجر التطبيقات على جهازك (الإصدار المثبّت v{version}). التحديثات الثنائية داخل التطبيق معطّلة في نسخ المتجر.",
   "checkForUpdatesButton": "التحقق من التحديثات",
   "checkingForUpdatesButton": "جارٍ التحقق من التحديثات...",
   "updateUpToDateTitle": "محدّث بالكامل (v{version})",

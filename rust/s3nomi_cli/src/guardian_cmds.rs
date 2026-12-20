@@ -53,6 +53,8 @@ struct GuardianCombineOutput {
     tenant: String,
     bucket: String,
     path_mode: String,
+    #[zeroize(skip)]
+    key_domain: &'static str,
     vault_fingerprint: String,
     saved_claim_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,19 +191,26 @@ fn resolve_mint_keys(
         let mk = Zeroizing::new(derive_master_key_from_vault_key(&kvk, tenant)?);
         return Ok((mk, Some(kvk)));
     }
-    if let Ok(env_mk) = std::env::var("S3NOMI_MASTER_KEY_HEX") {
-        let env_guard = Zeroizing::new(env_mk);
-        if !env_guard.trim().is_empty() {
-            return Ok((decode_vault_key_text(&env_guard)?, None));
-        }
+    let env_mk_opt = std::env::var("S3NOMI_MASTER_KEY_HEX")
+        .ok()
+        .map(Zeroizing::new)
+        .filter(|s| !s.trim().is_empty());
+    let env_kvk_opt = std::env::var("S3NOMI_KEYLESS_VAULT_KEY_HEX")
+        .ok()
+        .map(Zeroizing::new)
+        .filter(|s| !s.trim().is_empty());
+    if env_mk_opt.is_some() && env_kvk_opt.is_some() {
+        return Err(S3nomiError::missing_vault_key(
+            "Both S3NOMI_MASTER_KEY_HEX and S3NOMI_KEYLESS_VAULT_KEY_HEX are set; set only one to avoid key-domain ambiguity.",
+        ));
     }
-    if let Ok(env_kvk) = std::env::var("S3NOMI_KEYLESS_VAULT_KEY_HEX") {
-        let env_guard = Zeroizing::new(env_kvk);
-        if !env_guard.trim().is_empty() {
-            let kvk = decode_vault_key_text(&env_guard)?;
-            let mk = Zeroizing::new(derive_master_key_from_vault_key(&kvk, tenant)?);
-            return Ok((mk, Some(kvk)));
-        }
+    if let Some(env_guard) = env_mk_opt {
+        return Ok((decode_vault_key_text(&env_guard)?, None));
+    }
+    if let Some(env_guard) = env_kvk_opt {
+        let kvk = decode_vault_key_text(&env_guard)?;
+        let mk = Zeroizing::new(derive_master_key_from_vault_key(&kvk, tenant)?);
+        return Ok((mk, Some(kvk)));
     }
 
     if let Some(mk) = cfg.prederived_master_key {
@@ -534,6 +543,7 @@ pub fn cmd_guardian(
                 tenant: scrub(&claim.tenant),
                 bucket: scrub(&claim.bucket),
                 path_mode: claim.path_mode.as_wire_str().to_string(),
+                key_domain: "master",
                 vault_fingerprint: fp,
                 saved_claim_path,
                 access_key: ak_opt,
@@ -565,8 +575,8 @@ pub fn cmd_guardian(
                     ) {
                         println!("Access Key:        {}", scrub(ak));
                         println!("Secret Key:        {}", scrub(sk));
-                        println!("Vault Key (hex):   {vh}");
-                        println!("Vault Key (b64u):  {vb}");
+                        println!("Master Key (hex):  {vh} (post-KDF)");
+                        println!("Master Key (b64u): {vb} (post-KDF)");
                     }
                 } else {
                     println!("Secrets:           [REDACTED — pass --reveal-secrets or -o <file>]");

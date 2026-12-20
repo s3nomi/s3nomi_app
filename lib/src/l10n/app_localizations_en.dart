@@ -2454,6 +2454,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String storeManagedUpdateNotice(String version) {
+    return 'App updates are managed by your device app store (installed v$version). In-app binary self-updates are disabled on store-distributed builds.';
+  }
+
+  @override
   String get checkForUpdatesButton => 'Check for Updates';
 
   @override

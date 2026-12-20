@@ -4704,7 +4704,7 @@ fn test_manifest_cursor_pagination_prefix_filter_retry_isolation_and_cycle_guard
 }
 
 #[test]
-fn test_manifest_ndjson_streaming_array_fallback_and_midstream_error_fail_closed() {
+fn test_manifest_ndjson_streaming_rejects_array_and_midstream_error_fail_closed() {
     use crate::errors::S3nomiErrorCode;
     use crate::test_support::mock_s3::{MockHttpResponse, StoredMockObject, TestS3Server};
 

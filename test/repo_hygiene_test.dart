@@ -3108,7 +3108,9 @@ mod tests {
 
       // 42.4: No shipped WASM bundle may leak local host paths, and no Cargo manifest
       // or generated package.json may retain stale `LicenseRef-Proprietary` metadata.
-      final hostPathLeak = RegExp(r'(/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/)');
+      final hostPathLeak = RegExp(
+        r'(/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/|/root/|C:\\Users\\)',
+      );
       for (final wasmRel in const <String>[
         'web/pkg/rust_lib_s3nomi_app_bg.wasm',
         'web/pkg-oob/s3nomi_oob_wasm_bg.wasm',
@@ -3127,6 +3129,7 @@ mod tests {
         'rust/s3nomi_loader_verify/Cargo.toml',
         'rust/s3nomi_frb_stub/Cargo.toml',
         'rust/s3nomi_oob_wasm/Cargo.toml',
+        'web/pkg/package.json',
         'web/pkg-oob/package.json',
       ]) {
         final text = File(manifestPath).readAsStringSync();

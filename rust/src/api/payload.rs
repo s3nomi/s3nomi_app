@@ -232,7 +232,7 @@ impl S3nomiPayload {
             ))
         })?;
         let tag = cipher
-            .encrypt_in_place_detached(nonce, b"", &mut *self.data)
+            .encrypt_in_place_detached(nonce, b"", &mut self.data)
             .map_err(|e| S3nomiError::internal(format!("Encryption failure: {e}")))?;
         self.data.extend_from_slice(tag.as_slice());
 

@@ -611,6 +611,7 @@
   "releaseRootFingerprintLabel": "ऑफ़लाइन रूट BLAKE3: {fingerprint}",
   "updatesRequireUserConfirmationNote": "2-of-2 Ed25519 + FIPS 204 ML-DSA-65 ऑफ़लाइन रूट द्वारा सत्यापित; आपकी स्पष्ट पुष्टि के बिना अपडेट कभी स्वतः इंस्टॉल नहीं होते।",
   "webOriginAttestedUpdateNotice": "ब्राउज़र Web/WASM बिल्ड मूल स्थान पर सत्यापित होते हैं (v{version})। परिनियोजित फ़ाइलों का ऑडिट s3nomi-cli audit-web से करें; वेब पर नेटिव स्व-अपडेट उपयोग नहीं होता।",
+  "storeManagedUpdateNotice": "ऐप अपडेट आपके डिवाइस ऐप स्टोर द्वारा प्रबंधित होते हैं (इंस्टॉल संस्करण v{version})। स्टोर-वितरित बिल्ड में इन-ऐप बाइनरी स्व-अपडेट अक्षम हैं।",
   "checkForUpdatesButton": "अपडेट की जाँच करें",
   "checkingForUpdatesButton": "अपडेट जाँचे जा रहे हैं...",
   "updateUpToDateTitle": "अप-टू-डेट (v{version})",

@@ -1550,6 +1550,11 @@ impl S3HttpClient {
                                     };
 
                                 if first_byte == b'[' {
+                                    if format_ndjson {
+                                        return Err(S3nomiError::internal(
+                                            "Expected NDJSON manifest stream, received legacy JSON array",
+                                        ));
+                                    }
                                     struct ExportArrayVisitor<'a, F> {
                                         stage_one: &'a mut F,
                                         stage_err: &'a mut Option<S3nomiError>,
