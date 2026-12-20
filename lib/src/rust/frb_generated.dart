@@ -20631,7 +20631,8 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
       );
 
   /// Combines a `T`-of-`N` quorum of `S3G\x01` Guardian shares (raw binary, QR URI, fragment URI,
-  /// or `.s3nomi-guardian-kit` JSON) and installs the recovered live vault session (`33.1`).
+  /// `.s3nomi-guardian-kit` JSON, or printable Fridge Card `.svg`) and installs the recovered live
+  /// vault session (`33.1`).
   Future<UnlockedProfileSummary> unlockWithGuardianShares({
     required List<Uint8List> shareInputs,
     required VaultUnlockPosture posture,

@@ -685,6 +685,33 @@ def apply_zeroize_rewrites(src: str, specs: list[ZeroizeStructSpec]) -> tuple[st
     return src, patched_names
 
 
+FRB_TRAIT_IGNORE_PREFIX = (
+    "// These function are ignored because they are on traits that is not defined "
+    "in current crate (put an empty `#[frb]` on it to unignore): "
+)
+BACKTICK_IDENT_RE = re.compile(r"^`[^`]+`$")
+
+
+def normalize_frb_trait_ignore_comments(dart_src: str) -> str:
+    """Deduplicates and sorts backticked trait-method names in FRB ignore comments."""
+    out: list[str] = []
+    for line in dart_src.splitlines(keepends=True):
+        if line.startswith(FRB_TRAIT_IGNORE_PREFIX):
+            if line.endswith("\r\n"):
+                body, eol = line[:-2], "\r\n"
+            elif line.endswith("\n"):
+                body, eol = line[:-1], "\n"
+            else:
+                body, eol = line, ""
+            raw_items = [item.strip() for item in body[len(FRB_TRAIT_IGNORE_PREFIX) :].split(",")]
+            if raw_items and all(BACKTICK_IDENT_RE.match(item) for item in raw_items):
+                deduped = sorted(set(raw_items))
+                out.append(f"{FRB_TRAIT_IGNORE_PREFIX}{', '.join(deduped)}{eol}")
+                continue
+        out.append(line)
+    return "".join(out)
+
+
 def run_self_tests() -> None:
     import tempfile
 
@@ -819,6 +846,25 @@ impl SseEncode for crate::api::sub::nested::TupleSecret {
         except RuntimeError:
             pass
 
+    # Verify cross-rustc normalization of FRB ignored trait-method comments (dedup + sort + idempotency).
+    raw_dart = (
+        "// Header comment\n"
+        f"{FRB_TRAIT_IGNORE_PREFIX}`zeroize`, `assert_fields_are_eq`, `clone`, `assert_fields_are_eq`, `fmt`, `clone`\n"
+        "// Other line: `b`, `a`, `b`\n"
+        f"{FRB_TRAIT_IGNORE_PREFIX}`from`, `from`, `drop`"
+    )
+    expected_dart = (
+        "// Header comment\n"
+        f"{FRB_TRAIT_IGNORE_PREFIX}`assert_fields_are_eq`, `clone`, `fmt`, `zeroize`\n"
+        "// Other line: `b`, `a`, `b`\n"
+        f"{FRB_TRAIT_IGNORE_PREFIX}`drop`, `from`"
+    )
+    norm_once = normalize_frb_trait_ignore_comments(raw_dart)
+    assert norm_once == expected_dart, f"Unexpected normalized Dart comment:\n{norm_once}"
+    assert normalize_frb_trait_ignore_comments(norm_once) == norm_once, (
+        "normalize_frb_trait_ignore_comments was not idempotent!"
+    )
+
     print("generate_frb.sh --self-test passed all parser and rewriter invariants.")
 
 
@@ -879,9 +925,20 @@ try:
     if not client_barrel.exists() or client_barrel.read_text(encoding="utf-8") != expected_barrel:
         client_barrel.write_text(expected_barrel, encoding="utf-8")
 
+    # 4. Normalize FRB's ignored trait-method comments across `lib/src/rust/**/*.dart` so
+    #    rustc version differences in `#[derive(Eq)]` expansion (`assert_fields_are_eq` counts)
+    #    never cause cross-compiler drift.
+    normalized_dart_count = 0
+    for dart_file in sorted(Path("lib/src/rust").rglob("*.dart")):
+        dart_src = dart_file.read_text(encoding="utf-8")
+        dart_norm = normalize_frb_trait_ignore_comments(dart_src)
+        if dart_norm != dart_src:
+            dart_file.write_text(dart_norm, encoding="utf-8")
+            normalized_dart_count += 1
+
     print(
         f"Verified native FRB handler, ZeroizeOnDrop std::mem::take rewrites ({', '.join(patched_names)}), "
-        f"and {len(client_dart_files)} client barrel exports."
+        f"{len(client_dart_files)} client barrel exports, and normalized {normalized_dart_count} Dart trait-ignore comment files."
     )
 except RuntimeError as exc:
     sys.exit(str(exc))

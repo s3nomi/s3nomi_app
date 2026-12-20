@@ -2848,6 +2848,14 @@ fn test_openpgp_early_eof_rfc6637_ecdh_kopia_smuggling_and_pdf_string_dilution()
     let mut xref_flood_320k = b"xref\n".repeat(65_533);
     xref_flood_320k.extend_from_slice(b"bad!\n%%EOF\n");
     assert_eq!(xref_flood_320k.len(), 327_676);
+    // 2.4 GHz virtualized CI runners take ~280ms at `opt-level = 0`, whereas
+    // a quadratic blowup takes >15s.
+    let xref_cpu_budget =
+        std::time::Duration::from_millis(if cfg!(debug_assertions) {
+            750
+        } else {
+            250
+        });
     let t0 = CpuTimeBudget::start();
     let mut xf_sc = TailEntropyScanner::new();
     xf_sc.push_chunk(&xref_flood_320k);
@@ -2866,8 +2874,8 @@ fn test_openpgp_early_eof_rfc6637_ecdh_kopia_smuggling_and_pdf_string_dilution()
         "[P1] 320 KiB `xref` flood in UploadPart(2) must be rejected"
     );
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(250),
-        "[P1] 320 KiB `xref` flood must complete in O(N) (< 250ms CPU), took {:?}",
+        t0.elapsed() < xref_cpu_budget,
+        "[P1] 320 KiB `xref` flood must complete in O(N) (< {xref_cpu_budget:?} CPU), took {:?}",
         t0.elapsed()
     );
 
@@ -2889,8 +2897,8 @@ fn test_openpgp_early_eof_rfc6637_ecdh_kopia_smuggling_and_pdf_string_dilution()
         "[P1] 330 KiB PutObject `xref` flood must be rejected"
     );
     assert!(
-        t1.elapsed() < std::time::Duration::from_millis(250),
-        "[P1] 330 KiB PutObject `xref` flood must complete in O(N) (< 250ms CPU), took {:?}",
+        t1.elapsed() < xref_cpu_budget,
+        "[P1] 330 KiB PutObject `xref` flood must complete in O(N) (< {xref_cpu_budget:?} CPU), took {:?}",
         t1.elapsed()
     );
 }
@@ -3805,6 +3813,15 @@ fn test_step_c_defects_1_to_4_binary_headers_tail_remainders_deflate_cpu_and_sho
     // `getrusage` deltas with page-fault/scheduler noise even though the parser
     // halts after the 3rd empty block (O(1) work). A genuine algorithmic blowup
     // repeats its cost on every run, so the min-of-3 guard stays strict.
+    // 256 KiB full-buffer inspection at `opt-level = 0` takes ~5.5ms on
+    // 2.4 GHz CI runners, whereas an unbounded 50k empty-block deflate DoS
+    // takes >200ms.
+    let deflate_cpu_budget =
+        std::time::Duration::from_millis(if cfg!(debug_assertions) {
+            20
+        } else {
+            5
+        });
     assert!(!is_unencrypted_zlib_stream(&empty_fixed_flood));
     let mut elapsed_raw = std::time::Duration::MAX;
     for _ in 0..3 {
@@ -3813,11 +3830,11 @@ fn test_step_c_defects_1_to_4_binary_headers_tail_remainders_deflate_cpu_and_sho
         elapsed_raw = elapsed_raw.min(t0.elapsed());
     }
     assert!(
-        elapsed_raw < std::time::Duration::from_millis(5),
-        "50,000 empty Fixed-Huffman blocks took {elapsed_raw:?} CPU (>= 5ms)"
+        elapsed_raw < deflate_cpu_budget,
+        "50,000 empty Fixed-Huffman blocks took {elapsed_raw:?} CPU (>= {deflate_cpu_budget:?})"
     );
 
-    // High-entropy ciphertext starting with `78 9C` + 3 empty Fixed-Huffman blocks + random AEAD tail -> `EncryptedBlob` in `< 5ms`
+    // High-entropy ciphertext starting with `78 9C` + 3 empty Fixed-Huffman blocks + random AEAD tail -> `EncryptedBlob` in `< deflate_cpu_budget`
     let mut zlib_empty_then_cipher = iid_aead_ciphertext(65_536, 0xDEF3_0001);
     zlib_empty_then_cipher[0..7]
         .copy_from_slice(&[0x78, 0x9C, 0x02, 0x08, 0x20, 0x80, 0x00]);
@@ -3830,8 +3847,8 @@ fn test_step_c_defects_1_to_4_binary_headers_tail_remainders_deflate_cpu_and_sho
     // averaging is NOT sufficient (one 50ms quantum over 10 calls still trips
     // a 5ms bound), so time each call individually and take the MINIMUM: a
     // sporadic preemption inflates only one sample, while a genuine algorithmic
-    // blowup (>= 5ms of real work per call) inflates every sample and still
-    // trips the bound.
+    // blowup (>= deflate_cpu_budget of real work per call) inflates every sample
+    // and still trips the bound.
     let mut elapsed_zlib_gate = std::time::Duration::MAX;
     for _ in 0..3 {
         let t1 = CpuTimeBudget::start();
@@ -3839,9 +3856,9 @@ fn test_step_c_defects_1_to_4_binary_headers_tail_remainders_deflate_cpu_and_sho
         elapsed_zlib_gate = elapsed_zlib_gate.min(t1.elapsed());
     }
     assert!(
-        elapsed_zlib_gate < std::time::Duration::from_millis(5),
+        elapsed_zlib_gate < deflate_cpu_budget,
         "is_unencrypted_zlib_stream on empty-block zlib prefix took \
-         {elapsed_zlib_gate:?} CPU (>= 5ms)"
+         {elapsed_zlib_gate:?} CPU (>= {deflate_cpu_budget:?})"
     );
     assert_eq!(
         check_payload_security_status(&buf_from(&zlib_empty_then_cipher), 7.9),
@@ -3860,9 +3877,9 @@ fn test_step_c_defects_1_to_4_binary_headers_tail_remainders_deflate_cpu_and_sho
         elapsed_status = elapsed_status.min(t2.elapsed());
     }
     assert!(
-        elapsed_status < std::time::Duration::from_millis(5),
+        elapsed_status < deflate_cpu_budget,
         "check_payload_security_status on empty-block zlib prefix took \
-         {elapsed_status:?} CPU/call (min of 24) (>= 5ms)"
+         {elapsed_status:?} CPU/call (min of 24) (>= {deflate_cpu_budget:?})"
     );
 
     // =========================================================================
