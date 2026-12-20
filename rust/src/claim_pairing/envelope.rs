@@ -27,8 +27,9 @@ pub const GUARDIAN_SHARE_ENVELOPE_VERSION_V1: u8 = 1;
 /// Mode tag (`"m"`) for a remote Guardian share relay envelope (`40.2.2`).
 pub const GUARDIAN_SHARE_ENVELOPE_MODE_V1: &str = "guardian_share";
 
-/// Hard upper bound (`1 MiB`) for sealed `"m": "guardian_share"` pairing relay envelopes (`43.3`).
-pub const MAX_GUARDIAN_RELAY_ENVELOPE_BYTES: usize = 1_048_576;
+/// Hard upper bound (`1 MiB - 16 B` Poly1305 tag = `1,048,560 B`) matching `s3nomi_site`'s
+/// `MAX_PAIR_PLAINTEXT_BYTES` for sealed `"m": "guardian_share"` pairing relay envelopes (`43.3`).
+pub const MAX_GUARDIAN_RELAY_ENVELOPE_BYTES: usize = 1_048_560;
 
 const VISUAL_VK_TAG_CONTEXT: &str = "s3nomi-v3-visual-vk-tag-v1";
 const VISUAL_MK_TAG_CONTEXT: &str = "s3nomi-v3-visual-mk-tag-v1";
