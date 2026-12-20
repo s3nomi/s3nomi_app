@@ -245,7 +245,14 @@ int LoadAndVerifyBundledRustLibrary(bool self_test_mode) {
     return 1;
   }
 
-  const bool require_signed_libs = IsEnvTruthy("S3NOMI_REQUIRE_SIGNED_LIBS");
+#ifndef S3NOMI_OFFICIAL_SIGNED_RELEASE
+#define S3NOMI_OFFICIAL_SIGNED_RELEASE 0
+#endif
+
+  constexpr bool kOfficialSignedRelease = (S3NOMI_OFFICIAL_SIGNED_RELEASE != 0);
+  const bool env_require_signed_libs = IsEnvTruthy("S3NOMI_REQUIRE_SIGNED_LIBS");
+  const bool require_signed_libs =
+      kOfficialSignedRelease || env_require_signed_libs;
   errno = 0;
   ScopedFd sig_fd(OpenAtNoIntr(lib_dirfd.get(), "librust_lib_s3nomi_app.so.sig",
                                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
@@ -261,7 +268,10 @@ int LoadAndVerifyBundledRustLibrary(bool self_test_mode) {
     if (require_signed_libs) {
       std::fprintf(
           stderr,
-          "s3nomi loader failed: S3NOMI_REQUIRE_SIGNED_LIBS is enabled but '%s/librust_lib_s3nomi_app.so.sig' is missing\n",
+          "s3nomi loader failed: mandatory detached PQ signature enforcement "
+          "is active (official_release=%d, S3NOMI_REQUIRE_SIGNED_LIBS=%d) but "
+          "'%s/librust_lib_s3nomi_app.so.sig' is missing\n",
+          kOfficialSignedRelease ? 1 : 0, env_require_signed_libs ? 1 : 0,
           lib_dir.c_str());
       return 1;
     }

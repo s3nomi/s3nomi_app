@@ -17,7 +17,7 @@ Run the full 7-stage hermetic CI suite and real-artifact WASM integration tests 
 Confirm:
 - `0` Clippy warnings and `0` `cargo audit` advisories across both `rust/Cargo.lock` and `rust/s3nomi_oob_wasm/Cargo.lock`.
 - `web/pkg/rust_lib_s3nomi_app_bg.wasm` is `< 3.5 MiB` (`maximum: 4096` WASM pages = `256 MiB` bounded shared memory) and `web/pkg-oob/s3nomi_oob_wasm_bg.wasm` is `< 1.2 MiB` (single-threaded WebRTC Direct sidecar).
-- All `505` localization keys across `en`, `es`, `ar`, `zh`, `ru`, and `hi` and all `AppKeys` pass hygiene checks.
+- All `771` localization keys across `en`, `es`, `ar`, `zh`, `ru`, and `hi` and all `AppKeys` pass hygiene checks.
 
 ---
 
@@ -41,7 +41,9 @@ grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
 - Run `./tool/dev.sh verify-web-pkg` after any `web/` change to ensure `web/web-assets-manifest.json` stays fresh before committing.
 
 ### 2.2 Linux Desktop (`x86_64`)
+Pass `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` for official releases so startup fails closed if the detached hybrid-PQ `librust_lib_s3nomi_app.so.sig` is missing (independent of `S3NOMI_REQUIRE_SIGNED_LIBS`):
 ```bash
+cmake -S linux -B build/linux/x64/release -DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON
 flutter build linux --release
 tar -C build/linux/x64/release/bundle -czf "s3nomi-app-${VER}-linux-x86_64.tar.gz" .
 ```
@@ -54,7 +56,9 @@ tar -C build/linux/x64/release/bundle -czf "s3nomi-app-${VER}-linux-x86_64.tar.g
    ```
 
 ### 2.4 Windows Desktop (`x86_64`)
+Pass `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` for official releases so startup fails closed if the detached hybrid-PQ `rust_lib_s3nomi_app.dll.sig` is missing (independent of `S3NOMI_REQUIRE_SIGNED_LIBS`):
 ```bash
+cmake -S windows -B build/windows/x64 -DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON
 flutter build windows --release
 ```
 Sign `s3nomi_app.exe` and `rust_lib_s3nomi_app.dll` with your EV/OV Authenticode certificate (`signtool sign /fd SHA256 /tr ...`) and package `s3nomi-app-${VER}-windows-x86_64.zip`.
@@ -71,12 +75,34 @@ Sign with your offline release upload keystore (`apksigner sign` -> `s3nomi-app-
 
 ---
 
-## 3. Release Artifact Integrity (`releases.s3nomi.net`) & Site Pinning
+## 3. Hybrid-PQ Release Ceremony & Integrity (`releases.s3nomi.net`)
 
-1. Generate `SHA256SUMS` and detached PGP signature `SHA256SUMS.asc` across all platform archives:
+Official releases use 2-of-2 offline `Ed25519 + ML-DSA-65` signing (`s3nomi-cli sign-release`), detached native library signatures (`.so.sig` / `.dll.sig`), a signed `release-manifest.v1.json` + `web-assets-manifest.json`, and an Autonomi `ML-DSA-65` `Pointer` witness:
+
+1. Verify the offline signing key matches the compiled `s3nomi_loader_verify::RELEASE_ROOT_PUBKEY` (on first ceremony, generate via `s3nomi-cli sign-release --keygen <OUT_KEY_JSON>` and embed the `--print-rust-pubkey` output before rebuilding):
    ```bash
-   sha256sum s3nomi-app-${VER}-* > SHA256SUMS
-   gpg --detach-sign --armor SHA256SUMS
+   s3nomi-cli sign-release --verify-embedded-root --signing-key-file /path/to/release_signing_key.json
    ```
-2. Publish binaries + `SHA256SUMS` + `SHA256SUMS.asc` to `/var/www/s3nomi_releases/v${VER}/` (`https://releases.s3nomi.net/v${VER}/`).
-3. Update `S3NOMI_APP_VERSION`, `S3NOMI_RELEASES_BASE_URL`, and `S3NOMI_SHA256_{LINUX,MACOS,WINDOWS,ANDROID}` in `s3nomi_site`'s `/etc/s3nomi/s3nomi_site.env`.
+2. Sign all release archives, embed `web/web-assets-manifest.json`, and emit detached hybrid-PQ `.so.sig` / `.dll.sig` signatures, `release-manifest.v1.json`, `latest.json`, `SHA256SUMS`, and the Autonomi `Pointer` witness payload:
+   ```bash
+   s3nomi-cli sign-release \
+     --version "${VER}" \
+     --monotonic-seq "${SEQ}" \
+     --artifacts-dir "${ARTIFACTS_DIR}" \
+     --web-assets-manifest build/web/web-assets-manifest.json \
+     --shared-lib build/linux/x64/release/bundle/lib/librust_lib_s3nomi_app.so \
+     --shared-lib build/windows/x64/runner/Release/rust_lib_s3nomi_app.dll \
+     --signing-key-file /path/to/release_signing_key.json \
+     --out-dir "${ARTIFACTS_DIR}"
+   ```
+3. Publish binaries, detached `.so.sig` / `.dll.sig`, `release-manifest.v1.json`, `latest.json`, `SHA256SUMS`, optional `build/web/` assets, and the **Autonomi P2P `ML-DSA-65` `Pointer` witness** via `../s3nomi`'s `./deploy.sh publish-release` (keeping private signing keys strictly off the remote host; `publish-release` runs `stage_release_artifacts.sh` to atomically extract release entries under `/var/www/s3nomi_releases/` without clobbering differing immutable versioned artifacts, `stage_app_web_bundle.sh` to swap `/var/www/s3nomi_app` when `build/web/index.html` is present, `publish_release_witness_op.sh` to submit the wrapped `autonomi-pointer-witness.bin` JSON payload to `POST /_s3nomi/admin/release-witness/publish` — Arbitrum gas/ANT is only used by the node if creating/updating that Autonomi P2P `Pointer` — and dual-surface `s3nomi-cli audit-web` on `app.s3nomi.net` and `s3nomi.link`):
+   ```bash
+   cd ../s3nomi
+   ./deploy.sh publish-release root@<host> \
+     --version "v${VER}" \
+     --monotonic-seq "${SEQ}" \
+     --artifacts-dir "${ARTIFACTS_DIR}" \
+     --signing-key-file /path/to/release_signing_key.json
+   ```
+4. Sync `S3NOMI_APP_VERSION`, `S3NOMI_RELEASES_BASE_URL`, `S3NOMI_SHA256_{LINUX,MACOS,WINDOWS,ANDROID}`, and optional `S3NOMI_SHA256_CLI` into `s3nomi_site`'s `/etc/s3nomi/s3nomi_site.env` separately via `../s3nomi/scripts/deploy/remote/sync_site_env.sh` / `./deploy.sh` (`publish-release` itself does not edit `/etc/s3nomi/s3nomi_site.env`).
+5. Verify live artifacts out-of-band with `s3nomi-cli self-verify` and `s3nomi-cli audit-web https://app.s3nomi.net` / `https://s3nomi.link`.

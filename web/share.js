@@ -1,13 +1,13 @@
 import initOob,{closeShareCapsule,openSealedShareCapsule,probeShareWebrtcReachability,s3nomi_oob_get_rust_content_hash,scrubOobWebrtcCaches,streamSharedObject,validateShareSdpAndIce} from '/pkg-oob/s3nomi_oob_wasm.js';
 const LG=['en','es','ar','zh','ru','hi'],RTL=new Set(['ar']),SR=/^sh_[A-Za-z0-9_-]{1,125}$/,FR=/^[A-Za-z0-9_-]{43}$/,MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES = 8192,CR=/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,BC=/\[s3nomi:(aeadDecryptionFailed|shareCapsuleInvalid|nonV3BespokeCiphertext|outOfBandCoordinateInvalid)\]/,P='[s3nomi:',Q=new URLSearchParams(location.search),MB=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'')||navigator.maxTouchPoints>1&&/Mac/.test(navigator.platform||'')||(navigator.deviceMemory&&navigator.deviceMemory<=4),BCAP=(MB?200:512)*1048576;
-const $=i=>document.getElementById(i),tx=(i,v)=>($(i).textContent=v),hd=(i,v)=>($(i).hidden=v),on=(i,e,f)=>$(i).addEventListener(e,f),sc=a=>{for(const p of a)p?.fill(0);a.length=0;},dr=r=>r.body?.cancel().catch(()=>{});
+const D=document,DE=D.documentElement,$=i=>D.getElementById(i),tx=(i,v)=>($(i).textContent=v),hd=(i,v)=>($(i).hidden=v),on=(i,e,f)=>$(i).addEventListener(e,f),sc=a=>{for(const p of a)p?.fill(0);a.length=0;},dr=r=>r.body?.cancel().catch(()=>{}),fO=m=>({method:m,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
 const L={
-en:'S3nomi Share|Lang|File|Size|Mode|Expires|Raw Ciphertext|Decrypt via S3nomi.|Cancel|Open in S3nomi App|Copy Link|P2P OpSec & Tor/VPN|Content private, IP not; use VPN/Tor.|Verifying…|Ready|WebRTC P2P (0 B).|Decrypted (S3N\\x03)|None|Download P2P|Streaming…|✓|Saved; keys scrubbed.|Cancelled.|Unavailable For Legal Reasons|Legal block|Expired|Expired/revoked.|UDP Blocked|No HTTP; open S3nomi App.|Invalid Link|Bad #capsule_key.|Bad share_id.|Attestation failed.|Error|B|RAM mode; use App for big files.',
-es:'S3nomi|Idioma|Archivo|Tamaño|Modo|Expira|Cifrado Crudo|Usa S3nomi.|Cancelar|Abrir en S3nomi|Copiar|OpSec P2P|IP visible; VPN/Tor.|Verificando…|Listo|WebRTC P2P.|Descifrado (S3N\\x03)|Nunca|Descargar|Cargando…|✓|Guardado.|Cancelado.|Legal|Bloqueo legal|Expirado|Expirado.|UDP Bloqueado|Sin HTTP; usa S3nomi.|Inválido|Bad #capsule_key.|share_id inválido.|Fallo firma.|Error|B|En RAM; usa App si es grande.',
-ar:'S3nomi|اللغة|الملف|الحجم|الوضع|الانتهاء|خام|بـ S3nomi.|إلغاء|S3nomi|نسخ|P2P/VPN|IP ظاهر؛ VPN/Tor.|تحقق…|جاهز|WebRTC P2P.|مفكوك (S3N\\x03)|لا|تنزيل|بث…|✓|حُفظ.|أُلغي.|قانوني|محجوب قانونياً|منتهي|منتهي.|UDP محجوب|بلا HTTP؛ S3nomi.|غير صالح|خطأ مفتاح.|share_id خطأ.|فشل تحقق|خطأ|B|بالذاكرة؛ استخدم S3nomi للكبير.',
-zh:'S3nomi|语言|文件|大小|模式|过期|密文|用 S3nomi 解密。|取消|S3nomi|复制|P2P/VPN|不藏 IP；用 VPN/Tor。|验证…|就绪|WebRTC P2P。|解密 (S3N\\x03)|无|下载|校验…|✓|已保存。|已取消。|法律禁用|法律禁用|过期|过期/撤销。|UDP 受阻|无 HTTP；用 S3nomi。|无效|#capsule_key 无效。|share_id 无效。|验证失败。|错误|B|内存暂存；大文件用 App。',
-ru:'S3nomi|Язык|Файл|Размер|Режим|Срок|Шифр|Для S3nomi.|Отмена|S3nomi|Копия|P2P/VPN|IP виден; VPN/Tor.|Проверка…|Готово|WebRTC P2P.|Расшифр. (S3N\\x03)|Нет|Скачать|Поток…|✓|Сохранено.|Отменено.|Юр. отказ|Запрет|Истекла|Отозвана.|UDP блок|Нет HTTP; S3nomi.|Ошибка|Неверный ключ.|Неверный id.|Сбой проверки.|Ошибка|Б|ОЗУ; для больших S3nomi.',
-hi:'S3nomi|भाषा|फ़ाइल|आकार|मोड|सीमा|रॉ|S3nomi खोलें|रद्द|S3nomi|कॉपी|P2P/VPN|IP नहीं छिपता; VPN/Tor।|जाँच…|तैयार|WebRTC P2P।|डिक्रिप्ट (S3N\\x03)|नहीं|डाउनलोड|बहाव…|✓|सहेजा।|रद्द।|कानूनी बंद|कानूनी रोक|समाप्त|समाप्त।|UDP बंद|HTTP नहीं; S3nomi।|अमान्य|ग़लत कुंजी।|id अमान्य।|असत्यापित|त्रुटि|B|RAM; बड़ी हेतु S3nomi।',
+en:'S3nomi Share|Lang|File|Size|Mode|Expires|Raw Ciphertext|Decrypt via S3nomi.|Cancel|Open in S3nomi App|Copy Link|P2P OpSec & Tor/VPN|Content private, IP not; use VPN/Tor.|Verifying…|Ready|WebRTC P2P (0 B).|Decrypted (S3N\\x03)|None|Download P2P|Streaming…|✓|Saved; keys scrubbed.|Cancelled.|Unavailable For Legal Reasons|Legal block|Expired|Expired/revoked.|UDP Blocked|No HTTP; open S3nomi App.|Invalid Link|Bad #capsule_key.|Bad share_id.|Attestation failed.|Error|B|RAM 200/512 MiB; App if big.|1 open!|WebRTC OK; click again (1 open):',
+es:'S3nomi|Idioma|Archivo|Tamaño|Modo|Expira|Cifrado Crudo|Usa S3nomi.|Cancelar|Abrir en S3nomi|Copiar|OpSec P2P|IP visible; VPN/Tor.|Verificando…|Listo|WebRTC P2P.|Descifrado (S3N\\x03)|Nunca|Descargar|Cargando…|✓|Guardado.|Cancelado.|Legal|Bloqueo legal|Expirado|Expirado.|UDP Bloqueado|Sin HTTP; usa S3nomi.|Inválido|Bad #capsule_key.|share_id inválido.|Fallo firma.|Error|B|RAM 200/512 MiB; App si grande.|¡1 uso!|WebRTC OK; clic otra vez (1 uso):',
+ar:'S3nomi|اللغة|الملف|الحجم|الوضع|الانتهاء|خام|بـ S3nomi.|إلغاء|S3nomi|نسخ|P2P/VPN|IP ظاهر؛ VPN/Tor.|تحقق…|جاهز|WebRTC P2P.|مفكوك (S3N\\x03)|لا|تنزيل|بث…|✓|حُفظ.|أُلغي.|قانوني|محجوب قانونياً|منتهي|منتهي.|UDP محجوب|بلا HTTP؛ S3nomi.|غير صالح|خطأ مفتاح.|share_id خطأ.|فشل تحقق|خطأ|B|RAM 200/512 MiB؛ App للكبير.|مرة!|WebRTC جاهز؛ انقر لمرة:',
+zh:'S3nomi|语言|文件|大小|模式|过期|密文|用 S3nomi 解密。|取消|S3nomi|复制|P2P/VPN|不藏 IP；用 VPN/Tor。|验证…|就绪|WebRTC P2P。|解密 (S3N\\x03)|无|下载|校验…|✓|已保存。|已取消。|法律禁用|法律禁用|过期|过期/撤销。|UDP 受阻|无 HTTP；用 S3nomi。|无效|#capsule_key 无效。|share_id 无效。|验证失败。|错误|B|内存200/512MiB；用App。|仅1次!|WebRTC就绪；再点耗1次:',
+ru:'S3nomi|Язык|Файл|Размер|Режим|Срок|Шифр|Для S3nomi.|Отмена|S3nomi|Копия|P2P/VPN|IP виден; VPN/Tor.|Проверка…|Готово|WebRTC P2P.|Расшифр. (S3N\\x03)|Нет|Скачать|Поток…|✓|Сохранено.|Отменено.|Юр. отказ|Запрет|Истекла|Отозвана.|UDP блок|Нет HTTP; S3nomi.|Ошибка|Неверный ключ.|Неверный id.|Сбой проверки.|Ошибка|Б|ОЗУ 200/512 MiB; App.|1 откр.!|WebRTC OK; ещё раз (1 откр.):',
+hi:'S3nomi|भाषा|फ़ाइल|आकार|मोड|सीमा|रॉ|S3nomi खोलें|रद्द|S3nomi|कॉपी|P2P/VPN|IP नहीं छिपता; VPN/Tor।|जाँच…|तैयार|WebRTC P2P।|डिक्रिप्ट (S3N\\x03)|नहीं|डाउनलोड|बहाव…|✓|सहेजा।|रद्द।|कानूनी बंद|कानूनी रोक|समाप्त|समाप्त।|UDP बंद|HTTP नहीं; S3nomi।|अमान्य|ग़लत कुंजी।|id अमान्य।|असत्यापित|त्रुटि|B|RAM 200/512 MiB; App।|1 बार!|WebRTC OK; फिर दबाएँ:',
 };
 const dL=()=>[Q.get('lang'),...(navigator.languages||[]),navigator.language].map(x=>String(x||'').trim().toLowerCase().split('-')[0]).find(x=>LG.includes(x))||'en';
 const fmt=(n,u)=>{n=+n||0;let i=0,v=n;for(;v>=1024&&i<4;i++)v/=1024;return i?`${v.toFixed(1)} ${' KMGT'[i]}iB (${n})`:`${n} ${u}`;};
@@ -28,22 +28,24 @@ const o=p[k];p[k]=function(a,...r){try{const s=pk(a);if(s){if(!wr0)throw new Err
 Object.defineProperty(p,s0,{value:1});
 }
 function rS(l){
-t=(L[l]||L.en).split('|');document.documentElement.lang=l;document.documentElement.dir=RTL.has(l)?'rtl':'ltr';document.title=t[0];
+t=(L[l]||L.en).split('|');DE.lang=l;DE.dir=RTL.has(l)?'rtl':'ltr';D.title=t[0];
 for(let i=0;i<=8;i++)tx(`t${i}`,t[i]);
 tx('deep-link-btn',tx('edl',t[9]));tx('t10',tx('ecp',t[10]));tx('opsec-title',t[11]);tx('opsec-body',t[12]);$('lang-select').value=l;
 }
 async function main(){
-let lang=dL(),h=0,ab=null,streamBusy=false,mt=null,vw,tot=0,nm='shared-object.bin',exM=null,rm=null;
+let lang=dL(),h=0,ab=null,streamBusy=false,mt=null,vw,tot=0,nm='shared-object.bin',exM=null,rm=null,ok1=0;
 rS(lang);iS();
-const m=(location.pathname||'').match(/^\/s\/(sh_[A-Za-z0-9_-]+)\/?$/),id=m?m[1]:Q.get('id')||'',fg=(location.hash||'').replace(/^#/,''),dp=SR.test(id)&&FR.test(fg)?`s3nomi://share/${id}#${fg}`:null;
+const m=(location.pathname||'').match(/^\/s\/(sh_[A-Za-z0-9_-]+)\/?$/),id=m?m[1]:Q.get('id')||'',fg=(location.hash||'').replace(/^#/,''),dp=SR.test(id)&&FR.test(fg)?`s3nomi://share/${id}#${fg}`:null,su=`/_s3nomi/shares/${encodeURIComponent(id)}`;
 const cH=()=>{if(h){try{closeShareCapsule(h);}catch(_){}h=0;}};
-const sh=(er,st,ti,bi,op='',kc=0)=>{
-if(er&&!kc)cH();vw=[er,st,ti,bi,op,kc];$('share-main').dataset.shareState=st;
-if(!er){$('sb').className=op?`c ${op}`:'c';hd('sb',0);tx('status-title',t[ti]);tx('status-body',bi!==null?t[bi]:'');return;}
+const sh=(er,st,ti,bi,op='',kc=0,b2=null)=>{
+if(er&&!kc)cH();vw=[er,st,ti,bi,op,kc,b2];$('share-main').dataset.shareState=st;
+if(!er){$('sb').className=op?`c ${op}`:'c';hd('sb',0);tx('status-title',t[ti]);tx('status-body',bi!==null?t[bi]+(b2!==null?' '+t[b2]:''):'');return;}
 hd('sb',hd('rp',1));hd('ep',0);tx('error-title',st==='legal-takedown'?`HTTP 451 — ${t[ti]}`:t[ti]);
 const b=bi!==null?t[bi]+(st==='legal-takedown'?' (ShareLinkDisabledLegal)':st==='udp-blocked'?' (OutOfBandUdpBlocked)':''):'';
 tx('error-body',b&&op?`${b} (${op})`:b||op);const q=st==='udp-blocked'||st==='error';hd('ea',!(q&&dp));if(q&&dp)$('edl').href=dp;
 };
+const stE=async r=>{const s=r.status,q=async(a,b,c,d)=>(await dr(r),sh(1,a,b,c,d),1);return s===451?q('legal-takedown',23,24):s===404||s===410?q('expired-or-revoked',25,26):r.ok?0:q('error',33,null,`HTTP ${s}`);};
+const cR=()=>sh(0,'ready',14,22,'w');
 const onE=(e,rd)=>{const s=String(e?.message||e);if(s.includes(`${P}shareLinkExpiredOrRevoked]`))sh(1,'expired-or-revoked',25,26);else if(s.includes(`${P}outOfBandUdpBlocked]`))sh(1,'udp-blocked',27,28);else if(BC.test(s))sh(1,'invalid',29,32,rd?s:'');else sh(1,'error',33,null,s);};
 const rM=()=>{
 const rw=mt?.mode==='rawCiphertext',ex=mt?.expiresAtUnixMs??exM;
@@ -56,24 +58,28 @@ on('lang-select','change',e=>{if(!LG.includes(e.target.value))return;lang=e.targ
 const cp=async b=>{try{await navigator.clipboard.writeText(location.href);const p=b.textContent;b.textContent=t[20];setTimeout(()=>{b.textContent=p;},2e3);}catch(_){}};
 on('t10','click',()=>cp($('t10')));on('ecp','click',()=>cp($('ecp')));
 const by=()=>{ab?.abort();ab=null;cH();try{scrubOobWebrtcCaches();}catch(_){}};
-for(const ev of['pagehide','beforeunload'])addEventListener(ev,by);
+['pagehide','beforeunload'].map(e=>addEventListener(e,by));
 sh(0,'loading',13,null);
 if(!SR.test(id))return sh(1,'invalid',29,31);if(!FR.test(fg))return sh(1,'invalid',29,30);
-let hr;try{hr=await fetch(`/_s3nomi/shares/${encodeURIComponent(id)}`,{method:'HEAD',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});}catch(e){return sh(1,'error',33,null,String(e?.message||e));}
-if(hr.status===451)return sh(1,'legal-takedown',23,24);if(hr.status===404||hr.status===410)return sh(1,'expired-or-revoked',25,26);if(!hr.ok)return sh(1,'error',33,null,`HTTP ${hr.status}`);
+let hr;try{hr=await fetch(su,fO('HEAD'));}catch(e){return sh(1,'error',33,null,String(e?.message||e));}
+if(await stE(hr))return;
 const eh=hr.headers.get('x-s3nomi-share-expires-at-ms');if(eh&&/^\d+$/.test(eh))exM=+eh;rm=hr.headers.get('x-s3nomi-share-remaining-opens');
-hd('rp',0);hd('ep',1);rM();sh(0,'ready',14,window.showSaveFilePicker?15:35,'o');
+const SP=()=>window.showSaveFilePicker;
+hd('rp',0);hd('ep',1);rM();sh(0,'ready',14,SP()?15:rm==='1'?36:35,SP()?'o':'w',0,SP()||rm!=='1'?null:35);
 on('t8','click',()=>ab?.abort());
 on('db','click',async()=>{
 if(ab||streamBusy)return;streamBusy = true;$('db').disabled=1;const ps=[];let w=null,rb=null;
-if(window.showSaveFilePicker){try{w=await(await window.showSaveFilePicker({suggestedName:nm})).createWritable();}catch(e){if(e?.name==='AbortError'){streamBusy=false;$('db').disabled=0;return;}w=null;}}
+//Sync picker keeps gesture pre-GET; nm kept on retry.
+if(SP()){try{w=await(await SP()({suggestedName:nm})).createWritable();}catch(e){if(e?.name==='AbortError'){streamBusy=false;$('db').disabled=0;return;}w=null;}}
 ab=new AbortController();hd('t8',0);sh(0,'downloading',19,null);
 try{
 if(!h){
 await initOob('/pkg-oob/s3nomi_oob_wasm_bg.wasm');s3nomi_oob_get_rust_content_hash();wr0=1;
 if(!await probeShareWebrtcReachability(ab.signal,null))return sh(1,'udp-blocked',27,28);
-const res=await fetch(`/_s3nomi/shares/${encodeURIComponent(id)}`,{method:'GET',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
-if(res.status === 451)return await dr(res),sh(1,'legal-takedown',23,24);if(res.status===404||res.status===410)return await dr(res),sh(1,'expired-or-revoked',25,26);if(!res.ok)return await dr(res),sh(1,'error',33,null,`HTTP ${res.status}`);
+if(ab.signal.aborted)return cR();
+if(!w&&rm==='1'&&!ok1){ok1=1;return sh(0,'ready',14,37,'w',0,35);}
+const res=await fetch(su,fO('GET'));
+if(res.status === 451)return await dr(res),sh(1,'legal-takedown',23,24);if(await stE(res))return;
 rb=await rdB(res);//capsule_b64
 mt=openSealedShareCapsule(rb,id,fg,Date.now());h=mt.handle;rb.fill(0);rb=null;
 tot=mt.mode==='v3Subkey'&&typeof mt.plaintextSize==='number'?mt.plaintextSize:mt.fileLength;
@@ -82,9 +88,9 @@ nm=(mt.displayFilename||'').replace(CR,'').trim().slice(0,255)||(mt.mode==='rawC
 if(!w&&tot>BCAP)return sh(1,'error',33,35,`${fmt(tot,t[34])} > ${fmt(BCAP,t[34])}`,1);
 hd('pw',0);$('dp').max=Math.max(1,tot);const pg=rx=>{$('dp').value=Math.min($('dp').max,rx);tx('pt',`${fmt(rx,t[34])} / ${fmt(tot,t[34])}`);};let rx=0;pg(0);
 await streamSharedObject(h,async ch=>{const c=new Uint8Array(ch);ch.fill(0);rx+=c.byteLength;pg(rx);if(!w&&rx>BCAP){c.fill(0);throw new Error(`>${BCAP}B`);}if(w){try{await w.write(c);}finally{c.fill(0);}}else ps.push(c);},ab.signal);
-if(w){await w.close();w=null;}else{const u=URL.createObjectURL(new Blob(ps,{type:'application/octet-stream'})),a=document.createElement('a');sc(ps);a.href=u;a.download=nm;a.rel='noopener';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),6e4);}
+if(w){await w.close();w=null;}else{const u=URL.createObjectURL(new Blob(ps,{type:'application/octet-stream'})),a=D.createElement('a');sc(ps);a.href=u;a.download=nm;a.rel='noopener';D.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),6e4);}
 sh(0,'complete',21,null,'o');cH();
-}catch(e){if(String(e?.message||e).includes(`${P}cancelled]`)||ab.signal.aborted)sh(0,'ready',14,22,'w');else onE(e,1);}
+}catch(e){if(String(e?.message||e).includes(`${P}cancelled]`)||ab.signal.aborted)cR();else onE(e,1);}
 finally{if(w){await w.abort().catch(()=>{});w=null;}rb?.fill(0);sc(ps);streamBusy=false;ab=null;hd('t8',1);$('db').disabled=0;rM();}
 });
 }

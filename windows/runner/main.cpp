@@ -291,16 +291,32 @@ bool LoadAndVerifyBundledRustDll(bool keep_loaded,
     return false;
   }
 
+#ifndef S3NOMI_OFFICIAL_SIGNED_RELEASE
+#define S3NOMI_OFFICIAL_SIGNED_RELEASE 0
+#endif
+
   const std::wstring sig_path = dll_path + L".sig";
-  const bool require_detached_pq_sig =
+  constexpr bool kOfficialSignedRelease = (S3NOMI_OFFICIAL_SIGNED_RELEASE != 0);
+  const bool env_require_signed_libs =
       IsWin32EnvTruthy(L"S3NOMI_REQUIRE_SIGNED_LIBS") ||
       IsWin32EnvTruthy(L"S3NOMI_WIN32_REQUIRE_SIGNED_DLLS");
+  const bool require_detached_pq_sig =
+      kOfficialSignedRelease || env_require_signed_libs;
   ScopedWinHandle locked_sig(::CreateFileW(
       sig_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
   if (!locked_sig.valid()) {
     const DWORD sig_err = ::GetLastError();
-    if (require_detached_pq_sig || sig_err != ERROR_FILE_NOT_FOUND) {
+    if (require_detached_pq_sig && sig_err == ERROR_FILE_NOT_FOUND) {
+      std::fwprintf(
+          stderr,
+          L"s3nomi loader failed: mandatory detached PQ signature enforcement "
+          L"is active (official_release=%d, env_required=%d) but '%ls' is missing (error %lu)\n",
+          kOfficialSignedRelease ? 1 : 0, env_require_signed_libs ? 1 : 0,
+          sig_path.c_str(), sig_err);
+      return false;
+    }
+    if (sig_err != ERROR_FILE_NOT_FOUND) {
       std::fwprintf(
           stderr,
           L"s3nomi loader failed: CreateFileW('%ls') error %lu\n",

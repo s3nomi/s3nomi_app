@@ -1195,5 +1195,19 @@ async function flushMicrotasks() {
         );
       }
     });
+
+    test('standalone share drop page warns and confirms after WebRTC probe before burning a single-open link in non-Chromium RAM mode', () {
+      final js = File('web/share.js').readAsStringSync();
+      expect(js, contains("rm==='1'"));
+      expect(js, contains('ok1=1;return sh(0,\'ready\',14,37,\'w\',0,35);'));
+      final probeIdx = js.indexOf(
+        'probeShareWebrtcReachability(ab.signal,null)',
+      );
+      final confirmIdx = js.indexOf("if(!w&&rm==='1'&&!ok1)");
+      final getIdx = js.indexOf("fetch(su,fO('GET'))");
+      expect(probeIdx, isNonNegative);
+      expect(confirmIdx, greaterThan(probeIdx));
+      expect(getIdx, greaterThan(confirmIdx));
+    });
   });
 }

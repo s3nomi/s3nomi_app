@@ -4,6 +4,10 @@
 # Replace `app.s3nomi.example.com` and `s3.s3nomi.example.com` with your production domains.
 
 app.s3nomi.example.com {
+	tls {
+		protocols tls1.3
+		curves x25519mlkem768 x25519
+	}
 	root * /var/www/s3nomi_app/build/web
 	encode zstd gzip
 
@@ -122,6 +126,10 @@ s3nomi.link {
 }
 
 s3.s3nomi.example.com {
+	tls {
+		protocols tls1.3
+		curves x25519mlkem768 x25519
+	}
 	@cors_preflight {
 		method OPTIONS
 		header Origin https://app.s3nomi.example.com
@@ -141,7 +149,7 @@ s3.s3nomi.example.com {
 		Access-Control-Allow-Methods "GET, HEAD, PUT, POST, DELETE, OPTIONS"
 		Access-Control-Allow-Headers "Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode, x-s3nomi-share-revoke-token, x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone"
 		# Explicit header list (WHATWG Fetch does not support `x-s3nomi-*` prefix wildcards)
-		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens"
+		Access-Control-Expose-Headers "ETag, Date, Retry-After, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens"
 		Access-Control-Max-Age "86400"
 	}
 

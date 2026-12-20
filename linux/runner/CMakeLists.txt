@@ -19,6 +19,12 @@ apply_standard_settings(${BINARY_NAME})
 # Add preprocessor definitions for the application ID.
 add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 
+if(S3NOMI_OFFICIAL_SIGNED_RELEASE)
+  target_compile_definitions(${BINARY_NAME} PRIVATE "S3NOMI_OFFICIAL_SIGNED_RELEASE=1")
+else()
+  target_compile_definitions(${BINARY_NAME} PRIVATE "S3NOMI_OFFICIAL_SIGNED_RELEASE=0")
+endif()
+
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)

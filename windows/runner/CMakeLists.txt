@@ -30,6 +30,12 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
+if(S3NOMI_OFFICIAL_SIGNED_RELEASE)
+  target_compile_definitions(${BINARY_NAME} PRIVATE "S3NOMI_OFFICIAL_SIGNED_RELEASE=1")
+else()
+  target_compile_definitions(${BINARY_NAME} PRIVATE "S3NOMI_OFFICIAL_SIGNED_RELEASE=0")
+endif()
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)

@@ -27,6 +27,9 @@ if(FLUTTER_TARGET_PLATFORM_SYSROOT)
 endif()
 
 # Define build configuration options.
+option(S3NOMI_OFFICIAL_SIGNED_RELEASE
+  "Require detached hybrid-PQ .sig verification for bundled native libraries at startup"
+  OFF)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE "Debug" CACHE
     STRING "Flutter build mode" FORCE)

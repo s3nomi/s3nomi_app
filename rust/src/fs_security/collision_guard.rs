@@ -179,24 +179,24 @@ where
     S: AsRef<str>,
 {
     let mut seen_files: HashMap<String, String> = HashMap::new();
-    // Maps `canonical_dir_prefix -> (raw_nfc_dir_prefix, first_orig_key)`.
+    // Maps `canonical_dir_prefix -> (raw_dir_prefix, first_orig_key)`.
     let mut seen_dirs: HashMap<String, (String, String)> = HashMap::new();
 
     for raw in rel_paths {
         let orig = raw.as_ref();
-        let mut raw_nfc_segs = Vec::<String>::new();
+        let mut raw_segs = Vec::<&str>::new();
         let mut canonical_segs = Vec::<String>::new();
         for raw_seg in orig.split(['/', '\\']) {
             if raw_seg.is_empty() || raw_seg == "." {
                 continue;
             }
-            let nfc_seg: String = raw_seg.nfc().collect();
             let canonical_seg = if case_insensitive {
+                let nfc_seg: String = raw_seg.nfc().collect();
                 fold_segment_unicode_case(&nfc_seg)
             } else {
-                nfc_seg.clone()
+                raw_seg.nfc().collect()
             };
-            raw_nfc_segs.push(nfc_seg);
+            raw_segs.push(raw_seg);
             canonical_segs.push(canonical_seg);
         }
         if canonical_segs.is_empty() {
@@ -226,7 +226,7 @@ where
                     raw_prefix.push('/');
                 }
                 prefix.push_str(&canonical_segs[idx]);
-                raw_prefix.push_str(&raw_nfc_segs[idx]);
+                raw_prefix.push_str(raw_segs[idx]);
                 if let Some(existing_file) = seen_files.get(&prefix) {
                     return Err(S3nomiError::filesystem_security(format!(
                         "Batch download aborted: file/directory path collision between '{existing_file}' and '{orig}' (canonical '{prefix}')"
@@ -350,5 +350,75 @@ mod tests {
             assert!(!is_ci, "standard Linux tmp/ext4 mount is case-sensitive");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_collision_guard_rejects_nfc_nfd_parent_directory_merge_regardless_of_case_sensitivity()
+    {
+        for case_insensitive in [false, true] {
+            for pair in [
+                ["caf\u{00e9}/a.txt", "cafe\u{0301}/b.txt"],
+                ["cafe\u{0301}/b.txt", "caf\u{00e9}/a.txt"],
+            ] {
+                let err = ensure_no_batch_download_path_collisions(pair, case_insensitive)
+                    .expect_err(
+                        "NFC vs NFD parent directory merge must fail closed under both case modes",
+                    );
+                assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+                assert!(err.message.contains("directory case/NFC collision"));
+                assert!(err.message.contains(pair[0]));
+                assert!(err.message.contains(pair[1]));
+                assert!(err.message.contains("canonical 'caf\u{00e9}'"));
+            }
+        }
+    }
+
+    #[test]
+    fn batch_collision_guard_rejects_nested_nfc_nfd_ancestor_directory_merge() {
+        for case_insensitive in [false, true] {
+            let pair = ["a/caf\u{00e9}/sub/x.txt", "a/cafe\u{0301}/sub/y.txt"];
+            let err = ensure_no_batch_download_path_collisions(pair, case_insensitive)
+                .expect_err("nested NFC vs NFD ancestor directory merge must fail closed");
+            assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+            assert!(err.message.contains("directory case/NFC collision"));
+            assert!(err.message.contains(pair[0]));
+            assert!(err.message.contains(pair[1]));
+            assert!(err.message.contains("canonical 'a/caf\u{00e9}'"));
+        }
+    }
+
+    #[test]
+    fn batch_collision_guard_allows_identical_raw_nfc_or_nfd_parent_dirs_and_mixed_separators() {
+        for case_insensitive in [false, true] {
+            ensure_no_batch_download_path_collisions(
+                ["caf\u{00e9}/a.txt", "caf\u{00e9}/b.txt"],
+                case_insensitive,
+            )
+            .expect("identical NFC parent directories must succeed");
+
+            ensure_no_batch_download_path_collisions(
+                ["cafe\u{0301}/a.txt", "cafe\u{0301}/b.txt"],
+                case_insensitive,
+            )
+            .expect("identical NFD parent directories must succeed");
+
+            ensure_no_batch_download_path_collisions(
+                ["caf\u{00e9}\\a.txt", "caf\u{00e9}/b.txt"],
+                case_insensitive,
+            )
+            .expect("mixed slash and backslash separators with identical NFC parent must succeed");
+
+            ensure_no_batch_download_path_collisions(
+                ["cafe\u{0301}\\a.txt", "cafe\u{0301}/b.txt"],
+                case_insensitive,
+            )
+            .expect("mixed slash and backslash separators with identical NFD parent must succeed");
+
+            ensure_no_batch_download_path_collisions(
+                ["a\\caf\u{00e9}\\sub/x.txt", "a/caf\u{00e9}/sub\\y.txt"],
+                case_insensitive,
+            )
+            .expect("nested mixed separators with identical raw segments must succeed");
+        }
     }
 }

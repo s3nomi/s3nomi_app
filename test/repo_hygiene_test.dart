@@ -2404,7 +2404,11 @@ mod tests {
         lessThan(isolatedBranchIdx),
         reason: 'd.currentScript must be captured before entering crossOriginIsolated branch',
       );
-      expect(getRegIdx, equals(-1), reason: 'legacy flutter_service_worker.js migration removed (45.4)');
+      expect(
+        getRegIdx,
+        equals(-1),
+        reason: 'legacy flutter_service_worker.js migration removed (45.4)',
+      );
       final registerCalls = RegExp(r'\bs\.register\s*\(')
           .allMatches(miniCoi)
           .length;
@@ -2550,7 +2554,7 @@ mod tests {
       }
     });
 
-    test('Production Nginx, Caddy, Rust S3 types, S3MockEngine, and Web E2E harness expose all 20 required S3nomi CORS headers in lockstep without x-s3nomi-* wildcards', () {
+    test('Production Nginx, Caddy, Rust S3 types, S3MockEngine, and Web E2E harness expose all 26 required S3nomi CORS headers in lockstep without x-s3nomi-* wildcards', () {
       final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
       final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
       final rustTypesRs = File('rust/src/s3_client/types.rs')
@@ -2562,6 +2566,8 @@ mod tests {
 
       const requiredExposedHeaders = <String>[
         'etag',
+        'date',
+        'retry-after',
         'content-range',
         'accept-ranges',
         'content-length',
@@ -2586,7 +2592,7 @@ mod tests {
         'x-s3nomi-share-expires-at-ms',
         'x-s3nomi-share-remaining-opens',
       ];
-      expect(requiredExposedHeaders.length, equals(24));
+      expect(requiredExposedHeaders.length, equals(26));
       final expectedSet = requiredExposedHeaders.toSet();
 
       Set<String> parseHeaderList(String raw) => raw
@@ -2652,7 +2658,7 @@ mod tests {
       expect(
         mockExposedSet,
         equals(expectedSet),
-        reason: 'S3MockEngine CORS exposed headers must stay in 100% 20-header lockstep with reverse-proxy configs',
+        reason: 'S3MockEngine CORS exposed headers must stay in 100% 26-header lockstep with reverse-proxy configs',
       );
       expect(mockEngineDart, contains('x-amz-meta-s3n-bind'));
 
@@ -2925,10 +2931,7 @@ mod tests {
       ).firstMatch(caddyConf);
       if (caddyShareEntrypointsMatch != null) {
         caddyPaths.addAll(
-          caddyShareEntrypointsMatch
-              .group(1)!
-              .trim()
-              .split(RegExp(r'\s+')),
+          caddyShareEntrypointsMatch.group(1)!.trim().split(RegExp(r'\s+')),
         );
       }
       expect(caddyPaths, contains('/'));
@@ -3007,6 +3010,115 @@ mod tests {
       expect(caddyConf, contains('@share_drop path /s/*'));
       expect(caddyConf, contains('rewrite * /share.html'));
       expect(caddyConf, contains('@public_share_read'));
+
+      // Verify share-only Nginx vhost omits COOP/COEP, adds X-Robots-Tag at server
+      // and header-overriding location levels, and redirects apex `/` to s3nomi.net.
+      final s3nomiLinkDirectiveIdx = nginxConf.indexOf(
+        'server_name s3nomi.link;',
+      );
+      expect(s3nomiLinkDirectiveIdx, isNonNegative);
+      final s3nomiLinkServerStart = nginxConf.lastIndexOf(
+        'server {',
+        s3nomiLinkDirectiveIdx,
+      );
+      expect(s3nomiLinkServerStart, isNonNegative);
+      final nginxLinkServerBlock = extractBraceBlock(
+        nginxConf.substring(s3nomiLinkServerStart),
+        'server',
+      );
+      expect(
+        nginxLinkServerBlock,
+        isNot(contains('Cross-Origin-Embedder-Policy')),
+      );
+      expect(
+        nginxLinkServerBlock,
+        isNot(contains('Cross-Origin-Opener-Policy')),
+      );
+      expect(
+        nginxLinkServerBlock,
+        contains(
+          'add_header X-Robots-Tag                 "noindex, nofollow, noarchive" always;',
+        ),
+      );
+      expect(nginxLinkServerBlock, contains('return 308 https://s3nomi.net;'));
+      expect(
+        shareLocBody,
+        contains(
+          'add_header X-Robots-Tag                 "noindex, nofollow, noarchive" always;',
+        ),
+      );
+      expect(
+        sharesApiLocBody,
+        contains(
+          'add_header X-Robots-Tag                 "noindex, nofollow, noarchive" always;',
+        ),
+      );
+      final nginxShareEntryLocBody = extractBraceBlock(
+        nginxLinkServerBlock,
+        r'location ~* ^/(share\.html',
+      );
+      expect(
+        nginxShareEntryLocBody,
+        contains(
+          'add_header X-Robots-Tag                 "noindex, nofollow, noarchive" always;',
+        ),
+      );
+
+      // Verify Date and Retry-After are exposed on S3 gateway CORS headers in both configs.
+      final nginxExposeMatch = RegExp(
+        r'add_header\s+Access-Control-Expose-Headers\s+"([^"]+)"\s+always;',
+      ).firstMatch(nginxConf);
+      expect(nginxExposeMatch, isNotNull);
+      final nginxExposed = nginxExposeMatch!
+          .group(1)!
+          .split(RegExp(r',\s*'))
+          .toSet();
+      expect(nginxExposed, containsAll(<String>['Date', 'Retry-After']));
+
+      final caddyExposeMatch = RegExp(
+        r'Access-Control-Expose-Headers\s+"([^"]+)"',
+      ).firstMatch(caddyConf);
+      expect(caddyExposeMatch, isNotNull);
+      final caddyExposed = caddyExposeMatch!
+          .group(1)!
+          .split(RegExp(r',\s*'))
+          .toSet();
+      expect(caddyExposed, containsAll(<String>['Date', 'Retry-After']));
+
+      // Verify hybrid-PQ TLS 1.3 parity across all Caddy vhosts (match non-comment
+      // vhost block headers so top-of-file comments never shadow real vhosts).
+      for (final vhost in const <String>[
+        'app.s3nomi.example.com',
+        'www.s3nomi.link',
+        's3nomi.link',
+        's3.s3nomi.example.com',
+      ]) {
+        final vhostHeaderMatch = RegExp(
+          '^${RegExp.escape(vhost)}\\s*\\{',
+          multiLine: true,
+        ).firstMatch(caddyConf);
+        expect(
+          vhostHeaderMatch,
+          isNotNull,
+          reason: 'Missing Caddy vhost block header for $vhost',
+        );
+        final vhostBody = extractBraceBlock(
+          caddyConf.substring(vhostHeaderMatch!.start),
+          vhost,
+        );
+        final tlsBody = extractBraceBlock(vhostBody, 'tls');
+        expect(
+          tlsBody,
+          contains('protocols tls1.3'),
+          reason: '$vhost must enforce TLS 1.3',
+        );
+        expect(
+          tlsBody,
+          contains('curves x25519mlkem768 x25519'),
+          reason:
+              '$vhost must enforce hybrid-PQ X25519MLKEM768 curve preference',
+        );
+      }
 
       // 3. Browser E2E harness mirrors COI_ENTRYPOINTS and strict hash-free CSP without inline scripts.
       expect(e2eHarnessJs, contains("'/coi_bootstrap.js'"));
@@ -3119,7 +3231,8 @@ mod tests {
         expect(
           hostPathLeak.hasMatch(rawLatin1),
           isFalse,
-          reason: '$wasmRel must not embed host filesystem paths (--remap-path-prefix)',
+          reason:
+              '$wasmRel must not embed host filesystem paths (--remap-path-prefix)',
         );
       }
       for (final manifestPath in const <String>[
@@ -3178,7 +3291,9 @@ mod tests {
       final ciYml = File('.github/workflows/ci.yml').readAsStringSync();
       expect(
         ciYml,
-        contains('cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js'),
+        contains(
+          'cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js',
+        ),
       );
       expect(ciYml, contains('--no-web-resources-cdn'));
 
@@ -3553,7 +3668,10 @@ mod tests {
       expect(webTestServersSrc, contains('if (!Platform.isWindows)'));
 
       expect(File('rust/src/api/client/keychain.rs').existsSync(), isFalse);
-      expect(File('lib/src/rust/api/client/keychain.dart').existsSync(), isFalse);
+      expect(
+        File('lib/src/rust/api/client/keychain.dart').existsSync(),
+        isFalse,
+      );
       expect(File('lib/src/utils/keychain_bridge.dart').existsSync(), isFalse);
 
       final licenseMit = File('LICENSE-MIT').readAsStringSync();
@@ -4092,10 +4210,14 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(webDownloadsSrc, contains('pumpStreamingDownloadToSink('));
 
       // Verify Apple storage bridges & Android ActivityResultContracts/SAF boundaries (pre-33.1 keychain scrubbers removed in 45.1)
-      expect(File('ios/Runner/S3nomiKeychainHandler.swift').existsSync(), isFalse);
       expect(
-        File('android/app/src/main/kotlin/com/s3nomi/app/AndroidKeystoreHandler.kt')
-            .existsSync(),
+        File('ios/Runner/S3nomiKeychainHandler.swift').existsSync(),
+        isFalse,
+      );
+      expect(
+        File(
+          'android/app/src/main/kotlin/com/s3nomi/app/AndroidKeystoreHandler.kt',
+        ).existsSync(),
         isFalse,
       );
 
@@ -4117,7 +4239,11 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         ('ios/Runner/AppDelegate.swift', iosAppDelegate),
         ('macos/Runner/MainFlutterWindow.swift', macWindow),
       ]) {
-        expect(src, isNot(contains('S3nomiKeychainHandler')), reason: darwinRunner);
+        expect(
+          src,
+          isNot(contains('S3nomiKeychainHandler')),
+          reason: darwinRunner,
+        );
         for (final secCall in <String>[
           'SecItemCopyMatching',
           'SecItemAdd',
@@ -5145,6 +5271,75 @@ Raw HTML links: <a title="a > b" href="lib/src/html_href_missing.dart">link</a> 
       expect(detected[31], contains('docs/missing spaced file.md'));
       expect(detected[32], contains('lib/src/html_href_missing.dart'));
       expect(detected[33], contains('web/html_img_missing.png'));
+    });
+
+    test('Windows and Linux CMake runners wire compile-time official signed release enforcement into detached PQ signature verification', () {
+      final winRoot = File('windows/CMakeLists.txt').readAsStringSync();
+      final winRunner = File('windows/runner/CMakeLists.txt')
+          .readAsStringSync();
+      final winMain = File('windows/runner/main.cpp').readAsStringSync();
+      final linuxRoot = File('linux/CMakeLists.txt').readAsStringSync();
+      final linuxRunner = File('linux/runner/CMakeLists.txt')
+          .readAsStringSync();
+      final linuxMain = File('linux/runner/main.cc').readAsStringSync();
+
+      expect(winRoot, contains('option(S3NOMI_OFFICIAL_SIGNED_RELEASE'));
+      expect(winRunner, contains('S3NOMI_OFFICIAL_SIGNED_RELEASE=1'));
+      expect(winRunner, contains('S3NOMI_OFFICIAL_SIGNED_RELEASE=0'));
+      expect(
+        winMain,
+        contains(
+          'constexpr bool kOfficialSignedRelease = (S3NOMI_OFFICIAL_SIGNED_RELEASE != 0);',
+        ),
+      );
+      expect(
+        winMain,
+        contains('kOfficialSignedRelease || env_require_signed_libs'),
+      );
+
+      expect(linuxRoot, contains('option(S3NOMI_OFFICIAL_SIGNED_RELEASE'));
+      expect(linuxRunner, contains('S3NOMI_OFFICIAL_SIGNED_RELEASE=1'));
+      expect(linuxRunner, contains('S3NOMI_OFFICIAL_SIGNED_RELEASE=0'));
+      expect(
+        linuxMain,
+        contains(
+          'constexpr bool kOfficialSignedRelease = (S3NOMI_OFFICIAL_SIGNED_RELEASE != 0);',
+        ),
+      );
+      expect(
+        linuxMain,
+        contains('kOfficialSignedRelease || env_require_signed_libs'),
+      );
+    });
+
+    test('legal, privacy, compliance, and release docs stay aligned on pricing, zero-email selectors, claim envelopes, and hybrid-PQ release ceremony', () {
+      final tos = File('TERMS_OF_SERVICE.md').readAsStringSync();
+      final le = File('LAW_ENFORCEMENT.md').readAsStringSync();
+      final launch = File('LAUNCH.md').readAsStringSync();
+      final privacy = File('PRIVACY.md').readAsStringSync();
+      final compliance = File('COMPLIANCE.md').readAsStringSync();
+
+      expect(tos, contains(r'$100.00 USD/year'));
+      expect(tos, contains(r'$40.00 USD'));
+      expect(tos, contains('30-country European Economic Area'));
+      expect(tos, isNot(contains(r'$89')));
+      expect(tos, contains('"pm": "siv"'));
+      expect(tos, contains('"claim" | "conn" | "rotate"'));
+
+      expect(le, isNot(contains('--email')));
+      expect(le, isNot(contains('em1:')));
+      expect(le, contains('pr1:'));
+      expect(le, contains('zero-email'));
+
+      expect(launch, contains('-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON'));
+      expect(launch, contains('s3nomi-cli sign-release'));
+      expect(launch, contains('S3NOMI_SHA256_CLI'));
+      expect(launch, contains('./deploy.sh publish-release'));
+
+      expect(privacy, contains('"pm": "siv"'));
+      expect(privacy, contains('"claim" | "conn" | "rotate"'));
+      expect(compliance, contains('"pm": "siv"'));
+      expect(compliance, contains('"claim" | "conn" | "rotate"'));
     });
   });
 }

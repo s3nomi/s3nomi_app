@@ -22,8 +22,8 @@
 
 ## 2. Hosted S3nomi Gateway Records & Service of Valid Legal Process
 
-When a subscriber uses `s3nomi_app` with a hosted S3nomi gateway operated by **s3nomi LLC** (`https://s3.s3nomi.net`), any valid United States legal process (`18 U.S.C. § 2703` subpoenas, court orders, search warrants, and `§ 2703(f)` 90-day preservation requests) must be served on **s3nomi LLC** (`info@s3nomi.net`) with an **exact account selector** (`--tenant-id`, `--access-key`, `--bucket`, `--email`, or `--payment-ref`) in accordance with `../s3nomi/LAW_ENFORCEMENT.md`:
+When a subscriber uses `s3nomi_app` with a hosted S3nomi gateway operated by **s3nomi LLC** (`https://s3.s3nomi.net`), any valid United States legal process (`18 U.S.C. § 2703` subpoenas, court orders, search warrants, and `§ 2703(f)` 90-day preservation requests) must be served on **s3nomi LLC** (`info@s3nomi.net`) with an **exact zero-email account selector** (`--tenant-id`, `--access-key`, `--bucket`, or `--payment-ref` `pr1:<64-hex>`) in accordance with `../s3nomi/LAW_ENFORCEMENT.md` (S3nomi operates 100% zero-email infrastructure: zero subscriber emails or email hashes are collected, stored, or accepted as selectors):
 
-- **`--scope basic`** (`18 U.S.C. § 2703(c)(2)` subpoena / `§ 2709` NSL): Basic subscriber status, subscription timestamps, quota/byte counters, public `AKIA...` metadata (never `secret_key`), and matched `em1:`/`pr1:` blind digests.
+- **`--scope basic`** (`18 U.S.C. § 2703(c)(2)` subpoena / `§ 2709` NSL): Basic subscriber status, subscription timestamps, quota/byte counters, public `AKIA...` metadata (never `secret_key`), and matched `pr1:` payment-reference blind digests.
 - **`--scope metadata`** (`18 U.S.C. § 2703(d)` court order): Adds bucket names and S3 object catalog headers (`s3_key`, `version_id`, `size`, `etag`, `created_at`).
 - **`--scope warrant`** (`18 U.S.C. § 2703(a)` search warrant): Adds `ObjectExtraMeta`, `autonomi://{json}` chunk coordinates, and isolated uncommitted `.spool`/`.part` ciphertexts belonging solely to the target tenant (which remain client-side `S3N\x03` encrypted).

@@ -1,6 +1,8 @@
 /// Canonical list of S3nomi response headers exposed via CORS (`Access-Control-Expose-Headers`).
 const List<String> kS3MockCorsExposedHeaders = <String>[
   'etag',
+  'date',
+  'retry-after',
   'content-range',
   'accept-ranges',
   'content-length',

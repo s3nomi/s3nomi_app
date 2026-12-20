@@ -40,7 +40,7 @@ const DEFAULT_WEB_DIR = path.join(REPO_ROOT, 'web');
 const DEFAULT_BUILD_WEB_DIR = path.join(REPO_ROOT, 'build', 'web');
 
 const REQUIRED_CORS_EXPOSE_HEADERS =
-  'ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, ' +
+  'ETag, Date, Retry-After, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, ' +
   'x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, ' +
   'x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, ' +
   'x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, ' +
