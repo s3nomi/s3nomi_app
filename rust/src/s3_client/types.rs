@@ -405,7 +405,7 @@ where
     deserializer.deserialize_any(NonNegativeU64Visitor)
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(test)]
 pub(crate) fn collect_wasm_xhr_request_headers(
     method: &str,
     headers: &HeaderMap,

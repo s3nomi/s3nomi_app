@@ -1415,6 +1415,32 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
+  /// Imports a post-KDF Guardian-recovered claim JSON (`"m": "guardian_claim"`,
+  /// emitted by `s3nomi-cli guardian combine -o`) without double-deriving `master_key` (`44.1`),
+  /// zero-filling [claimBytes] in `finally`.
+  Future<void> importGuardianClaimBytes({
+    required Uint8List claimBytes,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) => targetSession
+          .importGuardianClaimFromBytes(claimBytes: claimBytes, posture: posture),
+      targetPosture: _unlockPosture,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      cleanupInFinally: () {
+        if (claimBytes.isNotEmpty) {
+          claimBytes.fillRange(0, claimBytes.length, 0);
+        }
+      },
+    );
+  }
+
   void _cancelActivePairingInternal({required bool notify}) {
     _pairingTimer?.cancel();
     _pairingTimer = null;

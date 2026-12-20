@@ -307,58 +307,72 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
             );
 
             bool forceNotify = false;
-            try {
-              final meta = await uploadEntry(
-                opSession,
-                entry,
-                fileKey,
-                () => isCancelled || !ctx.isMounted || !ctx.isSameBucket,
-              );
-              if (scoped.ownsSession && !ctx.session.isDisposed) {
-                ctx.session.addObject(item: meta, bucket: ctx.bucket);
-                if (!opSession.isDisposed) {
-                  final disp = opSession.latestCommitVerificationDisposition();
-                  if (disp != null) {
-                    ctx.session.recordWebCommitVerificationDisposition(
-                      disposition: disp,
-                    );
+            int fileAttempts = 0;
+            while (true) {
+              fileAttempts++;
+              try {
+                final meta = await uploadEntry(
+                  opSession,
+                  entry,
+                  fileKey,
+                  () => isCancelled || !ctx.isMounted || !ctx.isSameBucket,
+                );
+                if (scoped.ownsSession && !ctx.session.isDisposed) {
+                  ctx.session.addObject(item: meta, bucket: ctx.bucket);
+                  if (!opSession.isDisposed) {
+                    final disp = opSession.latestCommitVerificationDisposition();
+                    if (disp != null) {
+                      ctx.session.recordWebCommitVerificationDisposition(
+                        disposition: disp,
+                      );
+                    }
                   }
                 }
-              }
-              uploadedCount++;
-              final dm = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
-              if (dm == 'spooled') spooledCount++;
-              forceNotify = ctx.controller.updateUploadAncestorCompleted(
-                fileKey: fileKey,
-                walkStartIndex: ctx.cleanPrefix.length,
-                rootFolderKey: ctx.rootFolderKey,
-                folderItemMap: ctx.folderItemMap,
-                datamap: dm,
-              );
-            } catch (e) {
-              if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) {
-                isCancelled = true;
+                uploadedCount++;
+                final dm = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
+                if (dm == 'spooled') spooledCount++;
+                forceNotify = ctx.controller.updateUploadAncestorCompleted(
+                  fileKey: fileKey,
+                  walkStartIndex: ctx.cleanPrefix.length,
+                  rootFolderKey: ctx.rootFolderKey,
+                  folderItemMap: ctx.folderItemMap,
+                  datamap: dm,
+                );
+                break;
+              } catch (e) {
+                if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) {
+                  isCancelled = true;
+                  break;
+                }
+                final isTimeoutDip = isThroughputFloorTimeout(e);
+                if (isTimeoutDip && targetWorkers > 1) {
+                  // Step down parallel folder-upload concurrency (`43.1`) so
+                  // remaining streams stay above the gateway's 32 KiB/s floor.
+                  targetWorkers = (targetWorkers ~/ 2).clamp(1, workers);
+                }
+                if (isTimeoutDip &&
+                    fileAttempts < 2 &&
+                    !isCancelled &&
+                    ctx.isMounted &&
+                    ctx.isSameBucket) {
+                  continue;
+                }
+                lastError = e;
+                errorCount++;
+                forceNotify = true;
+                ctx.controller.updateUploadAncestorFailed(
+                  fileKey: fileKey,
+                  walkStartIndex: ctx.cleanPrefix.length,
+                  rootFolderKey: ctx.rootFolderKey,
+                  folderItemMap: ctx.folderItemMap,
+                  errorDetail: FolderTransferErrorDetail(
+                    fileName: fileName,
+                    error: e,
+                    errorCode: S3nomiErrorFormatter.codeOf(e),
+                  ),
+                );
                 break;
               }
-              if (targetWorkers > 1 && isThroughputFloorTimeout(e)) {
-                // Step down parallel folder-upload concurrency (`43.1`) so
-                // remaining streams stay above the gateway's 32 KiB/s floor.
-                targetWorkers = (targetWorkers ~/ 2).clamp(1, workers);
-              }
-              lastError = e;
-              errorCount++;
-              forceNotify = true;
-              ctx.controller.updateUploadAncestorFailed(
-                fileKey: fileKey,
-                walkStartIndex: ctx.cleanPrefix.length,
-                rootFolderKey: ctx.rootFolderKey,
-                folderItemMap: ctx.folderItemMap,
-                errorDetail: FolderTransferErrorDetail(
-                  fileName: fileName,
-                  error: e,
-                  errorCode: S3nomiErrorFormatter.codeOf(e),
-                ),
-              );
             }
 
             settledEntries++;

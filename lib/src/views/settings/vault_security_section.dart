@@ -51,6 +51,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   onObjectPathEncryptionModeChanged;
   final String? visualVaultFingerprint;
   final SettingsCategory? categoryFilter;
+  final bool? isWebPlatform;
 
   const SettingsVaultSecuritySection({
     super.key,
@@ -86,6 +87,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     this.onObjectPathEncryptionModeChanged,
     this.visualVaultFingerprint,
     this.categoryFilter,
+    this.isWebPlatform,
   });
 
   Widget _buildVersioningOption({
@@ -657,7 +659,9 @@ class SettingsVaultSecuritySection extends StatelessWidget {
         ? const Color(0xFFF87171)
         : const Color(0xFFB91C1C);
 
-    final isNativeUpdaterSupported = !kIsWeb && attestation.updaterSupported;
+    final effectiveIsWeb = isWebPlatform ?? kIsWeb;
+    final isNativeUpdaterSupported =
+        !effectiveIsWeb && attestation.updaterSupported;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -679,7 +683,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             context: context,
             boxKey: AppKeys.cardSoftwareUpdatesAttestation,
             icon: Icons.verified_outlined,
-            message: kIsWeb
+            message: effectiveIsWeb
                 ? l10n.webOriginAttestedUpdateNotice(
                     attestation.compiledVersion,
                   )

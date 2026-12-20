@@ -613,6 +613,7 @@ void main() {
                   onLockVault: () {},
                   onForgetCredentials: () {},
                   releaseAttestationInfo: webAttestation,
+                  isWebPlatform: true,
                 ),
               ),
             ),
@@ -625,6 +626,35 @@ void main() {
           findsOneWidget,
         );
         expect(find.textContaining('s3nomi-cli audit-web'), findsOneWidget);
+
+        // Native store-managed build (`updaterSupported == false`, `!kIsWeb`) shows
+        // the app-store update notice rather than the Web/WASM audit-web notice.
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SettingsVaultSecuritySection(
+                  currentFastMode: true,
+                  hasVaultKey: true,
+                  onFastModeChanged: (_) {},
+                  onLockVault: () {},
+                  onForgetCredentials: () {},
+                  releaseAttestationInfo: webAttestation,
+                  isWebPlatform: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.btnCheckForUpdates), findsNothing);
+        expect(
+          find.text(en.storeManagedUpdateNotice('0.1.0')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('s3nomi-cli audit-web'), findsNothing);
 
         // 375dp @ 2.0x textScale across all 6 locales (including AR RTL) and all 3 shells
         tester.view.physicalSize = const Size(375, 900);

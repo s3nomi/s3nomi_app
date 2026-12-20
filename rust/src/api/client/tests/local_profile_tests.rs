@@ -3419,4 +3419,48 @@ fn test_keyless_guardian_recovery_preserves_kvk_and_rejects_kit_double_derivatio
     assert!(explicit_import
         .export_complete_recovery_kit_bundle()
         .is_ok());
+
+    // 5. Verify both keyless-vk-minted and passphrase-minted Guardian shares unlock a vault
+    //    whose sealed `.s3nomi-vault-canary.v3` verifies against the recovered master_key.
+    let keyless_canary =
+        crate::crypto_v3::build_vault_canary_v3(expected_mk, bucket, tenant)
+            .expect("seal keyless canary");
+    assert!(crate::crypto_v3::verify_vault_canary_v3(
+        &keyless_canary,
+        explicit_import.derive_vault_key().expect("keyless mk"),
+        bucket,
+        tenant,
+    )
+    .is_ok());
+
+    let pp_session = S3nomiSession::new(ConnectionConfig {
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_PP_44".to_string(),
+        secret_key: "SK_PP_44".to_string(),
+        passphrase: "  Correct Horse Battery Staple 44!  ".to_string(),
+    });
+    let pp_mk = pp_session.derive_vault_key().expect("derive pp mk");
+    let pp_canary = crate::crypto_v3::build_vault_canary_v3(pp_mk, bucket, tenant)
+        .expect("seal pp canary");
+    let (pp_handle, _) = pp_session
+        .mint_family_guardian_set(2, 3, false)
+        .expect("mint passphrase guardian set");
+    let pp_w1 = pp_handle.export_share_file_bytes(1, false).expect("pp s1");
+    let pp_w2 = pp_handle.export_share_file_bytes(2, false).expect("pp s2");
+    let pp_recovered = S3nomiSession::new(ConnectionConfig::default_config());
+    pp_recovered
+        .stage_guardian_share_or_unlock(pp_w1, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage pp s1");
+    pp_recovered
+        .stage_guardian_share_or_unlock(pp_w2, VaultUnlockPosture::ColdKitOrGuardian)
+        .expect("stage pp s2");
+    assert!(crate::crypto_v3::verify_vault_canary_v3(
+        &pp_canary,
+        pp_recovered.derive_vault_key().expect("pp recovered mk"),
+        bucket,
+        tenant,
+    )
+    .is_ok());
 }

@@ -1476,6 +1476,14 @@ class _ConnectionViewState extends State<ConnectionView> {
             announce: _announceIfMounted,
             onConnected: widget.onConnected,
           ),
+          onImportGuardianClaimBytes: (claimBytes) =>
+              _auth.importGuardianClaimBytes(
+                claimBytes: claimBytes,
+                resolveL10n: () => context.l10n,
+                isMounted: () => mounted,
+                announce: _announceIfMounted,
+                onConnected: widget.onConnected,
+              ),
           onUnlockWithBip39: (phrase) => _auth.unlockWithBip39(
             bip39Phrase: phrase,
             resolveL10n: () => context.l10n,

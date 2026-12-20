@@ -3050,4 +3050,10 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get advancedVaultPassphraseTitle => 'عبارة مرور الخزنة والتشفير';
+
+  @override
+  String get shareLinkPendingCommit => 'مشاركة الرابط (جارٍ إتمام تثبيت P2P…)';
+
+  @override
+  String get importGuardianClaimButton => 'استيراد مطالبة الحارس';
 }

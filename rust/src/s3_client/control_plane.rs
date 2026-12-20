@@ -2212,7 +2212,10 @@ impl S3HttpClient {
                     // Capability-only endpoint: send zero tenant SigV4 headers (`42.2`).
                     client
                         .post(&url)
-                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .header(
+                            http::header::CONTENT_TYPE,
+                            HeaderValue::from_static("application/json"),
+                        )
                         .body(json_bytes.clone())
                         .timeout(self.control_plane_timeout)
                         .send()

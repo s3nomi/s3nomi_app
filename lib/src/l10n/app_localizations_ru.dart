@@ -3091,4 +3091,11 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get advancedVaultPassphraseTitle => 'Парольная фраза и шифрование';
+
+  @override
+  String get shareLinkPendingCommit =>
+      'Поделиться ссылкой (завершение P2P-фиксации…)';
+
+  @override
+  String get importGuardianClaimButton => 'Импорт заявки хранителя';
 }

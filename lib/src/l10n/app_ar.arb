@@ -768,5 +768,7 @@
   "connectionTabRecovery": "الاسترداد",
   "connectionTabSharedLink": "رابط مشترك",
   "advancedGatewayCredentialsTitle": "البوابة وبيانات الاعتماد",
-  "advancedVaultPassphraseTitle": "عبارة مرور الخزنة والتشفير"
+  "advancedVaultPassphraseTitle": "عبارة مرور الخزنة والتشفير",
+  "shareLinkPendingCommit": "مشاركة الرابط (جارٍ إتمام تثبيت P2P…)",
+  "importGuardianClaimButton": "استيراد مطالبة الحارس"
 }

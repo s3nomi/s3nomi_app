@@ -2036,3 +2036,69 @@ fn child_datamap_share_capsule_mints_and_verifies_without_udp_unwrap() {
     assert_eq!(outcome.output_bytes_written, large_len as u64);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn tampered_child_datamap_commitment_fails_closed_before_wrapper_chunk_fetches() {
+    let large_len = 3 * self_encryption::MAX_CHUNK_SIZE + 250_000;
+    let payload: Vec<u8> = (0..large_len)
+        .map(|i| ((i.wrapping_mul(31) ^ 0xA5) & 0xFF) as u8)
+        .collect();
+    let (child_uri, fetcher) = InMemorySelfEncFetcher::from_payload(&payload);
+    let real_digest = compute_datamap_root_blake3_for_uri(&child_uri, large_len as u64)
+        .expect("compute Child DataMap digest");
+    let mut wrong_digest = real_digest;
+    wrong_digest[0] ^= 0xFF;
+
+    let coords = ShareMintCoordinates {
+        data_map: child_uri,
+        is_standalone: true,
+        batch_offset: 0,
+        file_length: large_len as u64,
+        etag: None,
+    };
+    let minted = mint_share_capsule_from_header_probe(
+        &coords,
+        large_len as u64,
+        Some(real_digest),
+        &payload[..32],
+        None,
+        true,
+        Some("tampered.bin"),
+        Some(3600),
+    )
+    .expect("mint capsule with real Child digest");
+    let now_ms = crate::utc_time::now_unix_millis().max(0) as u64;
+    let mut unsealed = unseal_share_capsule_from_fragment(
+        &minted.sealed_capsule,
+        &minted.share_id,
+        &minted.fragment_token,
+        now_ms,
+    )
+    .expect("unseal capsule");
+    unsealed.datamap_root_blake3 = wrong_digest;
+    let temp_dir =
+        std::env::temp_dir().join(format!("s3nomi-tampered-child-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let handle = UnsealedShareHandle {
+        share_id: minted.share_id,
+        share_origin: "https://s3nomi.link".to_string(),
+        capsule: unsealed,
+    };
+    let fetches_before = fetcher.calls();
+    let err = download_unsealed_share_with_fetcher_to_downloads_dir(
+        &handle,
+        &fetcher,
+        &temp_dir.to_string_lossy(),
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .expect_err("tampered Child DataMap commitment must fail closed");
+    assert_eq!(err.code, crate::errors::S3nomiErrorCode::ShareCapsuleInvalid);
+    assert_eq!(
+        fetcher.calls(),
+        fetches_before,
+        "must reject mismatched Child DataMap before fetching any wrapper chunks"
+    );
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

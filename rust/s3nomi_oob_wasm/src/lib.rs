@@ -554,21 +554,6 @@ mod tests {
         }
     }
 
-    fn unwrap_datamap_in_memory(mut dm: DataMap, fetcher: &InMemoryFetcher) -> DataMap {
-        while dm.is_child() {
-            let idx = self_encryption::DataMapIndex::new(&dm).expect("child index");
-            let mut raw = Vec::new();
-            for (ci, info) in idx.infos().iter().enumerate() {
-                let enc = fetcher.chunks.get(&info.dst_hash.0).expect("chunk");
-                raw.extend_from_slice(&idx.decrypt_chunk(ci, enc).expect("decrypt child"));
-            }
-            dm = DataMap::from_bytes(&raw)
-                .or_else(|_| serde_json::from_slice(&raw))
-                .expect("parent dm");
-        }
-        dm
-    }
-
     #[test]
     fn share_capsule_unseal_stream_v3_and_raw_ciphertext_and_child_depth_bounds() {
         use crate::reader::resolve_root_datamap_with_limits;
@@ -598,10 +583,11 @@ mod tests {
 
             let (child_dm, fetcher) = InMemoryFetcher::from_payload(&wire);
             assert!(child_dm.is_child(), "expected real shrunk child DataMap");
-            let root_dm = unwrap_datamap_in_memory(child_dm.clone(), &fetcher);
-            let root_index = DataMapIndex::new(&root_dm).expect("root index");
-            let root_digest =
-                compute_datamap_root_blake3_from_index(&root_index, wire.len() as u64);
+            let root_digest = crate::share_capsule::compute_datamap_child_blake3_from_datamap(
+                &child_dm,
+                wire.len() as u64,
+            )
+            .expect("child datamap digest");
 
             let dm_uri = format!("autonomi://{}", serde_json::to_string(&child_dm).unwrap());
             let mut key_z = Zeroizing::new([0u8; 32]);
@@ -668,7 +654,7 @@ mod tests {
             assert_eq!(streamed, plaintext.len() as u64);
             assert_eq!(blake3::hash(&sink.0), blake3::hash(&plaintext));
 
-            // Tampered datamap_root_blake3 inside child DataMap fails AFTER unwrap and BEFORE streaming!
+            // Tampered datamap_root_blake3 on child DataMap fails BEFORE unwrap (0 wrapper fetches) and BEFORE streaming!
             let mut bad_digest = root_digest;
             bad_digest[0] ^= 0xff;
             let mut key_z2 = Zeroizing::new([0u8; 32]);
@@ -707,7 +693,7 @@ mod tests {
                 &mut sink2,
             )
             .await
-            .expect_err("tampered datamap_root_blake3 must fail after unwrap");
+            .expect_err("tampered datamap_root_blake3 must fail before unwrap");
             assert_eq!(tamper_err.code, OobWasmErrorCode::ShareCapsuleInvalid);
             assert!(sink2.0.is_empty());
 

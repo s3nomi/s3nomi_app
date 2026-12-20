@@ -2880,4 +2880,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get advancedVaultPassphraseTitle => '保险库密码与加密';
+
+  @override
+  String get shareLinkPendingCommit => '分享链接（正在完成 P2P 提交…）';
+
+  @override
+  String get importGuardianClaimButton => '导入守护者恢复凭据';
 }

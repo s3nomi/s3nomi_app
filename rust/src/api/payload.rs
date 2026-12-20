@@ -139,14 +139,11 @@ impl S3nomiPayload {
 
     /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules,
     /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid` and running a full-stream
-    /// `64 KiB` `TailEntropyScanner` pass across payloads larger than `MAX_INSPECTION_BYTES` (`43.1`).
+    /// `64 KiB` `TailEntropyScanner` pass across every payload (`43.1`).
     #[frb(sync)]
     pub fn is_entropy_valid(&self) -> bool {
         if !s3nomi_inspection::is_slice_entropy_valid(self.inspection_slice()) {
             return false;
-        }
-        if self.data.len() <= MAX_INSPECTION_BYTES {
-            return true;
         }
         let mut head = s3nomi_inspection::InspectionBuffer::new();
         head.extend_from_slice(self.inspection_slice());

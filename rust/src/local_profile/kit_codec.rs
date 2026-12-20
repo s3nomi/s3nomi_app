@@ -364,7 +364,7 @@ impl ParsedRecoveryKitV1 {
                 || peek.kd.eq_ignore_ascii_case("master")
             {
                 return Err(S3nomiError::guardian_share_corrupt(
-                    "This file is a post-KDF Guardian-recovered claim (holds master_key, not a pre-KDF Recovery Kit vk). Import it via the Guardian claim importer (`s3nomi-cli --guardian-claim <path>`), not Recovery Kit import, to avoid double-deriving the key.",
+                    "This file is a post-KDF Guardian-recovered claim (holds master_key, not a pre-KDF Recovery Kit vk). Import it via the app Guardian claim importer or `s3nomi-cli --guardian-claim <path>`, not Recovery Kit import, to avoid double-deriving the key.",
                 ));
             }
         }

@@ -45,7 +45,7 @@ Use [`./tool/dev.sh`](tool/dev.sh) for fast cone-scoped checks during developmen
 # 4. Format changed hand-written Rust & Dart files safely
 ./tool/dev.sh fmt --check
 
-# 5. Full pre-PR CI gate (defaults S3NOMI_DIR=/nonexistent/s3nomi unless overridden; use --skip-wasm only when rust/src/api/* and web/ are untouched)
+# 5. Full pre-PR CI gate (use --skip-wasm only when rust/src/api/* and web/ are untouched)
 ./tool/dev.sh ci
 ```
 

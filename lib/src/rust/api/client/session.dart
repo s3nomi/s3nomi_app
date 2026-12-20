@@ -400,7 +400,7 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   });
 
   /// Exports the cached 256-bit Argon2id vault key as a 64-character lowercase hex string
-  /// for opt-in OS Keychain storage (`None` if not yet derived).
+  /// (`None` if not yet derived).
   String? exportCachedVaultKeyHex();
 
   /// Exports the session's Complete Recovery Kit (`kit_json`, `setup_token`, `claim_qr_uri`,
@@ -550,6 +550,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required VaultUnlockPosture posture,
   });
 
+  /// Imports a standalone post-KDF Guardian claim JSON (`{"v":1,"m":"guardian_claim",...,"mk":...}`)
+  /// emitted by `s3nomi-cli guardian combine -o` without double-deriving `master_key` (`44.1`).
+  ///
+  /// Preserves optional pre-KDF `keyless_vault_key` (`kvk`) so Complete Recovery Kit export and
+  /// 24-word BIP-39 display continue working after keyless Guardian recovery.
+  Future<UnlockedProfileSummary> importGuardianClaimFromBytes({
+    required List<int> claimBytes,
+    required VaultUnlockPosture posture,
+  });
+
   /// Reads and imports a `.s3nomi-kit` / token file from a symlink-free path (`33.1`).
   Future<UnlockedProfileSummary> importKitFromPath({
     required String kitPath,
@@ -571,7 +581,7 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required VaultUnlockPosture posture,
   });
 
-  /// Imports a 64-character hex-encoded 256-bit vault key from the OS Keychain, zeroizing
+  /// Imports a 64-character hex-encoded 256-bit vault key into RAM, zeroizing
   /// the hex string buffer immediately and rejecting malformed or all-zero keys.
   void importVaultKeyHex({required String hexKey});
 

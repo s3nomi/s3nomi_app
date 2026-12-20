@@ -29,6 +29,14 @@ bool isObjectShareable(ObjectMetadata item) =>
     item.batchOffset == BigInt.zero &&
     s3IsCommittedDatamap(item.dataMap);
 
+/// Returns `true` when [item] is a standalone object still spooled on the
+/// gateway waiting for its decentralized Autonomi commit before sharing (`43.2`).
+bool isObjectSharePendingCommit(ObjectMetadata item) =>
+    !item.key.endsWith('/') &&
+    item.isStandalone &&
+    item.batchOffset == BigInt.zero &&
+    !s3IsCommittedDatamap(item.dataMap);
+
 RelativeRect _resolvePopupMenuPosition(
   BuildContext context,
   Offset globalPosition,
@@ -189,6 +197,7 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
   bool isReadOnly = false,
   bool isRawCiphertextOnly = false,
   bool canShare = false,
+  bool isSharePendingCommit = false,
 }) {
   final downloadFileIcon = isCupertino
       ? const Icon(
@@ -316,6 +325,26 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
               Expanded(
                 child: Text(
                   l10n.shareLinkMenu,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        )
+      else if (isSharePendingCommit && !isReadOnly)
+        PopupMenuItem<ExplorerFileMenuAction>(
+          key: AppKeys.menuItemShareFile,
+          enabled: false,
+          child: Row(
+            children: [
+              IconTheme.merge(
+                data: const IconThemeData(opacity: 0.5),
+                child: shareFileIcon,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  l10n.shareLinkPendingCommit,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),

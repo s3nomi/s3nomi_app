@@ -730,10 +730,22 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        // 01_spooled.bin -> hidden
+        // 01_spooled.bin -> disabled pending-commit action (not clickable)
         await tester.tap(find.byKey(AppKeys.fileOptions(0)));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.menuItemShareFile), findsNothing);
+        final spooledMenuFinder = find.byKey(AppKeys.menuItemShareFile);
+        expect(spooledMenuFinder, findsOneWidget);
+        expect(
+          tester.widget<PopupMenuItem<dynamic>>(spooledMenuFinder).enabled,
+          isFalse,
+        );
+        expect(
+          find.descendant(
+            of: spooledMenuFinder,
+            matching: find.textContaining('Finalizing P2P commit'),
+          ),
+          findsOneWidget,
+        );
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettleAsync();
 

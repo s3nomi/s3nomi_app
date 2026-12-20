@@ -768,5 +768,7 @@
   "connectionTabRecovery": "Восстановление",
   "connectionTabSharedLink": "Общая ссылка",
   "advancedGatewayCredentialsTitle": "Шлюз и учётные данные",
-  "advancedVaultPassphraseTitle": "Парольная фраза и шифрование"
+  "advancedVaultPassphraseTitle": "Парольная фраза и шифрование",
+  "shareLinkPendingCommit": "Поделиться ссылкой (завершение P2P-фиксации…)",
+  "importGuardianClaimButton": "Импорт заявки хранителя"
 }

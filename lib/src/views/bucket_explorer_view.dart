@@ -870,6 +870,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final initialBucket = _catalog.selectedBucket;
     final initialBucketGen = _catalog.bucketSwitchGeneration;
     final canShare = !_isReadOnlyOobRecovery && isObjectShareable(item);
+    final isSharePendingCommit =
+        !_isReadOnlyOobRecovery && isObjectSharePendingCommit(item);
     final selected = await showExplorerFileContextMenu(
       context: menuContext,
       globalPosition: globalPosition,
@@ -878,6 +880,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       isReadOnly: _isReadOnlyOobRecovery,
       isRawCiphertextOnly: _isRawOnlyOobRecovery,
       canShare: canShare,
+      isSharePendingCommit: isSharePendingCommit,
     );
     if (!mounted) return;
     if (selected == null ||

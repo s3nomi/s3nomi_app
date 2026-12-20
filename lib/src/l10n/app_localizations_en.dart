@@ -3055,4 +3055,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get advancedVaultPassphraseTitle => 'Vault Passphrase & Encryption';
+
+  @override
+  String get shareLinkPendingCommit => 'Share Link (Finalizing P2P commit…)';
+
+  @override
+  String get importGuardianClaimButton => 'Import Guardian Claim';
 }

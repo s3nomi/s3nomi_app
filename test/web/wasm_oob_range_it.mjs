@@ -18,7 +18,7 @@
 //        * verifies ONLY `DataMapIndex::chunks_overlapping` chunk addresses are fetched,
 //        * verifies co-batched objects sharing a `__batch__` container hit the bounded `4`-chunk
 //          (`<= 16 MiB`) `Zeroizing` container cache with 0 duplicate chunk fetches,
-//        * verifies `3`-attempt transient chunk retry recovery,
+//        * verifies `2`-attempt transient chunk retry recovery,
 //        * verifies mid-read `AbortSignal` cancellation (`[s3nomi:cancelled]`),
 //        * verifies `closeOobRangeReader` zeroizes & releases cached chunks when the last sibling
 //          reader on a container closes.
@@ -403,30 +403,30 @@ prodMod.scrubOobWebrtcCaches();
   const tailChunkHex = dataFetches[0];
   assert.equal(itMod.closeOobRangeReader(hTail), true);
 
-  // 3-attempt transient chunk retry recovery (`fail_count = 2` -> succeeds on attempt 3) and
-  // deterministic exhaustion (`fail_count = 3` -> throws `[s3nomi:outOfBandP2PFailed]`).
+  // 2-attempt transient chunk retry recovery (`fail_count = 1` -> succeeds on attempt 2) and
+  // deterministic exhaustion (`fail_count = 2` -> throws `[s3nomi:outOfBandP2PFailed]`).
   {
     const hRetryOk = await itMod.openOobRangeReader(largeSeeded.datamapUri, tailOffset, tailLen);
     itMod.s3nomiItDrainFetchLog();
-    itMod.s3nomiItInjectTransientFault(tailChunkHex, 2);
+    itMod.s3nomiItInjectTransientFault(tailChunkHex, 1);
     const recoveredBytes = await itMod.readOobWireRange(hRetryOk, 25000, 125000);
     assert.deepEqual(
       recoveredBytes,
       largePayload.subarray(tailOffset + 25000, tailOffset + 150000),
     );
     const retryFetches = itMod.s3nomiItDrainFetchLog().filter((h) => h === tailChunkHex);
-    assert.equal(retryFetches.length, 3, 'fail_count=2 must succeed on the 3rd attempt');
+    assert.equal(retryFetches.length, 2, 'fail_count=1 must succeed on the 2nd attempt');
     assert.equal(itMod.closeOobRangeReader(hRetryOk), true);
 
     const hRetryFail = await itMod.openOobRangeReader(largeSeeded.datamapUri, tailOffset, tailLen);
     itMod.s3nomiItDrainFetchLog();
-    itMod.s3nomiItInjectTransientFault(tailChunkHex, 3);
+    itMod.s3nomiItInjectTransientFault(tailChunkHex, 2);
     await assert.rejects(
       () => itMod.readOobWireRange(hRetryFail, 25000, 125000),
       /\[s3nomi:outOfBandP2PFailed\]/,
     );
     const exhaustedFetches = itMod.s3nomiItDrainFetchLog().filter((h) => h === tailChunkHex);
-    assert.equal(exhaustedFetches.length, 3, 'fail_count=3 must exhaust all 3 attempts');
+    assert.equal(exhaustedFetches.length, 2, 'fail_count=2 must exhaust all 2 attempts');
     assert.equal(itMod.closeOobRangeReader(hRetryFail), true);
   }
 

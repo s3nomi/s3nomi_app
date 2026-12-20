@@ -768,5 +768,7 @@
   "connectionTabRecovery": "Recuperación",
   "connectionTabSharedLink": "Enlace compartido",
   "advancedGatewayCredentialsTitle": "Puerta de enlace y credenciales",
-  "advancedVaultPassphraseTitle": "Frase de contraseña y cifrado"
+  "advancedVaultPassphraseTitle": "Frase de contraseña y cifrado",
+  "shareLinkPendingCommit": "Compartir enlace (finalizando confirmación P2P…)",
+  "importGuardianClaimButton": "Importar reclamo de Guardián"
 }

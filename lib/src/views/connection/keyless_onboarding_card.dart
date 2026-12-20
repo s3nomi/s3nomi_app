@@ -679,6 +679,7 @@ class KeylessOnboardingCard extends StatefulWidget {
   final Future<void> Function(QrLumaFrame frame)? onImportClaimQrLumaFrame;
   final Future<void> Function(String kitPath) onImportKitPath;
   final Future<void> Function(Uint8List kitBytes) onImportKitBytes;
+  final Future<void> Function(Uint8List claimBytes)? onImportGuardianClaimBytes;
   final Future<void> Function(String bip39Phrase) onUnlockWithBip39;
   final Future<void> Function(String siteOrigin) onStartPairingSession;
   final Future<void> Function() onPollPairingNow;
@@ -704,6 +705,7 @@ class KeylessOnboardingCard extends StatefulWidget {
     this.onImportClaimQrLumaFrame,
     required this.onImportKitPath,
     required this.onImportKitBytes,
+    this.onImportGuardianClaimBytes,
     required this.onUnlockWithBip39,
     required this.onStartPairingSession,
     required this.onPollPairingNow,
@@ -1021,7 +1023,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     }
   }
 
-  Future<PickedColdRecoveryKitFile?> _pickKitFile() async {
+  Future<PickedColdRecoveryKitFile?> _pickKitFile({bool preferBytes = false}) async {
     final override =
         widget.kitFilePickerOverride ??
         KeylessOnboardingCard.debugKitFilePickerOverride;
@@ -1050,7 +1052,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     final picked = await FilePicker.pickFile();
     if (picked == null) return null;
     final path = picked.path;
-    if (path != null && path.trim().isNotEmpty) {
+    if (!preferBytes && path != null && path.trim().isNotEmpty) {
       return PickedColdRecoveryKitFile(
         fileName: picked.name.isNotEmpty ? picked.name : 'kit',
         filePath: path.trim(),
@@ -1114,6 +1116,73 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       if (bytes.isNotEmpty) {
         bytes.fillRange(0, bytes.length, 0);
       }
+    }
+  }
+
+  Future<void> _handleImportGuardianClaim() async {
+    final cb = widget.onImportGuardianClaimBytes;
+    if (cb == null || widget.isBusy || widget.session.isDisposed) return;
+    final raw = _kitTokenCtrl.text.trim();
+    if (raw.isNotEmpty) {
+      final bytes = Uint8List.fromList(utf8.encode(raw));
+      try {
+        await cb(bytes);
+        if (mounted &&
+            !widget.session.isDisposed &&
+            widget.session.hasVaultKey()) {
+          _kitTokenCtrl.clear();
+        }
+      } finally {
+        if (bytes.isNotEmpty) {
+          bytes.fillRange(0, bytes.length, 0);
+        }
+      }
+      return;
+    }
+    PickedColdRecoveryKitFile? picked;
+    try {
+      picked = await _pickKitFile(preferBytes: true);
+      if (picked == null || !mounted) return;
+      Uint8List? bytes;
+      try {
+        final rawBytes = picked.bytes;
+        final filePath = picked.filePath;
+        if (rawBytes != null && rawBytes.isNotEmpty) {
+          bytes = Uint8List.fromList(rawBytes);
+        } else if (!kIsWeb && filePath != null && filePath.trim().isNotEmpty) {
+          final normalizedPath = filePath.trim();
+          final len = localFileLengthSync(normalizedPath);
+          if (len > _maxOnboardingFileBytes) {
+            throw const S3nomiError(
+              code: S3nomiErrorCode.objectTooLargeForBuffer,
+              message: 'Guardian claim file exceeds 1 MiB limit',
+            );
+          }
+          bytes = Uint8List.fromList(readLocalFileBytesSync(normalizedPath));
+        } else {
+          throw const S3nomiError(
+            code: S3nomiErrorCode.internal,
+            message: 'Selected Guardian claim file is empty or unreadable',
+          );
+        }
+        if (bytes.isEmpty) {
+          throw const S3nomiError(
+            code: S3nomiErrorCode.internal,
+            message: 'Selected Guardian claim file is empty',
+          );
+        }
+        await cb(bytes);
+      } finally {
+        if (bytes != null && bytes.isNotEmpty) {
+          bytes.fillRange(0, bytes.length, 0);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
+      }
+    } finally {
+      picked?.scrubSensitiveMemoryAndTempFile();
     }
   }
 
@@ -1448,6 +1517,21 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
               ? null
               : () => unawaited(_handleImportKitTokenText()),
         ),
+        if (widget.onImportGuardianClaimBytes != null) ...[
+          const SizedBox(height: 8),
+          _buildUnkeyedActionButton(
+            context: context,
+            style: style,
+            useFluent: useFluent,
+            label: l10n.importGuardianClaimButton,
+            materialIcon: Icons.shield_outlined,
+            cupertinoIcon: cupertino.CupertinoIcons.shield_lefthalf_fill,
+            fluentIcon: fluent.FluentIcons.shield,
+            onPressed: widget.isBusy
+                ? null
+                : () => unawaited(_handleImportGuardianClaim()),
+          ),
+        ],
         const SizedBox(height: 12),
         _buildUnkeyedTextField(
           context: context,

@@ -34,6 +34,7 @@ IT_OUT_DIR="test/web/pkg-it"
 
 WASM_RUSTFLAGS="--cfg s3nomi_it_hooks \
 -C target-feature=+atomics,+bulk-memory,+mutable-globals \
+-C codegen-units=1 \
 -C link-args=--shared-memory \
 -C link-args=--max-memory=${MAX_WASM_MEMORY_BYTES} \
 -C link-args=--import-memory \

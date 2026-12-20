@@ -145,10 +145,10 @@ parent_dir/
 ### When `../s3nomi` Is Optional vs Needed
 
 1. **Standalone Mode (`../s3nomi` Absent — 100% Hermetic):**
-   - `cargo build`, `./tool/dev.sh rust`, `./tool/dev.sh quick`, `./tool/dev.sh ci`, `flutter build {linux,macos,windows,apk,ios,web}`, and all `MockS3Server`-backed driver suites work **out of the box** without `../s3nomi` or `anvil`. (`tool/dev.sh` defaults `S3NOMI_DIR=/nonexistent/s3nomi` in `quick`, `codegen`, `wasm`, and `ci` so standalone CI stays hermetic even when `../s3nomi` is present on disk.)
+   - `cargo build`, `./tool/dev.sh rust`, `./tool/dev.sh quick`, `./tool/dev.sh ci`, `flutter build {linux,macos,windows,apk,ios,web}`, and all `MockS3Server`-backed driver suites work **out of the box** hermetically without `../s3nomi` or `anvil` (`rust/s3nomi_inspection/build.rs` compiles strictly from committed `fallback/`).
    - [`rust/s3nomi_inspection/build.rs`](rust/s3nomi_inspection/build.rs) compiles the byte-synced [`rust/s3nomi_inspection/fallback/`](rust/s3nomi_inspection/fallback/inspection/mod.rs) tree without requiring any environment flags, and client/WASM binaries never embed upstream server sources.
 2. **Sibling Integration Mode (`../s3nomi` or `$S3NOMI_DIR` Present):**
-   - **Shared Inspection Sync (`tool/sync_inspection_fallback.sh`):** Synchronizes `rust/s3nomi_inspection/fallback/` with upstream `../s3nomi/src/gateway/inspection/` and `../s3nomi/patches/mimetype/src` (verified by `S3NOMI_DIR`-honoring fallback-sync tests in `rust/s3nomi_inspection/src/lib.rs` and `rust/src/api/payload/tests.rs` — `test_fallback_sources_match_s3nomi_gateway_inspection`).
+   - **Shared Inspection Sync (`tool/sync_inspection_fallback.sh`):** Synchronizes `rust/s3nomi_inspection/fallback/` with upstream `../s3nomi/src/gateway/inspection/` and `../s3nomi/patches/mimetype/src` (opt-in drift tests run with `S3NOMI_VERIFY_UPSTREAM_SYNC=1`, and `./tool/sync_inspection_fallback.sh --check` checks parity).
    - **Live `--devnet` Daemons (`onboard` & `s3nomi`):** Used by [`scripts/test_server.sh`](scripts/test_server.sh), [`test/support/s3nomi_fixture.dart`](test/support/s3nomi_fixture.dart) (`@Tags(['live-daemon'])` [`test/s3nomi_backend_test.dart`](test/s3nomi_backend_test.dart)), [`integration_test/view_coverage_test.dart`](integration_test/view_coverage_test.dart), and the desktop Dev Sandbox launcher (`rust/src/local_daemon/` behind `rust/src/api/client/local_server.rs`).
 
 ---

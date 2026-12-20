@@ -1074,13 +1074,13 @@ impl S3nomiSession {
     }
 
     /// Exports the cached 256-bit Argon2id vault key as a 64-character lowercase hex string
-    /// for opt-in OS Keychain storage (`None` if not yet derived).
+    /// (`None` if not yet derived).
     #[flutter_rust_bridge::frb(sync)]
     pub fn export_cached_vault_key_hex(&self) -> Option<String> {
         self.read_inner().vault_auth.export_cached_vault_key_hex()
     }
 
-    /// Imports a 64-character hex-encoded 256-bit vault key from the OS Keychain, zeroizing
+    /// Imports a 64-character hex-encoded 256-bit vault key into RAM, zeroizing
     /// the hex string buffer immediately and rejecting malformed or all-zero keys.
     #[flutter_rust_bridge::frb(sync)]
     pub fn import_vault_key_hex(&self, mut hex_key: String) -> Result<(), S3nomiError> {
@@ -3286,7 +3286,6 @@ impl S3nomiSession {
     ///
     /// Preserves optional pre-KDF `keyless_vault_key` (`kvk`) so Complete Recovery Kit export and
     /// 24-word BIP-39 display continue working after keyless Guardian recovery.
-    #[flutter_rust_bridge::frb(ignore)]
     pub fn import_guardian_claim_from_bytes(
         &self,
         claim_bytes: Vec<u8>,

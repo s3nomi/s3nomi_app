@@ -3312,21 +3312,11 @@ fn test_lapsed_natural_expiry_403_and_sovereign_manifest_rescue_mounts_oob_recov
         store,
         Some(Arc::new(|req, _s| {
             if req.method == "GET" && req.path == "/_s3nomi/manifest/lapsed-bkt" {
-                let body = r#"[
-                    {
-                        "key": "rescue/doc.bin",
-                        "size": 256,
-                        "etag": "\"e-rescue-1\"",
-                        "datamap": "{\"chunks\":[\"8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7\"]}",
-                        "batch_offset": 0,
-                        "file_length": 256,
-                        "standalone": true,
-                        "s3n_bind": "bind-rescue-v3"
-                    }
-                ]"#;
+                let body = r#"{"key":"rescue/doc.bin","size":256,"etag":"\"e-rescue-1\"","datamap":"{\"chunks\":[\"8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7\"]}","batch_offset":0,"file_length":256,"standalone":true,"s3n_bind":"bind-rescue-v3"}"#;
                 return HookAction::Respond(
                     MockHttpResponse::status(200)
-                        .with_json(body)
+                        .with_header("content-type", "application/x-ndjson")
+                        .with_body(format!("{body}\n"))
                         .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry"),
                 );
             }
@@ -3574,21 +3564,11 @@ fn test_38_2_export_lapsed_manifest_to_path_security_and_blank_tenant_guard() {
         store,
         Some(Arc::new(|req, _s| {
             if req.method == "GET" && req.path == "/_s3nomi/manifest/rescue-path-bkt" {
-                let body = r#"[
-                    {
-                        "key": "vault/secret.txt",
-                        "size": 128,
-                        "etag": "\"e-path-1\"",
-                        "datamap": "{\"chunk_identifiers\":[{\"index\":0,\"dst_hash\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"src_hash\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"src_size\":128}],\"child\":null}",
-                        "batch_offset": 0,
-                        "file_length": 128,
-                        "standalone": true,
-                        "s3n_bind": "bind-path-v3"
-                    }
-                ]"#;
+                let body = r#"{"key":"vault/secret.txt","size":128,"etag":"\"e-path-1\"","datamap":"{\"chunk_identifiers\":[{\"index\":0,\"dst_hash\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"src_hash\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"src_size\":128}],\"child\":null}","batch_offset":0,"file_length":128,"standalone":true,"s3n_bind":"bind-path-v3"}"#;
                 return HookAction::Respond(
                     MockHttpResponse::status(200)
-                        .with_json(body)
+                        .with_header("content-type", "application/x-ndjson")
+                        .with_body(format!("{body}\n"))
                         .with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry"),
                 );
             }

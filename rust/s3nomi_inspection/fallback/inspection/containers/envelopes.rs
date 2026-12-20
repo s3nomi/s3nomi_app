@@ -2702,17 +2702,26 @@ fn extract_restic_key_json(
 }
 
 /// Validates a `kopia.repository` or `kopia.blobcfg` JSON KDF format envelope.
+///
+/// Accepts Kopia's real serialized JSON tags (`keyAlgo`, `encryption`, `encryptedBlockFormat`,
+/// `blockFormat`) alongside the Go struct field names (`keyDerivationAlgorithm`,
+/// `encryptionAlgorithm`, `encryptedFormatBytes`, `encryptedBlock`), while preserving all
+/// structural KDF/cipher/entropy checks so plaintext unencrypted JSON configs are rejected.
 fn extract_kopia_repo_json(
     map: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<Vec<u8>> {
-    const ALLOWED: [&str; 11] = [
+    const ALLOWED: [&str; 15] = [
         "tool",
         "buildInfo",
         "buildVersion",
         "version",
+        "keyAlgo",
         "keyDerivationAlgorithm",
         "uniqueID",
+        "encryption",
         "encryptionAlgorithm",
+        "encryptedBlockFormat",
+        "blockFormat",
         "encryptedFormatBytes",
         "encryptedBlock",
         "maxPackSize",
@@ -2721,7 +2730,18 @@ fn extract_kopia_repo_json(
     if !map.keys().all(|k| ALLOWED.contains(&k.as_str())) {
         return None;
     }
-    let enc_alg = map.get("encryptionAlgorithm")?.as_str()?;
+    if map.contains_key("encryption") && map.contains_key("encryptionAlgorithm")
+    {
+        return None;
+    }
+    if map.contains_key("keyAlgo") && map.contains_key("keyDerivationAlgorithm")
+    {
+        return None;
+    }
+    let enc_alg = map
+        .get("encryption")
+        .or_else(|| map.get("encryptionAlgorithm"))?
+        .as_str()?;
     if enc_alg.is_empty()
         || enc_alg.len() > 64
         || enc_alg.chars().any(char::is_whitespace)
@@ -2730,7 +2750,8 @@ fn extract_kopia_repo_json(
         return None;
     }
     let kdf_opt = map
-        .get("keyDerivationAlgorithm")
+        .get("keyAlgo")
+        .or_else(|| map.get("keyDerivationAlgorithm"))
         .filter(|v| !v.is_null())
         .map(|v| v.as_str().ok_or(()))
         .transpose()
@@ -2815,13 +2836,23 @@ fn extract_kopia_repo_json(
     {
         return None;
     }
-    if map.contains_key("encryptedFormatBytes")
-        && map.contains_key("encryptedBlock")
-    {
+    let enc_format_keys = [
+        "encryptedBlockFormat",
+        "blockFormat",
+        "encryptedFormatBytes",
+        "encryptedBlock",
+    ];
+    let present_enc_keys = enc_format_keys
+        .iter()
+        .filter(|k| map.contains_key(**k))
+        .count();
+    if present_enc_keys != 1 {
         return None;
     }
     let enc_b64 = map
-        .get("encryptedFormatBytes")
+        .get("encryptedBlockFormat")
+        .or_else(|| map.get("blockFormat"))
+        .or_else(|| map.get("encryptedFormatBytes"))
         .or_else(|| map.get("encryptedBlock"))?
         .as_str()?;
     let enc_bytes = decode_std_base64_bounded(enc_b64.as_bytes(), 2_048)?;
@@ -3479,10 +3510,67 @@ fn inspect_borg_repo_config(slice: &[u8]) -> ContainerVerdict<'_> {
     ContainerVerdict::EncryptedPayload(Cow::Owned(crypto_payload))
 }
 
+/// Validates that `s3_key` matches Cryptomator's long-name path layout
+/// `d/<2-upper-alnum>/<30-upper-base32>/<base64url>.c9s/name.c9s` and `head` is a bounded,
+/// whitespace-free base64url AES-SIV encrypted filename ending with `.c9r`.
+fn is_valid_cryptomator_name_c9s_entry(s3_key: &str, head: &[u8]) -> bool {
+    let segs: Vec<&str> = s3_key.split('/').collect();
+    if segs.len() != 5 || segs[0] != "d" || segs[4] != "name.c9s" {
+        return false;
+    }
+    let l1 = segs[1];
+    let l2 = segs[2];
+    let c9s_dir = segs[3];
+    if l1.len() != 2
+        || !l1
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return false;
+    }
+    if l2.len() != 30
+        || !l2.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7'))
+    {
+        return false;
+    }
+    let Some(dir_b64) = c9s_dir.strip_suffix(".c9s") else {
+        return false;
+    };
+    if dir_b64.is_empty()
+        || !dir_b64.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=')
+        })
+    {
+        return false;
+    }
+    if !(20..=4096).contains(&head.len())
+        || head
+            .iter()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return false;
+    }
+    let Some(enc_name) = head.strip_suffix(b".c9r") else {
+        return false;
+    };
+    if enc_name.is_empty()
+        || !enc_name.iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=')
+        })
+    {
+        return false;
+    }
+    let Some(decoded) = decode_url_base64_bounded(enc_name, 3072) else {
+        return false;
+    };
+    decoded.len() >= 16
+}
+
 /// Returns `true` if `(s3_key, head, total_bytes)` is a permitted key-scoped repository/directory marker:
 /// 1. `0`-byte `/` suffix directory markers (`s3fs`, Cyberduck, `rclone`, S3 Console),
-/// 2. Exact literal Borg repository `README` banner on `README` / `*/README`, or
-/// 3. Exact 16-hex non-zero Borg 64-bit reservation `nonce` (`%016x`, e.g. `0000000010000000`) on `nonce` / `*/nonce`.
+/// 2. Cryptomator long-name `d/<2>/<30>/<b64>.c9s/name.c9s` encrypted filename entries,
+/// 3. Exact literal Borg repository `README` banner on `README` / `*/README`, or
+/// 4. Exact 16-hex non-zero Borg 64-bit reservation `nonce` (`%016x`, e.g. `0000000010000000`) on `nonce` / `*/nonce`.
 pub(crate) fn is_permitted_key_scoped_repo_marker(
     s3_key: &str,
     head: &[u8],
@@ -3493,6 +3581,9 @@ pub(crate) fn is_permitted_key_scoped_repo_marker(
     }
     if total_bytes != head.len() as u64 {
         return false;
+    }
+    if is_valid_cryptomator_name_c9s_entry(s3_key, head) {
+        return true;
     }
     if s3_key == "README" || s3_key.ends_with("/README") {
         return matches!(

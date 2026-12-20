@@ -4797,6 +4797,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Vault Passphrase & Encryption'**
   String get advancedVaultPassphraseTitle;
+
+  /// Disabled menu label shown for a standalone spooled object waiting for its decentralized Autonomi commit before link sharing is enabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Share Link (Finalizing P2P commit…)'**
+  String get shareLinkPendingCommit;
+
+  /// Button label to import a post-KDF Guardian-recovered claim JSON file without double-deriving the vault key.
+  ///
+  /// In en, this message translates to:
+  /// **'Import Guardian Claim'**
+  String get importGuardianClaimButton;
 }
 
 class _AppLocalizationsDelegate

@@ -25,6 +25,7 @@ MAX_WASM_BINARY_BYTES=3670016
 CARGO_HOME_PATH="${CARGO_HOME:-${HOME}/.cargo}"
 RUSTUP_HOME_PATH="${RUSTUP_HOME:-${HOME}/.rustup}"
 WASM_RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
+-C codegen-units=1 \
 -C link-args=--shared-memory \
 -C link-args=--max-memory=${MAX_WASM_MEMORY_BYTES} \
 -C link-args=--import-memory \

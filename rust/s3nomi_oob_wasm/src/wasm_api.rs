@@ -1433,9 +1433,17 @@ mod it_hooks {
                 .map_err(|e| JsValue::from_str(&format!("Parent DataMap decode failed: {e}")))?;
         }
 
-        let root_index = DataMapIndex::new(&unwrapped)
-            .map_err(|e| to_js_error(OobWasmError::coordinate_invalid(e.to_string())))?;
-        let mut root_digest = compute_datamap_root_blake3_from_index(&root_index, file_length);
+        let mut root_digest = if published_dm.is_child() && override_child_depth == 0 {
+            crate::share_capsule::compute_datamap_child_blake3_from_datamap(
+                &published_dm,
+                file_length,
+            )
+            .map_err(to_js_error)?
+        } else {
+            let root_index = DataMapIndex::new(&unwrapped)
+                .map_err(|e| to_js_error(OobWasmError::coordinate_invalid(e.to_string())))?;
+            compute_datamap_root_blake3_from_index(&root_index, file_length)
+        };
         if corrupt_root_digest {
             root_digest[0] ^= 0xff;
         }

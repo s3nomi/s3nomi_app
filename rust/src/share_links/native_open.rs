@@ -473,9 +473,6 @@ pub fn list_share_links_with_status(
         let status_disabled = rec.status.as_deref().is_some_and(|s| {
             let norm = s.trim().to_ascii_lowercase().replace(['_', '-'], "");
             norm == "admindisabled"
-                || norm == "admindisabledlegal"
-                || norm == "disabledlegal"
-                || norm == "takedown"
         });
         out.push(ShareLinkStatusItem {
             share_id: valid_id,

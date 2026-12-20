@@ -604,7 +604,18 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
     assert_eq!(binary_hdr_768.len(), 768);
     let boundary_payload = S3nomiPayload::new(binary_hdr_768);
     assert!((boundary_payload.compute_entropy() - 8.0).abs() < 1e-9);
-    assert!(boundary_payload.is_entropy_valid());
+    // The 32-value repeating 512-byte prefix is caught by TailEntropyScanner even though the
+    // skipped-prefix slice entropy is 8.0 (matches server-side EOF inspection).
+    assert!(!boundary_payload.is_entropy_valid());
+
+    let mut uniform_hdr_768: Vec<u8> = (0..512usize)
+        .map(|i| ((i.wrapping_mul(197).wrapping_add(53)) & 0xFF) as u8)
+        .collect();
+    uniform_hdr_768.extend(0u8..=255u8);
+    assert_eq!(uniform_hdr_768.len(), 768);
+    let uniform_boundary_payload = S3nomiPayload::new(uniform_hdr_768);
+    assert!((uniform_boundary_payload.compute_entropy() - 8.0).abs() < 1e-9);
+    assert!(uniform_boundary_payload.is_entropy_valid());
 
     let mut zero_hdr_2048 = vec![0u8; 512];
     for _ in 0..6 {
@@ -613,7 +624,10 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
     assert_eq!(zero_hdr_2048.len(), 2048);
     let large_hdr_payload = S3nomiPayload::new(zero_hdr_2048);
     assert!((large_hdr_payload.compute_entropy() - 8.0).abs() < 1e-9);
-    assert!(large_hdr_payload.is_entropy_valid());
+    // Slice inspection accepts >= 2048B with a 512B header skipped, while TailEntropyScanner
+    // rejects the 512B all-zero non-container prefix (matching server-side EOF inspection).
+    assert!(large_hdr_payload.is_entropy_valid_for_entropy(8.0));
+    assert!(!large_hdr_payload.is_entropy_valid());
 
     // At 767 bytes (< 768), the 512 zero bytes are NOT skipped, so entropy is low.
     let mut below_boundary = vec![0u8; 512];
@@ -896,7 +910,17 @@ fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
     assert!(!p_low_head.is_entropy_valid());
 
     // 2. Encrypted vs unencrypted containers (ZIP, 7z, age)
-    // Encrypted ZIP (general purpose bit 0 = 0x0001, method = 99 WinZip AES)
+    // Complete encrypted ZIP (general purpose bit 0 = 0x0001, method = 99 WinZip AES + 0x9901 extra + CD + EOCD)
+    let aes_extra: [u8; 11] = [
+        0x01, 0x99, // header id 0x9901 (WinZip AES)
+        0x07, 0x00, // data size = 7
+        0x02, 0x00, // vendor version = AE-2
+        b'A', b'E', // vendor id = "AE"
+        0x03, // strength = 256-bit AES
+        0x00, 0x00, // actual compression method = store
+    ];
+    let file_name = b"a.bin";
+    let comp_len = (high_entropy_block.len() as u32).to_le_bytes();
     let mut enc_zip = vec![
         0x50, 0x4B, 0x03, 0x04, // Local file header signature
         0x33, 0x00, // Version needed
@@ -905,12 +929,47 @@ fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
         0x00, 0x00, 0x00, 0x00, // Mod time/date
         0x00, 0x00, 0x00, 0x00, // CRC32
     ];
-    let comp_len = (high_entropy_block.len() as u32).to_le_bytes();
     enc_zip.extend_from_slice(&comp_len);
     enc_zip.extend_from_slice(&comp_len);
-    enc_zip.extend_from_slice(&[0x05, 0x00, 0x00, 0x00]); // file name len = 5, extra len = 0
-    enc_zip.extend_from_slice(b"a.bin");
+    enc_zip.extend_from_slice(&(file_name.len() as u16).to_le_bytes());
+    enc_zip.extend_from_slice(&(aes_extra.len() as u16).to_le_bytes());
+    enc_zip.extend_from_slice(file_name);
+    enc_zip.extend_from_slice(&aes_extra);
     enc_zip.extend_from_slice(&high_entropy_block);
+    let cd_offset = enc_zip.len() as u32;
+    enc_zip.extend_from_slice(&[
+        0x50, 0x4B, 0x01, 0x02, // Central directory file header signature
+        0x33, 0x00, // Version made by
+        0x33, 0x00, // Version needed
+        0x01, 0x00, // Flags: bit 0 (encrypted)
+        0x63, 0x00, // Compression method: 99 (WinZip AES)
+        0x00, 0x00, 0x00, 0x00, // Mod time/date
+        0x00, 0x00, 0x00, 0x00, // CRC32
+    ]);
+    enc_zip.extend_from_slice(&comp_len);
+    enc_zip.extend_from_slice(&comp_len);
+    enc_zip.extend_from_slice(&(file_name.len() as u16).to_le_bytes());
+    enc_zip.extend_from_slice(&(aes_extra.len() as u16).to_le_bytes());
+    enc_zip.extend_from_slice(&[
+        0x00, 0x00, // comment len
+        0x00, 0x00, // disk number start
+        0x00, 0x00, // internal file attrs
+        0x00, 0x00, 0x00, 0x00, // external file attrs
+        0x00, 0x00, 0x00, 0x00, // local header offset
+    ]);
+    enc_zip.extend_from_slice(file_name);
+    enc_zip.extend_from_slice(&aes_extra);
+    let cd_size = (enc_zip.len() as u32) - cd_offset;
+    enc_zip.extend_from_slice(&[
+        0x50, 0x4B, 0x05, 0x06, // EOCD signature
+        0x00, 0x00, // disk number
+        0x00, 0x00, // cd start disk
+        0x01, 0x00, // entries on this disk
+        0x01, 0x00, // total entries
+    ]);
+    enc_zip.extend_from_slice(&cd_size.to_le_bytes());
+    enc_zip.extend_from_slice(&cd_offset.to_le_bytes());
+    enc_zip.extend_from_slice(&[0x00, 0x00]); // comment len
     let p_enc_zip = S3nomiPayload::new(enc_zip);
     assert!(
         p_enc_zip.is_entropy_valid(),
@@ -1654,5 +1713,24 @@ fn test_full_stream_tail_entropy_scanner_rejects_two_mib_hollow_ciphertext_sandw
     assert!(
         !S3nomiPayload::new(hollow).is_entropy_valid(),
         "2 MiB hollow ciphertext sandwich must be rejected locally by TailEntropyScanner"
+    );
+}
+
+#[test]
+fn test_tail_entropy_scanner_rejects_low_entropy_trailer_inside_first_256_kib() {
+    let mut state: u64 = 0x1234_5678_9ABC_DEF0;
+    let mut buf = Vec::with_capacity(256 * 1024);
+    for _ in 0..(256 * 1024) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        buf.push((state >> 24) as u8);
+    }
+    assert!(S3nomiPayload::new(buf.clone()).is_entropy_valid());
+    // Replace the final 64 KiB block with plaintext while keeping aggregate 256 KiB entropy high.
+    buf[192 * 1024..].fill(b'A');
+    assert!(
+        !S3nomiPayload::new(buf).is_entropy_valid(),
+        "<= 256 KiB payload with a plaintext trailing 64 KiB block must be rejected locally"
     );
 }

@@ -3209,6 +3209,29 @@ mod tests {
       );
     });
 
+    test('All 5 native platforms declare the s3nomi:// custom URI scheme', () {
+      expect(
+        File('android/app/src/main/AndroidManifest.xml').readAsStringSync(),
+        contains('android:scheme="s3nomi"'),
+      );
+      expect(
+        File('ios/Runner/Info.plist').readAsStringSync(),
+        contains('<string>s3nomi</string>'),
+      );
+      expect(
+        File('macos/Runner/Info.plist').readAsStringSync(),
+        contains('<string>s3nomi</string>'),
+      );
+      expect(
+        File('linux/runner/com.s3nomi.app.desktop').readAsStringSync(),
+        contains('x-scheme-handler/s3nomi'),
+      );
+      expect(
+        File('windows/runner/main.cpp').readAsStringSync(),
+        contains(r'Software\\Classes\\s3nomi'),
+      );
+    });
+
     test('Production Nginx and Caddy upstream timeouts cover multi-GiB multipart finalization and sync commits', () {
       final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
       final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();

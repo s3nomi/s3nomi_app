@@ -768,5 +768,7 @@
   "connectionTabRecovery": "恢复",
   "connectionTabSharedLink": "共享链接",
   "advancedGatewayCredentialsTitle": "网关与凭据",
-  "advancedVaultPassphraseTitle": "保险库密码与加密"
+  "advancedVaultPassphraseTitle": "保险库密码与加密",
+  "shareLinkPendingCommit": "分享链接（正在完成 P2P 提交…）",
+  "importGuardianClaimButton": "导入守护者恢复凭据"
 }

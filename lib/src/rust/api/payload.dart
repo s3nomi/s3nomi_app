@@ -109,7 +109,8 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   bool isEmpty();
 
   /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules,
-  /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid`.
+  /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid` and running a full-stream
+  /// `64 KiB` `TailEntropyScanner` pass across every payload (`43.1`).
   bool isEntropyValid();
 
   /// Return the length in bytes of the payload without moving data across the bridge.

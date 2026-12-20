@@ -768,5 +768,7 @@
   "connectionTabRecovery": "रिकवरी",
   "connectionTabSharedLink": "साझा लिंक",
   "advancedGatewayCredentialsTitle": "गेटवे और क्रेडेंशियल्स",
-  "advancedVaultPassphraseTitle": "वॉल्ट पासफ़्रेज़ और एन्क्रिप्शन"
+  "advancedVaultPassphraseTitle": "वॉल्ट पासफ़्रेज़ और एन्क्रिप्शन",
+  "shareLinkPendingCommit": "लिंक साझा करें (P2P कमिट पूर्ण हो रहा है…)",
+  "importGuardianClaimButton": "गार्जियन क्लेम आयात करें"
 }

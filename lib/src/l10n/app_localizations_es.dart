@@ -3119,4 +3119,11 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get advancedVaultPassphraseTitle => 'Frase de contraseña y cifrado';
+
+  @override
+  String get shareLinkPendingCommit =>
+      'Compartir enlace (finalizando confirmación P2P…)';
+
+  @override
+  String get importGuardianClaimButton => 'Importar reclamo de Guardián';
 }

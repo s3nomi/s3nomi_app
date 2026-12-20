@@ -3076,4 +3076,11 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get advancedVaultPassphraseTitle => 'वॉल्ट पासफ़्रेज़ और एन्क्रिप्शन';
+
+  @override
+  String get shareLinkPendingCommit =>
+      'लिंक साझा करें (P2P कमिट पूर्ण हो रहा है…)';
+
+  @override
+  String get importGuardianClaimButton => 'गार्जियन क्लेम आयात करें';
 }
