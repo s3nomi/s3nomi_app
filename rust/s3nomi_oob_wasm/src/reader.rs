@@ -49,13 +49,13 @@ pub const MAX_SHARE_SERIALIZED_DATAMAP_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_SHARE_CHUNK_COUNT: usize = 1_048_576;
 
 /// Default maximum retry attempts per Autonomi chunk fetch (`3` attempts) (`34.2`, `34.3`).
-pub const OOB_WASM_CHUNK_MAX_ATTEMPTS: usize = 3;
+pub const OOB_WASM_CHUNK_MAX_ATTEMPTS: usize = 2;
 
 /// Default linear retry backoff unit (`50ms`, `100ms`) between chunk fetch attempts (`34.3`).
 pub const OOB_WASM_BASE_BACKOFF_MS: u32 = 50;
 
 /// Per-attempt idle timeout (`120,000ms` = `120s`) before retrying or aborting a chunk fetch (`34.3`).
-pub const OOB_WASM_IDLE_TIMEOUT_MS: u32 = 120_000;
+pub const OOB_WASM_IDLE_TIMEOUT_MS: u32 = 20_000;
 
 /// Maximum single-call range read size (`16 MiB`) in 32-bit WASM linear memory (`34.3`).
 /// Covers standard `8 MiB + 49B` `S3N\x03` wire frames up to maximum `chunk_shift == 24` (`16 MiB`).

@@ -856,6 +856,22 @@ abstract final class AppKeys {
     'banner_non_persistent_acl_warning',
   );
 
+  // Centralized category / posture / advanced card keys
+  static const Key btnPostureJumpImportKit = Key(
+    'btn_posture_jump_import_kit',
+  );
+  static const Key btnPostureJumpRecovery = Key('btn_posture_jump_recovery');
+  static const Key cardAdvancedGatewayCredentials = Key(
+    'card_advanced_gateway_credentials',
+  );
+  static const Key cardAdvancedVaultPassphrase = Key(
+    'card_advanced_vault_passphrase',
+  );
+  static Key settingsCategoryContent(Object category) =>
+      ValueKey<String>('settings_category_content_$category');
+  static Key connectionTabContent(Object tab) =>
+      ValueKey<String>('connection_tab_content_$tab');
+
   static Key btnExportGuardianShareFile(int index) =>
       ValueKey<String>('btn_export_guardian_share_file_$index');
   static Key btnPreviewGuardianShareQr(int index) =>

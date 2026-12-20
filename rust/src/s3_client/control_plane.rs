@@ -11,27 +11,32 @@ use super::types::{
     validate_share_id, zeroize_manifest_entry, CreateShareCapsuleRequest, GatewayAdvisoryHeaders,
     ManifestEntry, ManifestQueryOptions, MultipartUploadPage, MultipartUploadRecord,
     RemoteManifestStreamOutcome, S3ObjectPage, S3ObjectRecord, ShareCapsuleRecord,
-    TenantQuotaHeaders, ZeroizingManifestPage, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES,
+    ShareStatusProbe, ShareStatusProbeResult, TenantQuotaHeaders, ZeroizingManifestPage,
+    MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES, SHARE_MAX_STATUS_PROBES_PER_REQUEST,
+    SHARE_MAX_TTL_SECS, SHARE_REVOKE_TOKEN_HEADER,
 };
 use super::xml::{
     format_put_bucket_versioning_xml, parse_bucket_versioning_status_xml,
     parse_list_buckets_xml_with_owner, parse_list_multipart_uploads_page_xml,
     parse_list_objects_page_xml, parse_s3_error_xml,
 };
-use super::{select_shared_client_with_strict_pq_for_endpoint, ReqwestClient, S3HttpClient};
+use super::{
+    canonicalize_official_www_url, select_shared_client_with_strict_pq_for_endpoint, ReqwestClient,
+    S3HttpClient,
+};
 use crate::api::client::config::{AccountNoticeItem, BucketVersioningMode};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{
     bucket_list_path, bucket_manifest_path, ensure_endpoint_secure_transport, is_committed_datamap,
     is_empty_or_slash_only_key, is_reserved_vault_sentinel_key, normalize_bucket_name,
     normalize_etag, normalize_manifest_datamap, normalize_object_key, object_path,
-    reject_reserved_vault_sentinel_key, sanitize_wire_error_text, sha256_hex, uri_encode,
-    validate_bucket_name, validate_object_key, validate_tenant_name,
+    sanitize_wire_error_text, sha256_hex, uri_encode, validate_bucket_name, validate_object_key,
+    validate_tenant_name,
 };
 use crate::session_core::MAX_ACTIVE_BUCKET_OBJECTS;
 use crate::share_links::{
     decode_base64url_nopad_bounded, derive_share_id_from_token, encode_base64url_nopad,
-    validate_sealed_share_capsule_envelope, SHARE_CAPSULE_MAX_WIRE_BYTES, SHARE_ID_TOKEN_LEN,
+    validate_sealed_share_capsule_envelope, SHARE_CAPSULE_MAX_WIRE_BYTES,
 };
 use http::header::HeaderValue;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -2022,50 +2027,23 @@ impl S3HttpClient {
         Self::classify_share_http_error(op_prefix, status, err_text, treat_not_found_as_expired)
     }
 
-    /// Registers a sealed `S3S\x01` share capsule (`48..=4096 B`) on the S3nomi gateway via
-    /// SigV4-authenticated `POST /_s3nomi/shares` (`35.1`).
+    /// Registers a self-attested, **object-blind** sealed `S3S\x01` share capsule (`48..=4096 B`)
+    /// on the S3nomi gateway via SigV4-authenticated `POST /_s3nomi/shares` (`42.2`).
+    ///
+    /// Sends **only** `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }`
+    /// with **zero** `bucket`, **zero** `key`, and **zero** raw `revoke_token` fields on the wire.
+    /// Returns `Err(S3nomiError)` with `code == S3nomiErrorCode::AlreadyExists` on `409 Conflict`
+    /// so the caller can advance to the next deterministic capability slot (`0..16`).
     pub fn create_share_capsule(
         &self,
         req: &CreateShareCapsuleRequest,
     ) -> Result<ShareCapsuleRecord, S3nomiError> {
-        self.create_share_capsule_inner(req, None)
-    }
-
-    /// Registers a self-attested sealed `S3S\x01` share capsule (`48..=4096 B`) on the S3nomi
-    /// gateway via SigV4-authenticated `POST /_s3nomi/shares`, sending `capsule_id_token_b64` and
-    /// verifying that the gateway returned the exact deterministic `sh_...` `share_id` (`35.2`).
-    pub fn create_share_capsule_with_id_token(
-        &self,
-        req: &CreateShareCapsuleRequest,
-        capsule_id_token: &[u8; SHARE_ID_TOKEN_LEN],
-    ) -> Result<ShareCapsuleRecord, S3nomiError> {
-        self.create_share_capsule_inner(req, Some(capsule_id_token))
-    }
-
-    fn create_share_capsule_inner(
-        &self,
-        req: &CreateShareCapsuleRequest,
-        capsule_id_token: Option<&[u8; SHARE_ID_TOKEN_LEN]>,
-    ) -> Result<ShareCapsuleRecord, S3nomiError> {
-        let clean_bucket = validate_non_empty_bucket(&req.bucket)?;
-        if clean_bucket.is_empty() {
-            return Err(S3nomiError::invalid_bucket_name(
-                "Bucket name cannot be empty",
-            ));
-        }
-        validate_object_key(&req.key)?;
-        let clean_key = normalize_object_key(&req.key);
-        if is_empty_or_slash_only_key(clean_key) || clean_key.ends_with('/') {
-            return Err(S3nomiError::invalid_object_key(
-                "Cannot create a share link for an empty key or folder marker",
-            ));
-        }
-        reject_reserved_vault_sentinel_key(clean_key)?;
         validate_sealed_share_capsule_envelope(&req.sealed_capsule)?;
-        if req.ttl_secs == Some(0) {
-            return Err(S3nomiError::share_capsule_invalid(
-                "Share link ttl_secs must be strictly positive when specified",
-            ));
+        let ttl_secs = req.ttl_secs;
+        if ttl_secs == 0 || ttl_secs > SHARE_MAX_TTL_SECS {
+            return Err(S3nomiError::share_capsule_invalid(format!(
+                "Share link ttl_secs must be within 1..={SHARE_MAX_TTL_SECS}"
+            )));
         }
         if req.max_opens == Some(0) {
             return Err(S3nomiError::share_capsule_invalid(
@@ -2073,35 +2051,25 @@ impl S3HttpClient {
             ));
         }
 
-        let expected_share_id = match capsule_id_token {
-            Some(tok) => Some(derive_share_id_from_token(tok)?),
-            None => None,
-        };
-
+        let expected_share_id = derive_share_id_from_token(&req.capsule_id_token)?;
+        let tok_b64 = encode_base64url_nopad(&req.capsule_id_token)?;
+        let verifier_b64 = encode_base64url_nopad(&req.revoke_verifier)?;
         let capsule_b64 = encode_base64url_nopad(&req.sealed_capsule)?;
+
         let mut payload_obj = serde_json::Map::new();
         payload_obj.insert(
-            "bucket".to_string(),
-            serde_json::Value::String(clean_bucket.to_string()),
+            "capsule_id_token_b64".to_string(),
+            serde_json::Value::String((*tok_b64).clone()),
         );
         payload_obj.insert(
-            "key".to_string(),
-            serde_json::Value::String(clean_key.to_string()),
+            "revoke_verifier_b64".to_string(),
+            serde_json::Value::String((*verifier_b64).clone()),
         );
         payload_obj.insert(
             "capsule_b64".to_string(),
             serde_json::Value::String((*capsule_b64).clone()),
         );
-        if let Some(tok) = capsule_id_token {
-            let tok_b64 = encode_base64url_nopad(tok)?;
-            payload_obj.insert(
-                "capsule_id_token_b64".to_string(),
-                serde_json::Value::String((*tok_b64).clone()),
-            );
-        }
-        if let Some(ttl) = req.ttl_secs {
-            payload_obj.insert("ttl_secs".to_string(), serde_json::Value::from(ttl));
-        }
+        payload_obj.insert("ttl_secs".to_string(), serde_json::Value::from(ttl_secs));
         if let Some(max_opens) = req.max_opens {
             payload_obj.insert("max_opens".to_string(), serde_json::Value::from(max_opens));
         }
@@ -2169,6 +2137,12 @@ impl S3HttpClient {
                 let resp_headers = resp.headers().clone();
                 let err_text =
                     read_bounded_error_text(resp, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES as usize);
+                if status.as_u16() == 409 {
+                    return RetryDecision::Fail(S3nomiError::new(
+                        S3nomiErrorCode::AlreadyExists,
+                        "Share capability slot already exists (409 Conflict)",
+                    ));
+                }
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
@@ -2189,133 +2163,123 @@ impl S3HttpClient {
             ))
         })?;
         record.share_id = validate_share_id(&record.share_id)?.to_string();
-        if let Some(expected_id) = expected_share_id {
-            if record.share_id != expected_id {
-                return Err(S3nomiError::share_capsule_invalid(
-                    "Gateway returned mismatched share_id for client-derived capsule_id_token",
-                ));
-            }
-        }
-        if record.bucket.is_empty() {
-            record.bucket = clean_bucket.to_string();
-        }
-        if record.key.is_empty() {
-            record.key = clean_key.to_string();
+        if record.share_id != expected_share_id {
+            return Err(S3nomiError::share_capsule_invalid(
+                "Gateway returned mismatched share_id for client-derived capsule_id_token",
+            ));
         }
         Ok(record)
     }
 
-    /// Lists active share capsule records for `bucket` (optionally filtered to `key`) via
-    /// SigV4-authenticated `GET /_s3nomi/shares?bucket=...` (`35.1`).
-    pub fn list_share_capsules(
+    /// Batch-probes up to `32` capability-authenticated share slots via
+    /// `POST /_s3nomi/shares/status` (`42.2`). Zero tenant or object indexes on the gateway.
+    pub fn probe_share_capsule_statuses(
         &self,
-        bucket: &str,
-        key: Option<&str>,
-    ) -> Result<Vec<ShareCapsuleRecord>, S3nomiError> {
-        let clean_bucket = validate_non_empty_bucket(bucket)?;
-        if clean_bucket.is_empty() {
-            return Err(S3nomiError::invalid_bucket_name(
-                "Bucket name cannot be empty",
-            ));
+        probes: &[ShareStatusProbe],
+    ) -> Result<Vec<ShareStatusProbeResult>, S3nomiError> {
+        if probes.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut query_parts = vec![format!("bucket={}", uri_encode(clean_bucket, false))];
-        if let Some(raw_key) = key {
-            let clean_key = normalize_object_key(raw_key);
-            if !clean_key.is_empty() {
-                validate_object_key(clean_key)?;
-                query_parts.push(format!("key={}", uri_encode(clean_key, false)));
+        let mut all_results = Vec::with_capacity(probes.len());
+        for chunk in probes.chunks(SHARE_MAX_STATUS_PROBES_PER_REQUEST) {
+            let mut wire_probes = Vec::with_capacity(chunk.len());
+            for p in chunk {
+                let clean_id = validate_share_id(&p.share_id)?;
+                let tok_b64 = encode_base64url_nopad(&p.revoke_token)?;
+                wire_probes.push(serde_json::json!({
+                    "share_id": clean_id,
+                    "revoke_token_b64": *tok_b64,
+                }));
+            }
+            let json_bytes = bytes::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({ "probes": wire_probes })).map_err(|e| {
+                    S3nomiError::internal(format!("Failed to serialize share status probes: {e}"))
+                })?,
+            );
+            let path = "/_s3nomi/shares/status";
+            let url = format!("{}{}", self.endpoint, path);
+            let client = self.http_client()?;
+
+            let body_text = self.execute_with_retry(
+                "S3 POST /_s3nomi/shares/status",
+                4,
+                |_| {
+                    // Capability-only endpoint: send zero tenant SigV4 headers (`42.2`).
+                    client
+                        .post(&url)
+                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .body(json_bytes.clone())
+                        .timeout(self.control_plane_timeout)
+                        .send()
+                },
+                |attempt, max_attempts, resp| {
+                    let status = resp.status();
+                    if (300..400).contains(&status.as_u16()) {
+                        drop(resp);
+                        return RetryDecision::Fail(S3nomiError::invalid_endpoint(
+                            "Security error: HTTP redirect on /_s3nomi/shares/status is forbidden",
+                        ));
+                    }
+                    if status.is_success() {
+                        return match read_bounded_utf8_lossy_checked(
+                            resp,
+                            attempt,
+                            max_attempts,
+                            "S3 POST /_s3nomi/shares/status",
+                            "Failed to read share status response",
+                        ) {
+                            RetryDecision::Done(s) => RetryDecision::Done(s),
+                            RetryDecision::Retry => RetryDecision::Retry,
+                            RetryDecision::Fail(e) => RetryDecision::Fail(e),
+                        };
+                    }
+                    let resp_headers = resp.headers().clone();
+                    let err_text = read_bounded_error_text(
+                        resp,
+                        MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES as usize,
+                    );
+                    if Self::is_slow_down_response(status.as_u16(), &err_text)
+                        && attempt < max_attempts
+                    {
+                        return RetryDecision::Retry;
+                    }
+                    RetryDecision::Fail(Self::classify_share_http_error_with_headers(
+                        "S3 POST /_s3nomi/shares/status",
+                        status,
+                        &resp_headers,
+                        &err_text,
+                        false,
+                    ))
+                },
+            )?;
+
+            #[derive(serde::Deserialize)]
+            struct ShareStatusResponseWire {
+                results: Vec<ShareStatusProbeResult>,
+            }
+            let parsed: ShareStatusResponseWire =
+                serde_json::from_str(&body_text).map_err(|e| {
+                    S3nomiError::internal(format!(
+                        "Failed to parse POST /_s3nomi/shares/status response JSON: {e}"
+                    ))
+                })?;
+            for mut item in parsed.results {
+                item.share_id = validate_share_id(&item.share_id)?.to_string();
+                all_results.push(item);
             }
         }
-        query_parts.sort();
-        let query = query_parts.join("&");
-        let path = "/_s3nomi/shares";
-        let url = format!("{}{}?{}", self.endpoint, path, query);
-        let client = self.http_client()?;
-
-        let body_opt = self.execute_with_retry(
-            "S3 GET /_s3nomi/shares",
-            4,
-            |_| {
-                let headers = self.sign_request("GET", path, &query, &[], &[], None);
-                client
-                    .get(&url)
-                    .headers(headers)
-                    .timeout(self.control_plane_timeout)
-                    .send()
-            },
-            |attempt, max_attempts, resp| {
-                let status = resp.status();
-                if (300..400).contains(&status.as_u16()) {
-                    drop(resp);
-                    return RetryDecision::Fail(S3nomiError::invalid_endpoint(
-                        "Security error: HTTP redirect on /_s3nomi/shares is forbidden",
-                    ));
-                }
-                if status.is_success() {
-                    return match read_bounded_utf8_lossy_checked(
-                        resp,
-                        attempt,
-                        max_attempts,
-                        "S3 GET /_s3nomi/shares",
-                        "Failed to read share listing response",
-                    ) {
-                        RetryDecision::Done(s) => RetryDecision::Done(Some(s)),
-                        RetryDecision::Retry => RetryDecision::Retry,
-                        RetryDecision::Fail(e) => RetryDecision::Fail(e),
-                    };
-                }
-                let resp_headers = resp.headers().clone();
-                let err_text =
-                    read_bounded_error_text(resp, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES as usize);
-                let is_lazy_missing_bucket = status.as_u16() == 404
-                    && (parse_s3_error_xml(&err_text).is_some_and(|x| x.code == "NoSuchBucket")
-                        || err_text.contains("NoSuchBucket"));
-                if is_lazy_missing_bucket {
-                    return RetryDecision::Done(None);
-                }
-                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
-                {
-                    return RetryDecision::Retry;
-                }
-                RetryDecision::Fail(Self::classify_share_http_error_with_headers(
-                    "S3 GET /_s3nomi/shares",
-                    status,
-                    &resp_headers,
-                    &err_text,
-                    false,
-                ))
-            },
-        )?;
-
-        let Some(body_text) = body_opt else {
-            return Ok(Vec::new());
-        };
-
-        #[derive(serde::Deserialize)]
-        #[serde(untagged)]
-        enum ShareListWire {
-            Array(Vec<ShareCapsuleRecord>),
-            Wrapped { shares: Vec<ShareCapsuleRecord> },
-        }
-
-        let parsed: ShareListWire = serde_json::from_str(&body_text).map_err(|e| {
-            S3nomiError::internal(format!(
-                "Failed to parse GET /_s3nomi/shares response JSON: {e}"
-            ))
-        })?;
-        let mut records = match parsed {
-            ShareListWire::Array(v) => v,
-            ShareListWire::Wrapped { shares } => shares,
-        };
-        for rec in &mut records {
-            rec.share_id = validate_share_id(&rec.share_id)?.to_string();
-        }
-        Ok(records)
+        Ok(all_results)
     }
 
-    /// Revokes an active share link via SigV4-authenticated `DELETE /_s3nomi/shares/{share_id}` (`35.1`).
-    pub fn revoke_share_capsule(&self, share_id: &str) -> Result<(), S3nomiError> {
+    /// Revokes an active share link via capability-authenticated
+    /// `DELETE /_s3nomi/shares/{share_id}` sending `X-S3nomi-Share-Revoke-Token` (`42.2`).
+    pub fn revoke_share_capsule(
+        &self,
+        share_id: &str,
+        revoke_token: &[u8; 32],
+    ) -> Result<(), S3nomiError> {
         let clean_id = validate_share_id(share_id)?;
+        let tok_b64 = encode_base64url_nopad(revoke_token)?;
         let path = format!("/_s3nomi/shares/{clean_id}");
         let url = format!("{}{}", self.endpoint, path);
         let client = self.http_client()?;
@@ -2324,7 +2288,11 @@ impl S3HttpClient {
             "S3 DELETE /_s3nomi/shares",
             4,
             |_| {
-                let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
+                // Capability-only endpoint: send only X-S3nomi-Share-Revoke-Token with zero SigV4 headers (`42.2`).
+                let mut headers = http::header::HeaderMap::new();
+                if let Ok(hv) = http::header::HeaderValue::from_str(tok_b64.as_str()) {
+                    headers.insert(SHARE_REVOKE_TOKEN_HEADER, hv);
+                }
                 client
                     .delete(&url)
                     .headers(headers)
@@ -2359,6 +2327,29 @@ impl S3HttpClient {
                 ))
             },
         )
+    }
+
+    /// Revokes an active share link using an explicit 43-char `base64url_nopad` `revoke_token` (`42.2`).
+    pub fn revoke_share_capsule_with_token_b64(
+        &self,
+        share_id: &str,
+        revoke_token_b64: &str,
+    ) -> Result<(), S3nomiError> {
+        let decoded = crate::share_links::decode_base64url_nopad_bounded(
+            revoke_token_b64.trim(),
+            32,
+        )
+        .map_err(|_| {
+            S3nomiError::share_capsule_invalid("revoke_token must be 43-char base64url_nopad (32 bytes)")
+        })?;
+        if decoded.len() != 32 {
+            return Err(S3nomiError::share_capsule_invalid(
+                "revoke_token must decode to exactly 32 bytes",
+            ));
+        }
+        let mut tok = zeroize::Zeroizing::new([0u8; 32]);
+        tok.copy_from_slice(&decoded);
+        self.revoke_share_capsule(share_id, &tok)
     }
 
     /// Fetches an opaque `S3S\x01` sealed share capsule (`48..=4096 B`) via **unauthenticated**
@@ -2802,7 +2793,8 @@ pub fn fetch_public_share_capsule_from_endpoint(
     timeout: Duration,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<Vec<u8>, S3nomiError> {
-    let clean_endpoint = endpoint.trim().trim_end_matches('/');
+    let canonical = canonicalize_official_www_url(endpoint.trim());
+    let clean_endpoint = canonical.trim_end_matches('/');
     ensure_endpoint_secure_transport(clean_endpoint)?;
     let (client, is_strict_pq) = select_shared_client_with_strict_pq_for_endpoint(clean_endpoint)?;
     fetch_public_share_capsule_with_client(

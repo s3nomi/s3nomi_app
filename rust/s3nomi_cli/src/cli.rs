@@ -4,6 +4,7 @@ use std::path::PathBuf;
 pub const DEFAULT_ENDPOINT: &str = "https://s3.s3nomi.net";
 pub const DEFAULT_REGION: &str = "us-east-1";
 pub const DEFAULT_WEB_ORIGIN: &str = "https://app.s3nomi.net";
+pub const DEFAULT_SHARE_ORIGIN: &str = "https://s3nomi.link";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -535,14 +536,22 @@ pub enum ShareCommands {
         /// Re-upload an existing batched object as standalone (< 18 MiB) before minting share
         #[arg(long)]
         reupload_standalone: bool,
-        /// Web origin for the output share link (default: https://app.s3nomi.net)
+        /// Share-drop origin for the output share link (default: https://s3nomi.link)
         #[arg(long, value_name = "URL")]
         web_origin: Option<String>,
     },
     /// List active share links (and surface AdminDisabled DMCA takedowns)
     Ls { target: Option<String> },
-    /// Revoke a share link by share_id
-    Revoke { share_id: String },
+    /// Revoke a share link by share_id using X-S3nomi-Share-Revoke-Token or deterministic slot derivation
+    Revoke {
+        share_id: String,
+        /// Explicit 43-char base64url_nopad 32-byte revoke token
+        #[arg(long, value_name = "TOKEN")]
+        revoke_token: Option<String>,
+        /// Target object URI (s3://bucket/key) to derive deterministic capability slots 0..16
+        #[arg(long, value_name = "S3_URI")]
+        target: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

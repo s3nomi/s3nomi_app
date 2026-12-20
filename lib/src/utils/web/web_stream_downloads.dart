@@ -110,6 +110,41 @@ int getEffectiveWebTransferWorkers() {
   }
 }
 
+/// Resolves the effective `Blob` download memory ceiling (`200 MiB` on mobile/iPadOS/low-memory
+/// browsers, `1 GiB` on desktop browsers) (`44.4`).
+int getEffectiveMaxWebBlobDownloadBytes() {
+  try {
+    final nav = jsNavigator;
+    if (nav == null) return kMaxWebBlobDownloadBytes;
+    final ua = nav.userAgent?.toDart ?? '';
+    final dmRaw = nav.deviceMemory;
+    final dm = (dmRaw != null && dmRaw.isA<JSNumber>())
+        ? (dmRaw as JSNumber).toDartDouble
+        : null;
+    final tpRaw = nav.maxTouchPoints;
+    final tp = (tpRaw != null && tpRaw.isA<JSNumber>())
+        ? (tpRaw as JSNumber).toDartDouble.toInt()
+        : 0;
+    return isMobileOrLowMemoryWebEnvironment(
+      userAgent: ua,
+      deviceMemoryGb: dm,
+      maxTouchPoints: tp,
+    )
+        ? kMaxMobileWebBlobDownloadBytes
+        : kMaxWebBlobDownloadBytes;
+  } catch (_) {
+    return kMaxWebBlobDownloadBytes;
+  }
+}
+
+void _zeroAndClearBlobChunkCopies(List<Uint8List> copies, List<JSAny?> parts) {
+  for (final buf in copies) {
+    buf.fillRange(0, buf.length, 0);
+  }
+  copies.clear();
+  parts.clear();
+}
+
 bool _triggerAnchorDownloadFromParts(String safeName, JSArray<JSAny?> parts) {
   final doc = jsDocument;
   final urlObj = jsUrlNamespace;
@@ -141,7 +176,7 @@ bool _triggerAnchorDownloadFromParts(String safeName, JSArray<JSAny?> parts) {
     return false;
   }
 
-  Future<void>.delayed(const Duration(seconds: 30), () {
+  Future<void>.delayed(const Duration(seconds: 60), () {
     try {
       urlObj.revokeObjectURL(objectUrl);
     } catch (_) {}
@@ -372,22 +407,28 @@ Future<String?> streamDownloadObjectOnWeb({
     rawCiphertext: rawCiphertext,
   );
   if (oobBlobDl != null) {
+    final parts = <JSAny?>[];
+    final chunkCopies = <Uint8List>[];
     try {
       final totalPlain = oobBlobDl.totalOutputBytes;
-      if (totalPlain > kMaxWebBlobDownloadBytes) {
+      final blobCap = getEffectiveMaxWebBlobDownloadBytes();
+      if (totalPlain > blobCap) {
+        final capLabel = blobCap == kMaxMobileWebBlobDownloadBytes
+            ? '200 MiB mobile'
+            : '1 GiB';
         throw S3nomiError(
           code: S3nomiErrorCode.objectTooLargeForBuffer,
           message:
-              'Browser Blob download size ($totalPlain bytes) exceeds 1 GiB tab-memory safety limit; '
-              'use a Chromium browser supporting File System Access or the native desktop client.',
+              'Browser Blob download size ($totalPlain bytes) exceeds $capLabel tab-memory safety limit; '
+              'use a Chromium browser supporting File System Access or the native desktop/mobile client.',
         );
       }
-      final parts = <JSAny?>[];
       final totalWritten = await oobBlobDl.pumpToSink(
         onChunk: (chunkIdx, chunk) {
           if (chunk.isNotEmpty) {
-            final jsChunk = Uint8List.fromList(chunk).toJS;
-            parts.add(jsChunk);
+            final copy = Uint8List.fromList(chunk);
+            chunkCopies.add(copy);
+            parts.add(copy.toJS);
           }
           _debugWebDownloadObserver?.onDownloadChunk?.call(
             targetPathOrName,
@@ -399,6 +440,7 @@ Future<String?> streamDownloadObjectOnWeb({
       if (!_triggerAnchorDownloadFromParts(safeName, parts.toJS)) {
         throw StateError('Browser download failed for $safeName');
       }
+      _zeroAndClearBlobChunkCopies(chunkCopies, parts);
       _debugWebDownloadObserver?.onDownloadComplete?.call(
         targetPathOrName,
         totalWritten,
@@ -408,6 +450,7 @@ Future<String?> streamDownloadObjectOnWeb({
           ? targetPathOrName
           : 'Downloads/$safeName';
     } finally {
+      _zeroAndClearBlobChunkCopies(chunkCopies, parts);
       oobBlobDl.dispose();
     }
   }
@@ -417,25 +460,31 @@ Future<String?> streamDownloadObjectOnWeb({
     bucket: bucket,
     rawCiphertext: rawCiphertext,
   );
+  final parts = <JSAny?>[];
+  final chunkCopies = <Uint8List>[];
   try {
     final totalPlain = dl.totalPlaintextBytes().toInt();
-    if (totalPlain > kMaxWebBlobDownloadBytes) {
+    final blobCap = getEffectiveMaxWebBlobDownloadBytes();
+    if (totalPlain > blobCap) {
+      final capLabel = blobCap == kMaxMobileWebBlobDownloadBytes
+          ? '200 MiB mobile'
+          : '1 GiB';
       throw S3nomiError(
         code: S3nomiErrorCode.objectTooLargeForBuffer,
         message:
-            'Browser Blob download size ($totalPlain bytes) exceeds 1 GiB tab-memory safety limit; '
-            'use a Chromium browser supporting File System Access or the native desktop client.',
+            'Browser Blob download size ($totalPlain bytes) exceeds $capLabel tab-memory safety limit; '
+            'use a Chromium browser supporting File System Access or the native desktop/mobile client.',
       );
     }
 
-    final parts = <JSAny?>[];
     final totalWritten = await pumpStreamingDownloadToSink(
       session: session,
       download: dl,
       onChunk: (chunkIdx, chunk) {
         if (chunk.isNotEmpty) {
-          final jsChunk = Uint8List.fromList(chunk).toJS;
-          parts.add(jsChunk);
+          final copy = Uint8List.fromList(chunk);
+          chunkCopies.add(copy);
+          parts.add(copy.toJS);
         }
         _debugWebDownloadObserver?.onDownloadChunk?.call(
           targetPathOrName,
@@ -448,6 +497,7 @@ Future<String?> streamDownloadObjectOnWeb({
     if (!_triggerAnchorDownloadFromParts(safeName, parts.toJS)) {
       throw StateError('Browser download failed for $safeName');
     }
+    _zeroAndClearBlobChunkCopies(chunkCopies, parts);
     _debugWebDownloadObserver?.onDownloadComplete?.call(
       targetPathOrName,
       totalWritten,
@@ -457,6 +507,7 @@ Future<String?> streamDownloadObjectOnWeb({
         ? targetPathOrName
         : 'Downloads/$safeName';
   } finally {
+    _zeroAndClearBlobChunkCopies(chunkCopies, parts);
     dl.dispose();
   }
 }

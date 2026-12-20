@@ -1497,22 +1497,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get credentialPersistenceSectionTitle => 'OS Keychain & Vault Lock';
 
   @override
-  String get rememberCredentialsTitle =>
-      'Remember S3 Credentials in OS Keychain';
-
-  @override
-  String get rememberCredentialsSubtitle =>
-      'Store Access Key ID and Secret Access Key in your system keychain';
-
-  @override
-  String get rememberVaultKeyTitle =>
-      'Remember Derived Vault Key in OS Keychain';
-
-  @override
-  String get rememberVaultKeySubtitle =>
-      'Store tenant-bound 256-bit key (never your cleartext passphrase) for faster unlock';
-
-  @override
   String get webKeychainUnavailableNotice =>
       'Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.';
 
@@ -1916,10 +1900,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get keychainHydratingBannerLabel =>
-      'Restoring saved credentials from OS keychain…';
-
-  @override
   String get downloadRawCiphertextAction => 'Download Raw Ciphertext';
 
   @override
@@ -2225,7 +2205,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get openShareUrlHint =>
-      'https://gateway.example/s/sh_...#... or s3nomi://share/sh_...#...';
+      'https://s3nomi.link/s/sh_...#... or s3nomi://share/sh_...#...';
 
   @override
   String get pasteShareUrlButton => 'Paste';
@@ -2291,7 +2271,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.';
+      'Default OFF: s3nomi.net & s3nomi.link enforce strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.';
 
   @override
   String get tlsInspectionActiveWarningBadge =>
@@ -2756,14 +2736,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get advancedManualEntryToggleTitle =>
-      'Advanced: Manual S3 & Passphrase Entry';
-
-  @override
-  String get advancedManualEntryToggleSubtitle =>
-      'Configure S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase manually.';
-
-  @override
   String get objectPathEncryptionModeTitle =>
       'Object Path & Filename Privacy Mode';
 
@@ -2781,7 +2753,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get objectPathModeCleartextSubtitle =>
-      'Keeps S3 object keys readable by external AWS/rclone CLIs. Never place PII or ePHI in cleartext filenames.';
+      'Keeps S3 object keys readable by external AWS/rclone CLIs (use path-style: addressing_style = path, force_path_style = true, -o s3.bucket-lookup=path). Never place PII or ePHI in cleartext filenames.';
 
   @override
   String get rotationAppliedResealPrompt =>

@@ -322,3 +322,25 @@ List<String> listLocalDirectorySubdirsSync(String dirPath) {
     return const <String>[];
   }
 }
+
+/// Streams [path] in bounded chunks, zero-filling each chunk buffer in `finally`.
+Future<void> pumpLocalFileChunks(
+  String path,
+  Future<void> Function(Uint8List chunk) onChunk, {
+  int chunkBytes = 2 * 1024 * 1024,
+}) async {
+  final raf = await File(path).open(mode: FileMode.read);
+  try {
+    while (true) {
+      final chunk = await raf.read(chunkBytes);
+      if (chunk.isEmpty) break;
+      try {
+        await onChunk(chunk);
+      } finally {
+        chunk.fillRange(0, chunk.length, 0);
+      }
+    }
+  } finally {
+    await raf.close();
+  }
+}

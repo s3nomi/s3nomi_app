@@ -1429,18 +1429,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get credentialPersistenceSectionTitle => '系统钥匙串与保险库锁定';
 
   @override
-  String get rememberCredentialsTitle => '在系统钥匙串中记住 S3 凭据';
-
-  @override
-  String get rememberCredentialsSubtitle => '将访问密钥 ID 和秘密访问密钥安全存储于操作系统钥匙串';
-
-  @override
-  String get rememberVaultKeyTitle => '在系统钥匙串中记住派生保险库密钥';
-
-  @override
-  String get rememberVaultKeySubtitle => '仅保存与租户绑定的 256 位派生密钥（绝不保存明文主口令）以加速解锁';
-
-  @override
   String get webKeychainUnavailableNotice =>
       '非敏感连接配置与外观偏好保存在本地。所有密钥仅保留在内存中，绝不会写入浏览器 localStorage。';
 
@@ -1809,9 +1797,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get keychainHydratingBannerLabel => '正在从系统钥匙串恢复已保存的凭据…';
-
-  @override
   String get downloadRawCiphertextAction => '下载原始密文';
 
   @override
@@ -2099,7 +2084,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get openShareUrlHint =>
-      'https://gateway.example/s/sh_...#... 或 s3nomi://share/sh_...#...';
+      'https://s3nomi.link/s/sh_...#... 或 s3nomi://share/sh_...#...';
 
   @override
   String get pasteShareUrlButton => '粘贴';
@@ -2159,7 +2144,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      '默认关闭：s3nomi.net 强制使用严格 WebPKI + TLS 1.3 X25519MLKEM768 后量子传输。仅在授权企业 TLS 审查代理后启用。';
+      '默认关闭：s3nomi.net 与 s3nomi.link 强制使用严格 WebPKI + TLS 1.3 X25519MLKEM768 后量子传输。仅在授权企业 TLS 审查代理后启用。';
 
   @override
   String get tlsInspectionActiveWarningBadge => 'TLS 审查已激活 — 后量子传输非端到端。';
@@ -2594,13 +2579,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get advancedManualEntryToggleTitle => '高级：手动输入 S3 与口令';
-
-  @override
-  String get advancedManualEntryToggleSubtitle =>
-      '手动配置 S3 端点、Tenant ID、Access Key 以及 64 MiB Argon2id 主口令。';
-
-  @override
   String get objectPathEncryptionModeTitle => '对象路径与文件名隐私模式';
 
   @override
@@ -2615,7 +2593,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get objectPathModeCleartextSubtitle =>
-      '保持 S3 对象键可被外部 AWS/rclone CLI 读取。切勿在明文文件名中放置 PII 或 ePHI。';
+      '保持 S3 对象键可被外部 AWS/rclone CLI 读取（使用路径风格：addressing_style = path、force_path_style = true、-o s3.bucket-lookup=path）。切勿在明文文件名中放置 PII 或 ePHI。';
 
   @override
   String get rotationAppliedResealPrompt =>

@@ -476,6 +476,45 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+  // Register per-user s3nomi:// custom URI scheme handler idempotently (HKCU only).
+  {
+    wchar_t exe_path[MAX_PATH] = {};
+    const DWORD path_len = ::GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    if (path_len > 0 && path_len < MAX_PATH) {
+      HKEY hkey = nullptr;
+      if (::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\s3nomi", 0,
+                            nullptr, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
+                            nullptr, &hkey, nullptr) == ERROR_SUCCESS) {
+        const wchar_t* desc = L"URL:S3nomi Protocol";
+        ::RegSetValueExW(
+            hkey, nullptr, 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(desc),
+            static_cast<DWORD>((std::wcslen(desc) + 1) * sizeof(wchar_t)));
+        const wchar_t* empty = L"";
+        ::RegSetValueExW(hkey, L"URL Protocol", 0, REG_SZ,
+                         reinterpret_cast<const BYTE*>(empty),
+                         static_cast<DWORD>(sizeof(wchar_t)));
+        ::RegCloseKey(hkey);
+
+        HKEY cmd_key = nullptr;
+        if (::RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                L"Software\\Classes\\s3nomi\\shell\\open\\command", 0, nullptr,
+                REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr, &cmd_key,
+                nullptr) == ERROR_SUCCESS) {
+          std::wstring cmd = L"\"";
+          cmd += exe_path;
+          cmd += L"\" \"%1\"";
+          ::RegSetValueExW(
+              cmd_key, nullptr, 0, REG_SZ,
+              reinterpret_cast<const BYTE*>(cmd.c_str()),
+              static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+          ::RegCloseKey(cmd_key);
+        }
+      }
+    }
+  }
+
   flutter::DartProject project(L"data");
 
   std::vector<std::string> command_line_arguments =

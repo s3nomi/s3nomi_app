@@ -845,6 +845,47 @@ impl SharePlaintextSink for JsChunkCallbackSink {
     }
 }
 
+/// Probes pinned WebRTC Direct bootstrap seed reachability (`>= 1` `HELLO`) **before** issuing
+/// a capsule-burning `GET /_s3nomi/shares/{share_id}` on `max_opens = 1` links (`43.2`).
+///
+/// Returns `Ok(true)` when at least one WebRTC Direct seed completes handshake, `Ok(false)` on
+/// `OutOfBandUdpBlocked`, and propagates cancellation/seed-validation errors.
+#[wasm_bindgen(js_name = probeShareWebrtcReachability)]
+pub async fn probe_share_webrtc_reachability(
+    abort_signal: JsValue,
+    custom_webrtc_seeds: JsValue,
+) -> Result<bool, JsValue> {
+    probe_share_webrtc_reachability_inner(&abort_signal, &custom_webrtc_seeds)
+        .await
+        .map_err(to_js_error)
+}
+
+async fn probe_share_webrtc_reachability_inner(
+    abort_signal_js: &JsValue,
+    custom_webrtc_seeds_js: &JsValue,
+) -> Result<bool, OobWasmError> {
+    let cancel = JsAbortCancelSignal::from_js(abort_signal_js)?;
+    if cancel.is_cancelled() {
+        return Err(OobWasmError::cancelled());
+    }
+    let raw_seeds = parse_optional_custom_seeds_js(custom_webrtc_seeds_js)?;
+    let effective_seeds = resolve_effective_share_webrtc_seeds(&raw_seeds)?;
+
+    #[cfg(s3nomi_it_hooks)]
+    if it_hooks::is_mock_active() {
+        return Ok(true);
+    }
+
+    match acquire_bootstrapped_share_browser_client(&effective_seeds, &cancel).await {
+        Ok((_seed_key, _pooled, _fetcher, op_guard)) => {
+            drop(op_guard);
+            Ok(true)
+        }
+        Err(e) if e.code == OobWasmErrorCode::OutOfBandUdpBlocked => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Validates an SDP offer/answer or ICE candidate line against strict public-unicast IPv4/IPv6/NAT64
 /// LAN-SSRF guards in share drop-page mode (`35.2`).
 #[wasm_bindgen(js_name = validateShareSdpAndIce)]

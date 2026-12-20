@@ -936,6 +936,18 @@ final Map<String, _HelperContract> _parameterizedHelperContracts = {
     sampleA: () => AppKeys.btnDeleteHeldGuardianShare('a4f90001'),
     sampleB: () => AppKeys.btnDeleteHeldGuardianShare('b7c80002'),
   ),
+  'settingsCategoryContent': _HelperContract(
+    prefix: 'settings_category_content_',
+    pattern: r'^settings_category_content_.+$',
+    sampleA: () => AppKeys.settingsCategoryContent('appearance'),
+    sampleB: () => AppKeys.settingsCategoryContent('security'),
+  ),
+  'connectionTabContent': _HelperContract(
+    prefix: 'connection_tab_content_',
+    pattern: r'^connection_tab_content_.+$',
+    sampleA: () => AppKeys.connectionTabContent('signIn'),
+    sampleB: () => AppKeys.connectionTabContent('advanced'),
+  ),
 };
 
 /// Strips `#!` shebang, `//` comments, and **nested** `/* /* ... */ */` comments

@@ -303,6 +303,41 @@ fn finalize_session_upload_result(
             VaultCommitDisposition::SpooledPendingCommit,
         );
     }
+    let prior_standalone_meta = {
+        let inner = session.read_inner();
+        let was_standalone = inner
+            .catalog
+            .get_visible_object_in_bucket(&target.target_bucket, &target.clean_key)
+            .is_some_and(|o| o.is_standalone && o.batch_offset == 0);
+        if was_standalone {
+            let prev_etag = inner
+                .oob_state
+                .lookup_hydrated_coordinates(&target.target_bucket, &target.clean_key)
+                .map(|h| crate::s3_utils::normalize_etag(&h.etag))
+                .filter(|e| !e.is_empty());
+            let has_vk = inner.vault_auth.has_vault_key_configured();
+            let cached_mk = inner.vault_auth.cached_derived_key().map(Zeroizing::new);
+            Some((has_vk, cached_mk, prev_etag))
+        } else {
+            None
+        }
+    };
+    let prior_standalone_etag = match prior_standalone_meta {
+        Some((has_vk, cached_mk, prev_etag)) => {
+            let cap_root = if let Some(mk) = cached_mk {
+                crate::share_links::derive_share_capability_root_from_master_key(&mk)
+            } else if has_vk {
+                let mk = Zeroizing::new(session.derive_vault_key()?);
+                crate::share_links::derive_share_capability_root_from_master_key(&mk)
+            } else {
+                crate::share_links::derive_raw_share_capability_root_from_secret(
+                    target.http_client.secret_key.as_str(),
+                )
+            };
+            Some((cap_root, prev_etag))
+        }
+        None => None,
+    };
     let meta = commit_uploaded_object_metadata(
         session,
         &target.target_bucket,
@@ -311,6 +346,20 @@ fn finalize_session_upload_result(
         payload_len,
         res,
     );
+    if let Some((cap_root, prev_etag)) = prior_standalone_etag {
+        let mut versions: Vec<&str> = Vec::with_capacity(2);
+        if let Some(ref e) = prev_etag {
+            versions.push(e.as_str());
+        }
+        versions.push("");
+        let _ = crate::share_links::cascade_revoke_object_share_links(
+            &target.http_client,
+            &cap_root,
+            &target.target_bucket,
+            &target.wire_key,
+            &versions,
+        );
+    }
     maybe_advance_session_bucket_vault_epoch(session, &target.target_bucket)?;
     Ok(meta)
 }
@@ -1099,7 +1148,13 @@ pub fn session_download_object_to_path_mode(
                             .committed_path
                             .unwrap_or_else(|| prevalidated_target.to_string_lossy().to_string()))
                     }
-                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                    Err(e)
+                        if matches!(
+                            e.code,
+                            S3nomiErrorCode::OutOfBandUdpBlocked
+                                | S3nomiErrorCode::OutOfBandP2pFailed
+                        ) =>
+                    {
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {
@@ -1417,7 +1472,13 @@ pub fn session_download_object_to_downloads_folder_mode(
                             )
                         })
                     }
-                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                    Err(e)
+                        if matches!(
+                            e.code,
+                            S3nomiErrorCode::OutOfBandUdpBlocked
+                                | S3nomiErrorCode::OutOfBandP2pFailed
+                        ) =>
+                    {
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {
@@ -1955,7 +2016,13 @@ pub fn session_download_object_to_payload_mode(
                         telemetry.record_oob_read_completed();
                         Ok(S3nomiPayload::new(std::mem::take(&mut *sink_buf)))
                     }
-                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                    Err(e)
+                        if matches!(
+                            e.code,
+                            S3nomiErrorCode::OutOfBandUdpBlocked
+                                | S3nomiErrorCode::OutOfBandP2pFailed
+                        ) =>
+                    {
                         drop(sink_buf);
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
@@ -2204,7 +2271,13 @@ pub fn session_download_first_chunk_preview(
                         telemetry.record_oob_read_completed();
                         Ok(payload)
                     }
-                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                    Err(e)
+                        if matches!(
+                            e.code,
+                            S3nomiErrorCode::OutOfBandUdpBlocked
+                                | S3nomiErrorCode::OutOfBandP2pFailed
+                        ) =>
+                    {
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
                             download_first_chunk_preview_with_wire_key(

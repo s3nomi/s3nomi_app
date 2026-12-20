@@ -401,8 +401,9 @@ impl Drop for AllowEnterpriseRootsTestGuard {
     }
 }
 
-/// Returns `true` when `endpoint_or_url` targets an official `s3nomi.net` host
-/// (`s3nomi.net` or any `*.s3nomi.net` subdomain after trimming trailing dots and lowercasing) (`37.1`).
+/// Returns `true` when `endpoint_or_url` targets an official `s3nomi.net` or `s3nomi.link` host
+/// (`s3nomi.net`, `*.s3nomi.net`, `s3nomi.link`, or `*.s3nomi.link` after trimming trailing dots
+/// and lowercasing) (`37.1`, `42.3`).
 pub(crate) fn is_strict_s3nomi_official_endpoint(endpoint_or_url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(endpoint_or_url.trim()) else {
         return false;
@@ -411,8 +412,41 @@ pub(crate) fn is_strict_s3nomi_official_endpoint(endpoint_or_url: &str) -> bool 
         return false;
     };
     let normalized = host.trim_end_matches('.').to_ascii_lowercase();
-    normalized == "s3nomi.net"
-        || (!normalized.starts_with('.') && normalized.ends_with(".s3nomi.net"))
+    matches!(normalized.as_str(), "s3nomi.net" | "s3nomi.link")
+        || (!normalized.starts_with('.')
+            && (normalized.ends_with(".s3nomi.net") || normalized.ends_with(".s3nomi.link")))
+}
+
+/// Canonicalizes `https://www.s3nomi.net` -> `https://s3nomi.net` and
+/// `https://www.s3nomi.link` -> `https://s3nomi.link` before issuing `Policy::none()` HTTPS
+/// requests so `308` apex redirects never fail closed (`43.3`).
+pub fn canonicalize_official_www_url(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Ok(mut parsed) = url::Url::parse(trimmed) else {
+        return trimmed.to_string();
+    };
+    if !parsed.scheme().eq_ignore_ascii_case("https") {
+        return trimmed.to_string();
+    }
+    let Some(host) = parsed.host_str() else {
+        return trimmed.to_string();
+    };
+    let norm = host.trim_end_matches('.').to_ascii_lowercase();
+    let target_host = match norm.as_str() {
+        "www.s3nomi.net" => Some("s3nomi.net"),
+        "www.s3nomi.link" => Some("s3nomi.link"),
+        _ => None,
+    };
+    if let Some(apex) = target_host {
+        if parsed.set_host(Some(apex)).is_ok() {
+            let mut out = parsed.to_string();
+            if !trimmed.ends_with('/') && parsed.path() == "/" && parsed.query().is_none() && parsed.fragment().is_none() {
+                out = out.trim_end_matches('/').to_string();
+            }
+            return out;
+        }
+    }
+    trimmed.to_string()
 }
 
 /// Returns `true` when native strict TLS 1.3 `X25519MLKEM768` + WebPKI-only enforcement applies

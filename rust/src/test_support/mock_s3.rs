@@ -368,6 +368,7 @@ pub struct StoredMockShare {
     pub share_id: String,
     pub bucket: String,
     pub key: String,
+    pub revoke_verifier_blake3: Option<[u8; 32]>,
     pub sealed_bytes: Vec<u8>,
     pub created_at_ms: u64,
     pub expires_at_ms: Option<u64>,
@@ -910,6 +911,35 @@ impl MockS3Store {
                 .map(|s| percent_decode(s.trim_matches('/')))
                 .filter(|s| !s.is_empty());
 
+            // Public unauthenticated non-burning `HEAD /_s3nomi/shares/{share_id}` (`43.2`)
+            if req.method == "HEAD" {
+                if let Some(share_id) = sub_id {
+                    let Some(share) = self.shares.get(&share_id) else {
+                        return MockHttpResponse::status(404);
+                    };
+                    if share.admin_disabled {
+                        return MockHttpResponse::status(451);
+                    }
+                    let expired = share.expires_at_ms.is_some_and(|exp| now_ms >= exp);
+                    let exhausted = share.max_opens.is_some_and(|max| share.open_count >= max);
+                    if expired || exhausted {
+                        return MockHttpResponse::status(410);
+                    }
+                    let remaining = match share.max_opens {
+                        Some(m) => m.saturating_sub(share.open_count).to_string(),
+                        None => "unlimited".to_string(),
+                    };
+                    let mut resp = MockHttpResponse::status(200)
+                        .with_header("Content-Type", "application/octet-stream")
+                        .with_header("Content-Length", share.sealed_bytes.len().to_string())
+                        .with_header("x-s3nomi-share-remaining-opens", remaining);
+                    if let Some(exp) = share.expires_at_ms {
+                        resp = resp.with_header("x-s3nomi-share-expires-at-ms", exp.to_string());
+                    }
+                    return resp;
+                }
+            }
+
             // Public unauthenticated `GET /_s3nomi/shares/{share_id}`
             if req.method == "GET" {
                 if let Some(share_id) = sub_id {
@@ -937,7 +967,125 @@ impl MockS3Store {
                 }
             }
 
-            // All other `/_s3nomi/shares` operations require SigV4 authorization
+            // Object-blind capability status batch probe: `POST /_s3nomi/shares/status` (`42.2`)
+            // Unauthenticated / capability-only on the real server (`s3nomi/src/shutdown.rs`).
+            if req.method == "POST" && sub_id.as_deref() == Some("status") {
+                let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Invalid JSON body"}"#);
+                };
+                let Some(probes) = json_val.get("probes").and_then(|v| v.as_array()) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Missing probes array"}"#);
+                };
+                if probes.is_empty() || probes.len() > 32 {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"probes must contain 1..=32 items"}"#);
+                }
+                let mut results = Vec::with_capacity(probes.len());
+                for p in probes {
+                    let sid = p.get("share_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let tok_b64 = p
+                        .get("revoke_token_b64")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let matched = self.shares.get(sid).and_then(|rec| {
+                        let expected = rec.revoke_verifier_blake3?;
+                        let dec =
+                            crate::share_links::decode_base64url_nopad_bounded(tok_b64, 32).ok()?;
+                        if dec.len() != 32 {
+                            return None;
+                        }
+                        let mut tok = [0u8; 32];
+                        tok.copy_from_slice(&dec);
+                        let cand =
+                            crate::share_links::derive_revoke_verifier_from_token(&tok);
+                        (cand == expected).then_some(rec)
+                    });
+                    let Some(rec) = matched else {
+                        results.push(serde_json::json!({
+                            "share_id": sid,
+                            "status": "not_found",
+                        }));
+                        continue;
+                    };
+                    if rec.admin_disabled {
+                        results.push(serde_json::json!({
+                            "share_id": rec.share_id,
+                            "status": "admin_disabled",
+                            "created_day_utc": (rec.created_at_ms / 86_400_000) as u32,
+                            "expires_at_ms": rec.expires_at_ms,
+                            "max_opens": rec.max_opens,
+                            "open_count": rec.open_count,
+                            "reason_code": "dmca",
+                            "restore_eligible_after_ms": rec.created_at_ms.saturating_add(14 * 86_400_000),
+                        }));
+                    } else {
+                        let status_str = if rec.expires_at_ms.is_some_and(|exp| now_ms >= exp) {
+                            "expired"
+                        } else if rec.max_opens.is_some_and(|m| rec.open_count >= m) {
+                            "exhausted"
+                        } else {
+                            "active"
+                        };
+                        results.push(serde_json::json!({
+                            "share_id": rec.share_id,
+                            "status": status_str,
+                            "created_day_utc": (rec.created_at_ms / 86_400_000) as u32,
+                            "expires_at_ms": rec.expires_at_ms,
+                            "max_opens": rec.max_opens,
+                            "open_count": rec.open_count,
+                        }));
+                    }
+                }
+                return MockHttpResponse::status(200)
+                    .with_json(serde_json::json!({ "results": results }).to_string());
+            }
+
+            // Capability-authenticated `DELETE /_s3nomi/shares/{share_id}` (unauthenticated on real server).
+            if req.method == "DELETE" {
+                if let Some(share_id) = sub_id {
+                    let Some(existing) = self.shares.get(&share_id) else {
+                        return MockHttpResponse::status(404).with_json(
+                            r#"{"code":"ShareLinkExpiredOrRevoked","message":"Share link not found"}"#,
+                        );
+                    };
+                    if let Some(expected_verifier) = existing.revoke_verifier_blake3 {
+                        let Some(tok_hdr) = req.header("x-s3nomi-share-revoke-token") else {
+                            return MockHttpResponse::status(404).with_json(
+                                r#"{"code":"ShareLinkExpiredOrRevoked","message":"Missing revoke token"}"#,
+                            );
+                        };
+                        let Ok(dec) = crate::share_links::decode_base64url_nopad_bounded(
+                            tok_hdr.trim(),
+                            32,
+                        ) else {
+                            return MockHttpResponse::status(404).with_json(
+                                r#"{"code":"ShareLinkExpiredOrRevoked","message":"Malformed revoke token"}"#,
+                            );
+                        };
+                        if dec.len() != 32 {
+                            return MockHttpResponse::status(404).with_json(
+                                r#"{"code":"ShareLinkExpiredOrRevoked","message":"Invalid revoke token length"}"#,
+                            );
+                        }
+                        let mut tok = [0u8; 32];
+                        tok.copy_from_slice(&dec);
+                        let cand = crate::share_links::derive_revoke_verifier_from_token(&tok);
+                        if cand != expected_verifier {
+                            return MockHttpResponse::status(404).with_json(
+                                r#"{"code":"ShareLinkExpiredOrRevoked","message":"Invalid revoke token"}"#,
+                            );
+                        }
+                    }
+                    if !existing.admin_disabled {
+                        self.shares.remove(&share_id);
+                    }
+                    return MockHttpResponse::status(204);
+                }
+            }
+
+            // All other `/_s3nomi/shares` operations (create / legacy list) require SigV4 authorization.
             if req
                 .header("authorization")
                 .map(str::trim)
@@ -979,6 +1127,25 @@ impl MockS3Store {
                         .with_json(r#"{"error":"ttl_secs and max_opens must be > 0"}"#);
                 }
 
+                let revoke_verifier_blake3 =
+                    if let Some(rv_b64) = json_val.get("revoke_verifier_b64").and_then(|v| v.as_str()) {
+                        let Ok(dec) =
+                            crate::share_links::decode_base64url_nopad_bounded(rv_b64, 32)
+                        else {
+                            return MockHttpResponse::status(400)
+                                .with_json(r#"{"error":"Malformed revoke_verifier_b64"}"#);
+                        };
+                        if dec.len() != 32 {
+                            return MockHttpResponse::status(400)
+                                .with_json(r#"{"error":"revoke_verifier_b64 must decode to 32 bytes"}"#);
+                        }
+                        let mut arr = [0u8; 32];
+                        arr.copy_from_slice(&dec);
+                        Some(arr)
+                    } else {
+                        None
+                    };
+
                 let Ok(decoded_capsule) = crate::share_links::decode_base64url_nopad_bounded(
                     capsule_b64,
                     crate::share_links::SHARE_CAPSULE_MAX_WIRE_BYTES,
@@ -993,22 +1160,25 @@ impl MockS3Store {
                         .with_json(r#"{"error":"Invalid S3S\\x01 share capsule envelope"}"#);
                 }
 
-                let Some(obj) = self.get_object(&bucket, &key) else {
-                    return MockHttpResponse::s3_error(
-                        404,
-                        "NoSuchKey",
-                        "The specified key does not exist",
-                    );
-                };
-                if !crate::s3_utils::is_committed_datamap(&obj.datamap) {
-                    return MockHttpResponse::status(409).with_json(
-                        r#"{"code":"OutOfBandNotCommitted","message":"Object is still spooled and not yet committed to Autonomi"}"#,
-                    );
-                }
-                if !obj.standalone || obj.batch_offset != 0 {
-                    return MockHttpResponse::status(409).with_json(
-                        r#"{"code":"ShareRequiresStandaloneCommit","message":"Object was not committed with standalone link-sharing opt-in"}"#,
-                    );
+                // Legacy non-blind object checks run only when caller sent bucket/key.
+                if !bucket.is_empty() || !key.is_empty() {
+                    let Some(obj) = self.get_object(&bucket, &key) else {
+                        return MockHttpResponse::s3_error(
+                            404,
+                            "NoSuchKey",
+                            "The specified key does not exist",
+                        );
+                    };
+                    if !crate::s3_utils::is_committed_datamap(&obj.datamap) {
+                        return MockHttpResponse::status(409).with_json(
+                            r#"{"code":"OutOfBandNotCommitted","message":"Object is still spooled and not yet committed to Autonomi"}"#,
+                        );
+                    }
+                    if !obj.standalone || obj.batch_offset != 0 {
+                        return MockHttpResponse::status(409).with_json(
+                            r#"{"code":"ShareRequiresStandaloneCommit","message":"Object was not committed with standalone link-sharing opt-in"}"#,
+                        );
+                    }
                 }
 
                 let share_id = if let Some(raw_tok) = json_val.get("capsule_id_token_b64") {
@@ -1051,6 +1221,7 @@ impl MockS3Store {
                     share_id: share_id.clone(),
                     bucket: bucket.clone(),
                     key: key.clone(),
+                    revoke_verifier_blake3,
                     sealed_bytes: decoded_capsule.to_vec(),
                     created_at_ms: now_ms,
                     expires_at_ms,
@@ -1061,8 +1232,7 @@ impl MockS3Store {
                 self.shares.insert(share_id.clone(), rec);
                 let resp_json = serde_json::json!({
                     "share_id": share_id,
-                    "bucket": bucket,
-                    "key": key,
+                    "created_day_utc": (now_ms / 86_400_000) as u32,
                     "created_at_ms": now_ms,
                     "expires_at_ms": expires_at_ms,
                     "max_opens": max_opens,
@@ -1107,18 +1277,6 @@ impl MockS3Store {
                 let resp = MockHttpResponse::status(200)
                     .with_json(serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()));
                 return self.apply_pending_notices_header(resp);
-            }
-
-            if req.method == "DELETE" {
-                if let Some(share_id) = sub_id {
-                    return if self.shares.remove(&share_id).is_some() {
-                        MockHttpResponse::status(204)
-                    } else {
-                        MockHttpResponse::status(404).with_json(
-                            r#"{"code":"ShareLinkExpiredOrRevoked","message":"Share link not found"}"#,
-                        )
-                    };
-                }
             }
 
             return MockHttpResponse::status(405);

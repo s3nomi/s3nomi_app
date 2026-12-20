@@ -1,5 +1,5 @@
 use crate::auth::{parse_s3_target, parse_ttl_secs, CliStateStore, ResolvedCliConfig};
-use crate::cli::{GlobalArgs, ShareCommands, DEFAULT_WEB_ORIGIN};
+use crate::cli::{GlobalArgs, ShareCommands, DEFAULT_SHARE_ORIGIN};
 use crate::output::{emit_advisories_from_client, print_json, scrub};
 use crate::vault_cmds::MAX_STANDALONE_SHARE_PLAINTEXT_BYTES;
 use rust_lib_s3nomi_app::api::client::{ConnectionConfig, S3nomiSession};
@@ -128,8 +128,13 @@ fn effective_web_origin_for_share(
     if let Ok(parsed) = url::Url::parse(endpoint.trim()) {
         if let Some(host) = parsed.host_str() {
             let norm = host.trim_end_matches('.').to_ascii_lowercase();
-            if norm == "s3nomi.net" || norm.ends_with(".s3nomi.net") {
-                return Some(DEFAULT_WEB_ORIGIN.to_string());
+            if !norm.starts_with('.')
+                && (norm == "s3nomi.net"
+                    || norm.ends_with(".s3nomi.net")
+                    || norm == "s3nomi.link"
+                    || norm.ends_with(".s3nomi.link"))
+            {
+                return Some(DEFAULT_SHARE_ORIGIN.to_string());
             }
         }
     }
@@ -284,22 +289,30 @@ pub fn cmd_share(
                 session.list_object_share_links(key_filter.clone(), Some(bucket.clone()))?;
             emit_advisories_from_client(&http_client);
 
+            let now_ms = rust_lib_s3nomi_app::utc_time::now_unix_millis().max(0) as u64;
             let shares: Vec<ShareListEntryOutput> = items
                 .into_iter()
-                .map(|it| ShareListEntryOutput {
-                    share_id: scrub(&it.share_id),
-                    bucket: scrub(&it.bucket),
-                    key: scrub(&it.key),
-                    created_at_ms: it.created_at_ms,
-                    expires_at_ms: it.expires_at_ms,
-                    max_opens: it.max_opens,
-                    open_count: it.open_count,
-                    admin_disabled: it.admin_disabled,
-                    status: if it.admin_disabled {
-                        "AdminDisabled".to_string()
+                .map(|it| {
+                    let status = if it.admin_disabled {
+                        "AdminDisabled"
+                    } else if it.expires_at_ms.is_some_and(|exp| now_ms >= exp) {
+                        "Expired"
+                    } else if it.max_opens.is_some_and(|m| it.open_count >= m) {
+                        "Exhausted"
                     } else {
-                        "Active".to_string()
-                    },
+                        "Active"
+                    };
+                    ShareListEntryOutput {
+                        share_id: scrub(&it.share_id),
+                        bucket: scrub(&it.bucket),
+                        key: scrub(&it.key),
+                        created_at_ms: it.created_at_ms,
+                        expires_at_ms: it.expires_at_ms,
+                        max_opens: it.max_opens,
+                        open_count: it.open_count,
+                        admin_disabled: it.admin_disabled,
+                        status: status.to_string(),
+                    }
                 })
                 .collect();
 
@@ -327,13 +340,80 @@ pub fn cmd_share(
             }
             Ok(())
         }
-        ShareCommands::Revoke { share_id } => {
+        ShareCommands::Revoke {
+            share_id,
+            revoke_token,
+            target,
+        } => {
             let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, false)?;
-            let bucket_opt = (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.clone());
+            let default_bucket =
+                (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
             let http_client = cfg.build_http_client()?;
-            let session = cfg.build_session(bucket_opt.as_deref())?;
-            session.set_gateway_session_active(true);
-            session.revoke_object_share_link(share_id.clone(), bucket_opt)?;
+            if let Some(tok) = revoke_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                http_client.revoke_share_capsule_with_token_b64(share_id, tok)?;
+            } else if let Some(tgt) = target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let (bucket, key) = parse_s3_target(tgt, default_bucket)?;
+                let session = cfg.build_session(Some(&bucket))?;
+                if session.has_vault_key() {
+                    let _ = session.derive_vault_key()?;
+                }
+                session.select_bucket(bucket.clone());
+                session.set_gateway_session_active(true);
+                let wire_key =
+                    session.encode_wire_object_key(key.clone(), Some(bucket.clone()))?;
+                let head_etag = http_client
+                    .head_object(&bucket, &wire_key)
+                    .ok()
+                    .map(|h| rust_lib_s3nomi_app::s3_utils::normalize_etag(&h.etag))
+                    .unwrap_or_default();
+                let mk = if session.has_vault_key() {
+                    Some(zeroize::Zeroizing::new(session.derive_vault_key()?))
+                } else {
+                    None
+                };
+                let cap_root = match mk.as_deref() {
+                    Some(k) => {
+                        rust_lib_s3nomi_app::share_links::derive_share_capability_root_from_master_key(k)
+                    }
+                    None => {
+                        rust_lib_s3nomi_app::share_links::derive_raw_share_capability_root_from_secret(
+                            http_client.secret_key.as_str(),
+                        )
+                    }
+                };
+                let mut found = false;
+                for ver in [head_etag.as_str(), ""] {
+                    for slot_idx in 0..rust_lib_s3nomi_app::share_links::MAX_SHARE_SLOTS_PER_OBJECT
+                    {
+                        let slot =
+                            rust_lib_s3nomi_app::share_links::derive_deterministic_share_slot(
+                                &cap_root, &bucket, &wire_key, ver, slot_idx,
+                            )?;
+                        if slot.share_id == share_id.trim() {
+                            http_client.revoke_share_capsule(&slot.share_id, &slot.revoke_token)?;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if found {
+                        break;
+                    }
+                }
+                if !found {
+                    return Err(S3nomiError::share_link_expired_or_revoked(
+                        "Could not derive capability revoke token for this share_id from target object; pass --revoke-token directly",
+                    ));
+                }
+            } else {
+                let bucket_opt =
+                    (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.clone());
+                let session = cfg.build_session(bucket_opt.as_deref())?;
+                if session.has_vault_key() {
+                    let _ = session.derive_vault_key()?;
+                }
+                session.set_gateway_session_active(true);
+                session.revoke_object_share_link(share_id.clone(), bucket_opt)?;
+            }
             emit_advisories_from_client(&http_client);
 
             let out = ShareRevokeOutput {

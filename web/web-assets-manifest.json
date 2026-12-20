@@ -62,14 +62,14 @@
       "blake3": "259108bc263ee894e305df6f74f1c8f1649c8602be49cd97b93788e250d79774"
     },
     "pkg-oob/s3nomi_oob_wasm.js": {
-      "size": 41499,
-      "sha256": "8e24b23177e63ab1b2001af0430ed8262e407c4daf4ab55a04d1adbd97fc998f",
-      "blake3": "8a4b23ef08931b17f401dc685d422a4cf42515766466616180ee2c17e8ab91af"
+      "size": 42192,
+      "sha256": "7eed4d658f74dc39b1c038d0a2631a41d2ff77119cf4e55dd926b28dd7315372",
+      "blake3": "828835df30965a9bca5fcd5b781480077ef00b9ddf6e920b1eb9465aefcce34e"
     },
     "pkg-oob/s3nomi_oob_wasm_bg.wasm": {
-      "size": 1309845,
-      "sha256": "acac439d9766e3b9a585763b73a1b36fdcdc91eed3318f50e9591feb80b5c3cd",
-      "blake3": "7d653fbda68d8c9d313f2a0b6bea15a59c0af462995d6977c8d537547d3dba11"
+      "size": 1313918,
+      "sha256": "ae336fb741fb76b44314aab84cd7e754fa245dffe617dad007f389a1c8715d56",
+      "blake3": "ef02fa883f6ab3923f49723ea63d65ef38fa4e5e83c295220e65f620b14967b5"
     },
     "pkg/package.json": {
       "size": 283,
@@ -97,9 +97,9 @@
       "blake3": "b7093603f33bf97622da815ce5d0847b02a6cfcf2356a072edab0e9045528deb"
     },
     "share.js": {
-      "size": 11134,
-      "sha256": "7ea65155f24fd7e8213302fca09019c57a853d4be7687ebc0bc9b458843269d0",
-      "blake3": "7ab730d8e19f61268cce994b33cb605f18cecfb609257cad42b64e768da0835b"
+      "size": 11450,
+      "sha256": "3cbb81aacda2e41ac21f9d1a98d267fe832382296249ab0eae70f6f2d2cd088d",
+      "blake3": "a764ae4a77bcc2f991951e716d895d0cf552316bd9e977adb3cc5031e5163ee0"
     }
   }
 }

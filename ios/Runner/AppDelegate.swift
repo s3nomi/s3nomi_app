@@ -11,12 +11,35 @@ import UniformTypeIdentifiers
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var storageBridge: S3nomiIosStorageBridge?
   private var qrCameraBridge: S3nomiIosQrCameraBridge?
+  private var deepLinkChannel: FlutterMethodChannel?
+  private var pendingInitialDeepLink: String?
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    if let url = launchOptions?[.url] as? URL, url.scheme?.lowercased() == "s3nomi" {
+      pendingInitialDeepLink = url.absoluteString
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  override func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    if url.scheme?.lowercased() == "s3nomi" {
+      // Preserve #fragment intact and never log the URI.
+      let raw = url.absoluteString
+      if let channel = deepLinkChannel {
+        channel.invokeMethod("onDeepLink", arguments: raw)
+      } else {
+        pendingInitialDeepLink = raw
+      }
+      return true
+    }
+    return super.application(app, open: url, options: options)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -26,6 +49,22 @@ import UniformTypeIdentifiers
     }
     if let qrRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "S3nomiIosQrCameraBridge") {
       self.qrCameraBridge = S3nomiIosQrCameraBridge(registrar: qrRegistrar)
+    }
+    if let dlRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "S3nomiIosDeepLink") {
+      let channel = FlutterMethodChannel(
+        name: "com.s3nomi.app/deep_link",
+        binaryMessenger: dlRegistrar.messenger()
+      )
+      channel.setMethodCallHandler { [weak self] call, result in
+        if call.method == "consumeInitialDeepLink" {
+          let uri = self?.pendingInitialDeepLink
+          self?.pendingInitialDeepLink = nil
+          result(uri)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
+      }
+      self.deepLinkChannel = channel
     }
   }
 }
@@ -132,6 +171,15 @@ final class S3nomiIosStorageBridge: NSObject,
         }
       }
     }
+    if !bgTasks.isEmpty {
+      if Thread.isMainThread {
+        UIApplication.shared.isIdleTimerDisabled = false
+      } else {
+        DispatchQueue.main.async {
+          UIApplication.shared.isIdleTimerDisabled = false
+        }
+      }
+    }
     scopedDirTracker.releaseAll()
     for (_, stream) in streams {
       try? stream.fileHandle.close()
@@ -203,6 +251,7 @@ final class S3nomiIosStorageBridge: NSObject,
 
       self.stateLock.lock()
       self.activeBackgroundTasks[handleId] = bgTaskId
+      UIApplication.shared.isIdleTimerDisabled = true
       self.stateLock.unlock()
       result(handleId)
     }
@@ -221,7 +270,15 @@ final class S3nomiIosStorageBridge: NSObject,
     guard let taskToEnd = removed, taskToEnd != .invalid else { return }
 
     let endOnMain = { [weak self] in
-      self?.channel.invokeMethod("onBackgroundTransferExpiring", arguments: ["taskId": handleId])
+      if let self = self {
+        self.stateLock.lock()
+        let empty = self.activeBackgroundTasks.isEmpty
+        self.stateLock.unlock()
+        if empty {
+          UIApplication.shared.isIdleTimerDisabled = false
+        }
+        self.channel.invokeMethod("onBackgroundTransferExpiring", arguments: ["taskId": handleId])
+      }
       UIApplication.shared.endBackgroundTask(taskToEnd)
     }
     if Thread.isMainThread {
@@ -247,7 +304,15 @@ final class S3nomiIosStorageBridge: NSObject,
       return
     }
 
-    let endOnMain = {
+    let endOnMain = { [weak self] in
+      if let self = self {
+        self.stateLock.lock()
+        let empty = self.activeBackgroundTasks.isEmpty
+        self.stateLock.unlock()
+        if empty {
+          UIApplication.shared.isIdleTimerDisabled = false
+        }
+      }
       UIApplication.shared.endBackgroundTask(taskToEnd)
       result(true)
     }

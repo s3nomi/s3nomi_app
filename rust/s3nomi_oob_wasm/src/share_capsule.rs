@@ -29,6 +29,7 @@ pub const SHARE_CAPSULE_MAX_WIRE_BYTES: usize = 4096;
 pub const SHARE_CAPSULE_KEY_KDF_CONTEXT: &str = "s3nomi-v3-share-capsule-key-v1";
 pub const SHARE_CAPSULE_AEAD_AAD_PREFIX: &[u8] = b"S3S\x01:";
 pub const SHARE_DATAMAP_ROOT_KDF_CONTEXT: &[u8] = b"s3nomi-v3-share-datamap-root-v1:";
+pub const SHARE_DATAMAP_CHILD_KDF_CONTEXT: &[u8] = b"s3nomi-v3-share-child-datamap-b3-v1:";
 
 pub const SHARE_ID_PREFIX: &str = "sh_";
 pub const MAX_SHARE_ID_LEN: usize = 128;
@@ -510,6 +511,40 @@ pub fn compute_datamap_root_blake3_from_index(index: &DataMapIndex, file_length:
     }
     hasher.update(&file_length.to_be_bytes());
     *hasher.finalize().as_bytes()
+}
+
+/// Computes canonical Child-`DataMap` commitment (`s3nomi-v3-share-child-datamap-b3-v1:`)
+/// over a Child `DataMap` (`child: Some(1..=4)`) + `file_length` (`43.2`).
+pub fn compute_datamap_child_blake3_from_datamap(
+    child_dm: &DataMap,
+    file_length: u64,
+) -> Result<[u8; 32], OobWasmError> {
+    let Some(depth) = child_dm.child() else {
+        return Err(OobWasmError::share_capsule_invalid(
+            "Cannot compute child DataMap digest from a root DataMap",
+        ));
+    };
+    if depth == 0 || depth > MAX_SHARE_DATAMAP_CHILD_DEPTH {
+        return Err(OobWasmError::share_capsule_invalid(format!(
+            "Share DataMap child depth ({depth}) out of supported range 1..={MAX_SHARE_DATAMAP_CHILD_DEPTH}"
+        )));
+    }
+    let index = DataMapIndex::new(child_dm).map_err(|e| {
+        OobWasmError::coordinate_invalid(format!("Invalid child share DataMap index: {e}"))
+    })?;
+    let infos = index.infos();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SHARE_DATAMAP_CHILD_KDF_CONTEXT);
+    hasher.update(&(depth as u64).to_be_bytes());
+    hasher.update(&(infos.len() as u64).to_be_bytes());
+    for info in infos {
+        hasher.update(&(info.index as u64).to_be_bytes());
+        hasher.update(&info.dst_hash.0);
+        hasher.update(&info.src_hash.0);
+        hasher.update(&(info.src_size as u64).to_be_bytes());
+    }
+    hasher.update(&file_length.to_be_bytes());
+    Ok(*hasher.finalize().as_bytes())
 }
 
 /// Verifies `index` + `file_length` against a sealed capsule's `datamap_root_blake3` (`35.2`).
@@ -1517,8 +1552,16 @@ pub async fn stream_shared_object_with_fetcher(
         }
     }
 
-    let root_dm = if capsule.data_map.is_child() {
-        resolve_root_datamap_with_limits(
+    let (root_dm, child_digest_verified) = if capsule.data_map.is_child() {
+        let child_expected =
+            compute_datamap_child_blake3_from_datamap(&capsule.data_map, capsule.file_length)?;
+        if !ct_eq_bytes(&child_expected, &capsule.datamap_root_blake3) {
+            // Fail closed BEFORE fetching any wrapper chunks from the network.
+            return Err(OobWasmError::share_capsule_invalid(
+                "Share capsule Child-DataMap digest mismatch",
+            ));
+        }
+        let unwrapped = resolve_root_datamap_with_limits(
             capsule.data_map.clone(),
             MAX_SHARE_DATAMAP_CHILD_DEPTH,
             MAX_SHARE_SERIALIZED_DATAMAP_BYTES,
@@ -1527,9 +1570,10 @@ pub async fn stream_shared_object_with_fetcher(
             policy,
             cancel,
         )
-        .await?
+        .await?;
+        (unwrapped, true)
     } else {
-        capsule.data_map.clone()
+        (capsule.data_map.clone(), false)
     };
     check_cancelled(cancel)?;
 
@@ -1538,7 +1582,9 @@ pub async fn stream_shared_object_with_fetcher(
         OobWasmError::coordinate_invalid(format!("Invalid unwrapped share root DataMap: {e}"))
     })?;
     let _ = validate_container_window(&index, 0, capsule.file_length)?;
-    verify_root_datamap_digest(&index, capsule.file_length, &capsule.datamap_root_blake3)?;
+    if !child_digest_verified {
+        verify_root_datamap_digest(&index, capsule.file_length, &capsule.datamap_root_blake3)?;
+    }
 
     let oob_handle = match entry.oob_reader_handle {
         Some(existing) if oob_registry.borrow().is_reader_open(existing) => existing,

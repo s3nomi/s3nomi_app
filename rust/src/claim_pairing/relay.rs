@@ -987,11 +987,20 @@ pub fn poll_consume_pairing_slot(
         ));
     }
     if !status.is_success() {
+        let retry_after_secs = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|s| s.clamp(1, 300));
         let err_text = read_bounded_error_text(resp, 8 * 1024);
         let safe = redact_diagnostic_text(err_text);
         if code == 429 {
+            let suffix = retry_after_secs
+                .map(|s| format!(" (Retry-After: {s}s)"))
+                .unwrap_or_default();
             return Err(S3nomiError::rate_limited(format!(
-                "Pairing relay rate limited /api/pair/consume: {safe}"
+                "Pairing relay rate limited /api/pair/consume{suffix}: {safe}"
             )));
         }
         if code == 401 || code == 403 {

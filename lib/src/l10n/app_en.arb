@@ -2358,22 +2358,6 @@
   "@credentialPersistenceSectionTitle": {
     "description": "Card title on the Connection view for OS Keychain credential storage and vault lock controls."
   },
-  "rememberCredentialsTitle": "Remember S3 Credentials in OS Keychain",
-  "@rememberCredentialsTitle": {
-    "description": "Toggle title for persisting S3 Access Key and Secret Key in the host OS Keychain."
-  },
-  "rememberCredentialsSubtitle": "Store Access Key ID and Secret Access Key in your system keychain",
-  "@rememberCredentialsSubtitle": {
-    "description": "Toggle subtitle explaining secure storage of S3 credentials in the system keychain."
-  },
-  "rememberVaultKeyTitle": "Remember Derived Vault Key in OS Keychain",
-  "@rememberVaultKeyTitle": {
-    "description": "Toggle title for persisting the derived 256-bit vault key in the host OS Keychain."
-  },
-  "rememberVaultKeySubtitle": "Store tenant-bound 256-bit key (never your cleartext passphrase) for faster unlock",
-  "@rememberVaultKeySubtitle": {
-    "description": "Toggle subtitle clarifying that only the tenant-bound derived key is stored, never the cleartext passphrase."
-  },
   "webKeychainUnavailableNotice": "Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.",
   "@webKeychainUnavailableNotice": {
     "description": "Security notice on Web explaining that secrets stay strictly in RAM and never touch browser localStorage."
@@ -2876,10 +2860,6 @@
       }
     }
   },
-  "keychainHydratingBannerLabel": "Restoring saved credentials from OS keychain…",
-  "@keychainHydratingBannerLabel": {
-    "description": "Non-blocking status banner shown while saved S3 credentials and vault key are hydrating from the OS keychain after startup."
-  },
   "downloadRawCiphertextAction": "Download Raw Ciphertext",
   "@downloadRawCiphertextAction": {
     "description": "Context-menu action on files and folders allowing explicit raw ciphertext download without S3N\\x03 v3 decryption."
@@ -3280,7 +3260,7 @@
   "@openShareUrlLabel": {
     "description": "Input field label for pasting an https://.../s/<share_id>#<capsule_key> or s3nomi://share/... URL."
   },
-  "openShareUrlHint": "https://gateway.example/s/sh_...#... or s3nomi://share/sh_...#...",
+  "openShareUrlHint": "https://s3nomi.link/s/sh_...#... or s3nomi://share/sh_...#...",
   "@openShareUrlHint": {
     "description": "Input field hint illustrating accepted share link URL and s3nomi:// deep-link formats."
   },
@@ -3368,7 +3348,7 @@
   "@allowEnterpriseOsRootsTitle": {
     "description": "Toggle title allowing opt-in trust of operating-system enterprise root CAs instead of strict WebPKI + X25519MLKEM768 pinning."
   },
-  "allowEnterpriseOsRootsSubtitle": "Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.",
+  "allowEnterpriseOsRootsSubtitle": "Default OFF: s3nomi.net & s3nomi.link enforce strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.",
   "@allowEnterpriseOsRootsSubtitle": {
     "description": "Explanatory subtitle for the OS enterprise root CA opt-in toggle."
   },
@@ -3962,14 +3942,6 @@
       }
     }
   },
-  "advancedManualEntryToggleTitle": "Advanced: Manual S3 & Passphrase Entry",
-  "@advancedManualEntryToggleTitle": {
-    "description": "Disclosure toggle title expanding or collapsing the manual S3 credentials and passphrase form."
-  },
-  "advancedManualEntryToggleSubtitle": "Configure S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase manually.",
-  "@advancedManualEntryToggleSubtitle": {
-    "description": "Subtitle describing manual configuration of S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase."
-  },
   "objectPathEncryptionModeTitle": "Object Path & Filename Privacy Mode",
   "@objectPathEncryptionModeTitle": {
     "description": "Section heading for choosing between SIV encrypted object paths and cleartext S3 keys."
@@ -3986,7 +3958,7 @@
   "@objectPathModeCleartextLabel": {
     "description": "Option label selecting cleartext S3 object paths for interoperability with external S3 CLI tools."
   },
-  "objectPathModeCleartextSubtitle": "Keeps S3 object keys readable by external AWS/rclone CLIs. Never place PII or ePHI in cleartext filenames.",
+  "objectPathModeCleartextSubtitle": "Keeps S3 object keys readable by external AWS/rclone CLIs (use path-style: addressing_style = path, force_path_style = true, -o s3.bucket-lookup=path). Never place PII or ePHI in cleartext filenames.",
   "@objectPathModeCleartextSubtitle": {
     "description": "Warning and explanation for cleartext object path mode regarding external AWS/rclone interoperability and PII/ePHI risks."
   },

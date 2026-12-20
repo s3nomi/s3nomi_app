@@ -1597,3 +1597,44 @@ mod proptests {
         }
     }
 }
+
+#[test]
+fn oversized_guardian_manifest_degrades_gracefully_to_share_only_relay_bundle() {
+    let minted = crate::guardian_recovery::mint_guardian_share_set(
+        &crate::guardian_recovery::GuardianClaimPayloadV1 {
+            endpoint: "https://s3.s3nomi.net".to_string(),
+            tenant: "t-cap".to_string(),
+            bucket: "b-cap".to_string(),
+            access_key: "ak-cap".to_string(),
+            secret_key: "sk-cap".to_string(),
+            vault_key: [0x33u8; 32],
+            keyless_vault_key: None,
+            path_mode: crate::guardian_recovery::GuardianPathMode::Siv,
+        },
+        2,
+        3,
+    )
+    .expect("mint guardian shares");
+    let mut big_manifest = vec![0xAAu8; 900 * 1024];
+    big_manifest[0..4].copy_from_slice(b"S3N\x03");
+    let env =
+        ParsedClaimOrPairingPayloadV1::from_guardian_share(&minted.shares[0], Some(&big_manifest))
+            .expect("construct guardian share envelope");
+    let json_bytes = env
+        .to_canonical_json_bytes()
+        .expect("serialize oversized manifest gracefully");
+    assert!(
+        json_bytes.len() <= crate::claim_pairing::envelope::MAX_GUARDIAN_RELAY_ENVELOPE_BYTES,
+        "relay bundle must stay <= 1 MiB"
+    );
+    let reparsed =
+        ParsedClaimOrPairingPayloadV1::parse_bytes(&json_bytes).expect("reparse share-only bundle");
+    match reparsed {
+        ParsedClaimOrPairingPayloadV1::GuardianShare {
+            ref manifest_bytes, ..
+        } => {
+            assert!(manifest_bytes.is_none(), "oversized manifest must be omitted");
+        }
+        other => panic!("expected GuardianShare, got {other:?}"),
+    }
+}

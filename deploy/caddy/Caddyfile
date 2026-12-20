@@ -1,4 +1,5 @@
-# Hardened Production Caddyfile for S3nomi Web Client + S3nomi Gateway
+# Hardened Production Caddyfile for S3nomi Web Vault, Isolated Share-Drop Origin (`s3nomi.link`),
+# and S3nomi Gateway.
 #
 # Replace `app.s3nomi.example.com` and `s3.s3nomi.example.com` with your production domains.
 
@@ -21,12 +22,44 @@ app.s3nomi.example.com {
 
 	# Always revalidate HTML, bootstrap, un-hashed Dart/WASM entrypoints, and Service Worker scripts
 	# so redeploys take effect immediately (file_server retains ETag / Last-Modified for 304 Not Modified).
-	@entrypoints path / /index.html /coi_bootstrap.js /share.html /share.js /s/* /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json /web-assets-manifest.json /main.dart.js /main.dart.wasm /main.dart.mjs /pkg/rust_lib_s3nomi_app.js /pkg/rust_lib_s3nomi_app_bg.wasm /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
+	@entrypoints path / /index.html /coi_bootstrap.js /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json /web-assets-manifest.json /main.dart.js /main.dart.wasm /main.dart.mjs /pkg/rust_lib_s3nomi_app.js /pkg/rust_lib_s3nomi_app_bg.wasm /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
 	header @entrypoints Cache-Control "no-cache, must-revalidate"
+
+	# Share-drop routes are strictly isolated onto `s3nomi.link` (separate eTLD+1) (`42.3`).
+	@isolated_share_routes path /s/* /share.html /share.js /_s3nomi/shares/*
+	respond @isolated_share_routes 404
+
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+www.s3nomi.link {
+	redir https://s3nomi.link{uri} 308
+}
+
+s3nomi.link {
+	root * /var/www/s3nomi_app/build/web
+	encode zstd gzip
+
+	header {
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Embedder-Policy "require-corp"
+		Cross-Origin-Resource-Policy "same-origin"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+	}
+
+	@share_entrypoints path /share.html /share.js /s/* /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
+	header @share_entrypoints Cache-Control "no-cache, must-revalidate"
 
 	@share_drop path /s/*
 	handle @share_drop {
-		header Referrer-Policy "no-referrer"
 		rewrite * /share.html
 		file_server
 	}
@@ -37,7 +70,6 @@ app.s3nomi.example.com {
 	}
 	handle @public_share_read {
 		header Cache-Control "private, no-store"
-		header Referrer-Policy "no-referrer"
 		reverse_proxy 127.0.0.1:8080 {
 			header_down -Cache-Control
 			header_up -Authorization
@@ -50,10 +82,12 @@ app.s3nomi.example.com {
 	}
 	respond @public_share_write 405
 
-	handle {
-		try_files {path} /index.html
+	@share_static path /share.html /share.js /pkg-oob/*
+	handle @share_static {
 		file_server
 	}
+
+	respond 404
 }
 
 s3.s3nomi.example.com {
@@ -74,9 +108,9 @@ s3.s3nomi.example.com {
 	header @trusted_origin {
 		Access-Control-Allow-Origin "https://app.s3nomi.example.com"
 		Access-Control-Allow-Methods "GET, HEAD, PUT, POST, DELETE, OPTIONS"
-		Access-Control-Allow-Headers "Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode, x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone"
+		Access-Control-Allow-Headers "Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode, x-s3nomi-share-revoke-token, x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone"
 		# Explicit header list (WHATWG Fetch does not support `x-s3nomi-*` prefix wildcards)
-		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode"
+		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens"
 		Access-Control-Max-Age "86400"
 	}
 

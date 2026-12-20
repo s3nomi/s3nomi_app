@@ -28,6 +28,112 @@ use crate::s3_utils::{is_committed_datamap, normalize_manifest_datamap};
 use std::fmt;
 use zeroize::{Zeroize, Zeroizing};
 
+/// Domain-separated context deriving the share-capability root key from `master_key` (`42.2`).
+pub const SHARE_CAPABILITY_ROOT_DOMAIN: &str = "s3nomi-v3-share-capability-root-v2";
+
+/// Domain-separated context deriving the share-capability root key from `secret_access_key`
+/// for passphrase-less `RawCiphertext` sessions (`42.2`).
+pub const SHARE_RAW_CAPABILITY_ROOT_DOMAIN: &str = "s3nomi-v3-raw-share-capability-root-v2";
+
+/// Domain-separated context deriving `revoke_verifier_32B` from `revoke_token_32B` (`42.2`).
+pub const SHARE_REVOKE_VERIFIER_DOMAIN: &str = "s3nomi-v3-share-revoke-verifier-v2";
+
+/// Maximum concurrent deterministic share capability slots (`0..16`) per object version (`42.2`).
+pub const MAX_SHARE_SLOTS_PER_OBJECT: u16 = 16;
+
+/// Deterministic capability slot credentials for `(bucket, wire_key, version_id_or_etag, slot_idx)` (`42.2`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShareCapabilitySlot {
+    pub slot_idx: u16,
+    pub capsule_id_token: Zeroizing<[u8; SHARE_ID_TOKEN_LEN]>,
+    pub share_id: String,
+    pub revoke_token: Zeroizing<[u8; 32]>,
+    pub revoke_verifier: [u8; 32],
+}
+
+impl fmt::Debug for ShareCapabilitySlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShareCapabilitySlot")
+            .field("slot_idx", &self.slot_idx)
+            .field("share_id", &self.share_id)
+            .field("capsule_id_token", &"***REDACTED***")
+            .field("revoke_token", &"***REDACTED***")
+            .field("revoke_verifier", &"***REDACTED***")
+            .finish()
+    }
+}
+
+/// Derives the tenant-blind share-capability root key from an unlocked vault's `master_key` (`42.2`).
+pub fn derive_share_capability_root_from_master_key(master_key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(blake3::derive_key(SHARE_CAPABILITY_ROOT_DOMAIN, master_key))
+}
+
+/// Derives the share-capability root key for a passphrase-less `RawCiphertext` session (`42.2`).
+pub fn derive_raw_share_capability_root_from_secret(
+    secret_access_key: &str,
+) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(blake3::derive_key(
+        SHARE_RAW_CAPABILITY_ROOT_DOMAIN,
+        secret_access_key.as_bytes(),
+    ))
+}
+
+/// Derives the 32-byte server-stored `revoke_verifier` from a raw 32-byte `revoke_token` (`42.2`).
+pub fn derive_revoke_verifier_from_token(revoke_token: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key(SHARE_REVOKE_VERIFIER_DOMAIN, revoke_token)
+}
+
+/// Derives a deterministic capability slot (`capsule_id_token`, `share_id`, `revoke_token`,
+/// `revoke_verifier`) for `(bucket, wire_key, version_id_or_etag, slot_idx)` (`42.2`).
+///
+/// Uses canonical `u32`-length-prefixed fields fed into keyed BLAKE3. The `#<capsule_key>` URL
+/// fragment is **never** derived here and remains fresh `OsRng` CSPRNG on every mint.
+pub fn derive_deterministic_share_slot(
+    cap_root: &[u8; 32],
+    bucket: &str,
+    wire_key: &str,
+    version_id_or_etag: &str,
+    slot_idx: u16,
+) -> Result<ShareCapabilitySlot, S3nomiError> {
+    if slot_idx >= MAX_SHARE_SLOTS_PER_OBJECT {
+        return Err(S3nomiError::share_capsule_invalid(format!(
+            "Share capability slot index {slot_idx} exceeds limit ({MAX_SHARE_SLOTS_PER_OBJECT})"
+        )));
+    }
+    let write_lp = |h: &mut blake3::Hasher, s: &[u8]| {
+        h.update(&(s.len() as u32).to_le_bytes());
+        h.update(s);
+    };
+
+    let mut id_hasher = blake3::Hasher::new_keyed(cap_root);
+    id_hasher.update(b"id\0");
+    write_lp(&mut id_hasher, bucket.as_bytes());
+    write_lp(&mut id_hasher, wire_key.as_bytes());
+    write_lp(&mut id_hasher, version_id_or_etag.as_bytes());
+    id_hasher.update(&slot_idx.to_le_bytes());
+    let id_digest = Zeroizing::new(*id_hasher.finalize().as_bytes());
+    let mut capsule_id_token = Zeroizing::new([0u8; SHARE_ID_TOKEN_LEN]);
+    capsule_id_token.copy_from_slice(&id_digest[..SHARE_ID_TOKEN_LEN]);
+    let share_id = derive_share_id_from_token(&capsule_id_token)?;
+
+    let mut rev_hasher = blake3::Hasher::new_keyed(cap_root);
+    rev_hasher.update(b"rv\0");
+    write_lp(&mut rev_hasher, bucket.as_bytes());
+    write_lp(&mut rev_hasher, wire_key.as_bytes());
+    write_lp(&mut rev_hasher, version_id_or_etag.as_bytes());
+    rev_hasher.update(&slot_idx.to_le_bytes());
+    let revoke_token = Zeroizing::new(*rev_hasher.finalize().as_bytes());
+    let revoke_verifier = derive_revoke_verifier_from_token(&revoke_token);
+
+    Ok(ShareCapabilitySlot {
+        slot_idx,
+        capsule_id_token,
+        share_id,
+        revoke_token,
+        revoke_verifier,
+    })
+}
+
 /// Authoritative object coordinates evaluated when minting a share link (`35.1`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ShareMintCoordinates {
@@ -175,6 +281,33 @@ pub fn mint_share_capsule_from_header_probe(
     display_filename: Option<&str>,
     ttl_secs: Option<u64>,
 ) -> Result<MintedShareCapsule, S3nomiError> {
+    mint_share_capsule_from_header_probe_with_id_token(
+        coords,
+        unwrapped_root_file_size,
+        datamap_root_blake3,
+        leading_wire_bytes,
+        master_key,
+        allow_raw_ciphertext,
+        display_filename,
+        ttl_secs,
+        None,
+    )
+}
+
+/// Variant of [`mint_share_capsule_from_header_probe`] allowing a deterministic capability-slot
+/// `capsule_id_token` while keeping `#<capsule_key>` fresh `OsRng` CSPRNG (`42.2`).
+#[allow(clippy::too_many_arguments)]
+pub fn mint_share_capsule_from_header_probe_with_id_token(
+    coords: &ShareMintCoordinates,
+    unwrapped_root_file_size: u64,
+    datamap_root_blake3: Option<[u8; 32]>,
+    leading_wire_bytes: &[u8],
+    master_key: Option<&[u8; 32]>,
+    allow_raw_ciphertext: bool,
+    display_filename: Option<&str>,
+    ttl_secs: Option<u64>,
+    explicit_id_token: Option<&[u8; SHARE_ID_TOKEN_LEN]>,
+) -> Result<MintedShareCapsule, S3nomiError> {
     let normalized_dm =
         validate_standalone_share_eligibility(coords, Some(unwrapped_root_file_size))?;
     if ttl_secs == Some(0) {
@@ -275,7 +408,10 @@ pub fn mint_share_capsule_from_header_probe(
         };
 
     let clean_filename = sanitize_share_display_filename(display_filename);
-    let capsule_id_token = generate_share_capsule_id_token()?;
+    let capsule_id_token = match explicit_id_token {
+        Some(tok) => Zeroizing::new(*tok),
+        None => generate_share_capsule_id_token()?,
+    };
     let share_id = derive_share_id_from_token(&capsule_id_token)?;
     let capsule = ShareCapsuleV1 {
         data_map: normalized_dm,
@@ -340,6 +476,16 @@ pub async fn mint_share_capsule_oob_async<'a>(
     const MAX_SHARE_SERIALIZED_DATAMAP_BYTES: u64 = 16 * 1024 * 1024;
     let normalized_dm = validate_standalone_share_eligibility(coords, None)?;
     let mut current_dm = parse_autonomi_datamap_uri(&normalized_dm)?;
+    // Commit the domain-separated Child-DataMap digest uniformly across OOB and HTTPS mint paths
+    // so openers can verify the commitment BEFORE fetching wrapper chunks.
+    let child_digest = if current_dm.is_child() {
+        Some(crate::share_links::compute_datamap_child_blake3(
+            &current_dm,
+            coords.file_length,
+        )?)
+    } else {
+        None
+    };
     for _depth in 0..MAX_SHARE_DATAMAP_CHILD_DEPTH {
         if let Some(level) = current_dm.child() {
             if level > MAX_SHARE_DATAMAP_CHILD_DEPTH {
@@ -389,7 +535,7 @@ pub async fn mint_share_capsule_oob_async<'a>(
         )
         .await?;
         if (serialized.len() as u64) != map_len {
-            return Err(S3nomiError::out_of_band_p2p_failed(format!(
+            return Err(S3nomiError::aead_decryption_failed(format!(
                 "Truncated parent DataMap unwrap: expected {map_len} bytes, got {}",
                 serialized.len()
             )));
@@ -420,7 +566,10 @@ pub async fn mint_share_capsule_oob_async<'a>(
             coords.file_length
         )));
     }
-    let root_digest = compute_datamap_root_blake3(&root_dm, coords.file_length)?;
+    let root_digest = match child_digest {
+        Some(d) => d,
+        None => compute_datamap_root_blake3(&root_dm, coords.file_length)?,
+    };
 
     let probe_len = coords.file_length.min(ENVELOPE_HEADER_LEN as u64);
     let mut leading = Zeroizing::new(Vec::with_capacity(probe_len as usize));

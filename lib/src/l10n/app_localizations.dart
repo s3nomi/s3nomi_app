@@ -2302,30 +2302,6 @@ abstract class AppLocalizations {
   /// **'OS Keychain & Vault Lock'**
   String get credentialPersistenceSectionTitle;
 
-  /// Toggle title for persisting S3 Access Key and Secret Key in the host OS Keychain.
-  ///
-  /// In en, this message translates to:
-  /// **'Remember S3 Credentials in OS Keychain'**
-  String get rememberCredentialsTitle;
-
-  /// Toggle subtitle explaining secure storage of S3 credentials in the system keychain.
-  ///
-  /// In en, this message translates to:
-  /// **'Store Access Key ID and Secret Access Key in your system keychain'**
-  String get rememberCredentialsSubtitle;
-
-  /// Toggle title for persisting the derived 256-bit vault key in the host OS Keychain.
-  ///
-  /// In en, this message translates to:
-  /// **'Remember Derived Vault Key in OS Keychain'**
-  String get rememberVaultKeyTitle;
-
-  /// Toggle subtitle clarifying that only the tenant-bound derived key is stored, never the cleartext passphrase.
-  ///
-  /// In en, this message translates to:
-  /// **'Store tenant-bound 256-bit key (never your cleartext passphrase) for faster unlock'**
-  String get rememberVaultKeySubtitle;
-
   /// Security notice on Web explaining that secrets stay strictly in RAM and never touch browser localStorage.
   ///
   /// In en, this message translates to:
@@ -2991,12 +2967,6 @@ abstract class AppLocalizations {
   /// **'S3nomi daemon active on port {port} (PID {pid})'**
   String localServerDaemonActiveDetail(String port, String pid);
 
-  /// Non-blocking status banner shown while saved S3 credentials and vault key are hydrating from the OS keychain after startup.
-  ///
-  /// In en, this message translates to:
-  /// **'Restoring saved credentials from OS keychain…'**
-  String get keychainHydratingBannerLabel;
-
   /// Context-menu action on files and folders allowing explicit raw ciphertext download without S3N\x03 v3 decryption.
   ///
   /// In en, this message translates to:
@@ -3504,7 +3474,7 @@ abstract class AppLocalizations {
   /// Input field hint illustrating accepted share link URL and s3nomi:// deep-link formats.
   ///
   /// In en, this message translates to:
-  /// **'https://gateway.example/s/sh_...#... or s3nomi://share/sh_...#...'**
+  /// **'https://s3nomi.link/s/sh_...#... or s3nomi://share/sh_...#...'**
   String get openShareUrlHint;
 
   /// Button pasting a share link URL from the system clipboard into the receiver URL field.
@@ -3606,7 +3576,7 @@ abstract class AppLocalizations {
   /// Explanatory subtitle for the OS enterprise root CA opt-in toggle.
   ///
   /// In en, this message translates to:
-  /// **'Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.'**
+  /// **'Default OFF: s3nomi.net & s3nomi.link enforce strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.'**
   String get allowEnterpriseOsRootsSubtitle;
 
   /// Persistent high-contrast warning badge displayed whenever OS enterprise root CAs are opted in.
@@ -4323,18 +4293,6 @@ abstract class AppLocalizations {
   /// **'Vault & Build Fingerprint: {words}'**
   String visualVaultFingerprintLabel(String words);
 
-  /// Disclosure toggle title expanding or collapsing the manual S3 credentials and passphrase form.
-  ///
-  /// In en, this message translates to:
-  /// **'Advanced: Manual S3 & Passphrase Entry'**
-  String get advancedManualEntryToggleTitle;
-
-  /// Subtitle describing manual configuration of S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase.
-  ///
-  /// In en, this message translates to:
-  /// **'Configure S3 endpoint, Tenant ID, Access Key, and 64 MiB Argon2id Master Passphrase manually.'**
-  String get advancedManualEntryToggleSubtitle;
-
   /// Section heading for choosing between SIV encrypted object paths and cleartext S3 keys.
   ///
   /// In en, this message translates to:
@@ -4362,7 +4320,7 @@ abstract class AppLocalizations {
   /// Warning and explanation for cleartext object path mode regarding external AWS/rclone interoperability and PII/ePHI risks.
   ///
   /// In en, this message translates to:
-  /// **'Keeps S3 object keys readable by external AWS/rclone CLIs. Never place PII or ePHI in cleartext filenames.'**
+  /// **'Keeps S3 object keys readable by external AWS/rclone CLIs (use path-style: addressing_style = path, force_path_style = true, -o s3.bucket-lookup=path). Never place PII or ePHI in cleartext filenames.'**
   String get objectPathModeCleartextSubtitle;
 
   /// Prompt shown after S3 key rotation asking for the Local Unlock Passphrase to atomically re-seal .s3nomi-profile.v3.

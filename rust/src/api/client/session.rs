@@ -266,12 +266,16 @@ impl OpenedShareLink {
 #[flutter_rust_bridge::frb(opaque)]
 pub struct PairingRelayHandle {
     active: Mutex<Option<crate::claim_pairing::ActivePairingSession>>,
+    pending_rotate_kit: Mutex<Option<crate::local_profile::ParsedRecoveryKitV1>>,
     info: StartedPairingCodeInfo,
 }
 
 impl Zeroize for PairingRelayHandle {
     fn zeroize(&mut self) {
         if let Ok(mut guard) = self.active.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.pending_rotate_kit.lock() {
             *guard = None;
         }
         self.info.formatted_code.zeroize();
@@ -316,7 +320,15 @@ impl PairingRelayHandle {
             let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
         };
+        let taken_kit = {
+            let mut guard = self
+                .pending_rotate_kit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
         drop(taken);
+        drop(taken_kit);
     }
 }
 
@@ -3420,6 +3432,7 @@ impl S3nomiSession {
         };
         let handle = PairingRelayHandle {
             active: Mutex::new(Some(active)),
+            pending_rotate_kit: Mutex::new(None),
             info: info.clone(),
         };
         Ok((handle, info))
@@ -3432,26 +3445,50 @@ impl S3nomiSession {
         handle: &PairingRelayHandle,
         posture: VaultUnlockPosture,
     ) -> Result<Option<PairingConsumeOutcome>, S3nomiError> {
-        let active_copy = {
-            let guard = handle.active.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(ref active) = *guard else {
-                return Err(S3nomiError::pairing_slot_expired(
-                    "Pairing slot handle is closed or already consumed",
-                ));
+        let cached_rotate = {
+            let mut guard = handle
+                .pending_rotate_kit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        let mut payload = if let Some(kit) = cached_rotate {
+            crate::claim_pairing::ParsedClaimOrPairingPayloadV1::RecoveryKit(kit)
+        } else {
+            let active_copy = {
+                let guard = handle.active.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(ref active) = *guard else {
+                    return Err(S3nomiError::pairing_slot_expired(
+                        "Pairing slot handle is closed or already consumed",
+                    ));
+                };
+                Zeroizing::new(active.clone())
             };
-            Zeroizing::new(active.clone())
+            let allow_roots = self.allow_enterprise_os_roots();
+            let Some(fetched) =
+                crate::claim_pairing::poll_consume_pairing_slot(&active_copy, allow_roots)?
+            else {
+                return Ok(None);
+            };
+            fetched
         };
-        let allow_roots = self.allow_enterprise_os_roots();
-        let Some(mut payload) =
-            crate::claim_pairing::poll_consume_pairing_slot(&active_copy, allow_roots)?
-        else {
-            return Ok(None);
-        };
-        handle.close();
 
         match &mut payload {
             crate::claim_pairing::ParsedClaimOrPairingPayloadV1::RecoveryKit(kit) => {
                 let is_rotate = matches!(kit.mode, KitMode::Rotate);
+                if is_rotate && !self.has_vault_key() {
+                    // Retain the consumed rotation kit in zeroizing Rust memory so the one-shot
+                    // relay slot is not burned when the user unlocks after polling.
+                    let stashed = std::mem::take(kit);
+                    let mut guard = handle
+                        .pending_rotate_kit
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *guard = Some(stashed);
+                    return Err(S3nomiError::missing_vault_key(
+                        "Unlock the vault before applying a key-rotation pairing kit",
+                    ));
+                }
                 let was_sealed_profile = is_rotate
                     && self.get_unlock_posture() == VaultUnlockPosture::SealedLocalProfile;
                 let effective_posture = if was_sealed_profile {
@@ -3460,6 +3497,7 @@ impl S3nomiSession {
                     posture
                 };
                 let summary = self.apply_parsed_recovery_kit(kit.clone(), effective_posture)?;
+                handle.close();
                 Ok(Some(PairingConsumeOutcome {
                     unlocked_profile: Some(summary),
                     guardian_quorum_progress: None,
@@ -3471,6 +3509,7 @@ impl S3nomiSession {
                 share_bytes,
                 manifest_bytes,
             } => {
+                handle.close();
                 let mut taken_share = Zeroizing::new(std::mem::take(share_bytes));
                 let taken_manifest = manifest_bytes
                     .take()

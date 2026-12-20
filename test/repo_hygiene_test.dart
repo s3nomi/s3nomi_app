@@ -2582,8 +2582,10 @@ mod tests {
         'x-s3nomi-pending-notices',
         'x-s3nomi-deactivation-reason',
         'x-s3nomi-versioning-mode',
+        'x-s3nomi-share-expires-at-ms',
+        'x-s3nomi-share-remaining-opens',
       ];
-      expect(requiredExposedHeaders.length, equals(21));
+      expect(requiredExposedHeaders.length, equals(23));
       final expectedSet = requiredExposedHeaders.toSet();
 
       Set<String> parseHeaderList(String raw) => raw
@@ -2747,23 +2749,26 @@ mod tests {
         firstLocIdx,
       );
 
-      final nginxLocationMatch = RegExp(
+      final nginxLocationMatches = RegExp(
         r'location\s+~\*\s+(\S+)\s*\{([\s\S]*?)\}',
-      ).firstMatch(nginxConf);
+      ).allMatches(nginxConf).toList();
       expect(
-        nginxLocationMatch,
-        isNotNull,
+        nginxLocationMatches,
+        isNotEmpty,
         reason: 'Expected Nginx entrypoint regex location block in deploy/nginx/s3nomi.conf',
       );
-      final nginxPattern = nginxLocationMatch!.group(1)!;
+      final nginxLocationMatch = nginxLocationMatches.first;
+      final nginxPattern = nginxLocationMatch.group(1)!;
       final nginxLocationBody = nginxLocationMatch.group(2)!;
-      final nginxMatcher = RegExp(nginxPattern, caseSensitive: false);
+      final nginxMatchers = nginxLocationMatches
+          .map((m) => RegExp(m.group(1)!, caseSensitive: false))
+          .toList();
       for (final assetPath in revalidatedAssetPaths) {
         expect(
-          nginxMatcher.hasMatch(assetPath),
+          nginxMatchers.any((m) => m.hasMatch(assetPath)),
           isTrue,
           reason:
-              'Nginx entrypoint location regex ($nginxPattern) must match $assetPath',
+              'Nginx entrypoint location regexes (starting with $nginxPattern) must match $assetPath',
         );
       }
 
@@ -2904,6 +2909,17 @@ mod tests {
           .trim()
           .split(RegExp(r'\s+'))
           .toSet();
+      final caddyShareEntrypointsMatch = RegExp(
+        r'@share_entrypoints\s+path\s+([^\n]+)',
+      ).firstMatch(caddyConf);
+      if (caddyShareEntrypointsMatch != null) {
+        caddyPaths.addAll(
+          caddyShareEntrypointsMatch
+              .group(1)!
+              .trim()
+              .split(RegExp(r'\s+')),
+        );
+      }
       expect(caddyPaths, contains('/'));
       for (final assetPath in revalidatedAssetPaths) {
         expect(

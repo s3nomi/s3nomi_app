@@ -1688,14 +1688,9 @@ pub fn cmd_update(
                 WitnessDisposition::UnverifiedNoUdp
             }
         };
-        let tkey = target_override.map(str::to_string).unwrap_or_else(|| {
-            let cli_key = format!("s3nomi-cli-{}", current_platform_target_key());
-            if verified.manifest.targets.contains_key(&cli_key) {
-                cli_key
-            } else {
-                current_platform_target_key().to_string()
-            }
-        });
+        let tkey = target_override
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("s3nomi-cli-{}", current_platform_target_key()));
         let target_entry = verified.manifest.targets.get(&tkey).cloned();
         rust_lib_s3nomi_app::updater::UpdateCheckOutcome {
             verified,
@@ -1725,14 +1720,9 @@ pub fn cmd_update(
                 )
             },
         )?;
-        let tkey = target_override.map(str::to_string).unwrap_or_else(|| {
-            let cli_key = format!("s3nomi-cli-{}", current_platform_target_key());
-            if checked.verified.manifest.targets.contains_key(&cli_key) {
-                cli_key
-            } else {
-                checked.target_key.clone()
-            }
-        });
+        let tkey = target_override
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("s3nomi-cli-{}", current_platform_target_key()));
         checked.target_entry = checked.verified.manifest.targets.get(&tkey).cloned();
         checked.target_key = tkey;
         checked
@@ -1750,10 +1740,53 @@ pub fn cmd_update(
     if !check_only && outcome.verified.update_available {
         let target_entry = outcome.target_entry.as_ref().ok_or_else(|| {
             S3nomiError::not_found(format!(
-                "Signed manifest does not contain target '{}'",
+                "Signed manifest does not contain CLI target '{}' (never falling back to GUI archive)",
                 scrub(&outcome.target_key)
             ))
         })?;
+
+        // Check install-directory writability BEFORE downloading the archive when `--apply` is set (`44.6`).
+        if apply {
+            let dest_exe = match install_target {
+                Some(p) => p.to_path_buf(),
+                None => std::env::current_exe().map_err(|e| {
+                    S3nomiError::filesystem_security(format!(
+                        "Unable to determine current s3nomi-cli binary path: {e}"
+                    ))
+                })?,
+            };
+            let dest_dir = dest_exe.parent().ok_or_else(|| {
+                S3nomiError::filesystem_security(format!(
+                    "Install target '{}' has no parent directory",
+                    scrub(&dest_exe.display().to_string())
+                ))
+            })?;
+            let probe_nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let probe_name = format!(
+                ".s3nomi-write-probe-{}-{probe_nonce}",
+                std::process::id()
+            );
+            let probe_path = dest_dir.join(probe_name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe_path)
+            {
+                Ok(f) => {
+                    drop(f);
+                    let _ = std::fs::remove_file(&probe_path);
+                }
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Install directory '{}' is not writable ({e}); re-run with appropriate permissions or pass --install-target",
+                        scrub(&dest_dir.display().to_string())
+                    )));
+                }
+            }
+        }
 
         if !yes {
             eprintln!(

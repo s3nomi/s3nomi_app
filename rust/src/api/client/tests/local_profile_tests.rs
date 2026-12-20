@@ -1058,17 +1058,15 @@ fn test_vault_path_mode_defaults_encode_sync_and_encrypted_siv_end_to_end() {
         .expect("create_object_share_link SIV");
     assert_eq!(minted.key, "photos/vacation.jpg");
     assert_eq!(minted.display_filename.as_deref(), Some("vacation.jpg"));
-    let stored_share_key = srv.with_store(|st| {
-        st.shares
-            .get(&minted.share_id)
-            .expect("share stored")
-            .key
-            .clone()
+    let (stored_share_bucket, stored_share_key) = srv.with_store(|st| {
+        let rec = st.shares.get(&minted.share_id).expect("share stored");
+        (rec.bucket.clone(), rec.key.clone())
     });
-    assert_eq!(
-        stored_share_key, vac_wire,
-        "gateway share record must store SIV wire key, never logical key"
+    assert!(
+        stored_share_bucket.is_empty() && stored_share_key.is_empty(),
+        "object-blind gateway share record must store zero bucket/key metadata"
     );
+    let _ = &vac_wire;
     let listed_shares = sess
         .list_object_share_links(Some("photos/vacation.jpg".to_string()), None)
         .expect("list_object_share_links SIV");

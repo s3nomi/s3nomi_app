@@ -91,6 +91,7 @@ class S3MockStoredShare {
   final String shareId;
   final String bucket;
   final String key;
+  final String? revokeVerifierB64;
   final Uint8List sealedBytes;
   final int createdAtMs;
   final int? expiresAtMs;
@@ -102,6 +103,7 @@ class S3MockStoredShare {
     required this.shareId,
     required this.bucket,
     required this.key,
+    this.revokeVerifierB64,
     required this.sealedBytes,
     required this.createdAtMs,
     this.expiresAtMs,
@@ -114,6 +116,7 @@ class S3MockStoredShare {
     'share_id': shareId,
     'bucket': bucket,
     'key': key,
+    'created_day_utc': createdAtMs ~/ 86400000,
     'created_at_ms': createdAtMs,
     'expires_at_ms': expiresAtMs,
     'max_opens': maxOpens,
@@ -302,7 +305,7 @@ class S3MockEngine {
       ..set('Access-Control-Allow-Headers', allowHeaders)
       ..set(
         'Access-Control-Expose-Headers',
-        '${kS3MockCorsExposedHeaders.join(', ')}, x-s3nomi-versioning-mode',
+        kS3MockCorsExposedHeaders.join(', '),
       )
       ..set('Cross-Origin-Resource-Policy', 'cross-origin');
   }
@@ -1032,13 +1035,23 @@ class S3MockEngine {
         return;
       }
 
-      // Public unauthenticated `GET /_s3nomi/shares/{share_id}` (`35.1`)
-      if (req.method == 'GET' &&
-          segments.length == 3 &&
+      // Public / capability-only `/_s3nomi/shares/*` routes do not carry tenant SigV4 auth
+      // (`HEAD`, `GET`, `POST /_s3nomi/shares/status`, `DELETE /_s3nomi/shares/{id}`).
+      if (segments.length == 3 &&
           segments[0] == '_s3nomi' &&
-          segments[1] == 'shares') {
+          segments[1] == 'shares' &&
+          (req.method == 'GET' ||
+              req.method == 'HEAD' ||
+              req.method == 'DELETE' ||
+              (req.method == 'POST' && segments[2] == 'status'))) {
         final shareId = segments[2];
-        await _handlePublicGetShare(req, shareId);
+        if (req.method == 'HEAD') {
+          await _handlePublicHeadShare(req, shareId);
+        } else if (req.method == 'GET') {
+          await _handlePublicGetShare(req, shareId);
+        } else {
+          await _handleAuthenticatedShares(req, segments, bodyBytes);
+        }
         return;
       }
 
@@ -1695,6 +1708,49 @@ class S3MockEngine {
   int _nowMs() =>
       mockNowMsOverride ?? DateTime.now().toUtc().millisecondsSinceEpoch;
 
+  static String deriveShareRevokeVerifierB64(Uint8List token32) {
+    final digest = blake3DeriveKey('s3nomi-v3-share-revoke-verifier-v2', token32);
+    return base64Url.encode(digest).replaceAll('=', '');
+  }
+
+  Future<void> _handlePublicHeadShare(HttpRequest req, String shareId) async {
+    final share = shares[shareId];
+    if (share == null) {
+      req.response.statusCode = 404;
+      await req.response.close();
+      return;
+    }
+    if (share.adminDisabledLegal) {
+      req.response.statusCode = 451;
+      await req.response.close();
+      return;
+    }
+    final nowMs = _nowMs();
+    final expired = share.expiresAtMs != null && nowMs >= share.expiresAtMs!;
+    final exhausted =
+        share.maxOpens != null && share.openCount >= share.maxOpens!;
+    if (expired || exhausted) {
+      req.response.statusCode = 410;
+      await req.response.close();
+      return;
+    }
+    final remaining = share.maxOpens != null
+        ? '${share.maxOpens! - share.openCount}'
+        : 'unlimited';
+    req.response
+      ..statusCode = 200
+      ..headers.contentType = ContentType.binary
+      ..headers.set('x-s3nomi-share-remaining-opens', remaining)
+      ..contentLength = share.sealedBytes.length;
+    if (share.expiresAtMs != null) {
+      req.response.headers.set(
+        'x-s3nomi-share-expires-at-ms',
+        '${share.expiresAtMs!}',
+      );
+    }
+    await req.response.close();
+  }
+
   Future<void> _handlePublicGetShare(HttpRequest req, String shareId) async {
     final share = shares[shareId];
     if (share == null) {
@@ -1754,6 +1810,133 @@ class S3MockEngine {
     List<String> segments,
     Uint8List bodyBytes,
   ) async {
+    final subId = segments.length >= 3
+        ? Uri.decodeComponent(segments[2])
+        : null;
+    final nowMs = _nowMs();
+
+    // Capability-only endpoints (`POST /_s3nomi/shares/status` and `DELETE /_s3nomi/shares/{id}`)
+    // do not accept or require tenant SigV4 headers on the real server (`s3nomi/src/shutdown.rs`).
+    if (req.method == 'POST' && segments.length == 3 && subId == 'status') {
+      Map<String, dynamic> parsed;
+      try {
+        final decoded = jsonDecode(utf8.decode(bodyBytes));
+        if (decoded is! Map) {
+          throw const FormatException('Expected JSON object');
+        }
+        parsed = decoded.map((k, v) => MapEntry('$k', v));
+      } catch (_) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(<String, Object?>{'error': 'Invalid JSON body'}));
+        await req.response.close();
+        return;
+      }
+      final rawProbes = parsed['probes'];
+      if (rawProbes is! List || rawProbes.isEmpty || rawProbes.length > 32) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(<String, Object?>{'error': 'probes must contain 1..=32 items'}));
+        await req.response.close();
+        return;
+      }
+      final results = <Map<String, Object?>>[];
+      for (final item in rawProbes) {
+        if (item is! Map) continue;
+        final sid = '${item['share_id'] ?? ''}';
+        final tokB64 = '${item['revoke_token_b64'] ?? ''}';
+        final share = shares[sid];
+        final tok = _decodeCanonicalBase64UrlNoPad(tokB64, maxBytes: 32);
+        final ok =
+            share != null &&
+            share.revokeVerifierB64 != null &&
+            tok != null &&
+            tok.length == 32 &&
+            deriveShareRevokeVerifierB64(tok) == share.revokeVerifierB64;
+        if (!ok) {
+          results.add(<String, Object?>{'share_id': sid, 'status': 'not_found'});
+          continue;
+        }
+        if (share.adminDisabledLegal) {
+          results.add(<String, Object?>{
+            'share_id': share.shareId,
+            'status': 'admin_disabled',
+            'created_day_utc': share.createdAtMs ~/ 86400000,
+            'expires_at_ms': share.expiresAtMs,
+            'max_opens': share.maxOpens,
+            'open_count': share.openCount,
+            'reason_code': 'dmca',
+            'restore_eligible_after_ms': share.createdAtMs + 14 * 86400000,
+          });
+        } else {
+          final statusStr = share.expiresAtMs != null && nowMs >= share.expiresAtMs!
+              ? 'expired'
+              : (share.maxOpens != null && share.openCount >= share.maxOpens!
+                    ? 'exhausted'
+                    : 'active');
+          results.add(<String, Object?>{
+            'share_id': share.shareId,
+            'status': statusStr,
+            'created_day_utc': share.createdAtMs ~/ 86400000,
+            'expires_at_ms': share.expiresAtMs,
+            'max_opens': share.maxOpens,
+            'open_count': share.openCount,
+          });
+        }
+      }
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode(<String, Object?>{'results': results}));
+      await req.response.close();
+      return;
+    }
+
+    if (req.method == 'DELETE' && segments.length == 3 && subId != null) {
+      final existing = shares[subId];
+      if (existing == null) {
+        req.response
+          ..statusCode = 404
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'code': 'ShareLinkExpiredOrRevoked',
+              'message': 'Share link not found',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      if (existing.revokeVerifierB64 != null) {
+        final rawTok =
+            (req.headers.value('x-s3nomi-share-revoke-token') ?? '').trim();
+        final tok = _decodeCanonicalBase64UrlNoPad(rawTok, maxBytes: 32);
+        if (tok == null ||
+            tok.length != 32 ||
+            deriveShareRevokeVerifierB64(tok) != existing.revokeVerifierB64) {
+          req.response
+            ..statusCode = 404
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'code': 'ShareLinkExpiredOrRevoked',
+                'message': 'Invalid revoke token',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+      }
+      if (!existing.adminDisabledLegal) {
+        shares.remove(subId);
+      }
+      req.response.statusCode = 204;
+      await req.response.close();
+      return;
+    }
+
     final authHeader = (req.headers.value('authorization') ?? '').trim();
     if (authHeader.isEmpty) {
       req.response
@@ -1766,11 +1949,6 @@ class S3MockEngine {
       await req.response.close();
       return;
     }
-
-    final subId = segments.length >= 3
-        ? Uri.decodeComponent(segments[2])
-        : null;
-    final nowMs = _nowMs();
 
     if (req.method == 'POST' && segments.length == 2) {
       Map<String, dynamic> parsed;
@@ -1845,44 +2023,49 @@ class S3MockEngine {
         return;
       }
 
-      final obj = buckets[bucket]?[key];
-      if (obj == null) {
-        req.response
-          ..statusCode = 404
-          ..headers.contentType = ContentType('application', 'xml')
-          ..write(
-            '<Error><Code>NoSuchKey</Code>'
-            '<Message>The specified key does not exist</Message></Error>',
-          );
-        await req.response.close();
-        return;
-      }
-      if (!_isCommittedDatamap(obj.dataMap)) {
-        req.response
-          ..statusCode = 409
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode(<String, Object?>{
-              'code': 'OutOfBandNotCommitted',
-              'message':
-                  'Object is still spooled and not yet committed to Autonomi',
-            }),
-          );
-        await req.response.close();
-        return;
-      }
-      if (!obj.standalone || obj.batchOffset != 0) {
-        req.response
-          ..statusCode = 409
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode(<String, Object?>{
-              'code': 'ShareRequiresStandaloneCommit',
-              'message': 'Object was not committed with standalone link-sharing opt-in',
-            }),
-          );
-        await req.response.close();
-        return;
+      final revokeVerifierB64 = parsed['revoke_verifier_b64'] is String
+          ? '${parsed['revoke_verifier_b64']}'.trim()
+          : null;
+      if (bucket.isNotEmpty || key.isNotEmpty) {
+        final obj = buckets[bucket]?[key];
+        if (obj == null) {
+          req.response
+            ..statusCode = 404
+            ..headers.contentType = ContentType('application', 'xml')
+            ..write(
+              '<Error><Code>NoSuchKey</Code>'
+              '<Message>The specified key does not exist</Message></Error>',
+            );
+          await req.response.close();
+          return;
+        }
+        if (!_isCommittedDatamap(obj.dataMap)) {
+          req.response
+            ..statusCode = 409
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'code': 'OutOfBandNotCommitted',
+                'message':
+                    'Object is still spooled and not yet committed to Autonomi',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        if (!obj.standalone || obj.batchOffset != 0) {
+          req.response
+            ..statusCode = 409
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'code': 'ShareRequiresStandaloneCommit',
+                'message': 'Object was not committed with standalone link-sharing opt-in',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
       }
 
       late final String shareId;
@@ -1956,6 +2139,7 @@ class S3MockEngine {
         shareId: shareId,
         bucket: bucket,
         key: key,
+        revokeVerifierB64: revokeVerifierB64,
         sealedBytes: decodedCapsule,
         createdAtMs: nowMs,
         expiresAtMs: expiresAtMs,
@@ -1995,25 +2179,6 @@ class S3MockEngine {
         ..statusCode = 200
         ..headers.contentType = ContentType.json
         ..write(jsonEncode(active));
-      await req.response.close();
-      return;
-    }
-
-    if (req.method == 'DELETE' && segments.length == 3 && subId != null) {
-      final removed = shares.remove(subId);
-      if (removed != null) {
-        req.response.statusCode = 204;
-      } else {
-        req.response
-          ..statusCode = 404
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode(<String, Object?>{
-              'code': 'ShareLinkExpiredOrRevoked',
-              'message': 'Share link not found',
-            }),
-          );
-      }
       await req.response.close();
       return;
     }

@@ -180,7 +180,7 @@ pub fn verify_raw_ciphertext_blake3_etag(
         return Ok(false);
     };
     if !ct_eq_bytes(&expected_digest, actual_blake3) {
-        return Err(S3nomiError::out_of_band_p2p_failed(format!(
+        return Err(S3nomiError::aead_decryption_failed(format!(
             "Raw ciphertext BLAKE3 ETag mismatch (expected {}, got {})",
             hex::encode(expected_digest),
             hex::encode(actual_blake3)

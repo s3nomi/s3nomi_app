@@ -680,8 +680,8 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
     assert_eq!(err_bad_layout.code, S3nomiErrorCode::AeadDecryptionFailed);
 
     // 7. Large (> 12.6 MiB) shrunk child DataMap `RawCiphertext` share mints in O(1) (fetching ONLY
-    //    the 3 child DataMap wrapper chunks + Chunk 0 prefix, NOT all data chunks!) and embeds
-    //    `datamap_root_blake3` matching the unwrapped `root_dm`!
+    //    the 3 child DataMap wrapper chunks + Chunk 0 prefix, NOT all data chunks!) and commits
+    //    the domain-separated Child-DataMap BLAKE3 digest uniformly with HTTPS Range minting!
     let large_raw_len = 3 * self_encryption::MAX_CHUNK_SIZE + 500_000;
     let large_raw: Vec<u8> = (0..large_raw_len)
         .map(|i| ((i.wrapping_mul(31).wrapping_add(7)) & 0xFF) as u8)
@@ -718,6 +718,11 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         now_ms,
     )
     .unwrap();
+    let expected_child_digest =
+        compute_datamap_child_blake3(&parsed_child, large_raw_len as u64).unwrap();
+    assert_eq!(unsealed_large.datamap_root_blake3, expected_child_digest);
+    let mut wrong_len_capsule = unsealed_large.clone();
+    wrong_len_capsule.file_length = wrong_len_capsule.file_length.saturating_sub(1);
     let unwrapped_root = crate::oob_read::block_on_oob(crate::oob_read::resolve_root_datamap(
         parsed_child,
         &large_fetcher,
@@ -725,10 +730,6 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
         None,
     ))
     .unwrap();
-    verify_unwrapped_root_datamap_digest(&unsealed_large, &unwrapped_root)
-        .expect("datamap_root_blake3 must verify against unwrapped root DataMap");
-    let mut wrong_len_capsule = unsealed_large.clone();
-    wrong_len_capsule.file_length = wrong_len_capsule.file_length.saturating_sub(1);
     assert_eq!(
         verify_unwrapped_root_datamap_digest(&wrong_len_capsule, &unwrapped_root)
             .unwrap_err()
@@ -923,15 +924,16 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
     let root_digest =
         compute_datamap_root_blake3_for_uri(&standalone_meta.data_map, standalone_meta.file_length)
             .unwrap();
+    let capsule_val = ShareCapsuleV1 {
+        data_map: standalone_meta.data_map.clone(),
+        file_length: standalone_meta.file_length,
+        expires_at_unix_ms: None,
+        datamap_root_blake3: root_digest,
+        display_filename: Some("doc.txt".to_string()),
+        payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x99u8; 32], 30),
+    };
     let sealed_capsule = seal_share_capsule_v1(
-        &ShareCapsuleV1 {
-            data_map: standalone_meta.data_map.clone(),
-            file_length: standalone_meta.file_length,
-            expires_at_unix_ms: None,
-            datamap_root_blake3: root_digest,
-            display_filename: Some("doc.txt".to_string()),
-            payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x99u8; 32], 30),
-        },
+        &capsule_val,
         &capsule_key,
         &derived_share_id,
     )
@@ -947,83 +949,68 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         None,
     )
     .unwrap();
-    let batched_err = client
-        .create_share_capsule(&CreateShareCapsuleRequest {
-            bucket: bucket.to_string(),
-            key: "private/batched.txt".to_string(),
-            sealed_capsule: sealed_capsule.clone(),
-            ttl_secs: None,
-            max_opens: None,
-        })
-        .unwrap_err();
-    assert_eq!(
-        batched_err.code,
-        S3nomiErrorCode::ShareRequiresStandaloneCommit
-    );
-
-    // Spooled uncommitted standalone object rejected with `OutOfBandNotCommitted`.
-    server.with_store(|store: &mut MockS3Store| {
-        let mut spooled_obj = StoredMockObject::new("shared/spooled.txt", vec![1, 2, 3], "spooled");
-        spooled_obj.standalone = true;
-        store.put_object_record(bucket, spooled_obj);
-    });
-    let spooled_share_err = client
-        .create_share_capsule(&CreateShareCapsuleRequest {
-            bucket: bucket.to_string(),
-            key: "shared/spooled.txt".to_string(),
-            sealed_capsule: sealed_capsule.clone(),
-            ttl_secs: None,
-            max_opens: None,
-        })
-        .unwrap_err();
-    assert_eq!(
-        spooled_share_err.code,
-        S3nomiErrorCode::OutOfBandNotCommitted
-    );
-
-    // Create valid self-attested share with `capsule_id_token_b64` and `max_opens: Some(2)`.
+    // Object-blind capability share mint sends ZERO `bucket`, `key`, or raw `revoke_token` on the wire!
+    let cap_root = derive_share_capability_root_from_master_key(&[0x42u8; 32]);
+    let slot_0 =
+        derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 0).unwrap();
+    let sealed_slot_0 = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_0.share_id).unwrap();
+    server.take_requests();
     let created = client
-        .create_share_capsule_with_id_token(
-            &CreateShareCapsuleRequest {
-                bucket: bucket.to_string(),
-                key: "shared/doc.txt".to_string(),
-                sealed_capsule: sealed_capsule.clone(),
-                ttl_secs: Some(3600),
-                max_opens: Some(2),
-            },
-            &id_token,
-        )
-        .expect("create self-attested share capsule");
-    assert_eq!(created.share_id, derived_share_id);
+        .create_share_capsule(&CreateShareCapsuleRequest {
+            capsule_id_token: *slot_0.capsule_id_token,
+            revoke_verifier: slot_0.revoke_verifier,
+            sealed_capsule: sealed_slot_0.clone(),
+            ttl_secs: 3600,
+            max_opens: Some(2),
+        })
+        .expect("create object-blind capability share capsule");
+    assert_eq!(created.share_id, slot_0.share_id);
+    let mint_reqs = server.take_requests();
+    assert_eq!(mint_reqs.len(), 1);
+    let mint_json: serde_json::Value = serde_json::from_slice(&mint_reqs[0].body).unwrap();
+    assert!(mint_json.get("bucket").is_none());
+    assert!(mint_json.get("key").is_none());
+    assert!(mint_json.get("revoke_token_b64").is_none());
+    assert!(mint_json.get("revoke_verifier_b64").is_some());
 
     // Gateway attempting to return a swapped `share_id` for `capsule_id_token_b64` is rejected!
-    let bad_gw_token = generate_share_capsule_id_token().unwrap();
+    let bad_gw_slot =
+        derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 1).unwrap();
     server.with_store(|store: &mut MockS3Store| {
         store.queued_responses.push_back(
             MockHttpResponse::status(201).with_json(
-                r#"{"share_id":"sh_attacker_swapped_id","bucket":"share-bucket","key":"shared/doc.txt","created_at_ms":1,"open_count":0}"#,
+                r#"{"share_id":"sh_attacker_swapped_id","created_day_utc":1,"open_count":0}"#,
             ),
         );
     });
     let swap_err = client
-        .create_share_capsule_with_id_token(
-            &CreateShareCapsuleRequest {
-                bucket: bucket.to_string(),
-                key: "shared/doc.txt".to_string(),
-                sealed_capsule: sealed_capsule.clone(),
-                ttl_secs: None,
-                max_opens: None,
-            },
-            &bad_gw_token,
-        )
+        .create_share_capsule(&CreateShareCapsuleRequest {
+            capsule_id_token: *bad_gw_slot.capsule_id_token,
+            revoke_verifier: bad_gw_slot.revoke_verifier,
+            sealed_capsule: sealed_capsule.clone(),
+            ttl_secs: 3600,
+            max_opens: None,
+        })
         .unwrap_err();
     assert_eq!(swap_err.code, S3nomiErrorCode::ShareCapsuleInvalid);
 
-    let listed = client
-        .list_share_capsules(bucket, Some("shared/doc.txt"))
-        .expect("list shares");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].share_id, created.share_id);
+    // Capability status batch probe (`POST /_s3nomi/shares/status`) locates slot 0 without server indexes!
+    let probes = vec![
+        crate::s3_client::ShareStatusProbe {
+            share_id: slot_0.share_id.clone(),
+            revoke_token: *slot_0.revoke_token,
+        },
+        crate::s3_client::ShareStatusProbe {
+            share_id: bad_gw_slot.share_id.clone(),
+            revoke_token: *bad_gw_slot.revoke_token,
+        },
+    ];
+    let statuses = client
+        .probe_share_capsule_statuses(&probes)
+        .expect("probe capability statuses");
+    assert_eq!(statuses.len(), 2);
+    assert_eq!(statuses[0].status, "active");
+    assert_eq!(statuses[1].status, "not_found");
 
     // Public unauthenticated fetch sends ZERO `Authorization` header!
     server.take_requests();
@@ -1034,7 +1021,7 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         None,
     )
     .expect("public fetch #1");
-    assert_eq!(fetched_1, sealed_capsule);
+    assert_eq!(fetched_1, sealed_slot_0);
     let pub_reqs = server.take_requests();
     assert_eq!(pub_reqs.len(), 1);
     assert!(
@@ -1060,7 +1047,7 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
     let fetched_2 = client
         .fetch_public_share_capsule(&created.share_id)
         .expect("public fetch #2");
-    assert_eq!(fetched_2, sealed_capsule);
+    assert_eq!(fetched_2, sealed_slot_0);
 
     // 3rd open exceeds `max_opens == 2` -> `410 Gone` -> `ShareLinkExpiredOrRevoked`.
     let exhausted_err = client
@@ -1071,19 +1058,30 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         S3nomiErrorCode::ShareLinkExpiredOrRevoked
     );
 
-    // Create a second share, revoke it explicitly, and verify public fetch fails with `ShareLinkExpiredOrRevoked`.
+    // Create a second slot share, revoke it with `X-S3nomi-Share-Revoke-Token`, and verify public fetch fails.
+    let slot_2 =
+        derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 2).unwrap();
+    let sealed_slot_2 = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_2.share_id).unwrap();
     let created_2 = client
         .create_share_capsule(&CreateShareCapsuleRequest {
-            bucket: bucket.to_string(),
-            key: "shared/doc.txt".to_string(),
-            sealed_capsule: sealed_capsule.clone(),
-            ttl_secs: None,
+            capsule_id_token: *slot_2.capsule_id_token,
+            revoke_verifier: slot_2.revoke_verifier,
+            sealed_capsule: sealed_slot_2,
+            ttl_secs: 3600,
             max_opens: None,
         })
         .unwrap();
+    // Wrong revoke token fails closed.
+    assert_eq!(
+        client
+            .revoke_share_capsule(&created_2.share_id, &[0xFFu8; 32])
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::ShareLinkExpiredOrRevoked
+    );
     client
-        .revoke_share_capsule(&created_2.share_id)
-        .expect("revoke share");
+        .revoke_share_capsule(&created_2.share_id, &slot_2.revoke_token)
+        .expect("revoke share with valid capability token");
     assert_eq!(
         client
             .fetch_public_share_capsule(&created_2.share_id)
@@ -1092,19 +1090,22 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         S3nomiErrorCode::ShareLinkExpiredOrRevoked
     );
 
-    // Create a third share and delete `shared/doc.txt` -> gateway auto-cascades revocation!
+    // Create a third slot share and cascade-revoke it client-side (zero server object index).
+    let slot_3 =
+        derive_deterministic_share_slot(&cap_root, bucket, "shared/doc.txt", "", 3).unwrap();
+    let sealed_slot_3 = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot_3.share_id).unwrap();
     let created_3 = client
         .create_share_capsule(&CreateShareCapsuleRequest {
-            bucket: bucket.to_string(),
-            key: "shared/doc.txt".to_string(),
-            sealed_capsule: sealed_capsule.clone(),
-            ttl_secs: None,
+            capsule_id_token: *slot_3.capsule_id_token,
+            revoke_verifier: slot_3.revoke_verifier,
+            sealed_capsule: sealed_slot_3,
+            ttl_secs: 3600,
             max_opens: None,
         })
         .unwrap();
-    client
-        .delete_object(bucket, "shared/doc.txt")
-        .expect("delete shared object");
+    let revoked_count =
+        cascade_revoke_object_share_links(&client, &cap_root, bucket, "shared/doc.txt", &[""]);
+    assert_eq!(revoked_count, 1);
     assert_eq!(
         client
             .fetch_public_share_capsule(&created_3.share_id)
@@ -1946,5 +1947,92 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
         "Mismatched share download must drop AtomicPartFile uncommitted with 0 leftover files, found: {leftover_entries:?}"
     );
 
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn official_share_origin_defaults_to_s3nomi_link_and_preserves_loopback() {
+    assert_eq!(
+        crate::share_links::native_open::resolve_share_origin("https://s3.s3nomi.net", None)
+            .expect("official endpoint"),
+        "https://s3nomi.link"
+    );
+    assert_eq!(
+        crate::share_links::native_open::resolve_share_origin("https://www.s3nomi.net", None)
+            .expect("www official endpoint"),
+        "https://s3nomi.link"
+    );
+    assert_eq!(
+        crate::share_links::native_open::resolve_share_origin("http://127.0.0.1:9000", None)
+            .expect("loopback endpoint"),
+        "http://127.0.0.1:9000"
+    );
+    assert_eq!(
+        crate::share_links::native_open::resolve_share_origin(
+            "https://s3.s3nomi.net",
+            Some("https://www.s3nomi.link"),
+        )
+        .expect("explicit www override"),
+        "https://s3nomi.link"
+    );
+}
+
+#[test]
+fn child_datamap_share_capsule_mints_and_verifies_without_udp_unwrap() {
+    let large_len = 3 * self_encryption::MAX_CHUNK_SIZE + 250_000;
+    let payload: Vec<u8> = (0..large_len)
+        .map(|i| ((i.wrapping_mul(29) ^ 0x5A) & 0xFF) as u8)
+        .collect();
+    let (child_uri, fetcher) = InMemorySelfEncFetcher::from_payload(&payload);
+    let parsed_child = crate::oob_read::parse_autonomi_datamap_uri(&child_uri).unwrap();
+    assert!(parsed_child.is_child(), "fixture must be a Child DataMap");
+
+    let digest = compute_datamap_root_blake3_for_uri(&child_uri, large_len as u64)
+        .expect("Child DataMap digest must succeed without UDP unwrap");
+    let coords = ShareMintCoordinates {
+        data_map: child_uri.clone(),
+        is_standalone: true,
+        batch_offset: 0,
+        file_length: large_len as u64,
+        etag: None,
+    };
+    let minted = mint_share_capsule_from_header_probe(
+        &coords,
+        large_len as u64,
+        Some(digest),
+        &payload[..32],
+        None,
+        true,
+        Some("large.bin"),
+        Some(3600),
+    )
+    .expect("HTTPS header-probe mint must succeed for > 12 MiB Child DataMap");
+    assert_eq!(minted.datamap_root_blake3, digest);
+
+    let now_ms = crate::utc_time::now_unix_millis().max(0) as u64;
+    let unsealed = unseal_share_capsule_from_fragment(
+        &minted.sealed_capsule,
+        &minted.share_id,
+        &minted.fragment_token,
+        now_ms,
+    )
+    .expect("unseal Child DataMap capsule");
+    let temp_dir = std::env::temp_dir().join(format!("s3nomi-child-share-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let handle = UnsealedShareHandle {
+        share_id: minted.share_id,
+        share_origin: "https://s3nomi.link".to_string(),
+        capsule: unsealed,
+    };
+    let outcome = download_unsealed_share_with_fetcher_to_downloads_dir(
+        &handle,
+        &fetcher,
+        &temp_dir.to_string_lossy(),
+        OobRangeRetryPolicy::default(),
+        None,
+    )
+    .expect("stream Child DataMap share verified by Child commitment");
+    assert_eq!(outcome.output_bytes_written, large_len as u64);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

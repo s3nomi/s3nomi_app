@@ -171,6 +171,63 @@ pub fn encrypt_siv_object_key(
     Ok(wire_key)
 }
 
+/// S3 maximum UTF-8 object key wire length in bytes (`44.6`).
+pub const MAX_S3_OBJECT_KEY_BYTES: usize = 1024;
+
+/// Computes the exact encrypted `path_siv` wire byte length for `logical_key`
+/// without requiring any key material (depends strictly on UTF-8 segment lengths) (`44.6`).
+pub fn estimate_siv_wire_key_len(logical_key: &str) -> Result<usize, S3nomiError> {
+    validate_object_key(logical_key)?;
+    if is_reserved_vault_sentinel_key(logical_key) {
+        return Ok(logical_key.len());
+    }
+    let clean = normalize_object_key(logical_key);
+    let trailing_slash = clean.ends_with('/');
+    let core = if trailing_slash {
+        &clean[..clean.len() - 1]
+    } else {
+        clean
+    };
+    if core.is_empty() {
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot be empty",
+        ));
+    }
+    let mut total = 0usize;
+    for (idx, seg) in core.split('/').enumerate() {
+        if seg.is_empty() {
+            return Err(S3nomiError::invalid_object_key(
+                "Object key cannot contain empty intermediate path segments",
+            ));
+        }
+        let raw_len = 12usize
+            .checked_add(seg.len())
+            .and_then(|n| n.checked_add(16))
+            .ok_or_else(|| S3nomiError::invalid_object_key("Path segment length overflow"))?;
+        // Unpadded base64url encoding length: ceil(raw_len * 4 / 3).
+        let b64_len = raw_len.saturating_mul(4).div_ceil(3);
+        if idx > 0 {
+            total = total.saturating_add(1);
+        }
+        total = total.saturating_add(b64_len);
+    }
+    if trailing_slash {
+        total = total.saturating_add(1);
+    }
+    Ok(total)
+}
+
+/// Validates that `logical_key`'s encrypted `path_siv` wire form fits within S3's `1024`-byte limit (`44.6`).
+pub fn validate_siv_wire_key_len(logical_key: &str) -> Result<usize, S3nomiError> {
+    let wire_len = estimate_siv_wire_key_len(logical_key)?;
+    if wire_len > MAX_S3_OBJECT_KEY_BYTES {
+        return Err(S3nomiError::invalid_object_key(format!(
+            "Encrypted SIV wire key length ({wire_len} bytes) exceeds S3's {MAX_S3_OBJECT_KEY_BYTES}-byte limit; shorten folder or file names"
+        )));
+    }
+    Ok(wire_len)
+}
+
 /// Encrypts a logical folder listing prefix (`""` / `"   "` / `"/"` -> `""`, otherwise
 /// normalized `"docs/2026"` or `"docs/2026/"` -> `"<enc_docs>/<enc_2026>/"`) so S3 `?prefix=`
 /// listings preserve exact hierarchical prefix matching.
@@ -358,6 +415,21 @@ mod tests {
         assert_eq!(
             decrypt_siv_object_key(&mk, "valid-bucket", &enc_leading).expect("decrypt"),
             "docs/file.txt"
+        );
+
+        // Pre-flight estimator matches real encrypted wire length and rejects > 1024 B keys.
+        let sample = "docs/2026/report.pdf";
+        let actual_enc = encrypt_siv_object_key(&mk, "valid-bucket", sample).expect("encrypt");
+        assert_eq!(
+            estimate_siv_wire_key_len(sample).expect("estimate"),
+            actual_enc.len()
+        );
+        assert!(validate_siv_wire_key_len(sample).is_ok());
+        assert_eq!(
+            validate_siv_wire_key_len(&deep_key)
+                .expect_err("deep key must fail pre-flight check")
+                .code,
+            S3nomiErrorCode::InvalidObjectKey
         );
     }
 }

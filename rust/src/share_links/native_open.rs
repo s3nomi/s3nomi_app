@@ -17,21 +17,27 @@ use super::capsule::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::capsule::{unseal_share_capsule_from_fragment, ShareCapsuleV1, SharePayloadMode};
 use super::mint::{
-    mint_share_capsule_from_header_probe, validate_standalone_share_eligibility,
-    MintedShareCapsule, ShareMintCoordinates,
+    derive_deterministic_share_slot, derive_raw_share_capability_root_from_secret,
+    derive_share_capability_root_from_master_key,
+    mint_share_capsule_from_header_probe_with_id_token, validate_standalone_share_eligibility,
+    MintedShareCapsule, ShareCapabilitySlot, ShareMintCoordinates, MAX_SHARE_SLOTS_PER_OBJECT,
 };
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
-use crate::crypto_v3::{decode_wire_key_siv_or_cleartext, ENVELOPE_HEADER_LEN};
+use crate::crypto_v3::ENVELOPE_HEADER_LEN;
 use crate::errors::{S3nomiError, S3nomiErrorCode};
-use crate::local_profile::ProfilePathMode;
 use crate::s3_client::retry::{
     read_bounded_error_text, read_bounded_utf8_lossy_checked, RetryDecision,
 };
 use crate::s3_client::{
-    parse_s3_error_xml, validate_non_empty_bucket, validate_share_id, CreateShareCapsuleRequest,
-    ResolvedObjectCoordinates, S3HttpClient, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES,
+    canonicalize_official_www_url, parse_s3_error_xml, validate_non_empty_bucket,
+    validate_share_id, CreateShareCapsuleRequest, ResolvedObjectCoordinates, S3HttpClient,
+    ShareStatusProbe, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES, SHARE_DEFAULT_TTL_SECS,
+    SHARE_MAX_TTL_SECS,
 };
+
+/// Official isolated Share-Drop origin (separate eTLD+1 from `s3nomi.net`) (`42.3`, `43.3`).
+pub const DEFAULT_OFFICIAL_SHARE_ORIGIN: &str = "https://s3nomi.link";
 use crate::s3_utils::{
     ensure_endpoint_secure_transport, is_committed_datamap, normalize_etag,
     normalize_manifest_datamap, normalize_object_key, uri_encode, validate_object_key,
@@ -46,7 +52,6 @@ use std::sync::atomic::AtomicBool;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::mint::mint_share_capsule_oob_with_fetcher;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::oob_read::{
     stream_oob_object_verified_to_atomic_path, stream_oob_object_verified_to_downloads_dir,
@@ -200,12 +205,16 @@ pub fn parse_share_link_url(
         let candidate_origin = origin_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| s.trim_end_matches('/').to_string())
+            .map(|s| canonicalize_official_www_url(s).trim_end_matches('/').to_string())
             .or_else(|| {
                 parsed
                     .query_pairs()
                     .find(|(k, _)| k == "origin")
-                    .map(|(_, v)| v.trim().trim_end_matches('/').to_string())
+                    .map(|(_, v)| {
+                        canonicalize_official_www_url(v.trim())
+                            .trim_end_matches('/')
+                            .to_string()
+                    })
                     .filter(|s| !s.is_empty())
             });
         if let Some(ref origin) = candidate_origin {
@@ -216,10 +225,13 @@ pub fn parse_share_link_url(
         let host_str = parsed.host_str().ok_or_else(|| {
             S3nomiError::invalid_endpoint("Share link URL is missing a valid host")
         })?;
-        let origin = match parsed.port() {
+        let raw_origin = match parsed.port() {
             Some(port) => format!("{scheme}://{host_str}:{port}"),
             None => format!("{scheme}://{host_str}"),
         };
+        let origin = canonicalize_official_www_url(&raw_origin)
+            .trim_end_matches('/')
+            .to_string();
         ensure_endpoint_secure_transport(&origin)?;
 
         let segments: Vec<&str> = parsed
@@ -479,17 +491,114 @@ pub fn list_share_links_with_status(
     Ok(out)
 }
 
-fn resolve_share_origin(
+pub(crate) fn resolve_share_origin(
     endpoint: &str,
     share_origin_override: Option<&str>,
 ) -> Result<String, S3nomiError> {
-    let raw = share_origin_override
+    if let Some(explicit) = share_origin_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| endpoint.trim())
-        .trim_end_matches('/');
-    ensure_endpoint_secure_transport(raw)?;
-    Ok(raw.to_string())
+    {
+        let canonical = canonicalize_official_www_url(explicit);
+        let clean = canonical.trim_end_matches('/');
+        ensure_endpoint_secure_transport(clean)?;
+        return Ok(clean.to_string());
+    }
+    let clean_endpoint = canonicalize_official_www_url(endpoint.trim());
+    let clean_endpoint = clean_endpoint.trim_end_matches('/');
+    if let Ok(parsed) = url::Url::parse(clean_endpoint) {
+        if let Some(host) = parsed.host_str() {
+            let norm = host.trim_end_matches('.').to_ascii_lowercase();
+            if norm == "s3nomi.net"
+                || (!norm.starts_with('.') && norm.ends_with(".s3nomi.net"))
+                || norm == "s3nomi.link"
+                || (!norm.starts_with('.') && norm.ends_with(".s3nomi.link"))
+            {
+                return Ok(DEFAULT_OFFICIAL_SHARE_ORIGIN.to_string());
+            }
+        }
+    }
+    ensure_endpoint_secure_transport(clean_endpoint)?;
+    Ok(clean_endpoint.to_string())
+}
+
+fn derive_session_share_cap_root(
+    master_key: Option<&[u8; 32]>,
+    secret_access_key: &str,
+) -> Zeroizing<[u8; 32]> {
+    match master_key {
+        Some(mk) => derive_share_capability_root_from_master_key(mk),
+        None => derive_raw_share_capability_root_from_secret(secret_access_key),
+    }
+}
+
+fn derive_slots_for_object(
+    cap_root: &[u8; 32],
+    bucket: &str,
+    wire_key: &str,
+    version_or_etag: &str,
+) -> Result<Vec<ShareCapabilitySlot>, S3nomiError> {
+    let mut slots = Vec::with_capacity(MAX_SHARE_SLOTS_PER_OBJECT as usize);
+    for idx in 0..MAX_SHARE_SLOTS_PER_OBJECT {
+        slots.push(derive_deterministic_share_slot(
+            cap_root,
+            bucket,
+            wire_key,
+            version_or_etag,
+            idx,
+        )?);
+    }
+    Ok(slots)
+}
+
+/// Automatically revokes all active capability-slot share links (`0..16`) for a deleted or
+/// overwritten object version using `X-S3nomi-Share-Revoke-Token` (`42.2`).
+///
+/// Best-effort: `404` / expired / already-revoked slots are ignored cleanly so deletes and
+/// overwrites always succeed even when no share links were minted for the object.
+pub fn cascade_revoke_object_share_links(
+    http_client: &S3HttpClient,
+    cap_root: &[u8; 32],
+    bucket: &str,
+    wire_key: &str,
+    version_or_etag_candidates: &[&str],
+) -> u32 {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut probes = Vec::new();
+    let mut token_map: std::collections::HashMap<String, Zeroizing<[u8; 32]>> =
+        std::collections::HashMap::new();
+
+    for ver in version_or_etag_candidates {
+        let Ok(slots) = derive_slots_for_object(cap_root, bucket, wire_key, ver) else {
+            continue;
+        };
+        for slot in slots {
+            if seen_ids.insert(slot.share_id.clone()) {
+                probes.push(ShareStatusProbe {
+                    share_id: slot.share_id.clone(),
+                    revoke_token: *slot.revoke_token,
+                });
+                token_map.insert(slot.share_id, slot.revoke_token);
+            }
+        }
+    }
+    if probes.is_empty() {
+        return 0;
+    }
+    let Ok(statuses) = http_client.probe_share_capsule_statuses(&probes) else {
+        return 0;
+    };
+    let mut revoked = 0u32;
+    for st in statuses {
+        if st.status == "active" {
+            if let Some(tok) = token_map.get(&st.share_id) {
+                if http_client.revoke_share_capsule(&st.share_id, tok).is_ok() {
+                    revoked = revoked.saturating_add(1);
+                }
+            }
+        }
+    }
+    revoked
 }
 
 fn probe_leading_header_via_gateway_range(
@@ -533,6 +642,12 @@ pub fn mint_and_register_object_share_link(
         return Err(S3nomiError::share_capsule_invalid(
             "Share link max_opens must be strictly positive when specified",
         ));
+    }
+    let effective_ttl_secs = ttl_secs.unwrap_or(SHARE_DEFAULT_TTL_SECS);
+    if effective_ttl_secs == 0 || effective_ttl_secs > SHARE_MAX_TTL_SECS {
+        return Err(S3nomiError::share_capsule_invalid(format!(
+            "Share link ttl_secs must be within 1..={SHARE_MAX_TTL_SECS}"
+        )));
     }
 
     {
@@ -714,44 +829,57 @@ pub fn mint_and_register_object_share_link(
         None
     };
 
-    let minted: MintedShareCapsule = {
+    let cap_root = derive_session_share_cap_root(master_key_ref, http_client.secret_key.as_str());
+    let version_or_etag = mint_coords.etag.as_deref().unwrap_or("");
+    let slots = derive_slots_for_object(&cap_root, &target_bucket, &wire_key, version_or_etag)?;
+
+    // Pre-fetch leading header bytes once over HTTPS when needed (or use native OOB when available),
+    // then seal a fresh OsRng `#<capsule_key>` per slot attempt until `POST /_s3nomi/shares` accepts
+    // a free slot (`0..16`), advancing on `409 Conflict` (`42.2`, `43.2`).
+    let (resolved_root_size, resolved_root_digest, leading_wire_bytes): (
+        u64,
+        Option<[u8; 32]>,
+        Zeroizing<Vec<u8>>,
+    ) = {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if !crate::s3_utils::privacy_proxy_read_global()
                 && check_oob_bootstrap_available(&http_client.endpoint, &custom_seeds)?
             {
                 match connect_native_oob_fetcher(Some(&http_client.endpoint), &custom_seeds) {
-                    Ok(fetcher) => match mint_share_capsule_oob_with_fetcher(
-                        fetcher.as_ref(),
-                        &mint_coords,
-                        master_key_ref,
-                        allow_raw_ciphertext,
-                        display_filename.as_deref(),
-                        ttl_secs,
-                        OobRangeRetryPolicy::default(),
-                        Some(http_client.cancel_flag.as_ref()),
-                    ) {
-                        Ok(m) => m,
-                        Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
-                            let leading = probe_leading_header_via_gateway_range(
-                                &http_client,
-                                &target_bucket,
-                                &wire_key,
-                                &mint_coords,
-                            )?;
-                            mint_share_capsule_from_header_probe(
-                                &mint_coords,
-                                mint_coords.file_length,
-                                None,
-                                &leading,
-                                master_key_ref,
-                                allow_raw_ciphertext,
-                                display_filename.as_deref(),
-                                ttl_secs,
-                            )?
+                    Ok(fetcher) => {
+                        match super::mint::mint_share_capsule_oob_with_fetcher(
+                            fetcher.as_ref(),
+                            &mint_coords,
+                            master_key_ref,
+                            allow_raw_ciphertext,
+                            display_filename.as_deref(),
+                            Some(effective_ttl_secs),
+                            OobRangeRetryPolicy::default(),
+                            Some(http_client.cancel_flag.as_ref()),
+                        ) {
+                            Ok(oob_m) => {
+                                let leading = probe_leading_header_via_gateway_range(
+                                    &http_client,
+                                    &target_bucket,
+                                    &wire_key,
+                                    &mint_coords,
+                                )
+                                .unwrap_or_else(|_| Zeroizing::new(Vec::new()));
+                                (oob_m.wire_size_bytes, Some(oob_m.datamap_root_blake3), leading)
+                            }
+                            Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                                let leading = probe_leading_header_via_gateway_range(
+                                    &http_client,
+                                    &target_bucket,
+                                    &wire_key,
+                                    &mint_coords,
+                                )?;
+                                (mint_coords.file_length, None, leading)
+                            }
+                            Err(e) => return Err(e),
                         }
-                        Err(e) => return Err(e),
-                    },
+                    }
                     Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
                         let leading = probe_leading_header_via_gateway_range(
                             &http_client,
@@ -759,16 +887,7 @@ pub fn mint_and_register_object_share_link(
                             &wire_key,
                             &mint_coords,
                         )?;
-                        mint_share_capsule_from_header_probe(
-                            &mint_coords,
-                            mint_coords.file_length,
-                            None,
-                            &leading,
-                            master_key_ref,
-                            allow_raw_ciphertext,
-                            display_filename.as_deref(),
-                            ttl_secs,
-                        )?
+                        (mint_coords.file_length, None, leading)
                     }
                     Err(e) => return Err(e),
                 }
@@ -779,16 +898,7 @@ pub fn mint_and_register_object_share_link(
                     &wire_key,
                     &mint_coords,
                 )?;
-                mint_share_capsule_from_header_probe(
-                    &mint_coords,
-                    mint_coords.file_length,
-                    None,
-                    &leading,
-                    master_key_ref,
-                    allow_raw_ciphertext,
-                    display_filename.as_deref(),
-                    ttl_secs,
-                )?
+                (mint_coords.file_length, None, leading)
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -800,27 +910,52 @@ pub fn mint_and_register_object_share_link(
                 &wire_key,
                 &mint_coords,
             )?;
-            mint_share_capsule_from_header_probe(
-                &mint_coords,
-                mint_coords.file_length,
-                None,
-                &leading,
-                master_key_ref,
-                allow_raw_ciphertext,
-                display_filename.as_deref(),
-                ttl_secs,
-            )?
+            (mint_coords.file_length, None, leading)
         }
     };
 
-    let req = CreateShareCapsuleRequest {
-        bucket: target_bucket.clone(),
-        key: wire_key,
-        sealed_capsule: minted.sealed_capsule.clone(),
-        ttl_secs,
-        max_opens,
-    };
-    let record = http_client.create_share_capsule_with_id_token(&req, &minted.capsule_id_token)?;
+    let mut last_conflict = false;
+    let mut created_pair: Option<(MintedShareCapsule, crate::s3_client::ShareCapsuleRecord)> = None;
+    for slot in &slots {
+        let candidate = mint_share_capsule_from_header_probe_with_id_token(
+            &mint_coords,
+            resolved_root_size,
+            resolved_root_digest,
+            &leading_wire_bytes,
+            master_key_ref,
+            allow_raw_ciphertext,
+            display_filename.as_deref(),
+            Some(effective_ttl_secs),
+            Some(&slot.capsule_id_token),
+        )?;
+        let req = CreateShareCapsuleRequest {
+            capsule_id_token: *slot.capsule_id_token,
+            revoke_verifier: slot.revoke_verifier,
+            sealed_capsule: candidate.sealed_capsule.clone(),
+            ttl_secs: effective_ttl_secs,
+            max_opens,
+        };
+        match http_client.create_share_capsule(&req) {
+            Ok(rec) => {
+                created_pair = Some((candidate, rec));
+                break;
+            }
+            Err(e) if e.code == S3nomiErrorCode::AlreadyExists => {
+                last_conflict = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let (minted, record) = created_pair.ok_or_else(|| {
+        if last_conflict {
+            S3nomiError::share_capsule_invalid(format!(
+                "All {MAX_SHARE_SLOTS_PER_OBJECT} deterministic share slots are occupied for this object version; revoke an existing link or re-upload"
+            ))
+        } else {
+            S3nomiError::share_capsule_invalid("Failed to register share capability slot")
+        }
+    })?;
 
     let share_url = format!(
         "{effective_origin}/s/{}#{}",
@@ -832,7 +967,7 @@ pub fn mint_and_register_object_share_link(
     );
     Ok(MintShareSessionResult {
         share_id: record.share_id,
-        bucket: record.bucket,
+        bucket: target_bucket,
         key: clean_key,
         share_url,
         deep_link_url,
@@ -858,7 +993,15 @@ pub fn list_object_share_links_for_session(
             .ensure_not_recovery_only("List share links")?;
     }
     let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
-    let (target_bucket, http_client, wire_filter, path_mode, master_key) = {
+    let (
+        target_bucket,
+        http_client,
+        wire_filter,
+        logical_filter,
+        cached_etag,
+        has_vk,
+        master_key_opt,
+    ) = {
         let inner = session.read_inner();
         inner
             .oob_state
@@ -870,39 +1013,91 @@ pub fn list_object_share_links_for_session(
             ));
         }
         let client = inner.vault_auth.require_http_client_for_bucket(&tb)?;
-        let mode = inner.vault_auth.path_mode();
+        let has_key = inner.vault_auth.has_vault_key_configured();
         let mk =
             prewarmed_siv_key.or_else(|| inner.vault_auth.cached_derived_key().map(Zeroizing::new));
-        let wire_key_opt = match key {
+        let (wire_key_opt, clean_key_opt, etag_opt) = match key {
             Some(raw) if !normalize_object_key(raw).is_empty() => {
                 let clean = normalize_object_key(raw);
                 validate_object_key(clean)?;
-                Some(resolve_wire_object_key_in_state(
+                let wk = resolve_wire_object_key_in_state(
                     &inner.vault_auth,
                     &inner.catalog,
                     &tb,
                     clean,
                     true,
                     true,
-                )?)
+                )?;
+                let etag = inner
+                    .oob_state
+                    .lookup_hydrated_coordinates(&tb, clean)
+                    .map(|h| normalize_etag(&h.etag))
+                    .filter(|e| !e.is_empty());
+                (Some(wk), Some(clean.to_string()), etag)
             }
-            _ => None,
+            _ => (None, None, None),
         };
-        (tb, client, wire_key_opt, mode, mk)
+        (tb, client, wire_key_opt, clean_key_opt, etag_opt, has_key, mk)
     };
-    let mut items =
-        list_share_links_with_status(&http_client, &target_bucket, wire_filter.as_deref())?;
-    if path_mode == ProfilePathMode::Siv {
-        if let Some(ref mk) = master_key {
-            for item in &mut items {
-                let bkt = if item.bucket.trim().is_empty() {
-                    target_bucket.as_str()
-                } else {
-                    item.bucket.as_str()
-                };
-                item.key = decode_wire_key_siv_or_cleartext(mk, bkt, &item.key).0;
+    let Some(wire_key) = wire_filter else {
+        // Object-blind gateways maintain zero `(tenant, bucket) -> share_id` indexes (`42.2`).
+        return Ok(Vec::new());
+    };
+    let master_key_guard = if let Some(mk) = master_key_opt {
+        Some(mk)
+    } else if has_vk {
+        Some(Zeroizing::new(session.derive_vault_key()?))
+    } else {
+        None
+    };
+    let cap_root = derive_session_share_cap_root(
+        master_key_guard.as_deref(),
+        http_client.secret_key.as_str(),
+    );
+    let mut versions: Vec<String> = Vec::new();
+    if let Some(ref e) = cached_etag {
+        versions.push(e.clone());
+    } else if let Ok(head) = http_client.head_object(&target_bucket, &wire_key) {
+        let e = normalize_etag(&head.etag);
+        if !e.is_empty() {
+            versions.push(e);
+        }
+    }
+    versions.push(String::new());
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut probes = Vec::new();
+    for ver in &versions {
+        for slot in derive_slots_for_object(&cap_root, &target_bucket, &wire_key, ver)? {
+            if seen_ids.insert(slot.share_id.clone()) {
+                probes.push(ShareStatusProbe {
+                    share_id: slot.share_id,
+                    revoke_token: *slot.revoke_token,
+                });
             }
         }
+    }
+    let statuses = http_client.probe_share_capsule_statuses(&probes)?;
+    let display_key = logical_filter.unwrap_or(wire_key);
+    let mut items = Vec::new();
+    for st in statuses {
+        if st.status == "not_found" {
+            continue;
+        }
+        let admin_disabled = st.status == "admin_disabled";
+        let created_at_ms = st
+            .created_day_utc
+            .map(|d| (d as u64).saturating_mul(86_400_000))
+            .unwrap_or(0);
+        items.push(ShareLinkStatusItem {
+            share_id: st.share_id,
+            bucket: target_bucket.clone(),
+            key: display_key.clone(),
+            created_at_ms,
+            expires_at_ms: st.expires_at_ms,
+            max_opens: st.max_opens,
+            open_count: st.open_count,
+            admin_disabled,
+        });
     }
     Ok(items)
 }
@@ -913,19 +1108,79 @@ pub fn revoke_object_share_link_for_session(
     bucket: Option<String>,
 ) -> Result<(), S3nomiError> {
     let clean_id = validate_capsule_share_id(share_id)?;
-    let http_client = {
+    let prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let (target_bucket, http_client, has_vk, master_key_opt, candidates) = {
         let inner = session.read_inner();
         inner
             .oob_state
             .ensure_not_recovery_only("Revoke share link")?;
         let tb = inner.catalog.resolve_target_bucket(bucket);
-        if tb.trim().is_empty() {
+        let client = if tb.trim().is_empty() {
             inner.vault_auth.require_http_client()?
         } else {
             inner.vault_auth.require_http_client_for_bucket(&tb)?
+        };
+        let has_key = inner.vault_auth.has_vault_key_configured();
+        let mk =
+            prewarmed_siv_key.or_else(|| inner.vault_auth.cached_derived_key().map(Zeroizing::new));
+        let mut cands: Vec<(String, String)> = Vec::new();
+        if !tb.trim().is_empty() {
+            if let Some(objs) = inner.catalog.objects_in_bucket(&tb) {
+                for obj in objs {
+                    if let Ok(wk) = resolve_wire_object_key_in_state(
+                        &inner.vault_auth,
+                        &inner.catalog,
+                        &tb,
+                        &obj.key,
+                        true,
+                        true,
+                    ) {
+                        let etag = inner
+                            .oob_state
+                            .lookup_hydrated_coordinates(&tb, &obj.key)
+                            .map(|h| normalize_etag(&h.etag))
+                            .unwrap_or_default();
+                        cands.push((wk, etag));
+                    }
+                }
+            }
         }
+        (tb, client, has_key, mk, cands)
     };
-    http_client.revoke_share_capsule(clean_id)
+    let master_key_guard = if let Some(mk) = master_key_opt {
+        Some(mk)
+    } else if has_vk {
+        Some(Zeroizing::new(session.derive_vault_key()?))
+    } else {
+        None
+    };
+    let cap_root = derive_session_share_cap_root(
+        master_key_guard.as_deref(),
+        http_client.secret_key.as_str(),
+    );
+    let mut candidates = candidates;
+    if candidates.is_empty() && !target_bucket.trim().is_empty() {
+        if let Ok(objs) = http_client.list_objects(&target_bucket, "") {
+            for obj in objs {
+                if obj.key.is_empty() {
+                    continue;
+                }
+                candidates.push((obj.key, normalize_etag(&obj.etag)));
+            }
+        }
+    }
+    for (wk, etag) in &candidates {
+        for ver in [etag.as_str(), ""] {
+            for slot in derive_slots_for_object(&cap_root, &target_bucket, wk, ver)? {
+                if slot.share_id == clean_id {
+                    return http_client.revoke_share_capsule(clean_id, &slot.revoke_token);
+                }
+            }
+        }
+    }
+    Err(S3nomiError::share_link_expired_or_revoked(
+        "Could not derive capability revoke token for this share_id from loaded vault objects; provide --revoke-token directly",
+    ))
 }
 
 /// Unsealed share capsule held strictly in `Zeroizing` Rust memory for zero-browser P2P download (`35.3`).
@@ -1043,11 +1298,14 @@ pub fn fetch_and_unseal_share_link(
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<UnsealedShareHandle, S3nomiError> {
     let parsed = parse_share_link_url(raw_url, origin_override)?;
-    let origin = parsed.share_origin.clone().ok_or_else(|| {
-        S3nomiError::invalid_endpoint(
-            "Gateway share origin URL is required when opening a s3nomi://share/ deep link",
-        )
-    })?;
+    let origin = parsed
+        .share_origin
+        .clone()
+        .unwrap_or_else(|| DEFAULT_OFFICIAL_SHARE_ORIGIN.to_string());
+    let origin = canonicalize_official_www_url(&origin)
+        .trim_end_matches('/')
+        .to_string();
+    ensure_endpoint_secure_transport(&origin)?;
     let sealed_bytes = Zeroizing::new(fetch_public_share_capsule_from_endpoint(
         &origin,
         &parsed.share_id,

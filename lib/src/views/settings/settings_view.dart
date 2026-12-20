@@ -1272,7 +1272,7 @@ class _SettingsViewState extends State<SettingsView> {
               const Divider(height: 1),
               const SizedBox(height: 16),
               KeyedSubtree(
-                key: ValueKey(_selectedCategory),
+                key: AppKeys.settingsCategoryContent(_selectedCategory),
                 child: _buildCategoryContent(
                   context: context,
                   l10n: l10n,

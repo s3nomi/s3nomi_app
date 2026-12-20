@@ -893,8 +893,8 @@ void main() {
 
                 if (postureKey == AppKeys.radioPostureColdKit) {
                   for (final btnKey in const [
-                    ValueKey('btn_posture_jump_import_kit'),
-                    ValueKey('btn_posture_jump_recovery'),
+                    AppKeys.btnPostureJumpImportKit,
+                    AppKeys.btnPostureJumpRecovery,
                   ]) {
                     final btnFinder = find.byKey(btnKey);
                     expect(btnFinder, findsOneWidget);
@@ -1427,10 +1427,10 @@ void main() {
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
-          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+          find.byKey(AppKeys.btnPostureJumpImportKit),
         );
         await tester.tap(
-          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+          find.byKey(AppKeys.btnPostureJumpImportKit),
         );
         await tester.pumpAndSettleAsync();
 
@@ -1525,10 +1525,10 @@ void main() {
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
-          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+          find.byKey(AppKeys.btnPostureJumpImportKit),
         );
         await tester.tap(
-          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+          find.byKey(AppKeys.btnPostureJumpImportKit),
         );
         await tester.pumpAndSettleAsync();
 
@@ -1627,10 +1627,10 @@ void main() {
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
-          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+          find.byKey(AppKeys.btnPostureJumpImportKit),
         );
         await tester.tap(
-          find.byKey(const ValueKey('btn_posture_jump_import_kit')),
+          find.byKey(AppKeys.btnPostureJumpImportKit),
         );
         await tester.pumpAndSettleAsync();
 

@@ -375,6 +375,25 @@ pub async fn stream_oob_object_verified_with_header_check_async<W: Write>(
     }
 
     let initial_dm = parse_autonomi_datamap_uri(&coords.datamap)?;
+    let child_digest_verified = match expected_datamap_root_blake3 {
+        Some(expected_digest) if initial_dm.is_child() => {
+            if coords.batch_offset != 0 {
+                return Err(S3nomiError::share_capsule_invalid(
+                    "Standalone share capsule must use batch_offset == 0",
+                ));
+            }
+            let child_actual =
+                crate::share_links::compute_datamap_child_blake3(&initial_dm, coords.file_length)?;
+            if !ct_eq_bytes(&child_actual, &expected_digest) {
+                // Fail closed BEFORE fetching any wrapper chunks from the network.
+                return Err(S3nomiError::share_capsule_invalid(
+                    "Share capsule Child-DataMap digest mismatch",
+                ));
+            }
+            true
+        }
+        _ => false,
+    };
     let root = resolve_root_datamap(initial_dm, fetcher, policy, cancel_flag).await?;
     if let Some(expected_digest) = expected_datamap_root_blake3 {
         if coords.batch_offset != 0 {
@@ -382,12 +401,14 @@ pub async fn stream_oob_object_verified_with_header_check_async<W: Write>(
                 "Standalone share capsule must use batch_offset == 0",
             ));
         }
-        let actual_digest =
-            crate::share_links::compute_datamap_root_blake3(&root, coords.file_length)?;
-        if !ct_eq_bytes(&actual_digest, &expected_digest) {
-            return Err(S3nomiError::share_capsule_invalid(
-                "Share capsule datamap_root_blake3 mismatch against unwrapped root DataMap",
-            ));
+        if !child_digest_verified {
+            let actual_digest =
+                crate::share_links::compute_datamap_root_blake3(&root, coords.file_length)?;
+            if !ct_eq_bytes(&actual_digest, &expected_digest) {
+                return Err(S3nomiError::share_capsule_invalid(
+                    "Share capsule datamap_root_blake3 mismatch against unwrapped root DataMap",
+                ));
+            }
         }
     }
     let index = DataMapIndex::new(&root).map_err(|e| {

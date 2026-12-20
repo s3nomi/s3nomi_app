@@ -118,6 +118,7 @@ struct StoredShare {
     share_id: String,
     bucket: String,
     key: String,
+    revoke_verifier: Option<[u8; 32]>,
     capsule_bytes: Vec<u8>,
     created_at_ms: u64,
     expires_at_ms: Option<u64>,
@@ -386,6 +387,50 @@ fn route_mock_request(
         }
     }
 
+    if path == "/_s3nomi/shares/status" && method == "POST" {
+        let parsed: serde_json::Value =
+            serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+        let probes = parsed["probes"].as_array().cloned().unwrap_or_default();
+        let mut results = Vec::new();
+        for p in probes {
+            let sid = p["share_id"].as_str().unwrap_or("");
+            let tok_b64 = p["revoke_token_b64"].as_str().unwrap_or("");
+            let matched = store.shares.get(sid).and_then(|rec| {
+                let expected = rec.revoke_verifier?;
+                let dec =
+                    rust_lib_s3nomi_app::share_links::decode_base64url_nopad_bounded(tok_b64, 32)
+                        .ok()?;
+                let arr: [u8; 32] = dec.as_slice().try_into().ok()?;
+                let cand =
+                    rust_lib_s3nomi_app::share_links::derive_revoke_verifier_from_token(&arr);
+                (cand == expected).then_some(rec)
+            });
+            if let Some(rec) = matched {
+                let status = if rec.admin_disabled {
+                    "admin_disabled"
+                } else {
+                    "active"
+                };
+                results.push(serde_json::json!({
+                    "share_id": rec.share_id,
+                    "status": status,
+                    "created_day_utc": (rec.created_at_ms / 86_400_000) as u32,
+                    "expires_at_ms": rec.expires_at_ms,
+                    "max_opens": rec.max_opens,
+                    "open_count": rec.open_count,
+                }));
+            } else {
+                results.push(serde_json::json!({
+                    "share_id": sid,
+                    "status": "not_found",
+                }));
+            }
+        }
+        let resp = serde_json::json!({ "results": results }).to_string();
+        base_hdrs.push(("Content-Type".into(), "application/json".into()));
+        return (200, base_hdrs, resp.into_bytes());
+    }
+
     if path == "/_s3nomi/shares" {
         if method == "POST" {
             let parsed: serde_json::Value =
@@ -406,21 +451,32 @@ fn route_mock_request(
             else {
                 return (400, base_hdrs, b"invalid token".to_vec());
             };
+            let revoke_verifier = parsed["revoke_verifier_b64"]
+                .as_str()
+                .and_then(|s| {
+                    rust_lib_s3nomi_app::share_links::decode_base64url_nopad_bounded(s, 32).ok()
+                })
+                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
             let cap_b64 = parsed["capsule_b64"].as_str().unwrap_or("");
             let Ok(cap_bytes) =
                 rust_lib_s3nomi_app::share_links::decode_base64url_nopad_bounded(cap_b64, 4096)
             else {
                 return (400, base_hdrs, b"invalid capsule_b64".to_vec());
             };
-            let is_standalone = store
-                .latest_obj(&bucket, &key)
-                .is_some_and(|o| o.standalone && o.batch_offset == 0);
-            if !is_standalone {
-                return (
-                    409,
-                    base_hdrs,
-                    b"<Error><Code>ShareRequiresStandaloneCommit</Code></Error>".to_vec(),
-                );
+            if !bucket.is_empty() || !key.is_empty() {
+                let is_standalone = store
+                    .latest_obj(&bucket, &key)
+                    .is_some_and(|o| o.standalone && o.batch_offset == 0);
+                if !is_standalone {
+                    return (
+                        409,
+                        base_hdrs,
+                        b"<Error><Code>ShareRequiresStandaloneCommit</Code></Error>".to_vec(),
+                    );
+                }
+            }
+            if store.shares.contains_key(&share_id) {
+                return (409, base_hdrs, b"collision".to_vec());
             }
             let now_ms = now_unix_millis().max(0) as u64;
             let ttl_secs = parsed["ttl_secs"].as_u64();
@@ -432,6 +488,7 @@ fn route_mock_request(
                     share_id: share_id.clone(),
                     bucket: bucket.clone(),
                     key: key.clone(),
+                    revoke_verifier,
                     capsule_bytes: cap_bytes.to_vec(),
                     created_at_ms: now_ms,
                     expires_at_ms,
@@ -442,8 +499,7 @@ fn route_mock_request(
             );
             let resp = serde_json::json!({
                 "share_id": share_id,
-                "bucket": bucket,
-                "key": key,
+                "created_day_utc": (now_ms / 86_400_000) as u32,
                 "created_at_ms": now_ms,
                 "expires_at_ms": expires_at_ms,
                 "max_opens": max_opens,
@@ -483,8 +539,46 @@ fn route_mock_request(
     if let Some(raw_sid) = path.strip_prefix("/_s3nomi/shares/") {
         let sid = percent_decode(raw_sid);
         if method == "DELETE" {
-            store.shares.remove(&sid);
+            if let Some(existing) = store.shares.get(&sid) {
+                if let Some(expected) = existing.revoke_verifier {
+                    let tok_hdr = headers
+                        .get("x-s3nomi-share-revoke-token")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    let ok = rust_lib_s3nomi_app::share_links::decode_base64url_nopad_bounded(
+                        tok_hdr, 32,
+                    )
+                    .ok()
+                    .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                    .is_some_and(|arr| {
+                        rust_lib_s3nomi_app::share_links::derive_revoke_verifier_from_token(&arr)
+                            == expected
+                    });
+                    if !ok {
+                        return (404, base_hdrs, Vec::new());
+                    }
+                }
+                if !existing.admin_disabled {
+                    store.shares.remove(&sid);
+                }
+            }
             return (204, base_hdrs, Vec::new());
+        } else if method == "HEAD" {
+            if let Some(s) = store.shares.get(&sid) {
+                if s.admin_disabled {
+                    return (451, base_hdrs, Vec::new());
+                }
+                let rem = s
+                    .max_opens
+                    .map(|m| m.saturating_sub(s.open_count).to_string())
+                    .unwrap_or_else(|| "unlimited".to_string());
+                base_hdrs.push(("x-s3nomi-share-remaining-opens".into(), rem));
+                if let Some(exp) = s.expires_at_ms {
+                    base_hdrs.push(("x-s3nomi-share-expires-at-ms".into(), exp.to_string()));
+                }
+                return (200, base_hdrs, Vec::new());
+            }
+            return (404, base_hdrs, Vec::new());
         } else if method == "GET" {
             if let Some(s) = store.shares.get_mut(&sid) {
                 s.open_count += 1;
@@ -1134,15 +1228,24 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
     crate::share_cmds::cmd_share(
         &args,
         &ShareCommands::Ls {
-            target: Some("s3://vault-cli".to_string()),
+            target: Some("s3://vault-cli/archive/copied.txt".to_string()),
         },
         &state,
     )
     .expect("share ls");
+    srv.store
+        .lock()
+        .expect("lock")
+        .shares
+        .get_mut(&created_sid)
+        .expect("share")
+        .admin_disabled = false;
     crate::share_cmds::cmd_share(
         &args,
         &ShareCommands::Revoke {
             share_id: created_sid.clone(),
+            revoke_token: None,
+            target: Some("s3://vault-cli/archive/copied.txt".to_string()),
         },
         &state,
     )
@@ -2622,13 +2725,11 @@ fn test_cli_siv_path_mode_interop_put_ls_cp_sync_manifest_share_rm_get() {
     {
         let store = srv.store.lock().expect("lock");
         let share = store.shares.values().next().expect("stored share");
-        let expected_wire = gui_sess
-            .encode_wire_object_key(
-                "docs/2026/tax_return.pdf".to_string(),
-                Some("siv-cli".to_string()),
-            )
-            .expect("wire");
-        assert_eq!(share.key, expected_wire);
+        // Object-blind gateway stores zero plaintext or SIV bucket/key on share capsules.
+        assert!(share.bucket.is_empty());
+        assert!(share.key.is_empty());
+        assert!(share.revoke_verifier.is_some());
+        let _ = &gui_sess;
     }
 
     let sync_local_out = tmp.path().join("sync_dl");

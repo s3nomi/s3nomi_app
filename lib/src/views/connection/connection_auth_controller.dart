@@ -94,6 +94,8 @@ class ConnectionAuthController extends ChangeNotifier {
   int _pairingRemainingSeconds = 0;
   int _pairingSessionEpoch = 0;
   int _pairingElapsedPollTicks = 0;
+  int _pairingBackoffTicksRemaining = 0;
+  int _pairingRateLimitStrikes = 0;
   Timer? _pairingTimer;
   bool _isStartingPairing = false;
   bool _isPollingPairing = false;
@@ -1422,6 +1424,8 @@ class ConnectionAuthController extends ChangeNotifier {
     _activePairingInfo = null;
     _pairingRemainingSeconds = 0;
     _pairingElapsedPollTicks = 0;
+    _pairingBackoffTicksRemaining = 0;
+    _pairingRateLimitStrikes = 0;
     _isPollingPairing = false;
     if (notify && !_isDisposed) {
       notifyListeners();
@@ -1483,7 +1487,11 @@ class ConnectionAuthController extends ChangeNotifier {
         onConnected: onConnected,
         onOfflineRecoveryMounted: onOfflineRecoveryMounted,
       );
-      if (_pairingElapsedPollTicks % 2 == 0 && !_isPollingPairing && !isBusy) {
+      if (_pairingBackoffTicksRemaining > 0) {
+        _pairingBackoffTicksRemaining--;
+      } else if (_pairingElapsedPollTicks % 2 == 0 &&
+          !_isPollingPairing &&
+          !isBusy) {
         unawaited(
           pollPairingSlotNow(
             resolveL10n: resolveL10n,
@@ -1549,6 +1557,8 @@ class ConnectionAuthController extends ChangeNotifier {
       final ttl = rawTtl > 0 ? rawTtl : 120;
       _pairingRemainingSeconds = ttl;
       _pairingElapsedPollTicks = 0;
+      _pairingBackoffTicksRemaining = 0;
+      _pairingRateLimitStrikes = 0;
       _isStartingPairing = false;
       notifyListeners();
       announce(resolveL10n().pairingCodeCountdownLabel(ttl));
@@ -1616,6 +1626,8 @@ class ConnectionAuthController extends ChangeNotifier {
         return;
       }
       if (outcome == null) {
+        _pairingRateLimitStrikes = 0;
+        _pairingBackoffTicksRemaining = 0;
         return;
       }
       final previousPairingOrigin = _activePairingInfo?.siteOrigin ?? '';
@@ -1705,6 +1717,22 @@ class ConnectionAuthController extends ChangeNotifier {
           !isMounted() ||
           _sessionEpoch != opEpoch ||
           _pairingSessionEpoch != pairingEpoch) {
+        return;
+      }
+      if (S3nomiErrorFormatter.codeOf(e) == S3nomiErrorCode.rateLimited) {
+        // Respect HTTP 429 Retry-After without spamming error banners (`43.3`).
+        final msg = e.toString();
+        final match = RegExp(r'Retry-After:\s*(\d+)s').firstMatch(msg);
+        final parsed = match != null ? int.tryParse(match.group(1)!) : null;
+        final fallbackSecs = switch (_pairingRateLimitStrikes) {
+          0 => 4,
+          1 => 8,
+          2 => 16,
+          _ => 30,
+        };
+        _pairingRateLimitStrikes++;
+        final backoff = (parsed ?? fallbackSecs).clamp(1, 300);
+        _pairingBackoffTicksRemaining = backoff;
         return;
       }
       if (S3nomiErrorFormatter.isPairingSlotExpired(e) ||

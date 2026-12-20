@@ -69,6 +69,10 @@ pub const MAX_SHARE_ID_LEN: usize = 128;
 /// Domain-separated BLAKE3 context committing `datamap_root_blake3` to unwrapped root `DataMap` chunks + `file_length` (`35.2`).
 pub const SHARE_DATAMAP_ROOT_KDF_CONTEXT: &[u8] = b"s3nomi-v3-share-datamap-root-v1:";
 
+/// Domain-separated BLAKE3 context committing `datamap_root_blake3` to a Child `DataMap`
+/// (`child: Some(depth)`, `1 <= depth <= 4`) + `file_length` without requiring UDP unwrap (`43.2`).
+pub const SHARE_DATAMAP_CHILD_KDF_CONTEXT: &[u8] = b"s3nomi-v3-share-child-datamap-b3-v1:";
+
 /// Domain-separated BLAKE3 context for non-`DataMap` synthetic test URIs (`35.2`).
 pub const SHARE_DATAMAP_URI_FALLBACK_KDF_CONTEXT: &[u8] = b"s3nomi-v3-share-datamap-uri-v1:";
 
@@ -400,6 +404,62 @@ pub fn compute_datamap_root_blake3(
     ))
 }
 
+fn compute_datamap_child_blake3_from_chunk_tuples<'a>(
+    child_depth: u64,
+    chunks: impl IntoIterator<Item = (u64, &'a [u8; 32], &'a [u8; 32], u64)>,
+    chunk_count: u64,
+    file_length: u64,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SHARE_DATAMAP_CHILD_KDF_CONTEXT);
+    hasher.update(&child_depth.to_be_bytes());
+    hasher.update(&chunk_count.to_be_bytes());
+    for (index, dst_hash, src_hash, src_size) in chunks {
+        hasher.update(&index.to_be_bytes());
+        hasher.update(dst_hash);
+        hasher.update(src_hash);
+        hasher.update(&src_size.to_be_bytes());
+    }
+    hasher.update(&file_length.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// Computes canonical Child-`DataMap` commitment (`s3nomi-v3-share-child-datamap-b3-v1:`)
+/// from a `self_encryption::DataMap` whose `is_child() == true` (`43.2`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn compute_datamap_child_blake3(
+    child_datamap: &self_encryption::DataMap,
+    file_length: u64,
+) -> Result<[u8; 32], S3nomiError> {
+    let Some(depth) = child_datamap.child() else {
+        return Err(S3nomiError::share_capsule_invalid(
+            "Cannot compute child DataMap digest from a root DataMap",
+        ));
+    };
+    if depth == 0 || depth > MAX_SHARE_DATAMAP_CHILD_DEPTH {
+        return Err(S3nomiError::share_capsule_invalid(format!(
+            "Share DataMap child depth ({depth}) out of supported range 1..={MAX_SHARE_DATAMAP_CHILD_DEPTH}"
+        )));
+    }
+    let index = self_encryption::DataMapIndex::new(child_datamap).map_err(|e| {
+        S3nomiError::share_capsule_invalid(format!("Invalid child DataMap chunk index: {e}"))
+    })?;
+    let infos = index.infos();
+    Ok(compute_datamap_child_blake3_from_chunk_tuples(
+        depth as u64,
+        infos.iter().map(|c| {
+            (
+                c.index as u64,
+                &c.dst_hash.0,
+                &c.src_hash.0,
+                c.src_size as u64,
+            )
+        }),
+        infos.len() as u64,
+        file_length,
+    ))
+}
+
 /// Verifies an unwrapped root `self_encryption::DataMap` + `file_length` against a sealed capsule's
 /// `datamap_root_blake3` in constant time (`35.2`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -419,7 +479,7 @@ pub fn verify_unwrapped_root_datamap_digest(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParsedCapsuleDataMapDigest {
     Root([u8; 32]),
-    Child,
+    Child([u8; 32]),
     OpaqueUri([u8; 32]),
 }
 
@@ -507,27 +567,38 @@ fn parse_bincode_v1_datamap_digest(
     }
     let child_tag = *bytes.get(cur)?;
     cur += 1;
-    let is_child = match child_tag {
+    let child_depth_opt = match child_tag {
         0 => {
             if cur != bytes.len() {
                 return None;
             }
-            false
+            None
         }
         1 => {
-            let _depth = bytes.get(cur..cur + 8)?;
+            let depth_raw = bytes.get(cur..cur + 8)?;
             cur += 8;
             if cur != bytes.len() {
                 return None;
             }
-            true
+            let depth = u64::from_le_bytes(depth_raw.try_into().ok()?);
+            if depth == 0 || depth > MAX_SHARE_DATAMAP_CHILD_DEPTH as u64 {
+                return None;
+            }
+            Some(depth)
         }
         _ => return None,
     };
-    if is_child {
-        return Some(ParsedCapsuleDataMapDigest::Child);
-    }
     chunks.sort_by_key(|c| c.0);
+    if let Some(child_depth) = child_depth_opt {
+        return Some(ParsedCapsuleDataMapDigest::Child(
+            compute_datamap_child_blake3_from_chunk_tuples(
+                child_depth,
+                chunks.iter().map(|c| (c.0, &c.1, &c.2, c.3)),
+                chunks.len() as u64,
+                file_length,
+            ),
+        ));
+    }
     Some(ParsedCapsuleDataMapDigest::Root(
         compute_datamap_root_blake3_from_chunk_tuples(
             chunks.iter().map(|c| (c.0, &c.1, &c.2, c.3)),
@@ -570,7 +641,9 @@ fn inspect_capsule_datamap_digest(
         };
         if let Some(dm) = parsed_opt {
             if dm.is_child() {
-                return Ok(ParsedCapsuleDataMapDigest::Child);
+                return Ok(ParsedCapsuleDataMapDigest::Child(
+                    compute_datamap_child_blake3(&dm, file_length)?,
+                ));
             }
             return Ok(ParsedCapsuleDataMapDigest::Root(
                 compute_datamap_root_blake3(&dm, file_length)?,
@@ -582,9 +655,6 @@ fn inspect_capsule_datamap_digest(
     {
         if body.starts_with('{') {
             if let Ok(view) = serde_json::from_str::<JsonDataMapView>(body) {
-                if view.child.is_some() {
-                    return Ok(ParsedCapsuleDataMapDigest::Child);
-                }
                 if !view.chunk_identifiers.is_empty() {
                     let mut chunks = Vec::with_capacity(view.chunk_identifiers.len());
                     let mut all_ok = true;
@@ -600,6 +670,21 @@ fn inspect_capsule_datamap_digest(
                     }
                     if all_ok {
                         chunks.sort_by_key(|c| c.0);
+                        if let Some(depth) = view.child {
+                            if depth == 0 || depth > MAX_SHARE_DATAMAP_CHILD_DEPTH {
+                                return Err(S3nomiError::share_capsule_invalid(format!(
+                                    "Share DataMap child depth ({depth}) out of supported range 1..={MAX_SHARE_DATAMAP_CHILD_DEPTH}"
+                                )));
+                            }
+                            return Ok(ParsedCapsuleDataMapDigest::Child(
+                                compute_datamap_child_blake3_from_chunk_tuples(
+                                    depth as u64,
+                                    chunks.iter().map(|c| (c.0, &c.1, &c.2, c.3)),
+                                    chunks.len() as u64,
+                                    file_length,
+                                ),
+                            ));
+                        }
                         return Ok(ParsedCapsuleDataMapDigest::Root(
                             compute_datamap_root_blake3_from_chunk_tuples(
                                 chunks.iter().map(|c| (c.0, &c.1, &c.2, c.3)),
@@ -608,6 +693,10 @@ fn inspect_capsule_datamap_digest(
                             ),
                         ));
                     }
+                } else if view.child.is_some() {
+                    return Err(S3nomiError::share_capsule_invalid(
+                        "Child DataMap contains no chunk identifiers",
+                    ));
                 }
             }
         } else if body.len().is_multiple_of(2) && body.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -631,10 +720,12 @@ fn inspect_capsule_datamap_digest(
     ))
 }
 
-/// Computes `datamap_root_blake3` for a non-child `DataMap` URI (`autonomi://...`) and `file_length` (`35.2`).
+/// Computes `datamap_root_blake3` for a `DataMap` URI (`autonomi://...`) and `file_length` (`35.2`, `43.2`).
 ///
-/// Rejects child `DataMap` URIs (`is_child() == true`), which require unwrapping via
-/// [`compute_datamap_root_blake3`] after `resolve_root_datamap`.
+/// Supports both root `DataMap` URIs and shrunk Child `DataMap` URIs (`child: Some(1..=4)`),
+/// committing Child `DataMap`s via domain-separated `s3nomi-v3-share-child-datamap-b3-v1:` so
+/// `> 12.0 MiB` share minting works over HTTPS (`Range: bytes=0-31`) on `wasm32`, Privacy-Proxy
+/// native, and UDP-blocked networks.
 pub fn compute_datamap_root_blake3_for_uri(
     raw_datamap: &str,
     file_length: u64,
@@ -642,10 +733,23 @@ pub fn compute_datamap_root_blake3_for_uri(
     let normalized = validate_capsule_datamap_uri(raw_datamap)?;
     match inspect_capsule_datamap_digest(&normalized, file_length)? {
         ParsedCapsuleDataMapDigest::Root(digest)
+        | ParsedCapsuleDataMapDigest::Child(digest)
         | ParsedCapsuleDataMapDigest::OpaqueUri(digest) => Ok(digest),
-        ParsedCapsuleDataMapDigest::Child => Err(S3nomiError::share_capsule_invalid(
-            "Child DataMap must be unwrapped to root DataMap before computing datamap_root_blake3",
-        )),
+    }
+}
+
+/// Returns `Ok(true)` when `normalized_dm` is a Child `DataMap` whose domain-separated
+/// `s3nomi-v3-share-child-datamap-b3-v1:` commitment matches `claimed_digest` (`43.2`).
+pub fn verify_child_datamap_digest_if_matching(
+    normalized_dm: &str,
+    file_length: u64,
+    claimed_digest: &[u8; 32],
+) -> Result<bool, S3nomiError> {
+    match inspect_capsule_datamap_digest(normalized_dm, file_length)? {
+        ParsedCapsuleDataMapDigest::Child(expected) => {
+            Ok(ct_eq_bytes(&expected, claimed_digest))
+        }
+        _ => Ok(false),
     }
 }
 
@@ -946,16 +1050,13 @@ fn verify_capsule_datamap_digest(
     }
     match inspect_capsule_datamap_digest(normalized_dm, file_length)? {
         ParsedCapsuleDataMapDigest::Root(expected)
+        | ParsedCapsuleDataMapDigest::Child(expected)
         | ParsedCapsuleDataMapDigest::OpaqueUri(expected) => {
             if !ct_eq_bytes(&expected, claimed_digest) {
                 return Err(S3nomiError::share_capsule_invalid(
                     "Share capsule datamap_root_blake3 mismatch",
                 ));
             }
-        }
-        ParsedCapsuleDataMapDigest::Child => {
-            // Child DataMap (`is_child() == true`) must additionally be verified after
-            // `resolve_root_datamap` unwraps its parent chunks (`verify_unwrapped_root_datamap_digest`).
         }
     }
     Ok(())

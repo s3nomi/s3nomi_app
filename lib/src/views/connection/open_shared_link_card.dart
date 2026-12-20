@@ -11,8 +11,12 @@ import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/android_saf_bridge.dart';
+import '../../utils/apple_storage_bridge.dart';
+import '../../utils/background_transfer_keepalive.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import '../../utils/s3nomi_ffi_validators.dart' show s3SanitizeBridgeFilename;
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../explorer/explorer_dialogs.dart'
     show confirmOverwriteFilesDialog, formatShareExpiryUtc;
@@ -22,6 +26,7 @@ import '../explorer/explorer_dialogs.dart'
 class OpenSharedLinkCard extends StatefulWidget {
   final S3NomiSession session;
   final bool isBusy;
+  final String? initialShareLink;
 
   @visibleForTesting
   static String? debugInitialShareLinkOverride;
@@ -49,6 +54,7 @@ class OpenSharedLinkCard extends StatefulWidget {
     super.key,
     required this.session,
     required this.isBusy,
+    this.initialShareLink,
   });
 
   @override
@@ -73,13 +79,16 @@ class _OpenSharedLinkCardState extends State<OpenSharedLinkCard>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final override = OpenSharedLinkCard.debugInitialShareLinkOverride;
+      final propLink = widget.initialShareLink;
       final platformDefault =
           WidgetsBinding.instance.platformDispatcher.defaultRouteName;
-      final initial = OpenSharedLinkCard.isShareLinkCandidate(override)
-          ? override!.trim()
-          : (OpenSharedLinkCard.isShareLinkCandidate(platformDefault)
-                ? platformDefault.trim()
-                : null);
+      final initial = OpenSharedLinkCard.isShareLinkCandidate(propLink)
+          ? propLink!.trim()
+          : OpenSharedLinkCard.isShareLinkCandidate(override)
+              ? override!.trim()
+              : (OpenSharedLinkCard.isShareLinkCandidate(platformDefault)
+                    ? platformDefault.trim()
+                    : null);
       if (initial != null && initial != _lastDispatchedInitialLink) {
         _lastDispatchedInitialLink = initial;
         unawaited(_handleIncomingDeepLink(initial));
@@ -89,16 +98,18 @@ class _OpenSharedLinkCardState extends State<OpenSharedLinkCard>
 
   void _schedulePendingDeepLinkOverrideIfAny() {
     final override = OpenSharedLinkCard.debugInitialShareLinkOverride;
-    if (OpenSharedLinkCard.isShareLinkCandidate(override)) {
-      final candidate = override!.trim();
-      if (candidate != _lastDispatchedInitialLink) {
-        _lastDispatchedInitialLink = candidate;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            unawaited(_handleIncomingDeepLink(candidate));
-          }
-        });
-      }
+    final raw = OpenSharedLinkCard.isShareLinkCandidate(widget.initialShareLink)
+        ? widget.initialShareLink!.trim()
+        : (OpenSharedLinkCard.isShareLinkCandidate(override)
+              ? override!.trim()
+              : null);
+    if (raw != null && raw != _lastDispatchedInitialLink) {
+      _lastDispatchedInitialLink = raw;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_handleIncomingDeepLink(raw));
+        }
+      });
     }
   }
 
@@ -111,6 +122,9 @@ class _OpenSharedLinkCardState extends State<OpenSharedLinkCard>
   @override
   void didUpdateWidget(covariant OpenSharedLinkCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.initialShareLink != oldWidget.initialShareLink) {
+      _lastDispatchedInitialLink = null;
+    }
     _schedulePendingDeepLinkOverrideIfAny();
   }
 
@@ -525,9 +539,11 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
       return;
     }
 
+    final isIOS = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     String? targetPath;
     bool overwriteTarget = false;
-    if (saveAs) {
+    if (saveAs && !isIOS && !isAndroid) {
       final overridePicker = OpenSharedLinkCard.debugSaveFilePathOverride;
       if (overridePicker != null) {
         targetPath = await overridePicker(summary.suggestedFilename);
@@ -577,21 +593,62 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
     });
 
     try {
-      final ReceivedShareDownloadResult result;
-      if (targetPath != null) {
-        result = await widget.session.downloadOpenedShareToPath(
-          opened: opened,
-          targetPath: targetPath,
-          overwrite: overwriteTarget,
-        );
-      } else {
-        result = await widget.session.downloadOpenedShareToDownloadsDir(
-          opened: opened,
-        );
-      }
+      final String? savedLocation =
+          await BackgroundTransferKeepalive.instance.runWithLease<String?>(
+        () async {
+          if (isIOS || isAndroid) {
+            final tempDir = createLocalTempDirectorySync('s3nomi_share_dl_');
+            final safeLeaf = s3SanitizeBridgeFilename(
+              summary.suggestedFilename,
+              fallback: 'shared_file',
+            );
+            final stagedPath = '$tempDir/$safeLeaf';
+            try {
+              final result = await widget.session.downloadOpenedShareToPath(
+                opened: opened,
+                targetPath: stagedPath,
+                overwrite: true,
+              );
+              if (isIOS) {
+                return await AppleStorageBridge.exportLocalFileOnIOS(
+                  localPath: result.savedPath,
+                  suggestedFileName: safeLeaf,
+                );
+              }
+              return await AndroidSafBridge.saveLocalFileViaSafDocument(
+                localPath: result.savedPath,
+                suggestedFileName: safeLeaf,
+              );
+            } finally {
+              scrubAndDeleteLocalTempFileSync(stagedPath);
+              deleteLocalDirectorySync(tempDir);
+            }
+          }
+          final ReceivedShareDownloadResult result;
+          if (targetPath != null) {
+            result = await widget.session.downloadOpenedShareToPath(
+              opened: opened,
+              targetPath: targetPath,
+              overwrite: overwriteTarget,
+            );
+          } else {
+            result = await widget.session.downloadOpenedShareToDownloadsDir(
+              opened: opened,
+            );
+          }
+          return result.savedPath;
+        },
+        reason: 'share-download',
+      );
       if (!mounted) return;
+      if (savedLocation == null) {
+        setState(() {
+          _isDownloading = false;
+        });
+        return;
+      }
       _closeOpenedHandle();
-      final msg = context.l10n.openShareDownloadedAnnouncement(result.savedPath);
+      final msg = context.l10n.openShareDownloadedAnnouncement(savedLocation);
       setState(() {
         _isDownloading = false;
         _successText = msg;

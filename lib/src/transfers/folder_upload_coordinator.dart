@@ -19,7 +19,52 @@ import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
 import 'explorer_transfer_controller.dart';
 import 'single_file_transfer_service.dart';
+import 'dart:convert' show utf8;
+
 import 'worker_batch_runner.dart';
+
+/// S3 maximum UTF-8 object key wire length in bytes (`44.6`).
+const int kMaxS3ObjectKeyBytes = 1024;
+
+/// Computes the exact encrypted `path_siv` wire length for [logicalKey] purely from UTF-8
+/// segment lengths (`ceil((12 + segBytes + 16) * 4 / 3)` per segment + `/` separators) (`44.6`).
+int estimateSivWireKeyLength(String logicalKey) {
+  final trimmed = logicalKey.replaceAll(RegExp(r'^[/\uFEFF]+'), '');
+  if (trimmed.isEmpty || s3IsReservedVaultSentinelKey(trimmed)) return 0;
+  final trailingSlash = trimmed.endsWith('/');
+  final core = trailingSlash
+      ? trimmed.substring(0, trimmed.length - 1)
+      : trimmed;
+  if (core.isEmpty) return 0;
+  var total = 0;
+  final segs = core.split('/');
+  for (var i = 0; i < segs.length; i++) {
+    if (segs[i].isEmpty) {
+      throw S3nomiError(
+        code: S3nomiErrorCode.invalidObjectKey,
+        message: 'Object key contains an empty path segment: "$logicalKey"',
+      );
+    }
+    final segBytes = utf8.encode(segs[i]).length;
+    final rawLen = 12 + segBytes + 16;
+    final b64Len = (rawLen * 4 + 2) ~/ 3;
+    if (i > 0) total += 1;
+    total += b64Len;
+  }
+  if (trailingSlash) total += 1;
+  return total;
+}
+
+/// Validates all [keys] fit within S3's `1024`-byte limit when encrypted with `path_siv` (`44.6`).
+/// Returns the first offending key, or `null` if all keys fit.
+String? findFirstOversizedSivKey(Iterable<String> keys) {
+  for (final k in keys) {
+    if (estimateSivWireKeyLength(k) > kMaxS3ObjectKeyBytes) {
+      return k;
+    }
+  }
+  return null;
+}
 
 bool _resolveSessionEncryptedSivPaths(S3NomiSession session) {
   if (session.isDisposed) return false;
@@ -131,6 +176,24 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
   )
   uploadEntry,
 }) async {
+  // Pre-validate encrypted path_siv wire lengths for Android SAF and Web folder uploads
+  // before spawning workers or transferring any chunk (`44.6`).
+  if (_resolveSessionEncryptedSivPaths(ctx.session)) {
+    final rootPrefix = ctx.rootFolderKey;
+    final candidateKeys = <String>[
+      for (final e in entries) '$rootPrefix${relPathOf(e).replaceAll('\\', '/')}',
+      ...emptyFolderKeys,
+    ];
+    final oversized = findFirstOversizedSivKey(candidateKeys);
+    if (oversized != null) {
+      final wireLen = estimateSivWireKeyLength(oversized);
+      throw S3nomiError(
+        code: S3nomiErrorCode.invalidObjectKey,
+        message:
+            'Encrypted SIV wire key length ($wireLen bytes) exceeds S3 1024-byte limit for "$oversized"; shorten folder or file names before uploading.',
+      );
+    }
+  }
   if (!ctx.session.hasCachedVaultKey() && !isFlutterTestEnvironment()) {
     await ctx.session.warmVaultKey();
   }
@@ -771,6 +834,21 @@ class PosixIsolateUploadSource implements UploadFolderSource {
     }
 
     try {
+      // Pre-validate encrypted path_siv wire lengths against S3's 1024-byte limit before
+      // spawning upload workers or sending any part (`44.6`).
+      if (_resolveSessionEncryptedSivPaths(ctx.session)) {
+        final oversized =
+            findFirstOversizedSivKey(_fileKeys) ??
+            findFirstOversizedSivKey(_emptyDirs);
+        if (oversized != null) {
+          final wireLen = estimateSivWireKeyLength(oversized);
+          throw S3nomiError(
+            code: S3nomiErrorCode.invalidObjectKey,
+            message:
+                'Encrypted SIV wire key length ($wireLen bytes) exceeds S3 1024-byte limit for "$oversized"; shorten folder or file names before uploading.',
+          );
+        }
+      }
       bool isolateRan = false;
       final useDefaultIsolatePool =
           !ctx.allowLinkSharing &&

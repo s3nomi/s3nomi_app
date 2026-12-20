@@ -146,12 +146,12 @@ final class WebOobPreparedDownload {
 
   String blake3Hex() => _processor.blake3Hex();
 
-  static bool _isUdpBlockedError(Object error) {
-    if (error is S3nomiError) {
-      return error.code == S3nomiErrorCode.outOfBandUdpBlocked;
-    }
-    return S3nomiErrorFormatter.codeOf(error) ==
-        S3nomiErrorCode.outOfBandUdpBlocked;
+  static bool _isGatewayFallbackEligibleOobError(Object error) {
+    final code = error is S3nomiError
+        ? error.code
+        : S3nomiErrorFormatter.codeOf(error);
+    return code == S3nomiErrorCode.outOfBandUdpBlocked ||
+        code == S3nomiErrorCode.outOfBandP2PFailed;
   }
 
   /// Resolves the Out-of-Band read plan for `(bucket, key)`. Returns:
@@ -252,7 +252,7 @@ final class WebOobPreparedDownload {
       reader?.close();
       processor?.dispose();
 
-      if (_isUdpBlockedError(e) && !session.isOobRecoveryOnly()) {
+      if (_isGatewayFallbackEligibleOobError(e) && !session.isOobRecoveryOnly()) {
         session.recordWebUdpBlockedFallback();
         return null;
       }

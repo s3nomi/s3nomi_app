@@ -16,6 +16,7 @@ class MainActivity : FlutterFragmentActivity() {
     companion object { private const val CHANNEL = "com.s3nomi.app/storage" }
     private val safHandler = SafStorageHandler(this)
     private val transferKeepalive = TransferKeepaliveBridge(this)
+    private val deepLinkHandler = DeepLinkHandler()
     private var storageChannel: MethodChannel? = null
     private var qrCameraChannel: MethodChannel? = null
     private var installedExpirationNotifier: (() -> Unit)? = null
@@ -42,7 +43,14 @@ class MainActivity : FlutterFragmentActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         storageChannel = MethodChannel(messenger, CHANNEL).also { it.setMethodCallHandler(::handleMethodCall) }
         qrCameraChannel = MethodChannel(messenger, QrCameraHandler.CHANNEL).also { it.setMethodCallHandler(qrCameraHandler::handleMethodCall) }
+        deepLinkHandler.attach(messenger, intent)
         TransferForegroundService.expirationNotifier = { dispatchBackgroundTransferExpiring() }.also { installedExpirationNotifier = it }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        deepLinkHandler.capture(intent, dispatchLive = true)
     }
 
     override fun onResume() {
@@ -66,6 +74,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         storageChannel?.setMethodCallHandler(null); storageChannel = null
         qrCameraChannel?.setMethodCallHandler(null); qrCameraChannel = null
+        deepLinkHandler.detach()
         clearExpirationNotifierIfOwned()
         transferKeepalive.releaseAll()
         window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -77,6 +86,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         storageChannel?.setMethodCallHandler(null); storageChannel = null
         qrCameraChannel?.setMethodCallHandler(null); qrCameraChannel = null
+        deepLinkHandler.detach()
         clearExpirationNotifierIfOwned()
         transferKeepalive.releaseAll()
         safHandler.close()

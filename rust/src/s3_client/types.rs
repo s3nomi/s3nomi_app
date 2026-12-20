@@ -246,7 +246,7 @@ pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
 /// Authoritative list of non-CORS-safelisted response headers that MUST be listed explicitly in
 /// `Access-Control-Expose-Headers` on any cross-origin reverse proxy fronting `s3nomi` for Web
 /// browsers (note: the WHATWG Fetch Standard does NOT treat `x-s3nomi-*` as a prefix wildcard).
-pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode";
+pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens";
 
 /// Resolves the authoritative total object wire size from an HTTP `206 Partial Content` response.
 /// On `wasm32` (`require_exposed_content_range == true`), browsers strip `Content-Range` from
@@ -410,6 +410,15 @@ pub(crate) fn collect_wasm_xhr_request_headers(
     method: &str,
     headers: &HeaderMap,
 ) -> Vec<(String, String)> {
+    collect_wasm_xhr_request_headers_for_url(method, "", headers)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn collect_wasm_xhr_request_headers_for_url(
+    method: &str,
+    url: &str,
+    headers: &HeaderMap,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (name, value) in headers {
         let k = name.as_str();
@@ -423,11 +432,19 @@ pub(crate) fn collect_wasm_xhr_request_headers(
             out.push((k.to_string(), v.to_string()));
         }
     }
-    // Force browser HTTP cache revalidation on `GET` / `Range` requests via unsigned
-    // `cache-control: no-cache, no-store, max-age=0` (CORS-safelisted under Fetch/XHR when
-    // paired with `Cache-Control`, never injecting non-safelisted `pragma: no-cache` or
-    // un-signed cache-busting query params) (`37.1`).
-    if method.eq_ignore_ascii_case("GET") && !headers.contains_key("cache-control") {
+    // Skip injecting `cache-control` on `/api/pair/*` relay calls because `Cache-Control` is NOT
+    // a CORS-safelisted request header under Fetch/XHR and can trigger unnecessary preflight
+    // rejections against relay endpoints (`43.3`). For S3 `GET` / `Range` requests, gateway CORS
+    // explicitly allows `Cache-Control` to force HTTP cache revalidation without unsigned query params.
+    let is_pairing_relay = url::Url::parse(url)
+        .ok()
+        .is_some_and(|p| p.path() == "/api/pair" || p.path().starts_with("/api/pair/"))
+        || url == "/api/pair"
+        || url.starts_with("/api/pair/");
+    if method.eq_ignore_ascii_case("GET")
+        && !is_pairing_relay
+        && !headers.contains_key("cache-control")
+    {
         out.push((
             "cache-control".to_string(),
             "no-cache, no-store, max-age=0".to_string(),
@@ -643,17 +660,86 @@ pub fn validate_share_id(raw: &str) -> Result<&str, S3nomiError> {
     Ok(trimmed)
 }
 
-/// SigV4 request payload for `POST /_s3nomi/shares` (`35.1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Request header carrying the 32-byte `revoke_token` (43-char `base64url_nopad`) for
+/// capability-authenticated `DELETE /_s3nomi/shares/{share_id}` (`42.2`).
+pub const SHARE_REVOKE_TOKEN_HEADER: &str = "x-s3nomi-share-revoke-token";
+
+/// Default bounded share capsule TTL (`30` days = `2_592_000` seconds) when omitted (`42.2`).
+pub const SHARE_DEFAULT_TTL_SECS: u64 = 2_592_000;
+
+/// Maximum share capsule TTL (`365` days = `31_536_000` seconds) accepted by `/_s3nomi/shares` (`42.2`).
+pub const SHARE_MAX_TTL_SECS: u64 = 31_536_000;
+
+/// Maximum number of capability status probes permitted in one `POST /_s3nomi/shares/status` request (`42.2`).
+pub const SHARE_MAX_STATUS_PROBES_PER_REQUEST: usize = 32;
+
+/// Object-blind SigV4 request payload for `POST /_s3nomi/shares` (`42.2`).
+///
+/// Sends zero `bucket`, zero `key`, and zero raw `revoke_token` fields on the wire.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CreateShareCapsuleRequest {
-    pub bucket: String,
-    pub key: String,
+    pub capsule_id_token: [u8; crate::share_links::SHARE_ID_TOKEN_LEN],
+    pub revoke_verifier: [u8; 32],
     pub sealed_capsule: Vec<u8>,
-    pub ttl_secs: Option<u64>,
+    pub ttl_secs: u64,
     pub max_opens: Option<u64>,
 }
 
-/// Gateway metadata record returned by `POST /_s3nomi/shares` and `GET /_s3nomi/shares` (`35.1`).
+impl std::fmt::Debug for CreateShareCapsuleRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateShareCapsuleRequest")
+            .field("capsule_id_token", &"***REDACTED***")
+            .field("revoke_verifier", &"***REDACTED***")
+            .field("sealed_capsule_len", &self.sealed_capsule.len())
+            .field("ttl_secs", &self.ttl_secs)
+            .field("max_opens", &self.max_opens)
+            .finish()
+    }
+}
+
+/// One capability-authenticated probe inside `POST /_s3nomi/shares/status` (`42.2`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShareStatusProbe {
+    pub share_id: String,
+    pub revoke_token: [u8; 32],
+}
+
+impl std::fmt::Debug for ShareStatusProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShareStatusProbe")
+            .field("share_id", &self.share_id)
+            .field("revoke_token", &"***REDACTED***")
+            .finish()
+    }
+}
+
+impl Drop for ShareStatusProbe {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.revoke_token.zeroize();
+    }
+}
+
+/// Status returned for a single probe in `POST /_s3nomi/shares/status` (`42.2`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShareStatusProbeResult {
+    pub share_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub created_day_utc: Option<u32>,
+    #[serde(default)]
+    pub expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub max_opens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+    pub open_count: u64,
+    #[serde(default)]
+    pub reason_code: Option<String>,
+    #[serde(default)]
+    pub restore_eligible_after_ms: Option<u64>,
+}
+
+/// Gateway metadata record returned by object-blind `POST /_s3nomi/shares` (`42.2`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShareCapsuleRecord {
     pub share_id: String,
@@ -661,6 +747,8 @@ pub struct ShareCapsuleRecord {
     pub bucket: String,
     #[serde(default)]
     pub key: String,
+    #[serde(default)]
+    pub created_day_utc: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
     pub created_at_ms: u64,
     #[serde(default)]

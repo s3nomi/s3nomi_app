@@ -1502,22 +1502,6 @@ class AppLocalizationsRu extends AppLocalizations {
       'Системная связка ключей и блокировка сейфа';
 
   @override
-  String get rememberCredentialsTitle =>
-      'Сохранять учётные данные S3 в связке ключей ОС';
-
-  @override
-  String get rememberCredentialsSubtitle =>
-      'Хранить ID ключа доступа и секретный ключ в защищённом хранилище системы';
-
-  @override
-  String get rememberVaultKeyTitle =>
-      'Сохранять производный ключ сейфа в связке ключей ОС';
-
-  @override
-  String get rememberVaultKeySubtitle =>
-      'Хранить привязанный к тенанту 256-битный ключ (но никогда открытую мастер-фразу) для быстрого входа';
-
-  @override
   String get webKeychainUnavailableNotice =>
       'Неконфиденциальные настройки профиля и оформления сохраняются локально. Секреты хранятся строго в оперативной памяти и никогда не записываются в localStorage браузера.';
 
@@ -1926,10 +1910,6 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String get keychainHydratingBannerLabel =>
-      'Восстановление сохранённых учётных данных из связки ключей ОС…';
-
-  @override
   String get downloadRawCiphertextAction => 'Скачать исходный шифротекст';
 
   @override
@@ -2243,7 +2223,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get openShareUrlHint =>
-      'https://gateway.example/s/sh_...#... или s3nomi://share/sh_...#...';
+      'https://s3nomi.link/s/sh_...#... или s3nomi://share/sh_...#...';
 
   @override
   String get pasteShareUrlButton => 'Вставить';
@@ -2309,7 +2289,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'По умолчанию ВЫКЛ: s3nomi.net требует строгий постквантовый транспорт WebPKI + TLS 1.3 X25519MLKEM768. Включайте только за авторизованным корпоративным прокси.';
+      'По умолчанию ВЫКЛ: s3nomi.net и s3nomi.link требуют строгий постквантовый транспорт WebPKI + TLS 1.3 X25519MLKEM768. Включайте только за авторизованным корпоративным прокси.';
 
   @override
   String get tlsInspectionActiveWarningBadge =>
@@ -2782,14 +2762,6 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String get advancedManualEntryToggleTitle =>
-      'Дополнительно: ручной ввод S3 и мастер-фразы';
-
-  @override
-  String get advancedManualEntryToggleSubtitle =>
-      'Настройте вручную конечную точку S3, Tenant ID, Access Key и мастер-фразу Argon2id (64 MiB).';
-
-  @override
   String get objectPathEncryptionModeTitle =>
       'Режим приватности путей объектов и имён файлов';
 
@@ -2807,7 +2779,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get objectPathModeCleartextSubtitle =>
-      'Оставляет ключи объектов S3 читаемыми для внешних утилит AWS/rclone CLI. Никогда не помещайте PII или ePHI в открытые имена файлов.';
+      'Оставляет ключи объектов S3 читаемыми для внешних утилит AWS/rclone CLI (используйте path-style: addressing_style = path, force_path_style = true, -o s3.bucket-lookup=path). Никогда не помещайте PII или ePHI в открытые имена файлов.';
 
   @override
   String get rotationAppliedResealPrompt =>

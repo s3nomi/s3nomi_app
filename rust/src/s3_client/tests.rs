@@ -6062,3 +6062,48 @@ fn test_ndjson_optional_size_rejects_negative_float_bool_empty_plus_and_accepts_
         .expect_err("stream-error marker must still fail with AuthFailed");
     assert_eq!(marker_err.code, S3nomiErrorCode::AuthFailed);
 }
+
+#[test]
+fn strict_pq_tls_pins_s3nomi_link_subdomains_and_canonicalizes_www_apex() {
+    assert!(crate::s3_client::is_strict_s3nomi_official_endpoint(
+        "https://s3nomi.link"
+    ));
+    assert!(crate::s3_client::is_strict_s3nomi_official_endpoint(
+        "https://www.s3nomi.link/s/sh_abc"
+    ));
+    assert!(crate::s3_client::is_strict_s3nomi_official_endpoint(
+        "https://edge.s3nomi.link./s/sh_abc"
+    ));
+    assert!(!crate::s3_client::is_strict_s3nomi_official_endpoint(
+        "https://evil-s3nomi.link"
+    ));
+    assert!(!crate::s3_client::is_strict_s3nomi_official_endpoint(
+        "https://s3nomi.link.evil.com"
+    ));
+    assert_eq!(
+        crate::s3_client::canonicalize_official_www_url("https://www.s3nomi.link"),
+        "https://s3nomi.link"
+    );
+    assert_eq!(
+        crate::s3_client::canonicalize_official_www_url("https://www.s3nomi.net/api/pair/init"),
+        "https://s3nomi.net/api/pair/init"
+    );
+}
+
+#[test]
+fn wasm_xhr_skips_cache_control_injection_on_pairing_relay_endpoints() {
+    let hdrs = http::HeaderMap::new();
+    let s3_hdrs = crate::s3_client::types::collect_wasm_xhr_request_headers_for_url(
+        "GET",
+        "https://s3.s3nomi.net/bucket/key",
+        &hdrs,
+    );
+    assert!(s3_hdrs.iter().any(|(k, _)| k == "cache-control"));
+
+    let pair_hdrs = crate::s3_client::types::collect_wasm_xhr_request_headers_for_url(
+        "GET",
+        "https://s3nomi.net/api/pair/lookup?slot=abc",
+        &hdrs,
+    );
+    assert!(!pair_hdrs.iter().any(|(k, _)| k == "cache-control"));
+}

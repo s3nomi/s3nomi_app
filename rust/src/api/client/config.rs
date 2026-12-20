@@ -437,8 +437,10 @@ pub fn compiled_release_attestation_info() -> ReleaseAttestationInfo {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let root = crate::updater::RELEASE_ROOT_PUBKEY;
+        let updater_supported =
+            !cfg!(target_os = "ios") && option_env!("S3NOMI_STORE_BUILD").is_none();
         ReleaseAttestationInfo {
-            updater_supported: true,
+            updater_supported,
             compiled_version: crate::updater::COMPILED_APP_VERSION.to_string(),
             compiled_monotonic_seq: crate::updater::COMPILED_MONOTONIC_SEQ,
             ed25519_pubkey_hex: root.ed25519_pubkey_hex(),

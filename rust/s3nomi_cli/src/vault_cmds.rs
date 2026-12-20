@@ -677,6 +677,18 @@ pub fn cmd_rm(
         None
     };
 
+    let cli_cap_root = match authed_session.as_ref() {
+        Some(s) if s.has_vault_key() => s.derive_vault_key().ok().map(|mk| {
+            rust_lib_s3nomi_app::share_links::derive_share_capability_root_from_master_key(&mk)
+        }),
+        _ => None,
+    }
+    .unwrap_or_else(|| {
+        rust_lib_s3nomi_app::share_links::derive_raw_share_capability_root_from_secret(
+            http_client.secret_key.as_str(),
+        )
+    });
+
     let (bucket, target_label, deleted_count) = if let Some(vid) = version_id {
         let (b, k) = parse_s3_target(target, default_bucket)?;
         rust_lib_s3nomi_app::s3_utils::reject_reserved_vault_sentinel_key(&k)?;
@@ -685,7 +697,24 @@ pub fn cmd_rm(
         } else {
             k.clone()
         };
+        let prev_etag = http_client
+            .head_object(&b, &wire_key)
+            .ok()
+            .map(|h| rust_lib_s3nomi_app::s3_utils::normalize_etag(&h.etag))
+            .filter(|e| !e.is_empty());
         delete_object_with_version(&http_client, &b, &wire_key, Some(vid))?;
+        let mut versions: Vec<&str> = vec![vid];
+        if let Some(ref e) = prev_etag {
+            versions.push(e.as_str());
+        }
+        versions.push("");
+        let _ = rust_lib_s3nomi_app::share_links::cascade_revoke_object_share_links(
+            &http_client,
+            &cli_cap_root,
+            &b,
+            &wire_key,
+            &versions,
+        );
         (b, k, 1usize)
     } else if recursive {
         let (b, prefix) = parse_s3_bucket_or_prefix(Some(target), default_bucket)?;
@@ -718,7 +747,20 @@ pub fn cmd_rm(
             if is_reserved_vault_sentinel_key(&logical_key) {
                 continue;
             }
+            let prev_etag = rust_lib_s3nomi_app::s3_utils::normalize_etag(&rec.etag);
             http_client.delete_object(&b, &rec.key)?;
+            let versions: Vec<&str> = if prev_etag.is_empty() {
+                vec![""]
+            } else {
+                vec![prev_etag.as_str(), ""]
+            };
+            let _ = rust_lib_s3nomi_app::share_links::cascade_revoke_object_share_links(
+                &http_client,
+                &cli_cap_root,
+                &b,
+                &rec.key,
+                &versions,
+            );
             count += 1;
         }
         (b, prefix, count)
@@ -730,7 +772,23 @@ pub fn cmd_rm(
         } else {
             k.clone()
         };
+        let prev_etag = http_client
+            .head_object(&b, &wire_key)
+            .ok()
+            .map(|h| rust_lib_s3nomi_app::s3_utils::normalize_etag(&h.etag))
+            .filter(|e| !e.is_empty());
         http_client.delete_object(&b, &wire_key)?;
+        let versions: Vec<&str> = match prev_etag.as_deref() {
+            Some(e) => vec![e, ""],
+            None => vec![""],
+        };
+        let _ = rust_lib_s3nomi_app::share_links::cascade_revoke_object_share_links(
+            &http_client,
+            &cli_cap_root,
+            &b,
+            &wire_key,
+            &versions,
+        );
         (b, k, 1usize)
     };
 

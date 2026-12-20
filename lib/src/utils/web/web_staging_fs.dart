@@ -192,3 +192,22 @@ List<String> listLocalDirectorySubdirsSync(String dirPath) {
         ..sort();
   return subdirs;
 }
+
+/// Web counterpart of `platform_io_io.dart`'s streaming chunk pump.
+Future<void> pumpLocalFileChunks(
+  String path,
+  Future<void> Function(Uint8List chunk) onChunk, {
+  int chunkBytes = 2 * 1024 * 1024,
+}) async {
+  final data = readLocalFileBytesSync(path);
+  if (data.isEmpty) return;
+  for (var offset = 0; offset < data.length; offset += chunkBytes) {
+    final end = (offset + chunkBytes).clamp(0, data.length);
+    final slice = Uint8List.fromList(data.sublist(offset, end));
+    try {
+      await onChunk(slice);
+    } finally {
+      slice.fillRange(0, slice.length, 0);
+    }
+  }
+}

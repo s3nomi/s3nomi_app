@@ -5,9 +5,13 @@ import '../rust/api/client.dart';
 /// 8 MiB streaming frame size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
 const int kWebStreamChunkBytes = 8 * 1024 * 1024;
 
-/// 1 GiB tab-memory safety cap for the `Blob` download fallback on browsers without
+/// 1 GiB tab-memory safety cap for the `Blob` download fallback on desktop browsers without
 /// `showSaveFilePicker` (`FileSystemWritableFileStream` has no tab-memory ceiling).
 const int kMaxWebBlobDownloadBytes = 1024 * 1024 * 1024;
+
+/// 200 MiB tab-memory safety cap for `Blob` downloads on mobile / low-memory browsers to avoid
+/// iOS WebKit tab reloads wiping an unlocked RAM-only session (`44.4`).
+const int kMaxMobileWebBlobDownloadBytes = 200 * 1024 * 1024;
 
 /// Streaming-friendly download observer used exclusively by `integration_test/` (`null` in production).
 class WebDownloadObserver {

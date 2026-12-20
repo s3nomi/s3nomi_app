@@ -582,7 +582,7 @@ void main() {
         ...commonArgs,
         'share',
         'ls',
-        's3://$bucket',
+        's3://$bucket/cli-doc.bin',
       ], extraEnv: cliEnv),
       'cli share ls',
     );
@@ -590,7 +590,10 @@ void main() {
         .cast<Map<String, dynamic>>();
     expect(cliShares.map((s) => s['share_id']), contains(shareId));
 
-    final guiShares = await guiSession.listObjectShareLinks(bucket: bucket);
+    final guiShares = await guiSession.listObjectShareLinks(
+      key: 'cli-doc.bin',
+      bucket: bucket,
+    );
     expect(guiShares.length, equals(1));
     expect(guiShares.first.shareId, equals(shareId));
     expect(guiShares.first.bucket, equals(bucket));
@@ -609,7 +612,13 @@ void main() {
       'cli share revoke',
     );
     expect(revokeJson['revoked'], isTrue);
-    expect(await guiSession.listObjectShareLinks(bucket: bucket), isEmpty);
+    expect(
+      await guiSession.listObjectShareLinks(
+        key: 'cli-doc.bin',
+        bucket: bucket,
+      ),
+      isEmpty,
+    );
     await expectLater(
       receiver.openSharedLinkCapsule(
         shareUrl: deepLinkUrl,
@@ -639,7 +648,7 @@ void main() {
         ...commonArgs,
         'share',
         'ls',
-        's3://$bucket',
+        's3://$bucket/cli-doc.bin',
       ], extraEnv: cliEnv),
       'cli share ls after GUI create',
     );
@@ -658,7 +667,13 @@ void main() {
       ], extraEnv: cliEnv),
       'cli revoke GUI share',
     );
-    expect(await guiSession.listObjectShareLinks(bucket: bucket), isEmpty);
+    expect(
+      await guiSession.listObjectShareLinks(
+        key: 'cli-doc.bin',
+        bucket: bucket,
+      ),
+      isEmpty,
+    );
   });
 
   test('CLI versioning get|set, notices, status, doctor --offline, sign-release, self-verify --offline, and audit-web diff detection', () async {

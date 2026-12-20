@@ -175,19 +175,18 @@ Future<void> _shareProxyIsolate(_ProxyInit init) async {
 
     List<int> outBody = upBody;
     if (init.adminDisabledShareId != null &&
-        req.method == 'GET' &&
-        path == '/_s3nomi/shares') {
+        req.method == 'POST' &&
+        path == '/_s3nomi/shares/status') {
       try {
         final decoded = jsonDecode(utf8.decode(upBody));
-        final List<dynamic>? items = decoded is List
-            ? decoded
-            : (decoded is Map && decoded['shares'] is List
-                  ? decoded['shares'] as List<dynamic>
-                  : null);
+        final List<dynamic>? items = decoded is Map && decoded['results'] is List
+            ? decoded['results'] as List<dynamic>
+            : null;
         if (items != null) {
           for (final item in items) {
             if (item is Map && item['share_id'] == init.adminDisabledShareId) {
-              item['admin_disabled'] = true;
+              item['status'] = 'admin_disabled';
+              item['reason_code'] = 'dmca';
             }
           }
           outBody = utf8.encode(jsonEncode(decoded));
@@ -1209,6 +1208,12 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         await tester.ensureVisible(
+          find.byKey(AppKeys.connectionTabSharedLink),
+        );
+        await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
           find.byKey(AppKeys.btnOpenSharedLinkDialog),
         );
         await tester.tap(find.byKey(AppKeys.btnOpenSharedLinkDialog));
@@ -1309,6 +1314,11 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.connectionTabSharedLink),
+        );
+        await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
         await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.dialogOpenSharedLink), findsOneWidget);
         // Deep-link prefill must NOT emit network capsule GET before user confirms Fetch.
@@ -1420,6 +1430,12 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         await tester.ensureVisible(
+          find.byKey(AppKeys.connectionTabSharedLink),
+        );
+        await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
           find.byKey(AppKeys.btnOpenSharedLinkDialog),
         );
         await tester.tap(find.byKey(AppKeys.btnOpenSharedLinkDialog));
@@ -1463,6 +1479,7 @@ void main() {
         );
         expect(existingTarget.readAsStringSync(), equals('DO_NOT_CLOBBER'));
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
     );
   });
 
@@ -1532,6 +1549,11 @@ void main() {
               ),
             ),
           );
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(
+            find.byKey(AppKeys.connectionTabSharedLink),
+          );
+          await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
           await tester.pumpAndSettleAsync();
           await tester.ensureVisible(
             find.byKey(AppKeys.btnOpenSharedLinkDialog),
@@ -1614,6 +1636,11 @@ void main() {
               ConnectionView(session: shellSession, onConnected: () {}),
             ),
           );
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(
+            find.byKey(AppKeys.connectionTabSharedLink),
+          );
+          await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
           await tester.pumpAndSettleAsync();
           await tester.ensureVisible(
             find.byKey(AppKeys.btnOpenSharedLinkDialog),

@@ -143,7 +143,7 @@ impl StreamingDownloadTransport {
                                     S3nomiError::object_too_large_for_buffer("Frame slice overflow")
                                 })?;
                             if next_len > expected_len {
-                                return Err(S3nomiError::out_of_band_p2p_failed(format!(
+                                return Err(S3nomiError::aead_decryption_failed(format!(
                                     "Out-of-Band frame exceeded requested length ({next_len} > {expected_len})"
                                 )));
                             }
@@ -1052,7 +1052,13 @@ pub fn session_begin_streaming_download_mode(
                     is_recovery_only,
                 ) {
                     Ok(core) => Ok(core),
-                    Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
+                    Err(e)
+                        if matches!(
+                            e.code,
+                            S3nomiErrorCode::OutOfBandUdpBlocked
+                                | S3nomiErrorCode::OutOfBandP2pFailed
+                        ) =>
+                    {
                         if let Some(target) = fallback_target {
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {

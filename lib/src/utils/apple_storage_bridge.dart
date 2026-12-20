@@ -348,6 +348,56 @@ abstract final class AppleStorageBridge {
     }
   }
 
+  /// Streams a staged local file into the iOS `UIDocumentPickerViewController` export sheet
+  /// (`forExporting:asCopy:`), scrubbing and deleting [localPath] in `finally` (`44.3`).
+  static Future<String?> exportLocalFileOnIOS({
+    required String localPath,
+    required String suggestedFileName,
+  }) async {
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+    int? handleId;
+    try {
+      final opened = await channel.invokeMapMethod<Object?, Object?>(
+        'openExportWriteStream',
+        <String, Object?>{'fileName': safeName},
+      );
+      handleId = opened?['handleId'] as int?;
+      if (handleId == null) {
+        throw StateError(
+          'iOS export bridge did not return a valid write stream handle',
+        );
+      }
+      final activeHandle = handleId;
+      await pumpLocalFileChunks(localPath, (chunk) async {
+        await channel.invokeMethod<int>(
+          'writeExportStreamChunk',
+          <String, Object?>{'handleId': activeHandle, 'bytes': chunk},
+        );
+      });
+      final savedName = await channel.invokeMethod<String>(
+        'finishAndPresentExportStream',
+        <String, Object?>{'handleId': activeHandle},
+      );
+      handleId = null;
+      if (savedName == null || savedName.trim().isEmpty) {
+        return null;
+      }
+      return savedName.trim();
+    } catch (_) {
+      if (handleId != null) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortExportWriteStream',
+            <String, Object?>{'handleId': handleId},
+          );
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      scrubAndDeleteLocalTempFileSync(localPath);
+    }
+  }
+
   /// Exports a lapsed-subscription `.s3nomi-manifest.v3` rescue bundle on iOS
   /// and mounts Read-Only Out-of-Band P2P recovery, routing through
   /// `UIDocumentPickerViewController` when available (zero-fill scrubbing the

@@ -263,7 +263,11 @@ impl RequestBuilder {
             js_sys::Reflect::get(&xhr, &JsValue::from_str("setRequestHeader"))
                 .map_err(|e| HttpError::request(format!("XHR.setRequestHeader missing: {:?}", e)))?
                 .into();
-        for (k, v) in super::types::collect_wasm_xhr_request_headers(&self.method, &self.headers) {
+        for (k, v) in super::types::collect_wasm_xhr_request_headers_for_url(
+            &self.method,
+            &self.url,
+            &self.headers,
+        ) {
             let _ = set_header_fn.call2(&xhr, &JsValue::from_str(&k), &JsValue::from_str(&v));
         }
 

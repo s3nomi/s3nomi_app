@@ -1462,7 +1462,7 @@ impl WebOobStreamProcessorCore {
                     .checked_add(incoming.len() as u64)
                     .ok_or_else(|| S3nomiError::internal("Wire byte counter overflow"))?;
                 if next_processed > total_wire_bytes {
-                    return Err(S3nomiError::out_of_band_p2p_failed(format!(
+                    return Err(S3nomiError::aead_decryption_failed(format!(
                         "Web Out-of-Band raw stream exceeded declared wire length ({next_processed} > {total_wire_bytes})"
                     )));
                 }
@@ -1989,17 +1989,30 @@ mod tests {
             1
         );
 
-        // 5. OutOfBandP2pFailed MUST NOT silently fall back to HTTP GetObject!
+        // 5. OutOfBandP2pFailed falls back to authenticated HTTP GetObject (43.2),
+        //    whereas cryptographic / attestation errors (e.g. AeadDecryptionFailed) MUST fail closed!
         mesh.set_error(Some(S3nomiError::out_of_band_p2p_failed(
             "chunk quorum missing",
         )));
-        let err = session
+        let p2p_fallback_payload = session
             .download_object_to_payload("docs/alpha.bin".to_string())
-            .expect_err("P2P chunk error must not fall back to HTTP");
-        assert_eq!(err.code, S3nomiErrorCode::OutOfBandP2pFailed);
+            .expect("P2P failure should fall back to authenticated GetObject");
+        assert_eq!(p2p_fallback_payload.into_bytes(), plain_a);
         assert_eq!(
             count_get_object_requests(&server, bucket, "docs/alpha.bin"),
-            1
+            2
+        );
+
+        mesh.set_error(Some(S3nomiError::aead_decryption_failed(
+            "corrupted tag must not fall back",
+        )));
+        let crypto_err = session
+            .download_object_to_payload("docs/alpha.bin".to_string())
+            .expect_err("cryptographic failure must never fall back to HTTP");
+        assert_eq!(crypto_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+        assert_eq!(
+            count_get_object_requests(&server, bucket, "docs/alpha.bin"),
+            2
         );
     }
 
@@ -2100,8 +2113,12 @@ mod tests {
                 true,
             )
             .expect_err("BLAKE3 ETag mismatch must reject raw ciphertext commit");
-        assert_eq!(tampered_err.code, S3nomiErrorCode::OutOfBandP2pFailed);
+        assert_eq!(tampered_err.code, S3nomiErrorCode::AeadDecryptionFailed);
         assert!(!tampered_path.exists());
+        assert_eq!(
+            count_get_object_requests(&server, bucket, "external/tampered.age"),
+            0
+        );
     }
 
     #[test]

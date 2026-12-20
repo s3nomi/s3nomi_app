@@ -321,6 +321,19 @@ fn validate_browser_peer_ipv4(v4: std::net::Ipv4Addr, allow_loopback: bool) -> R
             "Forbidden: Cloud metadata service IP (100.100.100.200) is rejected".to_string(),
         );
     }
+    if !allow_loopback {
+        if v4.is_private() {
+            return Err(format!(
+                "Forbidden: Non-public RFC 1918 WebRTC peer IP ({v4}) is rejected"
+            ));
+        }
+        let octets = v4.octets();
+        if octets[0] == 100 && (octets[1] & 0xC0) == 64 {
+            return Err(format!(
+                "Forbidden: Non-public CGNAT 100.64.0.0/10 WebRTC peer IP ({v4}) is rejected"
+            ));
+        }
+    }
     if v4.is_multicast() || v4.is_broadcast() {
         return Err(format!(
             "Forbidden: Multicast or broadcast WebRTC peer IP ({v4}) is rejected"
@@ -354,6 +367,11 @@ pub fn validate_browser_peer_ip(
             if (segs[0] & 0xffc0) == 0xfe80 {
                 return Err(format!(
                     "Forbidden: Link-local IPv6 WebRTC peer ({v6}) is rejected"
+                ));
+            }
+            if !allow_loopback && (segs[0] & 0xfe00) == 0xfc00 {
+                return Err(format!(
+                    "Forbidden: Unique-local (ULA) IPv6 WebRTC peer ({v6}) is rejected"
                 ));
             }
             if segs[0] == 0xfd00 && segs[1] == 0x0ec2 {

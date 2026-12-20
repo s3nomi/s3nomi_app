@@ -27,6 +27,9 @@ pub const GUARDIAN_SHARE_ENVELOPE_VERSION_V1: u8 = 1;
 /// Mode tag (`"m"`) for a remote Guardian share relay envelope (`40.2.2`).
 pub const GUARDIAN_SHARE_ENVELOPE_MODE_V1: &str = "guardian_share";
 
+/// Hard upper bound (`1 MiB`) for sealed `"m": "guardian_share"` pairing relay envelopes (`43.3`).
+pub const MAX_GUARDIAN_RELAY_ENVELOPE_BYTES: usize = 1_048_576;
+
 const VISUAL_VK_TAG_CONTEXT: &str = "s3nomi-v3-visual-vk-tag-v1";
 const VISUAL_MK_TAG_CONTEXT: &str = "s3nomi-v3-visual-mk-tag-v1";
 const VISUAL_FP_CONTEXT: &str = "s3nomi-v3-visual-vault-build-fp-v1";
@@ -135,6 +138,12 @@ impl ParsedClaimOrPairingPayloadV1 {
 
         if let Ok(peek) = serde_json::from_str::<EnvelopeModePeekV1>(trimmed) {
             if peek.m == GUARDIAN_SHARE_ENVELOPE_MODE_V1 {
+                if trimmed.len() > MAX_GUARDIAN_RELAY_ENVELOPE_BYTES {
+                    return Err(S3nomiError::object_too_large_for_buffer(format!(
+                        "Guardian share relay envelope ({} bytes) exceeds {MAX_GUARDIAN_RELAY_ENVELOPE_BYTES}-byte limit",
+                        trimmed.len()
+                    )));
+                }
                 if peek.v != GUARDIAN_SHARE_ENVELOPE_VERSION_V1 {
                     return Err(S3nomiError::guardian_share_corrupt(format!(
                         "Unsupported guardian share envelope version {} (expected {GUARDIAN_SHARE_ENVELOPE_VERSION_V1})",
@@ -231,14 +240,36 @@ impl ParsedClaimOrPairingPayloadV1 {
                 let wire = GuardianShareEnvelopeWireV1 {
                     v: GUARDIAN_SHARE_ENVELOPE_VERSION_V1,
                     m: GUARDIAN_SHARE_ENVELOPE_MODE_V1.to_string(),
-                    share_b64,
+                    share_b64: share_b64.clone(),
                     manifest_b64,
                 };
-                let json = Zeroizing::new(serde_json::to_vec(&wire).map_err(|e| {
+                let mut json = Zeroizing::new(serde_json::to_vec(&wire).map_err(|e| {
                     S3nomiError::internal(format!(
                         "Failed serializing guardian share envelope JSON: {e}"
                     ))
                 })?);
+                // If attaching the sealed manifest pushes the relay bundle past 1 MiB, degrade
+                // gracefully to share-only relay so the 2-of-3 S3G\x01 key share still beams cleanly
+                // and pulls `/_s3nomi/manifest/{bucket}` post-recovery (`43.3`).
+                if json.len() > MAX_GUARDIAN_RELAY_ENVELOPE_BYTES && wire.manifest_b64.is_some() {
+                    let share_only = GuardianShareEnvelopeWireV1 {
+                        v: GUARDIAN_SHARE_ENVELOPE_VERSION_V1,
+                        m: GUARDIAN_SHARE_ENVELOPE_MODE_V1.to_string(),
+                        share_b64,
+                        manifest_b64: None,
+                    };
+                    json = Zeroizing::new(serde_json::to_vec(&share_only).map_err(|e| {
+                        S3nomiError::internal(format!(
+                            "Failed serializing share-only guardian envelope JSON: {e}"
+                        ))
+                    })?);
+                }
+                if json.len() > MAX_GUARDIAN_RELAY_ENVELOPE_BYTES {
+                    return Err(S3nomiError::object_too_large_for_buffer(format!(
+                        "Guardian share relay envelope ({} bytes) exceeds {MAX_GUARDIAN_RELAY_ENVELOPE_BYTES}-byte limit",
+                        json.len()
+                    )));
+                }
                 Ok(json)
             }
         }

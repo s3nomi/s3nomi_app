@@ -465,6 +465,60 @@ abstract final class AndroidSafBridge {
     }
   }
 
+  /// Streams a staged local file into an Android SAF `ACTION_CREATE_DOCUMENT` target URI,
+  /// scrubbing and deleting [localPath] in `finally` (`44.3`).
+  static Future<String?> saveLocalFileViaSafDocument({
+    required String localPath,
+    required String suggestedFileName,
+  }) async {
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+    try {
+      final picked = await createDocument(fileName: safeName);
+      if (picked == null) {
+        return null;
+      }
+      int? handleId;
+      try {
+        handleId = await channel.invokeMethod<int>(
+          'openDocumentWriteStream',
+          <String, Object?>{'uri': picked.uri},
+        );
+        if (handleId == null) {
+          throw StateError(
+            'Android document provider did not return a write handle',
+          );
+        }
+        final activeHandle = handleId;
+        await pumpLocalFileChunks(localPath, (chunk) async {
+          await channel.invokeMethod<int>(
+            'writeDocumentStreamChunk',
+            <String, Object?>{'handleId': activeHandle, 'bytes': chunk},
+          );
+        });
+        await channel.invokeMethod<bool>(
+          'closeDocumentWriteStream',
+          <String, Object?>{'handleId': activeHandle},
+        );
+        handleId = null;
+        return picked.displayName;
+      } catch (_) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortDocumentWriteStream',
+            <String, Object?>{
+              'handleId': handleId,
+              'uri': picked.uri,
+              'deleteDocument': true,
+            },
+          );
+        } catch (_) {}
+        rethrow;
+      }
+    } finally {
+      scrubAndDeleteLocalTempFileSync(localPath);
+    }
+  }
+
   /// Saves an in-memory archive (e.g. `.s3nomi-manifest.v3` or `.ndjson`) via Android SAF
   /// `ACTION_CREATE_DOCUMENT` and zero-fill scrubs [bytes] in `finally` (`34.4`).
   static Future<String?> saveBytesViaSafDocument({

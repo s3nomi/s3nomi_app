@@ -1502,21 +1502,6 @@ class AppLocalizationsHi extends AppLocalizations {
   String get credentialPersistenceSectionTitle => 'OS कीचेन और वॉल्ट लॉक';
 
   @override
-  String get rememberCredentialsTitle => 'OS कीचेन में S3 क्रेडेंशियल याद रखें';
-
-  @override
-  String get rememberCredentialsSubtitle =>
-      'सिस्टम कीचेन में एक्सेस कुंजी आईडी और गुप्त एक्सेस कुंजी सुरक्षित रखें';
-
-  @override
-  String get rememberVaultKeyTitle =>
-      'OS कीचेन में व्युत्पन्न वॉल्ट कुंजी याद रखें';
-
-  @override
-  String get rememberVaultKeySubtitle =>
-      'तेज़ अनलॉक के लिए टेनेंट-बद्ध 256-बिट कुंजी सहेजें (आपका सादा पासफ़्रेज़ कभी नहीं)';
-
-  @override
   String get webKeychainUnavailableNotice =>
       'गैर-संवेदनशील प्रोफ़ाइल और रूप-रंग सेटिंग्स स्थानीय रूप से सहेजी जाती हैं। गुप्त कुंजियाँ केवल मेमोरी में रहती हैं और कभी भी ब्राउज़र localStorage में नहीं लिखी जातीं।';
 
@@ -1919,10 +1904,6 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
-  String get keychainHydratingBannerLabel =>
-      'OS कीचेन से सहेजे गए क्रेडेंशियल पुनर्स्थापित किए जा रहे हैं…';
-
-  @override
   String get downloadRawCiphertextAction => 'कच्चा साइफ़रटेक्स्ट डाउनलोड करें';
 
   @override
@@ -2233,7 +2214,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get openShareUrlHint =>
-      'https://gateway.example/s/sh_...#... या s3nomi://share/sh_...#...';
+      'https://s3nomi.link/s/sh_...#... या s3nomi://share/sh_...#...';
 
   @override
   String get pasteShareUrlButton => 'पेस्ट करें';
@@ -2299,7 +2280,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'डिफ़ॉल्ट बंद: s3nomi.net सख़्त WebPKI + TLS 1.3 X25519MLKEM768 पोस्ट-क्वांटम ट्रांसपोर्ट लागू करता है। केवल अधिकृत कॉर्पोरेट TLS-निरीक्षण प्रॉक्सी के पीछे सक्षम करें।';
+      'डिफ़ॉल्ट बंद: s3nomi.net और s3nomi.link सख़्त WebPKI + TLS 1.3 X25519MLKEM768 पोस्ट-क्वांटम ट्रांसपोर्ट लागू करते हैं। केवल अधिकृत कॉर्पोरेट TLS-निरीक्षण प्रॉक्सी के पीछे सक्षम करें।';
 
   @override
   String get tlsInspectionActiveWarningBadge =>
@@ -2769,14 +2750,6 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
-  String get advancedManualEntryToggleTitle =>
-      'उन्नत: मैनुअल S3 और पासफ़्रेज़ प्रविष्टि';
-
-  @override
-  String get advancedManualEntryToggleSubtitle =>
-      'S3 एंडपॉइंट, Tenant ID, Access Key, और 64 MiB Argon2id मास्टर पासफ़्रेज़ मैनुअल रूप से कॉन्फ़िगर करें।';
-
-  @override
   String get objectPathEncryptionModeTitle =>
       'ऑब्जेक्ट पथ और फ़ाइल नाम गोपनीयता मोड';
 
@@ -2793,7 +2766,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get objectPathModeCleartextSubtitle =>
-      'S3 ऑब्जेक्ट कुंजियों को बाहरी AWS/rclone CLI द्वारा पठनीय रखता है। सादे फ़ाइल नामों में कभी PII या ePHI न रखें।';
+      'S3 ऑब्जेक्ट कुंजियों को बाहरी AWS/rclone CLI द्वारा पठनीय रखता है (path-style उपयोग करें: addressing_style = path, force_path_style = true, -o s3.bucket-lookup=path)। सादे फ़ाइल नामों में कभी PII या ePHI न रखें।';
 
   @override
   String get rotationAppliedResealPrompt =>

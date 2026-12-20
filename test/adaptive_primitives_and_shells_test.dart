@@ -1010,6 +1010,12 @@ void main() {
           );
           await tester.pumpAndSettleAsync();
 
+          final tabAdv = find.byKey(AppKeys.connectionTabAdvanced);
+          if (tabAdv.evaluate().isNotEmpty) {
+            await tester.ensureVisible(tabAdv);
+            await tester.tap(tabAdv);
+            await tester.pumpAndSettleAsync();
+          }
           final resetBtn = find.byKey(AppKeys.btnResetLocalDevSandbox);
           await tester.ensureVisible(resetBtn);
           await tester.tap(resetBtn);
@@ -1113,6 +1119,11 @@ void main() {
           }
 
           await tester.tap(find.byKey(AppKeys.openSettingsButton));
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(
+            find.byKey(AppKeys.settingsCategoryStorage),
+          );
+          await tester.tap(find.byKey(AppKeys.settingsCategoryStorage));
           await tester.pumpAndSettleAsync();
           expect(find.byKey(AppKeys.cardStorageQuota), findsOneWidget);
           // Double-tap closeSettingsButton during the 250ms exit slide transition:

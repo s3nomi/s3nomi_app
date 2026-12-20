@@ -628,7 +628,7 @@ fn test_strict_v3_bespoke_rejection_anti_truncation_and_raw_ciphertext_blake3_at
         false,
     )
     .unwrap_err();
-    assert_eq!(bad_etag_err.code, S3nomiErrorCode::OutOfBandP2pFailed);
+    assert_eq!(bad_etag_err.code, S3nomiErrorCode::AeadDecryptionFailed);
     assert!(!bespoke_strict_target.exists());
 
     // Verify zero orphaned `.s3nomi.part` files remain after failed downloads!
@@ -1482,7 +1482,7 @@ fn test_r3_timeout_retry_recovery_empty_etag_fallback_and_oversized_fixture_serv
             &mut raw_sink,
         )
         .unwrap_err();
-        assert_eq!(err.code, S3nomiErrorCode::OutOfBandP2pFailed);
+        assert_eq!(err.code, S3nomiErrorCode::AeadDecryptionFailed);
     }
 
     // 3. `s3nomi_fixture_{port}/server.log` > 4 MiB (`5 MiB`) containing invalid UTF-8 bytes

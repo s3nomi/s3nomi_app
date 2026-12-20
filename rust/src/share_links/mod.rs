@@ -24,24 +24,31 @@ pub use capsule::{
     encode_base64url_nopad, encode_capsule_fragment_token, generate_share_capsule_id_token,
     generate_share_capsule_key, sanitize_share_display_filename, seal_share_capsule_v1,
     unseal_share_capsule_from_fragment, unseal_share_capsule_v1, validate_capsule_share_id,
-    validate_sealed_share_capsule_envelope, ShareCapsuleV1, SharePayloadMode,
-    MAX_SHARE_DATAMAP_CHILD_DEPTH, MAX_SHARE_DISPLAY_FILENAME_BYTES, MAX_SHARE_ID_LEN,
-    SHARE_CAPSULE_AEAD_AAD_PREFIX, SHARE_CAPSULE_FRAGMENT_TOKEN_LEN, SHARE_CAPSULE_KEY_KDF_CONTEXT,
-    SHARE_CAPSULE_MAGIC_V1, SHARE_CAPSULE_MAX_WIRE_BYTES, SHARE_CAPSULE_MIN_WIRE_BYTES,
-    SHARE_CAPSULE_NONCE_LEN, SHARE_CAPSULE_OVERHEAD_BYTES, SHARE_CAPSULE_TAG_LEN,
+    validate_sealed_share_capsule_envelope, verify_child_datamap_digest_if_matching,
+    ShareCapsuleV1, SharePayloadMode, MAX_SHARE_DATAMAP_CHILD_DEPTH,
+    MAX_SHARE_DISPLAY_FILENAME_BYTES, MAX_SHARE_ID_LEN, SHARE_CAPSULE_AEAD_AAD_PREFIX,
+    SHARE_CAPSULE_FRAGMENT_TOKEN_LEN, SHARE_CAPSULE_KEY_KDF_CONTEXT, SHARE_CAPSULE_MAGIC_V1,
+    SHARE_CAPSULE_MAX_WIRE_BYTES, SHARE_CAPSULE_MIN_WIRE_BYTES, SHARE_CAPSULE_NONCE_LEN,
+    SHARE_CAPSULE_OVERHEAD_BYTES, SHARE_CAPSULE_TAG_LEN, SHARE_DATAMAP_CHILD_KDF_CONTEXT,
     SHARE_DATAMAP_ROOT_KDF_CONTEXT, SHARE_ID_KDF_CONTEXT, SHARE_ID_PREFIX, SHARE_ID_TOKEN_LEN,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use capsule::{compute_datamap_root_blake3, verify_unwrapped_root_datamap_digest};
+pub use capsule::{
+    compute_datamap_child_blake3, compute_datamap_root_blake3, verify_unwrapped_root_datamap_digest,
+};
 pub use mint::{
-    mint_share_capsule_from_header_probe, validate_standalone_share_eligibility,
-    MintedShareCapsule, ShareMintCoordinates,
+    derive_deterministic_share_slot, derive_raw_share_capability_root_from_secret,
+    derive_revoke_verifier_from_token, derive_share_capability_root_from_master_key,
+    mint_share_capsule_from_header_probe, mint_share_capsule_from_header_probe_with_id_token,
+    validate_standalone_share_eligibility, MintedShareCapsule, ShareCapabilitySlot,
+    ShareMintCoordinates, MAX_SHARE_SLOTS_PER_OBJECT, SHARE_CAPABILITY_ROOT_DOMAIN,
+    SHARE_RAW_CAPABILITY_ROOT_DOMAIN, SHARE_REVOKE_VERIFIER_DOMAIN,
 };
 pub use native_open::{
-    list_object_share_links_for_session, list_share_links_with_status,
-    mint_and_register_object_share_link, parse_share_link_url,
-    revoke_object_share_link_for_session, MintShareSessionResult, ParsedShareLinkUrl,
-    ShareLinkStatusItem,
+    cascade_revoke_object_share_links, list_object_share_links_for_session,
+    list_share_links_with_status, mint_and_register_object_share_link, parse_share_link_url,
+    revoke_object_share_link_for_session, DEFAULT_OFFICIAL_SHARE_ORIGIN, MintShareSessionResult,
+    ParsedShareLinkUrl, ShareLinkStatusItem,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

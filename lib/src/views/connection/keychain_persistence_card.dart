@@ -345,9 +345,7 @@ class KeychainPersistenceCard extends StatelessWidget {
                           context: context,
                           style: style,
                           useFluent: useFluent,
-                          buttonKey: const ValueKey(
-                            'btn_posture_jump_import_kit',
-                          ),
+                          buttonKey: AppKeys.btnPostureJumpImportKit,
                           label: l10n.onboardingOptionImportKitTitle,
                           materialIcon: Icons.vpn_key_outlined,
                           cupertinoIcon: cupertino.CupertinoIcons.doc_text,
@@ -359,9 +357,7 @@ class KeychainPersistenceCard extends StatelessWidget {
                           context: context,
                           style: style,
                           useFluent: useFluent,
-                          buttonKey: const ValueKey(
-                            'btn_posture_jump_recovery',
-                          ),
+                          buttonKey: AppKeys.btnPostureJumpRecovery,
                           label: l10n.connectionTabRecovery,
                           materialIcon: Icons.restore_outlined,
                           cupertinoIcon: cupertino.CupertinoIcons.shield,

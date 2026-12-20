@@ -10,6 +10,7 @@ import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/deep_link_bridge.dart';
 import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../explorer/explorer_dialogs.dart';
@@ -181,11 +182,36 @@ class _ConnectionViewState extends State<ConnectionView> {
                 _hasNonDefaultManualConfig(widget.session))
             ? ConnectionTab.advanced
             : ConnectionTab.signIn);
+    if (kIsWeb && _selectedTab == ConnectionTab.sharedLink) {
+      _selectedTab = ConnectionTab.signIn;
+    }
     _auth = ConnectionAuthController(
       session: widget.session,
       enableAutoPairingPollTimer: widget.enableAutoPairingPollTimer,
     );
     _auth.addListener(_onAuthChangedForErrorScroll);
+    DeepLinkBridge.instance.pendingUri.addListener(_onPendingDeepLink);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onPendingDeepLink());
+  }
+
+  String? _pendingShareDeepLink;
+  void _onPendingDeepLink() {
+    if (!mounted) return;
+    final uri = DeepLinkBridge.instance.pendingUri.value;
+    if (uri == null || uri.isEmpty) return;
+    final lower = uri.toLowerCase();
+    if (lower.startsWith('s3nomi://share/') && !kIsWeb) {
+      final consumed = DeepLinkBridge.instance.consumePendingUri();
+      if (consumed != null) {
+        setState(() {
+          _pendingShareDeepLink = consumed;
+          _selectedTab = ConnectionTab.sharedLink;
+        });
+      }
+    } else if (lower.startsWith('s3nomi://claim/')) {
+      // Clear handled/unsupported claim URIs so #fragment secrets are not retained on pendingUri.
+      DeepLinkBridge.instance.consumePendingUri();
+    }
   }
 
   void _onAuthChangedForErrorScroll() {
@@ -244,6 +270,7 @@ class _ConnectionViewState extends State<ConnectionView> {
 
   @override
   void dispose() {
+    DeepLinkBridge.instance.pendingUri.removeListener(_onPendingDeepLink);
     _auth.removeListener(_onAuthChangedForErrorScroll);
     _auth.dispose();
     _scrollController.dispose();
@@ -1265,12 +1292,13 @@ class _ConnectionViewState extends State<ConnectionView> {
         icon: Icons.restore_outlined,
         label: l10n.connectionTabRecovery,
       ),
-      (
-        tab: ConnectionTab.sharedLink,
-        key: AppKeys.connectionTabSharedLink,
-        icon: Icons.link_outlined,
-        label: l10n.connectionTabSharedLink,
-      ),
+      if (!kIsWeb)
+        (
+          tab: ConnectionTab.sharedLink,
+          key: AppKeys.connectionTabSharedLink,
+          icon: Icons.link_outlined,
+          label: l10n.connectionTabSharedLink,
+        ),
     ];
 
     return Wrap(
@@ -1527,7 +1555,7 @@ class _ConnectionViewState extends State<ConnectionView> {
             context: context,
             style: style,
             useFluent: useFluent,
-            cardKey: const ValueKey('card_advanced_gateway_credentials'),
+            cardKey: AppKeys.cardAdvancedGatewayCredentials,
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1651,7 +1679,7 @@ class _ConnectionViewState extends State<ConnectionView> {
             context: context,
             style: style,
             useFluent: useFluent,
-            cardKey: const ValueKey('card_advanced_vault_passphrase'),
+            cardKey: AppKeys.cardAdvancedVaultPassphrase,
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1992,7 +2020,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                     ),
                     const SizedBox(height: 16),
                     KeyedSubtree(
-                      key: ValueKey(_selectedTab),
+                      key: AppKeys.connectionTabContent(_selectedTab),
                       child: switch (_selectedTab) {
                         ConnectionTab.signIn => _buildSignInTab(
                           context: context,
@@ -2010,10 +2038,13 @@ class _ConnectionViewState extends State<ConnectionView> {
                           style: style,
                           useFluent: useFluent,
                         ),
-                        ConnectionTab.sharedLink => OpenSharedLinkCard(
-                          session: widget.session,
-                          isBusy: _auth.isBusy,
-                        ),
+                        ConnectionTab.sharedLink => kIsWeb
+                            ? const SizedBox.shrink()
+                            : OpenSharedLinkCard(
+                                session: widget.session,
+                                isBusy: _auth.isBusy,
+                                initialShareLink: _pendingShareDeepLink,
+                              ),
                       },
                     ),
                   ],

@@ -376,7 +376,7 @@ pub async fn resolve_root_datamap(
                     check_cancelled(cancel_flag)?;
                     let encrypted = res?;
                     let decrypted = map_index.decrypt_chunk(idx, &encrypted).map_err(|e| {
-                        S3nomiError::out_of_band_p2p_failed(format!(
+                        S3nomiError::aead_decryption_failed(format!(
                             "Failed to decrypt child DataMap chunk {idx}: {e}"
                         ))
                     })?;
@@ -396,7 +396,7 @@ pub async fn resolve_root_datamap(
             check_cancelled(cancel_flag)?;
             let encrypted = res?;
             let decrypted = map_index.decrypt_chunk(idx, &encrypted).map_err(|e| {
-                S3nomiError::out_of_band_p2p_failed(format!(
+                S3nomiError::aead_decryption_failed(format!(
                     "Failed to decrypt child DataMap chunk {idx}: {e}"
                 ))
             })?;
@@ -404,7 +404,7 @@ pub async fn resolve_root_datamap(
         }
 
         if (serialized.len() as u64) != map_bytes_len {
-            return Err(S3nomiError::out_of_band_p2p_failed(format!(
+            return Err(S3nomiError::aead_decryption_failed(format!(
                 "Truncated parent DataMap unwrap: expected {map_bytes_len} bytes, got {}",
                 serialized.len()
             )));
@@ -511,7 +511,7 @@ where
     let mut deliver_chunk = |chunk_idx: usize, encrypted: Bytes| -> Result<(), S3nomiError> {
         check_cancelled(cancel_flag)?;
         let decrypted = index.decrypt_chunk(chunk_idx, &encrypted).map_err(|e| {
-            S3nomiError::out_of_band_p2p_failed(format!(
+            S3nomiError::aead_decryption_failed(format!(
                 "Failed to decrypt Autonomi self_encryption chunk {chunk_idx}: {e}"
             ))
         })?;
@@ -532,7 +532,7 @@ where
         if to > decrypted.len() || from > to {
             let dec_len = decrypted.len();
             zeroize_owned_bytes(decrypted);
-            return Err(S3nomiError::out_of_band_p2p_failed(format!(
+            return Err(S3nomiError::aead_decryption_failed(format!(
                 "Decrypted chunk {chunk_idx} length {dec_len} shorter than expected slice [{from}..{to})"
             )));
         }

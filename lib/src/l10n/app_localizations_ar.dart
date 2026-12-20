@@ -1488,22 +1488,6 @@ class AppLocalizationsAr extends AppLocalizations {
       'سلسلة مفاتيح النظام وقفل الخزنة';
 
   @override
-  String get rememberCredentialsTitle =>
-      'حفظ بيانات اعتماد S3 في سلسلة مفاتيح النظام';
-
-  @override
-  String get rememberCredentialsSubtitle =>
-      'تخزين معرّف مفتاح الوصول والمفتاح السري في حافظة مفاتيح النظام';
-
-  @override
-  String get rememberVaultKeyTitle =>
-      'حفظ مفتاح الخزنة المشتق في سلسلة مفاتيح النظام';
-
-  @override
-  String get rememberVaultKeySubtitle =>
-      'تخزين مفتاح 256 بت المرتبط بالمستأجر (وليس عبارة المرور النصية أبداً) لفتح أسرع';
-
-  @override
   String get webKeychainUnavailableNotice =>
       'يتم حفظ إعدادات الملف الشخصي والمظهر غير الحساسة محلياً. تبقى الأسرار في الذاكرة فقط ولا تُكتب أبداً في تخزين المتصفح localStorage.';
 
@@ -1906,10 +1890,6 @@ class AppLocalizationsAr extends AppLocalizations {
   }
 
   @override
-  String get keychainHydratingBannerLabel =>
-      'جارٍ استعادة بيانات الاعتماد المحفوظة من سلسلة مفاتيح النظام…';
-
-  @override
   String get downloadRawCiphertextAction => 'تنزيل النص المشفّر الخام';
 
   @override
@@ -2218,7 +2198,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get openShareUrlHint =>
-      'https://gateway.example/s/sh_...#... أو s3nomi://share/sh_...#...';
+      'https://s3nomi.link/s/sh_...#... أو s3nomi://share/sh_...#...';
 
   @override
   String get pasteShareUrlButton => 'لصق';
@@ -2283,7 +2263,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'معطل افتراضياً: يفرض s3nomi.net نقل WebPKI + TLS 1.3 X25519MLKEM768 الصارم لما بعد الكم. فعّله فقط خلف وكيل فحص TLS مؤسسي مصرح به.';
+      'معطل افتراضياً: يفرض s3nomi.net وs3nomi.link نقل WebPKI + TLS 1.3 X25519MLKEM768 الصارم لما بعد الكم. فعّله فقط خلف وكيل فحص TLS مؤسسي مصرح به.';
 
   @override
   String get tlsInspectionActiveWarningBadge =>
@@ -2751,14 +2731,6 @@ class AppLocalizationsAr extends AppLocalizations {
   }
 
   @override
-  String get advancedManualEntryToggleTitle =>
-      'متقدم: الإدخال اليدوي لـ S3 وعبارة المرور';
-
-  @override
-  String get advancedManualEntryToggleSubtitle =>
-      'اضبط نقطة نهاية S3 ومعرّف المستأجر (Tenant ID) ومفتاح الوصول (Access Key) وعبارة المرور الرئيسية Argon2id بسعة 64 MiB يدويًا.';
-
-  @override
   String get objectPathEncryptionModeTitle =>
       'وضع خصوصية مسارات الكائنات وأسماء الملفات';
 
@@ -2776,7 +2748,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get objectPathModeCleartextSubtitle =>
-      'يبقي مفاتيح كائنات S3 قابلة للقراءة بواسطة أدوات AWS/rclone الخارجية. لا تضع أبدًا بيانات PII أو ePHI في أسماء الملفات النصية الواضحة.';
+      'يبقي مفاتيح كائنات S3 قابلة للقراءة بواسطة أدوات AWS/rclone الخارجية (استخدم نمط المسار: addressing_style = path، force_path_style = true، -o s3.bucket-lookup=path). لا تضع أبدًا بيانات PII أو ePHI في أسماء الملفات النصية الواضحة.';
 
   @override
   String get rotationAppliedResealPrompt =>
