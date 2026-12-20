@@ -2702,11 +2702,11 @@ mod tests {
           "base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 
       const expectedShareCsp =
-          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+          "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; "
           "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
           "font-src 'self' data:; connect-src 'self' https: wss:; "
-          "worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; "
-          "base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
+          "worker-src 'self' blob:; base-uri 'none'; form-action 'none'; "
+          "frame-ancestors 'none'";
 
       expect(expectedStrictCsp, isNot(contains("'unsafe-eval'")));
       expect(

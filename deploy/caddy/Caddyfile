@@ -36,24 +36,32 @@ app.s3nomi.example.com {
 }
 
 www.s3nomi.link {
+	tls {
+		protocols tls1.3
+		curves x25519mlkem768 x25519
+	}
 	redir https://s3nomi.link{uri} 308
 }
 
 s3nomi.link {
+	tls {
+		protocols tls1.3
+		curves x25519mlkem768 x25519
+	}
 	root * /var/www/s3nomi_app/build/web
-	encode zstd gzip
 
+	# Intentionally omit Cross-Origin-Embedder-Policy / COOP on s3nomi.link for mobile WebView and WebRTC ICE/STUN compatibility.
 	header {
-		Cross-Origin-Opener-Policy "same-origin"
-		Cross-Origin-Embedder-Policy "require-corp"
-		Cross-Origin-Resource-Policy "same-origin"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 	}
+
+	@share_root path /
+	redir @share_root https://s3nomi.net 308
 
 	@share_entrypoints path /share.html /share.js /s/* /pkg-oob/s3nomi_oob_wasm.js /pkg-oob/s3nomi_oob_wasm_bg.wasm
 	header @share_entrypoints Cache-Control "no-cache, must-revalidate"
@@ -61,6 +69,8 @@ s3nomi.link {
 	@share_drop path /s/*
 	handle @share_drop {
 		rewrite * /share.html
+		header X-Robots-Tag "noindex, nofollow, noarchive"
+		encode zstd gzip
 		file_server
 	}
 
@@ -88,6 +98,7 @@ s3nomi.link {
 
 	@share_static path /share.html /share.js /favicon.png /icons/* /pkg-oob/*
 	handle @share_static {
+		encode zstd gzip
 		file_server
 	}
 
