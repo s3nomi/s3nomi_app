@@ -593,6 +593,7 @@ fn export_remote_bucket_manifest_to_writer_with_key_ref<W: Write>(
     if matches!(
         first_outcome,
         RemoteManifestStreamOutcome::UnsupportedNdjsonOnFirstPage(_)
+            | RemoteManifestStreamOutcome::NdjsonTooLargeOnFirstPage
     ) {
         let _ = http_client.stream_bucket_manifest_pages_for_export(
             clean_bucket,
@@ -619,7 +620,8 @@ fn export_remote_bucket_manifest_to_writer_with_key_ref<W: Write>(
 /// Streams a remote bucket's committed coordinate manifest (`GET /_s3nomi/manifest/{bucket}?format=ndjson`)
 /// page-by-page (`O(1 page)` bounded zeroized staging) into `writer` (`34.1`). Falls back to
 /// paginated JSON (`format_ndjson = false`) strictly when Page 0 rejects `?format=ndjson` with
-/// HTTP `400` or `501` before any bytes are written.
+/// HTTP `400`/`501` (`UnsupportedNdjsonOnFirstPage`) or exceeds the bounded buffer
+/// (`NdjsonTooLargeOnFirstPage` / `ObjectTooLargeForBuffer`) before any bytes are written.
 pub fn export_remote_bucket_manifest_to_writer<W: Write>(
     http_client: &S3HttpClient,
     bucket: &str,

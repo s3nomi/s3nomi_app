@@ -78,7 +78,7 @@ impl DaemonEnvConfig {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = names;
-            return Self::hermetic(PathBuf::new());
+            Self::hermetic(PathBuf::new())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -241,7 +241,7 @@ pub fn find_s3nomi_binary_with_env(name: &str, env: &DaemonEnvConfig) -> Option<
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (name, env);
-        return None;
+        None
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -279,7 +279,7 @@ pub fn are_local_s3nomi_dev_binaries_available_with_env(env: &DaemonEnvConfig) -
     #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
     {
         let _ = env;
-        return false;
+        false
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     {
@@ -301,7 +301,7 @@ pub fn is_local_s3nomi_running_with_env(port: u16, env: &DaemonEnvConfig) -> boo
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (port, env);
-        return false;
+        false
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

@@ -3451,3 +3451,180 @@ fn test_session_privacy_proxy_read_defaults_false_and_does_not_contend_on_inner_
     assert!(!crate::s3_utils::privacy_proxy_read_global());
     drop(inner_guard);
 }
+
+#[test]
+fn evicted_bucket_resynced_empty_clears_stale_summary_and_tracks_listed_state_across_switches() {
+    let mut catalog = BucketCatalogStore::new("b-0".to_string());
+    let mut quota = QuotaTracker::new();
+
+    // Seed and authoritatively list `b-0`.
+    catalog.upsert_objects(
+        "b-0",
+        vec![ObjectMetadata {
+            key: "old.bin".to_string(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 1_000,
+            data_map: "autonomi://dm-old".to_string(),
+            batch_offset: 0,
+            file_length: 512,
+            is_standalone: false,
+            s3n_bind: None,
+        }],
+        &mut quota,
+    );
+    catalog.begin_page_sync();
+    catalog.merge_gateway_page(
+        vec![ObjectMetadata {
+            key: "old.bin".to_string(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 1_000,
+            data_map: "autonomi://dm-old".to_string(),
+            batch_offset: 0,
+            file_length: 512,
+            is_standalone: false,
+            s3n_bind: None,
+        }],
+        &mut quota,
+    );
+    catalog.finish_page_sync(true, false, &mut quota);
+    assert!(catalog.is_bucket_listed("b-0"));
+
+    // Evict `b-0` from `bucket_objects` into `evicted_bucket_summaries`.
+    for i in 1..=(MAX_CACHED_INACTIVE_BUCKETS + 2) {
+        let name = format!("b-{i}");
+        catalog.register_and_activate_bucket(&name);
+        catalog.upsert_objects(
+            &name,
+            vec![ObjectMetadata {
+                key: format!("f-{i}.bin"),
+                size_bytes: 64,
+                last_modified_epoch_ms: 1_000,
+                data_map: format!("autonomi://dm-{i}"),
+                batch_offset: 0,
+                file_length: 64,
+                is_standalone: false,
+                s3n_bind: None,
+            }],
+            &mut quota,
+        );
+    }
+    assert!(catalog.has_evicted_summary("b-0"));
+    assert!(!catalog.is_bucket_listed("b-0"));
+
+    // Switching to evicted `b-0` and switching away without re-syncing keeps it unlisted.
+    catalog.register_and_activate_bucket("b-0");
+    assert_eq!(catalog.active_objects_len(), 0);
+    catalog.register_and_activate_bucket("b-other");
+    assert!(!catalog.is_bucket_listed("b-0"));
+
+    // Authoritative empty uncapped re-sync clears stale evicted summary and keeps `is_bucket_listed`
+    // true across bucket switches.
+    catalog.register_and_activate_bucket("b-0");
+    catalog.begin_page_sync();
+    catalog.finish_page_sync(true, false, &mut quota);
+    assert!(!catalog.has_evicted_summary("b-0"));
+    assert!(catalog.is_bucket_listed("b-0"));
+    assert_eq!(catalog.active_objects_len(), 0);
+
+    catalog.register_and_activate_bucket("b-other");
+    assert!(catalog.is_bucket_listed("b-0"));
+}
+
+#[test]
+fn canary_init_uses_if_none_match_and_converges_on_matching_concurrent_canary() {
+    use crate::api::client::BucketVaultStatus;
+    use crate::crypto_v3::build_vault_canary_v3;
+    use crate::s3_client::S3HttpClient;
+    use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::start_permissive();
+    let bucket = "cas-canary-match";
+    let tenant = "tenant-cas";
+    let key = [0x42u8; 32];
+    srv.create_bucket(bucket);
+
+    // Put the racing device's valid canary in the store, while returning an empty listing
+    // first and 412 PreconditionFailed on the conditional PUT to simulate a concurrent create.
+    let racing_canary = build_vault_canary_v3(key, bucket, tenant).expect("build racing canary");
+    srv.put_object(
+        bucket,
+        VAULT_CANARY_OBJECT_KEY,
+        racing_canary.to_vec(),
+        "spooled",
+    );
+    let empty_list_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>{bucket}</Name><Prefix></Prefix><KeyCount>0</KeyCount><MaxKeys>16</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>"#
+    );
+    srv.enqueue_response(MockHttpResponse::status(200).with_xml(empty_list_xml));
+    srv.enqueue_response(MockHttpResponse::s3_error(
+        412,
+        "PreconditionFailed",
+        "At least one of the pre-conditions you specified did not hold",
+    ));
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK".to_string(), "SK".to_string());
+    let status = match probe_or_init_bucket_vault_remote(&client, bucket, tenant, key, true) {
+        Ok(s) => s,
+        Err(fail) => panic!("matching concurrent canary must converge: {:?}", fail.error),
+    };
+    assert_eq!(status, BucketVaultStatus::VerifiedExistingVault);
+
+    let reqs = srv.recorded_requests();
+    let put_req = reqs
+        .iter()
+        .find(|r| r.method == "PUT" && r.path == format!("/{bucket}/{VAULT_CANARY_OBJECT_KEY}"))
+        .expect("conditional canary PUT must be sent");
+    assert_eq!(put_req.header("if-none-match"), Some("*"));
+}
+
+#[test]
+fn canary_init_fails_closed_on_mismatched_concurrent_canary_after_precondition_failed() {
+    use crate::crypto_v3::build_vault_canary_v3;
+    use crate::s3_client::S3HttpClient;
+    use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::start_permissive();
+    let bucket = "cas-canary-mismatch";
+    let tenant = "tenant-cas";
+    let local_key = [0x11u8; 32];
+    let other_key = [0x99u8; 32];
+    srv.create_bucket(bucket);
+
+    let other_canary =
+        build_vault_canary_v3(other_key, bucket, tenant).expect("build other canary");
+    srv.put_object(
+        bucket,
+        VAULT_CANARY_OBJECT_KEY,
+        other_canary.to_vec(),
+        "spooled",
+    );
+    let empty_list_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>{bucket}</Name><Prefix></Prefix><KeyCount>0</KeyCount><MaxKeys>16</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>"#
+    );
+    srv.enqueue_response(MockHttpResponse::status(200).with_xml(empty_list_xml));
+    srv.enqueue_response(MockHttpResponse::s3_error(
+        412,
+        "PreconditionFailed",
+        "At least one of the pre-conditions you specified did not hold",
+    ));
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK".to_string(), "SK".to_string());
+    let fail = match probe_or_init_bucket_vault_remote(&client, bucket, tenant, local_key, true) {
+        Ok(status) => panic!(
+            "mismatched concurrent canary must fail closed, got {:?}",
+            status
+        ),
+        Err(f) => f,
+    };
+    assert_eq!(fail.error.code, S3nomiErrorCode::VaultPassphraseMismatch);
+    assert!(fail.invalidate_bucket_cache);
+
+    let reqs = srv.recorded_requests();
+    let put_req = reqs
+        .iter()
+        .find(|r| r.method == "PUT" && r.path == format!("/{bucket}/{VAULT_CANARY_OBJECT_KEY}"))
+        .expect("conditional canary PUT must be sent");
+    assert_eq!(put_req.header("if-none-match"), Some("*"));
+}

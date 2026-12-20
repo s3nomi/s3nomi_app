@@ -525,9 +525,9 @@ pub fn start_local_s3nomi_gateway_with_env(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (port, tenant, bucket, env);
-        return Err(S3nomiError::local_daemon(
+        Err(S3nomiError::local_daemon(
             "Local S3nomi server cannot be spawned from a web browser. Connect to a running S3nomi gateway endpoint instead.",
-        ));
+        ))
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {

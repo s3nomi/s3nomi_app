@@ -69,3 +69,11 @@ pub(super) fn encrypt_sample_v3_envelope(plaintext: &[u8]) -> Vec<u8> {
         .expect("encrypt_sample_v3_envelope");
     payload.into_bytes()
 }
+
+/// Derives the matching `x-amz-meta-s3n-bind` hex tag for a v3 envelope encrypted with
+/// [`SAMPLE_TEST_VAULT_KEY`].
+pub(super) fn sample_s3n_bind_hex(bucket: &str, key: &str, wire: &[u8]) -> String {
+    let mut hdr = [0u8; crate::crypto_v3::ENVELOPE_HEADER_LEN];
+    hdr.copy_from_slice(&wire[..crate::crypto_v3::ENVELOPE_HEADER_LEN]);
+    crate::crypto_v3::derive_object_path_bind_tag_hex(&SAMPLE_TEST_VAULT_KEY, bucket, key, &hdr)
+}

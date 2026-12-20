@@ -1886,6 +1886,14 @@ mod tests {
         let plain_a = b"Committed Autonomi P2P zero-egress payload alpha (4 KiB)!".repeat(80);
         let wire_a = seal_single_chunk_v3_slice(&plain_a, master_key).expect("seal_v3");
         let etag_a = blake3::hash(&wire_a).to_hex().to_string();
+        let mut hdr_a = [0u8; ENVELOPE_HEADER_LEN];
+        hdr_a.copy_from_slice(&wire_a[..ENVELOPE_HEADER_LEN]);
+        let bind_a = crate::crypto_v3::derive_object_path_bind_tag_hex(
+            &master_key,
+            bucket,
+            "docs/alpha.bin",
+            &hdr_a,
+        );
 
         let mesh = MockAutonomiMesh::default();
         let dm_uri_a = mesh.store_container(&wire_a);
@@ -1899,11 +1907,27 @@ mod tests {
             &dm_uri_a,
             0,
         );
+        server.with_store(|s| {
+            if let Some(obj) = s
+                .objects
+                .get_mut(&(bucket.to_string(), "docs/alpha.bin".to_string()))
+            {
+                obj.s3n_bind = Some(bind_a);
+            }
+        });
 
         let plain_spooled = b"Uncommitted spooled NVMe gateway fallback payload!".repeat(70);
         let wire_spooled =
             seal_single_chunk_v3_slice(&plain_spooled, master_key).expect("seal_spooled");
         let etag_spooled = blake3::hash(&wire_spooled).to_hex().to_string();
+        let mut hdr_s = [0u8; ENVELOPE_HEADER_LEN];
+        hdr_s.copy_from_slice(&wire_spooled[..ENVELOPE_HEADER_LEN]);
+        let bind_s = crate::crypto_v3::derive_object_path_bind_tag_hex(
+            &master_key,
+            bucket,
+            "docs/spooled.bin",
+            &hdr_s,
+        );
         seed_mock_object(
             &server,
             bucket,
@@ -1913,6 +1937,14 @@ mod tests {
             "spooled",
             0,
         );
+        server.with_store(|s| {
+            if let Some(obj) = s
+                .objects
+                .get_mut(&(bucket.to_string(), "docs/spooled.bin".to_string()))
+            {
+                obj.s3n_bind = Some(bind_s);
+            }
+        });
 
         let tmp = TempTestDir::new("routing");
         let _guard = TestOobFetcherGuard::install(Arc::new(mesh.clone()));
@@ -2143,6 +2175,32 @@ mod tests {
             let frame = enc.encrypt_chunk(chunk, is_final).expect("encrypt_chunk");
             wire.extend_from_slice(&frame);
         }
+
+        let mut hdr_v = [0u8; ENVELOPE_HEADER_LEN];
+        hdr_v.copy_from_slice(&wire[..ENVELOPE_HEADER_LEN]);
+        let bind_v = crate::crypto_v3::derive_object_path_bind_tag_hex(
+            &master_key,
+            "vault",
+            "video.bin",
+            &hdr_v,
+        );
+        seed_mock_object(
+            &server,
+            "vault",
+            "video.bin",
+            wire.clone(),
+            "e-vid",
+            "spooled",
+            0,
+        );
+        server.with_store(|s| {
+            if let Some(obj) = s
+                .objects
+                .get_mut(&("vault".to_string(), "video.bin".to_string()))
+            {
+                obj.s3n_bind = Some(bind_v);
+            }
+        });
 
         let proc = WebOobStreamProcessorCore::begin_for_session(
             &session,

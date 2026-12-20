@@ -1112,23 +1112,12 @@ pub fn probe_or_init_bucket_vault_remote(
                         });
                     }
                     if create_canary_if_empty {
-                        let canary_wire =
-                            build_vault_canary_v3(*key_guard, clean_bucket, effective_tenant)
-                                .map_err(|error| BucketVaultVerifyFailure {
-                                    error,
-                                    invalidate_bucket_cache: false,
-                                })?;
-                        let _ = http_client
-                            .put_object_advanced(
-                                clean_bucket,
-                                VAULT_CANARY_OBJECT_KEY,
-                                canary_wire,
-                                false,
-                            )
-                            .map_err(|error| BucketVaultVerifyFailure {
-                                error,
-                                invalidate_bucket_cache: false,
-                            })?;
+                        put_canary_if_none_match_or_verify_existing(
+                            http_client,
+                            clean_bucket,
+                            effective_tenant,
+                            *key_guard,
+                        )?;
                     }
                     return Ok(BucketVaultStatus::VerifiedExistingVault);
                 }
@@ -1144,23 +1133,85 @@ pub fn probe_or_init_bucket_vault_remote(
         }
     }
 
-    // 3. Bucket is empty / uninitialized: write `.s3nomi-vault-canary.v3` when requested.
+    // 3. Bucket is empty / uninitialized: conditionally write `.s3nomi-vault-canary.v3`
+    //    using `If-None-Match: *` so concurrent first-device initializations converge on the
+    //    same vault key or fail closed on mismatch.
     if create_canary_if_empty {
-        let canary_wire = build_vault_canary_v3(*key_guard, clean_bucket, effective_tenant)
-            .map_err(|error| BucketVaultVerifyFailure {
-                error,
-                invalidate_bucket_cache: false,
-            })?;
-        let _ = http_client
-            .put_object_advanced(clean_bucket, VAULT_CANARY_OBJECT_KEY, canary_wire, false)
-            .map_err(|error| BucketVaultVerifyFailure {
-                error,
-                invalidate_bucket_cache: false,
-            })?;
+        put_canary_if_none_match_or_verify_existing(
+            http_client,
+            clean_bucket,
+            effective_tenant,
+            *key_guard,
+        )?;
         return Ok(BucketVaultStatus::VerifiedExistingVault);
     }
 
     Ok(BucketVaultStatus::UninitializedEmptyVault)
+}
+
+fn put_canary_if_none_match_or_verify_existing(
+    http_client: &S3HttpClient,
+    clean_bucket: &str,
+    effective_tenant: &str,
+    mut derived_key: [u8; 32],
+) -> Result<(), BucketVaultVerifyFailure> {
+    let key_guard = Zeroizing::new(derived_key);
+    derived_key.zeroize();
+    let canary_wire =
+        build_vault_canary_v3(*key_guard, clean_bucket, effective_tenant).map_err(|error| {
+            BucketVaultVerifyFailure {
+                error,
+                invalidate_bucket_cache: false,
+            }
+        })?;
+    match http_client
+        .put_object_with_precondition(
+            clean_bucket,
+            VAULT_CANARY_OBJECT_KEY,
+            canary_wire,
+            false,
+            false,
+            None,
+            None,
+            true,
+        )
+        .map_err(|error| BucketVaultVerifyFailure {
+            error,
+            invalidate_bucket_cache: false,
+        })? {
+        Some(_) => Ok(()),
+        None => {
+            let existing = http_client
+                .get_object_optional(clean_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
+                .map_err(|error| BucketVaultVerifyFailure {
+                    error,
+                    invalidate_bucket_cache: false,
+                })?
+                .ok_or_else(|| BucketVaultVerifyFailure {
+                    error: S3nomiError::internal(format!(
+                        "Conditional {VAULT_CANARY_OBJECT_KEY} create returned 412 PreconditionFailed but sentinel could not be read back"
+                    )),
+                    invalidate_bucket_cache: true,
+                })?;
+            if existing.is_empty() {
+                return Err(BucketVaultVerifyFailure {
+                    error: S3nomiError::vault_passphrase_mismatch(format!(
+                        "Bucket '{clean_bucket}' has an empty {VAULT_CANARY_OBJECT_KEY} sentinel after concurrent create"
+                    )),
+                    invalidate_bucket_cache: true,
+                });
+            }
+            if let Err(error) =
+                verify_vault_canary_v3(&existing, *key_guard, clean_bucket, effective_tenant)
+            {
+                return Err(BucketVaultVerifyFailure {
+                    error,
+                    invalidate_bucket_cache: true,
+                });
+            }
+            Ok(())
+        }
+    }
 }
 
 pub fn evaluate_passphrase_strength_info(passphrase: &str) -> PassphraseStrengthInfo {

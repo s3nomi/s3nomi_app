@@ -441,6 +441,12 @@ fn test_verify_and_connect_auth_lazy_bucket_and_restricted_metrics() {
                 "NoSuchBucket",
                 "The specified bucket does not exist",
             ))
+        } else if req.method == "GET" && req.path.ends_with("/.s3nomi-vault-epoch.v3") {
+            HookAction::Respond(MockHttpResponse::s3_error(
+                404,
+                "NoSuchKey",
+                "The specified key does not exist",
+            ))
         } else {
             HookAction::Respond(MockHttpResponse::status(200).with_xml(
                 "<ListBucketResult><Name>alpha-vault</Name><KeyCount>0</KeyCount><MaxKeys>1</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>",

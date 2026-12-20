@@ -426,8 +426,24 @@ fn test_single_transfer_validates_target_before_kdf_rewinds_grown_file_and_commi
     let plaintext = b"verified-downloads-payload-v3".to_vec();
     let sealed = seal_raw_object_bytes(zeroize::Zeroizing::new(plaintext.clone()), TEST_KEY)
         .expect("seal_raw_object_bytes");
+    let mut hdr = [0u8; crate::crypto_v3::ENVELOPE_HEADER_LEN];
+    hdr.copy_from_slice(&sealed[..crate::crypto_v3::ENVELOPE_HEADER_LEN]);
+    let bind_hex = crate::crypto_v3::derive_object_path_bind_tag_hex(
+        &TEST_KEY,
+        "b1",
+        "nested/report.txt",
+        &hdr,
+    );
     srv.inner
         .put_object("b1", "nested/report.txt", sealed.to_vec(), "spooled");
+    srv.inner.with_store(|st| {
+        if let Some(obj) = st
+            .objects
+            .get_mut(&("b1".to_string(), "nested/report.txt".to_string()))
+        {
+            obj.s3n_bind = Some(bind_hex);
+        }
+    });
 
     let dl_dir = sandbox.join("downloads");
     std::fs::create_dir_all(&dl_dir).unwrap();
@@ -2691,13 +2707,14 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             .expect_err("stripped s3n_bind in epoch >= 1 bucket must fail closed");
         assert_eq!(stripped_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
 
-        // 7. Pre-epoch legacy bucket (`vault_epoch == 0`) permits `s3n_bind == None`.
+        // 7. Greenfield strict `s3n_bind`: even when `local_clock == 0`, stripped
+        //    `x-amz-meta-s3n-bind` (`None`) fails closed with `ServerObjectSwapDetected`.
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, legacy_bucket);
         assert_eq!(
             persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, legacy_bucket),
             0
         );
-        let legacy_plain = b"legacy pre-epoch payload";
+        let legacy_plain = b"device-b strict s3n-bind payload";
         let legacy_wire = seal_raw_object_bytes(Zeroizing::new(legacy_plain.to_vec()), TEST_KEY)
             .expect("seal legacy payload");
         srv.with_store(|st| {
@@ -2720,13 +2737,16 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             }],
             &mut QuotaTracker::new(),
         );
-        let legacy_dl = session
+        let epoch0_stripped_err = session
             .download_object_to_payload_in_bucket(
                 "legacy.bin".to_string(),
                 Some(legacy_bucket.to_string()),
             )
-            .expect("pre-epoch object without s3n_bind must remain readable");
-        assert_eq!(legacy_dl.into_bytes(), legacy_plain);
+            .expect_err("stripped s3n_bind at local_clock == 0 must fail closed");
+        assert_eq!(
+            epoch0_stripped_err.code,
+            S3nomiErrorCode::ServerObjectSwapDetected
+        );
 
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, legacy_bucket);
@@ -3671,6 +3691,733 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             saw_unquoted_wildcard,
             "expected unquoted If-Match: * on epoch CAS PUT when GET lacked ETag"
         );
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn device_b_at_local_clock_zero_rejects_stripped_bind_get_and_copy_object() {
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-devb-bind";
+        let bucket = "b-devb-bind";
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+        assert_eq!(
+            persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+            0
+        );
+
+        let payload = b"sensitive v3 ciphertext without s3n-bind";
+        let wire = seal_raw_object_bytes(Zeroizing::new(payload.to_vec()), TEST_KEY)
+            .expect("seal payload");
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+            st.objects.insert(
+                (bucket.to_string(), "victim.bin".to_string()),
+                StoredMockObject::new("victim.bin", wire.to_vec(), "spooled"),
+            );
+        });
+
+        let device_b = make_session(&srv.endpoint(), tenant, bucket, "DevBPass!2026");
+        device_b.write_inner().catalog.upsert_objects(
+            bucket,
+            vec![ObjectMetadata {
+                key: "victim.bin".to_string(),
+                size_bytes: wire.len() as u64,
+                last_modified_epoch_ms: 0,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: wire.len() as u64,
+                is_standalone: false,
+                s3n_bind: None,
+            }],
+            &mut QuotaTracker::new(),
+        );
+
+        // 1. GetObject fails closed on stripped s3n-bind even when local_clock == 0.
+        let get_err = device_b
+            .download_object_to_payload("victim.bin".to_string())
+            .expect_err("Device B (local_clock == 0) must reject stripped-bind GetObject");
+        assert_eq!(get_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+
+        // 2. CopyObject fails closed on stripped s3n-bind source even when local_clock == 0.
+        let client = S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into());
+        let copy_err = client
+            .copy_object(bucket, "victim.bin", bucket, "laundered.bin", TEST_KEY)
+            .expect_err("Device B (local_clock == 0) must reject stripped-bind CopyObject");
+        assert_eq!(copy_err.code, S3nomiErrorCode::ServerObjectSwapDetected);
+        assert!(
+            srv.with_store(|st| !st
+                .objects
+                .contains_key(&(bucket.to_string(), "laundered.bin".to_string()))),
+            "CopyObject must never materialize a destination for a stripped-bind source"
+        );
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn device_b_at_local_clock_zero_verifies_existing_vault_epoch_and_rejects_tamper_or_strip() {
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-devb-epoch";
+        let bucket = "b-devb-epoch";
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+        set_vault_epoch_client_instance_id_for_tests(Some("dev-b-ephemeral"));
+
+        let dev_a_doc = VaultEpochDocumentV1 {
+            v: 1,
+            bucket: bucket.to_string(),
+            clocks: BTreeMap::from([("dev-a-owner".to_string(), 7u64)]),
+            lru: vec!["dev-a-owner".to_string()],
+        };
+        let dev_a_wire = build_vault_epoch_v3(TEST_KEY, &dev_a_doc).expect("build epoch v3");
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+            st.objects.insert(
+                (bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()),
+                StoredMockObject::new(VAULT_EPOCH_OBJECT_KEY, dev_a_wire.to_vec(), "spooled"),
+            );
+        });
+
+        let device_b = make_session(&srv.endpoint(), tenant, bucket, "DevBPass!2026");
+
+        // 1. Valid existing .s3nomi-vault-epoch.v3 verifies and hydrates Device B's remote floor.
+        assert_eq!(
+            persisted_bucket_vault_epoch_clock(&srv.endpoint(), tenant, bucket),
+            0
+        );
+        crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
+            &device_b, bucket,
+        )
+        .expect("Device B at local_clock == 0 must verify existing valid vault epoch");
+
+        // 2. Subsequent rollback of Device A's clock fails closed on Device B.
+        let rolled_back_doc = VaultEpochDocumentV1 {
+            v: 1,
+            bucket: bucket.to_string(),
+            clocks: BTreeMap::from([("dev-a-owner".to_string(), 6u64)]),
+            lru: vec!["dev-a-owner".to_string()],
+        };
+        let rolled_back_wire =
+            build_vault_epoch_v3(TEST_KEY, &rolled_back_doc).expect("build rolled-back epoch");
+        srv.with_store(|st| {
+            st.objects.insert(
+                (bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()),
+                StoredMockObject::new(VAULT_EPOCH_OBJECT_KEY, rolled_back_wire.to_vec(), "spooled"),
+            );
+        });
+        let rollback_err =
+            crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
+                &device_b, bucket,
+            )
+            .expect_err("rolling back another device's observed epoch floor must fail closed");
+        assert_eq!(rollback_err.code, S3nomiErrorCode::ServerRollbackDetected);
+
+        // 2b. Subsequent rollback of Device A's clock also fails closed on advance_bucket_vault_epoch_once.
+        let adv_rollback_err =
+            crate::transfer_engine::vault_epoch::advance_bucket_vault_epoch_once(
+                &S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into()),
+                tenant,
+                bucket,
+                TEST_KEY,
+            )
+            .expect_err("advance_bucket_vault_epoch_once must reject rolled-back remote floor");
+        assert_eq!(
+            adv_rollback_err.code,
+            S3nomiErrorCode::ServerRollbackDetected
+        );
+
+        // 3. Subsequent stripping (404) of .s3nomi-vault-epoch.v3 fails closed on Device B (both verify and advance).
+        srv.with_store(|st| {
+            st.objects
+                .remove(&(bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()));
+        });
+        let strip_err =
+            crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
+                &device_b, bucket,
+            )
+            .expect_err("stripping previously observed vault epoch must fail closed");
+        assert_eq!(strip_err.code, S3nomiErrorCode::ServerRollbackDetected);
+        let adv_strip_err = crate::transfer_engine::vault_epoch::advance_bucket_vault_epoch_once(
+            &S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into()),
+            tenant,
+            bucket,
+            TEST_KEY,
+        )
+        .expect_err(
+            "advance_bucket_vault_epoch_once must reject stripped previously observed vault epoch",
+        );
+        assert_eq!(adv_strip_err.code, S3nomiErrorCode::ServerRollbackDetected);
+
+        // 4. Fresh Device B connecting to a tampered .s3nomi-vault-epoch.v3 rejects immediately.
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+        let mut tampered_wire = dev_a_wire.to_vec();
+        let last = tampered_wire.len() - 1;
+        tampered_wire[last] ^= 0x5A;
+        srv.with_store(|st| {
+            st.objects.insert(
+                (bucket.to_string(), VAULT_EPOCH_OBJECT_KEY.to_string()),
+                StoredMockObject::new(VAULT_EPOCH_OBJECT_KEY, tampered_wire, "spooled"),
+            );
+        });
+        let tamper_err =
+            crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
+                &device_b, bucket,
+            )
+            .expect_err("tampered .s3nomi-vault-epoch.v3 must fail closed at local_clock == 0");
+        assert_eq!(tamper_err.code, S3nomiErrorCode::ServerRollbackDetected);
+
+        set_vault_epoch_client_instance_id_for_tests(None);
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn streaming_upload_overwrite_revokes_etag_bound_public_share_link() {
+        use crate::share_links::{
+            derive_deterministic_share_slot, derive_share_capability_root_from_master_key,
+            seal_share_capsule_v1, ShareCapsuleV1, SharePayloadMode,
+        };
+        use crate::transfer_engine::streaming_upload::{
+            session_begin_streaming_upload_with_options, session_upload_streaming_chunk,
+        };
+
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-stream-revoke";
+        let bucket = "b-stream-revoke";
+        let key = "shared/report.bin";
+        let session = make_session(&srv.endpoint(), tenant, bucket, "StreamRevoke!2026");
+        let client = S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into());
+
+        // 1. Upload initial standalone object and read its ETag from the mock store.
+        let initial_plain = b"initial standalone payload v1".to_vec();
+        let initial_meta = session
+            .upload_object_with_options(
+                key.to_string(),
+                initial_plain,
+                true,
+                true,
+                Some(bucket.to_string()),
+            )
+            .expect("upload initial standalone object");
+        assert!(initial_meta.is_standalone);
+        let initial_etag = srv
+            .with_store(|st| {
+                st.objects
+                    .get(&(bucket.to_string(), key.to_string()))
+                    .map(|o| crate::s3_utils::normalize_etag(&o.etag))
+            })
+            .expect("initial object must exist on server");
+        assert!(!initial_etag.is_empty());
+
+        // 2. Mint an ETag-bound share link for the initial object version.
+        let cap_root = derive_share_capability_root_from_master_key(&TEST_KEY);
+        let slot =
+            derive_deterministic_share_slot(&cap_root, bucket, key, &initial_etag, 0).unwrap();
+        let capsule_key = [0x51u8; 32];
+        let dm_root =
+            crate::share_links::compute_datamap_root_blake3_for_uri("autonomi://dm-initial", 64)
+                .unwrap();
+        let capsule_val = ShareCapsuleV1 {
+            data_map: "autonomi://dm-initial".to_string(),
+            file_length: 64,
+            expires_at_unix_ms: None,
+            datamap_root_blake3: dm_root,
+            display_filename: Some("report.bin".to_string()),
+            payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x61u8; 32], 16),
+        };
+        let sealed = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot.share_id).unwrap();
+        let created = client
+            .create_share_capsule(&crate::s3_client::CreateShareCapsuleRequest {
+                capsule_id_token: *slot.capsule_id_token,
+                revoke_verifier: slot.revoke_verifier,
+                sealed_capsule: sealed,
+                ttl_secs: 3600,
+                max_opens: None,
+            })
+            .expect("create ETag-bound share capsule");
+        assert!(client.fetch_public_share_capsule(&created.share_id).is_ok());
+
+        // 3. Overwrite via streaming upload from a fresh cold session (oob_state empty).
+        let fresh_session = make_session(&srv.endpoint(), tenant, bucket, "StreamRevoke!2026");
+        let replacement_plain = b"replacement standalone payload v2".to_vec();
+        let core = session_begin_streaming_upload_with_options(
+            &fresh_session,
+            key,
+            replacement_plain.len() as u64,
+            true,
+            true,
+            Some(bucket.to_string()),
+        )
+        .expect("begin streaming overwrite");
+        let done = session_upload_streaming_chunk(&fresh_session, &core, replacement_plain, true)
+            .expect("complete streaming overwrite");
+        assert!(done.is_some());
+
+        // 4. The original ETag-bound share link must now be revoked.
+        let fetch_err = client
+            .fetch_public_share_capsule(&created.share_id)
+            .expect_err("streaming overwrite must revoke ETag-bound share link");
+        assert_eq!(fetch_err.code, S3nomiErrorCode::ShareLinkExpiredOrRevoked);
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn post_restart_cold_session_delete_probes_etag_and_revokes_public_share_link() {
+        use crate::share_links::{
+            derive_deterministic_share_slot, derive_share_capability_root_from_master_key,
+            seal_share_capsule_v1, ShareCapsuleV1, SharePayloadMode,
+        };
+        use crate::transfer_engine::folder_ops::session_delete_remote_objects;
+
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-del-revoke";
+        let bucket = "b-del-revoke";
+        let key = "shared/to_delete.bin";
+        let session = make_session(&srv.endpoint(), tenant, bucket, "DeleteRevoke!2026");
+        let client = S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into());
+
+        // 1. Upload initial standalone object and capture its server ETag.
+        let meta = session
+            .upload_object_with_options(
+                key.to_string(),
+                b"delete-me-payload".to_vec(),
+                true,
+                true,
+                Some(bucket.to_string()),
+            )
+            .expect("upload standalone object");
+        assert!(meta.is_standalone);
+        let object_etag = srv
+            .with_store(|st| {
+                st.objects
+                    .get(&(bucket.to_string(), key.to_string()))
+                    .map(|o| crate::s3_utils::normalize_etag(&o.etag))
+            })
+            .expect("uploaded object must exist on server");
+        assert!(!object_etag.is_empty());
+
+        // 2. Mint an ETag-bound share link.
+        let cap_root = derive_share_capability_root_from_master_key(&TEST_KEY);
+        let slot =
+            derive_deterministic_share_slot(&cap_root, bucket, key, &object_etag, 0).unwrap();
+        let capsule_key = [0x52u8; 32];
+        let dm_root =
+            crate::share_links::compute_datamap_root_blake3_for_uri("autonomi://dm-delete", 64)
+                .unwrap();
+        let capsule_val = ShareCapsuleV1 {
+            data_map: "autonomi://dm-delete".to_string(),
+            file_length: 64,
+            expires_at_unix_ms: None,
+            datamap_root_blake3: dm_root,
+            display_filename: Some("to_delete.bin".to_string()),
+            payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x62u8; 32], 16),
+        };
+        let sealed = seal_share_capsule_v1(&capsule_val, &capsule_key, &slot.share_id).unwrap();
+        let created = client
+            .create_share_capsule(&crate::s3_client::CreateShareCapsuleRequest {
+                capsule_id_token: *slot.capsule_id_token,
+                revoke_verifier: slot.revoke_verifier,
+                sealed_capsule: sealed,
+                ttl_secs: 3600,
+                max_opens: None,
+            })
+            .expect("create ETag-bound share capsule");
+        assert!(client.fetch_public_share_capsule(&created.share_id).is_ok());
+
+        // 3. Simulate app restart: brand-new session with cold `oob_state` and catalog entry lacking hydrated ETag.
+        let restarted = make_session(&srv.endpoint(), tenant, bucket, "DeleteRevoke!2026");
+        restarted.write_inner().catalog.upsert_objects(
+            bucket,
+            vec![meta],
+            &mut QuotaTracker::new(),
+        );
+        assert!(restarted
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag(bucket, key)
+            .is_none());
+
+        session_delete_remote_objects(&restarted, &[key.to_string()], Some(bucket.to_string()))
+            .expect("delete remote object from cold post-restart session");
+
+        // 4. Remote object is deleted AND its ETag-bound share link is revoked.
+        assert!(srv.with_store(|st| !st
+            .objects
+            .contains_key(&(bucket.to_string(), key.to_string()))));
+        let fetch_err = client
+            .fetch_public_share_capsule(&created.share_id)
+            .expect_err("cold post-restart delete must probe ETag and revoke share link");
+        assert_eq!(fetch_err.code, S3nomiErrorCode::ShareLinkExpiredOrRevoked);
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn uploading_brand_new_key_into_listed_bucket_skips_pre_upload_head_probe() {
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-listed-no-head";
+        let bucket = "b-listed-no-head";
+        let session = make_session(&srv.endpoint(), tenant, bucket, "ListedNoHead!2026");
+
+        // Complete an uncapped full-bucket listing on the empty bucket.
+        {
+            let mut inner = session.write_inner();
+            let mut q = QuotaTracker::new();
+            inner.catalog.begin_page_sync();
+            inner.catalog.finish_page_sync(true, false, &mut q);
+            assert!(inner.catalog.is_bucket_listed(bucket));
+        }
+        let _ = srv.take_requests();
+
+        // Uploading a brand-new key into an already-listed bucket must perform 0 HEAD probes.
+        session
+            .upload_object("new_file.bin".to_string(), b"brand-new payload".to_vec())
+            .expect("upload brand-new key into listed bucket");
+        let head_reqs: Vec<_> = srv
+            .recorded_requests()
+            .into_iter()
+            .filter(|r| r.method == "HEAD")
+            .collect();
+        assert!(
+            head_reqs.is_empty(),
+            "expected 0 pre-upload HEAD probes on already-listed bucket, got {head_reqs:?}"
+        );
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn datamap_manifest_poll_never_reinjects_stale_pre_overwrite_coordinates_or_etag() {
+        use crate::transfer_engine::datamap_sync::session_fetch_pending_datamaps;
+
+        let srv = TestS3Server::start_permissive();
+        let tenant = "tenant-manifest-stale";
+        let bucket = "b-manifest-stale";
+        let key = "doc.bin";
+        let session = make_session(&srv.endpoint(), tenant, bucket, "ManifestStale!2026");
+
+        // Seed committed v1 object, then overwrite with same-size fast-mode "spooled" upload.
+        {
+            let mut inner = session.write_inner();
+            let mut q = QuotaTracker::new();
+            inner.catalog.upsert_objects(
+                bucket,
+                vec![ObjectMetadata {
+                    key: key.to_string(),
+                    size_bytes: 128,
+                    last_modified_epoch_ms: 1_000,
+                    data_map: "autonomi://dm-v1".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    is_standalone: true,
+                    s3n_bind: None,
+                }],
+                &mut q,
+            );
+            inner.oob_state.record_hydrated_coordinates(
+                bucket,
+                crate::s3_client::ResolvedObjectCoordinates {
+                    key: key.to_string(),
+                    size_bytes: 128,
+                    etag: "etag-v1".to_string(),
+                    data_map: "autonomi://dm-v1".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    is_standalone: true,
+                    s3n_bind: None,
+                },
+            );
+            inner.upsert_objects(
+                bucket,
+                vec![ObjectMetadata {
+                    key: key.to_string(),
+                    size_bytes: 128,
+                    last_modified_epoch_ms: 2_000,
+                    data_map: "spooled".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    is_standalone: true,
+                    s3n_bind: None,
+                }],
+            );
+            assert!(inner
+                .oob_state
+                .lookup_hydrated_coordinates(bucket, key)
+                .is_none());
+            assert!(inner.oob_state.lookup_hydrated_etag(bucket, key).is_none());
+        }
+
+        // 1. Stale committed manifest entry matching `overwritten_datamaps` (`dm-v1`) is ignored.
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+            st.objects.insert(
+                (bucket.to_string(), key.to_string()),
+                StoredMockObject {
+                    key: key.to_string(),
+                    bytes: vec![0x11; 128],
+                    etag: "\"etag-v1\"".to_string(),
+                    datamap: "autonomi://dm-v1".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    standalone: true,
+                    last_modified: "2026-12-01T00:00:00Z".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
+                },
+            );
+        });
+        let updates = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll stale manifest");
+        assert!(updates.is_empty());
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_coordinates(bucket, key)
+            .is_none());
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag(bucket, key)
+            .is_none());
+
+        // 2. Size-mismatched uncommitted spooled manifest entry must NOT poison `etag`.
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), key.to_string()))
+                .unwrap();
+            obj.bytes = vec![0x22; 64];
+            obj.file_length = 64;
+            obj.etag = "\"etag-stale-size\"".to_string();
+            obj.datamap = "spooled".to_string();
+        });
+        let _ = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll size-mismatched spooled manifest");
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag(bucket, key)
+            .is_none());
+
+        // 3. Size-matching uncommitted spooled manifest entry hydrates `etag-v2-spool` without `data_map`.
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), key.to_string()))
+                .unwrap();
+            obj.bytes = vec![0x33; 128];
+            obj.file_length = 128;
+            obj.etag = "\"etag-v2-spool\"".to_string();
+            obj.datamap = "spooled".to_string();
+        });
+        let _ = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll matching spooled manifest");
+        assert_eq!(
+            session
+                .read_inner()
+                .oob_state
+                .lookup_hydrated_etag(bucket, key)
+                .as_deref(),
+            Some("etag-v2-spool")
+        );
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_coordinates(bucket, key)
+            .is_some_and(|c| !crate::s3_utils::is_committed_datamap(&c.data_map)));
+
+        // 4. Newly committed `dm-v2` / `etag-v2` hydrates cleanly.
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), key.to_string()))
+                .unwrap();
+            obj.etag = "\"etag-v2\"".to_string();
+            obj.datamap = "autonomi://dm-v2".to_string();
+        });
+        let updates_v2 = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll committed v2 manifest");
+        assert_eq!(updates_v2.len(), 1);
+        assert_eq!(updates_v2[0].data_map, "autonomi://dm-v2");
+        let hydrated = session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_coordinates(bucket, key)
+            .expect("v2 coordinates hydrated");
+        assert_eq!(hydrated.data_map, "autonomi://dm-v2");
+        assert_eq!(hydrated.etag, "etag-v2");
+
+        clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
+    }
+
+    #[test]
+    fn datamap_head_fallback_never_reinjects_stale_pre_overwrite_coordinates_or_etag() {
+        use crate::test_support::mock_s3::HookAction;
+        use crate::transfer_engine::datamap_sync::session_fetch_pending_datamaps;
+
+        let srv = TestS3Server::with_hook(|req, _store| {
+            if req.method == "GET" && req.path.starts_with("/_s3nomi/manifest/") {
+                return HookAction::Respond(MockHttpResponse::s3_error(
+                    404,
+                    "NoSuchKey",
+                    "manifest unavailable",
+                ));
+            }
+            HookAction::Delegate
+        });
+        let tenant = "tenant-head-stale";
+        let bucket = "b-head-stale";
+        let key = "doc.bin";
+        let session = make_session(&srv.endpoint(), tenant, bucket, "HeadStale!2026");
+
+        {
+            let mut inner = session.write_inner();
+            let mut q = QuotaTracker::new();
+            inner.catalog.upsert_objects(
+                bucket,
+                vec![ObjectMetadata {
+                    key: key.to_string(),
+                    size_bytes: 128,
+                    last_modified_epoch_ms: 1_000,
+                    data_map: "autonomi://dm-v1".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    is_standalone: true,
+                    s3n_bind: None,
+                }],
+                &mut q,
+            );
+            inner.oob_state.record_hydrated_coordinates(
+                bucket,
+                crate::s3_client::ResolvedObjectCoordinates {
+                    key: key.to_string(),
+                    size_bytes: 128,
+                    etag: "etag-v1".to_string(),
+                    data_map: "autonomi://dm-v1".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    is_standalone: true,
+                    s3n_bind: None,
+                },
+            );
+            inner.upsert_objects(
+                bucket,
+                vec![ObjectMetadata {
+                    key: key.to_string(),
+                    size_bytes: 128,
+                    last_modified_epoch_ms: 2_000,
+                    data_map: "spooled".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    is_standalone: true,
+                    s3n_bind: None,
+                }],
+            );
+        }
+
+        // 1. Stale committed HEAD (`dm-v1` / `etag-v1`) is ignored and never re-injected.
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+            st.objects.insert(
+                (bucket.to_string(), key.to_string()),
+                StoredMockObject {
+                    key: key.to_string(),
+                    bytes: vec![0x11; 128],
+                    etag: "\"etag-v1\"".to_string(),
+                    datamap: "autonomi://dm-v1".to_string(),
+                    batch_offset: 0,
+                    file_length: 128,
+                    standalone: true,
+                    last_modified: "2026-12-01T00:00:00Z".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
+                },
+            );
+        });
+        let updates = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll stale HEAD fallback");
+        assert!(updates.is_empty());
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_coordinates(bucket, key)
+            .is_none());
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag(bucket, key)
+            .is_none());
+
+        // 2. Size-mismatched uncommitted spooled HEAD must NOT poison `etag`.
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), key.to_string()))
+                .unwrap();
+            obj.bytes = vec![0x22; 64];
+            obj.file_length = 64;
+            obj.etag = "\"etag-stale-size\"".to_string();
+            obj.datamap = "spooled".to_string();
+        });
+        let _ = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll size-mismatched spooled HEAD");
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag(bucket, key)
+            .is_none());
+
+        // 3. Size-matching uncommitted spooled HEAD hydrates `etag-v2-spool` with empty `data_map`.
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), key.to_string()))
+                .unwrap();
+            obj.bytes = vec![0x33; 128];
+            obj.file_length = 128;
+            obj.etag = "\"etag-v2-spool\"".to_string();
+            obj.datamap = "spooled".to_string();
+        });
+        let _ = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll matching spooled HEAD");
+        assert_eq!(
+            session
+                .read_inner()
+                .oob_state
+                .lookup_hydrated_etag(bucket, key)
+                .as_deref(),
+            Some("etag-v2-spool")
+        );
+        assert!(session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_coordinates(bucket, key)
+            .is_some_and(|c| !crate::s3_utils::is_committed_datamap(&c.data_map)));
+
+        // 4. Newly committed `dm-v2` / `etag-v2` HEAD hydrates cleanly.
+        srv.with_store(|st| {
+            let obj = st
+                .objects
+                .get_mut(&(bucket.to_string(), key.to_string()))
+                .unwrap();
+            obj.etag = "\"etag-v2\"".to_string();
+            obj.datamap = "autonomi://dm-v2".to_string();
+        });
+        let updates_v2 = session_fetch_pending_datamaps(&session, Some(bucket.to_string()))
+            .expect("poll committed v2 HEAD");
+        assert_eq!(updates_v2.len(), 1);
+        assert_eq!(updates_v2[0].data_map, "autonomi://dm-v2");
+        let hydrated = session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_coordinates(bucket, key)
+            .expect("v2 HEAD coordinates hydrated");
+        assert_eq!(hydrated.data_map, "autonomi://dm-v2");
+        assert_eq!(hydrated.etag, "etag-v2");
 
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
     }

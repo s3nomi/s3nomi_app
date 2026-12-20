@@ -28,6 +28,7 @@ use crate::s3_utils::{
     ensure_endpoint_secure_transport, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
     is_vault_canary_key, normalize_bucket_name, normalize_object_key,
     reject_reserved_vault_sentinel_key, validate_tenant_name, VAULT_CANARY_OBJECT_KEY,
+    VAULT_EPOCH_OBJECT_KEY,
 };
 use crate::session_core::{
     probe_or_init_bucket_vault_remote, BucketCatalogStore, KeyDerivationPrep, QuotaTracker,
@@ -3365,6 +3366,7 @@ impl S3nomiSession {
                     &kit.bucket,
                     &kit.access_key,
                     &kit.secret_key,
+                    self.allow_enterprise_os_roots(),
                 )?;
                 let mut vk = Zeroizing::new([0u8; 32]);
                 for _ in 0..8 {
@@ -3536,7 +3538,7 @@ impl S3nomiSession {
         let decoded_res = decode_guardian_share_or_kit_or_svg_input(&raw_guard);
         raw_guard.zeroize();
         let (card, opt_manifest) = decoded_res?;
-        let manifest_guard = opt_manifest.filter(|m| !m.is_empty()).map(Zeroizing::new);
+        let manifest_guard = opt_manifest.filter(|m| !m.is_empty());
         self.stage_verified_guardian_card_or_unlock(card, manifest_guard, posture)
     }
 
@@ -3799,7 +3801,7 @@ impl S3nomiSession {
         let decoded_res = decode_guardian_share_or_kit_or_svg_input(&raw_guard);
         raw_guard.zeroize();
         let (mut card, opt_manifest) = decoded_res?;
-        let mut manifest_guard = opt_manifest.filter(|m| !m.is_empty()).map(Zeroizing::new);
+        let mut manifest_guard = opt_manifest.filter(|m| !m.is_empty());
         let origin = resolve_pairing_site_origin(site_origin.as_deref());
         let allow_roots = self.allow_enterprise_os_roots();
         let res = seal_verified_guardian_card_to_pairing_code(
@@ -4165,16 +4167,25 @@ impl S3nomiSession {
     }
 
     /// Combines a `T`-of-`N` quorum of `S3G\x01` Guardian shares (raw binary, QR URI, fragment URI,
-    /// or `.s3nomi-guardian-kit` JSON) and installs the recovered live vault session (`33.1`).
+    /// `.s3nomi-guardian-kit` JSON, or printable Fridge Card `.svg`) and installs the recovered live
+    /// vault session (`33.1`).
     pub fn unlock_with_guardian_shares(
         &self,
         mut share_inputs: Vec<Vec<u8>>,
         posture: VaultUnlockPosture,
     ) -> Result<UnlockedProfileSummary, S3nomiError> {
         let mut cards = Vec::with_capacity(share_inputs.len());
+        let mut attached_manifest: Option<Zeroizing<Vec<u8>>> = None;
         let parse_res = (|| -> Result<(), S3nomiError> {
             for raw in &share_inputs {
-                let (card, _) = decode_guardian_share_or_kit_input(raw)?;
+                let (card, opt_manifest) = decode_guardian_share_or_kit_or_svg_input(raw)?;
+                if let Some(mut manifest) = opt_manifest {
+                    if attached_manifest.is_none() && !manifest.is_empty() {
+                        attached_manifest = Some(manifest);
+                    } else {
+                        manifest.zeroize();
+                    }
+                }
                 cards.push(card);
             }
             Ok(())
@@ -4183,18 +4194,23 @@ impl S3nomiSession {
             item.zeroize();
         }
         share_inputs.clear();
-        parse_res?;
+        if let Err(err) = parse_res {
+            for card in &mut cards {
+                card.zeroize();
+            }
+            cards.clear();
+            if let Some(mut m) = attached_manifest.take() {
+                m.zeroize();
+            }
+            return Err(err);
+        }
 
-        self.combine_and_install_guardian_cards(cards, posture)
-    }
-
-    fn combine_and_install_guardian_cards(
-        &self,
-        cards: Vec<crate::guardian_recovery::GuardianShareCardV1>,
-        posture: VaultUnlockPosture,
-    ) -> Result<UnlockedProfileSummary, S3nomiError> {
-        self.combine_and_install_guardian_cards_with_optional_manifest(cards, None, posture)
-            .map(|(summary, _)| summary)
+        self.combine_and_install_guardian_cards_with_optional_manifest(
+            cards,
+            attached_manifest,
+            posture,
+        )
+        .map(|(summary, _)| summary)
     }
 
     fn combine_and_install_guardian_cards_with_optional_manifest(
@@ -4773,20 +4789,13 @@ impl S3nomiSession {
     }
 }
 
-fn probe_conn_kit_no_existing_canary(
-    endpoint: &str,
+fn bucket_has_existing_vault_state(
+    probe_client: &S3HttpClient,
     bucket: &str,
-    access_key: &str,
-    secret_key: &str,
-) -> Result<(), S3nomiError> {
-    let probe_client = S3HttpClient::new(
-        endpoint.to_string(),
-        access_key.to_string(),
-        secret_key.to_string(),
-    );
+) -> Result<Option<String>, S3nomiError> {
     match probe_client.head_object(bucket, VAULT_CANARY_OBJECT_KEY) {
         Ok(_) => {
-            return Err(S3nomiError::conn_kit_canary_already_exists(format!(
+            return Ok(Some(format!(
                 "Bucket '{bucket}' already has a {VAULT_CANARY_OBJECT_KEY} sentinel; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
             )));
         }
@@ -4794,18 +4803,102 @@ fn probe_conn_kit_no_existing_canary(
         Err(err) => return Err(err),
     }
 
+    match probe_client.head_object(bucket, VAULT_EPOCH_OBJECT_KEY) {
+        Ok(_) => {
+            return Ok(Some(format!(
+                "Bucket '{bucket}' already has a {VAULT_EPOCH_OBJECT_KEY} sentinel; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
+            )));
+        }
+        Err(err) if err.code == S3nomiErrorCode::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
     let page = probe_client.list_objects_page(bucket, None, 16)?;
+    let has_sentinel = page
+        .objects
+        .iter()
+        .any(|obj| is_vault_canary_key(&obj.key) || is_reserved_vault_sentinel_key(&obj.key));
+    if has_sentinel {
+        return Ok(Some(format!(
+            "Bucket '{bucket}' already contains S3nomi vault sentinels; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
+        )));
+    }
     let has_existing_vault_objects = page.objects.iter().any(|obj| {
-        is_vault_canary_key(&obj.key)
-            || (!is_reserved_vault_sentinel_key(&obj.key)
-                && !obj.key.ends_with('/')
-                && obj.size_bytes >= crate::crypto_v3::ENVELOPE_OVERHEAD_LEN as u64)
+        !is_reserved_vault_sentinel_key(&obj.key)
+            && !obj.key.ends_with('/')
+            && obj.size_bytes >= crate::crypto_v3::ENVELOPE_OVERHEAD_LEN as u64
     });
     if has_existing_vault_objects {
-        return Err(S3nomiError::conn_kit_canary_already_exists(format!(
+        return Ok(Some(format!(
             "Bucket '{bucket}' already contains encrypted vault objects; import your Complete Recovery Kit (\"claim\") or 24-word BIP-39 phrase instead"
         )));
     }
+    Ok(None)
+}
+
+const MAX_CONN_KIT_SIBLING_BUCKET_PROBES: usize = 16;
+
+fn probe_conn_kit_no_existing_canary(
+    endpoint: &str,
+    bucket: &str,
+    access_key: &str,
+    secret_key: &str,
+    allow_enterprise_os_roots: bool,
+) -> Result<(), S3nomiError> {
+    let probe_client = S3HttpClient::new_with_enterprise_os_roots(
+        endpoint.to_string(),
+        access_key.to_string(),
+        secret_key.to_string(),
+        allow_enterprise_os_roots,
+    );
+
+    if let Some(reason) = bucket_has_existing_vault_state(&probe_client, bucket)? {
+        return Err(S3nomiError::conn_kit_canary_already_exists(reason));
+    }
+
+    let norm_primary = normalize_bucket_name(bucket);
+    match probe_client.list_buckets() {
+        Ok(buckets) => {
+            let mut siblings = Vec::new();
+            for sibling in buckets {
+                let clean_sibling = normalize_bucket_name(&sibling);
+                if clean_sibling.is_empty()
+                    || clean_sibling == norm_primary
+                    || clean_sibling == "__batch__"
+                {
+                    continue;
+                }
+                siblings.push(clean_sibling.to_string());
+            }
+            if siblings.len() > MAX_CONN_KIT_SIBLING_BUCKET_PROBES {
+                return Err(S3nomiError::conn_kit_canary_already_exists(format!(
+                    "Account already has {} sibling buckets (exceeds fresh setup limit of {MAX_CONN_KIT_SIBLING_BUCKET_PROBES}); import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead",
+                    siblings.len()
+                )));
+            }
+            for clean_sibling in siblings {
+                match bucket_has_existing_vault_state(&probe_client, &clean_sibling) {
+                    Ok(Some(reason)) => {
+                        return Err(S3nomiError::conn_kit_canary_already_exists(reason));
+                    }
+                    Ok(None) => {}
+                    Err(err)
+                        if matches!(
+                            err.code,
+                            S3nomiErrorCode::NotFound | S3nomiErrorCode::AuthFailed
+                        ) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        Err(err)
+            if matches!(
+                err.code,
+                S3nomiErrorCode::NotFound | S3nomiErrorCode::AuthFailed
+            ) => {}
+        Err(err) => return Err(err),
+    }
+
     Ok(())
 }
 
@@ -5006,7 +5099,7 @@ pub fn save_held_guardian_share_bytes(
         let decoded_res = decode_guardian_share_or_kit_or_svg_input(&raw_guard);
         raw_guard.zeroize();
         let (mut card, opt_manifest) = decoded_res?;
-        let mut manifest_guard = opt_manifest.filter(|m| !m.is_empty()).map(Zeroizing::new);
+        let mut manifest_guard = opt_manifest.filter(|m| !m.is_empty());
 
         let share_id = compute_held_guardian_share_id(&card.set_id, card.share_index);
         let saved_at_unix = std::time::SystemTime::now()
@@ -5140,235 +5233,8 @@ pub(super) fn decode_guardian_share_or_kit_input(
     crate::guardian_recovery::decode_guardian_share_input(raw).map(|card| (card, None))
 }
 
-fn try_decode_guardian_fridge_svg(
-    svg: &str,
-) -> Option<crate::guardian_recovery::GuardianShareCardV1> {
-    const MAX_SVG_BYTES: usize = 512 * 1024;
-    const MAX_COORD: usize = 4096;
-    if svg.len() > MAX_SVG_BYTES {
-        return None;
-    }
-
-    fn parse_uint(bytes: &[u8]) -> Option<(usize, &[u8])> {
-        let mut val = 0usize;
-        let mut digits = 0usize;
-        let mut rest = bytes;
-        while let Some(&b) = rest.first() {
-            if b.is_ascii_digit() {
-                val = val.checked_mul(10)?.checked_add(usize::from(b - b'0'))?;
-                if val > MAX_COORD {
-                    return None;
-                }
-                digits += 1;
-                rest = &rest[1..];
-            } else {
-                break;
-            }
-        }
-        (digits > 0).then_some((val, rest))
-    }
-
-    fn skip_sep(mut bytes: &[u8]) -> &[u8] {
-        while let Some(&b) = bytes.first() {
-            if b.is_ascii_whitespace() || b == b',' {
-                bytes = &bytes[1..];
-            } else {
-                break;
-            }
-        }
-        bytes
-    }
-
-    let mut search_from = 0usize;
-    while let Some(rel) = svg[search_from..].find("<path") {
-        let tag_start = search_from + rel;
-        let after_kw = &svg[tag_start + 5..];
-        let Some(tag_end_rel) = after_kw.find('>') else {
-            break;
-        };
-        let tag = &after_kw[..tag_end_rel];
-        search_from = tag_start + 5 + tag_end_rel + 1;
-
-        let mut attr_pos = 0usize;
-        let mut d_val: Option<&str> = None;
-        while let Some(d_rel) = tag[attr_pos..].find('d') {
-            let idx = attr_pos + d_rel;
-            let boundary_ok = idx == 0 || tag.as_bytes()[idx - 1].is_ascii_whitespace();
-            if boundary_ok {
-                let rest = tag[idx + 1..].trim_start();
-                if let Some(eq_rest) = rest.strip_prefix('=') {
-                    let val_start = eq_rest.trim_start();
-                    if let Some(q) = val_start.chars().next().filter(|&c| c == '"' || c == '\'') {
-                        let inner = &val_start[1..];
-                        if let Some(end_q) = inner.find(q) {
-                            d_val = Some(&inner[..end_q]);
-                            break;
-                        }
-                    }
-                }
-            }
-            attr_pos = idx + 1;
-        }
-        let Some(d_attr) = d_val else {
-            continue;
-        };
-
-        let quiet = crate::guardian_recovery::QR_QUIET_ZONE_MODULES;
-        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
-        let mut max_r = 0usize;
-        let mut max_c_end = 0usize;
-        let mut bytes = d_attr.as_bytes();
-        let mut valid_path = true;
-
-        while !bytes.is_empty() {
-            bytes = skip_sep(bytes);
-            if bytes.is_empty() {
-                break;
-            }
-            if bytes[0] != b'M' {
-                valid_path = false;
-                break;
-            }
-            let Some((gx, r1)) = parse_uint(skip_sep(&bytes[1..])) else {
-                valid_path = false;
-                break;
-            };
-            let Some((gy, r2)) = parse_uint(skip_sep(r1)) else {
-                valid_path = false;
-                break;
-            };
-            let Some(after_h) = skip_sep(r2).strip_prefix(b"h") else {
-                valid_path = false;
-                break;
-            };
-            let Some((run, r3)) = parse_uint(skip_sep(after_h)) else {
-                valid_path = false;
-                break;
-            };
-            if run == 0 || gx < quiet || gy < quiet {
-                valid_path = false;
-                break;
-            }
-            let r3 = skip_sep(r3);
-            let after_v = if let Some(v_tail) = r3.strip_prefix(b"v") {
-                let Some((dy, r4)) = parse_uint(skip_sep(v_tail)) else {
-                    valid_path = false;
-                    break;
-                };
-                if dy != 1 {
-                    valid_path = false;
-                    break;
-                }
-                let r4 = skip_sep(r4);
-                if let Some(neg_h) = r4.strip_prefix(b"h-") {
-                    let Some((back_run, r5)) = parse_uint(neg_h) else {
-                        valid_path = false;
-                        break;
-                    };
-                    if back_run != run {
-                        valid_path = false;
-                        break;
-                    }
-                    skip_sep(r5)
-                } else {
-                    r4
-                }
-            } else {
-                r3
-            };
-            let Some((&cmd_z, after_z)) = after_v.split_first() else {
-                valid_path = false;
-                break;
-            };
-            if cmd_z != b'z' && cmd_z != b'Z' {
-                valid_path = false;
-                break;
-            }
-            bytes = after_z;
-            let row = gy - quiet;
-            let col_start = gx - quiet;
-            let Some(col_end) = col_start.checked_add(run) else {
-                valid_path = false;
-                break;
-            };
-            max_r = max_r.max(row);
-            max_c_end = max_c_end.max(col_end);
-            runs.push((row, col_start, run));
-        }
-
-        if !valid_path || runs.is_empty() {
-            continue;
-        }
-        let size = (max_r + 1).max(max_c_end);
-        let Some(size_minus_17) = size.checked_sub(17) else {
-            continue;
-        };
-        if !size_minus_17.is_multiple_of(4) {
-            continue;
-        }
-        let version_usize = size_minus_17 / 4;
-        if !(1..=20).contains(&version_usize) {
-            continue;
-        }
-        let Some(mod_count) = size.checked_mul(size) else {
-            continue;
-        };
-        let mut modules = vec![false; mod_count];
-        for (row, col_start, run) in runs {
-            let row_off = row * size;
-            for c in col_start..(col_start + run) {
-                modules[row_off + c] = true;
-            }
-        }
-        let mut matrix = crate::guardian_recovery::QrCodeMatrix {
-            version: version_usize as u8,
-            size,
-            mask_id: 0,
-            modules,
-        };
-        let decode_res = crate::claim_pairing::decode_qr_matrix(&matrix);
-        matrix.modules.zeroize();
-        if let Ok(decoded_uri) = decode_res {
-            if let Ok(card) =
-                crate::guardian_recovery::decode_guardian_share_input(decoded_uri.as_bytes())
-            {
-                return Some(card);
-            }
-        }
-    }
-    None
-}
-
 fn decode_guardian_share_or_kit_or_svg_input(
     raw: &[u8],
-) -> Result<
-    (
-        crate::guardian_recovery::GuardianShareCardV1,
-        Option<Vec<u8>>,
-    ),
-    S3nomiError,
-> {
-    match decode_guardian_share_or_kit_input(raw) {
-        Ok(res) => Ok(res),
-        Err(orig_err) => {
-            if let Ok(text) = std::str::from_utf8(raw) {
-                let trimmed = text.trim();
-                if trimmed.starts_with('<') {
-                    if let Ok(extracted) =
-                        crate::claim_pairing::extract_claim_or_guardian_qr_payload(trimmed)
-                    {
-                        if let Ok(card) = crate::guardian_recovery::decode_guardian_share_input(
-                            extracted.as_bytes(),
-                        ) {
-                            return Ok((card, None));
-                        }
-                    }
-                    if let Some(card) = try_decode_guardian_fridge_svg(trimmed) {
-                        return Ok((card, None));
-                    }
-                }
-            }
-            Err(orig_err)
-        }
-    }
+) -> Result<crate::guardian_recovery::DecodedGuardianShareWithManifest, S3nomiError> {
+    crate::guardian_recovery::decode_guardian_share_or_kit_or_svg_input(raw)
 }

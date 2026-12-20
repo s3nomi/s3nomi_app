@@ -752,8 +752,9 @@ impl MockS3Store {
                         _ => 0,
                     };
 
-                    let effective_limit = match req.query_param("limit") {
-                        Some(raw_lim) if !raw_lim.is_empty() => {
+                    let explicit_limit = req.query_param("limit").filter(|s| !s.is_empty());
+                    let effective_limit = match explicit_limit {
+                        Some(raw_lim) => {
                             let Ok(parsed) = percent_decode(raw_lim).parse::<usize>() else {
                                 return MockHttpResponse::status(400)
                                     .with_json(r#"{"error":"Invalid manifest limit"}"#);
@@ -764,7 +765,13 @@ impl MockS3Store {
                             }
                             parsed.min(10_000)
                         }
-                        _ => self.manifest_page_size.unwrap_or(1_000),
+                        None => {
+                            if want_ndjson {
+                                usize::MAX
+                            } else {
+                                self.manifest_page_size.unwrap_or(1_000)
+                            }
+                        }
                     };
 
                     let all_items: Vec<serde_json::Value> = self
@@ -836,10 +843,15 @@ impl MockS3Store {
                             serde_json::to_string(page_slice).unwrap_or_else(|_| "[]".into()),
                         )
                     };
-                    resp = resp
-                        .with_header("x-s3nomi-has-more", if has_more { "true" } else { "false" });
-                    if has_more {
-                        resp = resp.with_header("x-s3nomi-next-cursor", format!("sn1:{end}"));
+                    let is_unpaged_ndjson = want_ndjson && explicit_limit.is_none();
+                    if !is_unpaged_ndjson {
+                        resp = resp.with_header(
+                            "x-s3nomi-has-more",
+                            if has_more { "true" } else { "false" },
+                        );
+                        if has_more {
+                            resp = resp.with_header("x-s3nomi-next-cursor", format!("sn1:{end}"));
+                        }
                     }
                     if self.lapsed_natural_expiry {
                         resp = resp
@@ -998,8 +1010,7 @@ impl MockS3Store {
                         }
                         let mut tok = [0u8; 32];
                         tok.copy_from_slice(&dec);
-                        let cand =
-                            crate::share_links::derive_revoke_verifier_from_token(&tok);
+                        let cand = crate::share_links::derive_revoke_verifier_from_token(&tok);
                         (cand == expected).then_some(rec)
                     });
                     let Some(rec) = matched else {
@@ -1056,10 +1067,9 @@ impl MockS3Store {
                                 r#"{"code":"ShareLinkExpiredOrRevoked","message":"Missing revoke token"}"#,
                             );
                         };
-                        let Ok(dec) = crate::share_links::decode_base64url_nopad_bounded(
-                            tok_hdr.trim(),
-                            32,
-                        ) else {
+                        let Ok(dec) =
+                            crate::share_links::decode_base64url_nopad_bounded(tok_hdr.trim(), 32)
+                        else {
                             return MockHttpResponse::status(404).with_json(
                                 r#"{"code":"ShareLinkExpiredOrRevoked","message":"Malformed revoke token"}"#,
                             );
@@ -1127,24 +1137,25 @@ impl MockS3Store {
                         .with_json(r#"{"error":"ttl_secs and max_opens must be > 0"}"#);
                 }
 
-                let revoke_verifier_blake3 =
-                    if let Some(rv_b64) = json_val.get("revoke_verifier_b64").and_then(|v| v.as_str()) {
-                        let Ok(dec) =
-                            crate::share_links::decode_base64url_nopad_bounded(rv_b64, 32)
-                        else {
-                            return MockHttpResponse::status(400)
-                                .with_json(r#"{"error":"Malformed revoke_verifier_b64"}"#);
-                        };
-                        if dec.len() != 32 {
-                            return MockHttpResponse::status(400)
-                                .with_json(r#"{"error":"revoke_verifier_b64 must decode to 32 bytes"}"#);
-                        }
-                        let mut arr = [0u8; 32];
-                        arr.copy_from_slice(&dec);
-                        Some(arr)
-                    } else {
-                        None
+                let revoke_verifier_blake3 = if let Some(rv_b64) =
+                    json_val.get("revoke_verifier_b64").and_then(|v| v.as_str())
+                {
+                    let Ok(dec) = crate::share_links::decode_base64url_nopad_bounded(rv_b64, 32)
+                    else {
+                        return MockHttpResponse::status(400)
+                            .with_json(r#"{"error":"Malformed revoke_verifier_b64"}"#);
                     };
+                    if dec.len() != 32 {
+                        return MockHttpResponse::status(400).with_json(
+                            r#"{"error":"revoke_verifier_b64 must decode to 32 bytes"}"#,
+                        );
+                    }
+                    let mut arr = [0u8; 32];
+                    arr.copy_from_slice(&dec);
+                    Some(arr)
+                } else {
+                    None
+                };
 
                 let Ok(decoded_capsule) = crate::share_links::decode_base64url_nopad_bounded(
                     capsule_b64,

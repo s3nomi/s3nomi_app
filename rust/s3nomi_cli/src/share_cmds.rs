@@ -3,12 +3,17 @@ use crate::cli::{GlobalArgs, ShareCommands, DEFAULT_SHARE_ORIGIN};
 use crate::output::{emit_advisories_from_client, print_json, scrub};
 use crate::vault_cmds::MAX_STANDALONE_SHARE_PLAINTEXT_BYTES;
 use rust_lib_s3nomi_app::api::client::{ConnectionConfig, S3nomiSession};
+use rust_lib_s3nomi_app::crypto_v3::{
+    derive_object_path_bind_tag_hex, verify_object_path_bind_tag_ct, EnvelopeHeaderV3,
+    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3,
+};
 use rust_lib_s3nomi_app::errors::{S3nomiError, S3nomiErrorCode};
 use rust_lib_s3nomi_app::s3_utils::{
     normalize_bucket_name, normalize_object_key, validate_bucket_name, validate_object_key,
 };
 use serde::Serialize;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 #[derive(Serialize)]
 struct ShareCreateOutput {
@@ -208,8 +213,58 @@ pub fn cmd_share(
                     }
                     if *raw_ciphertext {
                         let raw_bytes = bytes::Bytes::from(payload.get_data().to_vec());
-                        let _ = http_client
-                            .put_object_with_options(&bucket, &wire_key, raw_bytes, true, true)?;
+                        if raw_bytes.starts_with(&ENVELOPE_MAGIC_V3) {
+                            if raw_bytes.len() < ENVELOPE_HEADER_LEN {
+                                return Err(S3nomiError::aead_decryption_failed(
+                                    "Cannot --reupload-standalone truncated S3N\\x03 envelope header",
+                                ));
+                            }
+                            let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+                            hdr32.copy_from_slice(&raw_bytes[..ENVELOPE_HEADER_LEN]);
+                            let _ = EnvelopeHeaderV3::decode(&hdr32)?;
+                            let master_key = Zeroizing::new(session.derive_vault_key()?);
+                            let existing_bind = head
+                                .s3n_bind
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| {
+                                    S3nomiError::server_object_swap_detected(format!(
+                                        "Missing x-amz-meta-s3n-bind tag on S3N\\x03 object '{bucket}/{wire_key}' before --reupload-standalone; refusing to mint a fresh binding tag"
+                                    ))
+                                })?;
+                            if !verify_object_path_bind_tag_ct(
+                                &master_key,
+                                &bucket,
+                                &wire_key,
+                                &hdr32,
+                                existing_bind,
+                            ) {
+                                return Err(S3nomiError::server_object_swap_detected(format!(
+                                    "Existing x-amz-meta-s3n-bind tag on '{bucket}/{wire_key}' failed verification before --reupload-standalone; refusing to re-bind a possibly swapped object"
+                                )));
+                            }
+                            let bind_tag = derive_object_path_bind_tag_hex(
+                                &master_key,
+                                &bucket,
+                                &wire_key,
+                                &hdr32,
+                            );
+                            let _ = http_client.put_object_with_options_and_bind(
+                                &bucket,
+                                &wire_key,
+                                raw_bytes,
+                                true,
+                                true,
+                                Some(&bind_tag),
+                            )?;
+                            let _ = session.advance_active_bucket_vault_epoch(Some(bucket.clone()));
+                            state.save_vault_epoch()?;
+                        } else {
+                            let _ = http_client.put_object_with_options(
+                                &bucket, &wire_key, raw_bytes, true, true,
+                            )?;
+                        }
                     } else {
                         let _ = session.upload_payload_with_options(
                             key.clone(),
@@ -349,7 +404,11 @@ pub fn cmd_share(
             let default_bucket =
                 (!cfg.default_bucket.is_empty()).then_some(cfg.default_bucket.as_str());
             let http_client = cfg.build_http_client()?;
-            if let Some(tok) = revoke_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(tok) = revoke_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 http_client.revoke_share_capsule_with_token_b64(share_id, tok)?;
             } else if let Some(tgt) = target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let (bucket, key) = parse_s3_target(tgt, default_bucket)?;
@@ -359,8 +418,7 @@ pub fn cmd_share(
                 }
                 session.select_bucket(bucket.clone());
                 session.set_gateway_session_active(true);
-                let wire_key =
-                    session.encode_wire_object_key(key.clone(), Some(bucket.clone()))?;
+                let wire_key = session.encode_wire_object_key(key.clone(), Some(bucket.clone()))?;
                 let head_etag = http_client
                     .head_object(&bucket, &wire_key)
                     .ok()

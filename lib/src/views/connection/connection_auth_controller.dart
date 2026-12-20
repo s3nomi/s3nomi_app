@@ -1426,8 +1426,11 @@ class ConnectionAuthController extends ChangeNotifier {
     required VoidCallback onConnected,
   }) {
     return _runKeylessUnlockFlow(
-      performUnlock: (targetSession, posture) => targetSession
-          .importGuardianClaimFromBytes(claimBytes: claimBytes, posture: posture),
+      performUnlock: (targetSession, posture) =>
+          targetSession.importGuardianClaimFromBytes(
+            claimBytes: claimBytes,
+            posture: posture,
+          ),
       targetPosture: _unlockPosture,
       resolveL10n: resolveL10n,
       isMounted: isMounted,
@@ -1906,14 +1909,18 @@ class ConnectionAuthController extends ChangeNotifier {
   }
 
   /// Unlocks a vault session from a `T`-of-`N` quorum of `S3G\x01` Guardian shares
-  /// (raw binary, QR/fragment URIs, or `.s3nomi-guardian-kit` JSON) and zero-fills
-  /// every buffer in [shareInputs] inside `finally` (`33.1`).
+  /// (raw binary, QR/fragment URIs, or `.s3nomi-guardian-kit` JSON), falls back to
+  /// mounting any embedded `K_rec`-sealed offline manifest when the gateway cannot
+  /// be reached (or immediately when [offlineManifestOnly] is true), and zero-fills
+  /// every buffer in [shareInputs] inside `finally`.
   Future<void> unlockWithGuardianShares({
     required List<Uint8List> shareInputs,
+    bool offlineManifestOnly = false,
     required AppLocalizations Function() resolveL10n,
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
+    VoidCallback? onOfflineRecoveryMounted,
   }) async {
     void scrubInputs() {
       for (final buf in shareInputs) {
@@ -1940,18 +1947,39 @@ class ConnectionAuthController extends ChangeNotifier {
         posture: VaultUnlockPosture.coldKitOrGuardian,
       );
       scrubInputs();
-      _restoredViaGuardianRescue = true;
-      _stolenDeviceAccessDeactivated = false;
-      _awaitingPostGuardianRestoreReview = true;
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return;
+      }
+      final hasPendingManifest = _safeHasPendingGuardianOfflineManifest(
+        targetSession,
+      );
+      final willMountOfflineImmediately =
+          offlineManifestOnly && hasPendingManifest;
       _stagedGuardianQuorumProgress = null;
-      await _handlePostUnlockSummary(
+      if (willMountOfflineImmediately) {
+        _restoredViaGuardianRescue = false;
+        _stolenDeviceAccessDeactivated = false;
+        _awaitingPostGuardianRestoreReview = false;
+      } else {
+        _restoredViaGuardianRescue = true;
+        _stolenDeviceAccessDeactivated = false;
+        _awaitingPostGuardianRestoreReview = true;
+      }
+      await _completeUnlockedProfileOutcome(
         summary: summary,
         targetSession: targetSession,
         opEpoch: opEpoch,
+        preserveUnlockPosture: false,
+        allowGuardianOfflineManifestFallback: hasPendingManifest,
+        mountOfflineManifestImmediately: willMountOfflineImmediately,
         resolveL10n: resolveL10n,
         isMounted: isMounted,
         announce: announce,
         onConnected: onConnected,
+        onOfflineRecoveryMounted: onOfflineRecoveryMounted,
       );
     } catch (e) {
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {

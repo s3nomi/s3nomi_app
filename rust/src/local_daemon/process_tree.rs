@@ -272,7 +272,7 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, S3nomiError> {
     #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
     {
         let _ = pid;
-        return Ok(false);
+        Ok(false)
     }
     #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
     {
@@ -499,7 +499,7 @@ pub fn stop_local_server_preserving_data_with_env(
     #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
     {
         let _ = (port, pid, env);
-        return Ok(false);
+        Ok(false)
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     {
@@ -546,7 +546,7 @@ pub fn shutdown_and_cleanup_local_server_with_env(
     #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
     {
         let _ = (port, pid, env);
-        return Ok(false);
+        Ok(false)
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     {

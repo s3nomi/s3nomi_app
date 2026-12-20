@@ -3,6 +3,10 @@ use super::context::{
     commit_uploaded_object_metadata, ensure_session_bucket_vault_verified_for_write,
     prepare_upload_target, session_master_key_if_siv_needed, PreparedUploadTarget,
 };
+use super::single_transfer::{
+    best_effort_revoke_prior_standalone_share_links, capture_prior_standalone_share_revoke_target,
+    PriorShareRevokeTarget,
+};
 use super::vault_epoch::{
     maybe_advance_session_bucket_vault_epoch, record_session_commit_verification_disposition,
     verify_committed_datamap_spot_check, VaultCommitDisposition,
@@ -43,6 +47,7 @@ struct StreamingUploadInner {
     encryptor: StreamEncryptorV3,
     completed_parts: Vec<(i32, String)>,
     total_wire_bytes: u64,
+    prior_share_revoke: Option<PriorShareRevokeTarget>,
     finished_or_aborted: bool,
 }
 
@@ -61,6 +66,7 @@ impl Drop for StreamingUploadInner {
         if let Some(mut reg) = self.active_registration.take() {
             reg.unregister();
         }
+        self.prior_share_revoke = None;
     }
 }
 
@@ -172,9 +178,20 @@ impl StreamingUploadCore {
                 encryptor,
                 completed_parts: Vec::new(),
                 total_wire_bytes: 0,
+                prior_share_revoke: None,
                 finished_or_aborted: false,
             }),
         })
+    }
+
+    pub(crate) fn set_prior_share_revoke(&self, prior: Option<PriorShareRevokeTarget>) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.prior_share_revoke = prior;
+    }
+
+    pub(crate) fn take_prior_share_revoke(&self) -> Option<PriorShareRevokeTarget> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.prior_share_revoke.take()
     }
 
     pub fn upload_chunk(
@@ -199,6 +216,7 @@ impl StreamingUploadCore {
                 );
             }
             guard.finished_or_aborted = true;
+            guard.prior_share_revoke = None;
             if let Some(mut reg) = guard.active_registration.take() {
                 reg.unregister();
             }
@@ -219,6 +237,7 @@ impl StreamingUploadCore {
                     );
                 }
                 guard.finished_or_aborted = true;
+                guard.prior_share_revoke = None;
                 if let Some(mut reg) = guard.active_registration.take() {
                     reg.unregister();
                 }
@@ -234,14 +253,21 @@ impl StreamingUploadCore {
                 // Caller passed more than 1 chunk despite `total_plaintext_bytes <= 8 MiB`: promote to Multipart!
                 let standalone = guard.standalone;
                 let bind_tag = guard.s3n_bind_hex.clone();
-                let uid = guard
+                let uid = match guard
                     .http_client
                     .create_multipart_upload_with_options_and_bind(
                         &guard.target_bucket,
                         &guard.wire_key,
                         standalone,
                         bind_tag.as_deref(),
-                    )?;
+                    ) {
+                    Ok(uid) => uid,
+                    Err(e) => {
+                        guard.finished_or_aborted = true;
+                        guard.prior_share_revoke = None;
+                        return Err(e);
+                    }
+                };
                 guard.active_registration = Some(ActiveUploadRegistration::register(
                     &guard.http_client.endpoint,
                     &guard.target_bucket,
@@ -266,7 +292,13 @@ impl StreamingUploadCore {
                     bind_tag.as_deref(),
                 );
                 guard.finished_or_aborted = true;
-                let mut put_result = res?;
+                let mut put_result = match res {
+                    Ok(ok) => ok,
+                    Err(e) => {
+                        guard.prior_share_revoke = None;
+                        return Err(e);
+                    }
+                };
                 if put_result.s3n_bind.is_none() {
                     put_result.s3n_bind = bind_tag;
                 }
@@ -296,6 +328,7 @@ impl StreamingUploadCore {
                     &uid,
                 );
                 guard.finished_or_aborted = true;
+                guard.prior_share_revoke = None;
                 if let Some(mut reg) = guard.active_registration.take() {
                     reg.unregister();
                 }
@@ -339,7 +372,13 @@ impl StreamingUploadCore {
         if let Some(mut reg) = guard.active_registration.take() {
             reg.unregister();
         }
-        let mut put_result = complete_res?;
+        let mut put_result = match complete_res {
+            Ok(ok) => ok,
+            Err(e) => {
+                guard.prior_share_revoke = None;
+                return Err(e);
+            }
+        };
         if put_result.s3n_bind.is_none() {
             put_result.s3n_bind = guard.s3n_bind_hex.clone();
         }
@@ -358,6 +397,7 @@ impl StreamingUploadCore {
             return Ok(());
         }
         guard.finished_or_aborted = true;
+        guard.prior_share_revoke = None;
         let res = if let Some(ref uid) = guard.upload_id {
             guard
                 .http_client
@@ -412,13 +452,16 @@ pub fn session_begin_streaming_upload_with_options(
         None => Zeroizing::new(session.derive_vault_key()?),
     };
     ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
-    StreamingUploadCore::begin_with_options(
+    let prior_share_revoke = capture_prior_standalone_share_revoke_target(session, &target)?;
+    let core = StreamingUploadCore::begin_with_options(
         target,
         *derived_key,
         total_plaintext_bytes,
         is_sync,
         standalone,
-    )
+    )?;
+    core.set_prior_share_revoke(prior_share_revoke);
+    Ok(core)
 }
 
 pub fn session_upload_streaming_chunk(
@@ -434,28 +477,36 @@ pub fn session_upload_streaming_chunk(
     let Some(done) = core.upload_chunk(plaintext_chunk, is_final)? else {
         return Ok(None);
     };
-    let (endpoint, tenant, custom_seeds, cancel_flag) = {
+    let (http_client, endpoint, tenant, custom_seeds, cancel_flag) = {
         let inner = session.read_inner();
         let cfg = inner.vault_auth.config();
         let client = inner
             .vault_auth
             .clone_http_client_for_bucket(&done.target_bucket);
+        let cancel = client.cancel_flag.clone();
         (
+            client,
             cfg.endpoint.clone(),
             cfg.tenant.clone(),
             inner.oob_state.custom_bootstrap_seeds().to_vec(),
-            client.cancel_flag.clone(),
+            cancel,
         )
     };
     if is_committed_datamap(&done.put_result.data_map) && !done.clean_key.ends_with('/') {
-        let disp = verify_committed_datamap_spot_check(
+        let disp = match verify_committed_datamap_spot_check(
             &endpoint,
             &custom_seeds,
             &done.put_result.data_map,
             done.put_result.batch_offset,
             done.put_result.file_length,
             Some(cancel_flag.as_ref()),
-        )?;
+        ) {
+            Ok(d) => d,
+            Err(err) => {
+                let _ = core.take_prior_share_revoke();
+                return Err(err);
+            }
+        };
         record_session_commit_verification_disposition(
             session,
             &endpoint,
@@ -481,6 +532,13 @@ pub fn session_upload_streaming_chunk(
         &done.wire_key,
         done.total_wire_bytes,
         done.put_result,
+    );
+    let prior_share_revoke = core.take_prior_share_revoke();
+    best_effort_revoke_prior_standalone_share_links(
+        &http_client,
+        &done.target_bucket,
+        &done.wire_key,
+        prior_share_revoke,
     );
     maybe_advance_session_bucket_vault_epoch(session, &done.target_bucket)?;
     Ok(Some(meta))

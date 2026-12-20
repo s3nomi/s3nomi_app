@@ -789,6 +789,7 @@ void main() {
       await session.addBucket(name: 'poll-guard-bucket');
       await session.addBucket(name: 'other-poll-bucket');
       session.selectBucket(name: 'poll-guard-bucket');
+      await session.warmVaultKey();
 
       session.addObject(
         item: ObjectMetadata(

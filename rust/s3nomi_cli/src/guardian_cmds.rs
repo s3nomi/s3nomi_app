@@ -11,11 +11,11 @@ use rust_lib_s3nomi_app::errors::S3nomiError;
 use rust_lib_s3nomi_app::fs_security::open_verified_regular_file_read;
 use rust_lib_s3nomi_app::guardian_recovery::{
     build_recovered_live_session_from_claim, combine_guardian_shares, decode_guardian_share_input,
-    mint_guardian_share_set, mount_guardian_offline_manifest_session,
-    render_guardian_fridge_sheet_svg, seal_manifest_for_guardian_set, GuardianClaimPayloadV1,
+    decode_guardian_share_or_kit_or_svg_input, mint_guardian_share_set,
+    mount_guardian_offline_manifest_session, render_guardian_fridge_sheet_svg,
+    seal_manifest_for_guardian_set, DecodedGuardianShareWithManifest, GuardianClaimPayloadV1,
     GuardianKitFileV1, GuardianPathMode, GuardianShareCardV1, GUARDIAN_FRAGMENT_URI_PREFIX,
-    GUARDIAN_QR_URI_PREFIX, GUARDIAN_SHARE_MAGIC_V1, MAX_GUARDIAN_KIT_JSON_BYTES,
-    MAX_GUARDIAN_MANIFEST_BYTES,
+    GUARDIAN_QR_URI_PREFIX, MAX_GUARDIAN_KIT_JSON_BYTES, MAX_GUARDIAN_MANIFEST_BYTES,
 };
 use rust_lib_s3nomi_app::local_profile::ProfilePathMode;
 use rust_lib_s3nomi_app::s3_utils::{
@@ -234,9 +234,7 @@ fn resolve_mint_keys(
     Ok((key, None))
 }
 
-fn load_single_share_or_kit(
-    arg: &str,
-) -> Result<(GuardianShareCardV1, Option<Vec<u8>>), S3nomiError> {
+fn load_single_share_or_kit(arg: &str) -> Result<DecodedGuardianShareWithManifest, S3nomiError> {
     let trimmed = arg.trim();
     let trimmed_bytes = trimmed.as_bytes();
     if trimmed_bytes
@@ -267,31 +265,34 @@ fn load_single_share_or_kit(
         S3nomiError::filesystem_security(format!("Failed reading share file '{safe_arg}': {e}"))
     })?;
 
-    if raw.starts_with(&GUARDIAN_SHARE_MAGIC_V1) {
-        let card = decode_guardian_share_input(&raw)?;
-        return Ok((card, None));
-    }
-
-    if let Ok(text) = std::str::from_utf8(&raw) {
-        if text.trim_start().starts_with('{') {
-            let kit = GuardianKitFileV1::from_json_bytes(&raw)?;
-            return kit.decode_and_verify();
-        }
-    }
-
-    let card = decode_guardian_share_input(&raw)?;
-    Ok((card, None))
+    decode_guardian_share_or_kit_or_svg_input(&raw)
 }
 
-fn load_share_inputs(
-    share_args: &[String],
-) -> Result<(Vec<GuardianShareCardV1>, Option<Vec<u8>>), S3nomiError> {
-    let mut cards = Vec::with_capacity(share_args.len());
-    let mut attached_manifest: Option<Vec<u8>> = None;
+type LoadedGuardianShareInputs = (Vec<GuardianShareCardV1>, Option<Zeroizing<Vec<u8>>>);
+
+fn load_share_inputs(share_args: &[String]) -> Result<LoadedGuardianShareInputs, S3nomiError> {
+    let mut cards: Vec<GuardianShareCardV1> = Vec::with_capacity(share_args.len());
+    let mut attached_manifest: Option<Zeroizing<Vec<u8>>> = None;
     for arg in share_args {
-        let (card, opt_manifest) = load_single_share_or_kit(arg)?;
-        if attached_manifest.is_none() {
-            attached_manifest = opt_manifest;
+        let (card, opt_manifest) = match load_single_share_or_kit(arg) {
+            Ok(pair) => pair,
+            Err(err) => {
+                for c in &mut cards {
+                    c.zeroize();
+                }
+                cards.clear();
+                if let Some(mut m) = attached_manifest.take() {
+                    m.zeroize();
+                }
+                return Err(err);
+            }
+        };
+        if let Some(mut manifest) = opt_manifest {
+            if attached_manifest.is_none() && !manifest.is_empty() {
+                attached_manifest = Some(manifest);
+            } else {
+                manifest.zeroize();
+            }
         }
         cards.push(card);
     }
@@ -354,7 +355,8 @@ pub fn cmd_guardian(
 
             let effective_path_mode: GuardianPathMode = if let Some(pm) = args.path_mode {
                 pm.into()
-            } else if args.profile.is_some() || args.kit.is_some() || args.guardian_claim.is_some() {
+            } else if args.profile.is_some() || args.kit.is_some() || args.guardian_claim.is_some()
+            {
                 match cfg.path_mode {
                     ProfilePathMode::Siv => GuardianPathMode::Siv,
                     ProfilePathMode::Cleartext => GuardianPathMode::Cleartext,
@@ -638,7 +640,7 @@ pub fn cmd_guardian(
                     })?;
                     Some(buf)
                 }
-                None => kit_sealed_manifest.map(Zeroizing::new),
+                None => kit_sealed_manifest,
             };
 
             let mut gateway_verified = None;

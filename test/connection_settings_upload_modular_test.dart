@@ -1426,12 +1426,8 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnPostureJumpImportKit),
-        );
-        await tester.tap(
-          find.byKey(AppKeys.btnPostureJumpImportKit),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnPostureJumpImportKit));
+        await tester.tap(find.byKey(AppKeys.btnPostureJumpImportKit));
         await tester.pumpAndSettleAsync();
 
         final claimL10n = AppLocalizations.of(
@@ -1439,16 +1435,20 @@ void main() {
         )!;
         final onboardingFinder = find.byKey(AppKeys.cardKeylessOnboarding);
         await tester.enterText(
-          find.descendant(
-            of: onboardingFinder,
-            matching: find.byType(TextField),
-          ).first,
+          find
+              .descendant(
+                of: onboardingFinder,
+                matching: find.byType(TextField),
+              )
+              .first,
           bundle.setupToken,
         );
-        final importKitBtn = find.descendant(
-          of: onboardingFinder,
-          matching: find.text(claimL10n.importColdRecoveryKitButton),
-        ).last;
+        final importKitBtn = find
+            .descendant(
+              of: onboardingFinder,
+              matching: find.text(claimL10n.importColdRecoveryKitButton),
+            )
+            .last;
         await tester.ensureVisible(importKitBtn);
         await tester.tap(importKitBtn);
         await tester.pumpAndSettleAsync();
@@ -1473,10 +1473,12 @@ void main() {
         await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
         await tester.enterText(
-          find.descendant(
-            of: onboardingFinder,
-            matching: find.byType(TextField),
-          ).last,
+          find
+              .descendant(
+                of: onboardingFinder,
+                matching: find.byType(TextField),
+              )
+              .last,
           bundle.bip39Words.join(' '),
         );
         final bip39Btn = find.descendant(
@@ -1524,25 +1526,25 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnPostureJumpImportKit),
-        );
-        await tester.tap(
-          find.byKey(AppKeys.btnPostureJumpImportKit),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnPostureJumpImportKit));
+        await tester.tap(find.byKey(AppKeys.btnPostureJumpImportKit));
         await tester.pumpAndSettleAsync();
 
         await tester.enterText(
-          find.descendant(
-            of: onboardingFinder,
-            matching: find.byType(TextField),
-          ).first,
+          find
+              .descendant(
+                of: onboardingFinder,
+                matching: find.byType(TextField),
+              )
+              .first,
           splitBrainConnKitJson,
         );
-        final rejectImportBtn = find.descendant(
-          of: onboardingFinder,
-          matching: find.text(claimL10n.importColdRecoveryKitButton),
-        ).last;
+        final rejectImportBtn = find
+            .descendant(
+              of: onboardingFinder,
+              matching: find.text(claimL10n.importColdRecoveryKitButton),
+            )
+            .last;
         await tester.ensureVisible(rejectImportBtn);
         await tester.tap(rejectImportBtn);
         await tester.pumpAndSettleAsync();
@@ -1558,10 +1560,14 @@ void main() {
           findsOneWidget,
         );
 
-        // 3) "m": "conn" against fresh empty bucket -> mandatory blocking Save Your Complete Recovery Kit Gate!
+        // 3) "m": "conn" against fresh empty account/bucket -> mandatory blocking Save Your Complete Recovery Kit Gate!
+        final freshConnServer = await tester.runAsync(
+          () => MockS3Server.start(),
+        );
+        addTearDown(freshConnServer!.stop);
         const freshConnBucket = 'fresh-conn-gate-bucket';
         expect(
-          await mockServer.getStoredObjectBytes(
+          await freshConnServer.getStoredObjectBytes(
             freshConnBucket,
             '.s3nomi-vault-canary.v3',
           ),
@@ -1570,7 +1576,7 @@ void main() {
         final freshConnKitJson = jsonEncode(<String, Object?>{
           'v': 1,
           'm': 'conn',
-          'ep': mockServer.endpoint,
+          'ep': freshConnServer.endpoint,
           'tid': 'test-tenant',
           'bkt': freshConnBucket,
           'ak': 'AKIA_MOCK_TEST',
@@ -1626,18 +1632,16 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
         await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnPostureJumpImportKit),
-        );
-        await tester.tap(
-          find.byKey(AppKeys.btnPostureJumpImportKit),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnPostureJumpImportKit));
+        await tester.tap(find.byKey(AppKeys.btnPostureJumpImportKit));
         await tester.pumpAndSettleAsync();
 
-        final pickKitBtn = find.descendant(
-          of: onboardingFinder,
-          matching: find.text(claimL10n.importColdRecoveryKitButton),
-        ).last;
+        final pickKitBtn = find
+            .descendant(
+              of: onboardingFinder,
+              matching: find.text(claimL10n.importColdRecoveryKitButton),
+            )
+            .last;
         await tester.ensureVisible(pickKitBtn);
         await tester.tap(pickKitBtn);
         await tester.pumpAndSettleAsync();
@@ -1737,7 +1741,7 @@ void main() {
         expect(freshConnected, equals(1));
         expect(freshSession.isRecoveryKitBackupRequired(), isFalse);
         expect(
-          await mockServer.getStoredObjectBytes(
+          await freshConnServer.getStoredObjectBytes(
             freshConnBucket,
             '.s3nomi-vault-canary.v3',
           ),

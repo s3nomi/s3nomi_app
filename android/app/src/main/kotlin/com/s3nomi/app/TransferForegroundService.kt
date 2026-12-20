@@ -73,6 +73,18 @@ class TransferForegroundService : Service() {
         internal fun markStopped() {
             synchronized(lock) {
                 foregroundPromoted = false
+                // Do not zero pendingStartCount here: an asynchronous onDestroy() from an
+                // earlier stopService() can arrive while newer startForegroundService intents
+                // are still queued in ActivityManagerService. Each intent decrements the count
+                // exactly once when onStartCommand executes (or on synchronous start failure).
+            }
+        }
+
+        internal fun resetForTesting() {
+            synchronized(lock) {
+                dataSyncQuotaCooldownActive = false
+                activeTokens.clear()
+                foregroundPromoted = false
                 pendingStartCount = 0
             }
         }
@@ -152,6 +164,7 @@ class TransferForegroundService : Service() {
         // hazard on older ART and a lint NewApi error.
         if (!promoteToForeground(notification)) {
             Log.w(TAG, "startForeground promotion failed (startId=$startId); entering quota cooldown")
+            cancelPendingStart()
             handleDataSyncTimeout(startId, FGS_TYPE_UNSPECIFIED)
             return START_NOT_STICKY
         }
@@ -345,29 +358,41 @@ internal class TransferKeepaliveBridge(
         TransferForegroundService.activeTokens.add(tokenId)
         ownedTokens.add(tokenId)
 
-        if (wasEmpty) {
-            val started = if (startServiceOverride != null) {
-                startServiceOverride.invoke(reason?.trim())
-            } else {
-                val ctx = context ?: run {
+        if (wasEmpty && TransferForegroundService.pendingStartCount == 0) {
+            val ctx = if (startServiceOverride == null) {
+                context ?: run {
                     TransferForegroundService.activeTokens.remove(tokenId)
                     ownedTokens.remove(tokenId)
                     return@synchronized null
                 }
-                val intent = Intent(ctx, TransferForegroundService::class.java).apply {
-                    action = TransferForegroundService.ACTION_START
-                    if (!reason.isNullOrBlank()) {
-                        putExtra(TransferForegroundService.EXTRA_REASON, reason.trim())
+            } else {
+                null
+            }
+            var started = false
+            TransferForegroundService.markStartDispatched()
+            try {
+                started = if (startServiceOverride != null) {
+                    startServiceOverride.invoke(reason?.trim())
+                } else {
+                    val safeCtx = ctx!!
+                    val intent = Intent(safeCtx, TransferForegroundService::class.java).apply {
+                        action = TransferForegroundService.ACTION_START
+                        if (!reason.isNullOrBlank()) {
+                            putExtra(TransferForegroundService.EXTRA_REASON, reason.trim())
+                        }
                     }
+                    startServiceCompat(safeCtx, intent)
                 }
-                startServiceCompat(ctx, intent)
+            } finally {
+                if (!started) {
+                    TransferForegroundService.cancelPendingStart()
+                    TransferForegroundService.activeTokens.remove(tokenId)
+                    ownedTokens.remove(tokenId)
+                }
             }
             if (!started) {
-                TransferForegroundService.activeTokens.remove(tokenId)
-                ownedTokens.remove(tokenId)
                 return@synchronized null
             }
-            TransferForegroundService.markStartDispatched()
         }
         tokenId
     }

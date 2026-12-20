@@ -440,7 +440,11 @@ pub fn canonicalize_official_www_url(raw_url: &str) -> String {
     if let Some(apex) = target_host {
         if parsed.set_host(Some(apex)).is_ok() {
             let mut out = parsed.to_string();
-            if !trimmed.ends_with('/') && parsed.path() == "/" && parsed.query().is_none() && parsed.fragment().is_none() {
+            if !trimmed.ends_with('/')
+                && parsed.path() == "/"
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+            {
                 out = out.trim_end_matches('/').to_string();
             }
             return out;
@@ -450,11 +454,24 @@ pub fn canonicalize_official_www_url(raw_url: &str) -> String {
 }
 
 /// Returns `true` when native strict TLS 1.3 `X25519MLKEM768` + WebPKI-only enforcement applies
-/// to `endpoint_or_url` (`37.1`).
-pub(crate) fn is_strict_pq_transport_for_endpoint(endpoint_or_url: &str) -> bool {
+/// to `endpoint_or_url` under an explicit `allow_enterprise_os_roots` policy (`37.1`).
+pub(crate) fn is_strict_pq_transport_for_endpoint_with_policy(
+    endpoint_or_url: &str,
+    allow_enterprise_os_roots: bool,
+) -> bool {
     !cfg!(target_arch = "wasm32")
         && is_strict_s3nomi_official_endpoint(endpoint_or_url)
-        && !allow_enterprise_os_roots_global()
+        && !allow_enterprise_os_roots
+}
+
+/// Returns `true` when native strict TLS 1.3 `X25519MLKEM768` + WebPKI-only enforcement applies
+/// to `endpoint_or_url` (`37.1`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_strict_pq_transport_for_endpoint(endpoint_or_url: &str) -> bool {
+    is_strict_pq_transport_for_endpoint_with_policy(
+        endpoint_or_url,
+        allow_enterprise_os_roots_global(),
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -601,12 +618,16 @@ pub(crate) fn get_shared_client() -> Result<&'static ReqwestClient, S3nomiError>
     }
 }
 
-pub(crate) fn select_shared_client_with_strict_pq_for_endpoint(
+pub(crate) fn select_shared_client_with_strict_pq_for_endpoint_with_policy(
     endpoint_or_url: &str,
+    allow_enterprise_os_roots: bool,
 ) -> Result<(&'static ReqwestClient, bool), S3nomiError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if is_strict_pq_transport_for_endpoint(endpoint_or_url) {
+        if is_strict_pq_transport_for_endpoint_with_policy(
+            endpoint_or_url,
+            allow_enterprise_os_roots,
+        ) {
             Ok((get_strict_s3nomi_pq_client()?, true))
         } else {
             Ok((get_shared_client()?, false))
@@ -614,15 +635,29 @@ pub(crate) fn select_shared_client_with_strict_pq_for_endpoint(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = endpoint_or_url;
+        let _ = (endpoint_or_url, allow_enterprise_os_roots);
         Ok((get_shared_client()?, false))
     }
 }
 
-pub(crate) fn select_shared_client_for_endpoint(
+pub(crate) fn select_shared_client_with_strict_pq_for_endpoint(
     endpoint_or_url: &str,
+) -> Result<(&'static ReqwestClient, bool), S3nomiError> {
+    select_shared_client_with_strict_pq_for_endpoint_with_policy(
+        endpoint_or_url,
+        allow_enterprise_os_roots_global(),
+    )
+}
+
+pub(crate) fn select_shared_client_for_endpoint_with_policy(
+    endpoint_or_url: &str,
+    allow_enterprise_os_roots: bool,
 ) -> Result<&'static ReqwestClient, S3nomiError> {
-    select_shared_client_with_strict_pq_for_endpoint(endpoint_or_url).map(|(client, _)| client)
+    select_shared_client_with_strict_pq_for_endpoint_with_policy(
+        endpoint_or_url,
+        allow_enterprise_os_roots,
+    )
+    .map(|(client, _)| client)
 }
 
 /// Builds a fresh proxy-aware, redirect-disabled (`Policy::none()`), TLS-PQ-hardened (when
@@ -700,11 +735,7 @@ pub fn delete_object_with_version(
     let Some(raw_vid) = version_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return s3.delete_object(bucket, key);
     };
-    if raw_vid.contains('\0')
-        || raw_vid
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if raw_vid.contains('\0') || raw_vid.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(S3nomiError::invalid_object_key(
             "Version ID cannot contain whitespace or control characters",
         ));
@@ -765,6 +796,8 @@ pub struct S3HttpClient {
     pub cancel_flag: Arc<AtomicBool>,
     #[zeroize(skip)]
     pub(crate) client: Result<ReqwestClient, S3nomiError>,
+    #[zeroize(skip)]
+    pub(crate) allow_enterprise_os_roots_override: Option<bool>,
     #[cfg(test)]
     #[zeroize(skip)]
     pub(crate) custom_client_override: Option<ReqwestClient>,
@@ -788,12 +821,41 @@ impl std::fmt::Debug for S3HttpClient {
 }
 
 impl S3HttpClient {
-    pub fn new(endpoint: String, access_key: String, mut secret_key: String) -> Self {
+    pub fn new(endpoint: String, access_key: String, secret_key: String) -> Self {
+        Self::new_inner(endpoint, access_key, secret_key, None)
+    }
+
+    /// Creates an `S3HttpClient` with an explicit per-client OS enterprise root CA trust policy
+    /// without mutating the process-global `ALLOW_ENTERPRISE_OS_ROOTS` flag.
+    pub fn new_with_enterprise_os_roots(
+        endpoint: String,
+        access_key: String,
+        secret_key: String,
+        allow_enterprise_os_roots: bool,
+    ) -> Self {
+        Self::new_inner(
+            endpoint,
+            access_key,
+            secret_key,
+            Some(allow_enterprise_os_roots),
+        )
+    }
+
+    fn new_inner(
+        endpoint: String,
+        access_key: String,
+        mut secret_key: String,
+        allow_enterprise_os_roots_override: Option<bool>,
+    ) -> Self {
         let clean_endpoint = endpoint.trim().trim_end_matches('/').to_string();
         let clean_secret = Zeroizing::new(secret_key.trim().to_string());
         secret_key.zeroize();
         let cancel_flag = current_endpoint_cancel_flag(&clean_endpoint);
-        let client = select_shared_client_for_endpoint(&clean_endpoint).cloned();
+        let effective_allow_roots =
+            allow_enterprise_os_roots_override.unwrap_or_else(allow_enterprise_os_roots_global);
+        let client =
+            select_shared_client_for_endpoint_with_policy(&clean_endpoint, effective_allow_roots)
+                .cloned();
         Self {
             endpoint: clean_endpoint,
             access_key: access_key.trim().to_string(),
@@ -803,6 +865,7 @@ impl S3HttpClient {
             data_transfer_timeout: DEFAULT_DATA_TRANSFER_TIMEOUT,
             cancel_flag,
             client,
+            allow_enterprise_os_roots_override,
             #[cfg(test)]
             custom_client_override: None,
             #[cfg(test)]
@@ -815,7 +878,10 @@ impl S3HttpClient {
         if let Some(strict) = self.strict_pq_override {
             return strict;
         }
-        is_strict_pq_transport_for_endpoint(&self.endpoint)
+        let effective_allow_roots = self
+            .allow_enterprise_os_roots_override
+            .unwrap_or_else(allow_enterprise_os_roots_global);
+        is_strict_pq_transport_for_endpoint_with_policy(&self.endpoint, effective_allow_roots)
     }
 
     pub(crate) fn http_client(&self) -> Result<&ReqwestClient, S3nomiError> {
@@ -826,7 +892,10 @@ impl S3HttpClient {
         if let Some(ref custom) = self.custom_client_override {
             return Ok(custom);
         }
-        select_shared_client_for_endpoint(&self.endpoint)
+        let effective_allow_roots = self
+            .allow_enterprise_os_roots_override
+            .unwrap_or_else(allow_enterprise_os_roots_global);
+        select_shared_client_for_endpoint_with_policy(&self.endpoint, effective_allow_roots)
     }
 
     pub fn with_cancel_flag(mut self, cancel_flag: Arc<AtomicBool>) -> Self {

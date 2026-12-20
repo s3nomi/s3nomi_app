@@ -97,7 +97,7 @@ pub fn collect_datamap_updates_remote(
     pending: &[ObjectMetadata],
     overwritten_datamaps: &HashMap<(String, String), String>,
 ) -> DatamapSyncOutcome {
-    collect_datamap_updates_remote_with_wire_map(
+    collect_datamap_updates_remote_with_coords(
         http_client,
         endpoint,
         target_bucket,
@@ -105,6 +105,7 @@ pub fn collect_datamap_updates_remote(
         overwritten_datamaps,
         &HashMap::new(),
     )
+    .0
 }
 
 fn wire_lookup_key<'a>(
@@ -118,24 +119,27 @@ fn wire_lookup_key<'a>(
         .unwrap_or(clean)
 }
 
-fn collect_datamap_updates_remote_with_wire_map(
+fn collect_datamap_updates_remote_with_coords(
     http_client: &S3HttpClient,
     endpoint: &str,
     target_bucket: &str,
     pending: &[ObjectMetadata],
     overwritten_datamaps: &HashMap<(String, String), String>,
     wire_by_logical: &HashMap<String, String>,
-) -> DatamapSyncOutcome {
+) -> (DatamapSyncOutcome, Vec<ResolvedObjectCoordinates>) {
     if !http_client.is_configured()
         || !is_endpoint_secure(endpoint)
         || target_bucket.trim().is_empty()
         || pending.is_empty()
         || http_client.is_cancelled()
     {
-        return DatamapSyncOutcome {
-            updates: Vec::new(),
-            verified_uncommitted_keys: Vec::new(),
-        };
+        return (
+            DatamapSyncOutcome {
+                updates: Vec::new(),
+                verified_uncommitted_keys: Vec::new(),
+            },
+            Vec::new(),
+        );
     }
 
     let wanted_keys: HashSet<String> = pending
@@ -145,7 +149,7 @@ fn collect_datamap_updates_remote_with_wire_map(
 
     if let Ok(by_key) = http_client.get_bucket_manifest_for_keys(target_bucket, &wanted_keys) {
         store_head_probe_cursor(endpoint, target_bucket, None);
-        return reconcile_manifest_datamap_by_key_with_wire_map(
+        return reconcile_manifest_datamap_by_key_with_coords(
             target_bucket,
             pending,
             overwritten_datamaps,
@@ -155,15 +159,18 @@ fn collect_datamap_updates_remote_with_wire_map(
     }
 
     if http_client.is_cancelled() {
-        return DatamapSyncOutcome {
-            updates: Vec::new(),
-            verified_uncommitted_keys: Vec::new(),
-        };
+        return (
+            DatamapSyncOutcome {
+                updates: Vec::new(),
+                verified_uncommitted_keys: Vec::new(),
+            },
+            Vec::new(),
+        );
     }
 
     let mut cursor = load_head_probe_cursor(endpoint, target_bucket);
-    let (updates, verified_uncommitted_keys) =
-        collect_datamap_updates_via_head_bounded_with_wire_map(
+    let (updates, verified_uncommitted_keys, hydrated_coords) =
+        collect_datamap_updates_via_head_bounded_with_coords(
             http_client,
             target_bucket,
             pending,
@@ -173,10 +180,13 @@ fn collect_datamap_updates_remote_with_wire_map(
             wire_by_logical,
         );
     store_head_probe_cursor(endpoint, target_bucket, cursor);
-    DatamapSyncOutcome {
-        updates,
-        verified_uncommitted_keys,
-    }
+    (
+        DatamapSyncOutcome {
+            updates,
+            verified_uncommitted_keys,
+        },
+        hydrated_coords,
+    )
 }
 
 pub fn reconcile_manifest_datamap_entries(
@@ -214,52 +224,82 @@ pub fn reconcile_manifest_datamap_entries(
     }
 
     let empty_wire_map = HashMap::new();
-    reconcile_manifest_datamap_by_key_with_wire_map(
+    reconcile_manifest_datamap_by_key_with_coords(
         target_bucket,
         pending,
         overwritten_datamaps,
         &by_key,
         &empty_wire_map,
     )
+    .0
 }
 
-fn reconcile_manifest_datamap_by_key_with_wire_map(
+fn reconcile_manifest_datamap_by_key_with_coords(
     target_bucket: &str,
     pending: &[ObjectMetadata],
     overwritten_datamaps: &HashMap<(String, String), String>,
     by_key: &HashMap<String, ManifestEntry>,
     wire_by_logical: &HashMap<String, String>,
-) -> DatamapSyncOutcome {
+) -> (DatamapSyncOutcome, Vec<ResolvedObjectCoordinates>) {
     let mut updates = Vec::new();
     let mut resolved_keys = HashSet::new();
+    let mut hydrated_coords = Vec::new();
     for obj in pending {
         let lookup_key = wire_lookup_key(&obj.key, wire_by_logical);
         if let Some(entry) = by_key.get(lookup_key) {
             let normalized = normalize_manifest_datamap(&entry.datamap);
-            if is_committed_datamap(&normalized) {
-                let size_matches = entry.size == obj.size_bytes;
-                let old_dm =
-                    overwritten_datamaps.get(&(target_bucket.to_string(), obj.key.clone()));
-                let was_overwritten = old_dm.is_some();
+            let clean_etag = normalize_etag(&entry.etag);
+            let is_committed = is_committed_datamap(&normalized);
+            let size_matches = entry.size == obj.size_bytes;
+            let old_dm = overwritten_datamaps.get(&(target_bucket.to_string(), obj.key.clone()));
+            let was_overwritten = old_dm.is_some();
+            let file_len = if entry.file_length > 0 {
+                entry.file_length
+            } else {
+                entry.size
+            };
+            let is_standalone =
+                entry.standalone && entry.batch_offset == 0 && !obj.key.ends_with('/');
+            if is_committed {
                 if (entry.is_latest == Some(true) || was_overwritten) && !size_matches {
                     continue;
                 }
                 if old_dm.is_some_and(|prev| prev == &normalized || prev == &entry.datamap) {
                     continue;
                 }
+                if !clean_etag.is_empty() {
+                    hydrated_coords.push(ResolvedObjectCoordinates {
+                        key: obj.key.clone(),
+                        size_bytes: entry.size,
+                        etag: clean_etag,
+                        data_map: normalized.clone(),
+                        batch_offset: entry.batch_offset,
+                        file_length: file_len,
+                        is_standalone,
+                        s3n_bind: entry.s3n_bind.clone().or_else(|| obj.s3n_bind.clone()),
+                    });
+                }
                 let mut updated = obj.clone();
                 updated.data_map = normalized;
                 updated.batch_offset = entry.batch_offset;
-                updated.file_length = if entry.file_length > 0 {
-                    entry.file_length
-                } else {
-                    entry.size
-                };
-                updated.is_standalone =
-                    entry.standalone && entry.batch_offset == 0 && !updated.key.ends_with('/');
+                updated.file_length = file_len;
+                updated.is_standalone = is_standalone;
                 updated.s3n_bind = entry.s3n_bind.clone().or_else(|| obj.s3n_bind.clone());
                 resolved_keys.insert(obj.key.clone());
                 updates.push(updated);
+            } else if !clean_etag.is_empty()
+                && !((entry.is_latest == Some(true) || was_overwritten) && !size_matches)
+            {
+                hydrated_coords.push(ResolvedObjectCoordinates {
+                    key: obj.key.clone(),
+                    size_bytes: entry.size,
+                    etag: clean_etag,
+                    data_map: String::new(),
+                    batch_offset: entry.batch_offset,
+                    file_length: file_len,
+                    is_standalone,
+                    s3n_bind: entry.s3n_bind.clone().or_else(|| obj.s3n_bind.clone()),
+                });
             }
         }
     }
@@ -270,10 +310,13 @@ fn reconcile_manifest_datamap_by_key_with_wire_map(
         .map(|obj| obj.key.clone())
         .collect();
 
-    DatamapSyncOutcome {
-        updates,
-        verified_uncommitted_keys,
-    }
+    (
+        DatamapSyncOutcome {
+            updates,
+            verified_uncommitted_keys,
+        },
+        hydrated_coords,
+    )
 }
 
 fn select_head_probe_batch<'a>(
@@ -325,7 +368,7 @@ pub fn collect_datamap_updates_via_head_bounded(
     max_probes: usize,
     cursor: &mut Option<HeadProbeCursor>,
 ) -> (Vec<ObjectMetadata>, Vec<String>) {
-    collect_datamap_updates_via_head_bounded_with_wire_map(
+    let (updates, verified_uncommitted, _) = collect_datamap_updates_via_head_bounded_with_coords(
         http_client,
         current_bucket,
         pending,
@@ -333,10 +376,11 @@ pub fn collect_datamap_updates_via_head_bounded(
         max_probes,
         cursor,
         &HashMap::new(),
-    )
+    );
+    (updates, verified_uncommitted)
 }
 
-fn collect_datamap_updates_via_head_bounded_with_wire_map(
+fn collect_datamap_updates_via_head_bounded_with_coords(
     http_client: &S3HttpClient,
     current_bucket: &str,
     pending: &[ObjectMetadata],
@@ -344,11 +388,15 @@ fn collect_datamap_updates_via_head_bounded_with_wire_map(
     max_probes: usize,
     cursor: &mut Option<HeadProbeCursor>,
     wire_by_logical: &HashMap<String, String>,
-) -> (Vec<ObjectMetadata>, Vec<String>) {
+) -> (
+    Vec<ObjectMetadata>,
+    Vec<String>,
+    Vec<ResolvedObjectCoordinates>,
+) {
     let (start, batch) = select_head_probe_batch(pending, max_probes, cursor.as_ref());
     if batch.is_empty() {
         *cursor = None;
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
 
     let indexed_batch: Vec<(usize, &ObjectMetadata)> = batch.into_iter().enumerate().collect();
@@ -357,6 +405,7 @@ fn collect_datamap_updates_via_head_bounded_with_wire_map(
         .collect();
     let updates_mutex: Mutex<Vec<ObjectMetadata>> = Mutex::new(Vec::new());
     let uncommitted_mutex: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let coords_mutex: Mutex<Vec<ResolvedObjectCoordinates>> = Mutex::new(Vec::new());
 
     let _ = run_cancellable_work_queue(
         &indexed_batch,
@@ -366,10 +415,19 @@ fn collect_datamap_updates_via_head_bounded_with_wire_map(
             let probe_wire_key = wire_lookup_key(&obj.key, wire_by_logical);
             let res = match http_client.head_object(current_bucket, probe_wire_key) {
                 Ok(head_res) => {
-                    if is_committed_datamap(&head_res.data_map) {
-                        let old_dm = overwritten_datamaps
-                            .get(&(current_bucket.to_string(), obj.key.clone()));
-                        let was_overwritten = old_dm.is_some();
+                    let clean_etag = normalize_etag(&head_res.etag);
+                    let is_committed = is_committed_datamap(&head_res.data_map);
+                    let old_dm =
+                        overwritten_datamaps.get(&(current_bucket.to_string(), obj.key.clone()));
+                    let was_overwritten = old_dm.is_some();
+                    let resolved_size = (head_res.file_length > 0)
+                        .then_some(head_res.file_length)
+                        .or_else(|| head_res.content_length.filter(|&len| len > 0));
+                    let file_len = resolved_size.unwrap_or(obj.size_bytes);
+                    let is_standalone = head_res.is_standalone
+                        && head_res.batch_offset == 0
+                        && !obj.key.ends_with('/');
+                    if is_committed {
                         let normalized_dm = normalize_manifest_datamap(&head_res.data_map);
                         if !(was_overwritten
                             && head_res.file_length > 0
@@ -378,20 +436,31 @@ fn collect_datamap_updates_via_head_bounded_with_wire_map(
                                 prev == &head_res.data_map || prev == &normalized_dm
                             })
                         {
+                            if !clean_etag.is_empty() {
+                                let mut cguard =
+                                    coords_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                                cguard.push(ResolvedObjectCoordinates {
+                                    key: obj.key.clone(),
+                                    size_bytes: head_res
+                                        .content_length
+                                        .filter(|&len| len > 0)
+                                        .unwrap_or(file_len),
+                                    etag: clean_etag,
+                                    data_map: normalized_dm,
+                                    batch_offset: head_res.batch_offset,
+                                    file_length: file_len,
+                                    is_standalone,
+                                    s3n_bind: head_res
+                                        .s3n_bind
+                                        .clone()
+                                        .or_else(|| obj.s3n_bind.clone()),
+                                });
+                            }
                             let mut updated = (*obj).clone();
                             updated.data_map = head_res.data_map;
                             updated.batch_offset = head_res.batch_offset;
-                            updated.file_length = if head_res.file_length > 0 {
-                                head_res.file_length
-                            } else {
-                                head_res
-                                    .content_length
-                                    .filter(|&len| len > 0)
-                                    .unwrap_or(obj.size_bytes)
-                            };
-                            updated.is_standalone = head_res.is_standalone
-                                && head_res.batch_offset == 0
-                                && !updated.key.ends_with('/');
+                            updated.file_length = file_len;
+                            updated.is_standalone = is_standalone;
                             updated.s3n_bind = head_res.s3n_bind.or_else(|| obj.s3n_bind.clone());
                             let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
                             guard.push(updated);
@@ -401,6 +470,27 @@ fn collect_datamap_updates_via_head_bounded_with_wire_map(
                             guard.push(obj.key.clone());
                         }
                     } else {
+                        if !clean_etag.is_empty()
+                            && !(was_overwritten && resolved_size != Some(obj.size_bytes))
+                        {
+                            let mut cguard = coords_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                            cguard.push(ResolvedObjectCoordinates {
+                                key: obj.key.clone(),
+                                size_bytes: head_res
+                                    .content_length
+                                    .filter(|&len| len > 0)
+                                    .unwrap_or(file_len),
+                                etag: clean_etag,
+                                data_map: String::new(),
+                                batch_offset: head_res.batch_offset,
+                                file_length: file_len,
+                                is_standalone,
+                                s3n_bind: head_res
+                                    .s3n_bind
+                                    .clone()
+                                    .or_else(|| obj.s3n_bind.clone()),
+                            });
+                        }
                         let mut guard = uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
                         guard.push(obj.key.clone());
                     }
@@ -429,6 +519,7 @@ fn collect_datamap_updates_via_head_bounded_with_wire_map(
         uncommitted_mutex
             .into_inner()
             .unwrap_or_else(|e| e.into_inner()),
+        coords_mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
     )
 }
 
@@ -518,7 +609,7 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
         return Ok(Vec::new());
     }
     super::vault_epoch::maybe_verify_session_bucket_vault_epoch(session, &target_bucket)?;
-    let outcome = collect_datamap_updates_remote_with_wire_map(
+    let (outcome, hydrated_coords) = collect_datamap_updates_remote_with_coords(
         &http_client,
         &endpoint,
         &target_bucket,
@@ -526,6 +617,14 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
         &overwritten_datamaps,
         &wire_by_logical,
     );
+    if !hydrated_coords.is_empty() {
+        let inner = session.read_inner();
+        for coords in hydrated_coords {
+            inner
+                .oob_state
+                .record_hydrated_coordinates(&target_bucket, coords);
+        }
+    }
     if !outcome.verified_uncommitted_keys.is_empty() {
         session
             .write_inner()

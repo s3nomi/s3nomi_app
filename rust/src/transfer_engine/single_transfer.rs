@@ -29,9 +29,7 @@ use crate::crypto_v3::{
     EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN,
     STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
 };
-use crate::errors::S3nomiError;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::errors::S3nomiErrorCode;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::oob_read::ensure_leading_v3_magic;
 use crate::s3_client::{PutObjectResult, S3HttpClient};
 use crate::s3_utils::{
@@ -237,6 +235,111 @@ pub fn upload_encrypted_envelope_with_options_and_bind(
     Ok((payload_len, res))
 }
 
+pub(crate) type PriorShareRevokeTarget = (Zeroizing<[u8; 32]>, Option<String>);
+
+pub(crate) fn capture_prior_standalone_share_revoke_target(
+    session: &S3nomiSession,
+    target: &PreparedUploadTarget,
+) -> Result<Option<PriorShareRevokeTarget>, S3nomiError> {
+    if target.clean_key.ends_with('/') || is_reserved_vault_sentinel_key(&target.clean_key) {
+        return Ok(None);
+    }
+    let (known_standalone, cached_etag, has_vk, cached_mk, is_cold_missing) = {
+        let inner = session.read_inner();
+        let cat_entry = inner
+            .catalog
+            .get_visible_object_in_bucket(&target.target_bucket, &target.clean_key);
+        let known_standalone = cat_entry
+            .as_ref()
+            .is_some_and(|o| o.is_standalone && o.batch_offset == 0);
+        let is_cold_missing =
+            cat_entry.is_none() && !inner.catalog.is_bucket_listed(&target.target_bucket);
+        let prev_etag = inner
+            .oob_state
+            .lookup_hydrated_etag(&target.target_bucket, &target.clean_key)
+            .map(|e| crate::s3_utils::normalize_etag(&e))
+            .filter(|e| !e.is_empty());
+        let has_vk = inner.vault_auth.has_vault_key_configured();
+        let cached_mk = inner.vault_auth.cached_derived_key().map(Zeroizing::new);
+        (
+            known_standalone,
+            prev_etag,
+            has_vk,
+            cached_mk,
+            is_cold_missing,
+        )
+    };
+    if !known_standalone && !is_cold_missing {
+        return Ok(None);
+    }
+    let prev_etag = if cached_etag.is_some() {
+        cached_etag
+    } else if target.http_client.is_configured() {
+        match target
+            .http_client
+            .head_object(&target.target_bucket, &target.wire_key)
+        {
+            Ok(head) => {
+                if !head.is_standalone || head.batch_offset != 0 {
+                    return Ok(None);
+                }
+                let e = crate::s3_utils::normalize_etag(&head.etag);
+                (!e.is_empty()).then_some(e)
+            }
+            Err(e) if e.code == S3nomiErrorCode::NotFound => {
+                return Ok(None);
+            }
+            Err(_) => {
+                if known_standalone {
+                    None
+                } else {
+                    return Ok(None);
+                }
+            }
+        }
+    } else if known_standalone {
+        None
+    } else {
+        return Ok(None);
+    };
+    let cap_root = if let Some(mk) = cached_mk {
+        crate::share_links::derive_share_capability_root_from_master_key(&mk)
+    } else if has_vk {
+        let mk = Zeroizing::new(session.derive_vault_key()?);
+        crate::share_links::derive_share_capability_root_from_master_key(&mk)
+    } else {
+        crate::share_links::derive_raw_share_capability_root_from_secret(
+            target.http_client.secret_key.as_str(),
+        )
+    };
+    Ok(Some((cap_root, prev_etag)))
+}
+
+pub(crate) fn best_effort_revoke_prior_standalone_share_links(
+    http_client: &S3HttpClient,
+    target_bucket: &str,
+    wire_key: &str,
+    prior: Option<PriorShareRevokeTarget>,
+) {
+    let Some((cap_root, prev_etag)) = prior else {
+        return;
+    };
+    let mut versions: Vec<&str> = Vec::with_capacity(2);
+    if let Some(ref e) = prev_etag {
+        if !e.is_empty() {
+            versions.push(e.as_str());
+        }
+    }
+    versions.push("");
+    let _ = crate::share_links::cascade_revoke_object_share_links(
+        http_client,
+        &cap_root,
+        target_bucket,
+        wire_key,
+        &versions,
+    );
+}
+
 fn finish_prepared_upload(
     session: &S3nomiSession,
     target: PreparedUploadTarget,
@@ -248,6 +351,7 @@ fn finish_prepared_upload(
     if !target.clean_key.ends_with('/') && !is_reserved_vault_sentinel_key(&target.clean_key) {
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
     }
+    let prior_share_revoke = capture_prior_standalone_share_revoke_target(session, &target)?;
     let (payload_len, mut res) = upload_encrypted_envelope_with_options_and_bind(
         &target.http_client,
         &target.target_bucket,
@@ -260,7 +364,7 @@ fn finish_prepared_upload(
     if res.s3n_bind.is_none() {
         res.s3n_bind = s3n_bind_hex;
     }
-    finalize_session_upload_result(session, &target, payload_len, res)
+    finalize_session_upload_result(session, &target, payload_len, res, prior_share_revoke)
 }
 
 fn finalize_session_upload_result(
@@ -268,6 +372,7 @@ fn finalize_session_upload_result(
     target: &PreparedUploadTarget,
     payload_len: u64,
     res: PutObjectResult,
+    prior_standalone_etag: Option<PriorShareRevokeTarget>,
 ) -> Result<ObjectMetadata, S3nomiError> {
     let (tenant, custom_seeds) = {
         let inner = session.read_inner();
@@ -303,41 +408,6 @@ fn finalize_session_upload_result(
             VaultCommitDisposition::SpooledPendingCommit,
         );
     }
-    let prior_standalone_meta = {
-        let inner = session.read_inner();
-        let was_standalone = inner
-            .catalog
-            .get_visible_object_in_bucket(&target.target_bucket, &target.clean_key)
-            .is_some_and(|o| o.is_standalone && o.batch_offset == 0);
-        if was_standalone {
-            let prev_etag = inner
-                .oob_state
-                .lookup_hydrated_coordinates(&target.target_bucket, &target.clean_key)
-                .map(|h| crate::s3_utils::normalize_etag(&h.etag))
-                .filter(|e| !e.is_empty());
-            let has_vk = inner.vault_auth.has_vault_key_configured();
-            let cached_mk = inner.vault_auth.cached_derived_key().map(Zeroizing::new);
-            Some((has_vk, cached_mk, prev_etag))
-        } else {
-            None
-        }
-    };
-    let prior_standalone_etag = match prior_standalone_meta {
-        Some((has_vk, cached_mk, prev_etag)) => {
-            let cap_root = if let Some(mk) = cached_mk {
-                crate::share_links::derive_share_capability_root_from_master_key(&mk)
-            } else if has_vk {
-                let mk = Zeroizing::new(session.derive_vault_key()?);
-                crate::share_links::derive_share_capability_root_from_master_key(&mk)
-            } else {
-                crate::share_links::derive_raw_share_capability_root_from_secret(
-                    target.http_client.secret_key.as_str(),
-                )
-            };
-            Some((cap_root, prev_etag))
-        }
-        None => None,
-    };
     let meta = commit_uploaded_object_metadata(
         session,
         &target.target_bucket,
@@ -346,20 +416,12 @@ fn finalize_session_upload_result(
         payload_len,
         res,
     );
-    if let Some((cap_root, prev_etag)) = prior_standalone_etag {
-        let mut versions: Vec<&str> = Vec::with_capacity(2);
-        if let Some(ref e) = prev_etag {
-            versions.push(e.as_str());
-        }
-        versions.push("");
-        let _ = crate::share_links::cascade_revoke_object_share_links(
-            &target.http_client,
-            &cap_root,
-            &target.target_bucket,
-            &target.wire_key,
-            &versions,
-        );
-    }
+    best_effort_revoke_prior_standalone_share_links(
+        &target.http_client,
+        &target.target_bucket,
+        &target.wire_key,
+        prior_standalone_etag,
+    );
     maybe_advance_session_bucket_vault_epoch(session, &target.target_bucket)?;
     Ok(meta)
 }
@@ -555,7 +617,7 @@ pub fn session_upload_file_from_path_with_options(
             &target.wire_key,
             &encrypted_bytes,
         );
-        return finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone, bind);
+        finish_prepared_upload(session, target, encrypted_bytes, is_sync, standalone, bind)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -590,6 +652,7 @@ pub fn session_upload_file_from_path_with_options(
         }
 
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
+        let prior_share_revoke = capture_prior_standalone_share_revoke_target(session, &target)?;
         let (total_wire, res) = stream_file_multipart_upload_with_options(
             &mut file,
             file_path,
@@ -600,7 +663,7 @@ pub fn session_upload_file_from_path_with_options(
             is_sync,
             standalone,
         )?;
-        finalize_session_upload_result(session, &target, total_wire, res)
+        finalize_session_upload_result(session, &target, total_wire, res, prior_share_revoke)
     }
 }
 
@@ -953,7 +1016,7 @@ where
             *derived_key,
             None,
         )?;
-        return write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite);
+        write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1058,7 +1121,7 @@ pub fn session_download_object_to_path_mode(
 
             #[cfg(target_arch = "wasm32")]
             {
-                return execute_download_to_path_with_wire_key(
+                execute_download_to_path_with_wire_key(
                     &target,
                     &wire_key,
                     &effective_tenant,
@@ -1066,7 +1129,7 @@ pub fn session_download_object_to_path_mode(
                     overwrite,
                     recovery_alt_bind_key.as_deref(),
                     || session.derive_vault_key(),
-                );
+                )
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1295,11 +1358,7 @@ where
             None,
         )?;
         let candidate = std::path::Path::new(dl_dir).join(&sanitized);
-        return write_downloaded_payload_to_path(
-            payload.get_data(),
-            &candidate.to_string_lossy(),
-            false,
-        );
+        write_downloaded_payload_to_path(payload.get_data(), &candidate.to_string_lossy(), false)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

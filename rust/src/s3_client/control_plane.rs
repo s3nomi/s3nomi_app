@@ -55,9 +55,7 @@ where
     deserialize_optional_non_negative_u64(deserializer)
 }
 
-fn deserialize_optional_non_negative_u64<'de, D>(
-    deserializer: D,
-) -> Result<Option<u64>, D::Error>
+fn deserialize_optional_non_negative_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -115,9 +113,7 @@ where
         {
             let trimmed = value.trim();
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(E::custom(format!(
-                    "invalid non-negative integer '{value}'"
-                )));
+                return Err(E::custom(format!("invalid non-negative integer '{value}'")));
             }
             trimmed
                 .parse::<u64>()
@@ -662,6 +658,29 @@ impl S3HttpClient {
         Ok((buckets, resolved_quota))
     }
 
+    /// Default per-page limit sent on every `?format=ndjson` manifest request so responses stay
+    /// bounded to a single cursor-paginated page under `s3nomi` Option A semantics.
+    pub(crate) const DEFAULT_MANIFEST_PAGE_LIMIT: usize = 1_000;
+
+    fn effective_ndjson_page_limit(
+        options: &ManifestQueryOptions,
+        clamp_to_max_items: bool,
+    ) -> usize {
+        let base = options
+            .page_limit
+            .filter(|&l| l > 0)
+            .unwrap_or(Self::DEFAULT_MANIFEST_PAGE_LIMIT)
+            .clamp(1, Self::DEFAULT_MANIFEST_PAGE_LIMIT);
+        if clamp_to_max_items {
+            match options.max_items.filter(|&m| m > 0) {
+                Some(max_items) => base.min(max_items),
+                None => base,
+            }
+        } else {
+            base
+        }
+    }
+
     /// Builds the canonical sorted query string for `GET /_s3nomi/manifest/{bucket}` (`34.1`).
     ///
     /// Sorts parameter keys lexicographically (`cursor`, `format`, `limit`, `prefix`, `versions`)
@@ -1101,7 +1120,9 @@ impl S3HttpClient {
                 return Ok(total_state);
             }
 
-            let query = Self::build_manifest_query(options, cursor.as_deref(), true);
+            let mut page_options = options.clone();
+            page_options.page_limit = Some(Self::effective_ndjson_page_limit(options, true));
+            let query = Self::build_manifest_query(&page_options, cursor.as_deref(), true);
             let url = format!("{}{}?{}", self.endpoint, path, query);
             let is_first_page = page_idx == 0;
 
@@ -1436,7 +1457,13 @@ impl S3HttpClient {
                 return Ok(RemoteManifestStreamOutcome::Completed);
             }
 
-            let query = Self::build_manifest_query(options, cursor.as_deref(), format_ndjson);
+            let query = if format_ndjson {
+                let mut page_options = options.clone();
+                page_options.page_limit = Some(Self::effective_ndjson_page_limit(options, false));
+                Self::build_manifest_query(&page_options, cursor.as_deref(), true)
+            } else {
+                Self::build_manifest_query(options, cursor.as_deref(), false)
+            };
             let url = if query.is_empty() {
                 format!("{}{}", self.endpoint, path)
             } else {
@@ -1449,7 +1476,7 @@ impl S3HttpClient {
                 "S3 GET manifest"
             };
 
-            let step = self.execute_with_retry(
+            let step = match self.execute_with_retry(
                 op_label,
                 4,
                 |_| {
@@ -1718,7 +1745,17 @@ impl S3HttpClient {
                         &err_text,
                     ))
                 },
-            )?;
+            ) {
+                Ok(step) => step,
+                Err(err)
+                    if is_first_page
+                        && format_ndjson
+                        && err.code == S3nomiErrorCode::ObjectTooLargeForBuffer =>
+                {
+                    return Ok(RemoteManifestStreamOutcome::NdjsonTooLargeOnFirstPage);
+                }
+                Err(err) => return Err(err),
+            };
 
             match step {
                 PageStep::MissingBucket => return Ok(RemoteManifestStreamOutcome::Completed),
@@ -2343,13 +2380,13 @@ impl S3HttpClient {
         share_id: &str,
         revoke_token_b64: &str,
     ) -> Result<(), S3nomiError> {
-        let decoded = crate::share_links::decode_base64url_nopad_bounded(
-            revoke_token_b64.trim(),
-            32,
-        )
-        .map_err(|_| {
-            S3nomiError::share_capsule_invalid("revoke_token must be 43-char base64url_nopad (32 bytes)")
-        })?;
+        let decoded =
+            crate::share_links::decode_base64url_nopad_bounded(revoke_token_b64.trim(), 32)
+                .map_err(|_| {
+                    S3nomiError::share_capsule_invalid(
+                        "revoke_token must be 43-char base64url_nopad (32 bytes)",
+                    )
+                })?;
         if decoded.len() != 32 {
             return Err(S3nomiError::share_capsule_invalid(
                 "revoke_token must decode to exactly 32 bytes",

@@ -101,6 +101,10 @@ fn test_client_update_pending_datamaps_and_sync() {
     let list_buckets_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>test-bucket</Name></Bucket><Bucket><Name>discovered-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
 
     let srv = TestS3Server::from_queued_tuples(vec![
+        // Vault epoch check on update_pending_datamaps (local_clock == 0 -> 404 valid)
+        (404, vec![], vec![]),
+        // Manifest request (404 -> falls back to HEAD)
+        (404, vec![], vec![]),
         // HEAD for spooled.dat
         (
             200,
@@ -258,12 +262,18 @@ fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
     let list_xml = r#"<ListBucketResult><Contents><Key>still_spooled.dat</Key><Size>128</Size><ETag>"e-spool"</ETag></Contents><Contents><Key>already_committed.dat</Key><Size>256</Size><ETag>"e-comm"</ETag></Contents><Contents><Key>remote_discovered.dat</Key><Size>512</Size><ETag>"e-rem"</ETag></Contents></ListBucketResult>"#;
 
     let srv = TestS3Server::from_queued_tuples(vec![
+        // 0. Pre-overwrite HEAD probe for still_spooled.dat (cold catalog -> 404 NotFound)
+        (404, vec![], vec![]),
         // 1. PUT sync without x-amz-meta-datamap header -> must record "spooled", not fake URI
         (200, vec![("etag", "\"etag-no-dm\"")], vec![]),
         // 2. sync_from_gateway: list_buckets
         (200, vec![], list_buckets_xml.as_bytes().to_vec()),
         // 3. sync_from_gateway: list_objects_paged
         (200, vec![], list_xml.as_bytes().to_vec()),
+        // 3b. Vault epoch check on update_pending_datamaps (local_clock == 0 -> 404 valid)
+        (404, vec![], vec![]),
+        // 3c. Manifest request (404 -> falls back to HEAD)
+        (404, vec![], vec![]),
         // 4. Subsequent update_pending_datamaps: HEAD for still_spooled.dat -> committed with autonomi://
         (
             200,
@@ -531,13 +541,16 @@ fn test_bucket_manifest_polling_and_folder_markers_and_head_fallback() {
 
     let _ = srv.take_requests();
 
-    // 2. update_pending_datamaps uses a single GET /_s3nomi/manifest/{bucket} request and 0 HEAD calls
+    // 2. update_pending_datamaps checks vault epoch + issues a single GET /_s3nomi/manifest/{bucket} request and 0 HEAD calls
     let updated = session.update_pending_datamaps().unwrap();
     assert_eq!(updated, 2);
 
     let logged = srv.recorded_requests();
-    assert_eq!(logged.len(), 1);
+    assert_eq!(logged.len(), 2);
     assert!(logged[0]
+        .request_line()
+        .starts_with("GET /manifest-bucket/.s3nomi-vault-epoch.v3 HTTP"));
+    assert!(logged[1]
         .request_line()
         .starts_with("GET /_s3nomi/manifest/manifest-bucket?versions=true HTTP"));
     assert!(!logged.iter().any(|r| r.method == "HEAD"));
@@ -572,18 +585,24 @@ fn test_legacy_datamap_prefixes_are_rejected_and_polled_until_real_autonomi_uri(
         ]"#;
 
     let srv = TestS3Server::from_queued_tuples(vec![
+        // 0. Pre-overwrite HEAD probe for item_enc.bin
+        (404, vec![], vec![]),
         // 1. PUT returning legacy enc: header -> downgraded to "spooled"
         (
             200,
             vec![("etag", "\"e1\""), ("x-amz-meta-datamap", "enc:deadbeef")],
             vec![],
         ),
+        // 1b. Pre-overwrite HEAD probe for item_raw.bin
+        (404, vec![], vec![]),
         // 2. PUT returning legacy raw: header -> downgraded to "spooled"
         (
             200,
             vec![("etag", "\"e2\""), ("x-amz-meta-datamap", "raw:cafebabe")],
             vec![],
         ),
+        // 2b. Pre-overwrite HEAD probe for item_dm.bin
+        (404, vec![], vec![]),
         // 3. PUT returning legacy autonomi://datamap/ header -> downgraded to "spooled"
         (
             200,
@@ -593,6 +612,8 @@ fn test_legacy_datamap_prefixes_are_rejected_and_polled_until_real_autonomi_uri(
             ],
             vec![],
         ),
+        // 3b. Pre-overwrite HEAD probe for item_fm.bin
+        (404, vec![], vec![]),
         // 4. PUT returning legacy autonomi://folder-marker/ header -> downgraded to "spooled"
         (
             200,
@@ -602,12 +623,16 @@ fn test_legacy_datamap_prefixes_are_rejected_and_polled_until_real_autonomi_uri(
             ],
             vec![],
         ),
+        // 4b. Vault epoch check on first manifest poll (local_clock == 0 -> 404 valid)
+        (404, vec![], vec![]),
         // 5. First manifest poll returns legacy prefixes -> 0 updates applied
         (
             200,
             vec![("content-type", "application/json")],
             manifest_legacy.to_vec(),
         ),
+        // 5b. Vault epoch check on second manifest poll (local_clock == 0 -> 404 valid)
+        (404, vec![], vec![]),
         // 6. Second manifest poll returns real DataMap JSON -> all 4 objects transition to autonomi://
         (
             200,
@@ -785,8 +810,9 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         .into_iter()
         .map(|r| r.request_line())
         .collect();
-    assert_eq!(manifest_reqs.len(), 1);
-    assert!(manifest_reqs[0].starts_with("GET /_s3nomi/manifest/paged-bucket?versions=true "));
+    assert_eq!(manifest_reqs.len(), 2);
+    assert!(manifest_reqs[0].starts_with("GET /paged-bucket/.s3nomi-vault-epoch.v3 "));
+    assert!(manifest_reqs[1].starts_with("GET /_s3nomi/manifest/paged-bucket?versions=true "));
 
     let final_objs = session.list_objects();
     assert_eq!(final_objs.len(), 3);
@@ -1542,11 +1568,14 @@ fn test_missing_last_modified_preserves_existing_timestamp_and_manifest_prefers_
             {"key":"doc.bin","size":128,"etag":"\"e-old\"","datamap":"{\"chunks\":[\"old\"]}","batch_offset":1,"file_length":128,"is_latest":null},
             {"key":"doc.bin","size":128,"etag":"\"e-new\"","datamap":"{\"chunks\":[\"latest\"]}","batch_offset":64,"file_length":128,"is_latest":true}
         ]"#;
-    let srv = TestS3Server::from_queued_tuples(vec![(
-        200,
-        vec![("content-type", "application/json")],
-        manifest_json.as_bytes().to_vec(),
-    )]);
+    let srv = TestS3Server::from_queued_tuples(vec![
+        (404, vec![], vec![]),
+        (
+            200,
+            vec![("content-type", "application/json")],
+            manifest_json.as_bytes().to_vec(),
+        ),
+    ]);
     let mut live_cfg = sample_valid_config();
     live_cfg.endpoint = srv.endpoint();
     live_cfg.bucket = "bucket-ts".to_string();

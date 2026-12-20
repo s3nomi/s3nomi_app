@@ -3398,10 +3398,7 @@ fn test_keyless_guardian_recovery_preserves_kvk_and_rejects_kit_double_derivatio
         .expect("guardian claim json");
 
     let wrong_import = S3nomiSession::new(ConnectionConfig::default_config())
-        .import_kit_or_token_from_bytes(
-            claim_json.to_vec(),
-            VaultUnlockPosture::ColdKitOrGuardian,
-        )
+        .import_kit_or_token_from_bytes(claim_json.to_vec(), VaultUnlockPosture::ColdKitOrGuardian)
         .expect_err("kit importer must reject guardian_claim");
     assert!(wrong_import.message.contains("--guardian-claim"));
 
@@ -3422,9 +3419,8 @@ fn test_keyless_guardian_recovery_preserves_kvk_and_rejects_kit_double_derivatio
 
     // 5. Verify both keyless-vk-minted and passphrase-minted Guardian shares unlock a vault
     //    whose sealed `.s3nomi-vault-canary.v3` verifies against the recovered master_key.
-    let keyless_canary =
-        crate::crypto_v3::build_vault_canary_v3(expected_mk, bucket, tenant)
-            .expect("seal keyless canary");
+    let keyless_canary = crate::crypto_v3::build_vault_canary_v3(expected_mk, bucket, tenant)
+        .expect("seal keyless canary");
     assert!(crate::crypto_v3::verify_vault_canary_v3(
         &keyless_canary,
         explicit_import.derive_vault_key().expect("keyless mk"),
@@ -3442,8 +3438,8 @@ fn test_keyless_guardian_recovery_preserves_kvk_and_rejects_kit_double_derivatio
         passphrase: "  Correct Horse Battery Staple 44!  ".to_string(),
     });
     let pp_mk = pp_session.derive_vault_key().expect("derive pp mk");
-    let pp_canary = crate::crypto_v3::build_vault_canary_v3(pp_mk, bucket, tenant)
-        .expect("seal pp canary");
+    let pp_canary =
+        crate::crypto_v3::build_vault_canary_v3(pp_mk, bucket, tenant).expect("seal pp canary");
     let (pp_handle, _) = pp_session
         .mint_family_guardian_set(2, 3, false)
         .expect("mint passphrase guardian set");
@@ -3463,4 +3459,195 @@ fn test_keyless_guardian_recovery_preserves_kvk_and_rejects_kit_double_derivatio
         tenant,
     )
     .is_ok());
+}
+
+#[test]
+fn conn_kit_rejects_bucket_with_only_vault_epoch_sentinel() {
+    let srv = TestS3Server::start_permissive();
+    let bucket = "epoch-only-bkt";
+    srv.with_store(|st| {
+        st.buckets.insert(bucket.to_string());
+        st.objects.insert(
+            (
+                bucket.to_string(),
+                crate::s3_utils::VAULT_EPOCH_OBJECT_KEY.to_string(),
+            ),
+            StoredMockObject::new(
+                crate::s3_utils::VAULT_EPOCH_OBJECT_KEY,
+                b"{\"epoch\":1}".to_vec(),
+                "spooled",
+            ),
+        );
+    });
+
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: srv.endpoint(),
+        tenant: "test-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_EPOCH".to_string(),
+        secret_key: "SECRET_EPOCH".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Cleartext,
+    };
+    let err = S3nomiSession::new(ConnectionConfig::default_config())
+        .import_kit_or_token_from_bytes(
+            conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect_err("conn kit must refuse bucket containing .s3nomi-vault-epoch.v3");
+    assert_eq!(err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
+}
+
+#[test]
+fn conn_kit_rejects_empty_target_bucket_when_sibling_bucket_holds_vault_state() {
+    let srv = TestS3Server::start_permissive();
+    let empty_target = "fresh-target-bkt";
+    let sibling_bucket = "existing-sibling-bkt";
+    let sibling_mk = [0x33u8; 32];
+    let sibling_canary =
+        crate::crypto_v3::build_vault_canary_v3(sibling_mk, sibling_bucket, "test-tenant")
+            .expect("build sibling canary");
+
+    srv.with_store(|st| {
+        st.buckets.insert(empty_target.to_string());
+        st.buckets.insert(sibling_bucket.to_string());
+        st.objects.insert(
+            (
+                sibling_bucket.to_string(),
+                crate::s3_utils::VAULT_CANARY_OBJECT_KEY.to_string(),
+            ),
+            StoredMockObject::new(
+                crate::s3_utils::VAULT_CANARY_OBJECT_KEY,
+                sibling_canary.to_vec(),
+                "spooled",
+            ),
+        );
+    });
+
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: srv.endpoint(),
+        tenant: "test-tenant".to_string(),
+        bucket: empty_target.to_string(),
+        access_key: "AKIA_SIBLING".to_string(),
+        secret_key: "SECRET_SIBLING".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Cleartext,
+    };
+    let err = S3nomiSession::new(ConnectionConfig::default_config())
+        .import_kit_or_token_from_bytes(
+            conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect_err("conn kit must refuse split-brain when sibling bucket holds vault canary");
+    assert_eq!(err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
+}
+
+#[test]
+fn conn_kit_fails_closed_when_more_than_sixteen_sibling_buckets_exist_without_probing_them() {
+    let srv = TestS3Server::start_permissive();
+    let empty_target = "fresh-target-bkt";
+    srv.with_store(|st| {
+        st.buckets.insert(empty_target.to_string());
+        for idx in 0..17 {
+            st.buckets.insert(format!("sibling-bkt-{idx:02}"));
+        }
+    });
+
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: srv.endpoint(),
+        tenant: "test-tenant".to_string(),
+        bucket: empty_target.to_string(),
+        access_key: "AKIA_MANY_SIB".to_string(),
+        secret_key: "SECRET_MANY_SIB".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Cleartext,
+    };
+    let err = S3nomiSession::new(ConnectionConfig::default_config())
+        .import_kit_or_token_from_bytes(
+            conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect_err("conn kit must fail closed when account already has > 16 sibling buckets");
+    assert_eq!(err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
+
+    let sibling_probes = srv
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/sibling-bkt-"))
+        .count();
+    assert_eq!(
+        sibling_probes, 0,
+        "conn kit must abort before probing > 16 sibling buckets"
+    );
+}
+
+#[test]
+fn unlock_with_guardian_shares_accepts_fridge_svg_and_mounts_offline_manifest_sidecar() {
+    use crate::crypto_v3::derive_master_key_from_vault_key;
+
+    let tenant = "guardian-batch-t";
+    let bucket = "guardian-batch-b";
+    let vk = [0x5Au8; 32];
+    let mk = derive_master_key_from_vault_key(&vk, tenant).expect("derive mk");
+
+    let srv = TestS3Server::start_permissive();
+    srv.with_store(|st| {
+        st.buckets.insert(bucket.to_string());
+        st.objects.insert(
+            (bucket.to_string(), "docs/offline.txt".to_string()),
+            StoredMockObject::new(
+                "docs/offline.txt",
+                encrypt_sample_v3_envelope(b"offline-manifest-payload"),
+                "autonomi://dm-offline",
+            ),
+        );
+    });
+
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_BATCH_G".to_string(),
+        secret_key: "SK_BATCH_G".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let source = S3nomiSession::new(ConnectionConfig::default_config());
+    source
+        .import_kit_or_token_from_bytes(
+            kit.to_canonical_json_bytes().expect("kit json").to_vec(),
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect("import kit");
+
+    let (handle, sum) = source
+        .mint_family_guardian_set(2, 3, true)
+        .expect("mint 2-of-3 guardian set with offline manifest");
+    assert!(sum.includes_manifest_snapshot);
+    assert_eq!(sum.manifest_object_count, 1);
+
+    let fridge_svg_1 = handle
+        .render_share_fridge_safety_sheet_svg(1)
+        .expect("render fridge SVG share #1");
+    let kit_with_manifest_2 = handle
+        .export_share_file_bytes(2, true)
+        .expect("export kit share #2 with manifest");
+    handle.close();
+
+    let recovered = S3nomiSession::new(ConnectionConfig::default_config());
+    recovered
+        .unlock_with_guardian_shares(
+            vec![fridge_svg_1.into_bytes(), kit_with_manifest_2],
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("unlock_with_guardian_shares accepts Fridge SVG + kit with manifest");
+    assert_eq!(recovered.derive_vault_key().expect("recovered mk"), mk);
+    assert!(
+        recovered.has_pending_guardian_offline_manifest(),
+        "unlock_with_guardian_shares must preserve K_rec-sealed offline manifest sidecar"
+    );
 }

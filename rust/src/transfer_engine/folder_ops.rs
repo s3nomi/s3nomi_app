@@ -5,7 +5,7 @@ use super::context::{
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::crypto_v3::encrypt_siv_listing_prefix;
-use crate::errors::S3nomiError;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::local_profile::ProfilePathMode;
 use crate::s3_client::{run_cancellable_work_queue, S3HttpClient};
 use crate::s3_utils::{
@@ -212,7 +212,7 @@ pub fn session_delete_remote_objects(
     if !keys.is_empty() {
         let _ = session_master_key_if_siv_needed(session)?;
     }
-    let (http_client, current_bucket, wire_keys, revoke_targets, has_vk, cached_mk) = {
+    let (http_client, current_bucket, wire_keys, pending_revoke_probes, has_vk, cached_mk) = {
         let inner = session.read_inner();
         inner
             .oob_state
@@ -224,7 +224,7 @@ pub fn session_delete_remote_objects(
         let has_vk = inner.vault_auth.has_vault_key_configured();
         let cached_mk = inner.vault_auth.cached_derived_key().map(Zeroizing::new);
         let mut wire_keys = Vec::with_capacity(keys.len());
-        let mut revoke_targets: Vec<(String, Option<String>)> = Vec::new();
+        let mut pending_revoke_probes: Vec<(String, Option<String>, bool)> = Vec::new();
         for raw in keys {
             let clean_k = normalize_object_key(raw);
             if is_empty_or_slash_only_key(clean_k) || is_reserved_vault_sentinel_key(clean_k) {
@@ -238,17 +238,21 @@ pub fn session_delete_remote_objects(
                 true,
                 true,
             )?;
-            let is_known_standalone = inner
+            let cat_entry = inner
                 .catalog
-                .get_visible_object_in_bucket(&current_bucket, clean_k)
+                .get_visible_object_in_bucket(&current_bucket, clean_k);
+            let is_known_standalone = cat_entry
+                .as_ref()
                 .is_some_and(|o| o.is_standalone && o.batch_offset == 0);
-            if is_known_standalone {
+            let is_cold_missing =
+                cat_entry.is_none() && !inner.catalog.is_bucket_listed(&current_bucket);
+            if is_known_standalone || is_cold_missing {
                 let etag_opt = inner
                     .oob_state
-                    .lookup_hydrated_coordinates(&current_bucket, clean_k)
-                    .map(|h| crate::s3_utils::normalize_etag(&h.etag))
+                    .lookup_hydrated_etag(&current_bucket, clean_k)
+                    .map(|e| crate::s3_utils::normalize_etag(&e))
                     .filter(|e| !e.is_empty());
-                revoke_targets.push((wk.clone(), etag_opt));
+                pending_revoke_probes.push((wk.clone(), etag_opt, is_known_standalone));
             }
             wire_keys.push(wk);
         }
@@ -256,26 +260,54 @@ pub fn session_delete_remote_objects(
             http_client,
             current_bucket,
             wire_keys,
-            revoke_targets,
+            pending_revoke_probes,
             has_vk,
             cached_mk,
         )
     };
-    let cap_root = if let Some(mk) = cached_mk {
-        crate::share_links::derive_share_capability_root_from_master_key(&mk)
+    let mut revoke_targets: Vec<(String, Option<String>)> =
+        Vec::with_capacity(pending_revoke_probes.len());
+    for (wk, cached_etag, known_standalone) in pending_revoke_probes {
+        if let Some(etag) = cached_etag {
+            revoke_targets.push((wk, Some(etag)));
+        } else if http_client.is_configured() {
+            match http_client.head_object(&current_bucket, &wk) {
+                Ok(head) => {
+                    if head.is_standalone && head.batch_offset == 0 {
+                        let e = crate::s3_utils::normalize_etag(&head.etag);
+                        revoke_targets.push((wk, (!e.is_empty()).then_some(e)));
+                    }
+                }
+                Err(e) if e.code == S3nomiErrorCode::NotFound => {}
+                Err(_) => {
+                    if known_standalone {
+                        revoke_targets.push((wk, None));
+                    }
+                }
+            }
+        } else if known_standalone {
+            revoke_targets.push((wk, None));
+        }
+    }
+    let cap_root = if revoke_targets.is_empty() {
+        None
+    } else if let Some(mk) = cached_mk {
+        Some(crate::share_links::derive_share_capability_root_from_master_key(&mk))
     } else if has_vk {
         let mk = Zeroizing::new(session.derive_vault_key()?);
-        crate::share_links::derive_share_capability_root_from_master_key(&mk)
+        Some(crate::share_links::derive_share_capability_root_from_master_key(&mk))
     } else {
-        crate::share_links::derive_raw_share_capability_root_from_secret(
-            http_client.secret_key.as_str(),
+        Some(
+            crate::share_links::derive_raw_share_capability_root_from_secret(
+                http_client.secret_key.as_str(),
+            ),
         )
     };
     delete_remote_objects_batch(&http_client, &current_bucket, &wire_keys)?;
-    if !revoke_targets.is_empty() {
+    if let Some(ref root) = cap_root {
         best_effort_cascade_revoke_deleted_keys(
             &http_client,
-            &cap_root,
+            root,
             &current_bucket,
             &revoke_targets,
         );

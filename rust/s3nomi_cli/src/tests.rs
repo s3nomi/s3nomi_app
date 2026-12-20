@@ -1032,14 +1032,26 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
     let (root, ed_seed, ml_sk) = make_test_root_keys();
     let now_u = (now_unix_millis().max(0) as u64) / 1_000;
     let mut wa = BTreeMap::new();
-    wa.insert("index.html".to_string(), tagged(&index_bytes, WebAssetSurface::Vault));
-    wa.insert("share.html".to_string(), tagged(&share_html, WebAssetSurface::Share));
-    wa.insert("share.js".to_string(), tagged(&share_js, WebAssetSurface::Share));
+    wa.insert(
+        "index.html".to_string(),
+        tagged(&index_bytes, WebAssetSurface::Vault),
+    );
+    wa.insert(
+        "share.html".to_string(),
+        tagged(&share_html, WebAssetSurface::Share),
+    );
+    wa.insert(
+        "share.js".to_string(),
+        tagged(&share_js, WebAssetSurface::Share),
+    );
     wa.insert(
         "pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
         tagged(&oob_wasm, WebAssetSurface::Shared),
     );
-    wa.insert("favicon.png".to_string(), tagged(&favicon_png, WebAssetSurface::Shared));
+    wa.insert(
+        "favicon.png".to_string(),
+        tagged(&favicon_png, WebAssetSurface::Shared),
+    );
 
     let mut targets = BTreeMap::new();
     targets.insert(
@@ -1080,16 +1092,18 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
         "/web-assets-manifest.json".to_string(),
         (200, "application/json".to_string(), full_manifest_json),
     );
-    vault_store
-        .static_routes
-        .insert("/index.html".to_string(), (200, "text/html".to_string(), index_bytes.clone()));
+    vault_store.static_routes.insert(
+        "/index.html".to_string(),
+        (200, "text/html".to_string(), index_bytes.clone()),
+    );
     vault_store.static_routes.insert(
         "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
         (200, "application/wasm".to_string(), oob_wasm.clone()),
     );
-    vault_store
-        .static_routes
-        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png.clone()));
+    vault_store.static_routes.insert(
+        "/favicon.png".to_string(),
+        (200, "image/png".to_string(), favicon_png.clone()),
+    );
     for isolated in ["/s/sh_probe", "/share.html", "/share.js"] {
         vault_store.static_routes.insert(
             isolated.to_string(),
@@ -1111,7 +1125,11 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
         |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
     )
     .expect("vault audit");
-    assert!(vault_ok.passed, "expected vault pass, diffs={:?}", vault_ok.diffs);
+    assert!(
+        vault_ok.passed,
+        "expected vault pass, diffs={:?}",
+        vault_ok.diffs
+    );
     assert_eq!(vault_ok.surface, "vault");
     assert_eq!(vault_ok.verified_asset_count, 3);
 
@@ -1127,19 +1145,22 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
                 .into_bytes(),
         ),
     );
-    leaky_vault_store
-        .static_routes
-        .insert("/index.html".to_string(), (200, "text/html".to_string(), index_bytes.clone()));
+    leaky_vault_store.static_routes.insert(
+        "/index.html".to_string(),
+        (200, "text/html".to_string(), index_bytes.clone()),
+    );
     leaky_vault_store.static_routes.insert(
         "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
         (200, "application/wasm".to_string(), oob_wasm.clone()),
     );
-    leaky_vault_store
-        .static_routes
-        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png.clone()));
-    leaky_vault_store
-        .static_routes
-        .insert("/share.html".to_string(), (200, "text/html".to_string(), share_html.clone()));
+    leaky_vault_store.static_routes.insert(
+        "/favicon.png".to_string(),
+        (200, "image/png".to_string(), favicon_png.clone()),
+    );
+    leaky_vault_store.static_routes.insert(
+        "/share.html".to_string(),
+        (200, "text/html".to_string(), share_html.clone()),
+    );
     for isolated in ["/s/sh_probe", "/share.js"] {
         leaky_vault_store.static_routes.insert(
             isolated.to_string(),
@@ -1173,9 +1194,10 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
 
     // 3. Isolated Share origin passes (share + shared verified; /index.html and /web-assets-manifest.json -> 404).
     let mut share_store = MockStore::default();
-    share_store
-        .static_routes
-        .insert("/share.html".to_string(), (200, "text/html".to_string(), share_html.clone()));
+    share_store.static_routes.insert(
+        "/share.html".to_string(),
+        (200, "text/html".to_string(), share_html.clone()),
+    );
     share_store.static_routes.insert(
         "/share.js".to_string(),
         (200, "application/javascript".to_string(), share_js.clone()),
@@ -1184,9 +1206,10 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
         "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
         (200, "application/wasm".to_string(), oob_wasm.clone()),
     );
-    share_store
-        .static_routes
-        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png.clone()));
+    share_store.static_routes.insert(
+        "/favicon.png".to_string(),
+        (200, "image/png".to_string(), favicon_png.clone()),
+    );
     for isolated in ["/index.html", "/web-assets-manifest.json"] {
         share_store.static_routes.insert(
             isolated.to_string(),
@@ -1208,28 +1231,36 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
         |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
     )
     .expect("share audit");
-    assert!(share_ok.passed, "expected share pass, diffs={:?}", share_ok.diffs);
+    assert!(
+        share_ok.passed,
+        "expected share pass, diffs={:?}",
+        share_ok.diffs
+    );
     assert_eq!(share_ok.surface, "share");
     assert_eq!(share_ok.verified_asset_count, 4);
 
     // 4. Share origin leaking /index.html (HTTP 200) MUST fail closed.
     let mut leaky_share_store = MockStore::default();
-    leaky_share_store
-        .static_routes
-        .insert("/share.html".to_string(), (200, "text/html".to_string(), share_html));
-    leaky_share_store
-        .static_routes
-        .insert("/share.js".to_string(), (200, "application/javascript".to_string(), share_js));
+    leaky_share_store.static_routes.insert(
+        "/share.html".to_string(),
+        (200, "text/html".to_string(), share_html),
+    );
+    leaky_share_store.static_routes.insert(
+        "/share.js".to_string(),
+        (200, "application/javascript".to_string(), share_js),
+    );
     leaky_share_store.static_routes.insert(
         "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
         (200, "application/wasm".to_string(), oob_wasm),
     );
-    leaky_share_store
-        .static_routes
-        .insert("/favicon.png".to_string(), (200, "image/png".to_string(), favicon_png));
-    leaky_share_store
-        .static_routes
-        .insert("/index.html".to_string(), (200, "text/html".to_string(), index_bytes));
+    leaky_share_store.static_routes.insert(
+        "/favicon.png".to_string(),
+        (200, "image/png".to_string(), favicon_png),
+    );
+    leaky_share_store.static_routes.insert(
+        "/index.html".to_string(),
+        (200, "text/html".to_string(), index_bytes),
+    );
     leaky_share_store.static_routes.insert(
         "/web-assets-manifest.json".to_string(),
         (404, "text/plain".to_string(), b"Not Found".to_vec()),
@@ -2400,10 +2431,8 @@ impl MockRelayServer {
                                 "consume_token must not be sent in /api/pair/consume JSON body"
                             );
                             let sid = req["slot_id"].as_str().unwrap_or("");
-                            let auth_hdr = hdrs
-                                .get("authorization")
-                                .map(String::as_str)
-                                .unwrap_or("");
+                            let auth_hdr =
+                                hdrs.get("authorization").map(String::as_str).unwrap_or("");
                             let mut st = st_bg.lock().expect("lock relay");
                             if let Some(entry) = st.slots.get(sid).cloned() {
                                 let expected_auth = format!("Bearer {}", entry.consume_token);
@@ -2618,13 +2647,14 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
     )
     .expect("cmd_claim SVG offline");
 
-    // 3. Conn setup kit on fresh bucket requires --export-complete-kit before canary init.
-    let mut fresh_buckets = srv.store.lock().expect("lock").buckets.clone();
-    fresh_buckets.push("fresh-conn-bucket".to_string());
-    srv.store.lock().expect("lock").buckets = fresh_buckets;
+    // 3. Conn setup kit on a fresh tenant account/bucket requires --export-complete-kit before canary init.
+    let conn_srv = MockServer::start(MockStore {
+        buckets: vec!["fresh-conn-bucket".to_string()],
+        ..Default::default()
+    });
     let conn_kit = ParsedRecoveryKitV1 {
         mode: KitMode::Conn,
-        endpoint: srv.url(),
+        endpoint: conn_srv.url(),
         tenant: "cli-test-tenant".to_string(),
         bucket: "fresh-conn-bucket".to_string(),
         access_key: "CLI_TEST_AK".to_string(),
@@ -2652,7 +2682,8 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
     )
     .expect("cmd_claim conn + --export-complete-kit");
     assert!(
-        srv.store
+        conn_srv
+            .store
             .lock()
             .expect("lock")
             .latest_obj("fresh-conn-bucket", ".s3nomi-vault-canary.v3")
@@ -3471,8 +3502,14 @@ fn cli_guardian_key_domains_separate_keyless_vk_from_master_key() {
         &args,
         &crate::cli::GuardianCommands::Combine {
             shares: vec![
-                out_dir.join("share-1.s3nomi-guardian").display().to_string(),
-                out_dir.join("share-2.s3nomi-guardian").display().to_string(),
+                out_dir
+                    .join("share-1.s3nomi-guardian")
+                    .display()
+                    .to_string(),
+                out_dir
+                    .join("share-2.s3nomi-guardian")
+                    .display()
+                    .to_string(),
             ],
             output: Some(claim_out.clone()),
             overwrite: false,
@@ -3490,5 +3527,601 @@ fn cli_guardian_key_domains_separate_keyless_vk_from_master_key() {
     // 4. --guardian-claim loads exact post-KDF master_key AND preserves pre-KDF kvk.
     let loaded = crate::auth::load_guardian_claim_file(&claim_out).expect("load guardian claim");
     assert_eq!(loaded.prederived_master_key, Some(expected_mk));
+    assert_eq!(loaded.vault_key, Some(kvk));
+}
+
+#[test]
+fn sync_download_delete_preserves_case_folded_and_nfd_local_files() {
+    let tmp = TempDirGuard::new("sync_dl_delete_case_nfd");
+    let state_dir = tmp.path().join("state");
+    let payload_file = tmp.path().join("sample.bin");
+    let plaintext = b"preserve-me-during-sync-delete!";
+    std::fs::write(&payload_file, plaintext).expect("write payload");
+
+    let mut store = MockStore::default();
+    store.buckets.push("vault-sync-del".to_string());
+    let srv = MockServer::start(store);
+
+    let cred_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &cred_file,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-sync-del",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK",
+            "passphrase": "sync-delete-case-nfd-vault-secret"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod creds");
+    }
+
+    let args = GlobalArgs {
+        bucket: Some("vault-sync-del".to_string()),
+        credentials_file: Some(cred_file),
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let put_opts = crate::vault_cmds::PutOptions {
+        standalone: false,
+        sync: false,
+        verify_on_commit: false,
+        overwrite: false,
+    };
+    crate::vault_cmds::cmd_put(
+        &args,
+        &payload_file,
+        "s3://vault-sync-del/docs/Report.pdf",
+        put_opts,
+        &state,
+    )
+    .expect("put Report.pdf");
+    crate::vault_cmds::cmd_put(
+        &args,
+        &payload_file,
+        "s3://vault-sync-del/docs/caf\u{00e9}.txt",
+        put_opts,
+        &state,
+    )
+    .expect("put NFC cafe");
+
+    let local_dst = tmp.path().join("local_dst");
+    std::fs::create_dir_all(&local_dst).expect("mkdir local_dst");
+    let case_variant = local_dst.join("report.pdf");
+    let nfd_variant = local_dst.join("cafe\u{0301}.txt");
+    let stale_file = local_dst.join("obsolete.txt");
+    std::fs::write(&case_variant, plaintext).expect("write lowercase variant");
+    std::fs::write(&nfd_variant, plaintext).expect("write NFD variant");
+    std::fs::write(&stale_file, b"delete-me").expect("write stale file");
+
+    crate::vault_cmds::cmd_sync_with_options(
+        &args,
+        "s3://vault-sync-del/docs/",
+        &local_dst.display().to_string(),
+        crate::vault_cmds::SyncOptions {
+            delete: true,
+            standalone: false,
+            overwrite: true,
+            case_insensitive_override: Some(true),
+        },
+        &state,
+    )
+    .expect("sync download --delete");
+
+    assert!(
+        case_variant.exists(),
+        "case-folded local file 'report.pdf' matching remote 'Report.pdf' must not be deleted"
+    );
+    assert!(
+        nfd_variant.exists(),
+        "NFD local file matching NFC remote key must not be deleted"
+    );
+    assert!(
+        !stale_file.exists(),
+        "truly extraneous local file 'obsolete.txt' must still be deleted"
+    );
+}
+
+#[test]
+fn sync_upload_delete_cascade_revokes_active_share_links() {
+    let tmp = TempDirGuard::new("sync_up_delete_revoke");
+    let state_dir = tmp.path().join("state");
+    let local_dir = tmp.path().join("local_src");
+    std::fs::create_dir_all(&local_dir).expect("mkdir local_src");
+    let kept_file = local_dir.join("keep.txt");
+    std::fs::write(&kept_file, b"keep-payload").expect("write keep.txt");
+
+    let stale_file = tmp.path().join("shared_old.txt");
+    std::fs::write(&stale_file, b"shared-old-payload").expect("write shared_old.txt");
+
+    let mut store = MockStore::default();
+    store.buckets.push("vault-sync-rev".to_string());
+    let srv = MockServer::start(store);
+
+    let cred_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &cred_file,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-sync-rev",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK",
+            "passphrase": "sync-upload-revoke-vault-secret"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod creds");
+    }
+
+    let args = GlobalArgs {
+        bucket: Some("vault-sync-rev".to_string()),
+        credentials_file: Some(cred_file),
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    crate::vault_cmds::cmd_put(
+        &args,
+        &stale_file,
+        "s3://vault-sync-rev/docs/shared_old.txt",
+        crate::vault_cmds::PutOptions {
+            standalone: true,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("put standalone object");
+
+    crate::share_cmds::cmd_share(
+        &args,
+        &crate::cli::ShareCommands::Create {
+            target: "s3://vault-sync-rev/docs/shared_old.txt".to_string(),
+            ttl: Some("1h".to_string()),
+            max_opens: Some(5),
+            include_filename: true,
+            raw_ciphertext: false,
+            reupload_standalone: false,
+            web_origin: None,
+        },
+        &state,
+    )
+    .expect("mint share link for object");
+    assert_eq!(srv.store.lock().expect("lock").shares.len(), 1);
+
+    crate::vault_cmds::cmd_sync_with_options(
+        &args,
+        &local_dir.display().to_string(),
+        "s3://vault-sync-rev/docs/",
+        crate::vault_cmds::SyncOptions {
+            delete: true,
+            standalone: false,
+            overwrite: true,
+            case_insensitive_override: None,
+        },
+        &state,
+    )
+    .expect("sync upload --delete");
+
+    assert!(
+        srv.store.lock().expect("lock").shares.is_empty(),
+        "sync upload --delete must cascade-revoke active share links for deleted remote objects"
+    );
+}
+
+#[test]
+fn share_create_raw_ciphertext_reupload_standalone_preserves_verified_s3n_bind_and_rejects_swap() {
+    let tmp = TempDirGuard::new("share_raw_reupload_bind");
+    let state_dir = tmp.path().join("state");
+    let src_file = tmp.path().join("doc.txt");
+    std::fs::write(&src_file, b"secret-v3-doc-for-raw-reupload").expect("write doc");
+
+    let mut store = MockStore::default();
+    store.buckets.push("vault-raw-bind".to_string());
+    let srv = MockServer::start(store);
+
+    let cred_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &cred_file,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-raw-bind",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK",
+            "passphrase": "raw-reupload-bind-vault-secret"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod creds");
+    }
+
+    let args = GlobalArgs {
+        bucket: Some("vault-raw-bind".to_string()),
+        credentials_file: Some(cred_file),
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    // Upload non-standalone S3N\x03 object (so --reupload-standalone triggers).
+    crate::vault_cmds::cmd_put(
+        &args,
+        &src_file,
+        "s3://vault-raw-bind/docs/doc.txt",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: false,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("put non-standalone object");
+
+    let original_bind = srv
+        .store
+        .lock()
+        .expect("lock")
+        .objects
+        .get(&("vault-raw-bind".to_string(), "docs/doc.txt".to_string()))
+        .and_then(|v| v.last())
+        .and_then(|o| o.s3n_bind.clone())
+        .expect("original object must carry x-amz-meta-s3n-bind");
+
+    // Reupload raw ciphertext preserving valid s3n_bind.
+    crate::share_cmds::cmd_share(
+        &args,
+        &crate::cli::ShareCommands::Create {
+            target: "s3://vault-raw-bind/docs/doc.txt".to_string(),
+            ttl: Some("1h".to_string()),
+            max_opens: Some(2),
+            include_filename: false,
+            raw_ciphertext: true,
+            reupload_standalone: true,
+            web_origin: None,
+        },
+        &state,
+    )
+    .expect("raw-ciphertext --reupload-standalone must preserve valid s3n_bind");
+
+    let after_bind = srv
+        .store
+        .lock()
+        .expect("lock")
+        .objects
+        .get(&("vault-raw-bind".to_string(), "docs/doc.txt".to_string()))
+        .and_then(|v| v.last())
+        .and_then(|o| o.s3n_bind.clone());
+    assert_eq!(after_bind.as_deref(), Some(original_bind.as_str()));
+
+    // Strict vault read must succeed after raw-ciphertext reupload.
+    let dl_out = tmp.path().join("doc_out.txt");
+    crate::vault_cmds::cmd_get(
+        &args,
+        "s3://vault-raw-bind/docs/doc.txt",
+        &dl_out,
+        false,
+        true,
+        true,
+        &state,
+    )
+    .expect("strict vault read must succeed with preserved s3n_bind");
+    assert_eq!(
+        std::fs::read(&dl_out).expect("read dl_out"),
+        b"secret-v3-doc-for-raw-reupload"
+    );
+
+    // Tamper remote s3n_bind and mark non-standalone; reupload must fail closed with swap error.
+    {
+        let mut st = srv.store.lock().expect("lock");
+        let obj = st
+            .objects
+            .get_mut(&("vault-raw-bind".to_string(), "docs/doc.txt".to_string()))
+            .and_then(|v| v.last_mut())
+            .expect("target object");
+        obj.standalone = false;
+        obj.s3n_bind = Some("ff".repeat(32));
+    }
+    let swap_err = crate::share_cmds::cmd_share(
+        &args,
+        &crate::cli::ShareCommands::Create {
+            target: "s3://vault-raw-bind/docs/doc.txt".to_string(),
+            ttl: Some("1h".to_string()),
+            max_opens: Some(2),
+            include_filename: false,
+            raw_ciphertext: true,
+            reupload_standalone: true,
+            web_origin: None,
+        },
+        &state,
+    )
+    .expect_err("swapped x-amz-meta-s3n-bind must fail closed before reupload");
+    assert_eq!(
+        swap_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::ServerObjectSwapDetected
+    );
+
+    // Stripped (`None`) x-amz-meta-s3n-bind on an S3N\x03 object must also fail closed instead of
+    // minting a fresh binding tag during raw-ciphertext reupload.
+    {
+        let mut st = srv.store.lock().expect("lock");
+        let obj = st
+            .objects
+            .get_mut(&("vault-raw-bind".to_string(), "docs/doc.txt".to_string()))
+            .and_then(|v| v.last_mut())
+            .expect("target object");
+        obj.standalone = false;
+        obj.s3n_bind = None;
+    }
+    let stripped_err = crate::share_cmds::cmd_share(
+        &args,
+        &crate::cli::ShareCommands::Create {
+            target: "s3://vault-raw-bind/docs/doc.txt".to_string(),
+            ttl: Some("1h".to_string()),
+            max_opens: Some(2),
+            include_filename: false,
+            raw_ciphertext: true,
+            reupload_standalone: true,
+            web_origin: None,
+        },
+        &state,
+    )
+    .expect_err("missing x-amz-meta-s3n-bind must fail closed before reupload");
+    assert_eq!(
+        stripped_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::ServerObjectSwapDetected
+    );
+}
+
+#[test]
+fn share_create_raw_ciphertext_reupload_standalone_rejects_locked_vault_for_v3_envelope() {
+    let tmp = TempDirGuard::new("share_raw_locked_v3");
+    let state_dir = tmp.path().join("state");
+    let src_file = tmp.path().join("doc.txt");
+    std::fs::write(&src_file, b"secret-v3-doc-locked-check").expect("write doc");
+
+    let mut store = MockStore::default();
+    store.buckets.push("vault-raw-locked".to_string());
+    let srv = MockServer::start(store);
+
+    let unlocked_cred = tmp.path().join("unlocked.json");
+    std::fs::write(
+        &unlocked_cred,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-raw-locked",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK",
+            "passphrase": "locked-check-vault-secret"
+        })
+        .to_string(),
+    )
+    .expect("write unlocked creds");
+    let locked_cred = tmp.path().join("locked.json");
+    std::fs::write(
+        &locked_cred,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-raw-locked",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK"
+        })
+        .to_string(),
+    )
+    .expect("write locked creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&unlocked_cred, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod unlocked");
+        std::fs::set_permissions(&locked_cred, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod locked");
+    }
+
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+    let unlocked_args = GlobalArgs {
+        bucket: Some("vault-raw-locked".to_string()),
+        credentials_file: Some(unlocked_cred),
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+    crate::vault_cmds::cmd_put(
+        &unlocked_args,
+        &src_file,
+        "s3://vault-raw-locked/docs/doc.txt",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: false,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("put non-standalone v3 object");
+
+    let locked_args = GlobalArgs {
+        bucket: Some("vault-raw-locked".to_string()),
+        credentials_file: Some(locked_cred),
+        ..test_global_args(&srv.url(), &state_dir)
+    };
+    let locked_err = crate::share_cmds::cmd_share(
+        &locked_args,
+        &crate::cli::ShareCommands::Create {
+            target: "s3://vault-raw-locked/docs/doc.txt".to_string(),
+            ttl: Some("1h".to_string()),
+            max_opens: Some(2),
+            include_filename: false,
+            raw_ciphertext: true,
+            reupload_standalone: true,
+            web_origin: None,
+        },
+        &state,
+    )
+    .expect_err("locked vault must refuse raw-ciphertext --reupload-standalone of S3N\\x03 object");
+    assert_eq!(
+        locked_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::MissingVaultKey
+    );
+}
+
+#[test]
+fn claim_export_complete_kit_initializes_canary_on_lazy_unmaterialized_bucket() {
+    use rust_lib_s3nomi_app::local_profile::{KitMode, ParsedRecoveryKitV1, ProfilePathMode};
+    use rust_lib_s3nomi_app::s3_utils::VAULT_CANARY_OBJECT_KEY;
+
+    let tmp = TempDirGuard::new("claim_lazy_canary");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    // Deliberately leave `lazy-unmaterialized` OUT of `store.buckets` so ListObjects returns 404 NoSuchBucket.
+    let srv = MockServer::start(MockStore::default());
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: srv.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "lazy-unmaterialized".to_string(),
+        access_key: "CLI_TEST_AK".to_string(),
+        secret_key: "CLI_TEST_SK".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
+    let conn_path = tmp.path().join("setup.s3nomi-kit");
+    std::fs::write(
+        &conn_path,
+        conn_kit.to_canonical_json_bytes().expect("conn kit json"),
+    )
+    .expect("write conn kit");
+    let exported_kit = tmp.path().join("complete.s3nomi-kit");
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.endpoint = None;
+    args.tenant = None;
+    args.bucket = None;
+    args.access_key = None;
+
+    crate::onboarding_cmds::cmd_claim(
+        &args,
+        Some(&conn_path.display().to_string()),
+        false,
+        None,
+        Some(&exported_kit),
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_claim --export-complete-kit on lazy bucket");
+
+    assert!(
+        srv.store.lock().expect("lock").objects.contains_key(&(
+            "lazy-unmaterialized".to_string(),
+            VAULT_CANARY_OBJECT_KEY.to_string(),
+        )),
+        "claim --export-complete-kit must materialize .s3nomi-vault-canary.v3 even on lazy bucket"
+    );
+}
+
+#[test]
+fn guardian_combine_and_rescue_decode_printable_fridge_card_svg() {
+    let tmp = TempDirGuard::new("cli_guardian_svg");
+    let state_dir = tmp.path().join("state");
+    let out_dir = tmp.path().join("cards");
+    let claim_out = tmp.path().join("recovered_svg.guardian-claim.json");
+    let kvk = [0x47u8; 32];
+
+    let kvk_file = tmp.path().join("kvk.hex");
+    std::fs::write(&kvk_file, hex::encode(kvk)).expect("write kvk");
+    let creds_file = tmp.path().join("creds.json");
+    std::fs::write(
+        &creds_file,
+        serde_json::json!({
+            "endpoint": "https://s3.s3nomi.net",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-cli",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_SVG_SECRET"
+        })
+        .to_string(),
+    )
+    .expect("write creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&kvk_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod kvk");
+        std::fs::set_permissions(&creds_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod creds");
+    }
+
+    let mut args = test_global_args("https://s3.s3nomi.net", &state_dir);
+    args.credentials_file = Some(creds_file);
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Mint {
+            master_key_hex: None,
+            master_key_file: None,
+            keyless_vault_key_hex: None,
+            keyless_vault_key_file: Some(kvk_file),
+            vault_key_hex: None,
+            vault_key_file: None,
+            threshold: 2,
+            total: 3,
+            manifest: None,
+            out_dir: out_dir.clone(),
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("mint guardian shares");
+
+    let fridge_svg = out_dir.join("share-1-fridge-sheet.svg");
+    let share_2 = out_dir.join("share-2.s3nomi-guardian");
+    assert!(fridge_svg.exists());
+    assert!(share_2.exists());
+
+    crate::guardian_cmds::cmd_guardian(
+        &args,
+        &crate::cli::GuardianCommands::Combine {
+            shares: vec![
+                fridge_svg.display().to_string(),
+                share_2.display().to_string(),
+            ],
+            output: Some(claim_out.clone()),
+            overwrite: false,
+            reveal_secrets: false,
+        },
+        &state,
+    )
+    .expect("guardian combine must accept Fridge Card SVG + binary share");
+
+    let loaded = crate::auth::load_guardian_claim_file(&claim_out).expect("load claim");
     assert_eq!(loaded.vault_key, Some(kvk));
 }

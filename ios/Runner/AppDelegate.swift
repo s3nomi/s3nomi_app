@@ -13,13 +13,33 @@ import UniformTypeIdentifiers
   private var qrCameraBridge: S3nomiIosQrCameraBridge?
   private var deepLinkChannel: FlutterMethodChannel?
   private var pendingInitialDeepLink: String?
+  private var dartReadyForDeepLinks: Bool = false
+
+  /// Routes incoming `s3nomi://` URLs from both `UIScene` delegates and legacy
+  /// `UIApplicationDelegate` hooks, preserving `#fragment` intact without logging the URI.
+  @objc @discardableResult
+  func handleIncomingDeepLink(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "s3nomi" else {
+      return false
+    }
+    // Preserve #fragment intact and never log the URI.
+    let raw = url.absoluteString
+    // Only push live once Dart has invoked consumeInitialDeepLink (confirming its
+    // MethodCallHandler is registered); otherwise buffer so cold-start URLs are never dropped.
+    if dartReadyForDeepLinks, let channel = deepLinkChannel {
+      channel.invokeMethod("onDeepLink", arguments: raw)
+    } else {
+      pendingInitialDeepLink = raw
+    }
+    return true
+  }
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    if let url = launchOptions?[.url] as? URL, url.scheme?.lowercased() == "s3nomi" {
-      pendingInitialDeepLink = url.absoluteString
+    if let url = launchOptions?[.url] as? URL {
+      _ = handleIncomingDeepLink(url)
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -29,14 +49,7 @@ import UniformTypeIdentifiers
     open url: URL,
     options: [UIApplication.OpenURLOptionsKey: Any] = [:]
   ) -> Bool {
-    if url.scheme?.lowercased() == "s3nomi" {
-      // Preserve #fragment intact and never log the URI.
-      let raw = url.absoluteString
-      if let channel = deepLinkChannel {
-        channel.invokeMethod("onDeepLink", arguments: raw)
-      } else {
-        pendingInitialDeepLink = raw
-      }
+    if handleIncomingDeepLink(url) {
       return true
     }
     return super.application(app, open: url, options: options)
@@ -51,12 +64,14 @@ import UniformTypeIdentifiers
       self.qrCameraBridge = S3nomiIosQrCameraBridge(registrar: qrRegistrar)
     }
     if let dlRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "S3nomiIosDeepLink") {
+      self.dartReadyForDeepLinks = false
       let channel = FlutterMethodChannel(
         name: "com.s3nomi.app/deep_link",
         binaryMessenger: dlRegistrar.messenger()
       )
       channel.setMethodCallHandler { [weak self] call, result in
         if call.method == "consumeInitialDeepLink" {
+          self?.dartReadyForDeepLinks = true
           let uri = self?.pendingInitialDeepLink
           self?.pendingInitialDeepLink = nil
           result(uri)

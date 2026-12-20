@@ -63,14 +63,15 @@ impl StreamingDownloadTransport {
     }
 
     fn record_oob_completed_if_applicable(&self, recorded: &mut bool) {
-        if *recorded {
-            return;
-        }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Self::NativeOob { telemetry, .. } = self {
-            telemetry.record_oob_read_completed();
-            *recorded = true;
+        if !*recorded {
+            if let Self::NativeOob { telemetry, .. } = self {
+                telemetry.record_oob_read_completed();
+                *recorded = true;
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = recorded;
     }
 
     fn fetch_wire_range(
@@ -955,14 +956,14 @@ pub fn session_begin_streaming_download_mode(
                 .get_visible_object_in_bucket(&target.target_bucket, &target.clean_key)
                 .and_then(|o| o.s3n_bind)
         };
-        return StreamingDownloadCore::begin_http_range_strict_v3(
+        StreamingDownloadCore::begin_http_range_strict_v3(
             target,
             &wire_key,
             &effective_tenant,
             *key_guard,
             catalog_bind.as_deref(),
             None,
-        );
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]

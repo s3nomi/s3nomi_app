@@ -87,14 +87,14 @@
     },
     "pkg/rust_lib_s3nomi_app.js": {
       "size": 52286,
-      "sha256": "36f76d113197a52134058fe1cc1b2443a38b47ca7b91ac3dd2852651ca5281a7",
-      "blake3": "ff88cb0467f8116d1335d541faa15db6508ffa4fe0442737f2e4236dce06512e",
+      "sha256": "cc5bb3fb296a8f4e6bfb368789fcaac2f7f5a3f251d9ebb12c52eb7959d75ee8",
+      "blake3": "fabfdf01bdb69569ae5069db29e97d7e10901e43d548192eab25b0d3feda9d35",
       "surface": "vault"
     },
     "pkg/rust_lib_s3nomi_app_bg.wasm": {
-      "size": 3437106,
-      "sha256": "0e050b6db4bef92349d7c5f6bb3df1fd321cc08247f6b1aac843c194f38a2250",
-      "blake3": "315424f7b60e00395416027562778d93a41d1901639083843e664149352ad596",
+      "size": 3482862,
+      "sha256": "8c41dbfeedb81c195b1414511a81a12a95371206157c582331154b8eda189fd9",
+      "blake3": "7f9421e677e4b899cc49060f81a5dd132bdc64bb1f6e876310f4397350674eb2",
       "surface": "vault"
     },
     "s3nomi_snake_icon.svg": {

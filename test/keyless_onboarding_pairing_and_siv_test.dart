@@ -421,14 +421,8 @@ void main() {
               );
 
               expect(find.byKey(AppKeys.cardKeylessOnboarding), findsOneWidget);
-              expect(
-                find.byKey(AppKeys.connectionTabSignIn),
-                findsOneWidget,
-              );
-              expect(
-                find.byKey(AppKeys.connectionTabAdvanced),
-                findsOneWidget,
-              );
+              expect(find.byKey(AppKeys.connectionTabSignIn), findsOneWidget);
+              expect(find.byKey(AppKeys.connectionTabAdvanced), findsOneWidget);
               // Unconfigured defaultConfig() launches start on Sign In tab across all 3 shells.
               expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
               expect(find.byKey(AppKeys.btnConnect), findsNothing);
@@ -588,27 +582,20 @@ void main() {
           expect(find.byKey(AppKeys.btnConnect), findsNothing);
 
           // Switch to Advanced tab -> manual fields, path encryption selector & btnConnect appear.
-          await tester.ensureVisible(
-            find.byKey(AppKeys.connectionTabAdvanced),
-          );
+          await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
           await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
           await tester.pumpAndSettleAsync();
           expect(
             find.byKey(AppKeys.selectorConnectionPathEncryptionMode),
             findsOneWidget,
           );
-          expect(
-            find.byKey(AppKeys.cardAdvancedManualEntry),
-            findsOneWidget,
-          );
+          expect(find.byKey(AppKeys.cardAdvancedManualEntry), findsOneWidget);
           expect(find.byKey(AppKeys.inputEndpoint), findsOneWidget);
           expect(find.byKey(AppKeys.inputPassphrase), findsOneWidget);
           expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
 
           // Switch back to Sign In tab -> manual fields hidden cleanly.
-          await tester.ensureVisible(
-            find.byKey(AppKeys.connectionTabSignIn),
-          );
+          await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
           await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
           await tester.pumpAndSettleAsync();
           expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
@@ -837,12 +824,20 @@ void main() {
           findsOneWidget,
         );
 
-        // 5. "m": "conn" on fresh empty bucket -> mandatory Save Complete Recovery Kit Gate
+        // 5. "m": "conn" on fresh empty account/bucket -> mandatory Save Complete Recovery Kit Gate
+        final freshConnServer = await tester.runAsync(
+          () => MockS3Server.start(),
+        );
+        freshConnServer!.registerKey(
+          'AKIA_KEYLESS_PRIMARY',
+          'SK_KEYLESS_PRIMARY',
+        );
+        addTearDown(freshConnServer.stop);
         const freshConnBucket = 'fresh-33-2-conn-gate-bkt';
         mockClipboard = jsonEncode(<String, Object?>{
           'v': 1,
           'm': 'conn',
-          'ep': mockServer.endpoint,
+          'ep': freshConnServer.endpoint,
           'tid': 'keyless-e2e-tenant',
           'bkt': freshConnBucket,
           'ak': 'AKIA_KEYLESS_PRIMARY',
@@ -901,7 +896,7 @@ void main() {
         expect(connGateConnected, equals(1));
         expect(connGateSession.isRecoveryKitBackupRequired(), isFalse);
         expect(
-          await mockServer.getStoredObjectBytes(
+          await freshConnServer.getStoredObjectBytes(
             freshConnBucket,
             '.s3nomi-vault-canary.v3',
           ),
@@ -1772,9 +1767,7 @@ void main() {
         expect(find.byKey(AppKeys.btnConnect), findsNothing);
 
         // Switch to Advanced tab WITHOUT touching selectorConnectionPathEncryptionMode.
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabAdvanced),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.pumpAndSettleAsync();
 

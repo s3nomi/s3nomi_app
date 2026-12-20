@@ -624,6 +624,9 @@ pub(crate) enum RemoteManifestStreamOutcome {
     /// Returned strictly on Page 0 (before any page callback is invoked) when the gateway rejects
     /// `?format=ndjson` with HTTP `400` or `501`.
     UnsupportedNdjsonOnFirstPage(u16),
+    /// Returned strictly on Page 0 (before any page callback is invoked) when an unpaged NDJSON
+    /// response exceeds the bounded HTTP buffer (`ObjectTooLargeForBuffer`).
+    NdjsonTooLargeOnFirstPage,
 }
 
 /// Maximum response body size (`8 KiB`) accepted from `GET /_s3nomi/shares/{share_id}` (`35.1`).

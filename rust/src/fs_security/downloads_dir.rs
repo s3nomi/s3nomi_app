@@ -514,7 +514,7 @@ pub fn get_platform_downloads_dir() -> String {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        return "Downloads".to_string();
+        "Downloads".to_string()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

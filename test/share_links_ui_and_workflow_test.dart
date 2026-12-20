@@ -179,7 +179,8 @@ Future<void> _shareProxyIsolate(_ProxyInit init) async {
         path == '/_s3nomi/shares/status') {
       try {
         final decoded = jsonDecode(utf8.decode(upBody));
-        final List<dynamic>? items = decoded is Map && decoded['results'] is List
+        final List<dynamic>? items =
+            decoded is Map && decoded['results'] is List
             ? decoded['results'] as List<dynamic>
             : null;
         if (items != null) {
@@ -269,9 +270,8 @@ class _ShareMaterialHarness extends StatelessWidget {
       supportedLocales: AppLocalizations.supportedLocales,
       home: Builder(
         builder: (homeCtx) => MediaQuery(
-          data: MediaQuery.of(
-            homeCtx,
-          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(homeCtx)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
           child: Scaffold(body: child),
         ),
       ),
@@ -340,6 +340,45 @@ void main() {
     return session;
   }
 
+  Future<ObjectMetadata> seedBoundStandaloneObject(
+    S3NomiSession session, {
+    required String key,
+    required String dataMap,
+    int plaintextLen = 192,
+    String? bucket,
+  }) async {
+    final targetBucket = bucket ?? session.currentBucket();
+    final uploaded = await session.uploadObjectWithOptions(
+      key: key,
+      rawBytes: Uint8List.fromList(
+        List<int>.generate(plaintextLen, (i) => (i * 13 + 7) & 0xff),
+      ),
+      isSync: false,
+      standalone: true,
+      bucket: targetBucket,
+    );
+    mockServer.updateObjectMetadata(
+      bucket: targetBucket,
+      key: key,
+      dataMap: dataMap,
+      batchOffset: 0,
+      fileLength: uploaded.sizeBytes.toInt(),
+      standalone: true,
+    );
+    final updated = ObjectMetadata(
+      key: key,
+      sizeBytes: uploaded.sizeBytes,
+      lastModifiedEpochMs: uploaded.lastModifiedEpochMs,
+      dataMap: dataMap,
+      batchOffset: BigInt.zero,
+      fileLength: uploaded.sizeBytes,
+      isStandalone: true,
+      s3NBind: uploaded.s3NBind,
+    );
+    session.addObject(item: updated, bucket: targetBucket);
+    return updated;
+  }
+
   group('35.3 Upload-Time Allow Link Sharing Opt-In & Zero Presigned URLs', () {
     testWidgets(
       'UploadDialog Allow Link Sharing defaults OFF and locks x-s3nomi-sync + x-s3nomi-standalone when enabled',
@@ -392,9 +431,7 @@ void main() {
 
         final defaultPuts = (await tester.runAsync(
           mockServer.getRecordedRequests,
-        ))!
-            .where((r) => r.method == 'PUT')
-            .toList();
+        ))!.where((r) => r.method == 'PUT').toList();
         expect(defaultPuts, isNotEmpty);
         expect(defaultPuts.first.headers['x-s3nomi-standalone'], isNot('true'));
 
@@ -405,10 +442,7 @@ void main() {
         await tester.tap(toggleFinder);
         await tester.pumpAndSettleAsync();
         expect(tester.widget<SwitchListTile>(toggleFinder).value, isTrue);
-        expect(
-          find.byKey(AppKeys.badgeAllowLinkSharingLocked),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.badgeAllowLinkSharingLocked), findsOneWidget);
 
         await tester.ensureVisible(find.byKey(AppKeys.btnEncrypt));
         await tester.tap(find.byKey(AppKeys.btnEncrypt));
@@ -421,9 +455,7 @@ void main() {
 
         final sharePuts = (await tester.runAsync(
           mockServer.getRecordedRequests,
-        ))!
-            .where((r) => r.method == 'PUT')
-            .toList();
+        ))!.where((r) => r.method == 'PUT').toList();
         expect(sharePuts, isNotEmpty);
         expect(sharePuts.first.headers['x-s3nomi-sync'], equals('true'));
         expect(sharePuts.first.headers['x-s3nomi-standalone'], equals('true'));
@@ -446,9 +478,8 @@ void main() {
           ..writeAsStringSync('Standalone shareable confidential data ' * 40);
         final folderRoot = Directory('${tempDir.path}/shared_folder')
           ..createSync();
-        File('${folderRoot.path}/sub.txt').writeAsStringSync(
-          'Folder standalone shareable entry ' * 40,
-        );
+        File('${folderRoot.path}/sub.txt')
+            .writeAsStringSync('Folder standalone shareable entry ' * 40);
 
         final session = await tester.runAsync(
           () => createWarmSession(bucket: 'share-explorer-upload-bkt'),
@@ -470,13 +501,12 @@ void main() {
         expect(find.byKey(AppKeys.btnOpenUploadShareOptions), findsOneWidget);
         await tester.tap(find.byKey(AppKeys.btnOpenUploadShareOptions));
         await tester.pumpAndSettleAsync();
-        expect(
-          find.byKey(AppKeys.dialogExplorerUploadOptions),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.dialogExplorerUploadOptions), findsOneWidget);
         expect(
           tester
-              .widget<Switch>(find.byKey(AppKeys.switchExplorerAllowLinkSharing))
+              .widget<Switch>(
+                find.byKey(AppKeys.switchExplorerAllowLinkSharing),
+              )
               .value,
           isFalse,
         );
@@ -486,14 +516,13 @@ void main() {
         await tester.pumpAndSettleAsync();
         expect(
           tester
-              .widget<Switch>(find.byKey(AppKeys.switchExplorerAllowLinkSharing))
+              .widget<Switch>(
+                find.byKey(AppKeys.switchExplorerAllowLinkSharing),
+              )
               .value,
           isTrue,
         );
-        expect(
-          find.byKey(AppKeys.badgeAllowLinkSharingLocked),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.badgeAllowLinkSharingLocked), findsOneWidget);
         await tester.tap(find.byKey(AppKeys.btnCancelExplorerUploadOptions));
         await tester.pumpAndSettleAsync();
 
@@ -860,68 +889,215 @@ void main() {
     );
   });
 
-  group('35.3 Tri-Shell Share Dialog, Raw Ciphertext, OpSec AAA & Revocation', () {
-    testWidgets(
-      'MaterialShell, CupertinoShell, and FluentShell Share Link dialog mints burn-after-reading links, validates WCAG AAA OpSec contrast, copies URL, and revokes',
-      (tester) async {
-        tester.view.physicalSize = const Size(800, 900);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
+  group(
+    '35.3 Tri-Shell Share Dialog, Raw Ciphertext, OpSec AAA & Revocation',
+    () {
+      testWidgets(
+        'MaterialShell, CupertinoShell, and FluentShell Share Link dialog mints burn-after-reading links, validates WCAG AAA OpSec contrast, copies URL, and revokes',
+        (tester) async {
+          tester.view.physicalSize = const Size(800, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
 
-        for (final design in [
-          AppDesignSystem.material,
-          AppDesignSystem.cupertino,
-          AppDesignSystem.fluent,
-        ]) {
+          for (final design in [
+            AppDesignSystem.material,
+            AppDesignSystem.cupertino,
+            AppDesignSystem.fluent,
+          ]) {
+            final session = await tester.runAsync(
+              () => createWarmSession(bucket: 'trishell-share-${design.name}'),
+            );
+            session!.setDesignSystem(system: design);
+
+            await tester.runAsync(
+              () => seedBoundStandaloneObject(
+                session,
+                key: 'docs/trishell_secret_${design.name}.txt',
+                dataMap: 'autonomi://{"chunks":["trishell-${design.name}"]}',
+                plaintextLen: 208,
+              ),
+            );
+
+            await tester.pumpWidget(
+              S3nomiApp(
+                key: ValueKey('share_test_shell_${design.name}'),
+                session: session,
+              ),
+            );
+            await tester.pumpAndSettleAsync();
+
+            await tester.tap(find.byKey(AppKeys.navExplorer).first);
+            await tester.pumpAndSettleAsync();
+
+            await tester.ensureVisible(find.byKey(AppKeys.folderTile(0)));
+            await tester.tap(find.byKey(AppKeys.folderTile(0)));
+            await tester.pumpAndSettleAsync();
+
+            await tester.ensureVisible(find.byKey(AppKeys.fileOptions(0)));
+            await tester.tap(find.byKey(AppKeys.fileOptions(0)));
+            await tester.pumpAndSettleAsync();
+
+            expect(find.byKey(AppKeys.menuItemShareFile), findsOneWidget);
+            await tester.tap(find.byKey(AppKeys.menuItemShareFile));
+            await tester.pumpAndSettleAsync();
+            expect(find.byKey(AppKeys.dialogShareLink), findsOneWidget);
+
+            // Check WCAG AAA (>= 7.0:1) contrast on P2P IP OpSec callout
+            final opsecBox = tester.widget<Container>(
+              find.byKey(AppKeys.bannerShareOpsecNotice),
+            );
+            final opsecBg = (opsecBox.decoration! as BoxDecoration).color!;
+            final opsecText = tester
+                .widgetList<Text>(
+                  find.descendant(
+                    of: find.byKey(AppKeys.bannerShareOpsecNotice),
+                    matching: find.byType(Text),
+                  ),
+                )
+                .first;
+            expect(
+              _contrastRatio(opsecText.style!.color!, opsecBg),
+              greaterThanOrEqualTo(7.0),
+            );
+
+            // Include filename + 24h TTL + burn-after-reading (max_opens = 1)
+            await tester.ensureVisible(
+              find.byKey(AppKeys.switchShareIncludeFilename),
+            );
+            await tester.tap(find.byKey(AppKeys.switchShareIncludeFilename));
+            await tester.pumpAndSettleAsync();
+
+            await tester.ensureVisible(find.byKey(AppKeys.btnShareTtl24h));
+            await tester.tap(find.byKey(AppKeys.btnShareTtl24h));
+            await tester.pumpAndSettleAsync();
+
+            await tester.ensureVisible(
+              find.byKey(AppKeys.btnShareMaxOpensBurn),
+            );
+            await tester.tap(find.byKey(AppKeys.btnShareMaxOpensBurn));
+            await tester.pumpAndSettleAsync();
+
+            await tester.ensureVisible(find.byKey(AppKeys.btnCreateShareLink));
+            await tester.tap(find.byKey(AppKeys.btnCreateShareLink));
+            await tester.pumpUntilWidgetFound(
+              find.byKey(AppKeys.cardCreatedShareLink),
+            );
+            await tester.pumpAndSettleAsync();
+            expect(tester.takeException(), isNull);
+
+            final urlText = tester
+                .widget<SelectableText>(find.byKey(AppKeys.textCreatedShareUrl))
+                .data!;
+            expect(urlText, contains('/s/sh_'));
+            expect(urlText, contains('#'));
+            expect(urlText, isNot(contains('X-Amz-Expires=')));
+
+            // 1-click Copy URL
+            await tester.ensureVisible(find.byKey(AppKeys.btnCopyShareLink));
+            await tester.tap(find.byKey(AppKeys.btnCopyShareLink));
+            await tester.pumpAndSettleAsync();
+            expect(mockClipboardText, equals(urlText));
+
+            // Verify burn-after-reading opens once then rejects second open
+            final receiver = S3NomiSession(
+              config: ConnectionConfig.defaultConfig(),
+            );
+            addTearDown(receiver.dispose);
+            final opened = await tester.runAsync(
+              () => receiver.openSharedLinkCapsule(shareUrl: urlText),
+            );
+            expect(
+              opened!.displayFilename(),
+              equals('trishell_secret_${design.name}.txt'),
+            );
+            expect(opened.isRawCiphertext(), isFalse);
+            opened.close();
+
+            await tester.runAsync(
+              () => expectLater(
+                receiver.openSharedLinkCapsule(shareUrl: urlText),
+                throwsA(
+                  predicate(
+                    (Object e) =>
+                        S3nomiErrorFormatter.isShareLinkExpiredOrRevoked(e),
+                  ),
+                ),
+              ),
+            );
+
+            // Revoke link from active share list
+            await tester.ensureVisible(find.byKey(AppKeys.btnRevokeShareLink));
+            await tester.tap(find.byKey(AppKeys.btnRevokeShareLink));
+            await tester.pumpAndSettleAsync();
+            expect(find.byKey(AppKeys.shareListItem), findsNothing);
+
+            await tester.tap(find.byKey(AppKeys.btnCloseShareDialog));
+            await tester.pumpAndSettleAsync();
+            expect(find.byKey(AppKeys.dialogShareLink), findsNothing);
+            expect(tester.takeException(), isNull);
+          }
+        },
+      );
+
+      testWidgets(
+        'External RawCiphertext share requires explicit confirmation dialog and renders AdminDisabled badge via proxy',
+        (tester) async {
           final session = await tester.runAsync(
-            () => createWarmSession(bucket: 'trishell-share-${design.name}'),
+            () => createWarmSession(bucket: 'raw-share-bkt'),
           );
-          session!.setDesignSystem(system: design);
 
-          final solo = ObjectMetadata(
-            key: 'docs/trishell_secret_${design.name}.txt',
-            sizeBytes: BigInt.from(256),
-            dataMap: 'autonomi://{"chunks":["trishell-${design.name}"]}',
+          final rawBytes = Uint8List.fromList(<int>[
+            ...utf8.encode('age-encryption.org/v1\n-> external ciphertext\n'),
+            for (int i = 0; i < 256; i++) (i * 31) & 0xFF,
+          ]);
+          final rawItem = ObjectMetadata(
+            key: 'external/archive.age',
+            sizeBytes: BigInt.from(rawBytes.length),
+            dataMap: 'autonomi://{"chunks":["raw-solo-chunk"]}',
             batchOffset: BigInt.zero,
-            fileLength: BigInt.from(256),
+            fileLength: BigInt.from(rawBytes.length),
             isStandalone: true,
             lastModifiedEpochMs: 1775800000000,
           );
-          mockServer.seedObject(session, solo);
+          mockServer.seedObject(
+            session!,
+            rawItem,
+            rawCiphertextBytes: rawBytes,
+          );
 
           await tester.pumpWidget(
-            S3nomiApp(
-              key: ValueKey('share_test_shell_${design.name}'),
-              session: session,
+            _ShareMaterialHarness(
+              brightness: Brightness.dark,
+              child: Builder(
+                builder: (ctx) => FilledButton(
+                  onPressed: () {
+                    unawaited(
+                      showAdaptiveShareLinkDialog(
+                        context: ctx,
+                        session: session,
+                        item: rawItem,
+                        bucket: session.currentBucket(),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Share'),
+                ),
+              ),
             ),
           );
+          await tester.tap(find.text('Open Share'));
           await tester.pumpAndSettleAsync();
 
-          await tester.tap(find.byKey(AppKeys.navExplorer).first);
-          await tester.pumpAndSettleAsync();
-
-          await tester.ensureVisible(find.byKey(AppKeys.folderTile(0)));
-          await tester.tap(find.byKey(AppKeys.folderTile(0)));
-          await tester.pumpAndSettleAsync();
-
-          await tester.ensureVisible(find.byKey(AppKeys.fileOptions(0)));
-          await tester.tap(find.byKey(AppKeys.fileOptions(0)));
-          await tester.pumpAndSettleAsync();
-
-          expect(find.byKey(AppKeys.menuItemShareFile), findsOneWidget);
-          await tester.tap(find.byKey(AppKeys.menuItemShareFile));
-          await tester.pumpAndSettleAsync();
-          expect(find.byKey(AppKeys.dialogShareLink), findsOneWidget);
-
-          // Check WCAG AAA (>= 7.0:1) contrast on P2P IP OpSec callout
-          final opsecBox = tester.widget<Container>(
+          // Dark-mode OpSec callout WCAG AAA (>= 7.0:1) contrast check
+          final darkOpsecBox = tester.widget<Container>(
             find.byKey(AppKeys.bannerShareOpsecNotice),
           );
-          final opsecBg = (opsecBox.decoration! as BoxDecoration).color!;
-          final opsecText = tester
+          final darkOpsecBg =
+              (darkOpsecBox.decoration! as BoxDecoration).color!;
+          final darkOpsecText = tester
               .widgetList<Text>(
                 find.descendant(
                   of: find.byKey(AppKeys.bannerShareOpsecNotice),
@@ -930,250 +1106,109 @@ void main() {
               )
               .first;
           expect(
-            _contrastRatio(opsecText.style!.color!, opsecBg),
+            _contrastRatio(darkOpsecText.style!.color!, darkOpsecBg),
             greaterThanOrEqualTo(7.0),
           );
 
-          // Include filename + 24h TTL + burn-after-reading (max_opens = 1)
-          await tester.ensureVisible(
-            find.byKey(AppKeys.switchShareIncludeFilename),
-          );
-          await tester.tap(find.byKey(AppKeys.switchShareIncludeFilename));
-          await tester.pumpAndSettleAsync();
-
-          await tester.ensureVisible(find.byKey(AppKeys.btnShareTtl24h));
-          await tester.tap(find.byKey(AppKeys.btnShareTtl24h));
-          await tester.pumpAndSettleAsync();
-
-          await tester.ensureVisible(find.byKey(AppKeys.btnShareMaxOpensBurn));
-          await tester.tap(find.byKey(AppKeys.btnShareMaxOpensBurn));
-          await tester.pumpAndSettleAsync();
-
+          // Attempt minting without RawCiphertext -> explicit prompt appears
           await tester.ensureVisible(find.byKey(AppKeys.btnCreateShareLink));
           await tester.tap(find.byKey(AppKeys.btnCreateShareLink));
+          await tester.pumpUntilWidgetFound(
+            find.byKey(AppKeys.dialogConfirmRawCiphertextShare),
+          );
+          await tester.pumpAndSettleAsync();
+
+          // Cancel first -> no capsule registered
+          await tester.tap(find.byKey(AppKeys.btnCancelRawCiphertextShare));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.cardCreatedShareLink), findsNothing);
+
+          // Retry and confirm Raw Ciphertext Share Link
+          await tester.ensureVisible(find.byKey(AppKeys.btnCreateShareLink));
+          await tester.tap(find.byKey(AppKeys.btnCreateShareLink));
+          await tester.pumpUntilWidgetFound(
+            find.byKey(AppKeys.dialogConfirmRawCiphertextShare),
+          );
+          await tester.tap(find.byKey(AppKeys.btnConfirmRawCiphertextShare));
           await tester.pumpUntilWidgetFound(
             find.byKey(AppKeys.cardCreatedShareLink),
           );
           await tester.pumpAndSettleAsync();
-          expect(tester.takeException(), isNull);
 
-          final urlText = tester
+          expect(
+            find.byKey(AppKeys.badgeCreatedShareRawCiphertext),
+            findsOneWidget,
+          );
+          final createdUrl = tester
               .widget<SelectableText>(find.byKey(AppKeys.textCreatedShareUrl))
               .data!;
-          expect(urlText, contains('/s/sh_'));
-          expect(urlText, contains('#'));
-          expect(urlText, isNot(contains('X-Amz-Expires=')));
-
-          // 1-click Copy URL
-          await tester.ensureVisible(find.byKey(AppKeys.btnCopyShareLink));
-          await tester.tap(find.byKey(AppKeys.btnCopyShareLink));
+          final shareId = RegExp(r'/s/(sh_[A-Za-z0-9_-]+)#')
+              .firstMatch(createdUrl)!
+              .group(1)!;
+          await tester.tap(find.byKey(AppKeys.btnCloseShareDialog));
           await tester.pumpAndSettleAsync();
-          expect(mockClipboardText, equals(urlText));
 
-          // Verify burn-after-reading opens once then rejects second open
-          final receiver = S3NomiSession(
-            config: ConnectionConfig.defaultConfig(),
+          // Now verify AdminDisabled badge renders when gateway returns admin_disabled: true
+          final proxy = await tester.runAsync(
+            () => _ShareTestProxy.start(
+              mockServer,
+              adminDisabledShareId: shareId,
+            ),
           );
-          addTearDown(receiver.dispose);
-          final opened = await tester.runAsync(
-            () => receiver.openSharedLinkCapsule(shareUrl: urlText),
+          addTearDown(proxy!.stop);
+          final proxySession = S3NomiSession(
+            config: ConnectionConfig(
+              endpoint: proxy.endpoint,
+              tenant: 'test-tenant',
+              bucket: session.currentBucket(),
+              accessKey: 'AKIA_MOCK_TEST',
+              secretKey: 'SECRET_MOCK_TEST_KEY',
+              passphrase: mockServer.defaultPassphrase,
+            ),
           );
-          expect(
-            opened!.displayFilename(),
-            equals('trishell_secret_${design.name}.txt'),
-          );
-          expect(opened.isRawCiphertext(), isFalse);
-          opened.close();
+          addTearDown(proxySession.dispose);
+          await tester.runAsync(() => proxySession.warmVaultKey());
+          proxySession.setGatewaySessionActive(active: true);
 
-          await tester.runAsync(
-            () => expectLater(
-              receiver.openSharedLinkCapsule(shareUrl: urlText),
-              throwsA(
-                predicate(
-                  (Object e) => S3nomiErrorFormatter.isShareLinkExpiredOrRevoked(
-                    e,
-                  ),
+          await tester.pumpWidget(
+            _ShareMaterialHarness(
+              child: Builder(
+                builder: (ctx) => FilledButton(
+                  onPressed: () {
+                    unawaited(
+                      showAdaptiveShareLinkDialog(
+                        context: ctx,
+                        session: proxySession,
+                        item: rawItem,
+                        bucket: proxySession.currentBucket(),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Proxy Share'),
                 ),
               ),
             ),
           );
-
-          // Revoke link from active share list
-          await tester.ensureVisible(find.byKey(AppKeys.btnRevokeShareLink));
-          await tester.tap(find.byKey(AppKeys.btnRevokeShareLink));
+          await tester.tap(find.text('Open Proxy Share'));
+          await tester.pumpUntilWidgetFound(find.byKey(AppKeys.shareListItem));
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(AppKeys.shareListItem), findsNothing);
 
-          await tester.tap(find.byKey(AppKeys.btnCloseShareDialog));
-          await tester.pumpAndSettleAsync();
-          expect(find.byKey(AppKeys.dialogShareLink), findsNothing);
-          expect(tester.takeException(), isNull);
-        }
-      },
-    );
-
-    testWidgets(
-      'External RawCiphertext share requires explicit confirmation dialog and renders AdminDisabled badge via proxy',
-      (tester) async {
-        final session = await tester.runAsync(
-          () => createWarmSession(bucket: 'raw-share-bkt'),
-        );
-
-        final rawBytes = Uint8List.fromList(<int>[
-          ...utf8.encode('age-encryption.org/v1\n-> external ciphertext\n'),
-          for (int i = 0; i < 256; i++) (i * 31) & 0xFF,
-        ]);
-        final rawItem = ObjectMetadata(
-          key: 'external/archive.age',
-          sizeBytes: BigInt.from(rawBytes.length),
-          dataMap: 'autonomi://{"chunks":["raw-solo-chunk"]}',
-          batchOffset: BigInt.zero,
-          fileLength: BigInt.from(rawBytes.length),
-          isStandalone: true,
-          lastModifiedEpochMs: 1775800000000,
-        );
-        mockServer.seedObject(
-          session!,
-          rawItem,
-          rawCiphertextBytes: rawBytes,
-        );
-
-        await tester.pumpWidget(
-          _ShareMaterialHarness(
-            brightness: Brightness.dark,
-            child: Builder(
-              builder: (ctx) => FilledButton(
-                onPressed: () {
-                  unawaited(
-                    showAdaptiveShareLinkDialog(
-                      context: ctx,
-                      session: session,
-                      item: rawItem,
-                      bucket: session.currentBucket(),
-                    ),
-                  );
-                },
-                child: const Text('Open Share'),
-              ),
+          final rowFinder = find.ancestor(
+            of: find.text(shareId),
+            matching: find.byKey(AppKeys.shareListItem),
+          );
+          expect(rowFinder, findsOneWidget);
+          expect(
+            find.descendant(
+              of: rowFinder,
+              matching: find.byKey(AppKeys.badgeShareAdminDisabled),
             ),
-          ),
-        );
-        await tester.tap(find.text('Open Share'));
-        await tester.pumpAndSettleAsync();
-
-        // Dark-mode OpSec callout WCAG AAA (>= 7.0:1) contrast check
-        final darkOpsecBox = tester.widget<Container>(
-          find.byKey(AppKeys.bannerShareOpsecNotice),
-        );
-        final darkOpsecBg = (darkOpsecBox.decoration! as BoxDecoration).color!;
-        final darkOpsecText = tester
-            .widgetList<Text>(
-              find.descendant(
-                of: find.byKey(AppKeys.bannerShareOpsecNotice),
-                matching: find.byType(Text),
-              ),
-            )
-            .first;
-        expect(
-          _contrastRatio(darkOpsecText.style!.color!, darkOpsecBg),
-          greaterThanOrEqualTo(7.0),
-        );
-
-        // Attempt minting without RawCiphertext -> explicit prompt appears
-        await tester.ensureVisible(find.byKey(AppKeys.btnCreateShareLink));
-        await tester.tap(find.byKey(AppKeys.btnCreateShareLink));
-        await tester.pumpUntilWidgetFound(
-          find.byKey(AppKeys.dialogConfirmRawCiphertextShare),
-        );
-        await tester.pumpAndSettleAsync();
-
-        // Cancel first -> no capsule registered
-        await tester.tap(find.byKey(AppKeys.btnCancelRawCiphertextShare));
-        await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.cardCreatedShareLink), findsNothing);
-
-        // Retry and confirm Raw Ciphertext Share Link
-        await tester.ensureVisible(find.byKey(AppKeys.btnCreateShareLink));
-        await tester.tap(find.byKey(AppKeys.btnCreateShareLink));
-        await tester.pumpUntilWidgetFound(
-          find.byKey(AppKeys.dialogConfirmRawCiphertextShare),
-        );
-        await tester.tap(find.byKey(AppKeys.btnConfirmRawCiphertextShare));
-        await tester.pumpUntilWidgetFound(
-          find.byKey(AppKeys.cardCreatedShareLink),
-        );
-        await tester.pumpAndSettleAsync();
-
-        expect(
-          find.byKey(AppKeys.badgeCreatedShareRawCiphertext),
-          findsOneWidget,
-        );
-        final createdUrl = tester
-            .widget<SelectableText>(find.byKey(AppKeys.textCreatedShareUrl))
-            .data!;
-        final shareId = RegExp(
-          r'/s/(sh_[A-Za-z0-9_-]+)#',
-        ).firstMatch(createdUrl)!.group(1)!;
-        await tester.tap(find.byKey(AppKeys.btnCloseShareDialog));
-        await tester.pumpAndSettleAsync();
-
-        // Now verify AdminDisabled badge renders when gateway returns admin_disabled: true
-        final proxy = await tester.runAsync(
-          () => _ShareTestProxy.start(mockServer, adminDisabledShareId: shareId),
-        );
-        addTearDown(proxy!.stop);
-        final proxySession = S3NomiSession(
-          config: ConnectionConfig(
-            endpoint: proxy.endpoint,
-            tenant: 'test-tenant',
-            bucket: session.currentBucket(),
-            accessKey: 'AKIA_MOCK_TEST',
-            secretKey: 'SECRET_MOCK_TEST_KEY',
-            passphrase: mockServer.defaultPassphrase,
-          ),
-        );
-        addTearDown(proxySession.dispose);
-        await tester.runAsync(() => proxySession.warmVaultKey());
-        proxySession.setGatewaySessionActive(active: true);
-
-        await tester.pumpWidget(
-          _ShareMaterialHarness(
-            child: Builder(
-              builder: (ctx) => FilledButton(
-                onPressed: () {
-                  unawaited(
-                    showAdaptiveShareLinkDialog(
-                      context: ctx,
-                      session: proxySession,
-                      item: rawItem,
-                      bucket: proxySession.currentBucket(),
-                    ),
-                  );
-                },
-                child: const Text('Open Proxy Share'),
-              ),
-            ),
-          ),
-        );
-        await tester.tap(find.text('Open Proxy Share'));
-        await tester.pumpUntilWidgetFound(find.byKey(AppKeys.shareListItem));
-        await tester.pumpAndSettleAsync();
-
-        final rowFinder = find.ancestor(
-          of: find.text(shareId),
-          matching: find.byKey(AppKeys.shareListItem),
-        );
-        expect(rowFinder, findsOneWidget);
-        expect(
-          find.descendant(
-            of: rowFinder,
-            matching: find.byKey(AppKeys.badgeShareAdminDisabled),
-          ),
-          findsOneWidget,
-        );
-      },
-    );
-  });
+            findsOneWidget,
+          );
+        },
+      );
+    },
+  );
 
   group('35.3 Native Open Shared Link (Zero-Browser P2P) on ConnectionView', () {
     testWidgets(
@@ -1183,19 +1218,17 @@ void main() {
           () => createWarmSession(bucket: 'open-share-receiver-bkt'),
         );
 
-        final v3Solo = ObjectMetadata(
-          key: 'reports/q4_audit.txt',
-          sizeBytes: BigInt.from(192),
-          dataMap: 'autonomi://{"chunks":["c-audit"]}',
-          batchOffset: BigInt.zero,
-          fileLength: BigInt.from(192),
-          isStandalone: true,
-          lastModifiedEpochMs: 1775800000000,
+        final v3Solo = await tester.runAsync(
+          () => seedBoundStandaloneObject(
+            publisher!,
+            key: 'reports/q4_audit.txt',
+            dataMap: 'autonomi://{"chunks":["c-audit"]}',
+            plaintextLen: 144,
+          ),
         );
-        mockServer.seedObject(publisher!, v3Solo);
         final v3Share = await tester.runAsync(
-          () => publisher.createObjectShareLink(
-            key: v3Solo.key,
+          () => publisher!.createObjectShareLink(
+            key: v3Solo!.key,
             includeFilename: true,
             ttlSecs: BigInt.from(3600),
             maxOpens: BigInt.from(5),
@@ -1211,23 +1244,16 @@ void main() {
 
         await tester.pumpWidget(
           _ShareMaterialHarness(
-            child: ConnectionView(
-              session: receiver,
-              onConnected: () {},
-            ),
+            child: ConnectionView(session: receiver, onConnected: () {}),
           ),
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabSharedLink),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSharedLink));
         await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnOpenSharedLinkDialog),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnOpenSharedLinkDialog));
         await tester.tap(find.byKey(AppKeys.btnOpenSharedLinkDialog));
         await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.dialogOpenSharedLink), findsOneWidget);
@@ -1248,17 +1274,13 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         expect(
-          tester
-              .widget<Text>(find.byKey(AppKeys.textOpenedShareFilename))
-              .data,
+          tester.widget<Text>(find.byKey(AppKeys.textOpenedShareFilename)).data,
           equals('q4_audit.txt'),
         );
         expect(find.byKey(AppKeys.badgeOpenedShareRawMode), findsNothing);
 
         // Attempt download without devnet bootstrap -> fails closed with ZERO GetObject HTTP fallback!
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnDownloadOpenedShare),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnDownloadOpenedShare));
         await tester.tap(find.byKey(AppKeys.btnDownloadOpenedShare));
         await tester.pumpUntilWidgetFound(
           find.byKey(AppKeys.bannerOpenShareError),
@@ -1298,7 +1320,7 @@ void main() {
           lastModifiedEpochMs: 1775800000001,
         );
         mockServer.seedObject(
-          publisher,
+          publisher!,
           rawSolo,
           rawCiphertextBytes: rawBytes,
         );
@@ -1327,9 +1349,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabSharedLink),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSharedLink));
         await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
         await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.dialogOpenSharedLink), findsOneWidget);
@@ -1366,9 +1386,7 @@ void main() {
         );
         addTearDown(legalProxy!.stop);
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnOpenSharedLinkDialog),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnOpenSharedLinkDialog));
         await tester.tap(find.byKey(AppKeys.btnOpenSharedLinkDialog));
         await tester.pumpAndSettleAsync();
         final frag = v3Share.shareUrl.split('#').last;
@@ -1409,19 +1427,17 @@ void main() {
         final publisher = await tester.runAsync(
           () => createWarmSession(bucket: 'save-as-guard-bkt'),
         );
-        final v3Item = ObjectMetadata(
-          key: 'docs/existing_report.txt',
-          sizeBytes: BigInt.from(192),
-          dataMap: 'autonomi://{"chunks":["c-saveas"]}',
-          batchOffset: BigInt.zero,
-          fileLength: BigInt.from(192),
-          isStandalone: true,
-          lastModifiedEpochMs: 1775800000000,
+        final v3Item = await tester.runAsync(
+          () => seedBoundStandaloneObject(
+            publisher!,
+            key: 'docs/existing_report.txt',
+            dataMap: 'autonomi://{"chunks":["c-saveas"]}',
+            plaintextLen: 144,
+          ),
         );
-        mockServer.seedObject(publisher!, v3Item);
         final created = await tester.runAsync(
-          () => publisher.createObjectShareLink(
-            key: v3Item.key,
+          () => publisher!.createObjectShareLink(
+            key: v3Item!.key,
             includeFilename: true,
             allowRawCiphertext: false,
           ),
@@ -1441,15 +1457,11 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabSharedLink),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSharedLink));
         await tester.tap(find.byKey(AppKeys.connectionTabSharedLink));
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnOpenSharedLinkDialog),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnOpenSharedLinkDialog));
         await tester.tap(find.byKey(AppKeys.btnOpenSharedLinkDialog));
         await tester.pumpAndSettleAsync();
         await tester.enterText(
@@ -1509,19 +1521,17 @@ void main() {
         final session = await tester.runAsync(
           () => createWarmSession(bucket: 'mobile-overflow-audit'),
         );
-        final item = ObjectMetadata(
-          key: 'mobile/very_long_patient_document_name_check.bin',
-          sizeBytes: BigInt.from(256),
-          dataMap: 'autonomi://{"chunks":["mobile-solo"]}',
-          batchOffset: BigInt.zero,
-          fileLength: BigInt.from(256),
-          isStandalone: true,
-          lastModifiedEpochMs: 1775800000000,
+        final item = await tester.runAsync(
+          () => seedBoundStandaloneObject(
+            session!,
+            key: 'mobile/very_long_patient_document_name_check.bin',
+            dataMap: 'autonomi://{"chunks":["mobile-solo"]}',
+            plaintextLen: 208,
+          ),
         );
-        mockServer.seedObject(session!, item);
         await tester.runAsync(
-          () => session.createObjectShareLink(
-            key: item.key,
+          () => session!.createObjectShareLink(
+            key: item!.key,
             includeFilename: true,
             ttlSecs: BigInt.from(3600),
             maxOpens: BigInt.from(3),
@@ -1536,7 +1546,7 @@ void main() {
               locale: locale,
               textScale: 2.0,
               child: UploadDialog(
-                session: session,
+                session: session!,
                 bucket: session.currentBucket(),
                 onUploaded: (_) {},
               ),
@@ -1555,10 +1565,7 @@ void main() {
             _ShareMaterialHarness(
               locale: locale,
               textScale: 2.0,
-              child: ConnectionView(
-                session: session,
-                onConnected: () {},
-              ),
+              child: ConnectionView(session: session, onConnected: () {}),
             ),
           );
           await tester.pumpAndSettleAsync();
@@ -1591,10 +1598,17 @@ void main() {
             () => createWarmSession(bucket: 'mobile-audit-${design.name}'),
           );
           shellSession!.setDesignSystem(system: design);
-          mockServer.seedObject(shellSession, item);
+          final shellItem = await tester.runAsync(
+            () => seedBoundStandaloneObject(
+              shellSession,
+              key: item!.key,
+              dataMap: 'autonomi://{"chunks":["mobile-solo-${design.name}"]}',
+              plaintextLen: 208,
+            ),
+          );
           await tester.runAsync(
             () => shellSession.createObjectShareLink(
-              key: item.key,
+              key: shellItem!.key,
               includeFilename: true,
               ttlSecs: BigInt.from(3600),
               maxOpens: BigInt.from(3),

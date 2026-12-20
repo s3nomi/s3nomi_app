@@ -257,6 +257,7 @@ fn finalize_claimed_session(
         } else if session.current_bucket().trim().is_empty() {
             false
         } else {
+            session.initialize_bucket_vault_canary(None)?;
             session.verify_active_bucket_vault_epoch(None)?;
             state.save_vault_epoch()?;
             true

@@ -466,29 +466,17 @@ void main() {
         });
 
         final session = S3NomiSession(config: mockServer.config());
-        await tester.runAsync(() => session.createFolder(folderPath: 'media/'));
-        mockServer.seedObject(
-          session,
-          ObjectMetadata(
+        await tester.runAsync(() async {
+          await session.createFolder(folderPath: 'media/');
+          await session.uploadObject(
             key: 'media/track1.mp3',
-            sizeBytes: BigInt.from(1024),
-            lastModifiedEpochMs: 1700000000000,
-            dataMap: 'spooled',
-            batchOffset: BigInt.zero,
-            fileLength: BigInt.from(1024),
-          ),
-        );
-        mockServer.seedObject(
-          session,
-          ObjectMetadata(
+            rawBytes: List<int>.filled(976, 0x41),
+          );
+          await session.uploadObject(
             key: 'media/track2.mp3',
-            sizeBytes: BigInt.from(2048),
-            lastModifiedEpochMs: 1700000000000,
-            dataMap: 'spooled',
-            batchOffset: BigInt.zero,
-            fileLength: BigInt.from(2048),
-          ),
-        );
+            rawBytes: List<int>.filled(2000, 0x42),
+          );
+        });
 
         // Malicious traversal keys under the same prefix must be ignored during folder download
         mockServer.seedObject(

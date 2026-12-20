@@ -5,10 +5,11 @@
 //! polynomial `x^8 + x^4 + x^3 + x^2 + 1` (`0x11D`), kept clearly isolated inside
 //! `qr_gf256_mul_0x11d` so it is never confused with Shamir's `0x11B` field in `gf256.rs`.
 
-use super::codec::GuardianShareCardV1;
+use super::codec::{decode_guardian_share_input, GuardianShareCardV1};
+use super::manifest_bundle::GuardianKitFileV1;
 use crate::errors::S3nomiError;
 use std::fmt::Write as _;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Standard ISO/IEC 18004 45-character Alphanumeric QR alphabet (`0-9A-Z $%*+-./:`).
 pub const QR_ALPHANUMERIC_ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
@@ -1056,4 +1057,252 @@ pub fn render_guardian_fridge_sheet_svg(card: &GuardianShareCardV1) -> Result<St
     let _ = writeln!(svg, "</svg>");
 
     Ok(svg)
+}
+
+/// Decoded Guardian share card paired with an optional `K_rec`-sealed offline manifest sidecar.
+pub type DecodedGuardianShareWithManifest = (GuardianShareCardV1, Option<Zeroizing<Vec<u8>>>);
+
+/// Decodes a `S3G\x01` Guardian share card from raw binary, QR URI, fragment URI, or
+/// `.s3nomi-guardian-kit` JSON, returning any attached `K_rec`-sealed offline manifest sidecar
+/// wrapped in `Zeroizing`.
+fn decode_guardian_share_or_kit_raw(
+    raw: &[u8],
+) -> Result<DecodedGuardianShareWithManifest, S3nomiError> {
+    if let Ok(card) = decode_guardian_share_input(raw) {
+        return Ok((card, None));
+    }
+    if let Ok(text) = std::str::from_utf8(raw) {
+        if text.trim_start().starts_with('{') {
+            let kit = GuardianKitFileV1::from_json_bytes(raw)?;
+            let (card, opt_manifest) = kit.decode_and_verify()?;
+            let manifest_guard = opt_manifest.filter(|m| !m.is_empty()).map(Zeroizing::new);
+            return Ok((card, manifest_guard));
+        }
+    }
+    decode_guardian_share_input(raw).map(|card| (card, None))
+}
+
+/// Parses a printable WCAG 2.1 AAA Fridge Safety Card SVG's single-`<path>` horizontal-run QR
+/// geometry back into a `GuardianShareCardV1`.
+pub fn try_decode_guardian_fridge_svg(svg: &str) -> Option<GuardianShareCardV1> {
+    const MAX_SVG_BYTES: usize = 512 * 1024;
+    const MAX_COORD: usize = 4096;
+    if svg.len() > MAX_SVG_BYTES {
+        return None;
+    }
+
+    fn parse_uint(bytes: &[u8]) -> Option<(usize, &[u8])> {
+        let mut val = 0usize;
+        let mut digits = 0usize;
+        let mut rest = bytes;
+        while let Some(&b) = rest.first() {
+            if b.is_ascii_digit() {
+                val = val.checked_mul(10)?.checked_add(usize::from(b - b'0'))?;
+                if val > MAX_COORD {
+                    return None;
+                }
+                digits += 1;
+                rest = &rest[1..];
+            } else {
+                break;
+            }
+        }
+        (digits > 0).then_some((val, rest))
+    }
+
+    fn skip_sep(mut bytes: &[u8]) -> &[u8] {
+        while let Some(&b) = bytes.first() {
+            if b.is_ascii_whitespace() || b == b',' {
+                bytes = &bytes[1..];
+            } else {
+                break;
+            }
+        }
+        bytes
+    }
+
+    let mut search_from = 0usize;
+    while let Some(rel) = svg[search_from..].find("<path") {
+        let tag_start = search_from + rel;
+        let after_kw = &svg[tag_start + 5..];
+        let Some(tag_end_rel) = after_kw.find('>') else {
+            break;
+        };
+        let tag = &after_kw[..tag_end_rel];
+        search_from = tag_start + 5 + tag_end_rel + 1;
+
+        let mut attr_pos = 0usize;
+        let mut d_val: Option<&str> = None;
+        while let Some(d_rel) = tag[attr_pos..].find('d') {
+            let idx = attr_pos + d_rel;
+            let boundary_ok = idx == 0 || tag.as_bytes()[idx - 1].is_ascii_whitespace();
+            if boundary_ok {
+                let rest = tag[idx + 1..].trim_start();
+                if let Some(eq_rest) = rest.strip_prefix('=') {
+                    let val_start = eq_rest.trim_start();
+                    if let Some(q) = val_start.chars().next().filter(|&c| c == '"' || c == '\'') {
+                        let inner = &val_start[1..];
+                        if let Some(end_q) = inner.find(q) {
+                            d_val = Some(&inner[..end_q]);
+                            break;
+                        }
+                    }
+                }
+            }
+            attr_pos = idx + 1;
+        }
+        let Some(d_attr) = d_val else {
+            continue;
+        };
+
+        let quiet = QR_QUIET_ZONE_MODULES;
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        let mut max_r = 0usize;
+        let mut max_c_end = 0usize;
+        let mut bytes = d_attr.as_bytes();
+        let mut valid_path = true;
+
+        while !bytes.is_empty() {
+            bytes = skip_sep(bytes);
+            if bytes.is_empty() {
+                break;
+            }
+            if bytes[0] != b'M' {
+                valid_path = false;
+                break;
+            }
+            let Some((gx, r1)) = parse_uint(skip_sep(&bytes[1..])) else {
+                valid_path = false;
+                break;
+            };
+            let Some((gy, r2)) = parse_uint(skip_sep(r1)) else {
+                valid_path = false;
+                break;
+            };
+            let Some(after_h) = skip_sep(r2).strip_prefix(b"h") else {
+                valid_path = false;
+                break;
+            };
+            let Some((run, r3)) = parse_uint(skip_sep(after_h)) else {
+                valid_path = false;
+                break;
+            };
+            if run == 0 || gx < quiet || gy < quiet {
+                valid_path = false;
+                break;
+            }
+            let r3 = skip_sep(r3);
+            let after_v = if let Some(v_tail) = r3.strip_prefix(b"v") {
+                let Some((dy, r4)) = parse_uint(skip_sep(v_tail)) else {
+                    valid_path = false;
+                    break;
+                };
+                if dy != 1 {
+                    valid_path = false;
+                    break;
+                }
+                let r4 = skip_sep(r4);
+                if let Some(neg_h) = r4.strip_prefix(b"h-") {
+                    let Some((back_run, r5)) = parse_uint(neg_h) else {
+                        valid_path = false;
+                        break;
+                    };
+                    if back_run != run {
+                        valid_path = false;
+                        break;
+                    }
+                    skip_sep(r5)
+                } else {
+                    r4
+                }
+            } else {
+                r3
+            };
+            let Some((&cmd_z, after_z)) = after_v.split_first() else {
+                valid_path = false;
+                break;
+            };
+            if cmd_z != b'z' && cmd_z != b'Z' {
+                valid_path = false;
+                break;
+            }
+            bytes = after_z;
+            let row = gy - quiet;
+            let col_start = gx - quiet;
+            let Some(col_end) = col_start.checked_add(run) else {
+                valid_path = false;
+                break;
+            };
+            max_r = max_r.max(row);
+            max_c_end = max_c_end.max(col_end);
+            runs.push((row, col_start, run));
+        }
+
+        if !valid_path || runs.is_empty() {
+            continue;
+        }
+        let size = (max_r + 1).max(max_c_end);
+        let Some(size_minus_17) = size.checked_sub(17) else {
+            continue;
+        };
+        if !size_minus_17.is_multiple_of(4) {
+            continue;
+        }
+        let version_usize = size_minus_17 / 4;
+        if !(1..=20).contains(&version_usize) {
+            continue;
+        }
+        let Some(mod_count) = size.checked_mul(size) else {
+            continue;
+        };
+        let mut modules = vec![false; mod_count];
+        for (row, col_start, run) in runs {
+            let row_off = row * size;
+            for c in col_start..(col_start + run) {
+                modules[row_off + c] = true;
+            }
+        }
+        let mut matrix = QrCodeMatrix {
+            version: version_usize as u8,
+            size,
+            mask_id: 0,
+            modules,
+        };
+        let decode_res = crate::claim_pairing::decode_qr_matrix(&matrix);
+        matrix.modules.zeroize();
+        if let Ok(decoded_uri) = decode_res {
+            if let Ok(card) = decode_guardian_share_input(decoded_uri.as_bytes()) {
+                return Some(card);
+            }
+        }
+    }
+    None
+}
+
+/// Decodes a `S3G\x01` Guardian share from raw binary, QR URI, fragment URI,
+/// `.s3nomi-guardian-kit` JSON, `data-s3nomi-qr` SVG, or printable Fridge Safety Card `.svg`.
+pub fn decode_guardian_share_or_kit_or_svg_input(
+    raw: &[u8],
+) -> Result<DecodedGuardianShareWithManifest, S3nomiError> {
+    match decode_guardian_share_or_kit_raw(raw) {
+        Ok(res) => Ok(res),
+        Err(orig_err) => {
+            if let Ok(text) = std::str::from_utf8(raw) {
+                let trimmed = text.trim();
+                if trimmed.starts_with('<') {
+                    if let Ok(extracted) =
+                        crate::claim_pairing::extract_claim_or_guardian_qr_payload(trimmed)
+                    {
+                        if let Ok(card) = decode_guardian_share_input(extracted.as_bytes()) {
+                            return Ok((card, None));
+                        }
+                    }
+                    if let Some(card) = try_decode_guardian_fridge_svg(trimmed) {
+                        return Ok((card, None));
+                    }
+                }
+            }
+            Err(orig_err)
+        }
+    }
 }

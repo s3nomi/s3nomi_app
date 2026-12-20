@@ -37,6 +37,7 @@ const MAX_VAULT_EPOCH_CAS_RETRIES: usize = 3;
 struct VaultEpochRegistry {
     client_instance_id: String,
     persisted_clocks: BTreeMap<(String, String, String), u64>,
+    observed_remote_clocks: BTreeMap<(String, String, String), BTreeMap<String, u64>>,
     object_binds: HashMap<(String, String, String, String), String>,
     last_dispositions: HashMap<(String, String, String, String), VaultCommitDisposition>,
 }
@@ -62,6 +63,7 @@ fn registry() -> &'static Mutex<VaultEpochRegistry> {
         Mutex::new(VaultEpochRegistry {
             client_instance_id: generate_random_client_instance_id(),
             persisted_clocks: BTreeMap::new(),
+            observed_remote_clocks: BTreeMap::new(),
             object_binds: HashMap::new(),
             last_dispositions: HashMap::new(),
         })
@@ -173,6 +175,7 @@ pub fn clear_bucket_vault_epoch_state(endpoint: &str, tenant: &str, bucket: &str
     let scope = epoch_scope_key(endpoint, tenant, bucket);
     let mut guard = registry().lock().unwrap_or_else(|p| p.into_inner());
     guard.persisted_clocks.remove(&scope);
+    guard.observed_remote_clocks.remove(&scope);
     guard
         .object_binds
         .retain(|(e, t, b, _), _| !(e == &scope.0 && t == &scope.1 && b == &scope.2));
@@ -256,6 +259,9 @@ pub fn set_persisted_vault_epoch_state_json(json: &str) -> Result<(), S3nomiErro
     {
         let norm_ep = normalize_endpoint_scope(raw_ep);
         guard.persisted_clocks.retain(|(e, _, _), _| e != &norm_ep);
+        guard
+            .observed_remote_clocks
+            .retain(|(e, _, _), _| e != &norm_ep);
         guard.object_binds.retain(|(e, _, _, _), _| e != &norm_ep);
         guard
             .last_dispositions
@@ -461,10 +467,91 @@ pub fn verify_bucket_vault_epoch_not_regressed(
         &my_dev_id,
         local_clock,
     )?;
+    let scope = epoch_scope_key(&http_client.endpoint, tenant, clean_bucket);
+    enforce_and_record_observed_remote_clocks(&scope, clean_bucket, remote_doc.as_ref())?;
     if observed_my > local_clock {
         record_bucket_vault_epoch_clock(&http_client.endpoint, tenant, clean_bucket, observed_my);
     }
     Ok(observed_my)
+}
+
+fn enforce_and_record_observed_remote_clocks(
+    scope: &(String, String, String),
+    clean_bucket: &str,
+    remote_doc: Option<&crate::crypto_v3::VaultEpochDocumentV1>,
+) -> Result<(), S3nomiError> {
+    let mut guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+    match remote_doc {
+        None => {
+            if guard
+                .observed_remote_clocks
+                .get(scope)
+                .is_some_and(|m| !m.is_empty())
+            {
+                return Err(S3nomiError::server_rollback_detected(format!(
+                    "Missing .s3nomi-vault-epoch.v3 on server for bucket '{clean_bucket}' after an authenticated epoch document was already observed"
+                )));
+            }
+        }
+        Some(doc) => {
+            if let Some(prev_clocks) = guard.observed_remote_clocks.get(scope) {
+                if !prev_clocks.is_empty() && doc.clocks.is_empty() {
+                    return Err(S3nomiError::server_rollback_detected(format!(
+                        "Server cleared device clocks inside .s3nomi-vault-epoch.v3 for bucket '{clean_bucket}'"
+                    )));
+                }
+                let below_lru_cap = doc.clocks.len() < crate::crypto_v3::MAX_VAULT_EPOCH_DEVICES;
+                for (dev_id, &prev_clk) in prev_clocks {
+                    match doc.clocks.get(dev_id) {
+                        Some(&cur_clk) if cur_clk < prev_clk => {
+                            return Err(S3nomiError::server_rollback_detected(format!(
+                                "Server rolled back bucket '{clean_bucket}' epoch for device '{dev_id}' from {prev_clk} to {cur_clk}"
+                            )));
+                        }
+                        None if below_lru_cap && prev_clk > 0 => {
+                            return Err(S3nomiError::server_rollback_detected(format!(
+                                "Server dropped device '{dev_id}' (clock {prev_clk}) from .s3nomi-vault-epoch.v3 for bucket '{clean_bucket}'"
+                            )));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !doc.clocks.is_empty() {
+                let entry = guard
+                    .observed_remote_clocks
+                    .entry(scope.clone())
+                    .or_default();
+                for (dev_id, &clk) in &doc.clocks {
+                    if clk > 0 {
+                        let slot = entry.entry(dev_id.clone()).or_insert(0);
+                        *slot = (*slot).max(clk);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn record_observed_remote_clocks(
+    scope: &(String, String, String),
+    doc: &crate::crypto_v3::VaultEpochDocumentV1,
+) {
+    if doc.clocks.is_empty() {
+        return;
+    }
+    let mut guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = guard
+        .observed_remote_clocks
+        .entry(scope.clone())
+        .or_default();
+    for (dev_id, &clk) in &doc.clocks {
+        if clk > 0 {
+            let slot = entry.entry(dev_id.clone()).or_insert(0);
+            *slot = (*slot).max(clk);
+        }
+    }
 }
 
 /// Performs a coalesced, non-sync (`is_sync = false`, `standalone = false`) conditional update of
@@ -508,6 +595,9 @@ pub fn advance_bucket_vault_epoch_once(
             None => (None, None),
         };
 
+        let scope = epoch_scope_key(&http_client.endpoint, tenant, clean_bucket);
+        enforce_and_record_observed_remote_clocks(&scope, clean_bucket, remote_doc_opt.as_ref())?;
+
         let (merged_doc, next_clock) = merge_and_bump_vault_epoch(
             remote_doc_opt.as_ref(),
             clean_bucket,
@@ -532,6 +622,7 @@ pub fn advance_bucket_vault_epoch_once(
             if_none_match_any,
         ) {
             Ok(Some(_)) => {
+                record_observed_remote_clocks(&scope, &merged_doc);
                 record_bucket_vault_epoch_clock(
                     &http_client.endpoint,
                     tenant,
@@ -609,7 +700,10 @@ pub(crate) fn maybe_advance_session_bucket_vault_epoch_coalesced(
     maybe_advance_session_bucket_vault_epoch_impl(session, target_bucket, false, false)
 }
 
-/// Verifies `.s3nomi-vault-epoch.v3` on bucket sync/read when `local_persisted_clock > 0` (`38.1`).
+/// Verifies `.s3nomi-vault-epoch.v3` on bucket sync/read, including on newly paired devices
+/// where `local_persisted_clock == 0` (`404` on a brand-new empty bucket is valid when
+/// `local_persisted_clock == 0`, while an existing `.s3nomi-vault-epoch.v3` is always AEAD-verified
+/// and adopted as the session's anti-rollback floor) (`38.1`).
 pub(crate) fn maybe_verify_session_bucket_vault_epoch(
     session: &S3nomiSession,
     target_bucket: &str,
@@ -618,25 +712,18 @@ pub(crate) fn maybe_verify_session_bucket_vault_epoch(
     if clean_bucket.is_empty() {
         return Ok(());
     }
-    let (local_clk, http_client, tenant) = {
+    let (http_client, tenant) = {
         let inner = session.read_inner();
         if inner.oob_state.is_recovery_only() || !inner.vault_auth.has_vault_key_configured() {
             return Ok(());
         }
         let cfg = inner.vault_auth.config();
-        let clk = persisted_bucket_vault_epoch_clock(&cfg.endpoint, &cfg.tenant, clean_bucket);
-        if clk == 0 {
-            return Ok(());
-        }
         let client = inner.vault_auth.clone_http_client_for_bucket(clean_bucket);
         if !client.is_configured() {
             return Ok(());
         }
-        (clk, client, cfg.tenant.clone())
+        (client, cfg.tenant.clone())
     };
-    if local_clk == 0 {
-        return Ok(());
-    }
     let key_guard = Zeroizing::new(session.derive_vault_key()?);
     let _ =
         verify_bucket_vault_epoch_not_regressed(&http_client, &tenant, clean_bucket, *key_guard)?;
@@ -746,11 +833,10 @@ fn map_s3n_bind_mismatch_or_canary_error(
 ///
 /// - Always verifies whenever any `Some(tag)` is present (from `GET` headers, `HEAD`, manifest,
 ///   catalog, or upload cache), failing closed with [`S3nomiErrorCode::ServerObjectSwapDetected`].
-/// - Requires `s3n_bind.is_some()` on live gateway vaults where `persisted_bucket_vault_epoch_clock
-///   >= 1` (performing at most one `HeadObject` hydration probe if `catalog_s3n_bind` and
-///   `inline_s3n_bind` were both absent, and failing closed if stripped!).
-/// - Allows `s3n_bind == None` on pre-epoch objects (`vault_epoch == 0`) and offline-recovery
-///   manifests (`is_recovery_only == true`).
+/// - Unconditionally requires `s3n_bind.is_some()` on all live (non-recovery-only) reads
+///   regardless of local epoch clock (performing at most one `HeadObject` hydration probe if
+///   `catalog_s3n_bind` and `inline_s3n_bind` were both absent, and failing closed if stripped!).
+/// - Allows `s3n_bind == None` only on offline-recovery manifests (`is_recovery_only == true`).
 pub fn verify_object_s3n_bind_header(
     ctx: &ObjectBindCheckContext<'_>,
     header_32b: &[u8; ENVELOPE_HEADER_LEN],
@@ -877,60 +963,55 @@ pub fn verify_object_s3n_bind_header(
         return Ok(());
     }
 
-    let local_clock = persisted_bucket_vault_epoch_clock(ctx.endpoint, ctx.tenant, clean_bucket);
-    if local_clock >= 1 {
-        if let Some(client) = ctx.http_client.filter(|c| c.is_configured()) {
-            let head = run_blocking_http_probe(|| client.head_object(clean_bucket, clean_key))?;
-            if let Some(head_tag) = head
-                .s3n_bind
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let normalized_tag = head_tag.to_ascii_lowercase();
-                if !verify_object_path_bind_tag_ct(
-                    ctx.master_key,
+    if let Some(client) = ctx.http_client.filter(|c| c.is_configured()) {
+        let head = run_blocking_http_probe(|| client.head_object(clean_bucket, clean_key))?;
+        if let Some(head_tag) = head
+            .s3n_bind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let normalized_tag = head_tag.to_ascii_lowercase();
+            if !verify_object_path_bind_tag_ct(
+                ctx.master_key,
+                clean_bucket,
+                clean_key,
+                header_32b,
+                &normalized_tag,
+            ) {
+                return Err(map_s3n_bind_mismatch_or_canary_error(
+                    ctx,
                     clean_bucket,
                     clean_key,
-                    header_32b,
-                    &normalized_tag,
-                ) {
-                    return Err(map_s3n_bind_mismatch_or_canary_error(
-                        ctx,
-                        clean_bucket,
-                        clean_key,
-                        format!(
-                            "Object '{clean_key}' failed HeadObject x-amz-meta-s3n-bind verification in bucket '{clean_bucket}'"
-                        ),
-                    ));
-                }
-                record_object_s3n_bind(
-                    ctx.endpoint,
-                    ctx.tenant,
-                    clean_bucket,
-                    clean_key,
-                    Some(&normalized_tag),
-                );
-                return Ok(());
+                    format!(
+                        "Object '{clean_key}' failed HeadObject x-amz-meta-s3n-bind verification in bucket '{clean_bucket}'"
+                    ),
+                ));
             }
+            record_object_s3n_bind(
+                ctx.endpoint,
+                ctx.tenant,
+                clean_bucket,
+                clean_key,
+                Some(&normalized_tag),
+            );
+            return Ok(());
         }
-        return Err(S3nomiError::server_object_swap_detected(format!(
-            "Missing required x-amz-meta-s3n-bind binding tag for '{clean_key}' in epoch >= 1 bucket '{clean_bucket}'"
-        )));
     }
-
-    Ok(())
+    Err(S3nomiError::server_object_swap_detected(format!(
+        "Missing required x-amz-meta-s3n-bind binding tag for '{clean_key}' in bucket '{clean_bucket}'"
+    )))
 }
 
 /// Validates a `CopyObject` source object's `x-amz-meta-s3n-bind` tag(s) in constant time before
 /// minting a destination `x-amz-meta-s3n-bind` (`38.1`).
 ///
 /// Fails closed with [`S3nomiErrorCode::ServerObjectSwapDetected`] if any present tag fails
-/// verification OR if both `head_bind` and `range_bind` are absent on an epoch-guarded vault
-/// (`local_clock_for_bucket >= 1`) so stripped-bind ciphertexts can never be laundered.
+/// verification OR if both `head_bind` and `range_bind` are absent regardless of local epoch clock
+/// so stripped-bind ciphertexts can never be laundered via `CopyObject`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_copy_source_s3n_bind_header(
-    endpoint: &str,
+    _endpoint: &str,
     src_bucket: &str,
     src_key: &str,
     header_32b: &[u8; ENVELOPE_HEADER_LEN],
@@ -966,11 +1047,9 @@ pub fn verify_copy_source_s3n_bind_header(
     }
 
     let effective_src_bind = head_clean.or(range_clean);
-    if effective_src_bind.is_none()
-        && max_persisted_bucket_vault_epoch_clock_for_endpoint(endpoint, clean_bucket) >= 1
-    {
+    if effective_src_bind.is_none() {
         return Err(S3nomiError::server_object_swap_detected(format!(
-            "Missing required x-amz-meta-s3n-bind binding tag for '{clean_key}' in epoch >= 1 bucket '{clean_bucket}' prior to CopyObject"
+            "Missing required x-amz-meta-s3n-bind binding tag for '{clean_key}' in bucket '{clean_bucket}' prior to CopyObject"
         )));
     }
     Ok(())

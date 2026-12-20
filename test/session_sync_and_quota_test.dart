@@ -160,7 +160,10 @@ void main() {
       final manifestReqs = await mockServer.getRecordedRequests();
       expect(
         manifestReqs.map((r) => '${r.method} ${r.pathWithQuery}').toList(),
-        equals(['GET /_s3nomi/manifest/paged-vault?versions=true']),
+        equals([
+          'GET /paged-vault/.s3nomi-vault-epoch.v3',
+          'GET /_s3nomi/manifest/paged-vault?versions=true',
+        ]),
       );
 
       final finalObjects = session.listObjects();
@@ -1211,6 +1214,7 @@ void main() {
       expect(
         reqs.map((r) => '${r.method} ${r.pathWithQuery}').toList(),
         equals([
+          'GET /cursor-manifest-vault/.s3nomi-vault-epoch.v3',
           'GET /_s3nomi/manifest/cursor-manifest-vault?versions=true',
           'GET /_s3nomi/manifest/cursor-manifest-vault?cursor=sn1%3A2&versions=true',
           'GET /_s3nomi/manifest/cursor-manifest-vault?cursor=sn1%3A4&versions=true',

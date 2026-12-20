@@ -2,8 +2,8 @@ use crate::api::client::metrics::{ObjectMetadata, S3FolderListing};
 use crate::errors::S3nomiError;
 use crate::s3_utils::{
     is_committed_datamap, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
-    normalize_listing_prefix, normalize_manifest_datamap, normalize_object_key,
-    validate_and_normalize_object_key, validate_bucket_name, SPOOLED_DATAMAP,
+    normalize_bucket_name, normalize_listing_prefix, normalize_manifest_datamap,
+    normalize_object_key, validate_and_normalize_object_key, validate_bucket_name, SPOOLED_DATAMAP,
 };
 use crate::session_core::QuotaTracker;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -71,6 +71,10 @@ pub struct BucketCatalogStore {
     /// zeroes un-ingested `"spooled"` `z_*` uploads, `finish_page_sync` skips pruning, and
     /// `evicted_bucket_summaries` byte floors survive a capped re-sync of a smaller prefix.
     capped_buckets: HashSet<String>,
+    /// Buckets whose objects have been authoritatively and completely listed (uncapped full sync),
+    /// so brand-new uploads (`cat_entry.is_none()`) can skip pre-upload `HEAD` share-revocation
+    /// probes with `0` extra round-trips.
+    listed_buckets: HashSet<String>,
     /// Test-only override of `MAX_ACTIVE_BUCKET_OBJECTS` so cap behaviour is exercisable on
     /// native without ingesting the full production ceiling (`32.5`).
     #[cfg(test)]
@@ -137,6 +141,7 @@ impl BucketCatalogStore {
             active_sorted_keys: BTreeSet::new(),
             active_bucket_ingest_capped: false,
             capped_buckets: HashSet::new(),
+            listed_buckets: HashSet::new(),
             #[cfg(test)]
             test_active_bucket_ingest_cap: None,
             bucket_objects: HashMap::new(),
@@ -208,6 +213,13 @@ impl BucketCatalogStore {
 
     pub fn is_bucket_deleted(&self, bucket: &str) -> bool {
         self.deleted_buckets.contains(bucket)
+    }
+
+    /// Returns `true` if `bucket` has completed an uncapped full-bucket listing since the last
+    /// clear, delete, or LRU eviction.
+    pub fn is_bucket_listed(&self, bucket: &str) -> bool {
+        let clean = normalize_bucket_name(bucket);
+        !clean.is_empty() && self.listed_buckets.contains(clean)
     }
 
     pub fn resolve_target_bucket(&self, bucket: Option<String>) -> String {
@@ -619,6 +631,7 @@ impl BucketCatalogStore {
                 continue;
             }
             if let Some(objs) = self.bucket_objects.remove(&victim) {
+                self.listed_buckets.remove(&victim);
                 total_inactive_objects = total_inactive_objects.saturating_sub(objs.len());
                 let local_keys = self.post_eviction_local_keys.remove(&victim);
                 let mut remote_used = 0u64;
@@ -708,6 +721,7 @@ impl BucketCatalogStore {
         self.unverified_evicted_pre_metrics_bytes.clear();
         self.pending_evicted_pre_metrics_bytes.clear();
         self.raw_wire_key_overrides.clear();
+        self.listed_buckets.clear();
         self.sync_seen_keys = None;
         self.sync_bucket.clear();
         self.sync_ingest_capped = false;
@@ -761,6 +775,8 @@ impl BucketCatalogStore {
                 {
                     self.touch_inactive_bucket_lru(&prev_bucket);
                     self.bucket_objects.insert(prev_bucket, prev_objects);
+                } else {
+                    self.listed_buckets.remove(&prev_bucket);
                 }
                 self.clear_pre_metrics_tracking();
             } else {
@@ -777,6 +793,7 @@ impl BucketCatalogStore {
                     .retain(|b, _| !b.is_empty());
                 self.post_eviction_local_keys.remove("");
                 self.capped_buckets.remove("");
+                self.listed_buckets.remove("");
             }
             self.objects = next_objects;
             self.rebuild_active_object_index();
@@ -859,9 +876,15 @@ impl BucketCatalogStore {
             {
                 self.active_bucket_ingest_capped = true;
                 self.capped_buckets.insert(clean_bucket.to_string());
+                self.listed_buckets.remove(clean_bucket);
             } else {
                 self.active_bucket_ingest_capped = false;
                 self.capped_buckets.remove(clean_bucket);
+                if src.is_bucket_listed(clean_bucket) {
+                    self.listed_buckets.insert(clean_bucket.to_string());
+                } else {
+                    self.listed_buckets.remove(clean_bucket);
+                }
             }
 
             for ((b, k), dm) in &src.overwritten_datamaps {
@@ -969,6 +992,7 @@ impl BucketCatalogStore {
         self.remove_inactive_bucket(trimmed_bucket);
         self.evicted_bucket_summaries.remove(trimmed_bucket);
         self.capped_buckets.remove(trimmed_bucket);
+        self.listed_buckets.remove(trimmed_bucket);
         self.post_eviction_local_keys.remove(trimmed_bucket);
         self.overwritten_datamaps
             .retain(|(b, _), _| b != trimmed_bucket);
@@ -1671,7 +1695,8 @@ impl BucketCatalogStore {
                 if partial_catalog {
                     self.active_bucket_ingest_capped = true;
                     if !sync_bucket.is_empty() {
-                        self.capped_buckets.insert(sync_bucket);
+                        self.capped_buckets.insert(sync_bucket.clone());
+                        self.listed_buckets.remove(&sync_bucket);
                     }
                 } else if complete {
                     // Authoritative uncapped full-bucket sync: clear the partial-catalog latch
@@ -1680,6 +1705,9 @@ impl BucketCatalogStore {
                     // deleted keys, and merge any new keys staged while old keys held slots.
                     self.active_bucket_ingest_capped = false;
                     self.capped_buckets.remove(&sync_bucket);
+                    if !sync_bucket.is_empty() {
+                        self.listed_buckets.insert(sync_bucket.clone());
+                    }
                     self.prune_unseen_in_active_bucket(|k| seen.contains(k), true, true, quota);
                     if !staged_new.is_empty() {
                         self.merge_normalized_remote_records(staged_new, true, quota);
@@ -1714,8 +1742,12 @@ impl BucketCatalogStore {
                 self.active_bucket_ingest_capped = true;
                 if !self.current_bucket.is_empty() {
                     self.capped_buckets.insert(self.current_bucket.clone());
+                    self.listed_buckets.remove(&self.current_bucket);
                 }
             } else if !already_partial {
+                if !self.current_bucket.is_empty() {
+                    self.listed_buckets.insert(self.current_bucket.clone());
+                }
                 self.prune_unseen_in_active_bucket(
                     |k| unique_remote_keys.contains(k),
                     adjust_pending,

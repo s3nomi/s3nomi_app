@@ -2530,8 +2530,13 @@ fn test_s3_error_xml_and_http_responses_sanitize_ansi_bidi_and_bound_multi_kib_b
         let test_key = [0x42u8; 32];
         let plaintext = b"Confidential invoice bytes";
         let sealed = seal_v3_slice(plaintext, test_key).unwrap();
+        let mut hdr = [0u8; crate::crypto_v3::ENVELOPE_HEADER_LEN];
+        hdr.copy_from_slice(&sealed[..crate::crypto_v3::ENVELOPE_HEADER_LEN]);
+        let bind_hex =
+            crate::crypto_v3::derive_object_path_bind_tag_hex(&test_key, "b1", &recs[0].key, &hdr);
         let dl_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
             .with_declared_content_length(sealed.len() as u64)
+            .with_header("x-amz-meta-s3n-bind", &bind_hex)
             .with_body(sealed.to_vec())]);
         let dl_client = S3HttpClient::new(dl_srv.endpoint(), "ak".into(), "sk".into());
         let dl_dir = std::env::temp_dir().join(format!("s3nomi_36_2_e2e_{}", std::process::id()));
@@ -2950,7 +2955,13 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
     ]);
     let retry_client = S3HttpClient::new(retry_srv.endpoint(), "ak".into(), "sk".into());
     let part_etag = retry_client
-        .upload_part("b1", "big.bin", "uid-1", 3, bytes::Bytes::from_static(b"hello"))
+        .upload_part(
+            "b1",
+            "big.bin",
+            "uid-1",
+            3,
+            bytes::Bytes::from_static(b"hello"),
+        )
         .expect("upload_part must retry transient RequestTimeout and succeed");
     assert_eq!(part_etag, "part-3-etag");
     assert_eq!(retry_srv.take_requests().len(), 3);
@@ -2972,12 +2983,8 @@ fn test_cancellable_work_queue_commit_headers_bounded_range_and_xml_walker_invar
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let dow = WEEKDAYS[(crate::utc_time::days_from_civil(
-        past_dt.year,
-        past_dt.month,
-        past_dt.day,
-    )
-    .rem_euclid(7)) as usize];
+    let dow = WEEKDAYS[(crate::utc_time::days_from_civil(past_dt.year, past_dt.month, past_dt.day)
+        .rem_euclid(7)) as usize];
     let date_hdr = format!(
         "{dow}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
         past_dt.day,
@@ -5590,10 +5597,10 @@ fn test_38_2_mock_versioning_notices_clearing_clamping_and_strict_mode_headers()
     use std::sync::Arc;
 
     // 45.3: AccountNoticeItem requires canonical mandatory fields and ignores removed aliases.
-    assert!(
-        serde_json::from_str::<AccountNoticeItem>(r#"{"id":"n1","created_at_ms":1,"kind":"k"}"#)
-            .is_err()
-    );
+    assert!(serde_json::from_str::<AccountNoticeItem>(
+        r#"{"id":"n1","created_at_ms":1,"kind":"k"}"#
+    )
+    .is_err());
     assert!(serde_json::from_str::<AccountNoticeItem>(r#"{"notice_id":"n1","kind":"k"}"#).is_err());
     assert!(
         serde_json::from_str::<AccountNoticeItem>(r#"{"notice_id":"n1","created_at_ms":1}"#)
@@ -6050,8 +6057,7 @@ fn test_ndjson_optional_size_rejects_negative_float_bool_empty_plus_and_accepts_
     let err_marker_srv = TestS3Server::from_responses([MockHttpResponse::status(200)
         .with_header("Content-Type", "application/x-ndjson")
         .with_body(r#"{"type":"s3nomi:stream-error","status":403,"message":"denied"}"#)]);
-    let err_marker_client =
-        S3HttpClient::new(err_marker_srv.endpoint(), "ak".into(), "sk".into());
+    let err_marker_client = S3HttpClient::new(err_marker_srv.endpoint(), "ak".into(), "sk".into());
     let marker_err = err_marker_client
         .stream_bucket_manifest_pages_for_export(
             "b1",
@@ -6106,4 +6112,172 @@ fn wasm_xhr_skips_cache_control_injection_on_pairing_relay_endpoints() {
         &hdrs,
     );
     assert!(!pair_hdrs.iter().any(|(k, _)| k == "cache-control"));
+}
+
+#[test]
+fn ndjson_manifest_requests_always_pass_explicit_limit_and_unpaged_mock_omits_has_more() {
+    use crate::test_support::mock_s3::{StoredMockObject, TestS3Server};
+
+    let srv = TestS3Server::start();
+    srv.with_store(|st| {
+        st.buckets.insert("paged-ndjson".to_string());
+        for i in 0..5usize {
+            let key = format!("obj_{i}.bin");
+            st.objects.insert(
+                ("paged-ndjson".to_string(), key.clone()),
+                StoredMockObject {
+                    key,
+                    bytes: vec![0x22; 16],
+                    etag: format!("\"etag-{i}\""),
+                    datamap: format!("autonomi://dm-{i}"),
+                    batch_offset: 0,
+                    file_length: 16,
+                    standalone: true,
+                    last_modified: "2026-12-01 12:00:00".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
+                },
+            );
+        }
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+
+    // 1. Default `fold_bucket_manifest_ndjson` passes explicit `limit=1000`.
+    let default_items = client
+        .fold_bucket_manifest_ndjson(
+            "paged-ndjson",
+            &ManifestQueryOptions::default(),
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect("default NDJSON fold should succeed");
+    assert_eq!(default_items.len(), 5);
+    let default_reqs = srv.take_requests();
+    assert_eq!(default_reqs.len(), 1);
+    assert_eq!(default_reqs[0].query_param("format"), Some("ndjson"));
+    assert_eq!(default_reqs[0].query_param("limit"), Some("1000"));
+
+    // 2. Multi-page `fold_bucket_manifest_ndjson` with `page_limit: Some(2)` sends `limit=2` on every page.
+    let paged_items = client
+        .fold_bucket_manifest_ndjson(
+            "paged-ndjson",
+            &ManifestQueryOptions {
+                page_limit: Some(2),
+                ..ManifestQueryOptions::default()
+            },
+            Vec::new,
+            |acc, entry| acc.push(entry),
+        )
+        .expect("multi-page NDJSON fold should succeed");
+    assert_eq!(paged_items.len(), 5);
+    let paged_reqs = srv.take_requests();
+    assert_eq!(paged_reqs.len(), 3);
+    for req in &paged_reqs {
+        assert_eq!(req.query_param("format"), Some("ndjson"));
+        assert_eq!(req.query_param("limit"), Some("2"));
+    }
+
+    // 3. `stream_bucket_manifest_pages_for_export` with `page_limit: None` passes explicit `limit=1000`.
+    let mut exported_count = 0usize;
+    let outcome = client
+        .stream_bucket_manifest_pages_for_export(
+            "paged-ndjson",
+            &ManifestQueryOptions::default(),
+            true,
+            |page| {
+                page.for_each_ref_and_zeroize(|_| {
+                    exported_count += 1;
+                    Ok(())
+                })
+            },
+        )
+        .expect("NDJSON export stream should succeed");
+    assert_eq!(outcome, RemoteManifestStreamOutcome::Completed);
+    assert_eq!(exported_count, 5);
+    let export_reqs = srv.take_requests();
+    assert_eq!(export_reqs.len(), 1);
+    assert_eq!(export_reqs[0].query_param("format"), Some("ndjson"));
+    assert_eq!(export_reqs[0].query_param("limit"), Some("1000"));
+
+    // 4. Option A mock contract: raw `?format=ndjson` WITHOUT `limit` streams all items and omits `x-s3nomi-has-more`.
+    let raw_http = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let resp = raw_http
+        .get(format!(
+            "{}/_s3nomi/manifest/paged-ndjson?format=ndjson",
+            srv.endpoint()
+        ))
+        .send()
+        .expect("raw unpaged NDJSON GET");
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(resp.headers().get("x-s3nomi-has-more").is_none());
+    assert!(resp.headers().get("x-s3nomi-next-cursor").is_none());
+    let body = resp.text().unwrap();
+    assert_eq!(body.lines().count(), 5);
+}
+
+#[test]
+fn remote_manifest_export_falls_back_to_paginated_json_when_ndjson_returns_object_too_large() {
+    use crate::test_support::mock_s3::{
+        HookAction, MockHttpResponse, StoredMockObject, TestS3Server,
+    };
+    use crate::transfer_engine::manifest_archive::{
+        export_remote_bucket_manifest_to_writer, ManifestArchiveFormat,
+    };
+
+    let srv = TestS3Server::with_hook(|req, _store| {
+        if req.method == "GET"
+            && req.path == "/_s3nomi/manifest/oversized-ndjson"
+            && req.query_param("format") == Some("ndjson")
+        {
+            return HookAction::Respond(
+                MockHttpResponse::status(200)
+                    .with_header("Content-Type", "application/x-ndjson")
+                    .with_declared_content_length(CONTROL_PLANE_BODY_LIMIT + 1),
+            );
+        }
+        HookAction::Delegate
+    });
+    srv.with_store(|st| {
+        st.buckets.insert("oversized-ndjson".to_string());
+        for i in 0..3usize {
+            let key = format!("item_{i}.bin");
+            st.objects.insert(
+                ("oversized-ndjson".to_string(), key.clone()),
+                StoredMockObject {
+                    key,
+                    bytes: vec![0x33; 16],
+                    etag: format!("\"etag-{i}\""),
+                    datamap: format!("autonomi://dm-{i}"),
+                    batch_offset: 0,
+                    file_length: 16,
+                    standalone: true,
+                    last_modified: "2026-12-01 12:00:00".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata: std::collections::BTreeMap::new(),
+                },
+            );
+        }
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    let mut out = Vec::new();
+    let summary = export_remote_bucket_manifest_to_writer(
+        &client,
+        "oversized-ndjson",
+        &ManifestQueryOptions::default(),
+        ManifestArchiveFormat::PlainNdjson,
+        None,
+        &mut out,
+    )
+    .expect("export should fall back cleanly to paginated JSON on Page-0 ObjectTooLargeForBuffer");
+    assert_eq!(summary.exported_entries, 3);
+    assert_eq!(String::from_utf8(out).unwrap().lines().count(), 3);
 }

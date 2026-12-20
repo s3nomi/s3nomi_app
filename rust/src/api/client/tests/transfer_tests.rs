@@ -48,8 +48,17 @@ fn test_session_download_object_success_and_error_branches() {
     // Test live download from mock S3 gateway with genuine envelope decryption
     let raw_payload = b"Authentic decrypted content for live download test!";
     let enc_bytes = encrypt_sample_v3_envelope(raw_payload);
+    let bind_hex = sample_s3n_bind_hex("test-bucket", "welcome_package.bin", &enc_bytes);
     let srv = TestS3Server::start();
     srv.put_object("test-bucket", "welcome_package.bin", enc_bytes, "spooled");
+    srv.with_store(|st| {
+        if let Some(obj) = st
+            .objects
+            .get_mut(&("test-bucket".to_string(), "welcome_package.bin".to_string()))
+        {
+            obj.s3n_bind = Some(bind_hex);
+        }
+    });
 
     let mut configured_cfg = sample_valid_config();
     configured_cfg.endpoint = srv.endpoint();
@@ -279,13 +288,16 @@ fn test_client_fast_mode_and_upload_mode() {
 fn test_client_download_fallback_and_remove_object() {
     let raw_bytes = b"plain non-envelope content".to_vec();
     let enc_bytes = encrypt_sample_v3_envelope(&raw_bytes);
-    let srv = TestS3Server::from_queued_tuples(vec![
+    let bind_hex = sample_s3n_bind_hex("b1", "data.raw", &enc_bytes);
+    let srv = TestS3Server::from_responses([
         // GET object (plaintext, not an envelope)
-        (200, vec![], raw_bytes.clone()),
-        // GET object (valid envelope)
-        (200, vec![], enc_bytes),
+        MockHttpResponse::status(200).with_body(raw_bytes.clone()),
+        // GET object (valid envelope with matching x-amz-meta-s3n-bind)
+        MockHttpResponse::status(200)
+            .with_header("x-amz-meta-s3n-bind", &bind_hex)
+            .with_body(enc_bytes),
         // DELETE object
-        (204, vec![], vec![]),
+        MockHttpResponse::status(204),
     ]);
 
     let tmp_dir = TempTestDir::new("nested_dl");
@@ -876,10 +888,16 @@ fn test_empty_zero_byte_file_upload_and_download_roundtrip() {
 fn test_sync_upload_timeout_downgrades_to_spooled_and_resolves_via_polling() {
     let timeout_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>RequestTimeout</Code><Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message></Error>"#;
     let srv = TestS3Server::from_queued_tuples(vec![
+        // 0. Pre-overwrite HEAD probe for sync_slow_1.bin (cold catalog -> 404 NotFound)
+        (404, vec![], vec![]),
         // 1. upload_object_sync -> 400 RequestTimeout -> downgraded to "spooled"
         (400, vec![], timeout_xml.as_bytes().to_vec()),
+        // 1b. Pre-overwrite HEAD probe for sync_slow_2.bin (cold catalog -> 404 NotFound)
+        (404, vec![], vec![]),
         // 2. upload_payload (with fast_mode = false) -> 408 RequestTimeout -> downgraded to "spooled"
         (408, vec![], timeout_xml.as_bytes().to_vec()),
+        // 2b. Vault epoch check on update_pending_datamaps (local_clock == 0 -> 404 valid)
+        (404, vec![], vec![]),
         // 3. Manifest polling -> sync_slow_1.bin committed to autonomi://, sync_slow_2.bin still spooled
         (
             200,
@@ -887,6 +905,8 @@ fn test_sync_upload_timeout_downgrades_to_spooled_and_resolves_via_polling() {
             br#"[{"key":"sync_slow_1.bin","size":128,"etag":"\"e1\"","datamap":"{\"chunks\":[\"a\"]}","batch_offset":64,"file_length":128},{"key":"sync_slow_2.bin","size":128,"etag":"\"e2\"","datamap":"","batch_offset":0,"file_length":0}]"#
                 .to_vec(),
         ),
+        // 3b. Pre-overwrite HEAD probe for async_err.bin (cold catalog -> 404 NotFound)
+        (404, vec![], vec![]),
         // 4. Async upload (fast_mode = true) receiving 400 RequestTimeout -> still fails
         (400, vec![], timeout_xml.as_bytes().to_vec()),
     ]);
@@ -1030,9 +1050,12 @@ fn test_download_object_to_path_symlink_and_toctou_protection() {
                 let _ = std::os::unix::fs::symlink(&outside_for_server, &raced_dir_for_server);
             }
         }
+        let key_from_path = req.path.strip_prefix("/sec-bucket/").unwrap_or("item.bin");
+        let bind_hex = sample_s3n_bind_hex("sec-bucket", key_from_path, &enc_for_server);
         HookAction::Respond(
             MockHttpResponse::status(200)
                 .with_header("Content-Type", "application/octet-stream")
+                .with_header("x-amz-meta-s3n-bind", &bind_hex)
                 .with_body(enc_for_server.clone()),
         )
     });
@@ -1891,12 +1914,28 @@ fn test_cross_bucket_download_isolation_and_worker_empty_object_list_download() 
 
     let bytes_a = encrypt_sample_v3_envelope(raw_bucket_a);
     let bytes_a_len = bytes_a.len() as u64;
+    let bind_a = sample_s3n_bind_hex("bucket-a", "shared/report.bin", &bytes_a);
     let bytes_b = encrypt_sample_v3_envelope(raw_bucket_b);
     let bytes_b_len = bytes_b.len() as u64;
+    let bind_b = sample_s3n_bind_hex("bucket-b", "shared/report.bin", &bytes_b);
 
     let srv = TestS3Server::start();
     srv.put_object("bucket-a", "shared/report.bin", bytes_a, "spooled");
     srv.put_object("bucket-b", "shared/report.bin", bytes_b, "spooled");
+    srv.with_store(|st| {
+        if let Some(obj) = st
+            .objects
+            .get_mut(&("bucket-a".to_string(), "shared/report.bin".to_string()))
+        {
+            obj.s3n_bind = Some(bind_a);
+        }
+        if let Some(obj) = st
+            .objects
+            .get_mut(&("bucket-b".to_string(), "shared/report.bin".to_string()))
+        {
+            obj.s3n_bind = Some(bind_b);
+        }
+    });
 
     let sandbox = TempTestDir::new("cross_bucket_dl");
     let dl_dir = sandbox.join("downloads");
@@ -2000,7 +2039,16 @@ fn test_concurrent_download_to_downloads_folder_and_cancel_active_transfers() {
     let srv = TestS3Server::start();
     let port = srv.port();
     let unique_key = format!("nested/race_report_{port}.bin");
+    let bind_hex = sample_s3n_bind_hex("dl-race-bucket", &unique_key, &enc_bytes);
     srv.put_object("dl-race-bucket", &unique_key, enc_bytes, "spooled");
+    srv.with_store(|st| {
+        if let Some(obj) = st
+            .objects
+            .get_mut(&("dl-race-bucket".to_string(), unique_key.clone()))
+        {
+            obj.s3n_bind = Some(bind_hex);
+        }
+    });
 
     let sandbox = TempTestDir::new("concurrent_dl_race");
     let mut cfg = sample_valid_config();

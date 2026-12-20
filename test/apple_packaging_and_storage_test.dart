@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 // ignore: depend_on_referenced_packages
@@ -158,6 +159,50 @@ Widget _wrapExplorer(S3NomiSession session) {
       body: StorageExplorerView(session: session, onInspectDurability: (_) {}),
     ),
   );
+}
+
+Future<String> _copyBoundObjectAcrossMockServers({
+  required String uploadEndpoint,
+  required String downloadEndpoint,
+  required String bucket,
+  required String key,
+}) {
+  return Isolate.run(() async {
+    final http = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      final getReq = await http.getUrl(
+        Uri.parse('$uploadEndpoint/$bucket/$key'),
+      );
+      final getResp = await getReq.close();
+      if (getResp.statusCode != 200) {
+        throw StateError('GET failed: ${getResp.statusCode}');
+      }
+      final tag = getResp.headers.value('x-amz-meta-s3n-bind');
+      if (tag == null || tag.length != 64) {
+        throw StateError('Missing/invalid x-amz-meta-s3n-bind: $tag');
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in getResp) {
+        builder.add(chunk);
+      }
+      final wireBytes = builder.takeBytes();
+
+      final putReq = await http.putUrl(
+        Uri.parse('$downloadEndpoint/$bucket/$key'),
+      );
+      putReq.headers.set('x-amz-meta-s3n-bind', tag);
+      putReq.contentLength = wireBytes.length;
+      putReq.add(wireBytes);
+      final putResp = await putReq.close();
+      await putResp.drain<void>();
+      if (putResp.statusCode != 200) {
+        throw StateError('PUT failed: ${putResp.statusCode}');
+      }
+      return tag;
+    } finally {
+      http.close(force: true);
+    }
+  });
 }
 
 void main() {
@@ -873,32 +918,90 @@ void main() {
               fakeApple.handleMethodCall,
             );
 
-        final baseCfg = mockServer.config();
-        final uploadSession = S3NomiSession(config: baseCfg);
-        addTearDown(uploadSession.dispose);
-        await tester.runAsync(
-          () => uploadSession.uploadObject(
-            key: 'secrets/budget.pdf',
-            rawBytes: Uint8List.fromList(utf8.encode('ENCRYPTED_IOS_BUDGET')),
-          ),
+        final uploadServer = await tester.runAsync(
+          () => MockS3Server.start(verifySigV4: false),
         );
+        addTearDown(uploadServer!.stop);
+        final downloadServer = await tester.runAsync(
+          () => MockS3Server.start(verifySigV4: false),
+        );
+        addTearDown(downloadServer!.stop);
+
+        final uploadCfg = uploadServer.config();
+        final uploadSession = S3NomiSession(config: uploadCfg);
+        addTearDown(uploadSession.dispose);
+        final plaintext = Uint8List.fromList(
+          utf8.encode('ENCRYPTED_IOS_BUDGET'),
+        );
+        await tester.runAsync(() async {
+          await uploadSession.uploadObject(
+            key: 'secrets/budget.pdf',
+            rawBytes: plaintext,
+          );
+          final okPayload = await uploadSession.downloadObjectToPayload(
+            key: 'secrets/budget.pdf',
+          );
+          try {
+            expect(okPayload.intoBytes(), equals(plaintext));
+          } finally {
+            okPayload.dispose();
+          }
+
+          // Copy the genuine S3N\x03 ciphertext + genuine x-amz-meta-s3n-bind
+          // tag onto a fresh isolated endpoint (no .s3nomi-vault-epoch.v3 and
+          // local_clock == 0) so wrongSession mounts ExplorerView and fails on
+          // the object download path specifically due to the wrong passphrase.
+          // Run in a short-lived isolate so TestWidgetsFlutterBinding's mock
+          // HttpOverrides (which returns 400 for Dart HttpClient) is bypassed.
+          final bindTag = await _copyBoundObjectAcrossMockServers(
+            uploadEndpoint: uploadServer.endpoint,
+            downloadEndpoint: downloadServer.endpoint,
+            bucket: uploadCfg.bucket,
+            key: 'secrets/budget.pdf',
+          );
+          expect(bindTag, matches(RegExp(r'^[0-9a-f]{64}$')));
+
+          // Prove the right passphrase still decrypts and verifies s3n-bind on downloadServer.
+          final rightVerifySession = S3NomiSession(
+            config: ConnectionConfig(
+              endpoint: downloadServer.endpoint,
+              tenant: uploadCfg.tenant,
+              bucket: uploadCfg.bucket,
+              accessKey: uploadCfg.accessKey,
+              secretKey: uploadCfg.secretKey,
+              passphrase: uploadCfg.passphrase,
+            ),
+          );
+          try {
+            final verifiedPayload = await rightVerifySession
+                .downloadObjectToPayload(key: 'secrets/budget.pdf');
+            try {
+              expect(verifiedPayload.intoBytes(), equals(plaintext));
+            } finally {
+              verifiedPayload.dispose();
+            }
+          } finally {
+            rightVerifySession.dispose();
+          }
+        });
 
         // 1. Wrong-passphrase download failure through SingleFileTransferService still releases background task.
         final wrongSession = S3NomiSession(
           config: ConnectionConfig(
-            endpoint: baseCfg.endpoint,
-            tenant: baseCfg.tenant,
-            bucket: baseCfg.bucket,
-            accessKey: baseCfg.accessKey,
-            secretKey: baseCfg.secretKey,
+            endpoint: downloadServer.endpoint,
+            tenant: uploadCfg.tenant,
+            bucket: uploadCfg.bucket,
+            accessKey: uploadCfg.accessKey,
+            secretKey: uploadCfg.secretKey,
             passphrase: 'WrongIOSPassphrase!MustFailAEAD',
           ),
         );
         addTearDown(wrongSession.dispose);
-        wrongSession.selectBucket(name: baseCfg.bucket);
+        wrongSession.selectBucket(name: uploadCfg.bucket);
+        await tester.runAsync(() => wrongSession.warmVaultKey());
 
         await tester.pumpWidget(_wrapExplorer(wrongSession));
-        await tester.pumpAndSettleAsync();
+        await pumpUntilFound(tester, find.byKey(AppKeys.folderTile(0)));
         await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettleAsync();
         await tester.tap(
@@ -911,6 +1014,19 @@ void main() {
           tester,
           find.byKey(AppKeys.snackbarDownloadFailed),
         );
+        final snackTexts = tester
+            .widgetList<Text>(
+              find.descendant(
+                of: find.byKey(AppKeys.snackbarDownloadFailed),
+                matching: find.byType(Text),
+              ),
+            )
+            .map((t) => t.data ?? '')
+            .join(' ');
+        expect(
+          snackTexts,
+          isNot(contains('Missing required x-amz-meta-s3n-bind')),
+        );
 
         expect(fakeApple.acquiredBackgroundTaskCount, greaterThanOrEqualTo(1));
         expect(
@@ -920,6 +1036,7 @@ void main() {
         expect(fakeApple.activeBackgroundTasks, isEmpty);
 
         // 2. Active transfer registers expiration listener; iOS onBackgroundTransferExpiring cancels cleanly.
+        final baseCfg = mockServer.config();
         final ctrl = ExplorerTransferController();
         addTearDown(ctrl.dispose);
         final slowSession = S3NomiSession(config: baseCfg);

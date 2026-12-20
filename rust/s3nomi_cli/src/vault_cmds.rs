@@ -1170,9 +1170,30 @@ pub(crate) fn cmd_sync_with_options(
         }
 
         if delete {
-            for (rkey, (wire_key, _)) in &remote_map {
+            let cli_cap_root =
+                rust_lib_s3nomi_app::share_links::derive_share_capability_root_from_master_key(
+                    &master_key,
+                );
+            for (rkey, (wire_key, entry)) in &remote_map {
                 if !expected_remote_keys.contains(rkey) {
+                    let prev_etag = rust_lib_s3nomi_app::s3_utils::normalize_etag(&entry.etag);
+                    let version_id = entry.version_id.as_deref().unwrap_or("");
                     http_client.delete_object(&bucket, wire_key)?;
+                    let mut versions: Vec<&str> = Vec::with_capacity(3);
+                    if !version_id.is_empty() {
+                        versions.push(version_id);
+                    }
+                    if !prev_etag.is_empty() {
+                        versions.push(prev_etag.as_str());
+                    }
+                    versions.push("");
+                    let _ = rust_lib_s3nomi_app::share_links::cascade_revoke_object_share_links(
+                        &http_client,
+                        &cli_cap_root,
+                        &bucket,
+                        wire_key,
+                        &versions,
+                    );
                     deleted += 1;
                 }
             }
@@ -1208,7 +1229,11 @@ pub(crate) fn cmd_sync_with_options(
 
         let mut expected_local_rels = BTreeSet::new();
         for (rkey, wire_key, entry, rel_str, rel_path) in download_plan {
-            let canonical_rel = rel_str.to_string();
+            let canonical_rel =
+                rust_lib_s3nomi_app::fs_security::canonicalize_rel_path_for_collision_check(
+                    rel_str,
+                    case_insensitive,
+                );
             expected_local_rels.insert(canonical_rel);
 
             let dest_path = verified_root.join(&rel_path);
@@ -1270,7 +1295,12 @@ pub(crate) fn cmd_sync_with_options(
         if delete {
             let existing_local = collect_local_sync_files(&verified_root)?;
             for (rel, (abs_path, _)) in existing_local {
-                if !expected_local_rels.contains(&rel) {
+                let canonical_existing =
+                    rust_lib_s3nomi_app::fs_security::canonicalize_rel_path_for_collision_check(
+                        &rel,
+                        case_insensitive,
+                    );
+                if !expected_local_rels.contains(&canonical_existing) {
                     std::fs::remove_file(&abs_path).map_err(|e| {
                         S3nomiError::filesystem_security(format!(
                             "Failed deleting extraneous local file '{}': {e}",
