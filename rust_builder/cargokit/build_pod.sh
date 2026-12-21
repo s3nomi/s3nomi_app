@@ -54,7 +54,11 @@ done
 # while target crates resolve macosx/iphoneos/iphonesimulator SDKs cleanly via xcrun.
 unset SDKROOT
 
-sh "$BASEDIR/run_build_tool.sh" build-pod "$@"
+sh "$BASEDIR/run_build_tool.sh" build-pod "$@" || {
+  rc=$?
+  echo "error: Cargokit build_pod.sh failed (exit $rc) for ${PLATFORM_NAME:-darwin} (${ARCHS:-unknown})" >&2
+  exit "$rc"
+}
 
 # Make a symlink from built framework to phony file, which will be used as input to
 # build script. This should force rebuild (podspec currently doesn't support alwaysOutOfDate

@@ -83,6 +83,7 @@ impl Drop for TempPathCleanupGuard {
 /// RAII guard that stops and cleans up spawned test child PIDs and local gateway ports on `Drop`
 /// so a mid-test assertion panic never leaks background `serve_forever()` or `sleep` processes.
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
 #[derive(Default)]
 pub struct TestProcessCleanupGuard {
     pids: Vec<u32>,
@@ -90,6 +91,7 @@ pub struct TestProcessCleanupGuard {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
 impl TestProcessCleanupGuard {
     pub fn new() -> Self {
         Self::default()

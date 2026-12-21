@@ -845,6 +845,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         #[cfg(unix)]
         set_dir_tree_mode_0755(&tmp).unwrap();
+        let tmp = super::super::normalize_platform_system_root_path(&tmp);
 
         let override_dir = tmp.join("override_downloads");
         std::fs::create_dir_all(&override_dir).unwrap();

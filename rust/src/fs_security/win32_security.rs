@@ -79,11 +79,8 @@ mod imp {
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_USER_CLASS: i32 = 1;
     const SECURITY_MAX_SID_SIZE: usize = 68;
-    const WIN_WORLD_SID: i32 = 1;
-    const WIN_AUTHENTICATED_USER_SID: i32 = 17;
     const WIN_LOCAL_SYSTEM_SID: i32 = 22;
     const WIN_BUILTIN_ADMINISTRATORS_SID: i32 = 26;
-    const WIN_BUILTIN_USERS_SID: i32 = 27;
 
     const SE_FILE_OBJECT: i32 = 1;
     const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;

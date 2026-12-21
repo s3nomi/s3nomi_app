@@ -30,6 +30,17 @@ impl TempDirGuard {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
+        #[cfg(windows)]
+        {
+            let _ =
+                rust_lib_s3nomi_app::fs_security::win32_security::apply_win32_owner_only_dacl_to_path(
+                    &dir,
+                    true,
+                    true,
+                    &dir.display().to_string(),
+                );
+        }
+        let dir = rust_lib_s3nomi_app::fs_security::normalize_platform_system_root_path(&dir);
         Self(dir)
     }
 

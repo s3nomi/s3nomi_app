@@ -889,7 +889,7 @@ mod updater_extract_adversarial_tests {
     use std::collections::BTreeMap;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
-    use zip::ZipWriter;
+    use zip::{System, ZipWriter};
 
     fn make_verified_manifest_for_archive(
         target_key: &str,
@@ -992,6 +992,22 @@ mod updater_extract_adversarial_tests {
             };
             if is_sym {
                 zw.add_symlink(name, "/etc/passwd", opts).unwrap();
+            } else {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+        }
+        zw.finish().unwrap().into_inner()
+    }
+
+    fn build_dos_raw_zip(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let mut zw = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for &(name, data, mode) in entries {
+            let opts = SimpleFileOptions::default()
+                .system(System::Dos)
+                .external_attributes(mode << 16);
+            if name.ends_with('/') {
+                zw.add_directory(name, opts).unwrap();
             } else {
                 zw.start_file(name, opts).unwrap();
                 zw.write_all(data).unwrap();
@@ -1134,6 +1150,22 @@ mod updater_extract_adversarial_tests {
                 build_raw_zip(&[("bin/fifo", b"", 0o010600, false)]),
             ),
             (
+                "zip_dos_system_fifo_mode",
+                build_dos_raw_zip(&[("bin/fifo_dos", b"", 0o010600)]),
+            ),
+            (
+                "zip_dos_system_symlink_mode",
+                build_dos_raw_zip(&[("bin/sym_dos", b"/etc/passwd", 0o120777)]),
+            ),
+            (
+                "zip_dos_system_dir_with_symlink_mode",
+                build_dos_raw_zip(&[("evil_dir/", b"", 0o120777)]),
+            ),
+            (
+                "zip_dos_system_file_with_dir_mode",
+                build_dos_raw_zip(&[("bin/fake_dir", b"payload", 0o040755)]),
+            ),
+            (
                 "zip_duplicate_path",
                 build_raw_zip(&[
                     ("./bin/app.exe", b"a", 0o755, false),
@@ -1188,6 +1220,85 @@ mod updater_extract_adversarial_tests {
             .unwrap_err()
             .code,
             S3nomiErrorCode::UpdateArchiveTampered
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn extracts_dos_system_regular_files_and_directories_without_false_positives() {
+        let sandbox = unique_adversarial_sandbox("updater_dos_regular_zip");
+        let staging = sandbox.join("staging");
+
+        let dir_name = "bin/";
+        let plain_name = "bin/plain_dos.txt";
+        let plain_bytes = b"dos-plain-content";
+        let mode_name = "bin/regular_mode_dos.txt";
+        let mode_bytes = b"dos-regular-mode-content";
+
+        let mut zw = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zw.add_directory(
+            dir_name,
+            SimpleFileOptions::default()
+                .system(System::Dos)
+                .external_attributes((0o040755 << 16) | 0x10),
+        )
+        .unwrap();
+        zw.start_file(
+            plain_name,
+            SimpleFileOptions::default()
+                .system(System::Dos)
+                .external_attributes(0x20),
+        )
+        .unwrap();
+        zw.write_all(plain_bytes).unwrap();
+        zw.start_file(
+            mode_name,
+            SimpleFileOptions::default()
+                .system(System::Dos)
+                .external_attributes((0o100644 << 16) | 0x20),
+        )
+        .unwrap();
+        zw.write_all(mode_bytes).unwrap();
+        let bytes = zw.finish().unwrap().into_inner();
+
+        // Confirm archive metadata exercises System::Dos directory and regular-file shapes.
+        {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+            let dir = archive.by_name(dir_name).unwrap();
+            assert!(dir.is_dir());
+            assert_eq!(dir.system(), System::Dos);
+            assert_eq!(dir.external_attributes() >> 16, 0o040755);
+            drop(dir);
+            let plain = archive.by_name(plain_name).unwrap();
+            assert_eq!(plain.system(), System::Dos);
+            assert_eq!(plain.external_attributes() >> 16, 0);
+            drop(plain);
+            let mode = archive.by_name(mode_name).unwrap();
+            assert_eq!(mode.system(), System::Dos);
+            assert_eq!(mode.external_attributes() >> 16, 0o100644);
+        }
+
+        let vm =
+            make_verified_manifest_for_archive(TARGET_WINDOWS_X86_64, "s3nomi-dos.zip", &bytes);
+        let bundle = stage_and_extract_verified_update_bytes(
+            &bytes,
+            &vm,
+            TARGET_WINDOWS_X86_64,
+            &staging,
+            None,
+        )
+        .expect("benign System::Dos directory and regular files must extract cleanly");
+
+        assert!(bundle.extracted_dir.join(dir_name).is_dir());
+        assert_eq!(bundle.extracted_files.len(), 2);
+        assert_eq!(
+            std::fs::read(bundle.extracted_dir.join(plain_name)).unwrap(),
+            plain_bytes
+        );
+        assert_eq!(
+            std::fs::read(bundle.extracted_dir.join(mode_name)).unwrap(),
+            mode_bytes
         );
 
         let _ = std::fs::remove_dir_all(&sandbox);

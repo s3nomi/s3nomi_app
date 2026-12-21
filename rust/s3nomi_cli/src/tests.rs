@@ -62,6 +62,7 @@ impl TempDirGuard {
                     &dir.display().to_string(),
                 );
         }
+        let dir = rust_lib_s3nomi_app::fs_security::normalize_platform_system_root_path(&dir);
         Self(dir)
     }
 

@@ -11,7 +11,11 @@ const String kDoubleSeparator = "==";
 bool _lastMessageWasSeparator = false;
 
 void _log(LogRecord rec) {
-  final prefix = '${rec.level.name}: ';
+  final isSeparator =
+      rec.message == kSeparator || rec.message == kDoubleSeparator;
+  final prefix = (rec.level == Level.SEVERE && !isSeparator)
+      ? 'error: ${rec.level.name}: '
+      : '${rec.level.name}: ';
   final out = rec.level == Level.SEVERE ? stderr : stdout;
   if (rec.message == kSeparator) {
     if (!_lastMessageWasSeparator) {

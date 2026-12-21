@@ -2943,6 +2943,22 @@ fn sweep_stat_mtime(st: &libc::stat) -> Option<std::time::SystemTime> {
     )
 }
 
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+const STAT_IFLNK: u32 = libc::S_IFLNK as u32;
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+const STAT_IFDIR: u32 = libc::S_IFDIR as u32;
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+const STAT_IFREG: u32 = libc::S_IFREG as u32;
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+const fn stat_file_type_bits(st: &libc::stat) -> u32 {
+    (st.st_mode as u32) & (libc::S_IFMT as u32)
+}
+
 /// Visits one anchored directory descriptor during the Unix stale-part sweep (`32.15`):
 /// entries are inspected with `fstatat(AT_SYMLINK_NOFOLLOW)` relative to `dir_fd`, subdirectory
 /// descent re-opens children with `openat(..., O_DIRECTORY | O_NOFOLLOW)` (an intermediate
@@ -3006,11 +3022,11 @@ fn sweep_visit_dir_fd_unix(
         {
             continue;
         }
-        if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+        if stat_file_type_bits(&st) == STAT_IFLNK {
             continue;
         }
         if !is_s3nomi_part_filename(&name_str) {
-            if depth < MAX_SWEEP_SUBDIR_DEPTH && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+            if depth < MAX_SWEEP_SUBDIR_DEPTH && stat_file_type_bits(&st) == STAT_IFDIR {
                 let child_path =
                     std::path::Path::new(std::ffi::OsStr::from_bytes(c_name.as_bytes()));
                 match sweep_open_anchored_dir_fd(dir_fd, child_path) {
@@ -3020,7 +3036,7 @@ fn sweep_visit_dir_fd_unix(
             }
             continue;
         }
-        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        if stat_file_type_bits(&st) != STAT_IFREG {
             continue;
         }
         let Some(modified) = sweep_stat_mtime(&st) else {
@@ -3064,7 +3080,7 @@ fn sweep_visit_dir_fd_unix(
         }
         if post.st_dev != st.st_dev
             || post.st_ino != st.st_ino
-            || (post.st_mode & libc::S_IFMT) != libc::S_IFREG
+            || stat_file_type_bits(&post) != STAT_IFREG
         {
             continue;
         }

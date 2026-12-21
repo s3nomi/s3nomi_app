@@ -567,6 +567,12 @@ pub fn resolve_loader_root_pubkey() -> Result<ReleaseRootPubkey, LoaderVerifyErr
 }
 
 #[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+const fn is_regular_file_stat(st: &libc::stat) -> bool {
+    ((st.st_mode as u32) & (libc::S_IFMT as u32)) == (libc::S_IFREG as u32)
+}
+
+#[cfg(unix)]
 fn fstat_regular_size(fd: i32, is_sig: bool) -> Result<u64, LoaderVerifyError> {
     if fd < 0 {
         return Err(LoaderVerifyError::InvalidFd(
@@ -585,7 +591,7 @@ fn fstat_regular_size(fd: i32, is_sig: bool) -> Result<u64, LoaderVerifyError> {
         }
         return Err(LoaderVerifyError::InvalidFd(format!("fstat failed: {err}")));
     }
-    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+    if !is_regular_file_stat(&st) {
         return Err(LoaderVerifyError::InvalidFd(
             "Descriptor does not refer to a regular file".to_string(),
         ));
