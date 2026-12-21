@@ -110,6 +110,40 @@ Widget _wrapWithL10nAndThemes(
   );
 }
 
+Future<void> _waitUntilPollCondition(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 5),
+  Duration step = const Duration(milliseconds: 5),
+  String? reason,
+}) async {
+  final deadline = Stopwatch()..start();
+  while (!predicate()) {
+    if (deadline.elapsed >= timeout) {
+      fail(
+        reason ??
+            'Timed out after ${timeout.inMilliseconds}ms waiting for poll condition.',
+      );
+    }
+    await Future<void>.delayed(step);
+  }
+}
+
+Future<void> _waitForActivePollTicks(
+  ExplorerCatalogController controller, {
+  required int startTicks,
+  int minAdditionalTicks = 3,
+  Duration timeout = const Duration(seconds: 5),
+  bool Function()? extraCondition,
+  String? reason,
+}) => _waitUntilPollCondition(
+  () =>
+      controller.debugDatamapPollTickCount >= startTicks + minAdditionalTicks &&
+      !controller.datamapPollInProgress &&
+      (extraCondition?.call() ?? true),
+  timeout: timeout,
+  reason: reason,
+);
+
 void main() {
   late MockS3Server mockServer;
 
@@ -863,7 +897,10 @@ void main() {
 
       // Stop further ticks and let the in-flight 260ms poll finish.
       pollingActive = false;
-      await Future<void>.delayed(const Duration(milliseconds: 240));
+      await _waitUntilPollCondition(
+        () => !controller.datamapPollInProgress,
+        reason: 'In-flight datamap poll should finish after polling stops',
+      );
       expect(controller.datamapPollInProgress, isFalse);
       expect(confirmedTotal, equals(1));
       expect(
@@ -2367,9 +2404,19 @@ void main() {
       );
       addTearDown(() => pollingActive = false);
 
-      // Several 20ms ticks fire, but the coordinator's cooldown admits only
-      // the very first sweep for this (endpoint, bucket) key.
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      final sweepKey = MultipartHousekeepingCoordinator.sweepKey(
+        session,
+        'housekeeping-poll-bucket',
+      );
+
+      // Several active poll ticks fire, but the coordinator's cooldown admits
+      // only the very first sweep for this (endpoint, bucket) key.
+      await _waitForActivePollTicks(
+        controller,
+        startTicks: controller.debugDatamapPollTickCount,
+        extraCondition: () => !coordinator.debugIsInFlight(sweepKey),
+        reason: 'Expected at least 3 active poll ticks during initial cooldown window',
+      );
       expect(
         sweepCalls,
         equals(['housekeeping-poll-bucket']),
@@ -2379,7 +2426,10 @@ void main() {
       // Long-lived session: clock advances past the 24h window -> the next
       // opportunistic tick re-dispatches the sweep.
       fakeNow = fakeNow.add(const Duration(hours: 24));
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await _waitUntilPollCondition(
+        () => sweepCalls.length >= 2 && !coordinator.debugIsInFlight(sweepKey),
+        reason: 'Once >= 24h elapsed, polling must re-sweep the active bucket',
+      );
       expect(
         sweepCalls.length,
         equals(2),
@@ -2387,22 +2437,30 @@ void main() {
       );
 
       // Further ticks stay suppressed until the next window.
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await _waitForActivePollTicks(
+        controller,
+        startTicks: controller.debugDatamapPollTickCount,
+        reason: 'Expected at least 3 active poll ticks inside second cooldown window',
+      );
       expect(sweepCalls.length, equals(2));
 
       // A failing sweep (404/501/offline) must never surface out of the
       // polling tick and must NOT consume the cooldown window (`32.11`):
-      // EVERY subsequent tick retries until a sweep succeeds. With the
-      // 20ms polling cadence this is strictly more than one retry per
-      // 90ms window, so assert a bounded retry rate instead of an exact
-      // tick count (which would flake on scheduling jitter).
+      // EVERY subsequent tick retries until a sweep succeeds.
       fakeNow = fakeNow.add(const Duration(hours: 24));
       final beforeFailure = sweepCalls.length;
       coordinator.sweepOverride = (target, bucket) async {
         sweepCalls.add(bucket);
         throw Exception('501 NotImplemented');
       };
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await _waitUntilPollCondition(
+        () =>
+            sweepCalls.length - beforeFailure > 1 &&
+            !coordinator.debugIsInFlight(sweepKey),
+        reason:
+            'Commit-after-await: a failed sweep must retry on EVERY next '
+            'tick instead of burning the 24h window',
+      );
       expect(
         sweepCalls.length - beforeFailure,
         greaterThan(1),
@@ -2411,21 +2469,36 @@ void main() {
             'tick instead of burning the 24h window',
       );
       // Once a sweep succeeds again, the window re-arms and suppresses.
+      final beforeSuccess = sweepCalls.length;
       coordinator.sweepOverride = (target, bucket) async {
         sweepCalls.add(bucket);
       };
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await _waitUntilPollCondition(
+        () =>
+            sweepCalls.length > beforeSuccess &&
+            !coordinator.debugIsInFlight(sweepKey),
+        reason: 'A successful sweep must dispatch and commit the cooldown',
+      );
       final afterSuccessWindow = sweepCalls.length;
       expect(
         afterSuccessWindow,
         greaterThan(beforeFailure),
         reason: 'A successful sweep must dispatch and commit the cooldown',
       );
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await _waitForActivePollTicks(
+        controller,
+        startTicks: controller.debugDatamapPollTickCount,
+        reason: 'Expected at least 3 active poll ticks after sweep recovery',
+      );
       expect(
         sweepCalls.length,
         equals(afterSuccessWindow),
         reason: 'After a successful sweep the cooldown suppresses re-dispatch',
+      );
+      pollingActive = false;
+      await _waitUntilPollCondition(
+        () => !controller.datamapPollInProgress,
+        reason: 'In-flight datamap poll should finish after polling stops',
       );
       expect(controller.datamapPollInProgress, isFalse);
       expect(controller.isDisposed, isFalse);
@@ -2491,7 +2564,13 @@ void main() {
       addTearDown(() => pollingActive = false);
 
       // Ticks still inside Month 1 must not re-fetch metadata.
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await _waitForActivePollTicks(
+        controller,
+        startTicks: controller.debugDatamapPollTickCount,
+        extraCondition: () => !controller.hasUtcMonthRolledOver(),
+        reason:
+            'Expected at least 3 active poll ticks and Month 1 metadata commit',
+      );
       expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(5000));
 
       // UTC rollover: gateway resets its monthly counter. The next poll
@@ -2500,7 +2579,14 @@ void main() {
       // fresh gateway value (12345 is only reachable via the re-fetch).
       mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(12345));
       fakeNow = DateTime.utc(2026, 2, 1, 0, 1);
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await _waitUntilPollCondition(
+        () =>
+            session.getQuotaInfo().monthlyUsedBytes == BigInt.from(12345) &&
+            !controller.hasUtcMonthRolledOver(),
+        reason:
+            'Poll tick across the UTC month boundary must apply the fresh '
+            '/metrics snapshot instead of accumulating onto Month 1',
+      );
       expect(
         session.getQuotaInfo().monthlyUsedBytes,
         BigInt.from(12345),
@@ -2511,9 +2597,18 @@ void main() {
 
       // Exactly-once: further ticks inside the new month do not re-fetch.
       mockServer.setMetricsAuth(metricsBodyOverride: metricsBody(999));
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await _waitForActivePollTicks(
+        controller,
+        startTicks: controller.debugDatamapPollTickCount,
+        reason: 'Expected at least 3 active poll ticks in Month 2',
+      );
       expect(session.getQuotaInfo().monthlyUsedBytes, BigInt.from(12345));
 
+      pollingActive = false;
+      await _waitUntilPollCondition(
+        () => !controller.datamapPollInProgress,
+        reason: 'In-flight datamap poll should finish after polling stops',
+      );
       expect(controller.datamapPollInProgress, isFalse);
       expect(controller.isDisposed, isFalse);
     });

@@ -50,6 +50,7 @@ class ExplorerCatalogController extends ChangeNotifier {
   Timer? _datamapPollingTimer;
   bool _datamapPollInProgress = false;
   int _datamapPollGeneration = 0;
+  int _debugDatamapPollTickCount = 0;
   int _bucketSwitchGeneration = 0;
   int _syncGeneration = 0;
   bool _syncInProgress = false;
@@ -124,6 +125,11 @@ class ExplorerCatalogController extends ChangeNotifier {
   int get syncGeneration => _syncGeneration;
   bool get syncInProgress => _syncInProgress;
   bool get datamapPollInProgress => _datamapPollInProgress;
+
+  /// Number of non-skipped periodic poll ticks dispatched by
+  /// [startDatamapPolling] (test observability).
+  @visibleForTesting
+  int get debugDatamapPollTickCount => _debugDatamapPollTickCount;
   bool get hasCompletedInitialSync => _hasCompletedInitialSync;
   String? get gatewaySyncError => _gatewaySyncError;
   S3nomiErrorCode? get gatewaySyncErrorCode => _gatewaySyncErrorCode;
@@ -248,6 +254,7 @@ class ExplorerCatalogController extends ChangeNotifier {
           !_datamapPollInProgress &&
           !_syncInProgress &&
           isViewActive()) {
+        _debugDatamapPollTickCount++;
         // UTC calendar-month rollover (`32.9`): re-fetch `/metrics` so the
         // gateway's reset `s3nomi_tenant_monthly_used_bytes` replaces the
         // stale previous-month baseline instead of accumulating onto it.
