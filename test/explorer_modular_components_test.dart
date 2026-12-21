@@ -2203,6 +2203,23 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        // Wait deterministically for the initial Rust FFI gateway sync to finish
+        // before uploading remote-only objects via remoteWriter for the F5/Ctrl+R checks.
+        final dynamic explorerState = tester.state(
+          find.byType(StorageExplorerView),
+        );
+        for (
+          var attempt = 0;
+          attempt < 60 &&
+              !((explorerState.debugHasCompletedInitialSync as bool) &&
+                  !(explorerState.debugSyncInProgress as bool));
+          attempt++
+        ) {
+          await tester.pumpAndSettleAsync();
+        }
+        expect(explorerState.debugHasCompletedInitialSync, isTrue);
+        expect(explorerState.debugSyncInProgress, isFalse);
+
         // 1. Context-menu dismiss restores focus to options button vs folder tile
         await tester.tap(find.byKey(AppKeys.folderOptions(0)));
         await tester.pumpAndSettle();

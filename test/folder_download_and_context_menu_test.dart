@@ -1029,6 +1029,10 @@ void main() {
         final cfg = mockServer.config(bucket: 'unpaged-prefix-bucket');
         final session = S3NomiSession(config: cfg);
         final remoteWriter = S3NomiSession(config: cfg);
+        addTearDown(() {
+          session.dispose();
+          remoteWriter.dispose();
+        });
 
         // Create the folder marker in session so the folder tile is visible in the explorer
         await tester.runAsync(
@@ -1056,6 +1060,24 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+
+        // Wait deterministically for the initial Rust FFI gateway sync to finish
+        // before uploading remote-only objects via remoteWriter, so an in-flight
+        // initial streamGatewayObjects call cannot ingest other_dir/keep.txt.
+        final dynamic explorerState = tester.state(
+          find.byType(StorageExplorerView),
+        );
+        for (
+          var attempt = 0;
+          attempt < 60 &&
+              !((explorerState.debugHasCompletedInitialSync as bool) &&
+                  !(explorerState.debugSyncInProgress as bool));
+          attempt++
+        ) {
+          await tester.pumpAndSettleAsync();
+        }
+        expect(explorerState.debugHasCompletedInitialSync, isTrue);
+        expect(explorerState.debugSyncInProgress, isFalse);
 
         // Now upload files directly to the gateway via remoteWriter so they exist on the
         // remote gateway under remote_pkg/, but are NOT yet cached in session.objects.
@@ -1094,6 +1116,14 @@ void main() {
         final downloadedB = File(
           '${tempDestDir.path}/remote_pkg/nested/unpaged_b.txt',
         );
+        for (
+          var attempt = 0;
+          attempt < 60 &&
+              !(downloadedA.existsSync() && downloadedB.existsSync());
+          attempt++
+        ) {
+          await tester.pumpAndSettleAsync();
+        }
         expect(downloadedA.existsSync(), isTrue);
         expect(downloadedA.readAsStringSync(), equals('Unpaged payload A'));
         expect(downloadedB.existsSync(), isTrue);
@@ -1145,6 +1175,10 @@ void main() {
         final cfg = mockServer.config(bucket: 'same-leaf-dl-bucket');
         final session = S3NomiSession(config: cfg);
         final remoteWriter = S3NomiSession(config: cfg);
+        addTearDown(() {
+          session.dispose();
+          remoteWriter.dispose();
+        });
 
         // Create two parent folders in session: team_a/ and team_b/, each containing a child 'reports/'
         await tester.runAsync(() async {
@@ -1182,6 +1216,21 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        final dynamic explorerState = tester.state(
+          find.byType(StorageExplorerView),
+        );
+        for (
+          var attempt = 0;
+          attempt < 60 &&
+              !((explorerState.debugHasCompletedInitialSync as bool) &&
+                  !(explorerState.debugSyncInProgress as bool));
+          attempt++
+        ) {
+          await tester.pumpAndSettleAsync();
+        }
+        expect(explorerState.debugHasCompletedInitialSync, isTrue);
+        expect(explorerState.debugSyncInProgress, isFalse);
+
         // Navigate into team_a/ and start downloading team_a/reports/
         await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettleAsync();
@@ -1208,6 +1257,13 @@ void main() {
 
         final fileA = File('${tempDestDir.path}/reports/summary.txt');
         final fileB = File('${tempDestDir.path}/reports (1)/summary.txt');
+        for (
+          var attempt = 0;
+          attempt < 60 && !(fileA.existsSync() && fileB.existsSync());
+          attempt++
+        ) {
+          await tester.pumpAndSettleAsync();
+        }
         expect(fileA.existsSync(), isTrue);
         expect(fileA.readAsStringSync(), equals('Team A Report'));
         expect(fileB.existsSync(), isTrue);

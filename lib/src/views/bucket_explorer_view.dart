@@ -88,6 +88,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   int? _dismissedPendingNoticesAtCount;
 
   int get debugCachedFocusNodeCount => _focusRegistry.cachedNodeCount;
+  bool get debugHasCompletedInitialSync => _catalog.hasCompletedInitialSync;
+  bool get debugSyncInProgress => _catalog.syncInProgress;
 
   FocusNode get _explorerFocusNode => _focusRegistry.explorerFocusNode;
   FocusNode get _fabUploadFocusNode => _focusRegistry.fabUploadFocusNode;
