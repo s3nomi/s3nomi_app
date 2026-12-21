@@ -60,11 +60,16 @@ pub const PAIR_XWING_SEAL_KDF_CONTEXT: &str = "s3nomi-pair-xwing-seal-v3";
 /// 5-byte AAD prefix (`b"S3P\x03:"`) followed by 4-byte ASCII `slot4`.
 pub const PAIR_AEAD_AAD_PREFIX: &[u8; 5] = b"S3P\x03:";
 
-/// Bounded plaintext limit (`4 MiB`) for `SLOT4-SAS4-PIN4` relay sealing.
-pub const MAX_PAIR_PLAINTEXT_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum sealed AEAD ciphertext length (`1 MiB`) matching `s3nomi_site/src/vault_kit/pairing.rs`.
+pub const MAX_PAIR_SEALED_CIPHERTEXT_BYTES: usize = 1_048_576;
 
-/// Bounded `base64url` ciphertext response limit (`8 MiB`) on `POST /api/pair/consume`.
-pub const MAX_PAIR_CONSUME_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+/// Bounded plaintext limit (`1 MiB - 16 B` Poly1305 tag = `1,048,560` bytes) for
+/// `SLOT4-SAS4-PIN4` relay sealing, matching `s3nomi_site/src/vault_kit/pairing.rs`.
+pub const MAX_PAIR_PLAINTEXT_BYTES: usize = MAX_PAIR_SEALED_CIPHERTEXT_BYTES - 16;
+
+/// Bounded `base64url` ciphertext response limit (`2 MiB`) on `POST /api/pair/consume`,
+/// fitting base64url-encoded `1 MiB` ciphertext plus JSON framing.
+pub const MAX_PAIR_CONSUME_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Bounded control response limit (`256 KiB`) for `init`, `lookup`, `seal`, and `rotate-key`.
 pub const MAX_PAIR_CONTROL_RESPONSE_BYTES: u64 = 256 * 1024;
@@ -536,7 +541,7 @@ pub fn unseal_pair_ciphertext_local(
     mlkem768_ct: &[u8; MLKEM768_CT_LEN],
     ciphertext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
-    if ciphertext.len() < 16 || ciphertext.len() > MAX_PAIR_PLAINTEXT_BYTES + 16 {
+    if ciphertext.len() < 16 || ciphertext.len() > MAX_PAIR_SEALED_CIPHERTEXT_BYTES {
         return Err(S3nomiError::pairing_sas_mismatch(
             "Pairing ciphertext length is outside valid bounds",
         ));
@@ -1061,8 +1066,13 @@ pub fn poll_consume_pairing_slot(
     })?;
 
     let ct_cipher =
-        decode_base64url_nopad_bounded(parsed.ciphertext.trim(), MAX_PAIR_PLAINTEXT_BYTES + 16)
+        decode_base64url_nopad_bounded(parsed.ciphertext.trim(), MAX_PAIR_SEALED_CIPHERTEXT_BYTES)
             .map_err(|_| S3nomiError::pairing_sas_mismatch("Malformed pairing AEAD ciphertext"))?;
+    if ct_cipher.len() < 16 || ct_cipher.len() > MAX_PAIR_SEALED_CIPHERTEXT_BYTES {
+        return Err(S3nomiError::pairing_sas_mismatch(
+            "Pairing ciphertext length is outside valid bounds",
+        ));
+    }
 
     let dk_arr: [u8; MLKEM768_DK_LEN] =
         active.app_mlkem768_dk.as_slice().try_into().map_err(|_| {
@@ -1429,4 +1439,73 @@ pub fn rotate_account_key_via_site(
     };
     kit.validate()?;
     Ok(kit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_relay_size_limits_match_site_contract_and_reject_oversized_inputs() {
+        assert_eq!(MAX_PAIR_SEALED_CIPHERTEXT_BYTES, 1_048_576);
+        assert_eq!(MAX_PAIR_PLAINTEXT_BYTES, 1_048_560);
+        assert_eq!(MAX_PAIR_CONSUME_RESPONSE_BYTES, 2 * 1024 * 1024);
+
+        let dummy_pk = [0x11u8; X25519_KEY_LEN];
+        let dummy_sk = [0x22u8; X25519_KEY_LEN];
+        let dummy_ek = [0x33u8; MLKEM768_EK_LEN];
+        let dummy_dk = [0x44u8; MLKEM768_DK_LEN];
+        let dummy_ct = [0x55u8; MLKEM768_CT_LEN];
+        let slot4 = *b"K7M4";
+        let sas4 = *b"9R2W";
+        let pin4 = *b"T8X3";
+
+        let oversized_plaintext = vec![0xAAu8; MAX_PAIR_PLAINTEXT_BYTES + 1];
+        let seal_err = seal_pair_envelope_local(
+            &dummy_pk,
+            &dummy_ek,
+            &slot4,
+            &sas4,
+            &pin4,
+            &oversized_plaintext,
+        )
+        .expect_err("plaintext at MAX_PAIR_PLAINTEXT_BYTES + 1 must fail closed");
+        assert_eq!(seal_err.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+
+        let oversized_send_err = seal_payload_to_pairing_code(
+            "https://s3nomi.net",
+            "K7M4-9R2W-T8X3",
+            &oversized_plaintext,
+            false,
+        )
+        .expect_err("seal_payload_to_pairing_code must reject MAX_PAIR_PLAINTEXT_BYTES + 1");
+        assert_eq!(
+            oversized_send_err.code,
+            S3nomiErrorCode::ObjectTooLargeForBuffer
+        );
+
+        let oversized_ct = vec![0xBBu8; MAX_PAIR_SEALED_CIPHERTEXT_BYTES + 1];
+        let unseal_err = unseal_pair_ciphertext_local(
+            &dummy_sk,
+            &dummy_pk,
+            &dummy_dk,
+            &dummy_ek,
+            &slot4,
+            &sas4,
+            &pin4,
+            &dummy_pk,
+            &dummy_ct,
+            &oversized_ct,
+        )
+        .expect_err("ciphertext at MAX_PAIR_SEALED_CIPHERTEXT_BYTES + 1 must fail closed");
+        assert_eq!(unseal_err.code, S3nomiErrorCode::PairingSasMismatch);
+
+        let short_ct = vec![0xCCu8; 15];
+        let short_err = unseal_pair_ciphertext_local(
+            &dummy_sk, &dummy_pk, &dummy_dk, &dummy_ek, &slot4, &sas4, &pin4, &dummy_pk, &dummy_ct,
+            &short_ct,
+        )
+        .expect_err("ciphertext shorter than 16-byte AEAD tag must fail closed");
+        assert_eq!(short_err.code, S3nomiErrorCode::PairingSasMismatch);
+    }
 }

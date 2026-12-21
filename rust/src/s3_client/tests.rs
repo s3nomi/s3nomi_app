@@ -5588,7 +5588,7 @@ fn test_copy_object_rebinds_s3n_bind_and_preserves_standalone_and_user_metadata(
 }
 
 #[test]
-fn test_38_2_mock_versioning_notices_clearing_clamping_and_strict_mode_headers() {
+fn mock_versioning_notices_clearing_clamping_and_strict_mode_headers() {
     use crate::api::client::config::{AccountNoticeItem, BucketVersioningMode};
     use crate::errors::S3nomiErrorCode;
     use crate::test_support::mock_s3::{
@@ -5752,7 +5752,7 @@ fn test_38_2_mock_versioning_notices_clearing_clamping_and_strict_mode_headers()
 }
 
 #[test]
-fn test_38_2_data_plane_lapsed_natural_expiry_403_and_error_redaction() {
+fn data_plane_lapsed_natural_expiry_403_and_error_redaction() {
     use crate::errors::S3nomiErrorCode;
     use crate::s3_client::data_plane::ConditionalPutPrecondition;
     use crate::test_support::mock_s3::{MockS3Store, StoredMockObject, TestS3Server};

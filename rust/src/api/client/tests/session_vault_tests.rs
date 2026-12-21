@@ -3373,7 +3373,7 @@ fn test_lapsed_natural_expiry_403_and_sovereign_manifest_rescue_mounts_oob_recov
 }
 
 #[test]
-fn test_38_1_worker_scoped_coalesced_epoch_verify_and_disposition_session_apis() {
+fn worker_scoped_coalesced_epoch_verify_and_disposition_session_apis() {
     use crate::api::client::config::CommitVerificationDisposition;
     use crate::s3_utils::VAULT_EPOCH_OBJECT_KEY;
     use crate::transfer_engine::vault_epoch::{
@@ -3561,7 +3561,7 @@ fn test_38_1_worker_scoped_coalesced_epoch_verify_and_disposition_session_apis()
 }
 
 #[test]
-fn test_38_2_export_lapsed_manifest_to_path_security_and_blank_tenant_guard() {
+fn export_lapsed_manifest_to_path_security_and_blank_tenant_guard() {
     use std::sync::Arc;
 
     let mut store = MockS3Store::default();
@@ -3685,7 +3685,7 @@ fn test_38_2_export_lapsed_manifest_to_path_security_and_blank_tenant_guard() {
 }
 
 #[test]
-fn test_38_1_cross_device_same_size_overwrite_and_delete_bucket_clears_epoch() {
+fn cross_device_same_size_overwrite_and_delete_bucket_clears_epoch() {
     use crate::transfer_engine::vault_epoch::{
         clear_bucket_vault_epoch_state, persisted_bucket_vault_epoch_clock,
     };

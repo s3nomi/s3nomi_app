@@ -1525,7 +1525,7 @@ mod share_links_proptests {
 }
 
 #[test]
-fn test_35_3_share_url_parser_and_fragment_redaction() {
+fn parses_share_link_urls_and_redacts_fragment_secrets() {
     let key_tok = "K7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols";
     let share_id = "sh_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
 
@@ -1580,7 +1580,7 @@ fn test_35_3_share_url_parser_and_fragment_redaction() {
 }
 
 #[test]
-fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing() {
+fn native_share_open_roundtrip_handles_v3_raw_takedown_and_status_probe() {
     use crate::api::client::CreatedShareLink;
 
     let server = TestS3Server::start();
@@ -1695,74 +1695,105 @@ fn test_35_3_native_open_roundtrip_v3_raw_child_451_and_admin_disabled_listing()
     assert_eq!(err_451.code, S3nomiErrorCode::ShareLinkExpiredOrRevoked);
     assert!(err_451.message.contains("451"));
 
-    // Queued AdminDisabled JSON response in list_share_links_with_status surfaces admin_disabled = true.
-    server.with_store(|store: &mut MockS3Store| {
-        store.queued_responses.push_back(
-            MockHttpResponse::status(200).with_json(format!(
-                r#"[{{"share_id":"{}","bucket":"{bucket}","key":"reports/briefing.txt","created_at_ms":100,"open_count":1,"max_opens":2,"admin_disabled":true}}]"#,
-                created_res.share_id
-            )),
-        );
-    });
-    let listed = list_share_links_with_status(
-        &S3HttpClient::new(
-            server.endpoint(),
-            "AKIA_SHARE_TEST".into(),
-            "SECRET_SHARE_TEST".into(),
-        ),
-        bucket,
+    // Active capability-authenticated POST /_s3nomi/shares/status surfaces admin_disabled = true.
+    let listed = list_object_share_links_for_session(
+        &session,
         Some("reports/briefing.txt"),
+        Some(bucket.to_string()),
     )
-    .expect("list share links with admin_disabled");
+    .expect("list object share links with admin_disabled via capability probe");
     assert_eq!(listed.len(), 1);
     assert!(listed[0].admin_disabled);
+    assert_eq!(listed[0].share_id, created_res.share_id);
 
-    // Dead aliases (admin_disabled_legal, disabled_legal, is_admin_disabled) are ignored,
-    // and signed negative / invalid string u64 fields fail closed (45.3).
+    let probe_client = S3HttpClient::new(
+        server.endpoint(),
+        "AKIA_SHARE_TEST".into(),
+        "SECRET_SHARE_TEST".into(),
+    );
+    let dummy_probes = [crate::s3_client::ShareStatusProbe {
+        share_id: created_res.share_id.clone(),
+        revoke_token: [0x5Au8; 32],
+    }];
+
+    // Direct capability probe returns admin_disabled when server reports canonical status.
     server.with_store(|store: &mut MockS3Store| {
         store.queued_responses.push_back(
             MockHttpResponse::status(200).with_json(format!(
-                r#"[{{"share_id":"{}","bucket":"{bucket}","key":"reports/briefing.txt","created_at_ms":100,"open_count":1,"admin_disabled_legal":true,"disabled_legal":true,"is_admin_disabled":true}}]"#,
+                r#"{{"results":[{{"share_id":"{}","status":"admin_disabled","created_day_utc":20000,"open_count":1,"max_opens":2}}]}}"#,
                 created_res.share_id
             )),
         );
     });
-    let listed_alias = list_share_links_with_status(
-        &S3HttpClient::new(
-            server.endpoint(),
-            "AKIA_SHARE_TEST".into(),
-            "SECRET_SHARE_TEST".into(),
-        ),
-        bucket,
-        Some("reports/briefing.txt"),
-    )
-    .expect("dead aliases must not set admin_disabled");
-    assert_eq!(listed_alias.len(), 1);
-    assert!(!listed_alias[0].admin_disabled);
+    let probed_disabled = probe_client
+        .probe_share_capsule_statuses(&dummy_probes)
+        .expect("probe share capsule statuses with admin_disabled");
+    assert_eq!(probed_disabled.len(), 1);
+    assert_eq!(probed_disabled[0].status, "admin_disabled");
 
-    for bad_num in ["-5", "\"not-a-number\"", "\"+5\"", "\"\""] {
+    // Dead aliases (admin_disabled_legal, disabled_legal, is_admin_disabled) are ignored,
+    // and signed negative / invalid string u64 fields fail closed.
+    server.with_store(|store: &mut MockS3Store| {
+        store.queued_responses.push_back(
+            MockHttpResponse::status(200).with_json(format!(
+                r#"{{"results":[{{"share_id":"{}","status":"active","created_day_utc":20000,"open_count":1,"admin_disabled_legal":true,"disabled_legal":true,"is_admin_disabled":true}}]}}"#,
+                created_res.share_id
+            )),
+        );
+    });
+    let probed_alias = probe_client
+        .probe_share_capsule_statuses(&dummy_probes)
+        .expect("dead aliases must not override status");
+    assert_eq!(probed_alias.len(), 1);
+    assert_eq!(probed_alias[0].status, "active");
+
+    // Negative open_count clamps to 0 under deserialize_non_negative_u64;
+    // non-integer strings fail closed.
+    server.with_store(|store: &mut MockS3Store| {
+        store.queued_responses.push_back(
+            MockHttpResponse::status(200).with_json(format!(
+                r#"{{"results":[{{"share_id":"{}","status":"active","open_count":-5}}]}}"#,
+                created_res.share_id
+            )),
+        );
+    });
+    let clamped = probe_client
+        .probe_share_capsule_statuses(&dummy_probes)
+        .expect("negative open_count clamps to 0 via deserialize_non_negative_u64");
+    assert_eq!(clamped[0].open_count, 0);
+
+    for bad_num in ["\"not-a-number\"", "\"\""] {
         server.with_store(|store: &mut MockS3Store| {
             store.queued_responses.push_back(
                 MockHttpResponse::status(200).with_json(format!(
-                    r#"[{{"share_id":"{}","bucket":"{bucket}","key":"reports/briefing.txt","created_at_ms":{bad_num},"open_count":0}}]"#,
+                    r#"{{"results":[{{"share_id":"{}","status":"active","open_count":{bad_num}}}]}}"#,
                     created_res.share_id
                 )),
             );
         });
         assert!(
-            list_share_links_with_status(
-                &S3HttpClient::new(
-                    server.endpoint(),
-                    "AKIA_SHARE_TEST".into(),
-                    "SECRET_SHARE_TEST".into(),
-                ),
-                bucket,
-                Some("reports/briefing.txt"),
-            )
-            .is_err(),
-            "malformed created_at_ms ({bad_num}) must fail closed"
+            probe_client
+                .probe_share_capsule_statuses(&dummy_probes)
+                .is_err(),
+            "malformed open_count ({bad_num}) must fail closed"
         );
     }
+
+    // HTTP 500 from POST /_s3nomi/shares/status propagates immediately as an error.
+    server.with_store(|store: &mut MockS3Store| {
+        store.queued_responses.push_back(
+            MockHttpResponse::status(500)
+                .with_json(r#"{"code":"InternalError","message":"status backend failure"}"#),
+        );
+    });
+    let err_500 = probe_client
+        .probe_share_capsule_statuses(&dummy_probes)
+        .expect_err("HTTP 500 from POST /_s3nomi/shares/status must propagate");
+    assert!(
+        err_500.message.contains("500"),
+        "expected HTTP 500 error context, got: {}",
+        err_500.message
+    );
 
     // 4. Native deep-link receiver WITHOUT S3 credentials/vault key (`ConnectionView` zero-browser P2P).
     server.with_store(|store: &mut MockS3Store| {
@@ -2377,4 +2408,97 @@ fn share_mint_retains_oob_header_bytes_without_gateway_range_fallback() {
         plain_payload
     );
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn mint_share_link_falls_back_to_created_day_utc_when_created_at_ms_zero() {
+    let expected_day: u32 = 20_512;
+    let bucket = "share-day-fallback";
+    for omit_created_at_ms in [false, true] {
+        let server = TestS3Server::with_hook(move |req, _store| {
+            if req.method == "POST" && req.path == "/_s3nomi/shares" {
+                let body_json: serde_json::Value =
+                    serde_json::from_slice(&req.body).expect("valid POST /_s3nomi/shares JSON");
+                let tok_b64 = body_json["capsule_id_token_b64"].as_str().unwrap();
+                let tok_vec = crate::share_links::decode_base64url_nopad_bounded(
+                    tok_b64,
+                    crate::share_links::SHARE_ID_TOKEN_LEN,
+                )
+                .unwrap();
+                let mut tok = [0u8; crate::share_links::SHARE_ID_TOKEN_LEN];
+                tok.copy_from_slice(&tok_vec);
+                let share_id = crate::share_links::derive_share_id_from_token(&tok).unwrap();
+                let resp = if omit_created_at_ms {
+                    serde_json::json!({
+                        "share_id": share_id,
+                        "created_day_utc": expected_day,
+                        "open_count": 0u64,
+                    })
+                } else {
+                    serde_json::json!({
+                        "share_id": share_id,
+                        "created_day_utc": expected_day,
+                        "created_at_ms": 0u64,
+                        "open_count": 0u64,
+                    })
+                };
+                return crate::test_support::mock_s3::HookAction::Respond(
+                    MockHttpResponse::status(201).with_json(resp.to_string()),
+                );
+            }
+            crate::test_support::mock_s3::HookAction::Delegate
+        });
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: server.endpoint(),
+            tenant: "dev-tenant".to_string(),
+            bucket: bucket.to_string(),
+            access_key: "AKIA_SHARE_DAY".to_string(),
+            secret_key: "SECRET_SHARE_DAY".to_string(),
+            passphrase: "ShareDayFallbackPass!2026".to_string(),
+        });
+        assert!(session.verify_and_connect().unwrap().is_connected);
+
+        let plain_payload = b"Object-blind share created_day_utc fallback payload!".repeat(8);
+        session
+            .upload_object_with_options(
+                "notes/day.txt".to_string(),
+                plain_payload,
+                true,
+                true,
+                None,
+            )
+            .expect("upload standalone v3 object");
+        let wire_bytes = server.with_store(|store: &mut MockS3Store| {
+            store
+                .get_object(bucket, "notes/day.txt")
+                .unwrap()
+                .bytes
+                .clone()
+        });
+        let (v3_dm_uri, v3_fetcher) = InMemorySelfEncFetcher::from_payload(&wire_bytes);
+        server.with_store(|store: &mut MockS3Store| {
+            let obj = store
+                .objects
+                .get_mut(&(bucket.to_string(), "notes/day.txt".to_string()))
+                .unwrap();
+            obj.datamap = v3_dm_uri;
+            obj.standalone = true;
+            obj.batch_offset = 0;
+            obj.file_length = wire_bytes.len() as u64;
+        });
+
+        let minted = crate::share_links::native_open::mint_and_register_object_share_link_impl(
+            &session,
+            "notes/day.txt",
+            Some(bucket.to_string()),
+            true,
+            Some(3600),
+            Some(1),
+            false,
+            None,
+            Some(&v3_fetcher),
+        )
+        .expect("mint share link with created_day_utc fallback");
+        assert_eq!(minted.created_at_ms, (expected_day as u64) * 86_400_000);
+    }
 }

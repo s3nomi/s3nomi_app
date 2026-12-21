@@ -127,7 +127,7 @@ enum VariantWithNestedZst {
 }
 
 #[test]
-fn test_todo_12_16_positive_phantom_data_tuples_and_structs_above_65536() {
+fn positive_phantom_data_tuples_and_structs_above_65536() {
     // 100,000 items of (u64, PhantomData<u8>) (~800 KiB wire payload) must succeed under with_limit(1 MiB)
     let items: Vec<(u64, PhantomData<u8>)> = (0..100_000u64).map(|i| (i, PhantomData)).collect();
     let encoded = bincode::options()
@@ -168,7 +168,7 @@ fn test_todo_12_16_positive_phantom_data_tuples_and_structs_above_65536() {
 }
 
 #[test]
-fn test_todo_12_16_negative_nested_zst_inside_wire_tuples_structs_and_enums_fail_closed() {
+fn negative_nested_zst_inside_wire_tuples_structs_and_enums_fail_closed() {
     // 1. Vec<(u8, Vec<()>)>: 100 outer items x 1,000 () inner items = 100,000 > 65,536
     //    Wire payload is < 1 KiB, well under with_limit(4096), yet must fail closed with SizeLimit!
     let tuple_vec_attack: Vec<(u8, Vec<()>)> =

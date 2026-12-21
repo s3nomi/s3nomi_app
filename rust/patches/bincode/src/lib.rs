@@ -208,7 +208,7 @@ mod tests {
     use config::Options;
 
     #[test]
-    fn test_todo_5_14_slice_size_limit_char_zst_and_ioreader_chunked() {
+    fn slice_size_limit_char_zst_and_ioreader_chunked() {
         // 1. Slice deserialization must enforce with_limit(N)
         let payload: Vec<u8> = vec![0x42; 256];
         let encoded = options().serialize(&payload).unwrap();
@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn test_todo_5_17_zst_roundtrip_infinite_limit_and_size_checker_overflow() {
+    fn zst_roundtrip_infinite_limit_and_size_checker_overflow() {
         // 1. Vec<()> and BTreeMap<(), ()> must roundtrip under options().with_limit(serialized_size(&v))
         let zst_vec = vec![(); 16];
         let vec_sz = options().serialized_size(&zst_vec).unwrap();
@@ -353,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn test_todo_5_21_nested_zst_collections_and_checked_serialize_capacity() {
+    fn nested_zst_collections_and_checked_serialize_capacity() {
         // 1. Nested Vec<Vec<()>> exceeding cumulative MAX_ZST_COLLECTION_LEN (65_536) must fail in O(1)
         let mut nested_vec_bytes = Vec::new();
         nested_vec_bytes.extend_from_slice(&2u64.to_le_bytes());
@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn test_todo_5_23_clamped_size_hint_and_non_zst_zero_wire_byte_bounds() {
+    fn clamped_size_hint_and_non_zst_zero_wire_byte_bounds() {
         // 1. SeqAccess::size_hint and MapAccess::size_hint must clamp untrusted wire lengths to <= 4096
         //    so custom visitors that call Vec::with_capacity(access.size_hint().unwrap_or(0)) never OOM
         struct UnclampedSeqProbe(Option<usize>);

@@ -13,7 +13,7 @@ use crate::s3_client::ManifestEntry;
 use crate::transfer_engine::{export_manifest_entries_to_bytes, ManifestArchiveFormat};
 
 #[test]
-fn test_33_1_claim_kit_bip39_unlock_and_passphrase_only_export_guard() {
+fn claim_kit_bip39_unlock_and_passphrase_only_export_guard() {
     let dir = TempTestDir::new("s3nomi_33_1_claim_kit");
     let vk = [0x42u8; 32];
     let tenant = "tenant-keyless";
@@ -124,7 +124,7 @@ fn test_33_1_claim_kit_bip39_unlock_and_passphrase_only_export_guard() {
 }
 
 #[test]
-fn test_33_1_conn_kit_split_brain_prevention_and_save_kit_upload_gate() {
+fn conn_kit_prevents_split_brain_and_gates_save_kit_uploads() {
     let dir = TempTestDir::new("s3nomi_33_1_conn_gate");
     let srv = TestS3Server::start_permissive();
     let bucket = "conn-vault-bkt";
@@ -259,7 +259,7 @@ fn test_33_1_conn_kit_split_brain_prevention_and_save_kit_upload_gate() {
 }
 
 #[test]
-fn test_33_1_rotate_kit_preserves_vault_keys_verified_buckets_canary_guard_and_current_bucket() {
+fn rotate_kit_preserves_vault_keys_verified_buckets_and_canary_guard() {
     let srv = TestS3Server::start_permissive();
     srv.with_store(|st| {
         st.buckets.insert("vault-a".to_string());
@@ -363,7 +363,7 @@ fn test_33_1_rotate_kit_preserves_vault_keys_verified_buckets_canary_guard_and_c
 }
 
 #[test]
-fn test_33_1_guardian_shares_and_sealed_profile_disk_roundtrip_and_downgrade_guards() {
+fn guardian_shares_and_sealed_profile_roundtrip_with_downgrade_guards() {
     let dir = TempTestDir::new("s3nomi_33_1_sealed_profile");
     let srv = TestS3Server::start_permissive();
     let tenant = "guardian-tenant";
@@ -520,7 +520,7 @@ fn test_33_1_guardian_shares_and_sealed_profile_disk_roundtrip_and_downgrade_gua
 }
 
 #[test]
-fn test_33_1_keyless_offline_manifest_recovery_all_five_materials_and_guardian_sidecar() {
+fn keyless_offline_manifest_recovery_supports_all_five_materials_and_guardian_sidecar() {
     let dir = TempTestDir::new("s3nomi_33_1_offline_recovery");
     let vk = [0x77u8; 32];
     let tenant = "offline-keyless-tenant";
@@ -713,7 +713,7 @@ fn test_33_1_keyless_offline_manifest_recovery_all_five_materials_and_guardian_s
 }
 
 #[test]
-fn test_33_1_export_complete_recovery_kit_rejects_unwarmed_passphrase_without_argon2id() {
+fn export_complete_recovery_kit_rejects_unwarmed_passphrase_without_argon2id() {
     let pw_sess = S3nomiSession::new(sample_valid_config());
     assert!(!pw_sess.has_cached_vault_key());
     let err = pw_sess
@@ -727,7 +727,7 @@ fn test_33_1_export_complete_recovery_kit_rejects_unwarmed_passphrase_without_ar
 }
 
 #[test]
-fn test_33_1_save_sealed_profile_epoch_floor_preserves_existing_file() {
+fn save_sealed_profile_epoch_floor_preserves_existing_file() {
     let dir = TempTestDir::new("s3nomi_33_1_epoch_floor");
     let vk = [0x55u8; 32];
     let claim_kit = ParsedRecoveryKitV1 {
@@ -776,7 +776,7 @@ fn test_33_1_save_sealed_profile_epoch_floor_preserves_existing_file() {
 }
 
 #[test]
-fn test_33_1_read_verified_local_secret_file_bounds_and_symlink_rejection() {
+fn read_verified_local_secret_file_enforces_bounds_and_rejects_symlinks() {
     let dir = TempTestDir::new("s3nomi_33_1_verified_reader");
     let secret_path = dir.path().join("sample.s3nomi-kit");
     let payload = br#"{"v":1,"m":"claim","ak":"AKIA","sk":"SECRET"}"#;

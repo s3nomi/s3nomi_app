@@ -27,21 +27,16 @@ use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
 use crate::crypto_v3::{ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
-use crate::s3_client::retry::{
-    read_bounded_error_text, read_bounded_utf8_lossy_checked, RetryDecision,
-};
 use crate::s3_client::{
-    canonicalize_official_www_url, parse_s3_error_xml, validate_non_empty_bucket,
-    validate_share_id, CreateShareCapsuleRequest, ResolvedObjectCoordinates, S3HttpClient,
-    ShareStatusProbe, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES, SHARE_DEFAULT_TTL_SECS,
-    SHARE_MAX_TTL_SECS,
+    canonicalize_official_www_url, CreateShareCapsuleRequest, ResolvedObjectCoordinates,
+    S3HttpClient, ShareStatusProbe, SHARE_DEFAULT_TTL_SECS, SHARE_MAX_TTL_SECS,
 };
 
 /// Official isolated Share-Drop origin (separate eTLD+1 from `s3nomi.net`) (`42.3`, `43.3`).
 pub const DEFAULT_OFFICIAL_SHARE_ORIGIN: &str = "https://s3nomi.link";
 use crate::s3_utils::{
     ensure_endpoint_secure_transport, is_committed_datamap, normalize_etag,
-    normalize_manifest_datamap, normalize_object_key, uri_encode, validate_object_key,
+    normalize_manifest_datamap, normalize_object_key, validate_object_key,
 };
 use crate::transfer_engine::context::{
     resolve_wire_object_key_in_state, session_master_key_if_siv_needed,
@@ -87,7 +82,8 @@ impl fmt::Debug for ParsedShareLinkUrl {
     }
 }
 
-/// Share capsule metadata entry returned by `GET /_s3nomi/shares` including legal takedown state (`35.3`).
+/// Share capsule metadata entry returned by capability-authenticated
+/// `POST /_s3nomi/shares/status` including legal takedown state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShareLinkStatusItem {
     pub share_id: String,
@@ -272,225 +268,6 @@ pub fn parse_share_link_url(
         fragment_token: (*fragment_guard).clone(),
         is_deep_link,
     })
-}
-
-fn classify_share_management_http_error(
-    op_prefix: &str,
-    status: http::StatusCode,
-    err_text: &str,
-    treat_not_found_as_expired: bool,
-) -> S3nomiError {
-    let code_u16 = status.as_u16();
-    let clean_err =
-        crate::api::client::diagnostics::redact_diagnostic_text(err_text.trim().to_string());
-    let lower = clean_err.to_ascii_lowercase();
-    if code_u16 == 451
-        || lower.contains("sharelinkdisabledlegal")
-        || lower.contains("share_disabled_legal")
-        || lower.contains("unavailable for legal reasons")
-    {
-        return S3nomiError::share_link_expired_or_revoked(format!(
-            "{op_prefix} returned status {status} (ShareLinkDisabledLegal): {clean_err}"
-        ));
-    }
-    if code_u16 == 410
-        || (code_u16 == 404 && treat_not_found_as_expired)
-        || lower.contains("sharelinkexpiredorrevoked")
-        || lower.contains("share_expired")
-        || lower.contains("share_revoked")
-    {
-        return S3nomiError::share_link_expired_or_revoked(format!(
-            "{op_prefix} returned status {status}: {clean_err}"
-        ));
-    }
-    if code_u16 == 409 || lower.contains("sharerequiresstandalonecommit") {
-        if lower.contains("outofbandnotcommitted")
-            || lower.contains("objectnotcommitted")
-            || lower.contains("still spooled")
-        {
-            return S3nomiError::out_of_band_not_committed(format!(
-                "{op_prefix} returned status {status}: {clean_err}"
-            ));
-        }
-        return S3nomiError::share_requires_standalone_commit(format!(
-            "{op_prefix} returned status {status}: {clean_err}"
-        ));
-    }
-    let base = S3HttpClient::classify_s3_http_error(op_prefix, status, &clean_err);
-    if matches!(code_u16, 400 | 422) && matches!(base.code, S3nomiErrorCode::Internal) {
-        return S3nomiError::share_capsule_invalid(base.message);
-    }
-    base
-}
-
-fn deserialize_u64_strict<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum FlexU64 {
-        Num(u64),
-        Text(String),
-    }
-    match <FlexU64 as serde::Deserialize>::deserialize(deserializer)? {
-        FlexU64::Num(v) => Ok(v),
-        FlexU64::Text(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(serde::de::Error::custom(
-                    "expected non-negative integer u64",
-                ));
-            }
-            trimmed
-                .parse::<u64>()
-                .map_err(|_| serde::de::Error::custom("expected non-negative integer u64"))
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-struct RawShareWireItem {
-    share_id: String,
-    #[serde(default)]
-    bucket: String,
-    #[serde(default)]
-    key: String,
-    #[serde(default, deserialize_with = "deserialize_u64_strict")]
-    created_at_ms: u64,
-    #[serde(default)]
-    expires_at_ms: Option<u64>,
-    #[serde(default)]
-    max_opens: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_u64_strict")]
-    open_count: u64,
-    #[serde(default)]
-    admin_disabled: bool,
-    #[serde(default)]
-    status: Option<String>,
-}
-
-/// Lists share links for `bucket` (optionally filtered to `key`) via SigV4-authenticated
-/// `GET /_s3nomi/shares?bucket=...`, surfacing `admin_disabled` (`AdminDisabled`) status (`35.3`).
-pub fn list_share_links_with_status(
-    http_client: &S3HttpClient,
-    bucket: &str,
-    key: Option<&str>,
-) -> Result<Vec<ShareLinkStatusItem>, S3nomiError> {
-    let clean_bucket = validate_non_empty_bucket(bucket)?;
-    if clean_bucket.is_empty() {
-        return Err(S3nomiError::invalid_bucket_name(
-            "Bucket name cannot be empty",
-        ));
-    }
-    let mut query_parts = vec![format!("bucket={}", uri_encode(clean_bucket, false))];
-    if let Some(raw_key) = key {
-        let clean_key = normalize_object_key(raw_key);
-        if !clean_key.is_empty() {
-            validate_object_key(clean_key)?;
-            query_parts.push(format!("key={}", uri_encode(clean_key, false)));
-        }
-    }
-    query_parts.sort();
-    let query = query_parts.join("&");
-    let path = "/_s3nomi/shares";
-    let url = format!("{}{}?{}", http_client.endpoint, path, query);
-    let client = http_client.http_client()?;
-
-    let body_opt = http_client.execute_with_retry(
-        "S3 GET /_s3nomi/shares",
-        4,
-        |_| {
-            let headers = http_client.sign_request("GET", path, &query, &[], &[], None);
-            client
-                .get(&url)
-                .headers(headers)
-                .timeout(http_client.control_plane_timeout)
-                .send()
-        },
-        |attempt, max_attempts, resp| {
-            let status = resp.status();
-            if (300..400).contains(&status.as_u16()) {
-                drop(resp);
-                return RetryDecision::Fail(S3nomiError::invalid_endpoint(
-                    "Security error: HTTP redirect on /_s3nomi/shares is forbidden",
-                ));
-            }
-            if status.is_success() {
-                return match read_bounded_utf8_lossy_checked(
-                    resp,
-                    attempt,
-                    max_attempts,
-                    "S3 GET /_s3nomi/shares",
-                    "Failed to read share listing response",
-                ) {
-                    RetryDecision::Done(s) => RetryDecision::Done(Some(s)),
-                    RetryDecision::Retry => RetryDecision::Retry,
-                    RetryDecision::Fail(e) => RetryDecision::Fail(e),
-                };
-            }
-            let err_text =
-                read_bounded_error_text(resp, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES as usize);
-            let is_lazy_missing_bucket = status.as_u16() == 404
-                && (parse_s3_error_xml(&err_text).is_some_and(|x| x.code == "NoSuchBucket")
-                    || err_text.contains("NoSuchBucket"));
-            if is_lazy_missing_bucket {
-                return RetryDecision::Done(None);
-            }
-            if S3HttpClient::is_slow_down_response(status.as_u16(), &err_text)
-                && attempt < max_attempts
-            {
-                return RetryDecision::Retry;
-            }
-            RetryDecision::Fail(classify_share_management_http_error(
-                "S3 GET /_s3nomi/shares",
-                status,
-                &err_text,
-                false,
-            ))
-        },
-    )?;
-
-    let Some(body_text) = body_opt else {
-        return Ok(Vec::new());
-    };
-
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum ShareListWire {
-        Array(Vec<RawShareWireItem>),
-        Wrapped { shares: Vec<RawShareWireItem> },
-    }
-
-    let parsed: ShareListWire = serde_json::from_str(&body_text).map_err(|e| {
-        S3nomiError::internal(format!(
-            "Failed to parse GET /_s3nomi/shares response JSON: {e}"
-        ))
-    })?;
-    let raw_items = match parsed {
-        ShareListWire::Array(v) => v,
-        ShareListWire::Wrapped { shares } => shares,
-    };
-
-    let mut out = Vec::with_capacity(raw_items.len());
-    for rec in raw_items {
-        let valid_id = validate_share_id(&rec.share_id)?.to_string();
-        let status_disabled = rec.status.as_deref().is_some_and(|s| {
-            let norm = s.trim().to_ascii_lowercase().replace(['_', '-'], "");
-            norm == "admindisabled"
-        });
-        out.push(ShareLinkStatusItem {
-            share_id: valid_id,
-            bucket: rec.bucket,
-            key: rec.key,
-            created_at_ms: rec.created_at_ms,
-            expires_at_ms: rec.expires_at_ms,
-            max_opens: rec.max_opens,
-            open_count: rec.open_count,
-            admin_disabled: rec.admin_disabled || status_disabled,
-        });
-    }
-    Ok(out)
 }
 
 pub(crate) fn resolve_share_origin(
@@ -1168,13 +945,21 @@ pub(crate) fn mint_and_register_object_share_link_impl(
         "s3nomi://share/{}#{}",
         record.share_id, *minted.fragment_token
     );
+    let created_at_ms = if record.created_at_ms != 0 {
+        record.created_at_ms
+    } else {
+        record
+            .created_day_utc
+            .map(|d| (d as u64).saturating_mul(86_400_000))
+            .unwrap_or(0)
+    };
     Ok(MintShareSessionResult {
         share_id: record.share_id,
         bucket: target_bucket,
         key: clean_key,
         share_url,
         deep_link_url,
-        created_at_ms: record.created_at_ms,
+        created_at_ms,
         expires_at_ms: record.expires_at_ms.or(minted.expires_at_unix_ms),
         max_opens: record.max_opens.or(max_opens),
         is_raw_ciphertext: minted.is_raw_ciphertext,

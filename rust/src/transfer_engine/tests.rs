@@ -3238,7 +3238,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
     }
 
     #[test]
-    fn test_38_1_copy_object_rejects_stripped_or_forged_s3n_bind_on_epoch_vault() {
+    fn copy_object_rejects_stripped_or_forged_s3n_bind_on_epoch_vault() {
         let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
         let srv = TestS3Server::start_permissive();
         let tenant = "tenant-copy-bind";
@@ -3319,7 +3319,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
     }
 
     #[test]
-    fn test_38_1_validate_autonomi_datamap_uri_pure_checks_structure_and_range() {
+    fn validate_autonomi_datamap_uri_pure_checks_structure_and_range() {
         use crate::transfer_engine::vault_epoch::validate_autonomi_datamap_uri_pure;
 
         let h0 = "11".repeat(32);
@@ -3378,8 +3378,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
     }
 
     #[test]
-    fn test_38_1_oob_download_reprobes_head_on_stale_cached_s3n_bind_and_copy_handles_zero_head_content_length(
-    ) {
+    fn oob_download_reprobes_head_on_stale_s3n_bind_and_copy_handles_zero_head_length() {
         let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
         let zero_head_flag = Arc::new(AtomicBool::new(false));
         let zero_head_hook = Arc::clone(&zero_head_flag);
