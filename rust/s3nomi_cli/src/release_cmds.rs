@@ -2,7 +2,7 @@ use crate::auth::{
     ensure_safe_non_symlink_dir, prompt_confirm_tty, write_atomic_file_with_mode, CliStateStore,
     ResolvedCliConfig,
 };
-use crate::cli::{AuditSurfaceArg, GlobalArgs, DEFAULT_WEB_ORIGIN};
+use crate::cli::{AuditSurfaceArg, GlobalArgs, DEFAULT_SHARE_ORIGIN, DEFAULT_WEB_ORIGIN};
 use crate::output::{print_json, scrub, scrub_diagnostic_inline, three_word_fingerprint};
 use ant_protocol::pqc::api::MlDsaPublicKey;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -29,9 +29,10 @@ use rust_lib_s3nomi_app::updater::{
     mint_autonomi_release_pointer_witness, restore_persisted_updater_max_seq,
     sign_release_manifest_v1, stage_and_extract_verified_update_from_reader,
     verify_release_manifest_bytes_with_root, classify_web_asset_surface, ReleaseAssetDigest,
-    ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult, WebAssetSurface,
-    WitnessDisposition, COMPILED_APP_VERSION, COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT,
-    MAX_RELEASE_MANIFEST_JSON_BYTES, RELEASE_MANIFEST_SCHEMA_V1,
+    ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult,
+    VerifiedReleaseManifest, WebAssetSurface, WitnessDisposition, COMPILED_APP_VERSION,
+    COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT, MAX_RELEASE_MANIFEST_JSON_BYTES,
+    RELEASE_MANIFEST_SCHEMA_V1,
 };
 use rust_lib_s3nomi_app::utc_time::now_unix_millis;
 use s3nomi_loader_verify::{
@@ -99,6 +100,18 @@ pub struct AuditWebOutput {
     pub verified_asset_count: usize,
     pub passed: bool,
     pub diffs: Vec<WebAuditDiffItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditWebBatchOutput {
+    pub manifest_source: String,
+    pub manifest_version: String,
+    pub manifest_monotonic_seq: u64,
+    pub manifest_blake3_hex: String,
+    pub witness_disposition: String,
+    pub verified_asset_count: usize,
+    pub passed: bool,
+    pub origins: Vec<AuditWebOutput>,
 }
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -753,6 +766,33 @@ pub(crate) fn resolve_audit_surface(origin: &str, requested: AuditSurfaceArg) ->
     }
 }
 
+pub(crate) fn resolve_audit_targets(
+    web_origin: Option<&str>,
+    surface_arg: AuditSurfaceArg,
+) -> Vec<(String, AuditSurfaceArg)> {
+    match web_origin.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => {
+            let clean = explicit.trim_end_matches('/');
+            vec![(
+                clean.to_string(),
+                resolve_audit_surface(clean, surface_arg),
+            )]
+        }
+        None => match surface_arg {
+            AuditSurfaceArg::Auto => vec![
+                (DEFAULT_WEB_ORIGIN.to_string(), AuditSurfaceArg::Vault),
+                (DEFAULT_SHARE_ORIGIN.to_string(), AuditSurfaceArg::Share),
+            ],
+            AuditSurfaceArg::Vault => {
+                vec![(DEFAULT_WEB_ORIGIN.to_string(), AuditSurfaceArg::Vault)]
+            }
+            AuditSurfaceArg::Share => {
+                vec![(DEFAULT_SHARE_ORIGIN.to_string(), AuditSurfaceArg::Share)]
+            }
+        },
+    }
+}
+
 fn effective_asset_surface(rel_path: &str, digest: &ReleaseAssetDigest) -> WebAssetSurface {
     digest
         .surface
@@ -760,10 +800,8 @@ fn effective_asset_surface(rel_path: &str, digest: &ReleaseAssetDigest) -> WebAs
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn audit_web_with_root<FW>(
-    web_origin_raw: &str,
+fn verify_manifest_and_witness<FW>(
     manifest_source: &str,
-    surface_arg: AuditSurfaceArg,
     root_pubkey: &ReleaseRootPubkey,
     persisted_max_seen_seq: u64,
     now_unix: u64,
@@ -771,18 +809,10 @@ pub fn audit_web_with_root<FW>(
     require_p2p_witness: bool,
     skip_p2p_witness: bool,
     fetch_witness: FW,
-) -> Result<AuditWebOutput, S3nomiError>
+) -> Result<(VerifiedReleaseManifest, WitnessDisposition), S3nomiError>
 where
     FW: FnOnce([u8; 32]) -> UpdateWitnessFetchResult,
 {
-    let clean_origin = web_origin_raw.trim().trim_end_matches('/');
-    ensure_endpoint_secure_transport(clean_origin)?;
-    let surface = resolve_audit_surface(clean_origin, surface_arg);
-    let surface_label = match surface {
-        AuditSurfaceArg::Share => "share",
-        AuditSurfaceArg::Vault | AuditSurfaceArg::Auto => "vault",
-    };
-
     let raw_manifest = load_manifest_bytes_from_source(manifest_source)?;
     let verified = verify_release_manifest_bytes_with_root(
         &raw_manifest,
@@ -828,6 +858,21 @@ where
             }
             UpdateWitnessFetchResult::Fatal(err) => return Err(err),
         }
+    };
+
+    Ok((verified, witness_disposition))
+}
+
+fn audit_single_origin_against_manifest(
+    clean_origin: &str,
+    surface: AuditSurfaceArg,
+    manifest_source: &str,
+    verified: &VerifiedReleaseManifest,
+    witness_disposition: WitnessDisposition,
+) -> Result<AuditWebOutput, S3nomiError> {
+    let surface_label = match surface {
+        AuditSurfaceArg::Share => "share",
+        AuditSurfaceArg::Vault | AuditSurfaceArg::Auto => "vault",
     };
 
     let attested_assets = verified.manifest.web_assets.as_ref().ok_or_else(|| {
@@ -1002,7 +1047,7 @@ where
         manifest_source: scrub(manifest_source),
         manifest_version: scrub(&verified.manifest.version),
         manifest_monotonic_seq: verified.manifest.monotonic_seq,
-        manifest_blake3_hex: verified.manifest_blake3_hex,
+        manifest_blake3_hex: verified.manifest_blake3_hex.clone(),
         witness_disposition: witness_label(witness_disposition).to_string(),
         verified_asset_count: expected_assets.len(),
         passed: diffs.is_empty(),
@@ -1010,61 +1055,134 @@ where
     })
 }
 
-pub fn cmd_audit_web(
-    args: &GlobalArgs,
-    web_origin: Option<&str>,
-    manifest: Option<&str>,
-    surface: AuditSurfaceArg,
+#[allow(clippy::too_many_arguments)]
+pub fn audit_web_with_root<FW>(
+    web_origin_raw: &str,
+    manifest_source: &str,
+    surface_arg: AuditSurfaceArg,
+    root_pubkey: &ReleaseRootPubkey,
+    persisted_max_seen_seq: u64,
+    now_unix: u64,
+    privacy_proxy_read: bool,
     require_p2p_witness: bool,
     skip_p2p_witness: bool,
-    state: &CliStateStore,
-) -> Result<(), S3nomiError> {
-    let origin = web_origin
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_WEB_ORIGIN);
-    let manifest_source = manifest
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_RELEASE_MANIFEST_URL);
-
-    let root = resolve_loader_root_pubkey().map_err(|e| {
-        S3nomiError::update_signature_invalid(format!("Failed resolving RELEASE_ROOT_PUBKEY: {e}"))
-    })?;
-    let now_unix = (now_unix_millis().max(0) as u64) / 1_000;
-    let persisted_seq = export_persisted_updater_max_seq();
-    let bootstrap_source =
-        OobBootstrapSource::from_endpoint_and_custom_seeds(Some(origin), &args.oob_seed)?;
-    let privacy_proxy = privacy_proxy_read_global();
-
-    let out = audit_web_with_root(
-        origin,
+    fetch_witness: FW,
+) -> Result<AuditWebOutput, S3nomiError>
+where
+    FW: FnOnce([u8; 32]) -> UpdateWitnessFetchResult,
+{
+    let clean_origin = web_origin_raw.trim().trim_end_matches('/');
+    ensure_endpoint_secure_transport(clean_origin)?;
+    let surface = resolve_audit_surface(clean_origin, surface_arg);
+    let (verified, witness_disposition) = verify_manifest_and_witness(
         manifest_source,
-        surface,
-        &root,
-        persisted_seq,
+        root_pubkey,
+        persisted_max_seen_seq,
         now_unix,
-        privacy_proxy,
+        privacy_proxy_read,
         require_p2p_witness,
         skip_p2p_witness,
-        |addr| {
-            fetch_live_autonomi_pointer_witness(
-                addr,
-                bootstrap_source,
-                DEFAULT_WITNESS_QUIC_TIMEOUT,
-                require_p2p_witness,
-            )
-        },
+        fetch_witness,
     )?;
+    audit_single_origin_against_manifest(
+        clean_origin,
+        surface,
+        manifest_source,
+        &verified,
+        witness_disposition,
+    )
+}
 
-    if out.passed {
-        restore_persisted_updater_max_seq(out.manifest_monotonic_seq);
-        state.save_updater_max_seq()?;
+#[allow(clippy::too_many_arguments)]
+pub fn audit_web_targets_with_root<FW>(
+    targets: &[(String, AuditSurfaceArg)],
+    manifest_source: &str,
+    root_pubkey: &ReleaseRootPubkey,
+    persisted_max_seen_seq: u64,
+    now_unix: u64,
+    privacy_proxy_read: bool,
+    require_p2p_witness: bool,
+    skip_p2p_witness: bool,
+    fetch_witness: FW,
+) -> Result<AuditWebBatchOutput, S3nomiError>
+where
+    FW: FnOnce([u8; 32]) -> UpdateWitnessFetchResult,
+{
+    if targets.is_empty() {
+        return Err(S3nomiError::internal(
+            "No web audit target origins specified",
+        ));
+    }
+    let normalized_targets: Vec<(String, AuditSurfaceArg)> = targets
+        .iter()
+        .map(|(raw_origin, surface_arg)| {
+            let clean = raw_origin.trim().trim_end_matches('/');
+            ensure_endpoint_secure_transport(clean)?;
+            Ok((clean.to_string(), resolve_audit_surface(clean, *surface_arg)))
+        })
+        .collect::<Result<Vec<_>, S3nomiError>>()?;
+
+    let (verified, witness_disposition) = verify_manifest_and_witness(
+        manifest_source,
+        root_pubkey,
+        persisted_max_seen_seq,
+        now_unix,
+        privacy_proxy_read,
+        require_p2p_witness,
+        skip_p2p_witness,
+        fetch_witness,
+    )?;
+    let witness_str = witness_label(witness_disposition).to_string();
+
+    let mut origins: Vec<AuditWebOutput> = Vec::with_capacity(normalized_targets.len());
+    for (clean_origin, surface) in &normalized_targets {
+        let surface_label = match surface {
+            AuditSurfaceArg::Share => "share",
+            AuditSurfaceArg::Vault | AuditSurfaceArg::Auto => "vault",
+        };
+        let result = audit_single_origin_against_manifest(
+            clean_origin,
+            *surface,
+            manifest_source,
+            &verified,
+            witness_disposition,
+        );
+        match result {
+            Ok(out) => origins.push(out),
+            Err(err) => origins.push(AuditWebOutput {
+                web_origin: scrub(clean_origin),
+                surface: surface_label.to_string(),
+                manifest_source: scrub(manifest_source),
+                manifest_version: scrub(&verified.manifest.version),
+                manifest_monotonic_seq: verified.manifest.monotonic_seq,
+                manifest_blake3_hex: verified.manifest_blake3_hex.clone(),
+                witness_disposition: witness_str.clone(),
+                verified_asset_count: 0,
+                passed: false,
+                diffs: vec![WebAuditDiffItem {
+                    path: "/".to_string(),
+                    reason: scrub(&err.message),
+                }],
+            }),
+        }
     }
 
-    if args.json {
-        print_json(&out).map_err(S3nomiError::internal)?;
-    } else if out.passed {
+    let verified_asset_count = origins.iter().map(|o| o.verified_asset_count).sum();
+    let passed = origins.iter().all(|o| o.passed);
+    Ok(AuditWebBatchOutput {
+        manifest_source: scrub(manifest_source),
+        manifest_version: scrub(&verified.manifest.version),
+        manifest_monotonic_seq: verified.manifest.monotonic_seq,
+        manifest_blake3_hex: verified.manifest_blake3_hex,
+        witness_disposition: witness_str,
+        verified_asset_count,
+        passed,
+        origins,
+    })
+}
+
+fn print_audit_web_human(out: &AuditWebOutput) {
+    if out.passed {
         println!(
             "AUDIT-WEB PASS: {} [surface={}] ({} assets verified against signed manifest v{} seq={}, witness={})",
             out.web_origin,
@@ -1085,13 +1203,115 @@ pub fn cmd_audit_web(
             eprintln!("  - {}: {}", d.path, d.reason);
         }
     }
+}
 
-    if !out.passed {
+pub fn cmd_audit_web(
+    args: &GlobalArgs,
+    web_origin: Option<&str>,
+    manifest: Option<&str>,
+    surface: AuditSurfaceArg,
+    require_p2p_witness: bool,
+    skip_p2p_witness: bool,
+    state: &CliStateStore,
+) -> Result<(), S3nomiError> {
+    let targets = resolve_audit_targets(web_origin, surface);
+    let manifest_source = manifest
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_RELEASE_MANIFEST_URL);
+
+    let root = resolve_loader_root_pubkey().map_err(|e| {
+        S3nomiError::update_signature_invalid(format!("Failed resolving RELEASE_ROOT_PUBKEY: {e}"))
+    })?;
+    let now_unix = (now_unix_millis().max(0) as u64) / 1_000;
+    let persisted_seq = export_persisted_updater_max_seq();
+    let bootstrap_endpoint = targets.first().map(|(origin, _)| origin.as_str());
+    let bootstrap_source =
+        OobBootstrapSource::from_endpoint_and_custom_seeds(bootstrap_endpoint, &args.oob_seed)?;
+    let privacy_proxy = privacy_proxy_read_global();
+
+    if targets.len() == 1 {
+        let (origin, resolved_surface) = &targets[0];
+        let out = audit_web_with_root(
+            origin,
+            manifest_source,
+            *resolved_surface,
+            &root,
+            persisted_seq,
+            now_unix,
+            privacy_proxy,
+            require_p2p_witness,
+            skip_p2p_witness,
+            |addr| {
+                fetch_live_autonomi_pointer_witness(
+                    addr,
+                    bootstrap_source,
+                    DEFAULT_WITNESS_QUIC_TIMEOUT,
+                    require_p2p_witness,
+                )
+            },
+        )?;
+
+        if out.passed {
+            restore_persisted_updater_max_seq(out.manifest_monotonic_seq);
+            state.save_updater_max_seq()?;
+        }
+
+        if args.json {
+            print_json(&out).map_err(S3nomiError::internal)?;
+        } else {
+            print_audit_web_human(&out);
+        }
+
+        if !out.passed {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "audit-web failed for {} [surface={}] with {} mismatch(es)",
+                out.web_origin,
+                out.surface,
+                out.diffs.len()
+            )));
+        }
+        return Ok(());
+    }
+
+    let batch = audit_web_targets_with_root(
+        &targets,
+        manifest_source,
+        &root,
+        persisted_seq,
+        now_unix,
+        privacy_proxy,
+        require_p2p_witness,
+        skip_p2p_witness,
+        |addr| {
+            fetch_live_autonomi_pointer_witness(
+                addr,
+                bootstrap_source,
+                DEFAULT_WITNESS_QUIC_TIMEOUT,
+                require_p2p_witness,
+            )
+        },
+    )?;
+
+    if batch.passed {
+        restore_persisted_updater_max_seq(batch.manifest_monotonic_seq);
+        state.save_updater_max_seq()?;
+    }
+
+    if args.json {
+        print_json(&batch).map_err(S3nomiError::internal)?;
+    } else {
+        for out in &batch.origins {
+            print_audit_web_human(out);
+        }
+    }
+
+    if !batch.passed {
+        let failed_origins = batch.origins.iter().filter(|o| !o.passed).count();
+        let total_diffs: usize = batch.origins.iter().map(|o| o.diffs.len()).sum();
         return Err(S3nomiError::update_archive_tampered(format!(
-            "audit-web failed for {} [surface={}] with {} mismatch(es)",
-            out.web_origin,
-            out.surface,
-            out.diffs.len()
+            "audit-web failed for {failed_origins}/{} origin(s) with {total_diffs} mismatch(es)",
+            batch.origins.len()
         )));
     }
     Ok(())

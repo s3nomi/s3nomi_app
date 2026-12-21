@@ -3448,8 +3448,7 @@ fn test_short_magic_false_positives_prefix_tail_smuggling_and_10k_aead_ciphertex
 }
 
 #[test]
-fn test_step_c_defects_1_to_4_binary_headers_tail_remainders_deflate_cpu_and_short_magics()
- {
+fn binary_headers_tail_remainders_deflate_cpu_and_short_magics() {
     // =========================================================================
     // DEFECT #1: `bytes[0..512]` Prefix Plaintext Smuggling vs Genuine Envelopes
     // =========================================================================

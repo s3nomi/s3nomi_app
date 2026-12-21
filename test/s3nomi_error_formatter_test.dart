@@ -922,7 +922,7 @@ void main() {
       );
     });
 
-    test('S3MockEngine enforces standalone metadata headers and SigV4/public /_s3nomi/shares lifecycle (35.1)', () async {
+    test('S3MockEngine enforces standalone metadata headers and object-blind capability share lifecycle', () async {
       final prevHttpOverrides = HttpOverrides.current;
       HttpOverrides.global = null;
       addTearDown(() {
@@ -1109,6 +1109,34 @@ void main() {
       }
       final capsuleB64 = base64UrlEncode(capsuleBytes).replaceAll('=', '');
 
+      ({
+        Uint8List idToken,
+        String idTokenB64,
+        String shareId,
+        String revokeTokenB64,
+        String revokeVerifierB64,
+      }) makeCapSlot(int seed) {
+        final idToken = Uint8List.fromList(
+          List<int>.generate(24, (i) => ((i + 1) * 19 + seed * 31) & 0xFF),
+        );
+        final revokeToken = Uint8List.fromList(
+          List<int>.generate(32, (i) => ((i + 1) * 23 + seed * 41) & 0xFF),
+        );
+        return (
+          idToken: idToken,
+          idTokenB64: base64UrlEncode(idToken).replaceAll('=', ''),
+          shareId: S3MockEngine.deriveShareIdFromToken(idToken),
+          revokeTokenB64: base64UrlEncode(revokeToken).replaceAll('=', ''),
+          revokeVerifierB64: S3MockEngine.deriveShareRevokeVerifierB64(
+            revokeToken,
+          ),
+        );
+      }
+
+      final slotBurn = makeCapSlot(1);
+      final slotRevoke = makeCapSlot(2);
+      final slotWrong = makeCapSlot(3);
+
       // Unauthenticated POST /_s3nomi/shares must fail with 403 under verifySigV4.
       final unauthPost = await sendRaw(
         method: 'POST',
@@ -1116,57 +1144,57 @@ void main() {
         signSigV4: false,
         body: utf8.encode(
           jsonEncode(<String, Object?>{
-            'bucket': 'share-bkt',
-            'key': 'standalone.bin',
+            'capsule_id_token_b64': slotBurn.idTokenB64,
+            'revoke_verifier_b64': slotBurn.revokeVerifierB64,
             'capsule_b64': capsuleB64,
+            'ttl_secs': 600,
           }),
         ),
       );
       expect(unauthPost.status, equals(403));
 
-      // Spooled -> 409 OutOfBandNotCommitted; Batched -> 409 ShareRequiresStandaloneCommit.
-      final spooledShare = await sendRaw(
-        method: 'POST',
-        pathAndQuery: '/_s3nomi/shares',
-        body: utf8.encode(
-          jsonEncode(<String, Object?>{
-            'bucket': 'share-bkt',
-            'key': 'spooled.bin',
-            'capsule_b64': capsuleB64,
-          }),
-        ),
-      );
-      expect(spooledShare.status, equals(409));
-      expect(
-        (jsonDecode(utf8.decode(spooledShare.body)) as Map)['code'],
-        equals('OutOfBandNotCommitted'),
-      );
+      // Strict blind-only schema rejects smuggled bucket/key/revoke_token fields with 400.
+      for (final forbidden in <String, Object?>{
+        'bucket': 'share-bkt',
+        'key': 'standalone.bin',
+        'revoke_token': slotBurn.revokeTokenB64,
+        'revoke_token_b64': slotBurn.revokeTokenB64,
+      }.entries) {
+        final rejected = await sendRaw(
+          method: 'POST',
+          pathAndQuery: '/_s3nomi/shares',
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'capsule_id_token_b64': slotBurn.idTokenB64,
+              'revoke_verifier_b64': slotBurn.revokeVerifierB64,
+              'capsule_b64': capsuleB64,
+              'ttl_secs': 600,
+              forbidden.key: forbidden.value,
+            }),
+          ),
+        );
+        expect(
+          rejected.status,
+          equals(400),
+          reason: 'Expected 400 for forbidden field ${forbidden.key}',
+        );
+      }
 
-      final batchedShare = await sendRaw(
-        method: 'POST',
-        pathAndQuery: '/_s3nomi/shares',
-        body: utf8.encode(
-          jsonEncode(<String, Object?>{
-            'bucket': 'share-bkt',
-            'key': 'batched.bin',
-            'capsule_b64': capsuleB64,
-          }),
-        ),
+      // Legacy GET /_s3nomi/shares?bucket=... collection listing is disabled (405).
+      final legacyListResp = await sendRaw(
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/shares?bucket=share-bkt',
       );
-      expect(batchedShare.status, equals(409));
-      expect(
-        (jsonDecode(utf8.decode(batchedShare.body)) as Map)['code'],
-        equals('ShareRequiresStandaloneCommit'),
-      );
+      expect(legacyListResp.status, equals(405));
 
-      // Valid standalone share with max_opens: 1.
+      // Valid object-blind share with max_opens: 1.
       final createResp = await sendRaw(
         method: 'POST',
         pathAndQuery: '/_s3nomi/shares',
         body: utf8.encode(
           jsonEncode(<String, Object?>{
-            'bucket': 'share-bkt',
-            'key': 'standalone.bin',
+            'capsule_id_token_b64': slotBurn.idTokenB64,
+            'revoke_verifier_b64': slotBurn.revokeVerifierB64,
             'capsule_b64': capsuleB64,
             'ttl_secs': 600,
             'max_opens': 1,
@@ -1174,9 +1202,20 @@ void main() {
         ),
       );
       expect(createResp.status, equals(201));
-      final shareId =
-          '${(jsonDecode(utf8.decode(createResp.body)) as Map)['share_id']}';
-      expect(shareId, startsWith('sh_mock_'));
+      final createJson = jsonDecode(utf8.decode(createResp.body)) as Map;
+      final shareId = '${createJson['share_id']}';
+      expect(shareId, equals(slotBurn.shareId));
+      expect(createJson.containsKey('bucket'), isFalse);
+      expect(createJson.containsKey('key'), isFalse);
+
+      // Non-burning HEAD leaves remaining opens at 1.
+      final headResp = await sendRaw(
+        method: 'HEAD',
+        pathAndQuery: '/_s3nomi/shares/$shareId',
+        signSigV4: false,
+      );
+      expect(headResp.status, equals(200));
+      expect(headResp.headers['x-s3nomi-share-remaining-opens'], equals('1'));
 
       // Unauthenticated GET /_s3nomi/shares/{share_id} succeeds WITHOUT SigV4!
       final pubOpen1 = await sendRaw(
@@ -1195,36 +1234,84 @@ void main() {
       );
       expect(pubOpen2.status, equals(410));
 
-      // Mint a second share, verify list + auto-cascade on DELETE /share-bkt/standalone.bin.
+      // Mint a second blind share, verify capability /status anti-oracle, no server-side object
+      // delete cascade, and capability-authenticated DELETE with X-S3nomi-Share-Revoke-Token.
       final createResp2 = await sendRaw(
         method: 'POST',
         pathAndQuery: '/_s3nomi/shares',
         body: utf8.encode(
           jsonEncode(<String, Object?>{
-            'bucket': 'share-bkt',
-            'key': 'standalone.bin',
+            'capsule_id_token_b64': slotRevoke.idTokenB64,
+            'revoke_verifier_b64': slotRevoke.revokeVerifierB64,
             'capsule_b64': capsuleB64,
+            'ttl_secs': 600,
           }),
         ),
       );
       expect(createResp2.status, equals(201));
       final shareId2 =
           '${(jsonDecode(utf8.decode(createResp2.body)) as Map)['share_id']}';
+      expect(shareId2, equals(slotRevoke.shareId));
 
-      final listResp = await sendRaw(
-        method: 'GET',
-        pathAndQuery: '/_s3nomi/shares?bucket=share-bkt',
+      final statusResp = await sendRaw(
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares/status',
+        signSigV4: false,
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'probes': <Map<String, String>>[
+              <String, String>{
+                'share_id': shareId2,
+                'revoke_token_b64': slotRevoke.revokeTokenB64,
+              },
+              <String, String>{
+                'share_id': shareId2,
+                'revoke_token_b64': slotWrong.revokeTokenB64,
+              },
+            ],
+          }),
+        ),
       );
-      expect(listResp.status, equals(200));
-      final listed = (jsonDecode(utf8.decode(listResp.body)) as List)
-          .cast<Map<String, dynamic>>();
-      expect(listed.map((e) => e['share_id']), equals(<String>[shareId2]));
+      expect(statusResp.status, equals(200));
+      final statusItems =
+          ((jsonDecode(utf8.decode(statusResp.body)) as Map)['results'] as List)
+              .cast<Map<String, dynamic>>();
+      expect(statusItems[0]['status'], equals('active'));
+      expect(statusItems[1]['status'], equals('not_found'));
 
+      // Server is object-blind: deleting the S3 object does not delete the share server-side.
       final delObj = await sendRaw(
         method: 'DELETE',
         pathAndQuery: '/share-bkt/standalone.bin',
       );
       expect(delObj.status, equals(204));
+      final headAfterObjDel = await sendRaw(
+        method: 'HEAD',
+        pathAndQuery: '/_s3nomi/shares/$shareId2',
+        signSigV4: false,
+      );
+      expect(headAfterObjDel.status, equals(200));
+
+      // Wrong revoke token fails without removing the share; valid revoke token returns 204.
+      final badRevoke = await sendRaw(
+        method: 'DELETE',
+        pathAndQuery: '/_s3nomi/shares/$shareId2',
+        signSigV4: false,
+        extraHeaders: <String, String>{
+          'x-s3nomi-share-revoke-token': slotWrong.revokeTokenB64,
+        },
+      );
+      expect(badRevoke.status, equals(404));
+
+      final goodRevoke = await sendRaw(
+        method: 'DELETE',
+        pathAndQuery: '/_s3nomi/shares/$shareId2',
+        signSigV4: false,
+        extraHeaders: <String, String>{
+          'x-s3nomi-share-revoke-token': slotRevoke.revokeTokenB64,
+        },
+      );
+      expect(goodRevoke.status, equals(204));
 
       final pubAfterDel = await sendRaw(
         method: 'GET',

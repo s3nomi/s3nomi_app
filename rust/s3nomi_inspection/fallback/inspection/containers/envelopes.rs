@@ -3536,10 +3536,23 @@ fn is_valid_cryptomator_name_c9s_entry(s3_key: &str, head: &[u8]) -> bool {
     let Some(dir_b64) = c9s_dir.strip_suffix(".c9s") else {
         return false;
     };
-    if dir_b64.is_empty()
-        || !dir_b64.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=')
-        })
+    let (dir_b64_unpadded, pad) = if let Some(st) = dir_b64.strip_suffix("==") {
+        (st, 2)
+    } else if let Some(st) = dir_b64.strip_suffix('=') {
+        (st, 1)
+    } else {
+        (dir_b64, 0)
+    };
+    let valid_len = match pad {
+        0 => dir_b64_unpadded.len() % 4 != 1,
+        1 => dir_b64_unpadded.len() % 4 == 3,
+        _ => dir_b64_unpadded.len() % 4 == 2,
+    };
+    if !valid_len
+        || dir_b64_unpadded.is_empty()
+        || !dir_b64_unpadded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
         return false;
     }

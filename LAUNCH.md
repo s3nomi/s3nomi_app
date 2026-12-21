@@ -1,29 +1,31 @@
 # S3nomi App (`s3nomi_app`) — Multi-Platform Release & Launch Runbook (`LAUNCH.md`)
 
-Production build, signing, WebAssembly packaging, checksum publication, and pre-launch verification runbook for **`s3nomi_app`** across Linux, macOS, Windows, Android, iOS/iPadOS, and the WebAssembly Vault (`https://app.s3nomi.net`).
+Production build, signing, WebAssembly packaging, checksum publication, and pre-launch verification runbook for **`s3nomi_app`** across Linux, macOS, Windows, Android, iOS/iPadOS, the WebAssembly Vault (`https://app.s3nomi.net`), and the isolated Share-Drop origin (`https://s3nomi.link`).
 
 ---
 
 ## 1. Pre-Release Verification Gate
 
-Run the full 7-stage hermetic CI suite and real-artifact WASM integration tests before cutting any release:
+Run the full 7-stage hermetic CI suite, real-artifact WASM integration tests, and headless browser E2E harness before cutting any release:
 
 ```bash
 ./tool/dev.sh fmt --check
 ./tool/dev.sh ci
 ./tool/dev.sh wasm-it
+./tool/dev.sh web-e2e
 ```
 
 Confirm:
 - `0` Clippy warnings and `0` `cargo audit` advisories across both `rust/Cargo.lock` and `rust/s3nomi_oob_wasm/Cargo.lock`.
-- `web/pkg/rust_lib_s3nomi_app_bg.wasm` is `< 3.5 MiB` (`maximum: 4096` WASM pages = `256 MiB` bounded shared memory) and `web/pkg-oob/s3nomi_oob_wasm_bg.wasm` is `< 1.2 MiB` (single-threaded WebRTC Direct sidecar).
-- All `771` localization keys across `en`, `es`, `ar`, `zh`, `ru`, and `hi` and all `AppKeys` pass hygiene checks.
+- `web/pkg/rust_lib_s3nomi_app_bg.wasm` is `< 3.5 MiB` (`maximum: 4096` WASM pages = `256 MiB` bounded shared memory) and `web/pkg-oob/s3nomi_oob_wasm_bg.wasm` is `< 1.4 MiB` (`1,468,006` bytes ceiling, single-threaded WebRTC Direct sidecar).
+- `web/index.html` and `web/share.html` contain **zero** inline `<script>` blocks or `on*=` attributes (`web/coi_bootstrap.js` and `web/share.js` externalized under strict hash-free CSP).
+- All `771` localization keys across `en`, `es`, `ar`, `zh`, `ru`, and `hi` and all `406` static `AppKeys` (+ `31` helpers) pass hygiene checks.
 
 ---
 
 ## 2. Platform Build & Code-Signing Matrix
 
-### 2.1 WebAssembly Vault (`https://app.s3nomi.net`)
+### 2.1 Dual-Origin Web Deployment: WebAssembly Vault (`https://app.s3nomi.net`) & Isolated Share-Drop (`https://s3nomi.link`)
 ```bash
 ./tool/build_web_wasm.sh
 ./tool/build_oob_wasm.sh
@@ -37,7 +39,10 @@ grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
 - **Offline Fonts & Zero CDN Requests:** Bundled `OFL-1.1` Noto Sans fonts live in `assets/fonts/` (`NotoSans`, `NotoSansArabic`, `NotoSansDevanagari`, `NotoSansMono`); `--no-web-resources-cdn` disables Flutter's CanvasKit/font CDN downloads.
 - **Custom COI Service Worker:** Flutter `>=3.47.0` deprecated `--pwa-strategy` and no longer auto-generates `flutter_service_worker.js`. The `cmp -s` assertion guarantees `build/web/flutter_service_worker.js` is the exact custom COI + share-bypass worker from `web/flutter_service_worker.js` (if using an older Flutter version that still generates a service worker, pass `--pwa-strategy=none`).
 - Stage `build/web/` onto `/var/www/s3nomi_app` behind Caddy (`deploy/caddy/Caddyfile`) or Nginx (`deploy/nginx/s3nomi.conf`).
-- Verify `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` are served on `https://app.s3nomi.net` (`window.crossOriginIsolated === true` on first load) and `Cache-Control: no-cache, must-revalidate` is active on `index.html`, `mini-coi.js`, `flutter_service_worker.js`, `/pkg/*`, and `/pkg-oob/*`.
+- Verify `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` are served on `https://app.s3nomi.net` (`window.crossOriginIsolated === true` on first load) and `Cache-Control: no-cache, must-revalidate` is active on `index.html`, `coi_bootstrap.js`, `mini-coi.js`, `flutter_service_worker.js`, `share.html`, `share.js`, `/pkg/*`, and `/pkg-oob/*`.
+- Verify **strict eTLD+1 origin isolation** between `https://app.s3nomi.net` and `https://s3nomi.link`:
+  - `https://app.s3nomi.net` returns **`404`** on `/s/*`, `/share.html`, `/share.js`, and `/_s3nomi/shares/*`.
+  - `https://s3nomi.link` (with `www.s3nomi.link` redirecting `308` to `https://s3nomi.link`) serves **strictly** `/s/*` -> `/share.html`, `/share.html`, `/share.js`, `/pkg-oob/*`, `/favicon.png`, `/icons/*`, and read-only `GET`/`HEAD` `/_s3nomi/shares/*` (`Referrer-Policy: no-referrer`, `Cache-Control: no-store`; zero COEP/COOP for WebRTC/ICE compatibility), and returns **`404`** on `/index.html` and `/main.dart.*`.
 - Run `./tool/dev.sh verify-web-pkg` after any `web/` change to ensure `web/web-assets-manifest.json` stays fresh before committing.
 
 ### 2.2 Linux Desktop (`x86_64`)
@@ -105,4 +110,4 @@ Official releases use 2-of-2 offline `Ed25519 + ML-DSA-65` signing (`s3nomi-cli 
      --signing-key-file /path/to/release_signing_key.json
    ```
 4. Sync `S3NOMI_APP_VERSION`, `S3NOMI_RELEASES_BASE_URL`, `S3NOMI_SHA256_{LINUX,MACOS,WINDOWS,ANDROID}`, and optional `S3NOMI_SHA256_CLI` into `s3nomi_site`'s `/etc/s3nomi/s3nomi_site.env` separately via `../s3nomi/scripts/deploy/remote/sync_site_env.sh` / `./deploy.sh` (`publish-release` itself does not edit `/etc/s3nomi/s3nomi_site.env`).
-5. Verify live artifacts out-of-band with `s3nomi-cli self-verify` and `s3nomi-cli audit-web https://app.s3nomi.net` / `https://s3nomi.link`.
+5. Verify live artifacts out-of-band with `s3nomi-cli self-verify` and default dual-origin **`s3nomi-cli audit-web`** (which audits **both** `https://app.s3nomi.net` and `https://s3nomi.link` against the 2-of-2 `Ed25519 + ML-DSA-65` signed `release-manifest.v1.json` + Autonomi `Pointer` witness, and asserts `/s/sh_probe` returns `404` on `app.s3nomi.net` and `/index.html` returns `404` on `s3nomi.link`).

@@ -114,8 +114,6 @@ class S3MockStoredShare {
 
   Map<String, Object?> toJsonRecord() => <String, Object?>{
     'share_id': shareId,
-    'bucket': bucket,
-    'key': key,
     'created_day_utc': createdAtMs ~/ 86400000,
     'created_at_ms': createdAtMs,
     'expires_at_ms': expiresAtMs,
@@ -173,7 +171,6 @@ class S3MockEngine {
   int? manifestPageSize;
   Map<String, Object?>? manifestNdjsonStreamError;
   int _mpuCounter = 0;
-  int _shareCounter = 0;
   int _reqCounter = 0;
   int? mockNowMsOverride;
   String? activeMetricsToken;
@@ -242,7 +239,6 @@ class S3MockEngine {
     manifestPageSize = null;
     manifestNdjsonStreamError = null;
     mockNowMsOverride = null;
-    _shareCounter = 0;
     activeMetricsToken = null;
     metricsBodyOverride = null;
     gatewayTenantHeader = null;
@@ -1428,7 +1424,6 @@ class S3MockEngine {
         }
         spooledSyncKeysByBucket[bucket]?.remove(key);
         spooledStandaloneKeysByBucket[bucket]?.remove(key);
-        shares.removeWhere((_, s) => s.bucket == bucket && s.key == key);
         req.response.statusCode = 204;
         await req.response.close();
         return;
@@ -1456,11 +1451,6 @@ class S3MockEngine {
         req.headers.value('x-amz-meta-standalone')?.trim().toLowerCase() ==
             'true' ||
         req.uri.queryParameters['standalone'] == 'true';
-  }
-
-  static bool _isCommittedDatamap(String dataMap) {
-    final trimmed = dataMap.trim();
-    return trimmed.isNotEmpty && trimmed.toLowerCase() != 'spooled';
   }
 
   static int _decodeBase64UrlSextet(int byte) {
@@ -1844,7 +1834,10 @@ class S3MockEngine {
       }
       final results = <Map<String, Object?>>[];
       for (final item in rawProbes) {
-        if (item is! Map) continue;
+        if (item is! Map) {
+          results.add(<String, Object?>{'share_id': '', 'status': 'not_found'});
+          continue;
+        }
         final sid = '${item['share_id'] ?? ''}';
         final tokB64 = '${item['revoke_token_b64'] ?? ''}';
         final share = shares[sid];
@@ -1967,46 +1960,117 @@ class S3MockEngine {
         return;
       }
 
-      final bucket = '${parsed['bucket'] ?? ''}'.trim();
-      final key = '${parsed['key'] ?? ''}'.replaceAll(RegExp(r'^/+'), '');
-      final capsuleB64 = '${parsed['capsule_b64'] ?? ''}';
-      final rawTtl = parsed['ttl_secs'];
-      final rawMaxOpens = parsed['max_opens'];
-      int? ttlSecs;
-      if (rawTtl != null) {
-        if (rawTtl is! int || rawTtl <= 0) {
+      // Enforce strict tenant-blind / object-blind schema (`#[serde(deny_unknown_fields)]`):
+      // reject legacy `bucket`, `key`, `revoke_token`, `revoke_token_b64`, or any unknown key.
+      const allowedFields = <String>{
+        'capsule_id_token_b64',
+        'revoke_verifier_b64',
+        'capsule_b64',
+        'ttl_secs',
+        'max_opens',
+      };
+      for (final field in parsed.keys) {
+        if (!allowedFields.contains(field)) {
           req.response
             ..statusCode = 400
             ..headers.contentType = ContentType.json
             ..write(
               jsonEncode(<String, Object?>{
-                'error': 'ttl_secs and max_opens must be > 0',
+                'error':
+                    'Unknown or forbidden field in object-blind POST /_s3nomi/shares: $field',
               }),
             );
           await req.response.close();
           return;
         }
-        ttlSecs = rawTtl;
-      }
-      int? maxOpens;
-      if (rawMaxOpens != null) {
-        if (rawMaxOpens is! int || rawMaxOpens <= 0) {
-          req.response
-            ..statusCode = 400
-            ..headers.contentType = ContentType.json
-            ..write(
-              jsonEncode(<String, Object?>{
-                'error': 'ttl_secs and max_opens must be > 0',
-              }),
-            );
-          await req.response.close();
-          return;
-        }
-        maxOpens = rawMaxOpens;
       }
 
+      final rawTok = parsed['capsule_id_token_b64'];
+      if (rawTok is! String || rawTok.isEmpty) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'Missing or invalid capsule_id_token_b64',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      final decodedTok = _decodeCanonicalBase64UrlNoPad(rawTok, maxBytes: 24);
+      if (decodedTok == null || decodedTok.length != 24) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'Malformed 24-byte capsule_id_token_b64',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      if (!decodedTok.any((b) => b != 0)) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'Invalid all-zero capsule_id_token_b64',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      final shareId = deriveShareIdFromToken(decodedTok);
+
+      final rawRv = parsed['revoke_verifier_b64'];
+      if (rawRv is! String || rawRv.isEmpty) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'Missing or invalid revoke_verifier_b64',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      final decodedRv = _decodeCanonicalBase64UrlNoPad(rawRv, maxBytes: 32);
+      if (decodedRv == null ||
+          decodedRv.length != 32 ||
+          !decodedRv.any((b) => b != 0)) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error':
+                  'revoke_verifier_b64 must decode to 32 non-zero bytes',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      final revokeVerifierB64 = rawRv;
+
+      final rawCapsule = parsed['capsule_b64'];
+      if (rawCapsule is! String || rawCapsule.isEmpty) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'Missing or invalid capsule_b64',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
       final decodedCapsule = _decodeCanonicalBase64UrlNoPad(
-        capsuleB64,
+        rawCapsule,
         maxBytes: 4096,
       );
       if (decodedCapsule == null ||
@@ -2023,122 +2087,58 @@ class S3MockEngine {
         return;
       }
 
-      final revokeVerifierB64 = parsed['revoke_verifier_b64'] is String
-          ? '${parsed['revoke_verifier_b64']}'.trim()
-          : null;
-      if (bucket.isNotEmpty || key.isNotEmpty) {
-        final obj = buckets[bucket]?[key];
-        if (obj == null) {
+      final rawTtl = parsed['ttl_secs'];
+      if (rawTtl is! int || rawTtl <= 0 || rawTtl > 31536000) {
+        req.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'ttl_secs must be an integer within 1..=31536000',
+            }),
+          );
+        await req.response.close();
+        return;
+      }
+      final ttlSecs = rawTtl;
+
+      final rawMaxOpens = parsed['max_opens'];
+      int? maxOpens;
+      if (rawMaxOpens != null) {
+        if (rawMaxOpens is! int || rawMaxOpens <= 0) {
           req.response
-            ..statusCode = 404
-            ..headers.contentType = ContentType('application', 'xml')
-            ..write(
-              '<Error><Code>NoSuchKey</Code>'
-              '<Message>The specified key does not exist</Message></Error>',
-            );
-          await req.response.close();
-          return;
-        }
-        if (!_isCommittedDatamap(obj.dataMap)) {
-          req.response
-            ..statusCode = 409
+            ..statusCode = 400
             ..headers.contentType = ContentType.json
             ..write(
               jsonEncode(<String, Object?>{
-                'code': 'OutOfBandNotCommitted',
-                'message':
-                    'Object is still spooled and not yet committed to Autonomi',
+                'error': 'max_opens must be a positive integer',
               }),
             );
           await req.response.close();
           return;
         }
-        if (!obj.standalone || obj.batchOffset != 0) {
-          req.response
-            ..statusCode = 409
-            ..headers.contentType = ContentType.json
-            ..write(
-              jsonEncode(<String, Object?>{
-                'code': 'ShareRequiresStandaloneCommit',
-                'message': 'Object was not committed with standalone link-sharing opt-in',
-              }),
-            );
-          await req.response.close();
-          return;
-        }
+        maxOpens = rawMaxOpens;
       }
 
-      late final String shareId;
-      if (parsed.containsKey('capsule_id_token_b64') &&
-          parsed['capsule_id_token_b64'] != null) {
-        final rawTok = parsed['capsule_id_token_b64'];
-        if (rawTok is! String) {
-          req.response
-            ..statusCode = 400
-            ..headers.contentType = ContentType.json
-            ..write(
-              jsonEncode(<String, Object?>{
-                'error': 'capsule_id_token_b64 must be a string',
-              }),
-            );
-          await req.response.close();
-          return;
-        }
-        final decodedTok = _decodeCanonicalBase64UrlNoPad(rawTok, maxBytes: 24);
-        if (decodedTok == null || decodedTok.length != 24) {
-          req.response
-            ..statusCode = 400
-            ..headers.contentType = ContentType.json
-            ..write(
-              jsonEncode(<String, Object?>{
-                'error': 'Malformed 24-byte capsule_id_token_b64',
-              }),
-            );
-          await req.response.close();
-          return;
-        }
-        var nonZero = false;
-        for (final b in decodedTok) {
-          if (b != 0) {
-            nonZero = true;
-            break;
-          }
-        }
-        if (!nonZero) {
-          req.response
-            ..statusCode = 400
-            ..headers.contentType = ContentType.json
-            ..write(
-              jsonEncode(<String, Object?>{
-                'error': 'Invalid all-zero capsule_id_token_b64',
-              }),
-            );
-          await req.response.close();
-          return;
-        }
-        final derived = deriveShareIdFromToken(decodedTok);
-        if (shares.containsKey(derived)) {
-          req.response
-            ..statusCode = 409
-            ..headers.contentType = ContentType.json
-            ..write(
-              jsonEncode(<String, Object?>{
-                'code': 'ShareAlreadyExists',
-                'message': 'Share ID collision',
-              }),
-            );
-          await req.response.close();
-          return;
-        }
-        shareId = derived;
-      } else {
-        shareId = 'sh_mock_${++_shareCounter}';
+      if (shares.containsKey(shareId)) {
+        req.response
+          ..statusCode = 409
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'code': 'ShareAlreadyExists',
+              'message': 'Share ID collision',
+            }),
+          );
+        await req.response.close();
+        return;
       }
-      final expiresAtMs = ttlSecs != null ? nowMs + ttlSecs * 1000 : null;
+
+      final expiresAtMs = nowMs + ttlSecs * 1000;
       final rec = S3MockStoredShare(
         shareId: shareId,
-        bucket: bucket,
-        key: key,
+        bucket: '',
+        key: '',
         revokeVerifierB64: revokeVerifierB64,
         sealedBytes: decodedCapsule,
         createdAtMs: nowMs,
@@ -2154,35 +2154,7 @@ class S3MockEngine {
       return;
     }
 
-    if (req.method == 'GET' && segments.length == 2) {
-      final filterBucket = (req.uri.queryParameters['bucket'] ?? '').trim();
-      final rawFilterKey = req.uri.queryParameters['key'];
-      final filterKey = rawFilterKey?.replaceAll(RegExp(r'^/+'), '');
-      final active = shares.values
-          .where((s) {
-            final expired = s.expiresAtMs != null && nowMs >= s.expiresAtMs!;
-            final exhausted = s.maxOpens != null && s.openCount >= s.maxOpens!;
-            if (expired || exhausted) return false;
-            if (filterBucket.isNotEmpty && s.bucket != filterBucket) {
-              return false;
-            }
-            if (filterKey != null &&
-                filterKey.isNotEmpty &&
-                s.key != filterKey) {
-              return false;
-            }
-            return true;
-          })
-          .map((s) => s.toJsonRecord())
-          .toList();
-      req.response
-        ..statusCode = 200
-        ..headers.contentType = ContentType.json
-        ..write(jsonEncode(active));
-      await req.response.close();
-      return;
-    }
-
+    // Legacy `GET /_s3nomi/shares` collection listing is strictly disabled (405).
     req.response.statusCode = 405;
     await req.response.close();
   }

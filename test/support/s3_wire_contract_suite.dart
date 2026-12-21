@@ -1288,13 +1288,13 @@ void runSharedS3nomiWireContractSuite(
       );
     });
 
-    test('Standalone /_s3nomi/shares v1 lifecycle: POST mint, GET list, public GET max_opens burn (410/404), explicit DELETE, and delete cascade revocation', () async {
+    test('Object-blind capability shares enforce strict wire schema, status anti-oracle, non-burning HEAD, token-authenticated DELETE, and AAD anti-rebasing', () async {
       final target = await resolveTarget();
       await target.beforeEachTest?.call();
       final wire = _WireSigV4Client(target);
       addTearDown(wire.close);
 
-      final workBucket = nextIsolatedBucket('shares-v1');
+      final workBucket = nextIsolatedBucket('shares-blind');
       final sealed = await _sealV3Bytes(
         tenantId: target.tenant,
         passphrase: 'WireSharesPass!2026',
@@ -1317,40 +1317,108 @@ void runSharedS3nomiWireContractSuite(
 
       // Canonical unpadded base64url S3S\x01 64-byte sealed capsule.
       final capsule = Uint8List(64)
-        ..[0] =
-            0x53 // S
-        ..[1] =
-            0x33 // 3
-        ..[2] =
-            0x53 // S
+        ..[0] = 0x53 // S
+        ..[1] = 0x33 // 3
+        ..[2] = 0x53 // S
         ..[3] = 0x01;
       for (var i = 4; i < capsule.length; i++) {
         capsule[i] = ((i * 53 + 19) ^ 0xA5) & 0xFF;
       }
       final capsuleB64 = base64UrlEncode(capsule).replaceAll('=', '');
 
+      ({
+        Uint8List idToken,
+        String idTokenB64,
+        String shareId,
+        Uint8List revokeToken,
+        String revokeTokenB64,
+        String revokeVerifierB64,
+      }) makeCapSlot(int seed) {
+        final idToken = Uint8List.fromList(
+          List<int>.generate(24, (i) => ((i + 1) * 13 + seed * 37) & 0xFF),
+        );
+        final revokeToken = Uint8List.fromList(
+          List<int>.generate(32, (i) => ((i + 1) * 29 + seed * 53) & 0xFF),
+        );
+        return (
+          idToken: idToken,
+          idTokenB64: base64UrlEncode(idToken).replaceAll('=', ''),
+          shareId: S3MockEngine.deriveShareIdFromToken(idToken),
+          revokeToken: revokeToken,
+          revokeTokenB64: base64UrlEncode(revokeToken).replaceAll('=', ''),
+          revokeVerifierB64: S3MockEngine.deriveShareRevokeVerifierB64(
+            revokeToken,
+          ),
+        );
+      }
+
+      final slotBurn = makeCapSlot(1);
+      final slotRevoke = makeCapSlot(2);
+      final slotWrongTok = makeCapSlot(3);
+      final slotRebase = makeCapSlot(4);
+      final slotLegal = makeCapSlot(5);
+
+      // Unauthenticated POST /_s3nomi/shares fails with 403.
       final unauthPost = await wire.send(
         method: 'POST',
         path: '/_s3nomi/shares',
         signSigV4: false,
         body: utf8.encode(
           jsonEncode(<String, Object?>{
-            'bucket': workBucket,
-            'key': 'shared/public_doc.bin',
+            'capsule_id_token_b64': slotBurn.idTokenB64,
+            'revoke_verifier_b64': slotBurn.revokeVerifierB64,
             'capsule_b64': capsuleB64,
+            'ttl_secs': 600,
           }),
         ),
+        headers: const <String, String>{'content-type': 'application/json'},
       );
       expect(unauthPost.status, equals(403));
 
-      // 1. max_opens == 1 burn flow.
+      // Strict blind-only schema rejects smuggled legacy object/token fields with 400.
+      for (final forbidden in <String, Object?>{
+        'bucket': 'smuggled-bucket',
+        'key': 'shared/public_doc.bin',
+        'revoke_token': slotBurn.revokeTokenB64,
+        'revoke_token_b64': slotBurn.revokeTokenB64,
+      }.entries) {
+        final badMint = await wire.send(
+          method: 'POST',
+          path: '/_s3nomi/shares',
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'capsule_id_token_b64': slotBurn.idTokenB64,
+              'revoke_verifier_b64': slotBurn.revokeVerifierB64,
+              'capsule_b64': capsuleB64,
+              'ttl_secs': 600,
+              forbidden.key: forbidden.value,
+            }),
+          ),
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+        expect(
+          badMint.status,
+          equals(400),
+          reason: 'Expected 400 when smuggling ${forbidden.key}',
+        );
+      }
+
+      // Collection listing GET /_s3nomi/shares without /{share_id} is disabled (405).
+      final legacyList = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/shares',
+        query: <String, String>{'bucket': workBucket},
+      );
+      expect(legacyList.status, equals(405));
+
+      // 1. Canonical blind POST mint (max_opens == 1) + duplicate 409 Conflict.
       final mintBurn = await wire.send(
         method: 'POST',
         path: '/_s3nomi/shares',
         body: utf8.encode(
           jsonEncode(<String, Object?>{
-            'bucket': workBucket,
-            'key': 'shared/public_doc.bin',
+            'capsule_id_token_b64': slotBurn.idTokenB64,
+            'revoke_verifier_b64': slotBurn.revokeVerifierB64,
             'capsule_b64': capsuleB64,
             'ttl_secs': 600,
             'max_opens': 1,
@@ -1358,23 +1426,109 @@ void runSharedS3nomiWireContractSuite(
         ),
         headers: const <String, String>{'content-type': 'application/json'},
       );
-      expect(mintBurn.status, equals(201), reason: mintBurn.bodyText);
-      final burnId =
-          '${(jsonDecode(mintBurn.bodyText) as Map<String, dynamic>)['share_id']}';
-      expect(burnId, isNotEmpty);
-
-      final listAfterMint = await wire.send(
-        method: 'GET',
-        path: '/_s3nomi/shares',
-        query: <String, String>{'bucket': workBucket},
+      expect(
+        mintBurn.status,
+        anyOf(equals(200), equals(201)),
+        reason: mintBurn.bodyText,
       );
-      expect(listAfterMint.status, equals(200), reason: listAfterMint.bodyText);
-      final listedIds = (jsonDecode(listAfterMint.bodyText) as List)
-          .cast<Map<String, dynamic>>()
-          .map((e) => e['share_id'] as String)
-          .toList();
-      expect(listedIds, contains(burnId));
+      final mintedBurnJson =
+          jsonDecode(mintBurn.bodyText) as Map<String, dynamic>;
+      expect(mintedBurnJson.containsKey('bucket'), isFalse);
+      expect(mintedBurnJson.containsKey('key'), isFalse);
+      final burnId = '${mintedBurnJson['share_id']}';
+      expect(burnId, equals(slotBurn.shareId));
+      expect(burnId, startsWith('sh_'));
+      expect(burnId.length, equals(35));
 
+      final dupMint = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/shares',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'capsule_id_token_b64': slotBurn.idTokenB64,
+            'revoke_verifier_b64': slotBurn.revokeVerifierB64,
+            'capsule_b64': capsuleB64,
+            'ttl_secs': 600,
+          }),
+        ),
+        headers: const <String, String>{'content-type': 'application/json'},
+      );
+      expect(dupMint.status, equals(409));
+
+      // 2. Unauthenticated POST /_s3nomi/shares/status returns active metadata for matching
+      //    revoke_token_b64 and anti-oracle "not_found" for wrong revoke_token_b64.
+      final statusBeforeHead = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/shares/status',
+        signSigV4: false,
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'probes': <Map<String, String>>[
+              <String, String>{
+                'share_id': burnId,
+                'revoke_token_b64': slotBurn.revokeTokenB64,
+              },
+              <String, String>{
+                'share_id': burnId,
+                'revoke_token_b64': slotWrongTok.revokeTokenB64,
+              },
+            ],
+          }),
+        ),
+        headers: const <String, String>{'content-type': 'application/json'},
+      );
+      expect(
+        statusBeforeHead.status,
+        equals(200),
+        reason: statusBeforeHead.bodyText,
+      );
+      final probeResults =
+          ((jsonDecode(statusBeforeHead.bodyText)
+                      as Map<String, dynamic>)['results']
+                  as List)
+              .cast<Map<String, dynamic>>();
+      expect(probeResults.length, equals(2));
+      expect(probeResults[0]['status'], equals('active'));
+      expect(probeResults[0]['open_count'], equals(0));
+      expect(probeResults[0]['max_opens'], equals(1));
+      expect(probeResults[0]['expires_at_ms'], isNotNull);
+      expect(probeResults[1]['status'], equals('not_found'));
+
+      // 3. Non-burning HEAD /_s3nomi/shares/{share_id} returns x-s3nomi-share-remaining-opens
+      //    without incrementing open_count.
+      final headShare = await wire.send(
+        method: 'HEAD',
+        path: '/_s3nomi/shares/$burnId',
+        signSigV4: false,
+      );
+      expect(headShare.status, equals(200));
+      expect(headShare.headers['x-s3nomi-share-remaining-opens'], equals('1'));
+
+      final statusAfterHead = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/shares/status',
+        signSigV4: false,
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'probes': <Map<String, String>>[
+              <String, String>{
+                'share_id': burnId,
+                'revoke_token_b64': slotBurn.revokeTokenB64,
+              },
+            ],
+          }),
+        ),
+        headers: const <String, String>{'content-type': 'application/json'},
+      );
+      expect(statusAfterHead.status, equals(200));
+      final afterHeadResults =
+          ((jsonDecode(statusAfterHead.bodyText)
+                      as Map<String, dynamic>)['results']
+                  as List)
+              .cast<Map<String, dynamic>>();
+      expect(afterHeadResults[0]['open_count'], equals(0));
+
+      // 4. First public GET consumes max_opens == 1; second GET returns 404/410.
       final pubOpen1 = await wire.send(
         method: 'GET',
         path: '/_s3nomi/shares/$burnId',
@@ -1389,26 +1543,55 @@ void runSharedS3nomiWireContractSuite(
       );
       _expectShareExpiredOrRevoked(pubOpen2);
 
-      // 2. Explicit DELETE /_s3nomi/shares/{share_id} revocation.
+      // 5. Capability-authenticated DELETE /_s3nomi/shares/{share_id} (zero SigV4)
+      //    rejects wrong token (403/404) without removing the capsule, and deletes on match.
       final mintRevoke = await wire.send(
         method: 'POST',
         path: '/_s3nomi/shares',
         body: utf8.encode(
           jsonEncode(<String, Object?>{
-            'bucket': workBucket,
-            'key': 'shared/public_doc.bin',
+            'capsule_id_token_b64': slotRevoke.idTokenB64,
+            'revoke_verifier_b64': slotRevoke.revokeVerifierB64,
             'capsule_b64': capsuleB64,
+            'ttl_secs': 600,
           }),
         ),
         headers: const <String, String>{'content-type': 'application/json'},
       );
-      expect(mintRevoke.status, equals(201), reason: mintRevoke.bodyText);
+      expect(
+        mintRevoke.status,
+        anyOf(equals(200), equals(201)),
+        reason: mintRevoke.bodyText,
+      );
       final revokeId =
           '${(jsonDecode(mintRevoke.bodyText) as Map<String, dynamic>)['share_id']}';
+      expect(revokeId, equals(slotRevoke.shareId));
+
+      final delWrongTok = await wire.send(
+        method: 'DELETE',
+        path: '/_s3nomi/shares/$revokeId',
+        signSigV4: false,
+        headers: <String, String>{
+          'x-s3nomi-share-revoke-token': slotWrongTok.revokeTokenB64,
+        },
+      );
+      expect(delWrongTok.status, anyOf(equals(403), equals(404)));
+
+      // Wrong-token DELETE must leave the share active.
+      final headStillAlive = await wire.send(
+        method: 'HEAD',
+        path: '/_s3nomi/shares/$revokeId',
+        signSigV4: false,
+      );
+      expect(headStillAlive.status, equals(200));
 
       final delShare = await wire.send(
         method: 'DELETE',
         path: '/_s3nomi/shares/$revokeId',
+        signSigV4: false,
+        headers: <String, String>{
+          'x-s3nomi-share-revoke-token': slotRevoke.revokeTokenB64,
+        },
       );
       expect(delShare.status, equals(204));
 
@@ -1419,95 +1602,249 @@ void runSharedS3nomiWireContractSuite(
       );
       _expectShareExpiredOrRevoked(getRevoked);
 
-      // 3. Auto-cascade revocation when underlying S3 object is deleted.
-      final mintCascade = await wire.send(
+      // 6. Anti-rebasing: swapping a real S3S\x01 capsule onto a different share_id fails AEAD AAD.
+      final ownerSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: target.endpoint,
+          tenant: target.tenant,
+          bucket: workBucket,
+          accessKey: target.accessKey,
+          secretKey: target.secretKey,
+          passphrase: 'WireSharesPass!2026',
+        ),
+      );
+      addTearDown(ownerSession.dispose);
+      expect((await ownerSession.verifyAndConnect()).isConnected, isTrue);
+
+      var boundMeta = await ownerSession.uploadObjectWithOptions(
+        key: 'shared/aad_rebind_check.bin',
+        rawBytes: _deterministicPlaintext(256, seed: 109),
+        isSync: true,
+        standalone: true,
+        bucket: workBucket,
+      );
+      if (!boundMeta.dataMap.startsWith('autonomi://')) {
+        await target.triggerImmediateBatchFlush?.call();
+        for (
+          var i = 0;
+          i < 40 && !boundMeta.dataMap.startsWith('autonomi://');
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          final updates = await ownerSession.fetchPendingDatamaps(
+            bucket: workBucket,
+          );
+          ownerSession.applyDatamapUpdates(
+            updates: updates,
+            bucket: workBucket,
+          );
+          final refreshed = ownerSession.getObjectMetadata(
+            key: 'shared/aad_rebind_check.bin',
+            bucket: workBucket,
+          );
+          if (refreshed != null) {
+            boundMeta = refreshed;
+          }
+        }
+      }
+      expect(boundMeta.dataMap, startsWith('autonomi://'));
+
+      final createdReal = await ownerSession.createObjectShareLink(
+        key: 'shared/aad_rebind_check.bin',
+        bucket: workBucket,
+        includeFilename: true,
+        ttlSecs: BigInt.from(3600),
+        maxOpens: BigInt.from(2),
+        allowRawCiphertext: false,
+        shareOrigin: target.endpoint,
+      );
+      final realHashIdx = createdReal.shareUrl.indexOf('#');
+      expect(realHashIdx, greaterThan(0));
+      final realFragment = createdReal.shareUrl.substring(realHashIdx + 1);
+
+      final fetchedReal = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/shares/${createdReal.shareId}',
+        signSigV4: false,
+      );
+      final realCapsuleBytes = _extractPublicShareCapsuleBytes(fetchedReal);
+
+      final mintRebased = await wire.send(
         method: 'POST',
         path: '/_s3nomi/shares',
         body: utf8.encode(
           jsonEncode(<String, Object?>{
-            'bucket': workBucket,
-            'key': 'shared/public_doc.bin',
-            'capsule_b64': capsuleB64,
+            'capsule_id_token_b64': slotRebase.idTokenB64,
+            'revoke_verifier_b64': slotRebase.revokeVerifierB64,
+            'capsule_b64': base64UrlEncode(realCapsuleBytes).replaceAll('=', ''),
+            'ttl_secs': 600,
           }),
         ),
         headers: const <String, String>{'content-type': 'application/json'},
       );
-      expect(mintCascade.status, equals(201), reason: mintCascade.bodyText);
-      final cascadeId =
-          '${(jsonDecode(mintCascade.bodyText) as Map<String, dynamic>)['share_id']}';
-
-      final delObj = await wire.send(
-        method: 'DELETE',
-        path: '/$workBucket/shared/public_doc.bin',
+      expect(
+        mintRebased.status,
+        anyOf(equals(200), equals(201)),
+        reason: mintRebased.bodyText,
       );
-      expect(delObj.status, equals(204));
 
-      final getCascade = await wire.send(
+      final receiver = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(receiver.dispose);
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(
+          shareUrl: '${target.endpoint}/s/${slotRebase.shareId}#$realFragment',
+        ),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.shareCapsuleInvalid,
+          ),
+        ),
+      );
+
+      // 7. End-to-end client-side overwrite cascade and delete cascade revocation.
+      final listedBeforeOverwrite = await ownerSession.listObjectShareLinks(
+        key: 'shared/aad_rebind_check.bin',
+        bucket: workBucket,
+      );
+      expect(
+        listedBeforeOverwrite.map((e) => e.shareId),
+        contains(createdReal.shareId),
+      );
+
+      var overwrittenMeta = await ownerSession.uploadObjectWithOptions(
+        key: 'shared/aad_rebind_check.bin',
+        rawBytes: _deterministicPlaintext(256, seed: 127),
+        isSync: true,
+        standalone: true,
+        bucket: workBucket,
+      );
+      if (!overwrittenMeta.dataMap.startsWith('autonomi://')) {
+        await target.triggerImmediateBatchFlush?.call();
+        for (
+          var i = 0;
+          i < 40 && !overwrittenMeta.dataMap.startsWith('autonomi://');
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          final updates = await ownerSession.fetchPendingDatamaps(
+            bucket: workBucket,
+          );
+          ownerSession.applyDatamapUpdates(
+            updates: updates,
+            bucket: workBucket,
+          );
+          final refreshed = ownerSession.getObjectMetadata(
+            key: 'shared/aad_rebind_check.bin',
+            bucket: workBucket,
+          );
+          if (refreshed != null) {
+            overwrittenMeta = refreshed;
+          }
+        }
+      }
+      expect(overwrittenMeta.dataMap, startsWith('autonomi://'));
+
+      final getAfterOverwrite = await wire.send(
         method: 'GET',
-        path: '/_s3nomi/shares/$cascadeId',
+        path: '/_s3nomi/shares/${createdReal.shareId}',
         signSigV4: false,
       );
-      _expectShareExpiredOrRevoked(getCascade);
+      _expectShareExpiredOrRevoked(getAfterOverwrite);
+      final listedAfterOverwrite = await ownerSession.listObjectShareLinks(
+        key: 'shared/aad_rebind_check.bin',
+        bucket: workBucket,
+      );
+      expect(
+        listedAfterOverwrite.map((e) => e.shareId),
+        isNot(contains(createdReal.shareId)),
+      );
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(shareUrl: createdReal.shareUrl),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.shareLinkExpiredOrRevoked,
+          ),
+        ),
+      );
 
-      // 4. Deterministic client-derived share_id via `capsule_id_token_b64` + HTTP 451 handling (35.2).
+      final createdForDelete = await ownerSession.createObjectShareLink(
+        key: 'shared/aad_rebind_check.bin',
+        bucket: workBucket,
+        includeFilename: false,
+        ttlSecs: BigInt.from(3600),
+        maxOpens: BigInt.from(2),
+        allowRawCiphertext: false,
+        shareOrigin: target.endpoint,
+      );
+      final listedBeforeDelete = await ownerSession.listObjectShareLinks(
+        key: 'shared/aad_rebind_check.bin',
+        bucket: workBucket,
+      );
+      expect(
+        listedBeforeDelete.map((e) => e.shareId),
+        contains(createdForDelete.shareId),
+      );
+
+      await ownerSession.deleteRemoteObjects(
+        keys: const <String>['shared/aad_rebind_check.bin'],
+        bucket: workBucket,
+      );
+
+      final getAfterDelete = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/shares/${createdForDelete.shareId}',
+        signSigV4: false,
+      );
+      _expectShareExpiredOrRevoked(getAfterDelete);
+      final listedAfterDelete = await ownerSession.listObjectShareLinks(
+        key: 'shared/aad_rebind_check.bin',
+        bucket: workBucket,
+      );
+      expect(
+        listedAfterDelete.map((e) => e.shareId),
+        isNot(contains(createdForDelete.shareId)),
+      );
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(
+          shareUrl: createdForDelete.shareUrl,
+        ),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.shareLinkExpiredOrRevoked,
+          ),
+        ),
+      );
+
+      // 8. Legal takedown returns HTTP 451 ShareLinkDisabledLegal (mock control hook).
       if (!target.isLiveDaemon) {
-        final token = Uint8List.fromList(List<int>.generate(24, (i) => i + 17));
-        final tokenB64 = base64UrlEncode(token).replaceAll('=', '');
-        final expectedShareId = S3MockEngine.deriveShareIdFromToken(token);
-        expect(expectedShareId, startsWith('sh_'));
-        expect(expectedShareId.length, equals(35));
-
-        await _putStandaloneOrAwaitCommit(
-          wire: wire,
-          target: target,
-          bucket: workBucket,
-          key: 'shared/attested_doc.bin',
-          body: sealed,
-        );
-
-        final mintAttested = await wire.send(
+        final mintLegal = await wire.send(
           method: 'POST',
           path: '/_s3nomi/shares',
           body: utf8.encode(
             jsonEncode(<String, Object?>{
-              'bucket': workBucket,
-              'key': 'shared/attested_doc.bin',
+              'capsule_id_token_b64': slotLegal.idTokenB64,
+              'revoke_verifier_b64': slotLegal.revokeVerifierB64,
               'capsule_b64': capsuleB64,
-              'capsule_id_token_b64': tokenB64,
               'ttl_secs': 3600,
             }),
           ),
           headers: const <String, String>{'content-type': 'application/json'},
         );
-        expect(mintAttested.status, equals(201), reason: mintAttested.bodyText);
-        final mintedId =
-            '${(jsonDecode(mintAttested.bodyText) as Map<String, dynamic>)['share_id']}';
-        expect(mintedId, equals(expectedShareId));
+        expect(mintLegal.status, equals(201), reason: mintLegal.bodyText);
 
-        // Duplicate `capsule_id_token_b64` fails with 409 ShareAlreadyExists.
-        final dupMint = await wire.send(
-          method: 'POST',
-          path: '/_s3nomi/shares',
-          body: utf8.encode(
-            jsonEncode(<String, Object?>{
-              'bucket': workBucket,
-              'key': 'shared/attested_doc.bin',
-              'capsule_b64': capsuleB64,
-              'capsule_id_token_b64': tokenB64,
-            }),
-          ),
-          headers: const <String, String>{'content-type': 'application/json'},
-        );
-        expect(dupMint.status, equals(409));
-
-        // Legal takedown returns HTTP 451 ShareLinkDisabledLegal.
         final disableReq = await wire.send(
           method: 'POST',
           path: '/__test_control/disable_share_legal',
           signSigV4: false,
           body: utf8.encode(
             jsonEncode(<String, Object?>{
-              'shareId': expectedShareId,
+              'shareId': slotLegal.shareId,
               'disabled': true,
             }),
           ),
@@ -1517,7 +1854,7 @@ void runSharedS3nomiWireContractSuite(
 
         final getLegal = await wire.send(
           method: 'GET',
-          path: '/_s3nomi/shares/$expectedShareId',
+          path: '/_s3nomi/shares/${slotLegal.shareId}',
           signSigV4: false,
         );
         expect(getLegal.status, equals(451));

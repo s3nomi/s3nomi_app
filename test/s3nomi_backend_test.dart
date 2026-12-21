@@ -1871,6 +1871,217 @@ void main() {
       );
     });
 
+    test('Live object-blind capability share lifecycle: mint, status probe, open download, revoke, overwrite cascade, and delete cascade', () async {
+      final bucketName =
+          'live-blind-share-${DateTime.now().millisecondsSinceEpoch}';
+      const pass = 'LiveBlindSharePass!2026';
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: bucketName,
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: pass,
+        ),
+      );
+      addTearDown(session.dispose);
+      expect((await session.verifyAndConnect()).isConnected, isTrue);
+
+      final customSeeds = _discoverLiveDevnetQuicSeeds(fixture.runDir.path);
+      if (customSeeds.isNotEmpty) {
+        session.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      }
+
+      Future<ObjectMetadata> putAndAwaitStandaloneCommit(
+        String key,
+        List<int> body,
+      ) async {
+        var meta = await session.uploadObjectWithOptions(
+          key: key,
+          rawBytes: body,
+          isSync: true,
+          standalone: true,
+          bucket: bucketName,
+        );
+        if (!meta.dataMap.startsWith('autonomi://')) {
+          await fixture.triggerImmediateBatchFlush();
+          for (
+            var i = 0;
+            i < 40 && !meta.dataMap.startsWith('autonomi://');
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(seconds: 1));
+            final updates = await session.fetchPendingDatamaps(
+              bucket: bucketName,
+            );
+            session.applyDatamapUpdates(updates: updates, bucket: bucketName);
+            final refreshed = session.getObjectMetadata(
+              key: key,
+              bucket: bucketName,
+            );
+            if (refreshed != null) {
+              meta = refreshed;
+            }
+          }
+        }
+        expect(meta.dataMap, startsWith('autonomi://'));
+        return meta;
+      }
+
+      final v1Plain = utf8.encode(
+        'Object-blind capability share v1 payload for live daemon verification.' *
+            16,
+      );
+      const targetKey = 'shared/blind_lifecycle.txt';
+      await putAndAwaitStandaloneCommit(targetKey, v1Plain);
+
+      final created = await session.createObjectShareLink(
+        key: targetKey,
+        bucket: bucketName,
+        includeFilename: true,
+        ttlSecs: BigInt.from(3600),
+        maxOpens: BigInt.from(3),
+        allowRawCiphertext: false,
+      );
+      expect(created.shareId, startsWith('sh_'));
+
+      // Status probe discovers active share via deterministic capability slot.
+      final listedBefore = await session.listObjectShareLinks(
+        key: targetKey,
+        bucket: bucketName,
+      );
+      expect(listedBefore.map((e) => e.shareId), contains(created.shareId));
+
+      final tempDl = Directory.systemTemp.createTempSync(
+        's3nomi_live_blind_share_',
+      );
+      addTearDown(() {
+        if (tempDl.existsSync()) tempDl.deleteSync(recursive: true);
+      });
+      final receiver = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(receiver.dispose);
+      receiver.setDownloadsDirOverride(path: tempDl.path);
+      if (customSeeds.isNotEmpty) {
+        receiver.setCustomOobBootstrapSeeds(seeds: customSeeds);
+      }
+
+      final opened = await receiver.openSharedLinkCapsule(
+        shareUrl: created.shareUrl,
+      );
+      addTearDown(() {
+        if (!opened.isDisposed) opened.close();
+      });
+      final dlRes = await receiver.downloadOpenedShareToDownloadsDir(
+        opened: opened,
+      );
+      expect(File(dlRes.savedPath).readAsBytesSync(), equals(v1Plain));
+
+      // Explicit capability revocation removes the link from /status and GET.
+      await session.revokeObjectShareLink(
+        shareId: created.shareId,
+        bucket: bucketName,
+      );
+      final listedAfterRevoke = await session.listObjectShareLinks(
+        key: targetKey,
+        bucket: bucketName,
+      );
+      expect(
+        listedAfterRevoke.map((e) => e.shareId),
+        isNot(contains(created.shareId)),
+      );
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(shareUrl: created.shareUrl),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.shareLinkExpiredOrRevoked,
+          ),
+        ),
+      );
+
+      // Overwrite cascade revokes superseded share link minted against v1.
+      final overwriteShare = await session.createObjectShareLink(
+        key: targetKey,
+        bucket: bucketName,
+        includeFilename: false,
+        ttlSecs: BigInt.from(3600),
+        maxOpens: BigInt.from(2),
+        allowRawCiphertext: false,
+      );
+      final listedBeforeOverwrite = await session.listObjectShareLinks(
+        key: targetKey,
+        bucket: bucketName,
+      );
+      expect(
+        listedBeforeOverwrite.map((e) => e.shareId),
+        contains(overwriteShare.shareId),
+      );
+      final v2Plain = utf8.encode(
+        'Object-blind capability share v2 overwrite payload.' * 16,
+      );
+      await putAndAwaitStandaloneCommit(targetKey, v2Plain);
+      final listedAfterOverwrite = await session.listObjectShareLinks(
+        key: targetKey,
+        bucket: bucketName,
+      );
+      expect(
+        listedAfterOverwrite.map((e) => e.shareId),
+        isNot(contains(overwriteShare.shareId)),
+      );
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(shareUrl: overwriteShare.shareUrl),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.shareLinkExpiredOrRevoked,
+          ),
+        ),
+      );
+
+      // Delete cascade revokes share link minted against v2.
+      final deleteShare = await session.createObjectShareLink(
+        key: targetKey,
+        bucket: bucketName,
+        includeFilename: false,
+        ttlSecs: BigInt.from(3600),
+        maxOpens: BigInt.from(2),
+        allowRawCiphertext: false,
+      );
+      final listedBeforeDelete = await session.listObjectShareLinks(
+        key: targetKey,
+        bucket: bucketName,
+      );
+      expect(
+        listedBeforeDelete.map((e) => e.shareId),
+        contains(deleteShare.shareId),
+      );
+      await session.deleteRemoteObjects(
+        keys: const <String>[targetKey],
+        bucket: bucketName,
+      );
+      final listedAfterDelete = await session.listObjectShareLinks(
+        key: targetKey,
+        bucket: bucketName,
+      );
+      expect(
+        listedAfterDelete.map((e) => e.shareId),
+        isNot(contains(deleteShare.shareId)),
+      );
+      await expectLater(
+        () => receiver.openSharedLinkCapsule(shareUrl: deleteShare.shareUrl),
+        throwsA(
+          isA<S3nomiError>().having(
+            (e) => e.code,
+            'code',
+            S3nomiErrorCode.shareLinkExpiredOrRevoked,
+          ),
+        ),
+      );
+    });
+
     test('Live 39.1 CLI <-> GUI differential round-trip: s3nomi-cli put --standalone + cp + share create <-> S3nomiSession download / downloadOpenedShareToPath + open-share', () async {
       final bucketName =
           'live-cli-gui-${DateTime.now().millisecondsSinceEpoch}';

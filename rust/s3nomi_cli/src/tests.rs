@@ -2,8 +2,13 @@ use crate::auth::{
     configure_global_transport, parse_s3_bucket_only, parse_s3_bucket_or_prefix, parse_s3_target,
     parse_ttl_secs, strip_single_trailing_newline,
 };
-use crate::cli::{GlobalArgs, ManifestCommands, ShareCommands, VersioningArg, VersioningCommands};
-use crate::release_cmds::audit_web_with_root;
+use crate::cli::{
+    AuditSurfaceArg, GlobalArgs, ManifestCommands, ShareCommands, VersioningArg,
+    VersioningCommands, DEFAULT_SHARE_ORIGIN, DEFAULT_WEB_ORIGIN,
+};
+use crate::release_cmds::{
+    audit_web_targets_with_root, audit_web_with_root, resolve_audit_targets,
+};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes};
@@ -1319,6 +1324,310 @@ fn test_dual_surface_audit_web_vault_and_share_isolation_and_fail_closed() {
         ),
         crate::cli::AuditSurfaceArg::Vault
     );
+}
+
+#[test]
+fn default_audit_web_resolves_both_vault_and_share_origins() {
+    assert_eq!(
+        resolve_audit_targets(None, AuditSurfaceArg::Auto),
+        vec![
+            (DEFAULT_WEB_ORIGIN.to_string(), AuditSurfaceArg::Vault),
+            (DEFAULT_SHARE_ORIGIN.to_string(), AuditSurfaceArg::Share),
+        ]
+    );
+    assert_eq!(
+        resolve_audit_targets(Some("   "), AuditSurfaceArg::Auto),
+        vec![
+            (DEFAULT_WEB_ORIGIN.to_string(), AuditSurfaceArg::Vault),
+            (DEFAULT_SHARE_ORIGIN.to_string(), AuditSurfaceArg::Share),
+        ]
+    );
+    assert_eq!(
+        resolve_audit_targets(None, AuditSurfaceArg::Vault),
+        vec![(DEFAULT_WEB_ORIGIN.to_string(), AuditSurfaceArg::Vault)]
+    );
+    assert_eq!(
+        resolve_audit_targets(None, AuditSurfaceArg::Share),
+        vec![(DEFAULT_SHARE_ORIGIN.to_string(), AuditSurfaceArg::Share)]
+    );
+    assert_eq!(
+        resolve_audit_targets(Some("https://s3nomi.link/"), AuditSurfaceArg::Auto),
+        vec![("https://s3nomi.link".to_string(), AuditSurfaceArg::Share)]
+    );
+    assert_eq!(
+        resolve_audit_targets(Some("https://app.s3nomi.net/"), AuditSurfaceArg::Auto),
+        vec![("https://app.s3nomi.net".to_string(), AuditSurfaceArg::Vault)]
+    );
+    assert_eq!(
+        resolve_audit_targets(Some("https://evil-s3nomi.link"), AuditSurfaceArg::Auto),
+        vec![("https://evil-s3nomi.link".to_string(), AuditSurfaceArg::Vault)]
+    );
+}
+
+#[test]
+fn dual_origin_audit_web_passes_both_and_fails_closed_when_either_origin_violates_contract() {
+    let tmp = TempDirGuard::new("dual_origin_batch_audit");
+    let index_bytes = b"<!doctype html><html><title>Vault</title></html>".to_vec();
+    let share_html = b"<!doctype html><html><title>Share</title></html>".to_vec();
+    let share_js = b"// share.js".to_vec();
+    let oob_wasm = b"\x00asm\x01\x00\x00\x00oob".to_vec();
+    let favicon_png = b"\x89PNG\r\n\x1a\nicon".to_vec();
+
+    let tagged = |bytes: &[u8], surface: WebAssetSurface| ReleaseAssetDigest {
+        size: bytes.len() as u64,
+        sha256: hex::encode(Sha256::digest(bytes)),
+        blake3: hex::encode(blake3::hash(bytes).as_bytes()),
+        surface: Some(surface),
+    };
+
+    let (root, ed_seed, ml_sk) = make_test_root_keys();
+    let now_u = (now_unix_millis().max(0) as u64) / 1_000;
+    let mut wa = BTreeMap::new();
+    wa.insert(
+        "index.html".to_string(),
+        tagged(&index_bytes, WebAssetSurface::Vault),
+    );
+    wa.insert(
+        "share.html".to_string(),
+        tagged(&share_html, WebAssetSurface::Share),
+    );
+    wa.insert(
+        "share.js".to_string(),
+        tagged(&share_js, WebAssetSurface::Share),
+    );
+    wa.insert(
+        "pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+        tagged(&oob_wasm, WebAssetSurface::Shared),
+    );
+    wa.insert(
+        "favicon.png".to_string(),
+        tagged(&favicon_png, WebAssetSurface::Shared),
+    );
+
+    let mut targets_map = BTreeMap::new();
+    targets_map.insert(
+        "linux-x86_64".to_string(),
+        ReleaseTargetEntry {
+            filename: "s3nomi.tar.gz".into(),
+            sha256: hex::encode(Sha256::digest(b"pkg")),
+            blake3: hex::encode(blake3::hash(b"pkg").as_bytes()),
+            size: 3,
+            inner_binary_rel_path: None,
+            inner_binary_blake3: None,
+        },
+    );
+    let unsigned = UnsignedReleaseManifestV1 {
+        schema: RELEASE_MANIFEST_SCHEMA_V1.to_string(),
+        version: "0.4.1".to_string(),
+        monotonic_seq: 15,
+        min_allowed_seq: 1,
+        issued_at_unix: now_u,
+        expires_at_unix: now_u + 86_400,
+        targets: targets_map,
+        web_assets: Some(wa.clone()),
+    };
+    let (_signed, raw_manifest, b3) =
+        sign_release_manifest_v1(unsigned, &ed_seed, &ml_sk).expect("sign");
+    let ptr_bytes = mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 15, b3)
+        .expect("witness");
+    let ptr = ant_protocol::pointer::Pointer::from_bytes(&ptr_bytes).expect("parse ptr");
+    let manifest_path = tmp.path().join("release-manifest.v1.json");
+    std::fs::write(&manifest_path, &raw_manifest).expect("write manifest");
+
+    let build_vault_store = |leak_share_html: bool, manifest_override: Option<Vec<u8>>| {
+        let mut s = MockStore::default();
+        let manifest_body = manifest_override.unwrap_or_else(|| {
+            serde_json::json!({
+                "schema": "s3nomi-web-assets-v1",
+                "assets": wa,
+            })
+            .to_string()
+            .into_bytes()
+        });
+        s.static_routes.insert(
+            "/web-assets-manifest.json".to_string(),
+            (200, "application/json".to_string(), manifest_body),
+        );
+        s.static_routes.insert(
+            "/index.html".to_string(),
+            (200, "text/html".to_string(), index_bytes.clone()),
+        );
+        s.static_routes.insert(
+            "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+            (200, "application/wasm".to_string(), oob_wasm.clone()),
+        );
+        s.static_routes.insert(
+            "/favicon.png".to_string(),
+            (200, "image/png".to_string(), favicon_png.clone()),
+        );
+        s.static_routes.insert(
+            "/s/sh_probe".to_string(),
+            (404, "text/plain".to_string(), b"Not Found".to_vec()),
+        );
+        s.static_routes.insert(
+            "/share.js".to_string(),
+            (404, "text/plain".to_string(), b"Not Found".to_vec()),
+        );
+        s.static_routes.insert(
+            "/share.html".to_string(),
+            if leak_share_html {
+                (200, "text/html".to_string(), share_html.clone())
+            } else {
+                (404, "text/plain".to_string(), b"Not Found".to_vec())
+            },
+        );
+        s
+    };
+
+    let build_share_store = |tamper_share_js: bool, leak_index_html: bool| {
+        let mut s = MockStore::default();
+        s.static_routes.insert(
+            "/share.html".to_string(),
+            (200, "text/html".to_string(), share_html.clone()),
+        );
+        let js_body = if tamper_share_js {
+            b"// share.js TAMPERED".to_vec()
+        } else {
+            share_js.clone()
+        };
+        s.static_routes.insert(
+            "/share.js".to_string(),
+            (200, "application/javascript".to_string(), js_body),
+        );
+        s.static_routes.insert(
+            "/pkg-oob/s3nomi_oob_wasm_bg.wasm".to_string(),
+            (200, "application/wasm".to_string(), oob_wasm.clone()),
+        );
+        s.static_routes.insert(
+            "/favicon.png".to_string(),
+            (200, "image/png".to_string(), favicon_png.clone()),
+        );
+        s.static_routes.insert(
+            "/index.html".to_string(),
+            if leak_index_html {
+                (200, "text/html".to_string(), index_bytes.clone())
+            } else {
+                (404, "text/plain".to_string(), b"Not Found".to_vec())
+            },
+        );
+        s.static_routes.insert(
+            "/web-assets-manifest.json".to_string(),
+            (404, "text/plain".to_string(), b"Not Found".to_vec()),
+        );
+        s
+    };
+
+    let vault_ok_srv = MockServer::start(build_vault_store(false, None));
+    let share_ok_srv = MockServer::start(build_share_store(false, false));
+    let targets_ok = vec![
+        (vault_ok_srv.url(), AuditSurfaceArg::Vault),
+        (share_ok_srv.url(), AuditSurfaceArg::Share),
+    ];
+
+    // 1. Both origins pass with verified P2P witness checked once.
+    let batch_ok = audit_web_targets_with_root(
+        &targets_ok,
+        &manifest_path.display().to_string(),
+        &root,
+        0,
+        now_u,
+        false,
+        true,
+        false,
+        |_| UpdateWitnessFetchResult::Pointer(ptr),
+    )
+    .expect("dual-origin batch pass");
+    assert!(batch_ok.passed, "expected dual pass: {:?}", batch_ok.origins);
+    assert_eq!(batch_ok.witness_disposition, "verified_p2p");
+    assert_eq!(batch_ok.origins.len(), 2);
+    assert_eq!(batch_ok.origins[0].surface, "vault");
+    assert_eq!(batch_ok.origins[1].surface, "share");
+    assert_eq!(batch_ok.verified_asset_count, 7);
+    let batch_json = serde_json::to_value(&batch_ok).expect("serialize batch json");
+    assert_eq!(batch_json["passed"], true);
+    assert_eq!(batch_json["origins"].as_array().expect("origins array").len(), 2);
+
+    // 2. Vault passes, Share has tampered /share.js and leaked /index.html -> overall fail closed.
+    let share_bad_srv = MockServer::start(build_share_store(true, true));
+    let targets_share_bad = vec![
+        (vault_ok_srv.url(), AuditSurfaceArg::Vault),
+        (share_bad_srv.url(), AuditSurfaceArg::Share),
+    ];
+    let batch_share_bad = audit_web_targets_with_root(
+        &targets_share_bad,
+        &manifest_path.display().to_string(),
+        &root,
+        0,
+        now_u,
+        false,
+        false,
+        true,
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("dual-origin batch share fail returns report");
+    assert!(!batch_share_bad.passed);
+    assert!(batch_share_bad.origins[0].passed);
+    assert!(!batch_share_bad.origins[1].passed);
+    assert!(batch_share_bad.origins[1]
+        .diffs
+        .iter()
+        .any(|d| d.path == "share.js" && d.reason.contains("served bytes mismatch")));
+    assert!(batch_share_bad.origins[1]
+        .diffs
+        .iter()
+        .any(|d| d.path == "/index.html" && d.reason.contains("HTTP 404")));
+
+    // 3. Vault leaks /share.html (HTTP 200), Share passes -> overall fail closed.
+    let vault_bad_srv = MockServer::start(build_vault_store(true, None));
+    let targets_vault_bad = vec![
+        (vault_bad_srv.url(), AuditSurfaceArg::Vault),
+        (share_ok_srv.url(), AuditSurfaceArg::Share),
+    ];
+    let batch_vault_bad = audit_web_targets_with_root(
+        &targets_vault_bad,
+        &manifest_path.display().to_string(),
+        &root,
+        0,
+        now_u,
+        false,
+        false,
+        true,
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("dual-origin batch vault fail returns report");
+    assert!(!batch_vault_bad.passed);
+    assert!(!batch_vault_bad.origins[0].passed);
+    assert!(batch_vault_bad.origins[0]
+        .diffs
+        .iter()
+        .any(|d| d.path == "/share.html" && d.reason.contains("HTTP 404")));
+    assert!(batch_vault_bad.origins[1].passed);
+
+    // 4. Vault returns malformed web-assets-manifest.json, Share still audited and overall fails closed.
+    let vault_err_srv = MockServer::start(build_vault_store(false, Some(b"{not-json".to_vec())));
+    let targets_vault_err = vec![
+        (vault_err_srv.url(), AuditSurfaceArg::Vault),
+        (share_ok_srv.url(), AuditSurfaceArg::Share),
+    ];
+    let batch_vault_err = audit_web_targets_with_root(
+        &targets_vault_err,
+        &manifest_path.display().to_string(),
+        &root,
+        0,
+        now_u,
+        false,
+        false,
+        true,
+        |_| UpdateWitnessFetchResult::UnverifiedNoUdp,
+    )
+    .expect("dual-origin batch vault error returns report");
+    assert!(!batch_vault_err.passed);
+    assert!(!batch_vault_err.origins[0].passed);
+    assert!(batch_vault_err.origins[0]
+        .diffs
+        .iter()
+        .any(|d| d.path == "/" && d.reason.contains("Malformed live web-assets-manifest.json")));
+    assert!(batch_vault_err.origins[1].passed);
 }
 
 #[test]

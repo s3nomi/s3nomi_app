@@ -256,14 +256,14 @@ pub enum Commands {
         overwrite: bool,
     },
 
-    /// Audit live web assets (app.s3nomi.net or s3nomi.link) against 2-of-2 signed release manifest and Autonomi P2P witness
+    /// Audit live web assets (app.s3nomi.net and s3nomi.link) against 2-of-2 signed release manifest and Autonomi P2P witness
     AuditWeb {
-        /// Web origin to audit (default: https://app.s3nomi.net)
+        /// Web origin to audit (when omitted with --surface auto, audits both https://app.s3nomi.net and https://s3nomi.link)
         web_origin: Option<String>,
         /// Signed release-manifest.v1.json URL or local file path (default: https://releases.s3nomi.net/latest.json)
         #[arg(long = "manifest", alias = "manifest-url", value_name = "URL_OR_PATH")]
         manifest: Option<String>,
-        /// Origin surface mode (auto: share for s3nomi.link / *.s3nomi.link, vault otherwise)
+        /// Origin surface mode (auto: both default origins when omitted, share for s3nomi.link / *.s3nomi.link, vault otherwise)
         #[arg(long, value_enum, default_value_t = AuditSurfaceArg::Auto, value_name = "SURFACE")]
         surface: AuditSurfaceArg,
         /// Fail if the Autonomi P2P ML-DSA-65 Pointer witness cannot be reached over QUIC UDP

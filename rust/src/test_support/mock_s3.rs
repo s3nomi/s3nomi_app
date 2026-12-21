@@ -1095,7 +1095,7 @@ impl MockS3Store {
                 }
             }
 
-            // All other `/_s3nomi/shares` operations (create / legacy list) require SigV4 authorization.
+            // All other `/_s3nomi/shares` operations (object-blind create) require SigV4 authorization.
             if req
                 .header("authorization")
                 .map(str::trim)
@@ -1114,49 +1114,76 @@ impl MockS3Store {
                     return MockHttpResponse::status(400)
                         .with_json(r#"{"error":"Invalid JSON body"}"#);
                 };
-                let bucket = json_val
-                    .get("bucket")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let key = json_val
-                    .get("key")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim_start_matches('/')
-                    .to_string();
-                let capsule_b64 = json_val
-                    .get("capsule_b64")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let ttl_secs = json_val.get("ttl_secs").and_then(|v| v.as_u64());
-                let max_opens = json_val.get("max_opens").and_then(|v| v.as_u64());
-                if ttl_secs == Some(0) || max_opens == Some(0) {
+                let Some(obj) = json_val.as_object() else {
                     return MockHttpResponse::status(400)
-                        .with_json(r#"{"error":"ttl_secs and max_opens must be > 0"}"#);
-                }
-
-                let revoke_verifier_blake3 = if let Some(rv_b64) =
-                    json_val.get("revoke_verifier_b64").and_then(|v| v.as_str())
-                {
-                    let Ok(dec) = crate::share_links::decode_base64url_nopad_bounded(rv_b64, 32)
-                    else {
-                        return MockHttpResponse::status(400)
-                            .with_json(r#"{"error":"Malformed revoke_verifier_b64"}"#);
-                    };
-                    if dec.len() != 32 {
-                        return MockHttpResponse::status(400).with_json(
-                            r#"{"error":"revoke_verifier_b64 must decode to 32 bytes"}"#,
-                        );
-                    }
-                    let mut arr = [0u8; 32];
-                    arr.copy_from_slice(&dec);
-                    Some(arr)
-                } else {
-                    None
+                        .with_json(r#"{"error":"JSON body must be an object"}"#);
                 };
 
+                // Enforce strict tenant-blind / object-blind schema (`#[serde(deny_unknown_fields)]`):
+                // reject legacy `bucket`, `key`, `revoke_token`, `revoke_token_b64`, or any unknown key.
+                const ALLOWED_FIELDS: &[&str] = &[
+                    "capsule_id_token_b64",
+                    "revoke_verifier_b64",
+                    "capsule_b64",
+                    "ttl_secs",
+                    "max_opens",
+                ];
+                for field in obj.keys() {
+                    if !ALLOWED_FIELDS.contains(&field.as_str()) {
+                        return MockHttpResponse::status(400).with_json(
+                            serde_json::json!({
+                                "error": format!("Unknown or forbidden field in object-blind POST /_s3nomi/shares: {field}")
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
+
+                let Some(tok_b64) = obj.get("capsule_id_token_b64").and_then(|v| v.as_str()) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Missing or invalid capsule_id_token_b64"}"#);
+                };
+                let Ok(decoded_tok) = crate::share_links::decode_base64url_nopad_bounded(
+                    tok_b64,
+                    crate::share_links::SHARE_ID_TOKEN_LEN,
+                ) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Malformed capsule_id_token_b64"}"#);
+                };
+                if decoded_tok.len() != crate::share_links::SHARE_ID_TOKEN_LEN {
+                    return MockHttpResponse::status(400).with_json(
+                        r#"{"error":"capsule_id_token_b64 must decode to 24 bytes"}"#,
+                    );
+                }
+                let mut tok_arr = [0u8; crate::share_links::SHARE_ID_TOKEN_LEN];
+                tok_arr.copy_from_slice(&decoded_tok);
+                let Ok(share_id) = crate::share_links::derive_share_id_from_token(&tok_arr) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Invalid all-zero capsule_id_token_b64"}"#);
+                };
+
+                let Some(rv_b64) = obj.get("revoke_verifier_b64").and_then(|v| v.as_str()) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Missing or invalid revoke_verifier_b64"}"#);
+                };
+                let Ok(decoded_rv) = crate::share_links::decode_base64url_nopad_bounded(rv_b64, 32)
+                else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Malformed revoke_verifier_b64"}"#);
+                };
+                if decoded_rv.len() != 32 || decoded_rv.iter().all(|&b| b == 0) {
+                    return MockHttpResponse::status(400).with_json(
+                        r#"{"error":"revoke_verifier_b64 must decode to 32 non-zero bytes"}"#,
+                    );
+                }
+                let mut rv_arr = [0u8; 32];
+                rv_arr.copy_from_slice(&decoded_rv);
+                let revoke_verifier_blake3 = Some(rv_arr);
+
+                let Some(capsule_b64) = obj.get("capsule_b64").and_then(|v| v.as_str()) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Missing or invalid capsule_b64"}"#);
+                };
                 let Ok(decoded_capsule) = crate::share_links::decode_base64url_nopad_bounded(
                     capsule_b64,
                     crate::share_links::SHARE_CAPSULE_MAX_WIRE_BYTES,
@@ -1171,67 +1198,41 @@ impl MockS3Store {
                         .with_json(r#"{"error":"Invalid S3S\\x01 share capsule envelope"}"#);
                 }
 
-                // Legacy non-blind object checks run only when caller sent bucket/key.
-                if !bucket.is_empty() || !key.is_empty() {
-                    let Some(obj) = self.get_object(&bucket, &key) else {
-                        return MockHttpResponse::s3_error(
-                            404,
-                            "NoSuchKey",
-                            "The specified key does not exist",
-                        );
-                    };
-                    if !crate::s3_utils::is_committed_datamap(&obj.datamap) {
-                        return MockHttpResponse::status(409).with_json(
-                            r#"{"code":"OutOfBandNotCommitted","message":"Object is still spooled and not yet committed to Autonomi"}"#,
-                        );
-                    }
-                    if !obj.standalone || obj.batch_offset != 0 {
-                        return MockHttpResponse::status(409).with_json(
-                            r#"{"code":"ShareRequiresStandaloneCommit","message":"Object was not committed with standalone link-sharing opt-in"}"#,
-                        );
-                    }
+                let Some(ttl_secs) = obj.get("ttl_secs").and_then(|v| v.as_u64()) else {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"Missing or invalid ttl_secs"}"#);
+                };
+                if ttl_secs == 0 || ttl_secs > crate::s3_client::SHARE_MAX_TTL_SECS {
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"ttl_secs must be within 1..=31536000"}"#);
                 }
 
-                let share_id = if let Some(raw_tok) = json_val.get("capsule_id_token_b64") {
-                    let Some(tok_b64) = raw_tok.as_str() else {
-                        return MockHttpResponse::status(400)
-                            .with_json(r#"{"error":"capsule_id_token_b64 must be a string"}"#);
-                    };
-                    let Ok(decoded_tok) = crate::share_links::decode_base64url_nopad_bounded(
-                        tok_b64,
-                        crate::share_links::SHARE_ID_TOKEN_LEN,
-                    ) else {
-                        return MockHttpResponse::status(400)
-                            .with_json(r#"{"error":"Malformed capsule_id_token_b64"}"#);
-                    };
-                    if decoded_tok.len() != crate::share_links::SHARE_ID_TOKEN_LEN {
-                        return MockHttpResponse::status(400).with_json(
-                            r#"{"error":"capsule_id_token_b64 must decode to 24 bytes"}"#,
-                        );
+                let max_opens = match obj.get("max_opens") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => {
+                        let Some(m) = v.as_u64() else {
+                            return MockHttpResponse::status(400)
+                                .with_json(r#"{"error":"max_opens must be a positive integer"}"#);
+                        };
+                        if m == 0 {
+                            return MockHttpResponse::status(400)
+                                .with_json(r#"{"error":"max_opens must be > 0"}"#);
+                        }
+                        Some(m)
                     }
-                    let mut tok_arr = [0u8; crate::share_links::SHARE_ID_TOKEN_LEN];
-                    tok_arr.copy_from_slice(&decoded_tok);
-                    let Ok(derived_id) = crate::share_links::derive_share_id_from_token(&tok_arr)
-                    else {
-                        return MockHttpResponse::status(400)
-                            .with_json(r#"{"error":"Invalid all-zero capsule_id_token_b64"}"#);
-                    };
-                    if self.shares.contains_key(&derived_id) {
-                        return MockHttpResponse::status(409).with_json(
-                            r#"{"code":"ShareAlreadyExists","message":"Share ID collision"}"#,
-                        );
-                    }
-                    derived_id
-                } else {
-                    let id = format!("sh_mock_{}", self.next_share_seq);
-                    self.next_share_seq += 1;
-                    id
                 };
-                let expires_at_ms = ttl_secs.map(|s| now_ms.saturating_add(s.saturating_mul(1000)));
+
+                if self.shares.contains_key(&share_id) {
+                    return MockHttpResponse::status(409).with_json(
+                        r#"{"code":"ShareAlreadyExists","message":"Share ID collision"}"#,
+                    );
+                }
+
+                let expires_at_ms = Some(now_ms.saturating_add(ttl_secs.saturating_mul(1000)));
                 let rec = StoredMockShare {
                     share_id: share_id.clone(),
-                    bucket: bucket.clone(),
-                    key: key.clone(),
+                    bucket: String::new(),
+                    key: String::new(),
                     revoke_verifier_blake3,
                     sealed_bytes: decoded_capsule.to_vec(),
                     created_at_ms: now_ms,
@@ -1252,44 +1253,7 @@ impl MockS3Store {
                 return MockHttpResponse::status(201).with_json(resp_json.to_string());
             }
 
-            if req.method == "GET" && sub_id.is_none() {
-                let filter_bucket = req
-                    .query_param("bucket")
-                    .map(percent_decode)
-                    .unwrap_or_default();
-                let filter_key = req
-                    .query_param("key")
-                    .map(percent_decode)
-                    .filter(|s| !s.is_empty());
-                let items: Vec<serde_json::Value> = self
-                    .shares
-                    .values()
-                    .filter(|s| {
-                        let expired = s.expires_at_ms.is_some_and(|exp| now_ms >= exp);
-                        let exhausted = s.max_opens.is_some_and(|max| s.open_count >= max);
-                        !expired
-                            && !exhausted
-                            && (filter_bucket.is_empty() || s.bucket == filter_bucket)
-                            && filter_key.as_ref().is_none_or(|fk| &s.key == fk)
-                    })
-                    .map(|s| {
-                        serde_json::json!({
-                            "share_id": s.share_id,
-                            "bucket": s.bucket,
-                            "key": s.key,
-                            "created_at_ms": s.created_at_ms,
-                            "expires_at_ms": s.expires_at_ms,
-                            "max_opens": s.max_opens,
-                            "open_count": s.open_count,
-                            "admin_disabled": s.admin_disabled,
-                        })
-                    })
-                    .collect();
-                let resp = MockHttpResponse::status(200)
-                    .with_json(serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()));
-                return self.apply_pending_notices_header(resp);
-            }
-
+            // Legacy `GET /_s3nomi/shares` collection listing is strictly disabled (405).
             return MockHttpResponse::status(405);
         }
 
@@ -1993,8 +1957,6 @@ impl MockS3Store {
                 resp
             }
             "DELETE" => {
-                self.shares
-                    .retain(|_, s| !(s.bucket == bucket && s.key == key));
                 self.objects.remove(&(bucket, key));
                 MockHttpResponse::status(204)
             }

@@ -156,8 +156,9 @@ final class WebOobPreparedDownload {
 
   /// Resolves the Out-of-Band read plan for `(bucket, key)`. Returns:
   /// - A ready-to-pump [WebOobPreparedDownload] when committed and WebRTC Direct succeeds;
-  /// - `null` when `"spooled"` or when `OutOfBandUdpBlocked` triggers an authorized HTTP `Range`
-  ///   gateway fallback (`gateway_spooled_fallbacks` / `gateway_udp_blocked_fallbacks` recorded).
+  /// - `null` when `"spooled"` or when `OutOfBandUdpBlocked` or `OutOfBandP2pFailed` triggers an
+  ///   authorized HTTP `Range` gateway fallback (`gateway_spooled_fallbacks` /
+  ///   `gateway_udp_blocked_fallbacks` recorded).
   static Future<WebOobPreparedDownload?> tryOpen({
     required S3NomiSession session,
     required String key,

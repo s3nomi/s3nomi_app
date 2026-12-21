@@ -1055,6 +1055,32 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
         res.end(body);
         return;
       }
+      const openCount = mockEntry.openCount ?? 0;
+      const maxOpens = mockEntry.maxOpens;
+      if (
+        mockEntry.status === 200 &&
+        maxOpens !== undefined &&
+        openCount >= maxOpens
+      ) {
+        res.writeHead(
+          410,
+          applyBaseHeaders({
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'private, no-store',
+          }),
+        );
+        res.end(
+          JSON.stringify({
+            code: 'ShareLinkExpiredOrRevoked',
+            message: 'Share link reached max_opens',
+          }),
+        );
+        return;
+      }
+      const remainingOpens =
+        maxOpens !== undefined
+          ? Math.max(0, maxOpens - openCount)
+          : (mockEntry.remainingOpens ?? 1);
       const bodyBuf = Buffer.isBuffer(mockEntry.body)
         ? mockEntry.body
         : Buffer.from(String(mockEntry.body), 'utf8');
@@ -1062,7 +1088,7 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
         'Content-Type': mockEntry.contentType || 'application/octet-stream',
         'Content-Length': String(bodyBuf.length),
         'Cache-Control': 'private, no-store',
-        'x-s3nomi-share-remaining-opens': String(mockEntry.remainingOpens ?? 1),
+        'x-s3nomi-share-remaining-opens': String(remainingOpens),
         ...(mockEntry.expiresAtMs !== undefined
           ? { 'x-s3nomi-share-expires-at-ms': String(mockEntry.expiresAtMs) }
           : {}),
@@ -1071,6 +1097,9 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
       if (req.method === 'HEAD') {
         res.end();
         return;
+      }
+      if (mockEntry.status === 200 && req.method === 'GET') {
+        mockEntry.openCount = openCount + 1;
       }
       res.end(bodyBuf);
       return;
@@ -3713,6 +3742,8 @@ async function runSuiteD({ driver, originA }) {
     status: 200,
     contentType: 'application/octet-stream',
     body: validSealed,
+    maxOpens: 1,
+    openCount: 0,
   });
   originA.stats.mockShares.set(jsonShareId, {
     status: 200,
@@ -3933,6 +3964,11 @@ async function runSuiteD({ driver, originA }) {
     'Initial share page load must NOT issue GET /_s3nomi/shares/<id> (must not burn max_opens=1)',
   );
   assert.equal(
+    originA.stats.mockShares.get(validShareId)?.openCount,
+    0,
+    'Initial HEAD preflight on single-open share page must leave open_count == 0',
+  );
+  assert.equal(
     dropPageReqs.some((r) => r.path === '/pkg-oob/s3nomi_oob_wasm_bg.wasm'),
     false,
     'Initial share page load must defer loading /pkg-oob/s3nomi_oob_wasm_bg.wasm until download click',
@@ -3976,6 +4012,17 @@ async function runSuiteD({ driver, originA }) {
     ['ready', 'complete', 'error', 'udp-blocked'].includes(afterClickState),
     `Unexpected post-click/cancel share state: ${afterClickState}`,
   );
+  if (
+    afterClickState === 'udp-blocked' ||
+    afterClickState === 'ready' ||
+    afterClickState === 'error'
+  ) {
+    assert.equal(
+      originA.stats.mockShares.get(validShareId)?.openCount,
+      0,
+      `Failed WebRTC preflight or cancel (${afterClickState}) must leave open_count == 0 on max_opens=1 share`,
+    );
+  }
   if (afterClickState === 'udp-blocked') {
     const edlHref = await driver.evalSync(
       `document.getElementById('edl')?.getAttribute('href') || ''`,

@@ -135,8 +135,8 @@ parent_dir/
 │   └── target/release/   # Compiled 's3nomi' and 'onboard' binaries
 └── s3nomi_app/           # Flutter + Rust Zero-Knowledge Client Application (this repo)
     ├── lib/              # Adaptive UI shells, views, transfer coordinators & bridges
-    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection'; 101 .rs files: 79 + 22) + s3nomi_oob_wasm
-    ├── test/             # 31 fast unit/widget/hygiene suites (33 total Dart suites + test/web/ WASM ITs)
+    ├── rust/             # Pure-Rust workspace (150 .rs files: 1+111+23+12+2+1) + standalone s3nomi_oob_wasm (6 .rs)
+    ├── test/             # 42 fast unit/widget/hygiene suites (43 total Dart suites + test/web/ WASM/browser E2E)
     ├── integration_test/ # 8 desktop & Chrome integration driver suites
     ├── tool/             # dev.sh, generate_frb.sh, build_web_wasm.sh, build_oob_wasm.sh, drive_chrome.sh
     └── scripts/          # Standalone s3nomi --devnet sandbox runner (test_server.sh)
@@ -183,7 +183,7 @@ flutter pub get
 flutter doctor -v
 ```
 
-If you modify `#[flutter_rust_bridge::frb]` signatures in `rust/src/api/*` or the `505`-key localization catalogs across `6` locales in `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb`:
+If you modify `#[flutter_rust_bridge::frb]` signatures in `rust/src/api/*` or the `771`-key localization catalogs across `6` locales in `lib/src/l10n/app_{en,es,ar,zh,ru,hi}.arb`:
 ```bash
 ./tool/dev.sh codegen
 ./tool/dev.sh wasm   # Required whenever rust/src/api/* changes Web FFI exports/hash
@@ -214,7 +214,7 @@ The Web build runs `64 MiB` Argon2id KDF and `8 MiB` streaming AEAD transfers on
 # Interactive Chrome run
 flutter run -d chrome
 
-# Production Web bundle (256 MiB threaded main WASM + < 1.2 MiB single-threaded OOB WebRTC Direct sidecar, 0 CDN requests)
+# Production Web bundle (256 MiB threaded main WASM + < 1.4 MiB single-threaded OOB WebRTC Direct sidecar, 0 CDN requests)
 ./tool/build_web_wasm.sh
 ./tool/build_oob_wasm.sh
 flutter build web --release --no-web-resources-cdn
@@ -227,7 +227,7 @@ cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js
 > [!IMPORTANT]
 > **Mandatory Production Web & Reverse-Proxy Headers:**
 > 1. **Web Host (`build/web/`):** Emit `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` so `SharedArrayBuffer` activates on first load without a Service Worker reload. On static hosts lacking native headers, [`web/mini-coi.js`](web/mini-coi.js) captures `d.currentScript` synchronously, exposes `window.__s3nomiCoiRegistration`, and registers with `updateViaCache: 'none'` (also served as [`web/flutter_service_worker.js`](web/flutter_service_worker.js)), while [`web/index.html`](web/index.html) awaits `navigator.serviceWorker.ready` (plus a `150ms` post-ready reload window and `COI_SW_FALLBACK_TIMEOUT_MS = 8000`) and displays an accessible `#s3nomi-coi-diagnostic` `role="alert"` banner if `!window.crossOriginIsolated`.
-> 2. **`s3nomi` Gateway Reverse Proxy:** When connecting cross-origin from a browser to `s3nomi`, front the gateway with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, emit `Cross-Origin-Resource-Policy: cross-origin`, and explicitly list all 17 exposed headers (`ETag`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-amz-meta-standalone`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, `x-s3nomi-tenant-monthly-quota-bytes`, `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, and `x-s3nomi-stream`) in `Access-Control-Expose-Headers` (browsers do not expand `x-s3nomi-*` prefix wildcards).
+> 2. **`s3nomi` Gateway Reverse Proxy & Isolated `https://s3nomi.link` Share Origin:** When connecting cross-origin from a browser to `s3nomi`, front the gateway with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, isolate `/s/*`, `/share.html`, `/share.js`, and read-only `GET`/`HEAD` `/_s3nomi/shares/*` onto **`https://s3nomi.link`** (`404` on `/index.html` on `s3nomi.link`; `404` on `/s/*`, `/share.{html,js}`, and `/_s3nomi/shares/*` on `app.s3nomi.net`), emit `Cross-Origin-Resource-Policy: cross-origin`, include `x-s3nomi-share-revoke-token` in `Access-Control-Allow-Headers`, and explicitly list all `26` exposed headers (`ETag`, `Date`, `Retry-After`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-amz-meta-standalone`, `x-amz-meta-s3n-bind`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, `x-s3nomi-tenant-monthly-quota-bytes`, `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, `x-s3nomi-stream`, `x-s3nomi-pending-notices`, `x-s3nomi-deactivation-reason`, `x-s3nomi-versioning-mode`, `x-s3nomi-spooled`, `x-s3nomi-share-expires-at-ms`, and `x-s3nomi-share-remaining-opens`) in `Access-Control-Expose-Headers` (browsers do not expand `x-s3nomi-*` prefix wildcards).
 > 3. **Web Redeploy Cache Coherency & Nginx Header Inheritance:** Serve `index.html`, `flutter_bootstrap.js`, `flutter.js`, `mini-coi.js`, `flutter_service_worker.js`, `manifest.json`, `version.json`, and un-hashed Dart/WASM entrypoints (`main.dart.js`, `main.dart.wasm`, `main.dart.mjs`, [`web/pkg/rust_lib_s3nomi_app.js`](web/pkg/rust_lib_s3nomi_app.js), [`web/pkg/rust_lib_s3nomi_app_bg.wasm`](web/pkg/rust_lib_s3nomi_app_bg.wasm), [`web/pkg-oob/s3nomi_oob_wasm.js`](web/pkg-oob/s3nomi_oob_wasm.js), and [`web/pkg-oob/s3nomi_oob_wasm_bg.wasm`](web/pkg-oob/s3nomi_oob_wasm_bg.wasm), served under `/pkg/` and `/pkg-oob/` in `build/web/`) with `Cache-Control: no-cache, must-revalidate` (retaining `ETag` / `Last-Modified` for `304 Not Modified` revalidation) so returning clients never mix stale JS/WASM ABI bundles after a redeploy. In Nginx ([`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf)), any `location` block containing `add_header` suppresses all `server`-level `add_header` directives, so the entrypoint `location` block explicitly re-declares `Strict-Transport-Security`, `Referrer-Policy`, `X-Content-Type-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, and `Cross-Origin-Resource-Policy` with `always`.
 > 4. **Reverse-Proxy Upstream Timeout Sizing (`32.4`):** The client scales S3 data-plane wall-clock timeouts with payload size (`S3HttpClient::upload_timeout_for` in [`rust/src/s3_client/retry.rs`](rust/src/s3_client/retry.rs): `300s` base + `payload_bytes / 512 KiB/s` + a `120s` extra window for `x-s3nomi-sync: true` decentralized Autonomi commits), so a multi-ten-GiB `CompleteMultipartUpload` assembly or a congested sync commit legitimately runs for **hours**. Both reference gateway configs therefore set the S3 data-plane upstream response ceiling to **`3600s`** (`proxy_read_timeout` / `proxy_send_timeout` in Nginx; `read_timeout` / `write_timeout` / `response_header_timeout` in Caddy) while keeping connection establishment fast-fail (`proxy_connect_timeout 10s` / `dial_timeout 10s`). Do **not** shrink these back toward the default `60s`/`600s` when copying the configs: the proxy would answer `504 Gateway Time-out` mid-assembly while the gateway is still committing parts, and a client-side `504` on `CompleteMultipartUpload` is an *indeterminate* outcome the client must reconcile via composite-ETag `HeadObject` probes instead of a clean failure. **Fixed-timeout CDN caveat:** managed CDN/edge proxies (e.g. Cloudflare's `100s` read timeout) cannot be raised to `3600s`; behind such a proxy, prefer the gateway's default **fast-mode spooling** (asynchronous Autonomi commit returns before the CDN window closes) plus the client's `60s` manifest polling to observe eventual materialization, or bypass the CDN for the `PUT`/`POST ?uploadId=` data plane, rather than relying on long synchronous upstream windows.
 
@@ -264,18 +264,34 @@ curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
 # 1. Rust workspace + OOB WASM sidecar unit tests + clippy
 ./tool/dev.sh rust
 
-# 2. Fast parallel Dart, widget & hygiene tests (all 31 fast suites in test/, building --profile dev-ffi once)
+# 2. Fast parallel Dart, widget & hygiene tests (all 42 fast suites in test/, building --profile dev-ffi once)
 ./tool/dev.sh quick
 
 # 3. Single cone inner-loop check (<15s)
 ./tool/dev.sh quick test/repo_hygiene_test.dart
 
-# 4. Full 7-stage pre-PR CI gate (use --skip-wasm if rust/src/api/* & web/ are unchanged)
+# 4. Full 7-stage pre-PR CI gate, headless browser E2E & Linux runner smoke
 ./tool/dev.sh ci
+./tool/dev.sh web-e2e
+./tool/dev.sh linux-smoke
 
-# 5. Live s3nomi --devnet backend suite (serialized via concurrency: 1 preset in dart_test.yaml)
+# 5. Live s3nomi --devnet backend suite & differential S3 wire contract tests
+flutter test --no-pub test/s3_wire_differential_mock_test.dart
 flutter test --preset live-daemon
 ```
+
+### External S3 CLI Path-Style Configuration (`aws-cli`, AWS SDKs, `rclone`)
+Modern S3 CLIs and SDKs default to virtual-hosted `{bucket}.s3.s3nomi.net` URLs. Configure **explicit path-style addressing** when connecting directly to `https://s3.s3nomi.net`:
+```ini
+# ~/.aws/config (aws-cli v2)
+[profile s3nomi]
+endpoint_url = https://s3.s3nomi.net
+s3 =
+    addressing_style = path
+```
+- **AWS SDKs:** set `force_path_style = true` (Rust/JS/Go/Python S3 client config).
+- **`rclone` / `restic`:** pass `-o s3.bucket-lookup=path` (or `bucket_lookup = path` in `rclone.conf`).
+- **Dual-Origin Web Integrity Audit:** run `s3nomi-cli audit-web` (audits both `https://app.s3nomi.net` and `https://s3nomi.link` against the 2-of-2 `Ed25519 + ML-DSA-65` signed `release-manifest.v1.json` + Autonomi `Pointer` witness).
 
 ### Desktop & Chrome Integration Driver Suites (`integration_test/`)
 ```bash
@@ -335,7 +351,7 @@ flutter test -d linux integration_test/live_driver_walkthrough_test.dart
 
 ### 6. Enterprise Proxies & Private OS CA Roots (`31.9`)
 - **Loopback Proxy Bypass:** `S3HttpClient` ([`rust/src/s3_client.rs`](rust/src/s3_client.rs)) configures `reqwest::Proxy::custom(resolve_proxy_for_url)` to unconditionally bypass `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` for loopback targets (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`, `localhost`, `*.localhost`) while honoring `NO_PROXY` for remote endpoints, and initializes the shared client fallibly via `OnceLock<Result<ReqwestClient, String>>` (`Policy::none()` always enforced).
-- **Private Enterprise Root CAs:** `rust/Cargo.toml` enables both `rustls-tls-native-roots` and `rustls-tls-webpki-roots` on `reqwest`, trusting host OS trust stores (corporate/self-signed enterprise CAs installed in the system trust store) alongside Mozilla's bundled WebPKI roots.
+- **Private Enterprise Root CAs & Strict PQ-TLS Pinning:** Official endpoints (`s3nomi.net`, `*.s3nomi.net`, `s3nomi.link`, and `*.s3nomi.link`) pin strictly to WebPKI roots + TLS 1.3 `X25519MLKEM768` (`0x11ec`) by default (`0` OS enterprise roots unless `allow_enterprise_os_roots` is explicitly enabled, which displays *"TLS Inspection Active — Post-Quantum Transport Not End-to-End"*). Non-official self-hosted gateways trust host OS trust stores (`rustls-native-certs`) alongside Mozilla's bundled WebPKI roots (`webpki-roots`) via `reqwest` `rustls-tls-no-provider` (`rustls` `aws_lc_rs` `prefer-post-quantum`).
 
 ### 7. Ostree Linux (`/home -> /var/home`) & Android (`/sdcard`) Mount Symlinks (`31.10`)
 - **Cause:** Immutable Linux distributions (Fedora Silverblue/Kinoite ostree `/home -> /var/home`) and Android external storage (`/sdcard -> /storage/self/primary -> /storage/emulated/0`) place valid user home/downloads directories behind OS-managed top-level symlinks.

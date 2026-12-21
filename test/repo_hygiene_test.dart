@@ -5118,7 +5118,82 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       );
     });
 
-    test('All active Markdown documentation files contain zero broken Markdown links or nonexistent repo paths', () {
+    test('Root documentation stays aligned on pricing, tenant-blind shares, s3nomi.link isolation, zero OS Keychain posture, and path-style S3 CLI configuration', () {
+      final repoRoot = Directory.current;
+      const allRootDocs = <String>[
+        'AGENT.md',
+        'README.md',
+        'CONTRIBUTING.md',
+        'SETUP.md',
+        'SPECIFICATION.md',
+        'SECURITY.md',
+        'PRIVACY.md',
+        'COMPLIANCE.md',
+        'THREAT_MODEL.md',
+        'DISCLAIMER.md',
+        'ACCESSIBILITY.md',
+        'LAUNCH.md',
+        'LAW_ENFORCEMENT.md',
+        'SCALING.md',
+        'TERMS_OF_SERVICE.md',
+      ];
+      for (final doc in allRootDocs) {
+        final content = File('${repoRoot.path}/$doc').readAsStringSync();
+        expect(
+          content,
+          isNot(contains(r'$89')),
+          reason: '$doc must not reference retired \$89 annual pricing',
+        );
+      }
+
+      for (final doc in const <String>[
+        'SPECIFICATION.md',
+        'SECURITY.md',
+        'PRIVACY.md',
+        'LAW_ENFORCEMENT.md',
+        'TERMS_OF_SERVICE.md',
+        'README.md',
+        'AGENT.md',
+      ]) {
+        final content = File('${repoRoot.path}/$doc').readAsStringSync();
+        expect(
+          content,
+          contains('s3nomi-v3-share-capability-root-v2'),
+          reason: '$doc must document tenant-blind share capability derivation',
+        );
+        expect(
+          content,
+          contains('X-S3nomi-Share-Revoke-Token'),
+          reason: '$doc must document capability-authenticated share revocation header',
+        );
+        expect(
+          content,
+          contains('s3nomi.link'),
+          reason: '$doc must document isolated https://s3nomi.link share origin',
+        );
+      }
+
+      final setupDoc = File('${repoRoot.path}/SETUP.md').readAsStringSync();
+      expect(setupDoc, contains('addressing_style = path'));
+      expect(setupDoc, contains('force_path_style = true'));
+      expect(setupDoc, contains('-o s3.bucket-lookup=path'));
+      expect(setupDoc, contains('s3nomi-cli audit-web'));
+
+      final termsDoc =
+          File('${repoRoot.path}/TERMS_OF_SERVICE.md').readAsStringSync();
+      expect(termsDoc, contains(r'$100.00 USD/year'));
+      expect(termsDoc, contains('LICENSE-MIT'));
+      expect(termsDoc, contains('LICENSE-APACHE'));
+
+      final agentDoc = File('${repoRoot.path}/AGENT.md').readAsStringSync();
+      expect(agentDoc, contains('COMPILED_SECURITY_EPOCH'));
+      expect(agentDoc, contains('SLOT4-SAS4-PIN4'));
+      expect(agentDoc, contains(r'S3G\x01'));
+      expect(agentDoc, contains('s3nomi.link'));
+      expect(agentDoc, contains('s3nomi-cli audit-web'));
+    });
+
+    test('All 15 root Markdown documentation files contain zero broken Markdown links or nonexistent repo paths', () {
       final repoRoot = Directory.current;
       const docsToVerify = <String>[
         'AGENT.md',
@@ -5132,6 +5207,10 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         'THREAT_MODEL.md',
         'DISCLAIMER.md',
         'ACCESSIBILITY.md',
+        'LAUNCH.md',
+        'LAW_ENFORCEMENT.md',
+        'SCALING.md',
+        'TERMS_OF_SERVICE.md',
       ];
 
       final allBroken = <String>[];
