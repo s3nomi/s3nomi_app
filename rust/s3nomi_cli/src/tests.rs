@@ -77,6 +77,26 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn write_test_secret_file(path: &Path, bytes: impl AsRef<[u8]>) {
+    std::fs::write(path, bytes.as_ref()).expect("write test secret file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod test secret file 0600");
+    }
+    #[cfg(windows)]
+    {
+        rust_lib_s3nomi_app::fs_security::win32_security::apply_win32_owner_only_dacl_to_path(
+            path,
+            false,
+            true,
+            &path.display().to_string(),
+        )
+        .expect("apply protected owner-only NTFS DACL to test secret file");
+    }
+}
+
 fn test_global_args(endpoint: &str, state_dir: &Path) -> GlobalArgs {
     GlobalArgs {
         endpoint: Some(endpoint.to_string()),
@@ -1654,13 +1674,7 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
 
     // Verbatim passphrase with intentional leading & trailing spaces via --passphrase-file
     let passphrase_file = tmp.path().join("pass.txt");
-    std::fs::write(&passphrase_file, "  Vault Passphrase With Spaces  \n").expect("write pass");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&passphrase_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod pass");
-    }
+    write_test_secret_file(&passphrase_file, "  Vault Passphrase With Spaces  \n");
 
     let mut store = MockStore::default();
     store.buckets.push("vault-cli".to_string());
@@ -1681,7 +1695,7 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
     args.passphrase_file = Some(passphrase_file.clone());
     let mut env_secret = Zeroizing::new("CLI_TEST_SK".to_string());
     let cred_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &cred_file,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -1693,14 +1707,7 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
             "passphrase": "  Vault Passphrase With Spaces  "
         })
         .to_string(),
-    )
-    .expect("write creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod creds");
-    }
+    );
     env_secret.clear();
     args.credentials_file = Some(cred_file);
 
@@ -2167,11 +2174,11 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
     let sk_file = tmp.path().join("sk.txt");
     std::fs::write(&sk_file, "CLI_TEST_SK\n").expect("write sk");
     let pp_file = tmp.path().join("pp.txt");
-    std::fs::write(&pp_file, "guardian-passphrase-40-1\n").expect("write pp");
+    write_test_secret_file(&pp_file, "guardian-passphrase-40-1\n");
     args.passphrase_file = Some(pp_file.clone());
     // `GlobalArgs` reads secret key via env or credentials_file
     let cred_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &cred_file,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -2182,8 +2189,7 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
             "passphrase": "guardian-passphrase-40-1"
         })
         .to_string(),
-    )
-    .expect("write creds");
+    );
     args.credentials_file = Some(cred_file);
 
     // Upload an object in SIV mode so vault canary, vault epoch, and SIV-encrypted path/payload exist on MockServer.
@@ -2491,11 +2497,10 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
         path_mode: rust_lib_s3nomi_app::local_profile::ProfilePathMode::Cleartext,
     };
     let clear_kit_path = tmp.path().join("clear.s3nomi-kit");
-    std::fs::write(
+    write_test_secret_file(
         &clear_kit_path,
         clear_kit.to_canonical_json_bytes().expect("clear kit"),
-    )
-    .expect("write clear kit");
+    );
     let kit_mint_args = GlobalArgs {
         kit: Some(clear_kit_path),
         path_mode: None,
@@ -2868,14 +2873,13 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
         path_mode: ProfilePathMode::Siv,
     };
     let claim_path = tmp.path().join("vault.s3nomi-kit");
-    std::fs::write(
+    write_test_secret_file(
         &claim_path,
         claim_kit.to_canonical_json_bytes().expect("claim bytes"),
-    )
-    .expect("write claim");
+    );
 
     let lp_file = tmp.path().join("local_pin.txt");
-    std::fs::write(&lp_file, "correct-local-unlock-phrase-99\n").expect("write lp");
+    write_test_secret_file(&lp_file, "correct-local-unlock-phrase-99\n");
 
     let prof_path = tmp.path().join("device.s3nomi-profile.v3");
     let mut args = test_global_args(&srv.url(), &state_dir);
@@ -2928,7 +2932,7 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
 
     // 2. Claim via s3nomi-kit-v1: token AND s3nomi://claim/v1# QR SVG offline!
     let token_file = tmp.path().join("token.txt");
-    std::fs::write(&token_file, claim_kit.to_setup_token().expect("token")).expect("write token");
+    write_test_secret_file(&token_file, claim_kit.to_setup_token().expect("token"));
     let prof_tok = tmp.path().join("tok.s3nomi-profile.v3");
     crate::onboarding_cmds::cmd_claim(
         &args,
@@ -2952,11 +2956,10 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
         )
         .expect("import qr");
     let svg_file = tmp.path().join("claim_qr.svg");
-    std::fs::write(
+    write_test_secret_file(
         &svg_file,
         qr_sess.render_active_claim_qr_svg().expect("svg"),
-    )
-    .expect("write svg");
+    );
     crate::onboarding_cmds::cmd_claim(
         &args,
         Some(&svg_file.display().to_string()),
@@ -2986,11 +2989,10 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
         path_mode: ProfilePathMode::Siv,
     };
     let conn_file = tmp.path().join("conn.kit");
-    std::fs::write(
+    write_test_secret_file(
         &conn_file,
         conn_kit.to_canonical_json_bytes().expect("conn"),
-    )
-    .expect("write");
+    );
     let exported_kit = tmp.path().join("exported.s3nomi-kit");
     crate::onboarding_cmds::cmd_claim(
         &args,
@@ -3083,11 +3085,10 @@ fn test_cli_pair_send_and_rotate_reseal_profile() {
         path_mode: ProfilePathMode::Siv,
     };
     let send_kit_path = tmp.path().join("send.s3nomi-kit");
-    std::fs::write(
+    write_test_secret_file(
         &send_kit_path,
         claim_kit.to_canonical_json_bytes().expect("send bytes"),
-    )
-    .expect("write send kit");
+    );
 
     // 1. Pairing sender CLI (`cmd_pair --send-code ... --send-kit ...`) against receiver session.
     let recv_sess = S3nomiSession::new(ConnectionConfig::default_config());
@@ -3127,7 +3128,7 @@ fn test_cli_pair_send_and_rotate_reseal_profile() {
 
     // 2. Claim into a sealed `.s3nomi-profile.v3`, then rotate offline via `--kit rotate.kit` and re-seal.
     let lp_file = tmp.path().join("lp.txt");
-    std::fs::write(&lp_file, "local-profile-rotate-pin\n").expect("write lp");
+    write_test_secret_file(&lp_file, "local-profile-rotate-pin\n");
     let prof_path = tmp.path().join("rot.s3nomi-profile.v3");
     let mut prof_args = GlobalArgs {
         profile: None,
@@ -3163,11 +3164,10 @@ fn test_cli_pair_send_and_rotate_reseal_profile() {
         path_mode: ProfilePathMode::Cleartext,
     };
     let off_rot_path = tmp.path().join("offline_rotate.kit");
-    std::fs::write(
+    write_test_secret_file(
         &off_rot_path,
         off_rot_kit.to_canonical_json_bytes().expect("off rot"),
-    )
-    .expect("write off rot");
+    );
 
     prof_args.profile = Some(prof_path.clone());
     prof_args.kit = Some(off_rot_path);
@@ -3186,11 +3186,10 @@ fn test_cli_pair_send_and_rotate_reseal_profile() {
     let mut wrong_rot_kit = off_rot_kit.clone();
     wrong_rot_kit.tenant = "other-tenant".to_string();
     let wrong_rot_path = tmp.path().join("wrong_rotate.kit");
-    std::fs::write(
+    write_test_secret_file(
         &wrong_rot_path,
         wrong_rot_kit.to_canonical_json_bytes().expect("wrong rot"),
-    )
-    .expect("write wrong rot");
+    );
     prof_args.kit = Some(wrong_rot_path);
     let tenant_err = crate::onboarding_cmds::cmd_rotate(
         &prof_args, None, "en", None, true, false, false, &state,
@@ -3250,7 +3249,7 @@ fn test_cli_siv_path_mode_interop_put_ls_cp_sync_manifest_share_rm_get() {
         path_mode: ProfilePathMode::Siv,
     };
     let kit_path = tmp.path().join("siv.kit");
-    std::fs::write(&kit_path, claim_kit.to_canonical_json_bytes().expect("kit")).expect("write");
+    write_test_secret_file(&kit_path, claim_kit.to_canonical_json_bytes().expect("kit"));
 
     let args = GlobalArgs {
         endpoint: None,
@@ -3451,7 +3450,7 @@ fn sync_download_preflight_rejects_nfc_nfd_and_case_collisions_before_get() {
     let srv = MockServer::start(store);
 
     let cred_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &cred_file,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -3463,14 +3462,7 @@ fn sync_download_preflight_rejects_nfc_nfd_and_case_collisions_before_get() {
             "passphrase": "collision-preflight-vault-secret"
         })
         .to_string(),
-    )
-    .expect("write creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod creds");
-    }
+    );
 
     let args = GlobalArgs {
         bucket: Some("vault-collision".to_string()),
@@ -3747,16 +3739,10 @@ fn cli_guardian_key_domains_separate_keyless_vk_from_master_key() {
     let expected_mk = derive_master_key_from_vault_key(&kvk, "cli-test-tenant").expect("derive mk");
 
     let kvk_file = tmp.path().join("kvk.hex");
-    std::fs::write(&kvk_file, hex::encode(kvk)).expect("write kvk");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&kvk_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod kvk");
-    }
+    write_test_secret_file(&kvk_file, hex::encode(kvk));
 
     let creds_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &creds_file,
         serde_json::json!({
             "endpoint": "https://s3.s3nomi.net",
@@ -3766,14 +3752,7 @@ fn cli_guardian_key_domains_separate_keyless_vk_from_master_key() {
             "secret_key": "CLI_44_1_SECRET"
         })
         .to_string(),
-    )
-    .expect("write creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&creds_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod creds");
-    }
+    );
 
     let mut args = test_global_args("https://s3.s3nomi.net", &state_dir);
     args.credentials_file = Some(creds_file);
@@ -3866,7 +3845,7 @@ fn sync_download_delete_preserves_case_folded_and_nfd_local_files() {
     let srv = MockServer::start(store);
 
     let cred_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &cred_file,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -3878,14 +3857,7 @@ fn sync_download_delete_preserves_case_folded_and_nfd_local_files() {
             "passphrase": "sync-delete-case-nfd-vault-secret"
         })
         .to_string(),
-    )
-    .expect("write creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod creds");
-    }
+    );
 
     let args = GlobalArgs {
         bucket: Some("vault-sync-del".to_string()),
@@ -3971,7 +3943,7 @@ fn sync_upload_delete_cascade_revokes_active_share_links() {
     let srv = MockServer::start(store);
 
     let cred_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &cred_file,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -3983,14 +3955,7 @@ fn sync_upload_delete_cascade_revokes_active_share_links() {
             "passphrase": "sync-upload-revoke-vault-secret"
         })
         .to_string(),
-    )
-    .expect("write creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod creds");
-    }
+    );
 
     let args = GlobalArgs {
         bucket: Some("vault-sync-rev".to_string()),
@@ -4061,7 +4026,7 @@ fn share_create_raw_ciphertext_reupload_standalone_preserves_verified_s3n_bind_a
     let srv = MockServer::start(store);
 
     let cred_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &cred_file,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -4073,14 +4038,7 @@ fn share_create_raw_ciphertext_reupload_standalone_preserves_verified_s3n_bind_a
             "passphrase": "raw-reupload-bind-vault-secret"
         })
         .to_string(),
-    )
-    .expect("write creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod creds");
-    }
+    );
 
     let args = GlobalArgs {
         bucket: Some("vault-raw-bind".to_string()),
@@ -4231,7 +4189,7 @@ fn share_create_raw_ciphertext_reupload_standalone_rejects_locked_vault_for_v3_e
     let srv = MockServer::start(store);
 
     let unlocked_cred = tmp.path().join("unlocked.json");
-    std::fs::write(
+    write_test_secret_file(
         &unlocked_cred,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -4243,10 +4201,9 @@ fn share_create_raw_ciphertext_reupload_standalone_rejects_locked_vault_for_v3_e
             "passphrase": "locked-check-vault-secret"
         })
         .to_string(),
-    )
-    .expect("write unlocked creds");
+    );
     let locked_cred = tmp.path().join("locked.json");
-    std::fs::write(
+    write_test_secret_file(
         &locked_cred,
         serde_json::json!({
             "endpoint": srv.url(),
@@ -4257,16 +4214,7 @@ fn share_create_raw_ciphertext_reupload_standalone_rejects_locked_vault_for_v3_e
             "secret_key": "CLI_TEST_SK"
         })
         .to_string(),
-    )
-    .expect("write locked creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&unlocked_cred, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod unlocked");
-        std::fs::set_permissions(&locked_cred, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod locked");
-    }
+    );
 
     let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
     let unlocked_args = GlobalArgs {
@@ -4335,11 +4283,10 @@ fn claim_export_complete_kit_initializes_canary_on_lazy_unmaterialized_bucket() 
         path_mode: ProfilePathMode::Siv,
     };
     let conn_path = tmp.path().join("setup.s3nomi-kit");
-    std::fs::write(
+    write_test_secret_file(
         &conn_path,
         conn_kit.to_canonical_json_bytes().expect("conn kit json"),
-    )
-    .expect("write conn kit");
+    );
     let exported_kit = tmp.path().join("complete.s3nomi-kit");
 
     let mut args = test_global_args(&srv.url(), &state_dir);
@@ -4379,9 +4326,9 @@ fn guardian_combine_and_rescue_decode_printable_fridge_card_svg() {
     let kvk = [0x47u8; 32];
 
     let kvk_file = tmp.path().join("kvk.hex");
-    std::fs::write(&kvk_file, hex::encode(kvk)).expect("write kvk");
+    write_test_secret_file(&kvk_file, hex::encode(kvk));
     let creds_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &creds_file,
         serde_json::json!({
             "endpoint": "https://s3.s3nomi.net",
@@ -4391,16 +4338,7 @@ fn guardian_combine_and_rescue_decode_printable_fridge_card_svg() {
             "secret_key": "CLI_SVG_SECRET"
         })
         .to_string(),
-    )
-    .expect("write creds");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&kvk_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod kvk");
-        std::fs::set_permissions(&creds_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod creds");
-    }
+    );
 
     let mut args = test_global_args("https://s3.s3nomi.net", &state_dir);
     args.credentials_file = Some(creds_file);

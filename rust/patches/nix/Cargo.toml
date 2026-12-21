@@ -1,0 +1,16 @@
+[package]
+name = "nix"
+version = "0.31.3"
+edition = "2021"
+license = "MIT"
+description = "Minimal iOS-compatible nix 0.31.3 libc re-export shim for saorsa-transport 0.38.2 and zip 9.1.1"
+
+[features]
+default = []
+fs = []
+resource = []
+net = ["socket"]
+socket = []
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

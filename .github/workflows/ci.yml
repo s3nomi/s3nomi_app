@@ -311,6 +311,38 @@ jobs:
       - name: Fetch Flutter dependencies
         run: flutter pub get
 
+      - name: Pre-install Android NDK with retry
+        if: matrix.target == 'apk'
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          FLUTTER_EXT="${FLUTTER_ROOT}/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
+          NDK_VER=""
+          if [[ -f "${FLUTTER_EXT}" ]]; then
+            NDK_VER="$(sed -n 's/.*val ndkVersion: String = "\([^"]*\)".*/\1/p' "${FLUTTER_EXT}" | head -n1)"
+          fi
+          if [[ -n "${SDK_ROOT}" && "${NDK_VER}" =~ ^[0-9]+(\.[0-9]+)+$ && ! -f "${SDK_ROOT}/ndk/${NDK_VER}/package.xml" ]]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "${SDKMANAGER}" ]]; then
+              echo "sdkmanager not found or not executable at ${SDKMANAGER}" >&2
+              exit 1
+            fi
+            for attempt in 1 2 3; do
+              # Catch SIGPIPE (141) from `yes` under `bash -eo pipefail` so only sdkmanager's exit code decides.
+              rc=0
+              { yes || true; } | "${SDKMANAGER}" --install "ndk;${NDK_VER}" || rc=$?
+              if [[ "${rc}" -eq 0 ]]; then
+                break
+              fi
+              if [[ "${attempt}" -eq 3 ]]; then
+                echo "Failed installing Android NDK ${NDK_VER} after 3 attempts (exit ${rc})" >&2
+                exit "${rc}"
+              fi
+              rm -rf "${SDK_ROOT}/.temp" "${SDK_ROOT}/ndk/${NDK_VER}"
+              sleep 5
+            done
+          fi
+
       - name: Download verified WebAssembly package artifact
         if: matrix.target == 'web'
         uses: actions/download-artifact@v8
@@ -420,7 +452,14 @@ jobs:
         shell: bash
         run: |
           flutter build macos --debug --config-only
-          xcodebuild test -workspace macos/Runner.xcworkspace -scheme Runner -configuration Debug CODE_SIGNING_ALLOWED=NO
+          RESULT_BUNDLE="${RUNNER_TEMP}/macos-xctest.xcresult"
+          rm -rf "${RESULT_BUNDLE}"
+          rc=0
+          xcodebuild test -workspace macos/Runner.xcworkspace -scheme Runner -configuration Debug CODE_SIGNING_ALLOWED=NO -resultBundlePath "${RESULT_BUNDLE}" || rc=$?
+          if [[ "${rc}" -ne 0 ]]; then
+            xcrun xcresulttool get test-results tests --path "${RESULT_BUNDLE}" || true
+            exit "${rc}"
+          fi
 
       - name: Verify iOS Simulator XCTest suite
         if: matrix.target == 'ios'
@@ -446,7 +485,14 @@ jobs:
           PY
           )"
           echo "Using iOS Simulator UDID: ${SIM_UDID}"
-          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "id=${SIM_UDID}" CODE_SIGNING_ALLOWED=NO
+          RESULT_BUNDLE="${RUNNER_TEMP}/ios-xctest.xcresult"
+          rm -rf "${RESULT_BUNDLE}"
+          rc=0
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "id=${SIM_UDID}" CODE_SIGNING_ALLOWED=NO -resultBundlePath "${RESULT_BUNDLE}" || rc=$?
+          if [[ "${rc}" -ne 0 ]]; then
+            xcrun xcresulttool get test-results tests --path "${RESULT_BUNDLE}" || true
+            exit "${rc}"
+          fi
 
       - name: Verify Windows headless --s3nomi-self-test
         if: matrix.target == 'windows'

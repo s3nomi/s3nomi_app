@@ -1,6 +1,7 @@
 #![allow(unused_mut, unused_imports)]
 use super::*;
 
+#[cfg_attr(not(unix), allow(dead_code))]
 const MOCK_PYTHON_S3NOMI_DAEMON: &str = r#"#!/bin/sh
 PORT=8080
 while [ $# -gt 0 ]; do

@@ -133,6 +133,7 @@ wasm-opt = [
 ]
 
 [patch.crates-io]
+nix = { path = "patches/nix" }
 zip = { path = "patches/zip" }
 zstd = { path = "patches/zstd" }
 atomic-polyfill = { path = "patches/atomic-polyfill" }

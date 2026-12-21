@@ -351,7 +351,28 @@ final class S3nomiIosStorageBridge: NSObject,
   }
 
   static func resolveCanonicalDirectoryURL(_ url: URL) -> URL {
-    url.resolvingSymlinksInPath()
+    let isTargetDirectory = url.hasDirectoryPath
+    var current = url
+    var trailingComponents: [String] = []
+    var st = Darwin.stat()
+    while Darwin.stat(current.path, &st) != 0 && trailingComponents.count < 256 {
+      let name = current.lastPathComponent
+      let parent = current.deletingLastPathComponent()
+      if name.isEmpty || name == "/" || parent.path == current.path {
+        break
+      }
+      trailingComponents.append(name)
+      current = parent
+    }
+    var resolved = current.resolvingSymlinksInPath()
+    for (idx, component) in trailingComponents.reversed().enumerated() {
+      let isLast = idx == trailingComponents.count - 1
+      resolved = resolved.appendingPathComponent(
+        component,
+        isDirectory: isLast ? isTargetDirectory : true
+      )
+    }
+    return resolved
   }
 
   @discardableResult

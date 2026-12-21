@@ -88,22 +88,49 @@ class MainFlutterWindow: NSWindow {
     self.appleStorageChannel = channel
   }
 
+  /// Resolves symlinks via the deepest existing ancestor (`Darwin.stat`) so non-existent
+  /// trailing components canonicalize identically to existing paths on macOS.
+  static func resolveCanonicalURL(_ url: URL) -> URL {
+    let isTargetDirectory = url.hasDirectoryPath
+    var current = url
+    var trailingComponents: [String] = []
+    var st = Darwin.stat()
+    while Darwin.stat(current.path, &st) != 0 && trailingComponents.count < 256 {
+      let name = current.lastPathComponent
+      let parent = current.deletingLastPathComponent()
+      if name.isEmpty || name == "/" || parent.path == current.path {
+        break
+      }
+      trailingComponents.append(name)
+      current = parent
+    }
+    var resolved = current.resolvingSymlinksInPath()
+    for (idx, component) in trailingComponents.reversed().enumerated() {
+      let isLast = idx == trailingComponents.count - 1
+      resolved = resolved.appendingPathComponent(
+        component,
+        isDirectory: isLast ? isTargetDirectory : true
+      )
+    }
+    return resolved
+  }
+
   static func resolveCanonicalDownloadsURL(
     _ url: URL,
     fileManager: FileManager = .default
   ) -> URL {
-    let resolved = url.resolvingSymlinksInPath()
+    let preResolved = resolveCanonicalURL(url)
     try? fileManager.createDirectory(
-      at: resolved,
+      at: preResolved,
       withIntermediateDirectories: true,
       attributes: nil
     )
-    return resolved
+    return resolveCanonicalURL(preResolved)
   }
 
   @discardableResult
   static func excludeURLFromBackup(_ url: URL) -> Bool {
-    var targetURL = url.resolvingSymlinksInPath()
+    var targetURL = resolveCanonicalURL(url)
     var resourceValues = URLResourceValues()
     resourceValues.isExcludedFromBackup = true
     do {
@@ -120,7 +147,7 @@ class MainFlutterWindow: NSWindow {
     stopAccess: (URL) -> Void = { $0.stopAccessingSecurityScopedResource() },
     operation: (URL) throws -> T
   ) rethrows -> T {
-    let resolved = url.resolvingSymlinksInPath()
+    let resolved = resolveCanonicalURL(url)
     let hasScope = startAccess(resolved)
     defer {
       if hasScope {

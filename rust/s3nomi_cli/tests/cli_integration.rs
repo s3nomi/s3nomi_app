@@ -55,6 +55,26 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn write_test_secret_file(path: &Path, bytes: impl AsRef<[u8]>) {
+    std::fs::write(path, bytes.as_ref()).expect("write test secret file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod test secret file 0600");
+    }
+    #[cfg(windows)]
+    {
+        rust_lib_s3nomi_app::fs_security::win32_security::apply_win32_owner_only_dacl_to_path(
+            path,
+            false,
+            true,
+            &path.display().to_string(),
+        )
+        .expect("apply protected owner-only NTFS DACL to test secret file");
+    }
+}
+
 type RouteMap = Arc<Mutex<BTreeMap<String, (u16, String, Vec<u8>)>>>;
 
 struct StaticWebServer {
@@ -209,7 +229,7 @@ fn test_cli_binary_version_doctor_offline_profile_and_proxy_warning() {
     }
 
     let good_profile = tmp.path().join("good.s3nomi-profile.v3");
-    std::fs::write(&good_profile, make_sealed_profile_fixture(1)).expect("write good profile");
+    write_test_secret_file(&good_profile, make_sealed_profile_fixture(1));
     let ok_prof = Command::new(cli_bin())
         .args([
             "--state-dir",
@@ -806,16 +826,10 @@ fn test_cli_binary_guardian_mint_combine_and_offline_rescue() {
 
     let vk = [0x5Au8; 32];
     let vk_file = tmp.path().join("vk.hex");
-    std::fs::write(&vk_file, format!("{}\n", hex::encode(vk))).expect("write vk");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&vk_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod vk");
-    }
+    write_test_secret_file(&vk_file, format!("{}\n", hex::encode(vk)));
 
     let creds_file = tmp.path().join("creds.json");
-    std::fs::write(
+    write_test_secret_file(
         &creds_file,
         serde_json::json!({
             "endpoint": "https://s3.s3nomi.net",
@@ -825,8 +839,7 @@ fn test_cli_binary_guardian_mint_combine_and_offline_rescue() {
             "secret_key": "SK_BIN_SUPER_SECRET"
         })
         .to_string(),
-    )
-    .expect("write creds");
+    );
 
     let ndjson_manifest = tmp.path().join("coords.ndjson");
     std::fs::write(
@@ -888,6 +901,16 @@ fn test_cli_binary_guardian_mint_combine_and_offline_rescue() {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            let f = std::fs::File::open(p).expect("open guardian output");
+            rust_lib_s3nomi_app::fs_security::win32_security::verify_win32_owner_only_dacl_on_handle(
+                f.as_raw_handle(),
+                &p.display().to_string(),
+            )
+            .expect("guardian output must carry protected owner-only NTFS DACL");
         }
     }
 
@@ -1425,11 +1448,10 @@ fn test_cli_binary_claim_pair_rotate_profile_and_siv_interop() {
         path_mode: ProfilePathMode::Siv,
     };
     let claim_path = tmp.path().join("bin_claim.s3nomi-kit");
-    std::fs::write(
+    write_test_secret_file(
         &claim_path,
         claim_kit.to_canonical_json_bytes().expect("claim json"),
-    )
-    .expect("write claim");
+    );
 
     // 1. Subprocess `s3nomi-cli claim --seal-profile` + `doctor --profile` binary S3PF anti-downgrade check.
     let prof_claimed = tmp.path().join("claimed.s3nomi-profile.v3");
@@ -1581,11 +1603,10 @@ fn test_cli_binary_claim_pair_rotate_profile_and_siv_interop() {
         path_mode: ProfilePathMode::Cleartext,
     };
     let rot_path = tmp.path().join("bin_rotate.kit");
-    std::fs::write(
+    write_test_secret_file(
         &rot_path,
         rot_kit.to_canonical_json_bytes().expect("rot bytes"),
-    )
-    .expect("write");
+    );
 
     let rot_out = Command::new(cli_bin())
         .env("S3NOMI_TEST_BIN_LP", "binary-local-pin-88")
