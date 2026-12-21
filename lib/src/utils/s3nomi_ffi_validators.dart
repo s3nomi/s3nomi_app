@@ -169,11 +169,11 @@ String s3ValidateUploadFileKey(String key) {
 /// Returns `true` when [key] normalizes to a reserved internal vault sentinel
 /// (`.s3nomi-vault-canary.v3` or `.s3nomi-vault-epoch.v3`) (`38.1`).
 bool s3IsReservedVaultSentinelKey(String key) {
-  final clean = _toValidUtf8String(key).trim().replaceFirst(
-    RegExp(r'^[/\uFEFF]+'),
-    '',
-  );
-  return clean == '.s3nomi-vault-canary.v3' || clean == '.s3nomi-vault-epoch.v3';
+  final clean = _toValidUtf8String(key)
+      .trim()
+      .replaceFirst(RegExp(r'^[/\uFEFF]+'), '');
+  return clean == '.s3nomi-vault-canary.v3' ||
+      clean == '.s3nomi-vault-epoch.v3';
 }
 
 bool _isWindowsReservedDeviceStem(String stem) {

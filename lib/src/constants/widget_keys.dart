@@ -857,9 +857,7 @@ abstract final class AppKeys {
   );
 
   // Centralized category / posture / advanced card keys
-  static const Key btnPostureJumpImportKit = Key(
-    'btn_posture_jump_import_kit',
-  );
+  static const Key btnPostureJumpImportKit = Key('btn_posture_jump_import_kit');
   static const Key btnPostureJumpRecovery = Key('btn_posture_jump_recovery');
   static const Key cardAdvancedGatewayCredentials = Key(
     'card_advanced_gateway_credentials',

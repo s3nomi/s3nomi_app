@@ -2311,7 +2311,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'Desactivado por defecto: s3nomi.net y s3nomi.link exigen transporte poscuántico WebPKI + TLS 1.3 X25519MLKEM768 estricto. Actívalo solo detrás de un proxy corporativo autorizado.';
+      'Desactivado por defecto: s3nomi.net exige transporte poscuántico WebPKI + TLS 1.3 X25519MLKEM768 estricto. Actívalo solo detrás de un proxy corporativo autorizado.';
 
   @override
   String get tlsInspectionActiveWarningBadge =>

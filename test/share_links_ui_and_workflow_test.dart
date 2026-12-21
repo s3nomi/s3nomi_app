@@ -294,6 +294,7 @@ void main() {
 
   setUp(() {
     mockServer.reset();
+    mockServer.setSharesEligible(eligible: true);
     mockClipboardText = null;
     ConnectionView.debugDevServerEnabledOverride = false;
     OpenSharedLinkCard.debugInitialShareLinkOverride = null;
@@ -331,6 +332,7 @@ void main() {
     final session = S3NomiSession(config: mockServer.config(bucket: bucket));
     addTearDown(session.dispose);
     await session.warmVaultKey();
+    await session.verifyAndConnect();
     session.setGatewaySessionActive(active: true);
     addTearDown(() {
       if (!session.isDisposed) {
@@ -1168,7 +1170,7 @@ void main() {
           );
           addTearDown(proxySession.dispose);
           await tester.runAsync(() => proxySession.warmVaultKey());
-          proxySession.setGatewaySessionActive(active: true);
+          await tester.runAsync(() => proxySession.verifyAndConnect());
 
           await tester.pumpWidget(
             _ShareMaterialHarness(
@@ -1238,9 +1240,13 @@ void main() {
 
         // 1. Open https:// share URL from ConnectionView card
         final receiver = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
+          config: mockServer.config(
+            bucket: 'open-share-receiver-bkt',
+            reset: false,
+          ),
         );
         addTearDown(receiver.dispose);
+        await tester.runAsync(() => receiver.verifyAndConnect());
 
         await tester.pumpWidget(
           _ShareMaterialHarness(
@@ -1446,9 +1452,10 @@ void main() {
         OpenSharedLinkCard.debugSaveFilePathOverride = (_) async =>
             existingTarget.path;
         final receiver = S3NomiSession(
-          config: ConnectionConfig.defaultConfig(),
+          config: mockServer.config(bucket: 'save-as-guard-bkt', reset: false),
         );
         addTearDown(receiver.dispose);
+        await tester.runAsync(() => receiver.verifyAndConnect());
 
         await tester.pumpWidget(
           _ShareMaterialHarness(
@@ -1746,6 +1753,110 @@ void main() {
           expect(tester.takeException(), isNull);
 
           await tester.tap(find.byKey(AppKeys.btnCloseShareDialog));
+          await tester.pumpAndSettleAsync();
+        }
+      },
+    );
+
+    testWidgets(
+      'Hides all share tabs, menu items, and upload toggles when session is not shares-eligible across all three shells',
+      (tester) async {
+        mockServer.setSharesEligible(eligible: false);
+        for (final designSystem in [
+          AppDesignSystem.material,
+          AppDesignSystem.cupertino,
+          AppDesignSystem.fluent,
+        ]) {
+          final session = S3NomiSession(
+            config: mockServer.config(bucket: 'ineligible-bkt', reset: false),
+          );
+          addTearDown(session.dispose);
+          await tester.runAsync(() async {
+            await session.warmVaultKey();
+            await session.verifyAndConnect();
+          });
+          expect(session.isSharesEligible(), isFalse);
+          session.setDesignSystem(system: designSystem);
+
+          Widget buildShellHarness(Widget body) {
+            final scaffold = Scaffold(body: body);
+            if (designSystem == AppDesignSystem.cupertino) {
+              return cupertino.CupertinoApp(
+                localizationsDelegates: s3nomiLocalizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                builder: (_, child) => AdaptiveShellScope(
+                  designSystem: AppDesignSystem.cupertino,
+                  child: Theme(
+                    data: ThemeData(useMaterial3: true),
+                    child: ScaffoldMessenger(
+                      child: child ?? const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+                home: scaffold,
+              );
+            }
+            if (designSystem == AppDesignSystem.fluent) {
+              return fluent.FluentApp(
+                localizationsDelegates: const [
+                  fluent.FluentLocalizations.delegate,
+                  ...s3nomiLocalizationsDelegates,
+                ],
+                supportedLocales: AppLocalizations.supportedLocales,
+                builder: (_, child) => AdaptiveShellScope(
+                  designSystem: AppDesignSystem.fluent,
+                  child: Theme(
+                    data: ThemeData(useMaterial3: true),
+                    child: ScaffoldMessenger(
+                      child: child ?? const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+                home: scaffold,
+              );
+            }
+            return _ShareMaterialHarness(child: body);
+          }
+
+          // 1. ConnectionView hides Shared Link tab and OpenSharedLinkCard.
+          await tester.pumpWidget(
+            buildShellHarness(
+              ConnectionView(session: session, onConnected: () {}),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.connectionTabSharedLink), findsNothing);
+          expect(find.byKey(AppKeys.cardOpenSharedLink), findsNothing);
+          expect(find.byKey(AppKeys.btnOpenSharedLinkDialog), findsNothing);
+
+          // 2. UploadDialog hides Allow Link Sharing toggle.
+          await tester.pumpWidget(
+            buildShellHarness(
+              UploadDialog(
+                bucket: 'ineligible-bkt',
+                session: session,
+                onUploaded: (_) {},
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.switchAllowLinkSharing), findsNothing);
+
+          // 3. BucketExplorerView hides Share Upload Options menu item.
+          await tester.pumpWidget(
+            buildShellHarness(
+              BucketExplorerView(
+                session: session,
+                isActive: true,
+                onInspectDurability: (_) {},
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          await tester.tap(find.byKey(AppKeys.fabUpload));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.btnOpenUploadShareOptions), findsNothing);
+          await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpAndSettleAsync();
         }
       },

@@ -47,8 +47,8 @@ pub use mint::{
 pub use native_open::{
     cascade_revoke_object_share_links, list_object_share_links_for_session,
     mint_and_register_object_share_link, parse_share_link_url,
-    revoke_object_share_link_for_session, DEFAULT_OFFICIAL_SHARE_ORIGIN, MintShareSessionResult,
-    ParsedShareLinkUrl, ShareLinkStatusItem,
+    revoke_object_share_link_for_session, MintShareSessionResult, ParsedShareLinkUrl,
+    ShareLinkStatusItem, DEFAULT_OFFICIAL_SHARE_ORIGIN,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

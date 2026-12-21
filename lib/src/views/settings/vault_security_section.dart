@@ -1263,7 +1263,10 @@ class SettingsVaultSecuritySection extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.enhanced_encryption_outlined, size: 18),
+                        const Icon(
+                          Icons.enhanced_encryption_outlined,
+                          size: 18,
+                        ),
                         const SizedBox(width: 8),
                         Flexible(child: Text(l10n.exportSealedManifestButton)),
                       ],
@@ -1377,7 +1380,8 @@ class SettingsVaultSecuritySection extends StatelessWidget {
       );
     }
 
-    if (includes(SettingsCategory.diagnostics) && effectiveAttestation != null) {
+    if (includes(SettingsCategory.diagnostics) &&
+        effectiveAttestation != null) {
       addSection(
         _buildSoftwareUpdatesSection(
           context: context,

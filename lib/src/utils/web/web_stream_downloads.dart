@@ -126,10 +126,10 @@ int getEffectiveMaxWebBlobDownloadBytes() {
         ? (tpRaw as JSNumber).toDartDouble.toInt()
         : 0;
     return isMobileOrLowMemoryWebEnvironment(
-      userAgent: ua,
-      deviceMemoryGb: dm,
-      maxTouchPoints: tp,
-    )
+          userAgent: ua,
+          deviceMemoryGb: dm,
+          maxTouchPoints: tp,
+        )
         ? kMaxMobileWebBlobDownloadBytes
         : kMaxWebBlobDownloadBytes;
   } catch (_) {

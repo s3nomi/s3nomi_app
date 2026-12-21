@@ -2144,7 +2144,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      '默认关闭：s3nomi.net 与 s3nomi.link 强制使用严格 WebPKI + TLS 1.3 X25519MLKEM768 后量子传输。仅在授权企业 TLS 审查代理后启用。';
+      '默认关闭：s3nomi.net 强制使用严格 WebPKI + TLS 1.3 X25519MLKEM768 后量子传输。仅在授权企业 TLS 审查代理后启用。';
 
   @override
   String get tlsInspectionActiveWarningBadge => 'TLS 审查已激活 — 后量子传输非端到端。';

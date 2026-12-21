@@ -50,6 +50,22 @@ class OpenSharedLinkCard extends StatefulWidget {
         trimmed.contains('#');
   }
 
+  /// Resolves any startup share deep link from test overrides or the platform's
+  /// initial route (`null` on Web or normal launches).
+  static String? resolveStartupShareDeepLink() {
+    if (kIsWeb) return null;
+    final override = debugInitialShareLinkOverride;
+    if (isShareLinkCandidate(override)) {
+      return override!.trim();
+    }
+    final platformDefault =
+        WidgetsBinding.instance.platformDispatcher.defaultRouteName;
+    if (isShareLinkCandidate(platformDefault)) {
+      return platformDefault.trim();
+    }
+    return null;
+  }
+
   const OpenSharedLinkCard({
     super.key,
     required this.session,
@@ -85,10 +101,10 @@ class _OpenSharedLinkCardState extends State<OpenSharedLinkCard>
       final initial = OpenSharedLinkCard.isShareLinkCandidate(propLink)
           ? propLink!.trim()
           : OpenSharedLinkCard.isShareLinkCandidate(override)
-              ? override!.trim()
-              : (OpenSharedLinkCard.isShareLinkCandidate(platformDefault)
-                    ? platformDefault.trim()
-                    : null);
+          ? override!.trim()
+          : (OpenSharedLinkCard.isShareLinkCandidate(platformDefault)
+                ? platformDefault.trim()
+                : null);
       if (initial != null && initial != _lastDispatchedInitialLink) {
         _lastDispatchedInitialLink = initial;
         unawaited(_handleIncomingDeepLink(initial));
@@ -540,7 +556,8 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
     }
 
     final isIOS = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
-    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     String? targetPath;
     bool overwriteTarget = false;
     if (saveAs && !isIOS && !isAndroid) {
@@ -555,8 +572,9 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
               .last
               .trim();
           final cleanDir = dir.trim();
-          final sep =
-              (cleanDir.endsWith('/') || cleanDir.endsWith(r'\')) ? '' : '/';
+          final sep = (cleanDir.endsWith('/') || cleanDir.endsWith(r'\'))
+              ? ''
+              : '/';
           targetPath = '$cleanDir$sep${leaf.isNotEmpty ? leaf : 'shared_file'}';
         }
       }
@@ -593,53 +611,50 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
     });
 
     try {
-      final String? savedLocation =
-          await BackgroundTransferKeepalive.instance.runWithLease<String?>(
-        () async {
-          if (isIOS || isAndroid) {
-            final tempDir = createLocalTempDirectorySync('s3nomi_share_dl_');
-            final safeLeaf = s3SanitizeBridgeFilename(
-              summary.suggestedFilename,
-              fallback: 'shared_file',
-            );
-            final stagedPath = '$tempDir/$safeLeaf';
-            try {
-              final result = await widget.session.downloadOpenedShareToPath(
-                opened: opened,
-                targetPath: stagedPath,
-                overwrite: true,
+      final String? savedLocation = await BackgroundTransferKeepalive.instance
+          .runWithLease<String?>(() async {
+            if (isIOS || isAndroid) {
+              final tempDir = createLocalTempDirectorySync('s3nomi_share_dl_');
+              final safeLeaf = s3SanitizeBridgeFilename(
+                summary.suggestedFilename,
+                fallback: 'shared_file',
               );
-              if (isIOS) {
-                return await AppleStorageBridge.exportLocalFileOnIOS(
+              final stagedPath = '$tempDir/$safeLeaf';
+              try {
+                final result = await widget.session.downloadOpenedShareToPath(
+                  opened: opened,
+                  targetPath: stagedPath,
+                  overwrite: true,
+                );
+                if (isIOS) {
+                  return await AppleStorageBridge.exportLocalFileOnIOS(
+                    localPath: result.savedPath,
+                    suggestedFileName: safeLeaf,
+                  );
+                }
+                return await AndroidSafBridge.saveLocalFileViaSafDocument(
                   localPath: result.savedPath,
                   suggestedFileName: safeLeaf,
                 );
+              } finally {
+                scrubAndDeleteLocalTempFileSync(stagedPath);
+                deleteLocalDirectorySync(tempDir);
               }
-              return await AndroidSafBridge.saveLocalFileViaSafDocument(
-                localPath: result.savedPath,
-                suggestedFileName: safeLeaf,
-              );
-            } finally {
-              scrubAndDeleteLocalTempFileSync(stagedPath);
-              deleteLocalDirectorySync(tempDir);
             }
-          }
-          final ReceivedShareDownloadResult result;
-          if (targetPath != null) {
-            result = await widget.session.downloadOpenedShareToPath(
-              opened: opened,
-              targetPath: targetPath,
-              overwrite: overwriteTarget,
-            );
-          } else {
-            result = await widget.session.downloadOpenedShareToDownloadsDir(
-              opened: opened,
-            );
-          }
-          return result.savedPath;
-        },
-        reason: 'share-download',
-      );
+            final ReceivedShareDownloadResult result;
+            if (targetPath != null) {
+              result = await widget.session.downloadOpenedShareToPath(
+                opened: opened,
+                targetPath: targetPath,
+                overwrite: overwriteTarget,
+              );
+            } else {
+              result = await widget.session.downloadOpenedShareToDownloadsDir(
+                opened: opened,
+              );
+            }
+            return result.savedPath;
+          }, reason: 'share-download');
       if (!mounted) return;
       if (savedLocation == null) {
         setState(() {
@@ -854,7 +869,10 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.lock_open_outlined),
-          label: Text(l10n.fetchShareCapsuleButton, textAlign: TextAlign.center),
+          label: Text(
+            l10n.fetchShareCapsuleButton,
+            textAlign: TextAlign.center,
+          ),
         ),
         if (summary != null) ...[
           const SizedBox(height: 14),

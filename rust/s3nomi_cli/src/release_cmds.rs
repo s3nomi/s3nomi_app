@@ -23,16 +23,15 @@ use rust_lib_s3nomi_app::transfer_engine::{
     check_oob_bootstrap_available, connect_native_oob_fetcher,
 };
 use rust_lib_s3nomi_app::updater::{
-    check_for_app_updates_with_transport, current_platform_target_key,
+    check_for_app_updates_with_transport, classify_web_asset_surface, current_platform_target_key,
     default_app_updater_staging_dir, export_persisted_updater_max_seq,
     fetch_live_autonomi_pointer_witness, fetch_release_manifest_bytes_from_url,
     mint_autonomi_release_pointer_witness, restore_persisted_updater_max_seq,
     sign_release_manifest_v1, stage_and_extract_verified_update_from_reader,
-    verify_release_manifest_bytes_with_root, classify_web_asset_surface, ReleaseAssetDigest,
-    ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult,
-    VerifiedReleaseManifest, WebAssetSurface, WitnessDisposition, COMPILED_APP_VERSION,
-    COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT, MAX_RELEASE_MANIFEST_JSON_BYTES,
-    RELEASE_MANIFEST_SCHEMA_V1,
+    verify_release_manifest_bytes_with_root, ReleaseAssetDigest, ReleaseTargetEntry,
+    UnsignedReleaseManifestV1, UpdateWitnessFetchResult, VerifiedReleaseManifest, WebAssetSurface,
+    WitnessDisposition, COMPILED_APP_VERSION, COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT,
+    MAX_RELEASE_MANIFEST_JSON_BYTES, RELEASE_MANIFEST_SCHEMA_V1,
 };
 use rust_lib_s3nomi_app::utc_time::now_unix_millis;
 use s3nomi_loader_verify::{
@@ -773,10 +772,7 @@ pub(crate) fn resolve_audit_targets(
     match web_origin.map(str::trim).filter(|s| !s.is_empty()) {
         Some(explicit) => {
             let clean = explicit.trim_end_matches('/');
-            vec![(
-                clean.to_string(),
-                resolve_audit_surface(clean, surface_arg),
-            )]
+            vec![(clean.to_string(), resolve_audit_surface(clean, surface_arg))]
         }
         None => match surface_arg {
             AuditSurfaceArg::Auto => vec![
@@ -891,7 +887,9 @@ fn audit_single_origin_against_manifest(
         .filter(|(rel, digest)| {
             let s = effective_asset_surface(rel, digest);
             match surface {
-                AuditSurfaceArg::Share => matches!(s, WebAssetSurface::Share | WebAssetSurface::Shared),
+                AuditSurfaceArg::Share => {
+                    matches!(s, WebAssetSurface::Share | WebAssetSurface::Shared)
+                }
                 AuditSurfaceArg::Vault | AuditSurfaceArg::Auto => {
                     matches!(s, WebAssetSurface::Vault | WebAssetSurface::Shared)
                 }
@@ -1118,7 +1116,10 @@ where
         .map(|(raw_origin, surface_arg)| {
             let clean = raw_origin.trim().trim_end_matches('/');
             ensure_endpoint_secure_transport(clean)?;
-            Ok((clean.to_string(), resolve_audit_surface(clean, *surface_arg)))
+            Ok((
+                clean.to_string(),
+                resolve_audit_surface(clean, *surface_arg),
+            ))
         })
         .collect::<Result<Vec<_>, S3nomiError>>()?;
 
@@ -1440,9 +1441,8 @@ fn load_signing_keys(
     root.validate().map_err(|e| {
         S3nomiError::update_signature_invalid(format!("Invalid signing public keys: {e}"))
     })?;
-    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..]).map_err(|_| {
-        S3nomiError::update_signature_invalid("Invalid Ed25519 signing seed")
-    })?;
+    let ed_pair = Ed25519KeyPair::from_seed_unchecked(&ed_seed[..])
+        .map_err(|_| S3nomiError::update_signature_invalid("Invalid Ed25519 signing seed"))?;
     if ed_pair.public_key().as_ref() != ed_pk {
         return Err(S3nomiError::update_signature_invalid(
             "Signing key JSON ed25519_seed_hex does not match ed25519_pubkey_hex",
@@ -2228,10 +2228,7 @@ pub fn cmd_update(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            let probe_name = format!(
-                ".s3nomi-write-probe-{}-{probe_nonce}",
-                std::process::id()
-            );
+            let probe_name = format!(".s3nomi-write-probe-{}-{probe_nonce}", std::process::id());
             let probe_path = dest_dir.join(probe_name);
             match std::fs::OpenOptions::new()
                 .write(true)

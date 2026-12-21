@@ -736,9 +736,7 @@ void main() {
         addTearDown(session.dispose);
 
         await tester.runAsync(
-          () => persistence.persistConnectionSuccess(
-            session: session,
-          ),
+          () => persistence.persistConnectionSuccess(session: session),
         );
         expect(session.hasCachedVaultKey(), isTrue);
 
@@ -942,6 +940,7 @@ void main() {
       final engine = S3MockEngine(
         initialPersistentBuckets: const <String>{'share-bkt'},
         verifySigV4: true,
+        sharesEligible: true,
       )..defaultPutBatchOffset = 128;
       final server = await S3MockHttpServer.bind(engine: engine);
       addTearDown(server.close);
@@ -1115,7 +1114,8 @@ void main() {
         String shareId,
         String revokeTokenB64,
         String revokeVerifierB64,
-      }) makeCapSlot(int seed) {
+      })
+      makeCapSlot(int seed) {
         final idToken = Uint8List.fromList(
           List<int>.generate(24, (i) => ((i + 1) * 19 + seed * 31) & 0xFF),
         );

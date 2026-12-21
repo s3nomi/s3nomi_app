@@ -22,9 +22,7 @@ import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
   if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
-    await tester.ensureVisible(
-      find.byKey(AppKeys.connectionTabAdvanced),
-    );
+    await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.pumpAndSettleAsync();
   }
@@ -269,7 +267,7 @@ void main() {
         final prefs = InMemoryPreferencesBackend();
         final service = AppPersistenceService(
           prefs: prefs,
-            forceWebMode: false,
+          forceWebMode: false,
         );
         AppPersistenceService.debugSetInstance(service);
 
@@ -756,7 +754,7 @@ void main() {
         final prefs = InMemoryPreferencesBackend();
         final service = AppPersistenceService(
           prefs: prefs,
-            forceWebMode: false,
+          forceWebMode: false,
         );
         AppPersistenceService.debugSetInstance(service);
 

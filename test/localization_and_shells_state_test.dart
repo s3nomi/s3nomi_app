@@ -22,9 +22,7 @@ import 'support/test_rust_lib.dart';
 
 Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
   if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
-    await tester.ensureVisible(
-      find.byKey(AppKeys.connectionTabAdvanced),
-    );
+    await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.pumpAndSettleAsync();
   }

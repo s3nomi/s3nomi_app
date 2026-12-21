@@ -435,7 +435,6 @@ void main() {
                 AppKeys.connectionTabSignIn,
                 AppKeys.connectionTabAdvanced,
                 AppKeys.connectionTabRecovery,
-                AppKeys.connectionTabSharedLink,
               ]) {
                 final sz = tester.getSize(find.byKey(key));
                 expect(
@@ -1412,6 +1411,8 @@ void main() {
           () => _createSeededKeylessClaimSession(mockServer, bucket: sivBucket),
         );
         addTearDown(session!.dispose);
+        mockServer.setSharesEligible(eligible: true);
+        addTearDown(() => mockServer.setSharesEligible(eligible: false));
         await tester.runAsync(() => session.verifyAndConnect());
 
         final theme = ThemeColors.buildMaterialTheme(

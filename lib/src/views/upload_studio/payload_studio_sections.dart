@@ -430,9 +430,12 @@ class PayloadAllowLinkSharingSection extends StatelessWidget {
     final borderColor = allowLinkSharing
         ? (isDark ? const Color(0xFF5EEAD4) : const Color(0xFF0F766E))
         : (isDark ? Colors.grey.shade700 : Colors.grey.shade400);
-    final titleColor = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
-    final subtitleColor =
-        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final titleColor = isDark
+        ? const Color(0xFFF8FAFC)
+        : const Color(0xFF0F172A);
+    final subtitleColor = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF334155);
     final badgeBg = isDark ? const Color(0xFF0B3B36) : const Color(0xFFCCFBF1);
     final badgeFg = isDark ? const Color(0xFF99F6E4) : const Color(0xFF0F4C46);
 

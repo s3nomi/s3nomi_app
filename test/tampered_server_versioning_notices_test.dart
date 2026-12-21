@@ -191,10 +191,7 @@ void main() {
   group('38.1.3 Privacy Proxy Read Toggle, Persistence, and WCAG AAA Badge', () {
     test('AppPersistenceService persists and restores privacyProxyRead (default false -> true -> false)', () async {
       final prefs = InMemoryPreferencesBackend();
-      final service = AppPersistenceService(
-        prefs: prefs,
-        forceWebMode: true,
-      );
+      final service = AppPersistenceService(prefs: prefs, forceWebMode: true);
 
       final session1 = S3NomiSession(config: mockServer.config());
       addTearDown(() {
@@ -248,10 +245,7 @@ void main() {
       'Privacy Proxy Read toggle renders >= 48dp target, WCAG AAA (>= 7.0:1) active badge in Light & Dark modes across all 3 shells, and announces state',
       (tester) async {
         final prefs = InMemoryPreferencesBackend();
-        final service = AppPersistenceService(
-          prefs: prefs,
-          forceWebMode: true,
-        );
+        final service = AppPersistenceService(prefs: prefs, forceWebMode: true);
         AppPersistenceService.debugSetInstance(service);
         addTearDown(() => AppPersistenceService.debugSetInstance(null));
 
@@ -2084,10 +2078,9 @@ void main() {
                         'lastModifiedEpochMs': 1000,
                         'isStandalone': false,
                         's3NBind': null,
-                        'commitDisposition':
-                            CommitVerificationDisposition
-                                .spooledPendingCommit
-                                .name,
+                        'commitDisposition': CommitVerificationDisposition
+                            .spooledPendingCommit
+                            .name,
                         'index': 0,
                       },
                       () {},
@@ -2104,10 +2097,9 @@ void main() {
                         'lastError': null,
                         'lastErrorCode': null,
                         'createdEmptyFolders': const <Object>[],
-                        'commitDisposition':
-                            CommitVerificationDisposition
-                                .spooledPendingCommit
-                                .name,
+                        'commitDisposition': CommitVerificationDisposition
+                            .spooledPendingCommit
+                            .name,
                       },
                       () {},
                       () => true,

@@ -746,9 +746,7 @@ pub fn verify_child_datamap_digest_if_matching(
     claimed_digest: &[u8; 32],
 ) -> Result<bool, S3nomiError> {
     match inspect_capsule_datamap_digest(normalized_dm, file_length)? {
-        ParsedCapsuleDataMapDigest::Child(expected) => {
-            Ok(ct_eq_bytes(&expected, claimed_digest))
-        }
+        ParsedCapsuleDataMapDigest::Child(expected) => Ok(ct_eq_bytes(&expected, claimed_digest)),
         _ => Ok(false),
     }
 }

@@ -291,7 +291,8 @@ class ExplorerDropHandler {
                 if (dropWebScoped.ownsSession && !session.isDisposed) {
                   session.addObject(item: meta, bucket: initialBucket);
                   if (!opSession.isDisposed) {
-                    final disp = opSession.latestCommitVerificationDisposition();
+                    final disp = opSession
+                        .latestCommitVerificationDisposition();
                     if (disp != null) {
                       session.recordWebCommitVerificationDisposition(
                         disposition: disp,

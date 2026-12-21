@@ -3573,7 +3573,7 @@ abstract class AppLocalizations {
   /// Explanatory subtitle for the OS enterprise root CA opt-in toggle.
   ///
   /// In en, this message translates to:
-  /// **'Default OFF: s3nomi.net & s3nomi.link enforce strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.'**
+  /// **'Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.'**
   String get allowEnterpriseOsRootsSubtitle;
 
   /// Persistent high-contrast warning badge displayed whenever OS enterprise root CAs are opted in.

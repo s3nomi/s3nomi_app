@@ -261,11 +261,10 @@ impl GuardianClaimPayloadV1 {
                     "Guardian claim keyless_vault_key cannot be all zeros",
                 ));
             }
-            let expected_mk =
-                Zeroizing::new(crate::crypto_v3::derive_master_key_from_vault_key(
-                    kvk,
-                    &self.tenant,
-                )?);
+            let expected_mk = Zeroizing::new(crate::crypto_v3::derive_master_key_from_vault_key(
+                kvk,
+                &self.tenant,
+            )?);
             if !ct_eq_bytes(&expected_mk, &self.vault_key) {
                 return Err(S3nomiError::guardian_share_corrupt(
                     "Guardian claim keyless_vault_key (kvk) does not derive master_key (mk) for tenant",
@@ -359,11 +358,12 @@ impl GuardianClaimPayloadV1 {
         if is_v2_guardian_mode {
             return Self::from_guardian_claim_json_strict(raw);
         }
-        let mut parsed: LegacyGuardianClaimWireJsonV1 = serde_json::from_slice(raw).map_err(|_| {
-            S3nomiError::guardian_share_corrupt(
-                "Decrypted guardian claim payload is malformed JSON or has unknown fields",
-            )
-        })?;
+        let mut parsed: LegacyGuardianClaimWireJsonV1 =
+            serde_json::from_slice(raw).map_err(|_| {
+                S3nomiError::guardian_share_corrupt(
+                    "Decrypted guardian claim payload is malformed JSON or has unknown fields",
+                )
+            })?;
         if parsed.v != CLAIM_JSON_VERSION_V1 || parsed.m != CLAIM_JSON_MODE_LEGACY_CLAIM {
             return Err(S3nomiError::guardian_share_corrupt(
                 "Unsupported guardian claim version or mode tag",
@@ -871,9 +871,10 @@ pub fn decode_guardian_share_input(raw: &[u8]) -> Result<GuardianShareCardV1, S3
         .get(..GUARDIAN_QR_URI_PREFIX.len())
         .is_some_and(|p| p.eq_ignore_ascii_case(GUARDIAN_QR_URI_PREFIX.as_bytes()))
     {
-        let payload = std::str::from_utf8(&trimmed_bytes[GUARDIAN_QR_URI_PREFIX.len()..]).map_err(
-            |_| S3nomiError::guardian_share_corrupt("Malformed UTF-8 guardian QR URI payload"),
-        )?;
+        let payload =
+            std::str::from_utf8(&trimmed_bytes[GUARDIAN_QR_URI_PREFIX.len()..]).map_err(|_| {
+                S3nomiError::guardian_share_corrupt("Malformed UTF-8 guardian QR URI payload")
+            })?;
         decode_rfc4648_base32_nopad_bounded(payload, GUARDIAN_MAX_FRAME_BYTES)?
     } else if trimmed_bytes
         .get(..GUARDIAN_FRAGMENT_URI_PREFIX.len())

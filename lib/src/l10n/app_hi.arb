@@ -567,7 +567,7 @@
   "errorTlsPostQuantumDowngraded": "पोस्ट-क्वांटम TLS 1.3 (X25519MLKEM768) या WebPKI सत्यापन विफल रहा ({details})। कोई नेटवर्क प्रॉक्सी, फ़ायरवॉल या अविश्वसनीय एंटरप्राइज़ रूट CA TLS को इंटरसेप्ट या डाउनग्रेड कर सकता है।",
   "enterpriseOsRootsSectionTitle": "ट्रांसपोर्ट सुरक्षा और एंटरप्राइज़ TLS रूट्स",
   "allowEnterpriseOsRootsTitle": "OS एंटरप्राइज़ रूट CA पर भरोसा करें (कॉर्पोरेट / MDM प्रॉक्सी विकल्प)",
-  "allowEnterpriseOsRootsSubtitle": "डिफ़ॉल्ट बंद: s3nomi.net और s3nomi.link सख़्त WebPKI + TLS 1.3 X25519MLKEM768 पोस्ट-क्वांटम ट्रांसपोर्ट लागू करते हैं। केवल अधिकृत कॉर्पोरेट TLS-निरीक्षण प्रॉक्सी के पीछे सक्षम करें।",
+  "allowEnterpriseOsRootsSubtitle": "डिफ़ॉल्ट बंद: s3nomi.net सख़्त WebPKI + TLS 1.3 X25519MLKEM768 पोस्ट-क्वांटम ट्रांसपोर्ट लागू करता है। केवल अधिकृत कॉर्पोरेट TLS-निरीक्षण प्रॉक्सी के पीछे सक्षम करें।",
   "tlsInspectionActiveWarningBadge": "TLS निरीक्षण सक्रिय — पोस्ट-क्वांटम ट्रांसपोर्ट एंड-टू-एंड नहीं है।",
   "enterpriseOsRootsEnabledAnnouncement": "OS एंटरप्राइज़ रूट CA सक्षम किए गए। TLS निरीक्षण चेतावनी सक्रिय है।",
   "enterpriseOsRootsDisabledAnnouncement": "सख़्त WebPKI पोस्ट-क्वांटम ट्रांसपोर्ट बहाल किया गया।",

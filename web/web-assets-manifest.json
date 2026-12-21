@@ -81,20 +81,20 @@
     },
     "pkg-oob/s3nomi_oob_wasm_bg.wasm": {
       "size": 1313918,
-      "sha256": "e3e108ada8448ce18709a062dc2d7647abcc39a89104515339634ef6e6b2c071",
-      "blake3": "d7fba728adec70aeb16950fa10fe35aa4383b1ced658d13a932bce331b18dcdd",
+      "sha256": "18b56c07acf1865bd8ccb31aec7421aadc3010551b28f8b587351519c3b5db5f",
+      "blake3": "f0fbae4e079ba3b437855f3f394fe7b30a562fa49d97daed55ded6870f6bc605",
       "surface": "shared"
     },
     "pkg/rust_lib_s3nomi_app.js": {
       "size": 52286,
-      "sha256": "f06b61fddf3787c8678e41735d2d91abb50d00cee781082f0c680cc49f5e2c6f",
-      "blake3": "d884fc245ce2a9d52c59fff7feceb417ce4f352a9c633792f51a41da49f41693",
+      "sha256": "f485481c3d1be67e1ce3ac7e3c3cdc604c7d136d677babd2084ee64cec7e4ec2",
+      "blake3": "82ca3513fa76f81ac75e147263e58ec9aaaaa8e332346f1f761cac82f2c52c1a",
       "surface": "vault"
     },
     "pkg/rust_lib_s3nomi_app_bg.wasm": {
-      "size": 3483046,
-      "sha256": "3212e39c4acbd331b92b2b943697f0797e9faa07c0dfe70c73dc6c80c6175181",
-      "blake3": "f2b5c4e5d8d78f2493c7b1fc5e0b531f4a47adddf97d407dfa6b34a3c45a498a",
+      "size": 3485539,
+      "sha256": "947f72c7ec92df5eb1e190a5147308ca3c3c94e473ae118733905c3410fbe7f0",
+      "blake3": "c28194f61e926b33b83a4e436036cb949ce4ffc364ca44fe91d432d10059500c",
       "surface": "vault"
     },
     "s3nomi_snake_icon.svg": {
@@ -110,9 +110,9 @@
       "surface": "share"
     },
     "share.js": {
-      "size": 11674,
-      "sha256": "456ea7e5931a4c7aac497cf6d1ee79832f74dde8346c7ad8b83b9f3b9729e876",
-      "blake3": "473a99b45cf590fc73936490f05fc27bb8ad5eda402860fbeb3a505776166832",
+      "size": 11632,
+      "sha256": "4f398c48d589f391220885e14c3af0b19ffdf73db2e17b6fc5559f2fcb3028a0",
+      "blake3": "0f104ffbcb29f408e70de9fd3669b081729901ea95eb865e2a9c4e1be528e776",
       "surface": "share"
     }
   }

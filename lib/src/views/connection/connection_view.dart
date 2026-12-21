@@ -176,13 +176,17 @@ class _ConnectionViewState extends State<ConnectionView> {
   @override
   void initState() {
     super.initState();
+    _pendingShareDeepLink = OpenSharedLinkCard.resolveStartupShareDeepLink();
     _selectedTab =
         widget.initialTab ??
         ((widget.initialAdvancedManualExpanded == true ||
                 _hasNonDefaultManualConfig(widget.session))
             ? ConnectionTab.advanced
             : ConnectionTab.signIn);
-    if (kIsWeb && _selectedTab == ConnectionTab.sharedLink) {
+    if ((kIsWeb ||
+            (!widget.session.isSharesEligible() &&
+                _pendingShareDeepLink == null)) &&
+        _selectedTab == ConnectionTab.sharedLink) {
       _selectedTab = ConnectionTab.signIn;
     }
     _auth = ConnectionAuthController(
@@ -262,8 +266,18 @@ class _ConnectionViewState extends State<ConnectionView> {
       nextSession: widget.session,
       sessionOrRevisionChanged: changed,
     );
-    if (widget.initialTab != oldWidget.initialTab && widget.initialTab != null) {
+    if (sessionChanged || (changed && !widget.session.isSharesEligible())) {
+      _pendingShareDeepLink = OpenSharedLinkCard.resolveStartupShareDeepLink();
+    }
+    if (widget.initialTab != oldWidget.initialTab &&
+        widget.initialTab != null) {
       _selectedTab = widget.initialTab!;
+      if ((kIsWeb ||
+              (!widget.session.isSharesEligible() &&
+                  _pendingShareDeepLink == null)) &&
+          _selectedTab == ConnectionTab.sharedLink) {
+        _selectedTab = ConnectionTab.signIn;
+      }
     } else if (widget.initialAdvancedManualExpanded !=
             oldWidget.initialAdvancedManualExpanded &&
         widget.initialAdvancedManualExpanded != null) {
@@ -279,6 +293,14 @@ class _ConnectionViewState extends State<ConnectionView> {
       } else if (changed && _hasNonDefaultManualConfig(widget.session)) {
         _selectedTab = ConnectionTab.advanced;
       }
+    }
+    if (_selectedTab == ConnectionTab.sharedLink &&
+        (kIsWeb ||
+            (!widget.session.isSharesEligible() &&
+                _pendingShareDeepLink == null))) {
+      _selectedTab = _hasNonDefaultManualConfig(widget.session)
+          ? ConnectionTab.advanced
+          : ConnectionTab.signIn;
     }
   }
 
@@ -1306,7 +1328,8 @@ class _ConnectionViewState extends State<ConnectionView> {
         icon: Icons.restore_outlined,
         label: l10n.connectionTabRecovery,
       ),
-      if (!kIsWeb)
+      if (!kIsWeb &&
+          (widget.session.isSharesEligible() || _pendingShareDeepLink != null))
         (
           tab: ConnectionTab.sharedLink,
           key: AppKeys.connectionTabSharedLink,
@@ -1383,7 +1406,9 @@ class _ConnectionViewState extends State<ConnectionView> {
                       style: theme.textTheme.labelLarge?.copyWith(
                         color: fgColor,
                         fontFamily: style.fontFamily,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                        fontWeight: isSelected
+                            ? FontWeight.bold
+                            : FontWeight.w500,
                       ),
                     ),
                   ),
@@ -1529,8 +1554,8 @@ class _ConnectionViewState extends State<ConnectionView> {
           onAllowLowEntropyTabletPinChanged: _auth.setAllowLowEntropyTabletPin,
           onWebSealedProfileConsentChanged: (consented) =>
               unawaited(_auth.setWebSealedProfileConsent(consented)),
-          onJumpToImportKit: () =>
-              _onboardingOptionNotifier.value = KeylessOnboardingOption.importKit,
+          onJumpToImportKit: () => _onboardingOptionNotifier.value =
+              KeylessOnboardingOption.importKit,
           onJumpToRecovery: () => _selectTab(ConnectionTab.recovery),
           onUnlockSealedProfile: (localPassphrase) =>
               _auth.unlockSealedLocalProfile(
@@ -2060,13 +2085,16 @@ class _ConnectionViewState extends State<ConnectionView> {
                           style: style,
                           useFluent: useFluent,
                         ),
-                        ConnectionTab.sharedLink => kIsWeb
-                            ? const SizedBox.shrink()
-                            : OpenSharedLinkCard(
-                                session: widget.session,
-                                isBusy: _auth.isBusy,
-                                initialShareLink: _pendingShareDeepLink,
-                              ),
+                        ConnectionTab.sharedLink =>
+                          (kIsWeb ||
+                                  (!widget.session.isSharesEligible() &&
+                                      _pendingShareDeepLink == null))
+                              ? const SizedBox.shrink()
+                              : OpenSharedLinkCard(
+                                  session: widget.session,
+                                  isBusy: _auth.isBusy,
+                                  initialShareLink: _pendingShareDeepLink,
+                                ),
                       },
                     ),
                   ],

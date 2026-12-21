@@ -172,7 +172,7 @@ echo "Starting s3nomi server (logging to $SERVER_LOG)..."
 : > "$SERVER_LOG"
 chmod 600 "$SERVER_LOG"
 
-nohup "$S3NOMI_BIN" \
+S3NOMI_DEVNET_ALLOW_IMMEDIATE_SHARES="${S3NOMI_DEVNET_ALLOW_IMMEDIATE_SHARES:-1}" nohup "$S3NOMI_BIN" \
     --bind "127.0.0.1:${PORT}" \
     --db "$DB_PATH" \
     --spool-dir "$SPOOL_DIR" \

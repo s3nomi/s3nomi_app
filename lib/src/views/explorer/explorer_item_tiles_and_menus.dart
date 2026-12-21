@@ -217,22 +217,10 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
                 color: Colors.blueAccent,
               ));
   final shareFileIcon = isCupertino
-      ? const Icon(
-          cupertino.CupertinoIcons.share,
-          size: 20,
-          color: Colors.teal,
-        )
+      ? const Icon(cupertino.CupertinoIcons.share, size: 20, color: Colors.teal)
       : (isFluent
-            ? const Icon(
-                fluent.FluentIcons.share,
-                size: 18,
-                color: Colors.teal,
-              )
-            : const Icon(
-                Icons.share_outlined,
-                size: 20,
-                color: Colors.teal,
-              ));
+            ? const Icon(fluent.FluentIcons.share, size: 18, color: Colors.teal)
+            : const Icon(Icons.share_outlined, size: 20, color: Colors.teal));
   final inspectFileIcon = isCupertino
       ? const Icon(
           cupertino.CupertinoIcons.graph_square,

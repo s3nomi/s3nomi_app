@@ -19,6 +19,7 @@ import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
 import 'explorer_transfer_controller.dart';
 import 'single_file_transfer_service.dart';
+
 import 'dart:convert' show utf8;
 
 import 'worker_batch_runner.dart';
@@ -181,7 +182,8 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
   if (_resolveSessionEncryptedSivPaths(ctx.session)) {
     final rootPrefix = ctx.rootFolderKey;
     final candidateKeys = <String>[
-      for (final e in entries) '$rootPrefix${relPathOf(e).replaceAll('\\', '/')}',
+      for (final e in entries)
+        '$rootPrefix${relPathOf(e).replaceAll('\\', '/')}',
       ...emptyFolderKeys,
     ];
     final oversized = findFirstOversizedSivKey(candidateKeys);
@@ -320,7 +322,8 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                 if (scoped.ownsSession && !ctx.session.isDisposed) {
                   ctx.session.addObject(item: meta, bucket: ctx.bucket);
                   if (!opSession.isDisposed) {
-                    final disp = opSession.latestCommitVerificationDisposition();
+                    final disp = opSession
+                        .latestCommitVerificationDisposition();
                     if (disp != null) {
                       ctx.session.recordWebCommitVerificationDisposition(
                         disposition: disp,

@@ -2289,7 +2289,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'По умолчанию ВЫКЛ: s3nomi.net и s3nomi.link требуют строгий постквантовый транспорт WebPKI + TLS 1.3 X25519MLKEM768. Включайте только за авторизованным корпоративным прокси.';
+      'По умолчанию ВЫКЛ: s3nomi.net требует строгий постквантовый транспорт WebPKI + TLS 1.3 X25519MLKEM768. Включайте только за авторизованным корпоративным прокси.';
 
   @override
   String get tlsInspectionActiveWarningBadge =>

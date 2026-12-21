@@ -385,6 +385,8 @@ showExplorerUploadOptionsDialog({
   );
   final l10n = context.l10n;
   final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
+  final bool sharesEligible =
+      session != null && !session.isDisposed && session.isSharesEligible();
   bool allowLinkSharing = false;
   bool didClose = false;
 
@@ -421,7 +423,7 @@ showExplorerUploadOptionsDialog({
         : const Color(0xFF0F4C46);
 
     void toggleValue(bool next) {
-      setLocalState(() => allowLinkSharing = next);
+      setLocalState(() => allowLinkSharing = sharesEligible ? next : false);
       if (ctx.mounted) {
         AppAccessibility.announce(
           ctx,
@@ -432,6 +434,9 @@ showExplorerUploadOptionsDialog({
       }
     }
 
+    if (!sharesEligible) {
+      return const SizedBox.shrink();
+    }
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -655,7 +660,10 @@ showExplorerUploadOptionsDialog({
               ),
               actions: [
                 ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   child: fluent.Button(
                     key: AppKeys.btnCancelExplorerUploadOptions,
                     onPressed: () => popOnce(innerCtx, null),
@@ -663,7 +671,10 @@ showExplorerUploadOptionsDialog({
                   ),
                 ),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   child: fluent.FilledButton(
                     key: AppKeys.btnExplorerUploadFilesWithOptions,
                     onPressed: () => popOnce(innerCtx, (
@@ -677,7 +688,10 @@ showExplorerUploadOptionsDialog({
                   ),
                 ),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   child: fluent.FilledButton(
                     key: AppKeys.btnExplorerUploadFolderWithOptions,
                     onPressed: () => popOnce(innerCtx, (
@@ -878,7 +892,11 @@ Future<void> showAdaptiveShareLinkDialog({
   FocusNode? returnFocusNode,
   FocusNode? fallbackFocusNode,
 }) async {
-  if (session.isDisposed || session.isOobRecoveryOnly()) return;
+  if (session.isDisposed ||
+      session.isOobRecoveryOnly() ||
+      !session.isSharesEligible()) {
+    return;
+  }
   final style = AdaptiveShellStyle.of(
     context,
     session: session,
@@ -1235,11 +1253,7 @@ class _ShareLinkDialogState extends State<_ShareLinkDialog> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      Icons.privacy_tip_outlined,
-                      size: 18,
-                      color: opsecFg,
-                    ),
+                    Icon(Icons.privacy_tip_outlined, size: 18, color: opsecFg),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -1653,8 +1667,9 @@ class _ShareLinkDialogState extends State<_ShareLinkDialog> {
                                         decoration: BoxDecoration(
                                           color: AdaptiveShellStyle
                                               .destructiveButtonBackground,
-                                          borderRadius:
-                                              BorderRadius.circular(6),
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
                                         ),
                                         child: Text(
                                           l10n.shareAdminDisabledBadge,

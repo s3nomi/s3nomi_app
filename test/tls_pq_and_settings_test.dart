@@ -51,179 +51,172 @@ void main() {
   });
 
   group('37.1 Post-Quantum TLS Downgrade Error Formatting & Persistence', () {
-    test(
-      'S3nomiErrorFormatter classifies, unwraps, and localizes tlsPostQuantumDowngraded across all 6 locales',
-      () {
-        final locales = <String, AppLocalizations>{
-          'en': AppLocalizationsEn(),
-          'es': AppLocalizationsEs(),
-          'ar': AppLocalizationsAr(),
-          'zh': AppLocalizationsZh(),
-          'ru': AppLocalizationsRu(),
-          'hi': AppLocalizationsHi(),
-        };
+    test('S3nomiErrorFormatter classifies, unwraps, and localizes tlsPostQuantumDowngraded across all 6 locales', () {
+      final locales = <String, AppLocalizations>{
+        'en': AppLocalizationsEn(),
+        'es': AppLocalizationsEs(),
+        'ar': AppLocalizationsAr(),
+        'zh': AppLocalizationsZh(),
+        'ru': AppLocalizationsRu(),
+        'hi': AppLocalizationsHi(),
+      };
 
-        const directErr = S3nomiError(
+      const directErr = S3nomiError(
+        code: S3nomiErrorCode.tlsPostQuantumDowngraded,
+        message: 'PeerIncompatible(NoKxGroupsInCommon)',
+      );
+      expect(
+        S3nomiErrorFormatter.isTlsPostQuantumDowngraded(directErr),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isTlsPostQuantumDowngraded(
+          S3nomiErrorCode.tlsPostQuantumDowngraded,
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isTlsPostQuantumDowngraded(
+          'AnyhowException([s3nomi:tlsPostQuantumDowngraded] InvalidCertificate(UnknownIssuer))',
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.tryParseCodeName('tlsPostQuantumDowngraded'),
+        equals(S3nomiErrorCode.tlsPostQuantumDowngraded),
+      );
+
+      // Decoy strings under another S3nomiErrorCode must NOT match predicate.
+      const decoy = S3nomiError(
+        code: S3nomiErrorCode.internal,
+        message: 'tlsPostQuantumDowngraded X25519MLKEM768',
+      );
+      expect(S3nomiErrorFormatter.isTlsPostQuantumDowngraded(decoy), isFalse);
+
+      for (final entry in locales.entries) {
+        final lang = entry.key;
+        final l10n = entry.value;
+
+        final summary = S3nomiErrorFormatter.localizedSummary(
+          S3nomiErrorCode.tlsPostQuantumDowngraded,
+          l10n,
+        );
+        expect(summary, contains('X25519MLKEM768'), reason: lang);
+
+        const emptyErr = S3nomiError(
           code: S3nomiErrorCode.tlsPostQuantumDowngraded,
-          message: 'PeerIncompatible(NoKxGroupsInCommon)',
+          message: '',
         );
         expect(
-          S3nomiErrorFormatter.isTlsPostQuantumDowngraded(directErr),
-          isTrue,
+          S3nomiErrorFormatter.format(emptyErr, l10n),
+          equals(summary),
+          reason: lang,
         );
+
+        final formatted = S3nomiErrorFormatter.format(directErr, l10n);
         expect(
-          S3nomiErrorFormatter.isTlsPostQuantumDowngraded(
-            S3nomiErrorCode.tlsPostQuantumDowngraded,
-          ),
-          isTrue,
-        );
-        expect(
-          S3nomiErrorFormatter.isTlsPostQuantumDowngraded(
-            'AnyhowException([s3nomi:tlsPostQuantumDowngraded] InvalidCertificate(UnknownIssuer))',
-          ),
-          isTrue,
-        );
-        expect(
-          S3nomiErrorFormatter.tryParseCodeName('tlsPostQuantumDowngraded'),
-          equals(S3nomiErrorCode.tlsPostQuantumDowngraded),
-        );
-
-        // Decoy strings under another S3nomiErrorCode must NOT match predicate.
-        const decoy = S3nomiError(
-          code: S3nomiErrorCode.internal,
-          message: 'tlsPostQuantumDowngraded X25519MLKEM768',
-        );
-        expect(S3nomiErrorFormatter.isTlsPostQuantumDowngraded(decoy), isFalse);
-
-        for (final entry in locales.entries) {
-          final lang = entry.key;
-          final l10n = entry.value;
-
-          final summary = S3nomiErrorFormatter.localizedSummary(
-            S3nomiErrorCode.tlsPostQuantumDowngraded,
-            l10n,
-          );
-          expect(summary, contains('X25519MLKEM768'), reason: lang);
-
-          const emptyErr = S3nomiError(
-            code: S3nomiErrorCode.tlsPostQuantumDowngraded,
-            message: '',
-          );
-          expect(
-            S3nomiErrorFormatter.format(emptyErr, l10n),
-            equals(summary),
-            reason: lang,
-          );
-
-          final formatted = S3nomiErrorFormatter.format(directErr, l10n);
-          expect(
-            formatted,
-            equals(
-              l10n.errorTlsPostQuantumDowngraded(
-                'PeerIncompatible(NoKxGroupsInCommon)',
-              ),
+          formatted,
+          equals(
+            l10n.errorTlsPostQuantumDowngraded(
+              'PeerIncompatible(NoKxGroupsInCommon)',
             ),
-            reason: lang,
-          );
-          expect(formatted, isNot(contains('AnyhowException')), reason: lang);
+          ),
+          reason: lang,
+        );
+        expect(formatted, isNot(contains('AnyhowException')), reason: lang);
 
-          final streamFormatted = S3nomiErrorFormatter.format(
-            'AnyhowException([s3nomi:tlsPostQuantumDowngraded] AlertReceived(HandshakeFailure))',
-            l10n,
-          );
-          expect(
-            streamFormatted,
-            equals(
-              l10n.errorTlsPostQuantumDowngraded(
-                'AlertReceived(HandshakeFailure)',
-              ),
+        final streamFormatted = S3nomiErrorFormatter.format(
+          'AnyhowException([s3nomi:tlsPostQuantumDowngraded] AlertReceived(HandshakeFailure))',
+          l10n,
+        );
+        expect(
+          streamFormatted,
+          equals(
+            l10n.errorTlsPostQuantumDowngraded(
+              'AlertReceived(HandshakeFailure)',
             ),
-            reason: lang,
-          );
+          ),
+          reason: lang,
+        );
+      }
+    });
+
+    test('AppPersistenceService persists and restores allowEnterpriseOsRoots (default false -> true -> false)', () async {
+      final prefs = InMemoryPreferencesBackend();
+      final service = AppPersistenceService(prefs: prefs, forceWebMode: true);
+
+      final session1 = S3NomiSession(config: mockServer.config());
+      addTearDown(() {
+        if (!session1.isDisposed) {
+          session1.setAllowEnterpriseOsRoots(allow: false);
         }
-      },
-    );
+        session1.dispose();
+      });
 
-    test(
-      'AppPersistenceService persists and restores allowEnterpriseOsRoots (default false -> true -> false)',
-      () async {
-        final prefs = InMemoryPreferencesBackend();
-        final service = AppPersistenceService(
-          prefs: prefs,
-          forceWebMode: true,
-        );
+      final defaultSnap = await service.restorePreferencesIntoSession(session1);
+      expect(defaultSnap.allowEnterpriseOsRoots, isFalse);
+      expect(session1.allowEnterpriseOsRoots(), isFalse);
 
-        final session1 = S3NomiSession(config: mockServer.config());
-        addTearDown(() {
-          if (!session1.isDisposed) {
-            session1.setAllowEnterpriseOsRoots(allow: false);
-          }
-          session1.dispose();
-        });
+      session1.setAllowEnterpriseOsRoots(allow: true);
+      await service.persistUiPreferencesFromSession(session1);
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
+        isTrue,
+      );
+      expect(
+        AppPersistenceService.prefKeyAllowEnterpriseOsRoots,
+        equals('s3nomi.ui.allow_enterprise_os_roots'),
+      );
 
-        final defaultSnap = await service.restorePreferencesIntoSession(session1);
-        expect(defaultSnap.allowEnterpriseOsRoots, isFalse);
-        expect(session1.allowEnterpriseOsRoots(), isFalse);
+      final session2 = S3NomiSession(config: mockServer.config());
+      addTearDown(() {
+        if (!session2.isDisposed) {
+          session2.setAllowEnterpriseOsRoots(allow: false);
+        }
+        session2.dispose();
+      });
+      final restoredTrueSnap = await service.restorePreferencesIntoSession(
+        session2,
+      );
+      expect(restoredTrueSnap.allowEnterpriseOsRoots, isTrue);
+      expect(session2.allowEnterpriseOsRoots(), isTrue);
 
-        session1.setAllowEnterpriseOsRoots(allow: true);
-        await service.persistUiPreferencesFromSession(session1);
-        expect(
-          prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
-          isTrue,
-        );
-        expect(
-          AppPersistenceService.prefKeyAllowEnterpriseOsRoots,
-          equals('s3nomi.ui.allow_enterprise_os_roots'),
-        );
+      session2.setAllowEnterpriseOsRoots(allow: false);
+      await service.persistUiPreferencesFromSession(session2);
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
+        isFalse,
+      );
 
-        final session2 = S3NomiSession(config: mockServer.config());
-        addTearDown(() {
-          if (!session2.isDisposed) {
-            session2.setAllowEnterpriseOsRoots(allow: false);
-          }
-          session2.dispose();
-        });
-        final restoredTrueSnap =
-            await service.restorePreferencesIntoSession(session2);
-        expect(restoredTrueSnap.allowEnterpriseOsRoots, isTrue);
-        expect(session2.allowEnterpriseOsRoots(), isTrue);
+      final session3 = S3NomiSession(config: mockServer.config());
+      addTearDown(session3.dispose);
+      final restoredFalseSnap = await service.restorePreferencesIntoSession(
+        session3,
+      );
+      expect(restoredFalseSnap.allowEnterpriseOsRoots, isFalse);
+      expect(session3.allowEnterpriseOsRoots(), isFalse);
 
-        session2.setAllowEnterpriseOsRoots(allow: false);
-        await service.persistUiPreferencesFromSession(session2);
-        expect(
-          prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
-          isFalse,
-        );
-
-        final session3 = S3NomiSession(config: mockServer.config());
-        addTearDown(session3.dispose);
-        final restoredFalseSnap =
-            await service.restorePreferencesIntoSession(session3);
-        expect(restoredFalseSnap.allowEnterpriseOsRoots, isFalse);
-        expect(session3.allowEnterpriseOsRoots(), isFalse);
-
-        // Concurrent dispose while persistUiPreferencesFromSession Future is in flight
-        // must not dereference disposed RustOpaqueInterface across await boundaries.
-        final disposableSession = S3NomiSession(config: mockServer.config());
-        disposableSession.setAllowEnterpriseOsRoots(allow: true);
-        final inFlightPersist = service.persistUiPreferencesFromSession(
-          disposableSession,
-        );
-        disposableSession.dispose();
-        await inFlightPersist;
-        expect(
-          prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
-          isTrue,
-        );
-        // Reset global atomic flag back to false and verify no-op on already-disposed session
-        session3.setAllowEnterpriseOsRoots(allow: false);
-        await service.persistUiPreferencesFromSession(disposableSession);
-        expect(
-          prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
-          isTrue,
-        );
-      },
-    );
+      // Concurrent dispose while persistUiPreferencesFromSession Future is in flight
+      // must not dereference disposed RustOpaqueInterface across await boundaries.
+      final disposableSession = S3NomiSession(config: mockServer.config());
+      disposableSession.setAllowEnterpriseOsRoots(allow: true);
+      final inFlightPersist = service.persistUiPreferencesFromSession(
+        disposableSession,
+      );
+      disposableSession.dispose();
+      await inFlightPersist;
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
+        isTrue,
+      );
+      // Reset global atomic flag back to false and verify no-op on already-disposed session
+      session3.setAllowEnterpriseOsRoots(allow: false);
+      await service.persistUiPreferencesFromSession(disposableSession);
+      expect(
+        prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
+        isTrue,
+      );
+    });
   });
 
   group('37.1 Settings Enterprise OS Roots Toggle & WCAG AAA Warning Banner', () {
@@ -231,10 +224,7 @@ void main() {
       'Material, Cupertino, and Fluent shells toggle enterprise OS roots with >= 48dp target, persistent WCAG AAA (>= 7.0:1) warning badge in Light & Dark modes, and announcements',
       (WidgetTester tester) async {
         final prefs = InMemoryPreferencesBackend();
-        final service = AppPersistenceService(
-          prefs: prefs,
-          forceWebMode: true,
-        );
+        final service = AppPersistenceService(prefs: prefs, forceWebMode: true);
         AppPersistenceService.debugSetInstance(service);
         addTearDown(() {
           AppPersistenceService.debugSetInstance(null);
@@ -331,7 +321,8 @@ void main() {
 
             expect(session.allowEnterpriseOsRoots(), isTrue);
             expect(
-              prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
+              prefs.debugEntries[AppPersistenceService
+                  .prefKeyAllowEnterpriseOsRoots],
               isTrue,
             );
             expect(
@@ -386,10 +377,7 @@ void main() {
                 ),
               );
               final iconWidget = tester.widget<Icon>(
-                find.descendant(
-                  of: targetFinder,
-                  matching: find.byType(Icon),
-                ),
+                find.descendant(of: targetFinder, matching: find.byType(Icon)),
               );
               final textContrast = _contrastRatio(
                 textWidget.style!.color!,
@@ -431,7 +419,8 @@ void main() {
 
             expect(session.allowEnterpriseOsRoots(), isFalse);
             expect(
-              prefs.debugEntries[AppPersistenceService.prefKeyAllowEnterpriseOsRoots],
+              prefs.debugEntries[AppPersistenceService
+                  .prefKeyAllowEnterpriseOsRoots],
               isFalse,
             );
             expect(
@@ -628,9 +617,8 @@ void main() {
             localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: const TextScaler.linear(2.0)),
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2.0)),
               child: child!,
             ),
             home: Scaffold(body: SettingsView(session: session)),
@@ -671,7 +659,9 @@ void main() {
         expect(find.byKey(AppKeys.themeModeDark), findsNothing);
 
         // Switch to Security
-        await tester.ensureVisible(find.byKey(AppKeys.settingsCategorySecurity));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.settingsCategorySecurity),
+        );
         await tester.tap(find.byKey(AppKeys.settingsCategorySecurity));
         await tester.pumpAndSettleAsync();
         expect(tester.takeException(), isNull);
@@ -682,14 +672,13 @@ void main() {
         expect(find.byKey(AppKeys.settingsFastModeToggle), findsNothing);
 
         // Switch to Recovery
-        await tester.ensureVisible(find.byKey(AppKeys.settingsCategoryRecovery));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.settingsCategoryRecovery),
+        );
         await tester.tap(find.byKey(AppKeys.settingsCategoryRecovery));
         await tester.pumpAndSettleAsync();
         expect(tester.takeException(), isNull);
-        expect(
-          find.byKey(AppKeys.cardSettingsFamilySafetyNet),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.cardSettingsFamilySafetyNet), findsOneWidget);
         expect(
           find.byKey(AppKeys.settingsAllowEnterpriseOsRootsToggle),
           findsNothing,

@@ -31,7 +31,7 @@ pub enum VaultCommitDisposition {
 
 const MAX_CACHED_OBJECT_BINDS: usize = 50_000;
 const MAX_CACHED_COMMIT_DISPOSITIONS: usize = 8_192;
-const MAX_VAULT_EPOCH_CAS_RETRIES: usize = 3;
+const MAX_VAULT_EPOCH_CAS_RETRIES: usize = 8;
 
 #[derive(Default)]
 struct VaultEpochRegistry {
@@ -116,6 +116,37 @@ pub fn current_vault_epoch_client_instance_id() -> String {
         .unwrap_or_else(|p| p.into_inner())
         .client_instance_id
         .clone()
+}
+
+/// Seeds this process's persistent `client_instance_id` (for example, from a durable CLI
+/// state-dir device ID file) so repeated invocations reuse a single vault epoch slot.
+pub fn set_vault_epoch_client_instance_id(device_id: &str) -> Result<(), S3nomiError> {
+    let trimmed = device_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(S3nomiError::internal(
+            "Invalid vault epoch client_instance_id",
+        ));
+    }
+    #[cfg(test)]
+    {
+        let used_thread_local = TEST_CLIENT_INSTANCE_ID.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            if borrow.is_some() {
+                *borrow = Some(trimmed.to_string());
+                true
+            } else {
+                false
+            }
+        });
+        if used_thread_local {
+            return Ok(());
+        }
+    }
+    registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .client_instance_id = trimmed.to_string();
+    Ok(())
 }
 
 /// Returns the local persisted monotonic `.s3nomi-vault-epoch.v3` clock for
@@ -560,7 +591,7 @@ fn record_observed_remote_clocks(
 /// Fetches remote `.s3nomi-vault-epoch.v3` (`ETag`), rejects rollback (`ServerRollbackDetected`),
 /// merges component-wise `max` across all paired devices (`<= 64` LRU cap), increments this
 /// device's monotonic clock `+1`, and writes via `If-Match: <etag>` or `If-None-Match: *` with
-/// up to `3` CAS retries on `412 Precondition Failed`.
+/// up to `8` CAS retries and bounded backoff/jitter on `412 Precondition Failed`.
 pub fn advance_bucket_vault_epoch_once(
     http_client: &S3HttpClient,
     tenant: &str,
@@ -578,7 +609,7 @@ pub fn advance_bucket_vault_epoch_once(
     }
 
     let my_dev_id = current_vault_epoch_client_instance_id();
-    for _attempt in 0..MAX_VAULT_EPOCH_CAS_RETRIES {
+    for attempt in 0..MAX_VAULT_EPOCH_CAS_RETRIES {
         let local_clock =
             persisted_bucket_vault_epoch_clock(&http_client.endpoint, tenant, clean_bucket);
         let remote_raw = http_client.get_object_optional_with_etag(
@@ -632,6 +663,22 @@ pub fn advance_bucket_vault_epoch_once(
                 return Ok(next_clock);
             }
             Ok(None) => {
+                if attempt + 1 < MAX_VAULT_EPOCH_CAS_RETRIES {
+                    let base_ms = (15u64 << attempt.min(5)).min(250);
+                    let mut jitter_byte = [0u8; 1];
+                    let jitter_ms = if getrandom::getrandom(&mut jitter_byte).is_ok() {
+                        u64::from(jitter_byte[0]) % 35
+                    } else {
+                        (crate::utc_time::now_unix_millis().rem_euclid(35)) as u64
+                    };
+                    crate::s3_client::cancel::cancellable_sleep(
+                        std::time::Duration::from_millis(base_ms + jitter_ms),
+                        &http_client.cancel_flag,
+                    );
+                    if http_client.is_cancelled() {
+                        return Err(S3nomiError::cancelled());
+                    }
+                }
                 continue;
             }
             Err(e) => return Err(e),

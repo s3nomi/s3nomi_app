@@ -944,45 +944,39 @@ class _SettingsViewState extends State<SettingsView> {
     AppLocalizations l10n,
     ThemeData theme,
   ) {
-    final categories = <
-      ({
-        SettingsCategory category,
-        Key key,
-        IconData icon,
-        String label,
-      })
-    >[
-      (
-        category: SettingsCategory.appearance,
-        key: AppKeys.settingsCategoryAppearance,
-        icon: Icons.palette_outlined,
-        label: l10n.settingsCategoryAppearance,
-      ),
-      (
-        category: SettingsCategory.storage,
-        key: AppKeys.settingsCategoryStorage,
-        icon: Icons.storage_outlined,
-        label: l10n.settingsCategoryStorage,
-      ),
-      (
-        category: SettingsCategory.security,
-        key: AppKeys.settingsCategorySecurity,
-        icon: Icons.shield_outlined,
-        label: l10n.settingsCategorySecurity,
-      ),
-      (
-        category: SettingsCategory.recovery,
-        key: AppKeys.settingsCategoryRecovery,
-        icon: Icons.vpn_key_outlined,
-        label: l10n.settingsCategoryRecovery,
-      ),
-      (
-        category: SettingsCategory.diagnostics,
-        key: AppKeys.settingsCategoryDiagnostics,
-        icon: Icons.monitor_heart_outlined,
-        label: l10n.settingsCategoryDiagnostics,
-      ),
-    ];
+    final categories =
+        <({SettingsCategory category, Key key, IconData icon, String label})>[
+          (
+            category: SettingsCategory.appearance,
+            key: AppKeys.settingsCategoryAppearance,
+            icon: Icons.palette_outlined,
+            label: l10n.settingsCategoryAppearance,
+          ),
+          (
+            category: SettingsCategory.storage,
+            key: AppKeys.settingsCategoryStorage,
+            icon: Icons.storage_outlined,
+            label: l10n.settingsCategoryStorage,
+          ),
+          (
+            category: SettingsCategory.security,
+            key: AppKeys.settingsCategorySecurity,
+            icon: Icons.shield_outlined,
+            label: l10n.settingsCategorySecurity,
+          ),
+          (
+            category: SettingsCategory.recovery,
+            key: AppKeys.settingsCategoryRecovery,
+            icon: Icons.vpn_key_outlined,
+            label: l10n.settingsCategoryRecovery,
+          ),
+          (
+            category: SettingsCategory.diagnostics,
+            key: AppKeys.settingsCategoryDiagnostics,
+            icon: Icons.monitor_heart_outlined,
+            label: l10n.settingsCategoryDiagnostics,
+          ),
+        ];
 
     return Wrap(
       spacing: 8,
@@ -1048,8 +1042,9 @@ class _SettingsViewState extends State<SettingsView> {
                       label,
                       style: theme.textTheme.labelLarge?.copyWith(
                         color: fgColor,
-                        fontWeight:
-                            isSelected ? FontWeight.bold : FontWeight.w500,
+                        fontWeight: isSelected
+                            ? FontWeight.bold
+                            : FontWeight.w500,
                       ),
                     ),
                   ),
@@ -1174,7 +1169,9 @@ class _SettingsViewState extends State<SettingsView> {
               parentSyncedUtcMonthKey: _syncedUtcMonthKey,
             ),
             const SizedBox(height: 24),
-            _buildVaultSecuritySection(categoryFilter: SettingsCategory.storage),
+            _buildVaultSecuritySection(
+              categoryFilter: SettingsCategory.storage,
+            ),
           ],
         );
       case SettingsCategory.security:

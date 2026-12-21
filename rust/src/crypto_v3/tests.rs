@@ -770,6 +770,29 @@ fn test_vault_epoch_v3_roundtrip_multi_device_lru_and_rollback_guards() {
 }
 
 #[test]
+fn allows_missing_device_entry_when_vault_epoch_at_lru_cap() {
+    let mut doc = VaultEpochDocumentV1::empty_for_bucket("vault-alpha").unwrap();
+    for i in 0..MAX_VAULT_EPOCH_DEVICES {
+        doc.clocks
+            .insert(format!("active-dev-{i:02}"), (i + 1) as u64);
+        doc.lru.push(format!("active-dev-{i:02}"));
+    }
+    let clock = verify_vault_epoch_not_regressed(Some(&doc), "vault-alpha", "evicted-old-dev", 7)
+        .expect("missing device at full 64-device cap must be treated as LRU-evicted");
+    assert_eq!(clock, 7);
+}
+
+#[test]
+fn rejects_missing_device_entry_when_vault_epoch_below_lru_cap() {
+    let mut doc = VaultEpochDocumentV1::empty_for_bucket("vault-alpha").unwrap();
+    doc.clocks.insert("other-dev".to_string(), 5);
+    doc.lru.push("other-dev".to_string());
+    let err = verify_vault_epoch_not_regressed(Some(&doc), "vault-alpha", "missing-dev", 3)
+        .expect_err("missing device below 64-device cap must fail closed as rollback");
+    assert_eq!(err.code, S3nomiErrorCode::ServerRollbackDetected);
+}
+
+#[test]
 fn test_derive_master_key_from_vault_key_and_mlocked_secret32() {
     use crate::errors::S3nomiErrorCode;
     use zeroize::Zeroize;

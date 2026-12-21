@@ -42,6 +42,7 @@ Future<void> _configureZeroKnowledgeMockServer(
   }
   server.setMetricsAuth(activeToken: _kMockMetricsToken);
   server.setGatewayTenantIdentity(tenantHeader: tenant);
+  server.setSharesEligible(eligible: true);
 }
 
 Future<void> _commitSpooledMockServer(MockS3Server server) async {

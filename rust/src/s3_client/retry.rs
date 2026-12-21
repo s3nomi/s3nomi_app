@@ -696,6 +696,14 @@ impl S3HttpClient {
             || op_label == "S3 GET /_s3nomi/shares"
     }
 
+    fn is_shares_eligibility_route(op_label: &str) -> bool {
+        op_label == "S3 ListObjectsV2"
+            || op_label == "S3 HeadBucket"
+            || op_label == "S3 HEAD Bucket"
+            || op_label == "S3 ListBuckets"
+            || op_label.starts_with("S3 GET manifest")
+    }
+
     pub(crate) fn record_advisory_headers_from_response(
         &self,
         op_label: &str,
@@ -713,10 +721,15 @@ impl S3HttpClient {
             && adv.deactivation_reason.is_none()
             && !op_label.contains("manifest")
             && !op_label.contains("notices");
+        let clear_shares_eligible = status.is_success()
+            && adv.shares_eligible.is_none()
+            && Self::is_shares_eligibility_route(op_label);
         if adv.pending_notices.is_none()
             && adv.deactivation_reason.is_none()
+            && adv.shares_eligible.is_none()
             && !clear_pending_notices
             && !clear_deactivation
+            && !clear_shares_eligible
         {
             return;
         }
@@ -726,6 +739,7 @@ impl S3HttpClient {
         if !guard.contains_key(&key)
             && adv.pending_notices.is_none()
             && adv.deactivation_reason.is_none()
+            && adv.shares_eligible.is_none()
         {
             return;
         }
@@ -744,6 +758,13 @@ impl S3HttpClient {
             entry.deactivation_reason = Some(reason);
         } else if clear_deactivation {
             entry.deactivation_reason = None;
+        }
+        if status.is_success() {
+            if let Some(eligible) = adv.shares_eligible {
+                entry.shares_eligible = Some(eligible);
+            } else if clear_shares_eligible {
+                entry.shares_eligible = Some(false);
+            }
         }
     }
 

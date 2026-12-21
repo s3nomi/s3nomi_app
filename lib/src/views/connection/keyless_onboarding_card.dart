@@ -1023,7 +1023,9 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     }
   }
 
-  Future<PickedColdRecoveryKitFile?> _pickKitFile({bool preferBytes = false}) async {
+  Future<PickedColdRecoveryKitFile?> _pickKitFile({
+    bool preferBytes = false,
+  }) async {
     final override =
         widget.kitFilePickerOverride ??
         KeylessOnboardingCard.debugKitFilePickerOverride;

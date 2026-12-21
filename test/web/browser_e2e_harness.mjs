@@ -46,7 +46,7 @@ const REQUIRED_CORS_EXPOSE_HEADERS =
   'x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, ' +
   'x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, ' +
   'x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, ' +
-  'x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens';
+  'x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens, x-s3nomi-shares-eligible';
 
 const ALLOWED_CORS_HEADERS_LIST = [
   'authorization',

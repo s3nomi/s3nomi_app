@@ -1360,7 +1360,10 @@ fn default_audit_web_resolves_both_vault_and_share_origins() {
     );
     assert_eq!(
         resolve_audit_targets(Some("https://evil-s3nomi.link"), AuditSurfaceArg::Auto),
-        vec![("https://evil-s3nomi.link".to_string(), AuditSurfaceArg::Vault)]
+        vec![(
+            "https://evil-s3nomi.link".to_string(),
+            AuditSurfaceArg::Vault
+        )]
     );
 }
 
@@ -1537,7 +1540,11 @@ fn dual_origin_audit_web_passes_both_and_fails_closed_when_either_origin_violate
         |_| UpdateWitnessFetchResult::Pointer(ptr),
     )
     .expect("dual-origin batch pass");
-    assert!(batch_ok.passed, "expected dual pass: {:?}", batch_ok.origins);
+    assert!(
+        batch_ok.passed,
+        "expected dual pass: {:?}",
+        batch_ok.origins
+    );
     assert_eq!(batch_ok.witness_disposition, "verified_p2p");
     assert_eq!(batch_ok.origins.len(), 2);
     assert_eq!(batch_ok.origins[0].surface, "vault");
@@ -1545,7 +1552,13 @@ fn dual_origin_audit_web_passes_both_and_fails_closed_when_either_origin_violate
     assert_eq!(batch_ok.verified_asset_count, 7);
     let batch_json = serde_json::to_value(&batch_ok).expect("serialize batch json");
     assert_eq!(batch_json["passed"], true);
-    assert_eq!(batch_json["origins"].as_array().expect("origins array").len(), 2);
+    assert_eq!(
+        batch_json["origins"]
+            .as_array()
+            .expect("origins array")
+            .len(),
+        2
+    );
 
     // 2. Vault passes, Share has tampered /share.js and leaked /index.html -> overall fail closed.
     let share_bad_srv = MockServer::start(build_share_store(true, true));
@@ -4433,4 +4446,32 @@ fn guardian_combine_and_rescue_decode_printable_fridge_card_svg() {
 
     let loaded = crate::auth::load_guardian_claim_file(&claim_out).expect("load claim");
     assert_eq!(loaded.vault_key, Some(kvk));
+}
+
+#[test]
+fn persists_stable_device_id_across_cli_state_store_opens() {
+    let tmp = TempDirGuard::new("s3nomi_cli_stable_dev_id");
+    let state_dir = tmp.path().join("state");
+    let _first = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open first");
+    let first_id = rust_lib_s3nomi_app::transfer_engine::current_vault_epoch_client_instance_id();
+    assert_eq!(first_id.len(), 32);
+    assert!(first_id.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let dev_file = state_dir.join("vault_device_id.v3");
+    assert!(dev_file.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&dev_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "vault_device_id.v3 must be written 0600");
+    }
+
+    // Simulate a fresh process picking a different random ID before reopening the state dir.
+    rust_lib_s3nomi_app::transfer_engine::set_vault_epoch_client_instance_id(
+        "deadbeefdeadbeefdeadbeefdeadbeef",
+    )
+    .unwrap();
+    let _second = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open second");
+    let second_id = rust_lib_s3nomi_app::transfer_engine::current_vault_epoch_client_instance_id();
+    assert_eq!(second_id, first_id);
 }

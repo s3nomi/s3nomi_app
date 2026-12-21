@@ -102,9 +102,7 @@ void main() {
   setUp(() {
     ConnectionView.debugDevServerEnabledOverride = null;
     AppPersistenceService.debugSetInstance(
-      AppPersistenceService(
-        prefs: InMemoryPreferencesBackend(),
-      ),
+      AppPersistenceService(prefs: InMemoryPreferencesBackend()),
     );
   });
 

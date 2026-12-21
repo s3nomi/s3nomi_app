@@ -246,13 +246,28 @@ pub fn verify_vault_epoch_not_regressed(
                     remote.bucket
                 )));
             }
-            let remote_clock = remote.clocks.get(dev_id).copied().unwrap_or(0);
-            if remote_clock < local_min_clock {
-                return Err(S3nomiError::server_rollback_detected(format!(
-                    "Server rolled back bucket '{clean_bucket}' epoch for device '{dev_id}' from {local_min_clock} to {remote_clock}"
-                )));
+            match remote.clocks.get(dev_id).copied() {
+                Some(remote_clock) => {
+                    if remote_clock < local_min_clock {
+                        return Err(S3nomiError::server_rollback_detected(format!(
+                            "Server rolled back bucket '{clean_bucket}' epoch for device '{dev_id}' from {local_min_clock} to {remote_clock}"
+                        )));
+                    }
+                    Ok(remote_clock)
+                }
+                None => {
+                    if remote.clocks.len() >= MAX_VAULT_EPOCH_DEVICES {
+                        // Device entry was legitimately LRU-evicted once the 64-device cap filled.
+                        Ok(local_min_clock)
+                    } else if local_min_clock > 0 {
+                        Err(S3nomiError::server_rollback_detected(format!(
+                            "Server rolled back bucket '{clean_bucket}' epoch for device '{dev_id}' from {local_min_clock} to 0"
+                        )))
+                    } else {
+                        Ok(0)
+                    }
+                }
             }
-            Ok(remote_clock)
         }
     }
 }

@@ -150,13 +150,12 @@ final class WebOobPreparedDownload {
     final code = error is S3nomiError
         ? error.code
         : S3nomiErrorFormatter.codeOf(error);
-    return code == S3nomiErrorCode.outOfBandUdpBlocked ||
-        code == S3nomiErrorCode.outOfBandP2PFailed;
+    return code == S3nomiErrorCode.outOfBandUdpBlocked;
   }
 
   /// Resolves the Out-of-Band read plan for `(bucket, key)`. Returns:
   /// - A ready-to-pump [WebOobPreparedDownload] when committed and WebRTC Direct succeeds;
-  /// - `null` when `"spooled"` or when `OutOfBandUdpBlocked` or `OutOfBandP2pFailed` triggers an
+  /// - `null` when `"spooled"` or when `OutOfBandUdpBlocked` triggers an
   ///   authorized HTTP `Range` gateway fallback (`gateway_spooled_fallbacks` /
   ///   `gateway_udp_blocked_fallbacks` recorded).
   static Future<WebOobPreparedDownload?> tryOpen({
@@ -253,7 +252,8 @@ final class WebOobPreparedDownload {
       reader?.close();
       processor?.dispose();
 
-      if (_isGatewayFallbackEligibleOobError(e) && !session.isOobRecoveryOnly()) {
+      if (_isGatewayFallbackEligibleOobError(e) &&
+          !session.isOobRecoveryOnly()) {
         session.recordWebUdpBlockedFallback();
         return null;
       }

@@ -1772,8 +1772,7 @@ void main() {
       expect(
         raw,
         isNot(contains('actions/checkout@v4')),
-        reason:
-            'actions/checkout@v4 initializes SHA-1 repos and fails on object-format=sha256 GitHub repositories',
+        reason: 'actions/checkout@v4 initializes SHA-1 repos and fails on object-format=sha256 GitHub repositories',
       );
       for (final jobName in const <String>[
         'rust-checks',
@@ -2576,7 +2575,7 @@ mod tests {
       }
     });
 
-    test('Production Nginx, Caddy, Rust S3 types, S3MockEngine, and Web E2E harness expose all 26 required S3nomi CORS headers in lockstep without x-s3nomi-* wildcards', () {
+    test('Production Nginx, Caddy, Rust S3 types, S3MockEngine, and Web E2E harness expose all 27 required S3nomi CORS headers in lockstep without x-s3nomi-* wildcards', () {
       final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
       final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
       final rustTypesRs = File('rust/src/s3_client/types.rs')
@@ -2613,8 +2612,9 @@ mod tests {
         'x-s3nomi-spooled',
         'x-s3nomi-share-expires-at-ms',
         'x-s3nomi-share-remaining-opens',
+        'x-s3nomi-shares-eligible',
       ];
-      expect(requiredExposedHeaders.length, equals(26));
+      expect(requiredExposedHeaders.length, equals(27));
       final expectedSet = requiredExposedHeaders.toSet();
 
       Set<String> parseHeaderList(String raw) => raw
@@ -2680,7 +2680,7 @@ mod tests {
       expect(
         mockExposedSet,
         equals(expectedSet),
-        reason: 'S3MockEngine CORS exposed headers must stay in 100% 26-header lockstep with reverse-proxy configs',
+        reason: 'S3MockEngine CORS exposed headers must stay in 100% 27-header lockstep with reverse-proxy configs',
       );
       expect(mockEngineDart, contains('x-amz-meta-s3n-bind'));
 
@@ -5164,12 +5164,14 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         expect(
           content,
           contains('X-S3nomi-Share-Revoke-Token'),
-          reason: '$doc must document capability-authenticated share revocation header',
+          reason:
+              '$doc must document capability-authenticated share revocation header',
         );
         expect(
           content,
           contains('s3nomi.link'),
-          reason: '$doc must document isolated https://s3nomi.link share origin',
+          reason:
+              '$doc must document isolated https://s3nomi.link share origin',
         );
       }
 
@@ -5179,8 +5181,8 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(setupDoc, contains('-o s3.bucket-lookup=path'));
       expect(setupDoc, contains('s3nomi-cli audit-web'));
 
-      final termsDoc =
-          File('${repoRoot.path}/TERMS_OF_SERVICE.md').readAsStringSync();
+      final termsDoc = File('${repoRoot.path}/TERMS_OF_SERVICE.md')
+          .readAsStringSync();
       expect(termsDoc, contains(r'$100.00 USD/year'));
       expect(termsDoc, contains('LICENSE-MIT'));
       expect(termsDoc, contains('LICENSE-APACHE'));

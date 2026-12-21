@@ -1,6 +1,6 @@
 [package]
 name = "s3nomi_oob_wasm"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Standalone single-threaded WebRTC Direct Autonomi out-of-band range reader sidecar for S3nomi Web Vault (34.3)"
 license = "MIT OR Apache-2.0"

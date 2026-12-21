@@ -114,6 +114,7 @@ Future<void> _configureZeroKnowledgeMockServer(
     client.close(force: true);
   }
   server.setGatewayTenantIdentity(tenantHeader: tenant);
+  server.setSharesEligible(eligible: true);
 }
 
 Future<Map<String, dynamic>> _postMockControl(
@@ -613,10 +614,7 @@ void main() {
     );
     expect(revokeJson['revoked'], isTrue);
     expect(
-      await guiSession.listObjectShareLinks(
-        key: 'cli-doc.bin',
-        bucket: bucket,
-      ),
+      await guiSession.listObjectShareLinks(key: 'cli-doc.bin', bucket: bucket),
       isEmpty,
     );
     await expectLater(
@@ -668,10 +666,7 @@ void main() {
       'cli revoke GUI share',
     );
     expect(
-      await guiSession.listObjectShareLinks(
-        key: 'cli-doc.bin',
-        bucket: bucket,
-      ),
+      await guiSession.listObjectShareLinks(key: 'cli-doc.bin', bucket: bucket),
       isEmpty,
     );
   });

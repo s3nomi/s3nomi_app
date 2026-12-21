@@ -733,9 +733,7 @@ class ShellTlsInspectionActiveBanner extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: warningBg,
-          border: Border(
-            bottom: BorderSide(color: warningBorder, width: 1.5),
-          ),
+          border: Border(bottom: BorderSide(color: warningBorder, width: 1.5)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,

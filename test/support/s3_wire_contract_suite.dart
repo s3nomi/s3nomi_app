@@ -1317,9 +1317,12 @@ void runSharedS3nomiWireContractSuite(
 
       // Canonical unpadded base64url S3S\x01 64-byte sealed capsule.
       final capsule = Uint8List(64)
-        ..[0] = 0x53 // S
-        ..[1] = 0x33 // 3
-        ..[2] = 0x53 // S
+        ..[0] =
+            0x53 // S
+        ..[1] =
+            0x33 // 3
+        ..[2] =
+            0x53 // S
         ..[3] = 0x01;
       for (var i = 4; i < capsule.length; i++) {
         capsule[i] = ((i * 53 + 19) ^ 0xA5) & 0xFF;
@@ -1333,7 +1336,8 @@ void runSharedS3nomiWireContractSuite(
         Uint8List revokeToken,
         String revokeTokenB64,
         String revokeVerifierB64,
-      }) makeCapSlot(int seed) {
+      })
+      makeCapSlot(int seed) {
         final idToken = Uint8List.fromList(
           List<int>.generate(24, (i) => ((i + 1) * 13 + seed * 37) & 0xFF),
         );
@@ -1676,7 +1680,8 @@ void runSharedS3nomiWireContractSuite(
           jsonEncode(<String, Object?>{
             'capsule_id_token_b64': slotRebase.idTokenB64,
             'revoke_verifier_b64': slotRebase.revokeVerifierB64,
-            'capsule_b64': base64UrlEncode(realCapsuleBytes).replaceAll('=', ''),
+            'capsule_b64': base64UrlEncode(realCapsuleBytes)
+                .replaceAll('=', ''),
             'ttl_secs': 600,
           }),
         ),
@@ -1809,9 +1814,8 @@ void runSharedS3nomiWireContractSuite(
         isNot(contains(createdForDelete.shareId)),
       );
       await expectLater(
-        () => receiver.openSharedLinkCapsule(
-          shareUrl: createdForDelete.shareUrl,
-        ),
+        () =>
+            receiver.openSharedLinkCapsule(shareUrl: createdForDelete.shareUrl),
         throwsA(
           isA<S3nomiError>().having(
             (e) => e.code,

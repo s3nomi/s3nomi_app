@@ -442,6 +442,7 @@ pub struct MockS3Store {
     pub bucket_versioning: BTreeMap<String, BucketVersioningMode>,
     pub notices: Vec<AccountNoticeItem>,
     pub lapsed_natural_expiry: bool,
+    pub shares_eligible: bool,
     pub sync_datamap_uri: String,
     pub queued_responses: VecDeque<MockHttpResponse>,
     /// When `true`, an exhausted `queued_responses` returns `500 Internal Server Error` instead of
@@ -474,6 +475,7 @@ impl Default for MockS3Store {
             bucket_versioning: BTreeMap::new(),
             notices: Vec::new(),
             lapsed_natural_expiry: false,
+            shares_eligible: false,
             sync_datamap_uri: "autonomi://{\"chunks\":[\"mock\"]}".to_string(),
             queued_responses: VecDeque::new(),
             queue_only: false,
@@ -551,6 +553,10 @@ impl MockS3Store {
         self.lapsed_natural_expiry = lapsed;
     }
 
+    pub fn set_shares_eligible(&mut self, eligible: bool) {
+        self.shares_eligible = eligible;
+    }
+
     pub fn add_notice(&mut self, notice: AccountNoticeItem) {
         self.notices.push(notice);
     }
@@ -561,8 +567,13 @@ impl MockS3Store {
 
     fn apply_pending_notices_header(&self, resp: MockHttpResponse) -> MockHttpResponse {
         let pending = self.pending_notices_count();
-        if pending > 0 {
+        let resp = if pending > 0 {
             resp.with_header("x-s3nomi-pending-notices", pending.to_string())
+        } else {
+            resp
+        };
+        if self.shares_eligible {
+            resp.with_header("x-s3nomi-shares-eligible", "true")
         } else {
             resp
         }
@@ -704,6 +715,9 @@ impl MockS3Store {
             }
             if self.lapsed_natural_expiry {
                 resp = resp.with_header("x-s3nomi-deactivation-reason", "lapsed_natural_expiry");
+            }
+            if self.shares_eligible {
+                resp = resp.with_header("x-s3nomi-shares-eligible", "true");
             }
             return resp;
         }
@@ -1110,6 +1124,13 @@ impl MockS3Store {
             }
 
             if req.method == "POST" && sub_id.is_none() {
+                if !self.shares_eligible {
+                    return MockHttpResponse::s3_error(
+                        403,
+                        "AccessDenied",
+                        "Link sharing is not enabled for this account",
+                    );
+                }
                 let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
                     return MockHttpResponse::status(400)
                         .with_json(r#"{"error":"Invalid JSON body"}"#);
@@ -1151,9 +1172,8 @@ impl MockS3Store {
                         .with_json(r#"{"error":"Malformed capsule_id_token_b64"}"#);
                 };
                 if decoded_tok.len() != crate::share_links::SHARE_ID_TOKEN_LEN {
-                    return MockHttpResponse::status(400).with_json(
-                        r#"{"error":"capsule_id_token_b64 must decode to 24 bytes"}"#,
-                    );
+                    return MockHttpResponse::status(400)
+                        .with_json(r#"{"error":"capsule_id_token_b64 must decode to 24 bytes"}"#);
                 }
                 let mut tok_arr = [0u8; crate::share_links::SHARE_ID_TOKEN_LEN];
                 tok_arr.copy_from_slice(&decoded_tok);
@@ -2222,6 +2242,10 @@ impl TestS3Server {
 
     pub fn set_lapsed_natural_expiry(&self, lapsed: bool) {
         self.with_store(|s| s.set_lapsed_natural_expiry(lapsed));
+    }
+
+    pub fn set_shares_eligible(&self, eligible: bool) {
+        self.with_store(|s| s.set_shares_eligible(eligible));
     }
 
     pub fn add_notice(&self, notice: AccountNoticeItem) {

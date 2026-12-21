@@ -2280,7 +2280,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'डिफ़ॉल्ट बंद: s3nomi.net और s3nomi.link सख़्त WebPKI + TLS 1.3 X25519MLKEM768 पोस्ट-क्वांटम ट्रांसपोर्ट लागू करते हैं। केवल अधिकृत कॉर्पोरेट TLS-निरीक्षण प्रॉक्सी के पीछे सक्षम करें।';
+      'डिफ़ॉल्ट बंद: s3nomi.net सख़्त WebPKI + TLS 1.3 X25519MLKEM768 पोस्ट-क्वांटम ट्रांसपोर्ट लागू करता है। केवल अधिकृत कॉर्पोरेट TLS-निरीक्षण प्रॉक्सी के पीछे सक्षम करें।';
 
   @override
   String get tlsInspectionActiveWarningBadge =>

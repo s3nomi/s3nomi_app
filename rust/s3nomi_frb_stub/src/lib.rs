@@ -15,9 +15,7 @@ fn strip_nested_frb_attributes(tokens: TokenStream) -> TokenStream {
         if let TokenTree::Punct(ref p) = tt {
             if p.as_char() == '#' {
                 if let Some(TokenTree::Group(group)) = iter.peek() {
-                    if group.delimiter() == Delimiter::Bracket
-                        && is_frb_attr_path(group.stream())
-                    {
+                    if group.delimiter() == Delimiter::Bracket && is_frb_attr_path(group.stream()) {
                         let _ = iter.next();
                         continue;
                     }

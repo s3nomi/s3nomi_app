@@ -396,9 +396,8 @@ fn test_guardian_claim_json_canonical_validation_and_redacted_debug() {
     );
 
     // Recovery Kit parser must reject Guardian claim JSON so it is never double-derived (44.1).
-    let kit_err =
-        crate::local_profile::ParsedRecoveryKitV1::from_canonical_json_bytes(&json_bytes)
-            .expect_err("Recovery Kit parser must reject guardian_claim");
+    let kit_err = crate::local_profile::ParsedRecoveryKitV1::from_canonical_json_bytes(&json_bytes)
+        .expect_err("Recovery Kit parser must reject guardian_claim");
     assert!(
         kit_err.message.contains("post-KDF") && kit_err.message.contains("--guardian-claim"),
         "unexpected error: {}",

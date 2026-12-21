@@ -3,7 +3,7 @@
   "collaborators": [
     "S3nomi Contributors <info@s3nomi.net>"
   ],
-  "version": "0.1.0",
+  "version": "1.0.0",
   "license": "MIT OR Apache-2.0",
   "files": [
     "rust_lib_s3nomi_app_bg.wasm",

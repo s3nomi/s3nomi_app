@@ -333,8 +333,8 @@ class KeychainPersistenceCard extends StatelessWidget {
             value: VaultUnlockPosture.coldKitOrGuardian,
             title: l10n.vaultPostureColdKitTitle,
             subtitle: l10n.vaultPostureColdKitSubtitle,
-            expandedChild: (onJumpToImportKit == null &&
-                    onJumpToRecovery == null)
+            expandedChild:
+                (onJumpToImportKit == null && onJumpToRecovery == null)
                 ? null
                 : Wrap(
                     spacing: 8,

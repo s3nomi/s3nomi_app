@@ -57,8 +57,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
     if (stack != null) {
       for (final child in stack.children) {
         if (child is BucketExplorerView && !child.session.isDisposed) {
-          final bucketName =
-              (widget.bucket?.trim().isNotEmpty ?? false)
+          final bucketName = (widget.bucket?.trim().isNotEmpty ?? false)
               ? widget.bucket!.trim()
               : (child.selectedBucket?.trim().isNotEmpty ?? false)
               ? child.selectedBucket!.trim()
@@ -66,8 +65,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
           return (session: child.session, bucket: bucketName);
         }
         if (child is ConnectionView && !child.session.isDisposed) {
-          final bucketName =
-              (widget.bucket?.trim().isNotEmpty ?? false)
+          final bucketName = (widget.bucket?.trim().isNotEmpty ?? false)
               ? widget.bucket!.trim()
               : child.session.currentBucket();
           return (session: child.session, bucket: bucketName);
@@ -394,93 +392,94 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                               ),
                             ),
                           )
-                          else
-                            Semantics(
-                              key: AppKeys.bannerSwarmPending,
-                              attributedLabel: AppAccessibility.attributed(
-                                context,
-                                l10n.swarmPendingSemantic,
-                              ),
-                              child: Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: Colors.amber.withAlpha(30),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: pendingBorder),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(Icons.hourglass_top, color: pendingFg),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        l10n.swarmPendingBanner,
-                                        style: TextStyle(
-                                          color: pendingFg,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                        else
+                          Semantics(
+                            key: AppKeys.bannerSwarmPending,
+                            attributedLabel: AppAccessibility.attributed(
+                              context,
+                              l10n.swarmPendingSemantic,
                             ),
-                          if (isObjectShareable(currentItem)) ...[
-                            Builder(
-                              builder: (shareCtx) {
-                                final resolved = _resolveSessionAndBucket(
-                                  shareCtx,
-                                );
-                                final resolvedSession = resolved.session;
-                                final canShare =
-                                    resolvedSession != null &&
-                                    !resolvedSession.isDisposed &&
-                                    !resolvedSession.isOobRecoveryOnly();
-                                if (!canShare) {
-                                  return const SizedBox.shrink();
-                                }
-                                return Padding(
-                                  padding: const EdgeInsets.only(top: 16),
-                                  child: Semantics(
-                                    button: true,
-                                    attributedLabel: AppAccessibility.attributed(
-                                      shareCtx,
-                                      l10n.shareLinkButton,
-                                    ),
-                                    child: FilledButton.icon(
-                                      key: AppKeys.btnDurabilityShareLink,
-                                      focusNode: _shareButtonFocusNode,
-                                      style: FilledButton.styleFrom(
-                                        minimumSize: const Size(
-                                          double.infinity,
-                                          48,
-                                        ),
-                                      ),
-                                      onPressed: () {
-                                        unawaited(
-                                          showAdaptiveShareLinkDialog(
-                                            context: shareCtx,
-                                            session: resolvedSession,
-                                            item: currentItem,
-                                            bucket: resolved.bucket,
-                                            returnFocusNode:
-                                                _shareButtonFocusNode,
-                                            fallbackFocusNode:
-                                                _backButtonFocusNode,
-                                          ),
-                                        );
-                                      },
-                                      icon: const Icon(Icons.share_outlined),
-                                      label: Text(
-                                        l10n.shareLinkButton,
-                                        textAlign: TextAlign.center,
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.withAlpha(30),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: pendingBorder),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.hourglass_top, color: pendingFg),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      l10n.swarmPendingBanner,
+                                      style: TextStyle(
+                                        color: pendingFg,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
                                   ),
-                                );
-                              },
+                                ],
+                              ),
                             ),
-                          ],
+                          ),
+                        if (isObjectShareable(currentItem)) ...[
+                          Builder(
+                            builder: (shareCtx) {
+                              final resolved = _resolveSessionAndBucket(
+                                shareCtx,
+                              );
+                              final resolvedSession = resolved.session;
+                              final canShare =
+                                  resolvedSession != null &&
+                                  !resolvedSession.isDisposed &&
+                                  !resolvedSession.isOobRecoveryOnly() &&
+                                  resolvedSession.isSharesEligible();
+                              if (!canShare) {
+                                return const SizedBox.shrink();
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 16),
+                                child: Semantics(
+                                  button: true,
+                                  attributedLabel: AppAccessibility.attributed(
+                                    shareCtx,
+                                    l10n.shareLinkButton,
+                                  ),
+                                  child: FilledButton.icon(
+                                    key: AppKeys.btnDurabilityShareLink,
+                                    focusNode: _shareButtonFocusNode,
+                                    style: FilledButton.styleFrom(
+                                      minimumSize: const Size(
+                                        double.infinity,
+                                        48,
+                                      ),
+                                    ),
+                                    onPressed: () {
+                                      unawaited(
+                                        showAdaptiveShareLinkDialog(
+                                          context: shareCtx,
+                                          session: resolvedSession,
+                                          item: currentItem,
+                                          bucket: resolved.bucket,
+                                          returnFocusNode:
+                                              _shareButtonFocusNode,
+                                          fallbackFocusNode:
+                                              _backButtonFocusNode,
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.share_outlined),
+                                    label: Text(
+                                      l10n.shareLinkButton,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
                       ],
                     ),
                   ),

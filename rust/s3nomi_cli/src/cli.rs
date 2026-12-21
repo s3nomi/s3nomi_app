@@ -581,7 +581,11 @@ pub enum GuardianCommands {
         #[arg(long, value_name = "PATH", conflicts_with_all = ["keyless_vault_key_hex", "keyless_vault_key_file"])]
         master_key_file: Option<PathBuf>,
         /// Pre-KDF 256-bit keyless vault key (vk) from a Complete Recovery Kit (derived with tenant before sealing; prefer --keyless-vault-key-file)
-        #[arg(long, value_name = "HEX_OR_B64", conflicts_with = "keyless_vault_key_file")]
+        #[arg(
+            long,
+            value_name = "HEX_OR_B64",
+            conflicts_with = "keyless_vault_key_file"
+        )]
         keyless_vault_key_hex: Option<String>,
         /// Path to file containing pre-KDF 256-bit keyless vault key (vk) (opened with O_NOFOLLOW; 64 hex or 43 base64url chars)
         #[arg(long, value_name = "PATH")]

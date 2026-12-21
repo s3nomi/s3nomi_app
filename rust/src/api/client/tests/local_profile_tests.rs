@@ -822,6 +822,7 @@ fn read_verified_local_secret_file_enforces_bounds_and_rejects_symlinks() {
 fn test_vault_path_mode_defaults_encode_sync_and_encrypted_siv_end_to_end() {
     let dir = TempTestDir::new("s3nomi_siv_e2e");
     let srv = TestS3Server::start_permissive();
+    srv.set_shares_eligible(true);
     let tenant = "siv-e2e-tenant";
     let bucket = "siv-e2e-bucket";
     srv.with_store(|st| {

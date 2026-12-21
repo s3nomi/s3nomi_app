@@ -609,6 +609,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// exported and confirmed before uploads or vault canary writes are permitted (`33.1`).
   bool isRecoveryKitBackupRequired();
 
+  /// Returns `true` strictly when the active authenticated gateway session most recently
+  /// advertised `x-s3nomi-shares-eligible: true`. Defaults to `false` and resets to `false`
+  /// on lock, credential forget, recovery-only mode, or endpoint/tenant context change.
+  bool isSharesEligible();
+
   /// Returns `true` when the gateway signalled `x-s3nomi-deactivation-reason: lapsed_natural_expiry` (`38.2`).
   bool isSubscriptionLapsedNaturalExpiry();
 

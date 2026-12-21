@@ -228,6 +228,7 @@ class S3nomiTestFixture {
         ],
         environment: const <String, String>{
           'S3NOMI_ADMIN_TOKEN': _fixtureAdminToken,
+          'S3NOMI_DEVNET_ALLOW_IMMEDIATE_SHARES': '1',
         },
       );
       unawaited(

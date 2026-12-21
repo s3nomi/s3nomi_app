@@ -164,6 +164,7 @@ class S3MockEngine {
   bool timeoutPresetServer;
   bool enforceZeroKnowledgeInspection;
   bool lapsedNaturalExpiryMode = false;
+  bool sharesEligible;
   int? pendingNoticesHeaderOverride;
   int putDelayMs = 0;
   int defaultPutBatchOffset = 0;
@@ -187,6 +188,7 @@ class S3MockEngine {
     bool syncCommitTimeoutMode = false,
     bool timeoutPresetServer = false,
     bool enforceZeroKnowledgeInspection = false,
+    this.sharesEligible = false,
   }) : defaultEnvelopeBytes = defaultEnvelopeBytes ?? Uint8List(0),
        _initialVerifySigV4 = verifySigV4,
        _initialAutoCommitSpooledOnManifest = autoCommitSpooledOnManifest,
@@ -790,6 +792,10 @@ class S3MockEngine {
           spooledSyncKeysByBucket.clear();
           spooledStandaloneKeysByBucket.clear();
         }
+        return const <String, Object?>{'ok': true};
+
+      case 'set_shares_eligible':
+        sharesEligible = payload['eligible'] as bool? ?? false;
         return const <String, Object?>{'ok': true};
 
       case 'init_fixture':
@@ -1699,7 +1705,10 @@ class S3MockEngine {
       mockNowMsOverride ?? DateTime.now().toUtc().millisecondsSinceEpoch;
 
   static String deriveShareRevokeVerifierB64(Uint8List token32) {
-    final digest = blake3DeriveKey('s3nomi-v3-share-revoke-verifier-v2', token32);
+    final digest = blake3DeriveKey(
+      's3nomi-v3-share-revoke-verifier-v2',
+      token32,
+    );
     return base64Url.encode(digest).replaceAll('=', '');
   }
 
@@ -1828,7 +1837,11 @@ class S3MockEngine {
         req.response
           ..statusCode = 400
           ..headers.contentType = ContentType.json
-          ..write(jsonEncode(<String, Object?>{'error': 'probes must contain 1..=32 items'}));
+          ..write(
+            jsonEncode(<String, Object?>{
+              'error': 'probes must contain 1..=32 items',
+            }),
+          );
         await req.response.close();
         return;
       }
@@ -1849,7 +1862,10 @@ class S3MockEngine {
             tok.length == 32 &&
             deriveShareRevokeVerifierB64(tok) == share.revokeVerifierB64;
         if (!ok) {
-          results.add(<String, Object?>{'share_id': sid, 'status': 'not_found'});
+          results.add(<String, Object?>{
+            'share_id': sid,
+            'status': 'not_found',
+          });
           continue;
         }
         if (share.adminDisabledLegal) {
@@ -1864,7 +1880,8 @@ class S3MockEngine {
             'restore_eligible_after_ms': share.createdAtMs + 14 * 86400000,
           });
         } else {
-          final statusStr = share.expiresAtMs != null && nowMs >= share.expiresAtMs!
+          final statusStr =
+              share.expiresAtMs != null && nowMs >= share.expiresAtMs!
               ? 'expired'
               : (share.maxOpens != null && share.openCount >= share.maxOpens!
                     ? 'exhausted'
@@ -1903,8 +1920,8 @@ class S3MockEngine {
         return;
       }
       if (existing.revokeVerifierB64 != null) {
-        final rawTok =
-            (req.headers.value('x-s3nomi-share-revoke-token') ?? '').trim();
+        final rawTok = (req.headers.value('x-s3nomi-share-revoke-token') ?? '')
+            .trim();
         final tok = _decodeCanonicalBase64UrlNoPad(rawTok, maxBytes: 32);
         if (tok == null ||
             tok.length != 32 ||
@@ -1944,6 +1961,17 @@ class S3MockEngine {
     }
 
     if (req.method == 'POST' && segments.length == 2) {
+      if (!sharesEligible) {
+        req.response
+          ..statusCode = 403
+          ..headers.contentType = ContentType('application', 'xml')
+          ..write(
+            '<Error><Code>AccessDenied</Code>'
+            '<Message>Link sharing is not enabled for this account</Message></Error>',
+          );
+        await req.response.close();
+        return;
+      }
       Map<String, dynamic> parsed;
       try {
         final decoded = jsonDecode(utf8.decode(bodyBytes));
@@ -2047,8 +2075,7 @@ class S3MockEngine {
           ..headers.contentType = ContentType.json
           ..write(
             jsonEncode(<String, Object?>{
-              'error':
-                  'revoke_verifier_b64 must decode to 32 non-zero bytes',
+              'error': 'revoke_verifier_b64 must decode to 32 non-zero bytes',
             }),
           );
         await req.response.close();
@@ -2223,6 +2250,11 @@ class S3MockEngine {
         'x-s3nomi-deactivation-reason',
         'lapsed_natural_expiry',
       );
+    }
+    if (sharesEligible) {
+      req.response.headers.set('x-s3nomi-shares-eligible', 'true');
+    } else {
+      req.response.headers.removeAll('x-s3nomi-shares-eligible');
     }
   }
 
@@ -3235,7 +3267,9 @@ class S3MockEngine {
       final isWildcard = rawIfNoneMatch == '*';
       final cleanTag = rawIfNoneMatch.replaceAll('"', '');
       if ((isWildcard && existingObj != null) ||
-          (!isWildcard && existingObj != null && cleanTag == existingObj.etag)) {
+          (!isWildcard &&
+              existingObj != null &&
+              cleanTag == existingObj.etag)) {
         await _sendS3ErrorXml(
           req,
           412,

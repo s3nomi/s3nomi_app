@@ -771,6 +771,7 @@ fn oob_share_minting_enforces_standalone_container_identity_and_v3_or_raw_modes(
 #[test]
 fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecycle() {
     let server = TestS3Server::start_permissive();
+    server.set_shares_eligible(true);
     let bucket = "share-bucket";
     let session = S3nomiSession::new(ConnectionConfig {
         endpoint: server.endpoint(),
@@ -1584,6 +1585,7 @@ fn native_share_open_roundtrip_handles_v3_raw_takedown_and_status_probe() {
     use crate::api::client::CreatedShareLink;
 
     let server = TestS3Server::start();
+    server.set_shares_eligible(true);
     let bucket = "native-share-35-3";
     let pass = "NativeSharePass353!2026";
     let session = S3nomiSession::new(ConnectionConfig {
@@ -1750,12 +1752,12 @@ fn native_share_open_roundtrip_handles_v3_raw_takedown_and_status_probe() {
     // Negative open_count clamps to 0 under deserialize_non_negative_u64;
     // non-integer strings fail closed.
     server.with_store(|store: &mut MockS3Store| {
-        store.queued_responses.push_back(
-            MockHttpResponse::status(200).with_json(format!(
+        store
+            .queued_responses
+            .push_back(MockHttpResponse::status(200).with_json(format!(
                 r#"{{"results":[{{"share_id":"{}","status":"active","open_count":-5}}]}}"#,
                 created_res.share_id
-            )),
-        );
+            )));
     });
     let clamped = probe_client
         .probe_share_capsule_statuses(&dummy_probes)
@@ -1764,12 +1766,12 @@ fn native_share_open_roundtrip_handles_v3_raw_takedown_and_status_probe() {
 
     for bad_num in ["\"not-a-number\"", "\"\""] {
         server.with_store(|store: &mut MockS3Store| {
-            store.queued_responses.push_back(
-                MockHttpResponse::status(200).with_json(format!(
-                    r#"{{"results":[{{"share_id":"{}","status":"active","open_count":{bad_num}}}]}}"#,
-                    created_res.share_id
-                )),
-            );
+            store
+                .queued_responses
+                .push_back(MockHttpResponse::status(200).with_json(format!(
+                r#"{{"results":[{{"share_id":"{}","status":"active","open_count":{bad_num}}}]}}"#,
+                created_res.share_id
+            )));
         });
         assert!(
             probe_client
@@ -2139,6 +2141,7 @@ fn tampered_child_datamap_commitment_fails_closed_before_wrapper_chunk_fetches()
 #[test]
 fn share_mint_rejects_swapped_v3_header_from_gateway_range_before_subkey_derivation() {
     let server = TestS3Server::start();
+    server.set_shares_eligible(true);
     let bucket = "share-swap-detect-bucket";
     let session = S3nomiSession::new(ConnectionConfig {
         endpoint: server.endpoint(),
@@ -2247,6 +2250,7 @@ fn share_mint_rejects_swapped_v3_header_from_gateway_range_before_subkey_derivat
 #[test]
 fn share_mint_rejects_missing_s3n_bind_on_v3_object_even_at_zero_epoch_clock() {
     let server = TestS3Server::start();
+    server.set_shares_eligible(true);
     let bucket = "share-missing-bind-zero-epoch";
     let pass = "MissingBindZeroEpoch!2026";
     let uploader = S3nomiSession::new(ConnectionConfig {
@@ -2324,6 +2328,7 @@ fn share_mint_rejects_missing_s3n_bind_on_v3_object_even_at_zero_epoch_clock() {
 #[test]
 fn share_mint_retains_oob_header_bytes_without_gateway_range_fallback() {
     let server = TestS3Server::start();
+    server.set_shares_eligible(true);
     let bucket = "share-oob-retain-bucket";
     let session = S3nomiSession::new(ConnectionConfig {
         endpoint: server.endpoint(),
@@ -2501,4 +2506,84 @@ fn mint_share_link_falls_back_to_created_day_utc_when_created_at_ms_zero() {
         .expect("mint share link with created_day_utc fallback");
         assert_eq!(minted.created_at_ms, (expected_day as u64) * 86_400_000);
     }
+}
+
+#[test]
+fn rejects_share_creation_without_eligibility_header_and_unlocks_with_header() {
+    let server = TestS3Server::start_permissive();
+    let bucket = "tenure-gate-bucket";
+    let session = S3nomiSession::new(ConnectionConfig {
+        endpoint: server.endpoint(),
+        tenant: "tenure-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_TENURE_GATE".to_string(),
+        secret_key: "SECRET_TENURE_GATE".to_string(),
+        passphrase: "TenureGatePassphrase!2026".to_string(),
+    });
+    assert!(!session.is_shares_eligible());
+    assert!(session.verify_and_connect().unwrap().is_connected);
+    assert!(
+        !session.is_shares_eligible(),
+        "default gateway response without x-s3nomi-shares-eligible must keep shares hidden"
+    );
+
+    let client = S3HttpClient::new(
+        server.endpoint(),
+        "AKIA_TENURE_GATE".to_string(),
+        "SECRET_TENURE_GATE".to_string(),
+    );
+    let capsule_key = generate_share_capsule_key().unwrap();
+    let id_token = generate_share_capsule_id_token().unwrap();
+    let share_id = derive_share_id_from_token(&id_token).unwrap();
+    let root_digest =
+        compute_datamap_root_blake3_for_uri("autonomi://{\"chunks\":[\"mock\"]}", 64).unwrap();
+    let capsule_val = ShareCapsuleV1 {
+        data_map: "autonomi://{\"chunks\":[\"mock\"]}".to_string(),
+        file_length: 64,
+        expires_at_unix_ms: None,
+        datamap_root_blake3: root_digest,
+        display_filename: Some("tenure.bin".to_string()),
+        payload_mode: SharePayloadMode::v3_subkey_zeroizing([0x44u8; 32], 16),
+    };
+    let sealed_capsule = seal_share_capsule_v1(&capsule_val, &capsule_key, &share_id).unwrap();
+
+    let err = client
+        .create_share_capsule(&CreateShareCapsuleRequest {
+            capsule_id_token: *id_token,
+            revoke_verifier: [0x22u8; 32],
+            sealed_capsule,
+            ttl_secs: 3600,
+            max_opens: Some(1),
+        })
+        .expect_err("POST /_s3nomi/shares must fail 403 when tenant is not shares-eligible");
+    assert_eq!(err.code, S3nomiErrorCode::AuthFailed);
+    assert!(err.message.contains("403"));
+
+    server.set_shares_eligible(true);
+    let _ = client
+        .list_buckets_with_quota()
+        .expect("list buckets eligible");
+    assert!(
+        session.is_shares_eligible(),
+        "x-s3nomi-shares-eligible: true must unlock shares on active session"
+    );
+
+    // Omitting the header on a subsequent ListBuckets resets eligibility back to false.
+    server.set_shares_eligible(false);
+    let _ = client
+        .list_buckets_with_quota()
+        .expect("list buckets ineligible");
+    assert!(
+        !session.is_shares_eligible(),
+        "omitting x-s3nomi-shares-eligible on ListBuckets must reset state to false"
+    );
+
+    // Re-enable, then confirm forget_credentials resets eligibility to false.
+    server.set_shares_eligible(true);
+    let _ = client
+        .list_buckets_with_quota()
+        .expect("list buckets eligible again");
+    assert!(session.is_shares_eligible());
+    session.forget_credentials();
+    assert!(!session.is_shares_eligible());
 }

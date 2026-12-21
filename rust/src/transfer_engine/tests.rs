@@ -3880,6 +3880,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         };
 
         let srv = TestS3Server::start_permissive();
+        srv.set_shares_eligible(true);
         let tenant = "tenant-stream-revoke";
         let bucket = "b-stream-revoke";
         let key = "shared/report.bin";
@@ -3969,6 +3970,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         use crate::transfer_engine::folder_ops::session_delete_remote_objects;
 
         let srv = TestS3Server::start_permissive();
+        srv.set_shares_eligible(true);
         let tenant = "tenant-del-revoke";
         let bucket = "b-del-revoke";
         let key = "shared/to_delete.bin";

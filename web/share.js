@@ -1,6 +1,6 @@
 import initOob,{closeShareCapsule,openSealedShareCapsule,probeShareWebrtcReachability,s3nomi_oob_get_rust_content_hash,scrubOobWebrtcCaches,streamSharedObject,validateShareSdpAndIce} from '/pkg-oob/s3nomi_oob_wasm.js';
 const LG=['en','es','ar','zh','ru','hi'],RTL=new Set(['ar']),SR=/^sh_[A-Za-z0-9_-]{1,125}$/,FR=/^[A-Za-z0-9_-]{43}$/,MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES = 8192,CR=/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,BC=/\[s3nomi:(aeadDecryptionFailed|shareCapsuleInvalid|nonV3BespokeCiphertext|outOfBandCoordinateInvalid)\]/,P='[s3nomi:',Q=new URLSearchParams(location.search),MB=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'')||navigator.maxTouchPoints>1&&/Mac/.test(navigator.platform||'')||(navigator.deviceMemory&&navigator.deviceMemory<=4),BCAP=(MB?200:512)*1048576;
-const D=document,DE=D.documentElement,$=i=>D.getElementById(i),tx=(i,v)=>($(i).textContent=v),hd=(i,v)=>($(i).hidden=v),on=(i,e,f)=>$(i).addEventListener(e,f),sc=a=>{for(const p of a)p?.fill(0);a.length=0;},dr=r=>r.body?.cancel().catch(()=>{}),fO=m=>({method:m,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
+const D=document,DE=D.documentElement,$=i=>D.getElementById(i),tx=(i,v)=>($(i).textContent=v),hd=(i,v)=>($(i).hidden=v),on=(i,e,f)=>$(i).addEventListener(e,f),sc=a=>{for(const p of a)p?.fill(0);a.length=0;},dr=r=>r.body?.cancel().catch(()=>{}),fO=m=>({method:m,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'}),DB='deep-link-btn',SN='shared-object.bin';
 const L={
 en:'S3nomi Share|Lang|File|Size|Mode|Expires|Raw Ciphertext|Decrypt via S3nomi.|Cancel|Open in S3nomi App|Copy Link|P2P OpSec & Tor/VPN|Content private, IP not; use VPN/Tor.|Verifying…|Ready|WebRTC P2P (0 B).|Decrypted (S3N\\x03)|None|Download P2P|Streaming…|✓|Saved; keys scrubbed.|Cancelled.|Unavailable For Legal Reasons|Legal block|Expired|Expired/revoked.|UDP Blocked|No HTTP; open S3nomi App.|Invalid Link|Bad #capsule_key.|Bad share_id.|Attestation failed.|Error|B|RAM 200/512 MiB; App if big.|1 open!|WebRTC OK; click again (1 open):',
 es:'S3nomi|Idioma|Archivo|Tamaño|Modo|Expira|Cifrado Crudo|Usa S3nomi.|Cancelar|Abrir en S3nomi|Copiar|OpSec P2P|IP visible; VPN/Tor.|Verificando…|Listo|WebRTC P2P.|Descifrado (S3N\\x03)|Nunca|Descargar|Cargando…|✓|Guardado.|Cancelado.|Legal|Bloqueo legal|Expirado|Expirado.|UDP Bloqueado|Sin HTTP; usa S3nomi.|Inválido|Bad #capsule_key.|share_id inválido.|Fallo firma.|Error|B|RAM 200/512 MiB; App si grande.|¡1 uso!|WebRTC OK; clic otra vez (1 uso):',
@@ -30,10 +30,10 @@ Object.defineProperty(p,s0,{value:1});
 function rS(l){
 t=(L[l]||L.en).split('|');DE.lang=l;DE.dir=RTL.has(l)?'rtl':'ltr';D.title=t[0];
 for(let i=0;i<=8;i++)tx(`t${i}`,t[i]);
-tx('deep-link-btn',tx('edl',t[9]));tx('t10',tx('ecp',t[10]));tx('opsec-title',t[11]);tx('opsec-body',t[12]);$('lang-select').value=l;
+tx(DB,tx('edl',t[9]));tx('t10',tx('ecp',t[10]));tx('opsec-title',t[11]);tx('opsec-body',t[12]);$('lang-select').value=l;
 }
 async function main(){
-let lang=dL(),h=0,ab=null,streamBusy=false,mt=null,vw,tot=0,nm='shared-object.bin',exM=null,rm=null,ok1=0;
+let lang=dL(),h=0,ab,streamBusy=0,mt,vw,tot=0,nm=SN,exM,rm,ok1=0;
 rS(lang);iS();
 const m=(location.pathname||'').match(/^\/s\/(sh_[A-Za-z0-9_-]+)\/?$/),id=m?m[1]:Q.get('id')||'',fg=(location.hash||'').replace(/^#/,''),dp=SR.test(id)&&FR.test(fg)?`s3nomi://share/${id}#${fg}`:null,su=`/_s3nomi/shares/${encodeURIComponent(id)}`;
 const cH=()=>{if(h){try{closeShareCapsule(h);}catch(_){}h=0;}};
@@ -52,7 +52,7 @@ const rw=mt?.mode==='rawCiphertext',ex=mt?.expiresAtUnixMs??exM;
 tx('meta-filename-val',nm);tx('msz',mt?fmt(tot,t[34]):rm?`Opens: ${rm}`:'—');tx('meta-mode-val',mt?(rw?t[6]:t[16]):'P2P');
 tx('mex',typeof ex==='number'?new Date(ex).toLocaleString(lang):t[17]);hd('raw-warning',!rw);hd('rel',!mt?.expectedBlake3EtagHex);
 if(rw&&mt?.expectedBlake3EtagHex)tx('raw-etag-val',`BLAKE3 ETag: ${mt.expectedBlake3EtagHex}`);
-if(dp)$('deep-link-btn').href=dp;tx('db',ab?t[19]:t[18]);
+if(dp)$(DB).href=dp;tx('db',ab?t[19]:t[18]);
 };
 on('lang-select','change',e=>{if(!LG.includes(e.target.value))return;lang=e.target.value;rS(lang);sh(...vw);rM();});
 const cp=async b=>{try{await navigator.clipboard.writeText(location.href);const p=b.textContent;b.textContent=t[20];setTimeout(()=>{b.textContent=p;},2e3);}catch(_){}};
@@ -69,21 +69,20 @@ hd('rp',0);hd('ep',1);rM();sh(0,'ready',14,SP()?15:rm==='1'?36:35,SP()?'o':'w',0
 on('t8','click',()=>ab?.abort());
 on('db','click',async()=>{
 if(ab||streamBusy)return;streamBusy = true;$('db').disabled=1;const ps=[];let w=null,rb=null;
-//Sync picker keeps gesture pre-GET; nm kept on retry.
-if(SP()){try{w=await(await SP()({suggestedName:nm})).createWritable();}catch(e){if(e?.name==='AbortError'){streamBusy=false;$('db').disabled=0;return;}w=null;}}
+if(SP()){try{w=await(await SP()({suggestedName:nm})).createWritable();}catch(e){if(e?.name==='AbortError'){streamBusy=0;$('db').disabled=0;return;}w=null;}}
 ab=new AbortController();hd('t8',0);sh(0,'downloading',19,null);
 try{
 if(!h){
 await initOob('/pkg-oob/s3nomi_oob_wasm_bg.wasm');s3nomi_oob_get_rust_content_hash();wr0=1;
 if(!await probeShareWebrtcReachability(ab.signal,null))return sh(1,'udp-blocked',27,28);
 if(ab.signal.aborted)return cR();
-if(!w&&rm==='1'&&!ok1){ok1=1;return sh(0,'ready',14,37,'w',0,35);}
+if(!w&&rm==='1'&&!ok1){if(dp){const b=$(DB);b.href=dp;b.hidden=0;b.className='btn p';}ok1=1;return sh(0,'ready',14,37,'w',0,35);}
 const res=await fetch(su,fO('GET'));
 if(res.status === 451)return await dr(res),sh(1,'legal-takedown',23,24);if(await stE(res))return;
 rb=await rdB(res);//capsule_b64
 mt=openSealedShareCapsule(rb,id,fg,Date.now());h=mt.handle;rb.fill(0);rb=null;
 tot=mt.mode==='v3Subkey'&&typeof mt.plaintextSize==='number'?mt.plaintextSize:mt.fileLength;
-nm=(mt.displayFilename||'').replace(CR,'').trim().slice(0,255)||(mt.mode==='rawCiphertext'?'shared-object.s3nomi-enc':'shared-object.bin');rM();
+nm=(mt.displayFilename||'').replace(CR,'').trim().slice(0,255)||(mt.mode==='rawCiphertext'?'shared-object.s3nomi-enc':SN);rM();
 }
 if(!w&&tot>BCAP)return sh(1,'error',33,35,`${fmt(tot,t[34])} > ${fmt(BCAP,t[34])}`,1);
 hd('pw',0);$('dp').max=Math.max(1,tot);const pg=rx=>{$('dp').value=Math.min($('dp').max,rx);tx('pt',`${fmt(rx,t[34])} / ${fmt(tot,t[34])}`);};let rx=0;pg(0);
@@ -91,7 +90,7 @@ await streamSharedObject(h,async ch=>{const c=new Uint8Array(ch);ch.fill(0);rx+=
 if(w){await w.close();w=null;}else{const u=URL.createObjectURL(new Blob(ps,{type:'application/octet-stream'})),a=D.createElement('a');sc(ps);a.href=u;a.download=nm;a.rel='noopener';D.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),6e4);}
 sh(0,'complete',21,null,'o');cH();
 }catch(e){if(String(e?.message||e).includes(`${P}cancelled]`)||ab.signal.aborted)cR();else onE(e,1);}
-finally{if(w){await w.abort().catch(()=>{});w=null;}rb?.fill(0);sc(ps);streamBusy=false;ab=null;hd('t8',1);$('db').disabled=0;rM();}
+finally{if(w){await w.abort().catch(()=>{});w=null;}rb?.fill(0);sc(ps);streamBusy=0;ab=null;hd('t8',1);$('db').disabled=0;rM();}
 });
 }
 main();

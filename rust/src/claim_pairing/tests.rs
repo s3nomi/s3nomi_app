@@ -1633,7 +1633,10 @@ fn oversized_guardian_manifest_degrades_gracefully_to_share_only_relay_bundle() 
         ParsedClaimOrPairingPayloadV1::GuardianShare {
             ref manifest_bytes, ..
         } => {
-            assert!(manifest_bytes.is_none(), "oversized manifest must be omitted");
+            assert!(
+                manifest_bytes.is_none(),
+                "oversized manifest must be omitted"
+            );
         }
         other => panic!("expected GuardianShare, got {other:?}"),
     }

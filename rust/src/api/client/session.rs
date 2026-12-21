@@ -1832,6 +1832,23 @@ impl S3nomiSession {
             .is_some_and(|r| r.eq_ignore_ascii_case("lapsed_natural_expiry"))
     }
 
+    /// Returns `true` strictly when the active authenticated gateway session most recently
+    /// advertised `x-s3nomi-shares-eligible: true`. Defaults to `false` and resets to `false`
+    /// on lock, credential forget, recovery-only mode, or endpoint/tenant context change.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_shares_eligible(&self) -> bool {
+        let inner = self.read_inner();
+        if inner.oob_state.is_recovery_only() {
+            return false;
+        }
+        inner
+            .vault_auth
+            .clone_http_client()
+            .advisory_headers()
+            .shares_eligible
+            .unwrap_or(false)
+    }
+
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_config(&self) -> ConnectionConfig {
         self.read_inner().vault_auth.config().clone()

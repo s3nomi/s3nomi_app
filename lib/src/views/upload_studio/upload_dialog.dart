@@ -237,7 +237,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _handleAllowLinkSharingChanged(bool enabled) {
-    if (_studio.isBusy) return;
+    if (_studio.isBusy || !widget.session.isSharesEligible()) return;
     _studio.setAllowLinkSharing(enabled);
     final l10n = context.l10n;
     AppAccessibility.announce(
@@ -424,9 +424,7 @@ class _UploadDialogState extends State<UploadDialog> {
                 ),
                 child: TextButton(
                   key: AppKeys.btnCancelUpload,
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(80, 48),
-                  ),
+                  style: TextButton.styleFrom(minimumSize: const Size(80, 48)),
                   onPressed: _closeDialog,
                   child: Text(l10n.cancelButton),
                 ),
@@ -458,9 +456,7 @@ class _UploadDialogState extends State<UploadDialog> {
                     children: [
                       const Icon(Icons.cloud_upload),
                       const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(l10n.commitUploadButton),
-                      ),
+                      Flexible(child: Text(l10n.commitUploadButton)),
                     ],
                   ),
                 ),
@@ -480,9 +476,7 @@ class _UploadDialogState extends State<UploadDialog> {
                       child: Semantics(
                         header: true,
                         child: Text(
-                          l10n.uploadObjectToBucketTitle(
-                            widget.bucket,
-                          ),
+                          l10n.uploadObjectToBucketTitle(widget.bucket),
                           style: const TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
@@ -528,9 +522,7 @@ class _UploadDialogState extends State<UploadDialog> {
                       helperText: l10n.objectKeyMetadataWarningHelper,
                       helperMaxLines: 5,
                       border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(
-                        Icons.insert_drive_file_outlined,
-                      ),
+                      prefixIcon: const Icon(Icons.insert_drive_file_outlined),
                     ),
                   ),
                 ),
@@ -598,16 +590,15 @@ class _UploadDialogState extends State<UploadDialog> {
                   onGenerateRandom: _handleGenerateRandomPayload,
                   onSliceChunk: _handleSliceChunk,
                 ),
-                const SizedBox(height: 16),
-                PayloadAllowLinkSharingSection(
-                  allowLinkSharing: _studio.allowLinkSharing,
-                  isBusy: isBusy,
-                  onChanged: _handleAllowLinkSharingChanged,
-                ),
-                if (!pinFooter) ...[
+                if (widget.session.isSharesEligible()) ...[
                   const SizedBox(height: 16),
-                  footerActions,
+                  PayloadAllowLinkSharingSection(
+                    allowLinkSharing: _studio.allowLinkSharing,
+                    isBusy: isBusy,
+                    onChanged: _handleAllowLinkSharingChanged,
+                  ),
                 ],
+                if (!pinFooter) ...[const SizedBox(height: 16), footerActions],
               ],
             ),
           );

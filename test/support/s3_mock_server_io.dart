@@ -460,6 +460,12 @@ class MockS3Server {
     _sendControlSync('set_timeout_mode', <String, Object?>{'timeout': timeout});
   }
 
+  void setSharesEligible({required bool eligible}) {
+    _sendControlSync('set_shares_eligible', <String, Object?>{
+      'eligible': eligible,
+    });
+  }
+
   void reset() {
     _sendControlSync('reset');
     if (RustLib.instance.initialized) {

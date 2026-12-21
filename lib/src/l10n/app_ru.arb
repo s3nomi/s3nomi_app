@@ -567,7 +567,7 @@
   "errorTlsPostQuantumDowngraded": "Ошибка проверки постквантового TLS 1.3 (X25519MLKEM768) или WebPKI ({details}). Сетевой прокси, межсетевой экран или недоверенный корпоративный корневой ЦС может перехватывать или понижать TLS.",
   "enterpriseOsRootsSectionTitle": "Безопасность транспорта и корпоративные корни TLS",
   "allowEnterpriseOsRootsTitle": "Доверять корпоративным корневым ЦС ОС (опция для MDM / прокси)",
-  "allowEnterpriseOsRootsSubtitle": "По умолчанию ВЫКЛ: s3nomi.net и s3nomi.link требуют строгий постквантовый транспорт WebPKI + TLS 1.3 X25519MLKEM768. Включайте только за авторизованным корпоративным прокси.",
+  "allowEnterpriseOsRootsSubtitle": "По умолчанию ВЫКЛ: s3nomi.net требует строгий постквантовый транспорт WebPKI + TLS 1.3 X25519MLKEM768. Включайте только за авторизованным корпоративным прокси.",
   "tlsInspectionActiveWarningBadge": "Инспекция TLS активна — постквантовый транспорт не сквозной.",
   "enterpriseOsRootsEnabledAnnouncement": "Корпоративные корневые ЦС ОС включены. Активно предупреждение об инспекции TLS.",
   "enterpriseOsRootsDisabledAnnouncement": "Строгий постквантовый транспорт WebPKI восстановлен.",

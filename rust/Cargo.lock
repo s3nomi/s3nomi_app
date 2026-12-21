@@ -4973,7 +4973,7 @@ checksum = "48fd7bd8a6377e15ad9d42a8ec25371b94ddc67abe7c8b9127bec79bebaaae18"
 
 [[package]]
 name = "rust_lib_s3nomi_app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ant-core",
  "ant-protocol",
@@ -5186,7 +5186,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s3nomi_cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ant-protocol",
  "aws-lc-rs",
@@ -5210,11 +5210,11 @@ dependencies = [
 
 [[package]]
 name = "s3nomi_frb_stub"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "s3nomi_inspection"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "byteorder",
@@ -5226,7 +5226,7 @@ dependencies = [
 
 [[package]]
 name = "s3nomi_loader_verify"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ant-protocol",
  "aws-lc-rs",

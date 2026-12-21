@@ -308,11 +308,9 @@ class AppPersistenceService {
     return next;
   }
 
-  AppPersistenceService({
-    PreferencesBackend? prefs,
-    bool? forceWebMode,
-  }) : _prefs = prefs ?? SharedPreferencesBackend(),
-       _forceWebMode = forceWebMode ?? kIsWeb;
+  AppPersistenceService({PreferencesBackend? prefs, bool? forceWebMode})
+    : _prefs = prefs ?? SharedPreferencesBackend(),
+      _forceWebMode = forceWebMode ?? kIsWeb;
 
   /// OS Keychain secret storage is permanently disabled in `33.1`.
   bool isOsKeychainSupported() => false;
@@ -824,8 +822,7 @@ class AppPersistenceService {
   /// Restores non-sensitive preferences into [session] (`33.1`, `45.1`).
   Future<PersistedPreferenceSnapshot> restoreIntoSession(
     S3NomiSession session,
-  ) =>
-      restorePreferencesIntoSession(session);
+  ) => restorePreferencesIntoSession(session);
 
   Future<void> persistUiPreferencesFromSession(S3NomiSession session) async {
     if (session.isDisposed) return;
@@ -887,9 +884,10 @@ class AppPersistenceService {
   }
 
   /// Zeroizes all S3 credentials + vault key in memory (`session.forgetCredentials()`)
-  /// and scrubs platform OOB web caches.
+  /// removes persisted local vault epoch clocks, and scrubs platform OOB web caches.
   Future<void> forgetAllCredentials(S3NomiSession session) async {
     session.forgetCredentials();
+    await _prefs.remove(prefKeyVaultEpochState);
     scrubPlatformOobWebCaches();
   }
 }

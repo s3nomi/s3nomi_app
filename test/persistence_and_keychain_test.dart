@@ -16,9 +16,7 @@ import 'test_helpers/test_rust_lib.dart';
 
 Future<void> _expandAdvancedManualEntry(WidgetTester tester) async {
   if (find.byKey(AppKeys.btnConnect).evaluate().isEmpty) {
-    await tester.ensureVisible(
-      find.byKey(AppKeys.connectionTabAdvanced),
-    );
+    await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
     await tester.pumpAndSettleAsync();
   }
@@ -86,9 +84,7 @@ void main() {
       expect(status.isConnected, isTrue);
       expect(s1.isGatewaySessionActive(), isTrue);
 
-      await service.persistConnectionSuccess(
-        session: s1,
-      );
+      await service.persistConnectionSuccess(session: s1);
 
       // Verify zero secrets ever touch SharedPreferences!
       final rawPrefs = await SharedPreferences.getInstance();
@@ -202,9 +198,7 @@ void main() {
       s1.setThemeMode(mode: AppThemeMode.dark);
       await s1.verifyAndConnect();
 
-      await webService.persistConnectionSuccess(
-        session: s1,
-      );
+      await webService.persistConnectionSuccess(session: s1);
 
       // Non-sensitive preferences ARE saved on Web, but ZERO secrets touch prefs!
       expect(
@@ -394,7 +388,9 @@ void main() {
         );
 
         // Click "Lock Vault" inside Settings -> zeroizes vault key in RAM and returns to ConnectionView!
-        await tester.ensureVisible(find.byKey(AppKeys.settingsCategorySecurity));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.settingsCategorySecurity),
+        );
         await tester.tap(find.byKey(AppKeys.settingsCategorySecurity));
         await tester.pumpAndSettleAsync();
         final settingsLockBtn = find.byKey(AppKeys.btnSettingsLockVault);
@@ -486,10 +482,7 @@ void main() {
         VaultUnlockPosture.sealedLocalProfile.name,
       );
 
-      final service = AppPersistenceService(
-        prefs: prefs,
-        forceWebMode: false,
-      );
+      final service = AppPersistenceService(prefs: prefs, forceWebMode: false);
 
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(session.dispose);
@@ -532,10 +525,7 @@ void main() {
       );
       expect(preUpgradeSnap.securityEpochDowngradeDetected, isFalse);
       expect(preUpgradeSnap.maxSeenSecurityEpoch, equals(1));
-      expect(
-        await service.getPersistedMinAllowedUnlockEpoch(),
-        equals(1),
-      );
+      expect(await service.getPersistedMinAllowedUnlockEpoch(), equals(1));
       expect(
         await service.getEffectiveMinSecurityEpoch(),
         equals(compiledEpoch),
@@ -563,10 +553,7 @@ void main() {
         await service.getPersistedMinAllowedUnlockEpoch(),
         equals(futureEpoch),
       );
-      expect(
-        await service.getEffectiveMinSecurityEpoch(),
-        equals(futureEpoch),
-      );
+      expect(await service.getEffectiveMinSecurityEpoch(), equals(futureEpoch));
     });
   });
 }

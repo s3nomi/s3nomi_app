@@ -115,53 +115,50 @@ void main() {
   });
 
   group('37.2 Quantum-Safe Passphrase Generator & Grover PQ Guardrails', () {
-    test(
-      'FFI: generateQuantumSafePassphrase and estimatePassphrasePqBits enforce 256-bit source entropy, non-trimming, and repetition deflation',
-      () {
-        final empty = estimatePassphrasePqBits(passphrase: '');
-        expect(empty.classicalBits, equals(0));
-        expect(empty.groverPqBits, equals(0));
-        expect(empty.tier, equals(PassphrasePqMarginTier.below80Bits));
+    test('FFI: generateQuantumSafePassphrase and estimatePassphrasePqBits enforce 256-bit source entropy, non-trimming, and repetition deflation', () {
+      final empty = estimatePassphrasePqBits(passphrase: '');
+      expect(empty.classicalBits, equals(0));
+      expect(empty.groverPqBits, equals(0));
+      expect(empty.tier, equals(PassphrasePqMarginTier.below80Bits));
 
-        final wsOnly = estimatePassphrasePqBits(passphrase: '    ');
-        expect(wsOnly.groverPqBits, equals(0));
-        expect(wsOnly.tier, equals(PassphrasePqMarginTier.below80Bits));
+      final wsOnly = estimatePassphrasePqBits(passphrase: '    ');
+      expect(wsOnly.groverPqBits, equals(0));
+      expect(wsOnly.tier, equals(PassphrasePqMarginTier.below80Bits));
 
-        // Non-empty passphrases with leading/trailing spaces are NEVER trimmed.
-        final plain = estimatePassphrasePqBits(passphrase: 'vault-key');
-        final spaced = estimatePassphrasePqBits(passphrase: '  vault-key  ');
-        expect(spaced.classicalBits, isNot(equals(plain.classicalBits)));
+      // Non-empty passphrases with leading/trailing spaces are NEVER trimmed.
+      final plain = estimatePassphrasePqBits(passphrase: 'vault-key');
+      final spaced = estimatePassphrasePqBits(passphrase: '  vault-key  ');
+      expect(spaced.classicalBits, isNot(equals(plain.classicalBits)));
 
-        // Repetition deflation.
-        final repA = estimatePassphrasePqBits(
-          passphrase: List<String>.filled(100, 'a').join(),
-        );
-        expect(repA.tier, equals(PassphrasePqMarginTier.below80Bits));
-        final repMotif = estimatePassphrasePqBits(
-          passphrase: List<String>.filled(12, 'Pass123!').join(),
-        );
-        expect(repMotif.tier, equals(PassphrasePqMarginTier.below80Bits));
+      // Repetition deflation.
+      final repA = estimatePassphrasePqBits(
+        passphrase: List<String>.filled(100, 'a').join(),
+      );
+      expect(repA.tier, equals(PassphrasePqMarginTier.below80Bits));
+      final repMotif = estimatePassphrasePqBits(
+        passphrase: List<String>.filled(12, 'Pass123!').join(),
+      );
+      expect(repMotif.tier, equals(PassphrasePqMarginTier.below80Bits));
 
-        // Moderate 80..127 PQ tier.
-        final moderate = estimatePassphrasePqBits(
-          passphrase: 'Modular-Strong-Passphrase!2026',
-        );
-        expect(moderate.tier, equals(PassphrasePqMarginTier.moderate80To127Bits));
-        expect(moderate.groverPqBits, inInclusiveRange(80, 127));
+      // Moderate 80..127 PQ tier.
+      final moderate = estimatePassphrasePqBits(
+        passphrase: 'Modular-Strong-Passphrase!2026',
+      );
+      expect(moderate.tier, equals(PassphrasePqMarginTier.moderate80To127Bits));
+      expect(moderate.groverPqBits, inInclusiveRange(80, 127));
 
-        // 1-click 256-bit CSPRNG generator outputs distinct Base32 >= 128 PQ bits.
-        final gen1 = generateQuantumSafePassphrase();
-        final gen2 = generateQuantumSafePassphrase();
-        expect(gen1, isNot(equals(gen2)));
-        expect(gen1.length, equals(64));
-        expect(RegExp(r'[ILOU]').hasMatch(gen1), isFalse);
+      // 1-click 256-bit CSPRNG generator outputs distinct Base32 >= 128 PQ bits.
+      final gen1 = generateQuantumSafePassphrase();
+      final gen2 = generateQuantumSafePassphrase();
+      expect(gen1, isNot(equals(gen2)));
+      expect(gen1.length, equals(64));
+      expect(RegExp(r'[ILOU]').hasMatch(gen1), isFalse);
 
-        final m1 = estimatePassphrasePqBits(passphrase: gen1);
-        expect(m1.classicalBits, greaterThanOrEqualTo(256));
-        expect(m1.groverPqBits, greaterThanOrEqualTo(128));
-        expect(m1.tier, equals(PassphrasePqMarginTier.quantumSafe128Plus));
-      },
-    );
+      final m1 = estimatePassphrasePqBits(passphrase: gen1);
+      expect(m1.classicalBits, greaterThanOrEqualTo(256));
+      expect(m1.groverPqBits, greaterThanOrEqualTo(128));
+      expect(m1.tier, equals(PassphrasePqMarginTier.quantumSafe128Plus));
+    });
 
     testWidgets(
       '1-click generation, confirm-field sync, copy button, live <80/80..127/>=128 Grover badge with zero keystroke rebuilds, and non-blocking classical vault connect',
@@ -236,16 +233,15 @@ void main() {
         expect(genSize.height, greaterThanOrEqualTo(48));
 
         // 1. Live <80, 80..127, and >=128 Grover badge updates cause ZERO top-level form rebuilds!
-        await tester.enterText(
-          find.byKey(AppKeys.inputPassphrase),
-          'Short!1',
-        );
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'Short!1');
         await tester.pump();
         expect(formBuilds, equals(baselineBuilds));
         final belowMargin = estimatePassphrasePqBits(passphrase: 'Short!1');
         expect(belowMargin.tier, equals(PassphrasePqMarginTier.below80Bits));
         expect(
-          find.text(enL10n.pqMarginBelowThresholdLabel(belowMargin.groverPqBits)),
+          find.text(
+            enL10n.pqMarginBelowThresholdLabel(belowMargin.groverPqBits),
+          ),
           findsOneWidget,
         );
 
@@ -273,13 +269,9 @@ void main() {
         expect(
           formBuilds,
           equals(baselineBuilds),
-          reason:
-              'Typing into inputPassphrase across all 3 PQ tiers must cause zero ConnectionView rebuilds',
+          reason: 'Typing into inputPassphrase across all 3 PQ tiers must cause zero ConnectionView rebuilds',
         );
-        expect(
-          find.text(enL10n.pqMarginQuantumSafeLabel(128)),
-          findsOneWidget,
-        );
+        expect(find.text(enL10n.pqMarginQuantumSafeLabel(128)), findsOneWidget);
 
         // Clearing passphrase hides the badge again with zero full-form rebuilds.
         await tester.enterText(find.byKey(AppKeys.inputPassphrase), '');
@@ -302,10 +294,7 @@ void main() {
           announcements,
           contains(enL10n.quantumSafePassphraseGeneratedAnnouncement),
         );
-        expect(
-          find.text(enL10n.pqMarginQuantumSafeLabel(128)),
-          findsOneWidget,
-        );
+        expect(find.text(enL10n.pqMarginQuantumSafeLabel(128)), findsOneWidget);
 
         final copyBtn = find.byKey(AppKeys.btnCopyGeneratedPassphrase);
         expect(copyBtn, findsOneWidget);
@@ -416,8 +405,7 @@ void main() {
         expect(
           connectedCount,
           equals(1),
-          reason:
-              'Shorter classical passphrase on an existing vault must never be blocked by the advisory PQ badge',
+          reason: 'Shorter classical passphrase on an existing vault must never be blocked by the advisory PQ badge',
         );
       },
     );
@@ -560,9 +548,8 @@ void main() {
             expect(copySize.width, greaterThanOrEqualTo(48));
             expect(copySize.height, greaterThanOrEqualTo(48));
             final copyBg = _extractButtonBackground(tester, copyBtn);
-            final copyLabel = MaterialLocalizations.of(
-              tester.element(copyBtn),
-            ).copyButtonLabel;
+            final copyLabel = MaterialLocalizations.of(tester.element(copyBtn))
+                .copyButtonLabel;
             final copyFg = _extractButtonForeground(tester, copyBtn, copyLabel);
             expect(
               _contrastRatio(copyFg, copyBg),
@@ -671,7 +658,10 @@ void main() {
             await tester.tap(genBtn);
             await tester.pumpAndSettleAsync();
             expect(tester.takeException(), isNull);
-            expect(find.byKey(AppKeys.btnCopyGeneratedPassphrase), findsOneWidget);
+            expect(
+              find.byKey(AppKeys.btnCopyGeneratedPassphrase),
+              findsOneWidget,
+            );
             expect(
               find.text(l10n.pqMarginQuantumSafeLabel(128)),
               findsOneWidget,

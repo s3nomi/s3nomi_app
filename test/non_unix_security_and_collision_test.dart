@@ -1153,9 +1153,7 @@ void main() {
         expect(androidCalls, equals(const <bool>[true, false]));
 
         // 2. OfflineOobRecoveryCard dialog engages when revealing passphrase / BIP-39 / Kit / Guardian methods.
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabRecovery),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
         await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(

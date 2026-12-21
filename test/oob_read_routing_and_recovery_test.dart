@@ -814,9 +814,7 @@ void main() {
           expect(tester.takeException(), isNull);
 
           // Open Offline Out-of-Band Recovery modal dialog from ConnectionView.
-          await tester.ensureVisible(
-            find.byKey(AppKeys.connectionTabRecovery),
-          );
+          await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
           await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
           await tester.pumpAndSettleAsync();
           await tester.ensureVisible(
@@ -1213,9 +1211,7 @@ void main() {
           ScaffoldMessenger.of(tester.element(find.byType(ConnectionView)))
               .clearSnackBars();
           await tester.pumpAndSettleAsync();
-          await tester.ensureVisible(
-            find.byKey(AppKeys.connectionTabRecovery),
-          );
+          await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
           await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
           await tester.pumpAndSettleAsync();
           await tester.ensureVisible(
@@ -1424,9 +1420,7 @@ void main() {
           await tester.pumpAndSettleAsync();
           expect(tester.takeException(), isNull);
 
-          await tester.ensureVisible(
-            find.byKey(AppKeys.connectionTabRecovery),
-          );
+          await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
           await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
           await tester.pumpAndSettleAsync();
           await tester.ensureVisible(

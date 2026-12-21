@@ -2263,7 +2263,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'معطل افتراضياً: يفرض s3nomi.net وs3nomi.link نقل WebPKI + TLS 1.3 X25519MLKEM768 الصارم لما بعد الكم. فعّله فقط خلف وكيل فحص TLS مؤسسي مصرح به.';
+      'معطل افتراضياً: يفرض s3nomi.net نقل WebPKI + TLS 1.3 X25519MLKEM768 الصارم لما بعد الكم. فعّله فقط خلف وكيل فحص TLS مؤسسي مصرح به.';
 
   @override
   String get tlsInspectionActiveWarningBadge =>

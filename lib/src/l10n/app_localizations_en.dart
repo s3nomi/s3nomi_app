@@ -2271,7 +2271,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get allowEnterpriseOsRootsSubtitle =>
-      'Default OFF: s3nomi.net & s3nomi.link enforce strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.';
+      'Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.';
 
   @override
   String get tlsInspectionActiveWarningBadge =>

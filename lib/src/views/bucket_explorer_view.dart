@@ -680,27 +680,32 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             opensSubModal: true,
             onSelected: _showUploadDialog,
           ),
-          AdaptiveActionMenuItem(
-            key: AppKeys.btnOpenUploadShareOptions,
-            title: l10n.uploadShareOptionsMenuTitle,
-            subtitle: l10n.uploadShareOptionsMenuSubtitle,
-            materialIcon: Icons.share_outlined,
-            cupertinoIcon: cupertino.CupertinoIcons.share,
-            fluentIcon: fluent.FluentIcons.share,
-            iconColor: Colors.teal,
-            cupertinoIconColor: cupertino.CupertinoColors.systemTeal,
-            opensSubModal: true,
-            onSelected: () {
-              unawaited(_openUploadWithOptionsFlow());
-            },
-          ),
+          if (widget.session.isSharesEligible())
+            AdaptiveActionMenuItem(
+              key: AppKeys.btnOpenUploadShareOptions,
+              title: l10n.uploadShareOptionsMenuTitle,
+              subtitle: l10n.uploadShareOptionsMenuSubtitle,
+              materialIcon: Icons.share_outlined,
+              cupertinoIcon: cupertino.CupertinoIcons.share,
+              fluentIcon: fluent.FluentIcons.share,
+              iconColor: Colors.teal,
+              cupertinoIconColor: cupertino.CupertinoColors.systemTeal,
+              opensSubModal: true,
+              onSelected: () {
+                unawaited(_openUploadWithOptionsFlow());
+              },
+            ),
         ],
       ),
     );
   }
 
   Future<void> _openUploadWithOptionsFlow() async {
-    if (!mounted || _isReadOnlyOobRecovery) return;
+    if (!mounted ||
+        _isReadOnlyOobRecovery ||
+        !widget.session.isSharesEligible()) {
+      return;
+    }
     final initialBucket = _catalog.selectedBucket;
     final initialBucketGen = _catalog.bucketSwitchGeneration;
     final choice = await showExplorerUploadOptionsDialog(
@@ -871,9 +876,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _focusRegistry.lastTriggerFocusNode = returnFocusNode;
     final initialBucket = _catalog.selectedBucket;
     final initialBucketGen = _catalog.bucketSwitchGeneration;
-    final canShare = !_isReadOnlyOobRecovery && isObjectShareable(item);
+    final sharesEligible =
+        !_isReadOnlyOobRecovery && widget.session.isSharesEligible();
+    final canShare = sharesEligible && isObjectShareable(item);
     final isSharePendingCommit =
-        !_isReadOnlyOobRecovery && isObjectSharePendingCommit(item);
+        sharesEligible && isObjectSharePendingCommit(item);
     final selected = await showExplorerFileContextMenu(
       context: menuContext,
       globalPosition: globalPosition,
@@ -910,7 +917,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
         }
       case ExplorerFileMenuAction.share:
-        if (_isReadOnlyOobRecovery || !isObjectShareable(item)) {
+        if (_isReadOnlyOobRecovery ||
+            !widget.session.isSharesEligible() ||
+            !isObjectShareable(item)) {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
           return;
         }

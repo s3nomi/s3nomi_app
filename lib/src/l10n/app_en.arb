@@ -3348,7 +3348,7 @@
   "@allowEnterpriseOsRootsTitle": {
     "description": "Toggle title allowing opt-in trust of operating-system enterprise root CAs instead of strict WebPKI + X25519MLKEM768 pinning."
   },
-  "allowEnterpriseOsRootsSubtitle": "Default OFF: s3nomi.net & s3nomi.link enforce strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.",
+  "allowEnterpriseOsRootsSubtitle": "Default OFF: s3nomi.net enforces strict WebPKI + TLS 1.3 X25519MLKEM768 post-quantum transport. Enable only behind an authorized corporate TLS-inspection proxy.",
   "@allowEnterpriseOsRootsSubtitle": {
     "description": "Explanatory subtitle for the OS enterprise root CA opt-in toggle."
   },

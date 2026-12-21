@@ -187,10 +187,7 @@ void main() {
 
     test('AppPersistenceService persists and monotonically restores prefKeyUpdaterMaxSeenSeq', () async {
       final prefs = InMemoryPreferencesBackend();
-      final service = AppPersistenceService(
-        prefs: prefs,
-        forceWebMode: true,
-      );
+      final service = AppPersistenceService(prefs: prefs, forceWebMode: true);
 
       expect(
         AppPersistenceService.prefKeyUpdaterMaxSeenSeq,
@@ -283,10 +280,7 @@ void main() {
       'Material, Cupertino, and Fluent shells display attestation, handle up-to-date / verified update / witness badges / stale >90d / revoked epoch / rollback errors with >=48dp targets & >=7.0:1 WCAG AAA contrast',
       (WidgetTester tester) async {
         final prefs = InMemoryPreferencesBackend();
-        final service = AppPersistenceService(
-          prefs: prefs,
-          forceWebMode: true,
-        );
+        final service = AppPersistenceService(prefs: prefs, forceWebMode: true);
         AppPersistenceService.debugSetInstance(service);
         addTearDown(() {
           SettingsView.debugCheckForUpdatesOverride = null;
@@ -496,10 +490,7 @@ void main() {
 
             // Verify >= 7.0:1 WCAG AAA contrast on EVERY Text inside resultFinder against its nearest painted Container background (zero skips!)
             final textElements = tester.elementList(
-              find.descendant(
-                of: resultFinder,
-                matching: find.byType(Text),
-              ),
+              find.descendant(of: resultFinder, matching: find.byType(Text)),
             );
             expect(textElements, isNotEmpty);
             for (final textElement in textElements) {
@@ -650,10 +641,7 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.btnCheckForUpdates), findsNothing);
-        expect(
-          find.text(en.storeManagedUpdateNotice('0.1.0')),
-          findsOneWidget,
-        );
+        expect(find.text(en.storeManagedUpdateNotice('0.1.0')), findsOneWidget);
         expect(find.textContaining('s3nomi-cli audit-web'), findsNothing);
 
         // 375dp @ 2.0x textScale across all 6 locales (including AR RTL) and all 3 shells

@@ -304,14 +304,7 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
     // repeating a read-only update check MUST still report `update_available == true` and allow
     // staging `seq = 5` (no self-poisoning lockout), while flagging `min_allowed_seq = 3` revoked epoch.
     let (_, raw_seq5, seq5_b3) = sign_release_manifest_v1(
-        build_sample_unsigned_manifest(
-            5,
-            3,
-            issued,
-            expires,
-            TARGET_LINUX_X86_64,
-            entry.clone(),
-        ),
+        build_sample_unsigned_manifest(5, 3, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
         &ed_seed,
         &ml_sk,
     )
@@ -372,9 +365,15 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
         .insert("injected_field".to_string(), serde_json::json!("evil"));
     let tampered_unknown_root = serde_json::to_vec(&manifest_json).expect("serialize");
     assert_eq!(
-        verify_release_manifest_bytes_with_root(&tampered_unknown_root, &root, 0, issued + 10, false)
-            .unwrap_err()
-            .code,
+        verify_release_manifest_bytes_with_root(
+            &tampered_unknown_root,
+            &root,
+            0,
+            issued + 10,
+            false
+        )
+        .unwrap_err()
+        .code,
         S3nomiErrorCode::UpdateSignatureInvalid
     );
 

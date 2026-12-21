@@ -383,6 +383,14 @@ class MockS3Server {
     );
   }
 
+  void setSharesEligible({required bool eligible}) {
+    WebTestControlClient.sendPortCommand(
+      port,
+      'set_shares_eligible',
+      <String, Object?>{'eligible': eligible},
+    );
+  }
+
   void reset() {
     WebTestControlClient.sendPortCommand(port, 'reset');
     if (RustLib.instance.initialized) {

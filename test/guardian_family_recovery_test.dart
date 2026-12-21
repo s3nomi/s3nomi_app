@@ -1322,9 +1322,7 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabRecovery),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
         await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
         await tester.pumpAndSettleAsync();
 
@@ -1397,9 +1395,7 @@ void main() {
         await tester.tap(find.byKey(AppKeys.radioPostureSealedProfile));
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabRecovery),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
         await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
@@ -1735,9 +1731,7 @@ void main() {
         );
         expect(find.byKey(AppKeys.viewBucketExplorer), findsNothing);
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabRecovery),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
         await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
@@ -2032,9 +2026,7 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.connectionTabRecovery),
-        );
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
         await tester.tap(find.byKey(AppKeys.connectionTabRecovery));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(

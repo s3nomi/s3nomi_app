@@ -16,7 +16,8 @@ bool isMobileOrLowMemoryWebEnvironment({
 }) {
   final ua = userAgent.toLowerCase();
   final isIpadDesktopMode = ua.contains('macintosh') && maxTouchPoints > 1;
-  final isMobileUa = ua.contains('iphone') ||
+  final isMobileUa =
+      ua.contains('iphone') ||
       ua.contains('ipad') ||
       ua.contains('ipod') ||
       ua.contains('android') ||

@@ -309,8 +309,9 @@ class PayloadStudioController extends ChangeNotifier {
   bool get hasPayload => _payload != null && !_payload!.isDisposed;
 
   void setAllowLinkSharing(bool enabled) {
-    if (_isDisposed || _allowLinkSharing == enabled) return;
-    _allowLinkSharing = enabled;
+    final effective = enabled && session.isSharesEligible();
+    if (_isDisposed || _allowLinkSharing == effective) return;
+    _allowLinkSharing = effective;
     notifyListeners();
   }
 
@@ -1046,7 +1047,7 @@ class PayloadStudioController extends ChangeNotifier {
         return const PayloadStudioSubmitAborted();
       }
 
-      final item = _allowLinkSharing
+      final item = (_allowLinkSharing && targetSession.isSharesEligible())
           ? await uploadSession.uploadPayloadWithOptions(
               key: key,
               payload: _payload!,

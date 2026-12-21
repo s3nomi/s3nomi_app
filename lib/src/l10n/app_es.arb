@@ -567,7 +567,7 @@
   "errorTlsPostQuantumDowngraded": "Falló la verificación TLS 1.3 poscuántica (X25519MLKEM768) o WebPKI ({details}). Un proxy de red, cortafuegos o CA raíz empresarial no confiable puede estar interceptando o degradando TLS.",
   "enterpriseOsRootsSectionTitle": "Seguridad de transporte y raíces TLS empresariales",
   "allowEnterpriseOsRootsTitle": "Confiar en CA raíz empresariales del SO (proxy corporativo / MDM opcional)",
-  "allowEnterpriseOsRootsSubtitle": "Desactivado por defecto: s3nomi.net y s3nomi.link exigen transporte poscuántico WebPKI + TLS 1.3 X25519MLKEM768 estricto. Actívalo solo detrás de un proxy corporativo autorizado.",
+  "allowEnterpriseOsRootsSubtitle": "Desactivado por defecto: s3nomi.net exige transporte poscuántico WebPKI + TLS 1.3 X25519MLKEM768 estricto. Actívalo solo detrás de un proxy corporativo autorizado.",
   "tlsInspectionActiveWarningBadge": "Inspección TLS activa — El transporte poscuántico no es de extremo a extremo.",
   "enterpriseOsRootsEnabledAnnouncement": "CA raíz empresariales del SO habilitadas. Advertencia de inspección TLS activa.",
   "enterpriseOsRootsDisabledAnnouncement": "Transporte poscuántico WebPKI estricto restaurado.",

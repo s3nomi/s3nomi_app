@@ -42,6 +42,7 @@ const MAX_PASSPHRASE_FILE_BYTES: u64 = 64 * 1024;
 const MAX_STATE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TRACKED_PROFILE_TENANTS: usize = 64;
 const VAULT_EPOCH_STATE_FILENAME: &str = "vault_epoch_state.v3.json";
+const VAULT_DEVICE_ID_FILENAME: &str = "vault_device_id.v3";
 const UPDATER_SEQ_STATE_FILENAME: &str = "updater_max_seq.json";
 const PROFILE_EPOCH_STATE_FILENAME: &str = "profile_security_epoch.v3.json";
 
@@ -230,6 +231,7 @@ impl CliStateStore {
                 S3nomiSession::restore_persisted_vault_epoch_state_json(epoch_str)?;
             }
         }
+        self.ensure_stable_device_id()?;
 
         let seq_path = self.state_dir.join(UPDATER_SEQ_STATE_FILENAME);
         if let Some(seq_str) = read_optional_state_utf8(&seq_path, 64 * 1024)? {
@@ -265,6 +267,33 @@ impl CliStateStore {
                 *guard = parsed.profile_tenants;
             }
         }
+        Ok(())
+    }
+
+    fn ensure_stable_device_id(&self) -> Result<(), S3nomiError> {
+        let dev_path = self.state_dir.join(VAULT_DEVICE_ID_FILENAME);
+        if let Some(raw) = read_optional_state_utf8(&dev_path, 256)? {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                rust_lib_s3nomi_app::transfer_engine::set_vault_epoch_client_instance_id(&trimmed)?;
+                return Ok(());
+            }
+        }
+        // Adopt the already-restored client_instance_id if it is a valid 32-hex 128-bit ID
+        // (for example, from an existing vault_epoch_state.v3.json), otherwise generate one.
+        let existing =
+            rust_lib_s3nomi_app::transfer_engine::current_vault_epoch_client_instance_id();
+        let dev_id = if existing.len() == 32 && existing.bytes().all(|b| b.is_ascii_hexdigit()) {
+            existing.to_ascii_lowercase()
+        } else {
+            let mut entropy = [0u8; 16];
+            aws_lc_rs::rand::fill(&mut entropy).map_err(|_| {
+                S3nomiError::internal("CSPRNG failure generating stable vault device ID")
+            })?;
+            hex::encode(entropy)
+        };
+        rust_lib_s3nomi_app::transfer_engine::set_vault_epoch_client_instance_id(&dev_id)?;
+        write_atomic_private_file(&self.state_dir, &dev_path, dev_id.as_bytes())?;
         Ok(())
     }
 

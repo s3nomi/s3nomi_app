@@ -46,10 +46,18 @@ grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
 - Run `./tool/dev.sh verify-web-pkg` after any `web/` change to ensure `web/web-assets-manifest.json` stays fresh before committing.
 
 ### 2.2 Linux Desktop (`x86_64`)
-Pass `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` for official releases so startup fails closed if the detached hybrid-PQ `librust_lib_s3nomi_app.so.sig` is missing (independent of `S3NOMI_REQUIRE_SIGNED_LIBS`):
+Build with Flutter first so the ephemeral Flutter CMake config required by `linux/flutter/CMakeLists.txt` exists, then reconfigure with `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` so startup fails closed if the detached hybrid-PQ `librust_lib_s3nomi_app.so.sig` is missing (independent of `S3NOMI_REQUIRE_SIGNED_LIBS`). Sign `librust_lib_s3nomi_app.so` **inside** the release bundle directory **before** creating the tarball:
 ```bash
-cmake -S linux -B build/linux/x64/release -DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON
 flutter build linux --release
+cmake -G Ninja -B build/linux/x64/release -DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON
+cmake --build build/linux/x64/release --target install
+s3nomi-cli sign-release \
+  --version "${VER}" \
+  --monotonic-seq "${SEQ}" \
+  --artifacts-dir "${ARTIFACTS_DIR}" \
+  --shared-lib build/linux/x64/release/bundle/lib/librust_lib_s3nomi_app.so \
+  --signing-key-file /path/to/release_signing_key.json \
+  --out-dir build/linux/x64/release/bundle/lib
 tar -C build/linux/x64/release/bundle -czf "s3nomi-app-${VER}-linux-x86_64.tar.gz" .
 ```
 
@@ -61,22 +69,30 @@ tar -C build/linux/x64/release/bundle -czf "s3nomi-app-${VER}-linux-x86_64.tar.g
    ```
 
 ### 2.4 Windows Desktop (`x86_64`)
-Pass `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` for official releases so startup fails closed if the detached hybrid-PQ `rust_lib_s3nomi_app.dll.sig` is missing (independent of `S3NOMI_REQUIRE_SIGNED_LIBS`):
-```bash
+Pass `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` for official releases so startup fails closed if the detached hybrid-PQ `rust_lib_s3nomi_app.dll.sig` is missing (independent of `S3NOMI_REQUIRE_SIGNED_LIBS`). Sign `s3nomi_app.exe` and `rust_lib_s3nomi_app.dll` with your EV/OV Authenticode certificate (`signtool sign /fd SHA256 /tr ...`), place `rust_lib_s3nomi_app.dll.sig` **inside** `build/windows/x64/runner/Release/` **before** running `Compress-Archive`, and package `s3nomi-app-${VER}-windows-x86_64.zip`:
+```powershell
 cmake -S windows -B build/windows/x64 -DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON
 flutter build windows --release
+signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 build/windows/x64/runner/Release/s3nomi_app.exe build/windows/x64/runner/Release/rust_lib_s3nomi_app.dll
+s3nomi-cli sign-release `
+  --version "$VER" `
+  --monotonic-seq "$SEQ" `
+  --artifacts-dir "$ARTIFACTS_DIR" `
+  --shared-lib build/windows/x64/runner/Release/rust_lib_s3nomi_app.dll `
+  --signing-key-file C:\path\to\release_signing_key.json `
+  --out-dir build/windows/x64/runner/Release
+Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "s3nomi-app-$VER-windows-x86_64.zip" -Force
 ```
-Sign `s3nomi_app.exe` and `rust_lib_s3nomi_app.dll` with your EV/OV Authenticode certificate (`signtool sign /fd SHA256 /tr ...`) and package `s3nomi-app-${VER}-windows-x86_64.zip`.
 
 ### 2.5 Android (`APK` / `AAB`)
 ```bash
-flutter build apk --release
+S3NOMI_REQUIRE_RELEASE_KEYSTORE=1 flutter build apk --release
 ```
-Sign with your offline release upload keystore (`apksigner sign` -> `s3nomi-app-${VER}-android.apk`), verifying `TransferForegroundService` (`dataSync`) permissions.
+For Google Play Store builds, also set `S3NOMI_STORE_BUILD=1` (`S3NOMI_REQUIRE_RELEASE_KEYSTORE=1 S3NOMI_STORE_BUILD=1 flutter build appbundle --release`). Sign with your offline release upload keystore (`apksigner sign` -> `s3nomi-app-${VER}-android.apk`), verifying `TransferForegroundService` (`dataSync`) permissions.
 
 ### 2.6 iOS & iPadOS (`IPA` / App Store Connect)
 1. Inject your `ITSEncryptionExportComplianceCode` (`ITSAppUsesNonExemptEncryption = true` is declared in `ios/Runner/Info.plist`, and `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`, `NSPrivacyCollectedDataTypes = []`, and Required Reason APIs `C617.1`, `35F9.1`, `CA92.1`).
-2. Archive and upload via Xcode / `flutter build ipa --release`.
+2. For Apple App Store builds, set `S3NOMI_STORE_BUILD=1` and archive/upload via Xcode / `S3NOMI_STORE_BUILD=1 flutter build ipa --release`.
 
 ---
 

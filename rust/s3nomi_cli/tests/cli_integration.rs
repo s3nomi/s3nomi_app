@@ -1,6 +1,8 @@
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use rust_lib_s3nomi_app::updater::{current_platform_target_key, ReleaseAssetDigest, WebAssetSurface};
+use rust_lib_s3nomi_app::updater::{
+    current_platform_target_key, ReleaseAssetDigest, WebAssetSurface,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -181,15 +183,16 @@ fn test_cli_binary_version_doctor_offline_profile_and_proxy_warning() {
 
     // Build minimal canonical sealed binary `.s3nomi-profile.v3` fixtures (magic + v + kdf + reserved + u32 BE epoch + payload) (45.3).
     fn make_sealed_profile_fixture(epoch: u32) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(
-            rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_HEADER_LEN + 24,
-        );
+        let mut buf =
+            Vec::with_capacity(rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_HEADER_LEN + 24);
         buf.extend_from_slice(&rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_MAGIC);
         buf.push(rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_VERSION);
         buf.push(rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_KDF_ARGON2ID_64MIB);
         buf.extend_from_slice(&[0u8; 2]);
         buf.extend_from_slice(&epoch.to_be_bytes());
-        buf.extend_from_slice(&[0u8; rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_HEADER_LEN - 12]);
+        buf.extend_from_slice(
+            &[0u8; rust_lib_s3nomi_app::local_profile::SEALED_PROFILE_HEADER_LEN - 12],
+        );
         buf.extend_from_slice(&[0xABu8; 24]);
         buf
     }
@@ -1186,10 +1189,8 @@ fn test_cli_binary_claim_pair_rotate_profile_and_siv_interop() {
                                 "consume_token must not be sent in /api/pair/consume JSON body"
                             );
                             let sid = req["slot_id"].as_str().unwrap_or("");
-                            let auth_hdr = hdrs
-                                .get("authorization")
-                                .map(String::as_str)
-                                .unwrap_or("");
+                            let auth_hdr =
+                                hdrs.get("authorization").map(String::as_str).unwrap_or("");
                             if let Some(entry) = st.slots.get(sid).cloned() {
                                 let expected_auth = format!("Bearer {}", entry.consume_token);
                                 if auth_hdr != expected_auth {
