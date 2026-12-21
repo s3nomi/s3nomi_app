@@ -24,6 +24,8 @@ AWS SigV4 transport, and DRM viewport rendering for the S3nomi macOS application
 
   s.platform = :osx, '12.0'
   s.swift_version = '5.0'
+  s.frameworks = 'CoreFoundation', 'IOKit', 'Security', 'SystemConfiguration'
+  s.libraries = 'objc'
 
   s.script_phase = {
     :name => 'Build Rust library',
@@ -37,6 +39,6 @@ AWS SigV4 transport, and DRM viewport rendering for the S3nomi macOS application
   }
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
-    'OTHER_LDFLAGS' => '-force_load "${BUILT_PRODUCTS_DIR}/librust_lib_s3nomi_app.a"',
+    'OTHER_LDFLAGS' => '-force_load "${BUILT_PRODUCTS_DIR}/librust_lib_s3nomi_app.a" -framework CoreFoundation -framework IOKit -framework Security -framework SystemConfiguration -lobjc',
   }
 end

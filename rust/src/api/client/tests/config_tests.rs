@@ -980,6 +980,7 @@ fn test_android_downloads_dir_resolution_and_override_validation() {
     assert!(!get_platform_downloads_dir().trim().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn test_apple_darwin_ssv_root_normalization_and_sandbox_downloads_resolution() {
     use std::os::unix::fs::symlink;

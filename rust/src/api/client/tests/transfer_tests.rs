@@ -1028,14 +1028,22 @@ fn test_download_object_to_path_symlink_and_toctou_protection() {
     let enc_bytes = encrypt_sample_v3_envelope(raw_payload);
 
     // Spawn a mock S3 server that also simulates mid-flight TOCTOU symlink swaps on specific paths
+    #[cfg(unix)]
     let raced_file_target = work_dir.join("toctou_raced_file.bin");
+    #[cfg(unix)]
     let raced_dir_parent = work_dir.join("toctou_raced_dir");
+    #[cfg(unix)]
     std::fs::create_dir_all(&raced_dir_parent).unwrap();
+    #[cfg(unix)]
     let raced_dir_target = raced_dir_parent.join("inside.bin");
 
+    #[cfg(unix)]
     let victim_for_server = victim_file.clone();
+    #[cfg(unix)]
     let outside_for_server = outside_dir.clone();
+    #[cfg(unix)]
     let raced_file_for_server = raced_file_target.clone();
+    #[cfg(unix)]
     let raced_dir_for_server = raced_dir_parent.clone();
     let enc_for_server = enc_bytes;
 

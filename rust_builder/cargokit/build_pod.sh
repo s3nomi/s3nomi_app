@@ -50,6 +50,10 @@ do
   fi
 done
 
+# Clear Xcode's exported SDKROOT so host proc-macro/build.rs compilation links against the macOS SDK
+# while target crates resolve macosx/iphoneos/iphonesimulator SDKs cleanly via xcrun.
+unset SDKROOT
+
 sh "$BASEDIR/run_build_tool.sh" build-pod "$@"
 
 # Make a symlink from built framework to phony file, which will be used as input to

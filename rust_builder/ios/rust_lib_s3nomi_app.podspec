@@ -23,6 +23,8 @@ AWS SigV4 transport, and DRM viewport rendering for the S3nomi iOS application.
   s.dependency 'Flutter'
   s.platform = :ios, '15.0'
   s.swift_version = '5.0'
+  s.frameworks = 'CoreFoundation', 'Security', 'SystemConfiguration'
+  s.libraries = 'objc'
 
   s.script_phase = {
     :name => 'Build Rust library',
@@ -38,6 +40,6 @@ AWS SigV4 transport, and DRM viewport rendering for the S3nomi iOS application.
     'DEFINES_MODULE' => 'YES',
     # Flutter.framework does not contain an i386 slice.
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
-    'OTHER_LDFLAGS' => '-force_load "${BUILT_PRODUCTS_DIR}/librust_lib_s3nomi_app.a"',
+    'OTHER_LDFLAGS' => '-force_load "${BUILT_PRODUCTS_DIR}/librust_lib_s3nomi_app.a" -framework CoreFoundation -framework Security -framework SystemConfiguration -lobjc',
   }
 end

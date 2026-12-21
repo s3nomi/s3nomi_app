@@ -478,6 +478,7 @@ void main() {
     test(
       'Linux debug bundle builds cleanly and executes --s3nomi-self-test headlessly while failing when librust_lib_s3nomi_app.so is absent or corrupt',
       tags: const ['build-smoke'],
+      timeout: const Timeout(Duration(minutes: 20)),
       () async {
         if (!Platform.isLinux) return;
 
@@ -800,11 +801,9 @@ void main() {
           Process.runSync('mkfifo', <String>[copiedSig.path]).exitCode,
           equals(0),
         );
-        final fifoSigRes = await Process.run(
-          copiedExe.path,
-          const ['--s3nomi-self-test'],
-          environment: headlessEnv,
-        ).timeout(const Duration(seconds: 5));
+        final fifoSigRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv).timeout(const Duration(seconds: 5));
         expect(fifoSigRes.exitCode, isNot(equals(0)));
         copiedSig.deleteSync();
 
@@ -814,11 +813,9 @@ void main() {
           Process.runSync('mkfifo', <String>[copiedSo.path]).exitCode,
           equals(0),
         );
-        final fifoSoRes = await Process.run(
-          copiedExe.path,
-          const ['--s3nomi-self-test'],
-          environment: headlessEnv,
-        ).timeout(const Duration(seconds: 5));
+        final fifoSoRes = await Process.run(copiedExe.path, const [
+          '--s3nomi-self-test',
+        ], environment: headlessEnv).timeout(const Duration(seconds: 5));
         expect(fifoSoRes.exitCode, isNot(equals(0)));
         copiedSo.deleteSync();
         savedRealSo.renameSync(copiedSo.path);

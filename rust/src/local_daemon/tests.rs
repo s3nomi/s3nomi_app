@@ -244,6 +244,10 @@ fn windows_daemon_missing_binary_error_guides_wsl2_docker_and_remote_gateway() {
 
     #[cfg(windows)]
     {
+        use crate::errors::S3nomiErrorCode;
+        use crate::test_support::mock_s3::allocate_ephemeral_port;
+        use crate::test_support::TempTestDir;
+
         let proc_env = DaemonEnvConfig::from_process_env();
         assert!(
             proc_env.sibling_roots.is_empty(),
