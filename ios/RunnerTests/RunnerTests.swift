@@ -22,6 +22,17 @@ final class RunnerTests: XCTestCase {
     let resolved = S3nomiIosStorageBridge.resolveCanonicalDirectoryURL(symlinkDir)
     XCTAssertEqual(resolved.path, realDir.resolvingSymlinksInPath().path)
 
+    let missingNestedViaSymlink = symlinkDir.appendingPathComponent(
+      "nested_vault",
+      isDirectory: true
+    )
+    let resolvedNested = S3nomiIosStorageBridge.resolveCanonicalDirectoryURL(
+      missingNestedViaSymlink
+    )
+    let expectedNested = realDir.resolvingSymlinksInPath()
+      .appendingPathComponent("nested_vault", isDirectory: true)
+    XCTAssertEqual(resolvedNested.path, expectedNested.path)
+
     XCTAssertEqual(S3nomiIosStorageBridge.sanitizeFileName(".."), "download.bin")
     XCTAssertEqual(S3nomiIosStorageBridge.sanitizeFileName("."), "download.bin")
     XCTAssertEqual(S3nomiIosStorageBridge.sanitizeFileName("   "), "download.bin")

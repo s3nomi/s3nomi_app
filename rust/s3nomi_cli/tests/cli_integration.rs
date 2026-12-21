@@ -244,7 +244,7 @@ fn test_cli_binary_version_doctor_offline_profile_and_proxy_warning() {
     assert!(ok_prof.status.success());
 
     let bad_profile = tmp.path().join("downgraded.s3nomi-profile.v3");
-    std::fs::write(&bad_profile, make_sealed_profile_fixture(0)).expect("write bad profile");
+    write_test_secret_file(&bad_profile, make_sealed_profile_fixture(0));
     let bad_prof = Command::new(cli_bin())
         .args([
             "--state-dir",
@@ -260,15 +260,14 @@ fn test_cli_binary_version_doctor_offline_profile_and_proxy_warning() {
 
     // Legacy plaintext JSON profile must be rejected (45.3).
     let legacy_json_profile = tmp.path().join("legacy.s3nomi-profile.v3");
-    std::fs::write(
+    write_test_secret_file(
         &legacy_json_profile,
         serde_json::json!({
             "schema": "s3nomi-profile-v3",
             "security_epoch": 1
         })
         .to_string(),
-    )
-    .expect("write legacy json profile");
+    );
     let legacy_prof = Command::new(cli_bin())
         .args([
             "--state-dir",
@@ -1500,7 +1499,7 @@ fn test_cli_binary_claim_pair_rotate_profile_and_siv_interop() {
     let mut downgraded_prof = raw_prof;
     downgraded_prof[8..12].copy_from_slice(&0u32.to_be_bytes());
     let downgraded_path = tmp.path().join("downgraded_bin.s3nomi-profile.v3");
-    std::fs::write(&downgraded_path, &downgraded_prof).expect("write downgraded");
+    write_test_secret_file(&downgraded_path, &downgraded_prof);
     let doc_downgrade = Command::new(cli_bin())
         .args([
             "--state-dir",

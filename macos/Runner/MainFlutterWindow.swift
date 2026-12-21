@@ -88,14 +88,16 @@ class MainFlutterWindow: NSWindow {
     self.appleStorageChannel = channel
   }
 
-  /// Resolves symlinks via the deepest existing ancestor (`Darwin.stat`) so non-existent
-  /// trailing components canonicalize identically to existing paths on macOS.
-  static func resolveCanonicalURL(_ url: URL) -> URL {
+  /// Resolves symlinks via the deepest existing ancestor (`FileManager.fileExists`) so
+  /// non-existent trailing components canonicalize identically to existing paths on macOS.
+  static func resolveCanonicalURL(
+    _ url: URL,
+    fileManager: FileManager = .default
+  ) -> URL {
     let isTargetDirectory = url.hasDirectoryPath
     var current = url
     var trailingComponents: [String] = []
-    var st = Darwin.stat()
-    while Darwin.stat(current.path, &st) != 0 && trailingComponents.count < 256 {
+    while !fileManager.fileExists(atPath: current.path) && trailingComponents.count < 256 {
       let name = current.lastPathComponent
       let parent = current.deletingLastPathComponent()
       if name.isEmpty || name == "/" || parent.path == current.path {
@@ -119,13 +121,13 @@ class MainFlutterWindow: NSWindow {
     _ url: URL,
     fileManager: FileManager = .default
   ) -> URL {
-    let preResolved = resolveCanonicalURL(url)
+    let preResolved = resolveCanonicalURL(url, fileManager: fileManager)
     try? fileManager.createDirectory(
       at: preResolved,
       withIntermediateDirectories: true,
       attributes: nil
     )
-    return resolveCanonicalURL(preResolved)
+    return resolveCanonicalURL(preResolved, fileManager: fileManager)
   }
 
   @discardableResult

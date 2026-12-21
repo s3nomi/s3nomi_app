@@ -17,6 +17,7 @@ use output::scrub_error;
 use rust_lib_s3nomi_app::errors::S3nomiError;
 use std::process::ExitCode;
 
+#[inline(never)]
 fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
     configure_global_transport(&cli.global)?;
     let state = CliStateStore::open(cli.global.state_dir.as_deref())?;
@@ -273,14 +274,20 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
     }
 }
 
-fn main() -> ExitCode {
+#[inline(never)]
+fn parse_cli() -> Cli {
+    Cli::parse()
+}
+
+#[inline(never)]
+fn run_cli() -> ExitCode {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             let _ = rust_lib_s3nomi_app::updater::sweep_stale_old_update_binaries(exe_dir);
         }
     }
 
-    let cli = Cli::parse();
+    let cli = parse_cli();
     let json_mode = cli.global.json;
     match dispatch(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -298,5 +305,18 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+fn main() -> ExitCode {
+    // Run CLI parsing and dispatch on a 16 MiB stack so unoptimized debug builds (notably
+    // Windows MSVC binaries whose default stack reserve is 1 MiB) never overflow during startup.
+    let spawn_res = std::thread::Builder::new()
+        .name("s3nomi-cli".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run_cli);
+    match spawn_res {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+        Err(_) => run_cli(),
     }
 }

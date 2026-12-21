@@ -350,12 +350,14 @@ final class S3nomiIosStorageBridge: NSObject,
     return replaced
   }
 
-  static func resolveCanonicalDirectoryURL(_ url: URL) -> URL {
+  static func resolveCanonicalDirectoryURL(
+    _ url: URL,
+    fileManager: FileManager = .default
+  ) -> URL {
     let isTargetDirectory = url.hasDirectoryPath
     var current = url
     var trailingComponents: [String] = []
-    var st = Darwin.stat()
-    while Darwin.stat(current.path, &st) != 0 && trailingComponents.count < 256 {
+    while !fileManager.fileExists(atPath: current.path) && trailingComponents.count < 256 {
       let name = current.lastPathComponent
       let parent = current.deletingLastPathComponent()
       if name.isEmpty || name == "/" || parent.path == current.path {
@@ -403,7 +405,10 @@ final class S3nomiIosStorageBridge: NSObject,
     ).first else {
       return nil
     }
-    let resolvedBase = resolveCanonicalDirectoryURL(appSupportURL)
+    let resolvedBase = resolveCanonicalDirectoryURL(
+      appSupportURL,
+      fileManager: fileManager
+    )
     let vaultURL = resolvedBase.appendingPathComponent("s3nomi", isDirectory: true)
     try? fileManager.createDirectory(
       at: vaultURL,

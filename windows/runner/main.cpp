@@ -422,13 +422,36 @@ bool LoadAndVerifyBundledRustDll(bool keep_loaded,
 int RunHeadlessSelfTest(bool dll_hardening_ok,
                         const wchar_t* hardening_failed_step,
                         DWORD hardening_failed_error) {
+  const HANDLE stdout_handle = ::GetStdHandle(STD_OUTPUT_HANDLE);
+  const HANDLE stderr_handle = ::GetStdHandle(STD_ERROR_HANDLE);
+  const bool need_stdout =
+      (stdout_handle == nullptr || stdout_handle == INVALID_HANDLE_VALUE);
+  const bool need_stderr =
+      (stderr_handle == nullptr || stderr_handle == INVALID_HANDLE_VALUE);
+  if ((need_stdout || need_stderr) && ::AttachConsole(ATTACH_PARENT_PROCESS)) {
+    if (need_stdout) {
+      FILE* unused_stdout = nullptr;
+      (void)::freopen_s(&unused_stdout, "CONOUT$", "w", stdout);
+    }
+    if (need_stderr) {
+      FILE* unused_stderr = nullptr;
+      (void)::freopen_s(&unused_stderr, "CONOUT$", "w", stderr);
+    }
+  }
+
+  auto flush_and_return = [](int code) {
+    std::fflush(stdout);
+    std::fflush(stderr);
+    return code;
+  };
+
   if (!dll_hardening_ok) {
     std::fwprintf(
         stderr,
         L"s3nomi self-test failed: %ls failed (%lu)\n",
         hardening_failed_step != nullptr ? hardening_failed_step : L"hardening",
         hardening_failed_error);
-    return EXIT_FAILURE;
+    return flush_and_return(EXIT_FAILURE);
   }
 
   const wchar_t* failed_check = nullptr;
@@ -439,20 +462,20 @@ int RunHeadlessSelfTest(bool dll_hardening_ok,
         L"s3nomi self-test failed: mitigation check %ls failed (%lu)\n",
         failed_check != nullptr ? failed_check : L"unknown",
         failed_check_err);
-    return EXIT_FAILURE;
+    return flush_and_return(EXIT_FAILURE);
   }
 
   std::wstring dll_path;
   std::int32_t content_hash = 0;
   if (!LoadAndVerifyBundledRustDll(false, &dll_path, &content_hash)) {
-    return EXIT_FAILURE;
+    return flush_and_return(EXIT_FAILURE);
   }
 
   std::fwprintf(
       stdout,
       L"s3nomi self-test ok: %ls (frb_hash=%d, mitigations=ok, image_load_policy=strict)\n",
       dll_path.c_str(), static_cast<int>(content_hash));
-  return EXIT_SUCCESS;
+  return flush_and_return(EXIT_SUCCESS);
 }
 
 }  // namespace
@@ -464,15 +487,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const bool dll_hardening_ok =
       HardenProcessDllLoading(&hardening_failed_error, &hardening_failed_step);
 
+  if (HasCommandLineFlag(L"--s3nomi-self-test")) {
+    return RunHeadlessSelfTest(dll_hardening_ok, hardening_failed_step,
+                               hardening_failed_error);
+  }
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
-  }
-
-  if (HasCommandLineFlag(L"--s3nomi-self-test")) {
-    return RunHeadlessSelfTest(dll_hardening_ok, hardening_failed_step,
-                               hardening_failed_error);
   }
 
   if (!dll_hardening_ok) {
