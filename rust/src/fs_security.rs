@@ -4222,11 +4222,30 @@ mod tests {
             assert_eq!(dl_err.code, S3nomiErrorCode::FilesystemSecurity);
         }
 
-        // Valid POSIX whitespace and valid UTF-8 characters remain allowed (§25.2)
-        for clean in [sandbox.join("downloaded .txt "), sandbox.join("résumé.pdf")] {
+        // Valid interior whitespace and valid UTF-8 characters remain allowed cross-platform (§25.2)
+        for clean in [
+            sandbox.join("downloaded file.txt"),
+            sandbox.join("résumé.pdf"),
+        ] {
             let resolved = validate_and_prepare_download_target(&clean.to_string_lossy(), false)
                 .expect("clean target path must succeed");
             assert!(resolved.ends_with(clean.file_name().unwrap()));
+        }
+        // Trailing space is valid POSIX whitespace on Unix, while Windows strictly rejects trailing dots/spaces.
+        let trailing_space = sandbox.join("downloaded .txt ");
+        #[cfg(not(windows))]
+        {
+            let resolved =
+                validate_and_prepare_download_target(&trailing_space.to_string_lossy(), false)
+                    .expect("POSIX trailing-space target path must succeed on Unix");
+            assert!(resolved.ends_with(trailing_space.file_name().unwrap()));
+        }
+        #[cfg(windows)]
+        {
+            let err =
+                validate_and_prepare_download_target(&trailing_space.to_string_lossy(), false)
+                    .expect_err("Windows must reject trailing-space target path component");
+            assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
         }
         let _ = std::fs::remove_dir_all(&sandbox);
     }

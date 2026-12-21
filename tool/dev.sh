@@ -2071,6 +2071,10 @@ def parse_flutter_test_summary(output: str) -> tuple[int, int, int, str]:
     summary_re = re.compile(
         r"^\s*\d+:\d+\s+\+(\d+)(?:\s+~(\d+))?(?:\s+-(\d+))?:\s*(All tests passed!|All tests skipped\.|Some tests failed\.)\s*$"
     )
+    gh_passed_re = re.compile(r"^\s*🎉\s+(\d+)\s+tests?\s+passed\.\s*$")
+    gh_summary_re = re.compile(
+        r"^\s*(?:🎉|❌|⚠️)\s+(\d+)\s+tests?\s+passed(?:,\s+(\d+)\s+failed)?(?:,\s+(\d+)\s+skipped)?\.\s*$"
+    )
     for line in reversed(clean.splitlines()):
         m = summary_re.match(line)
         if m:
@@ -2078,6 +2082,20 @@ def parse_flutter_test_summary(output: str) -> tuple[int, int, int, str]:
             skipped = int(m.group(2) or 0)
             failed = int(m.group(3) or 0)
             status = m.group(4)
+            return passed, skipped, failed, status
+        m_gh = gh_passed_re.match(line)
+        if m_gh:
+            return int(m_gh.group(1)), 0, 0, "All tests passed!"
+        m_gh_full = gh_summary_re.match(line)
+        if m_gh_full:
+            passed = int(m_gh_full.group(1))
+            failed = int(m_gh_full.group(2) or 0)
+            skipped = int(m_gh_full.group(3) or 0)
+            status = (
+                "Some tests failed."
+                if failed > 0
+                else ("All tests skipped." if passed == 0 and skipped > 0 else "All tests passed!")
+            )
             return passed, skipped, failed, status
     if "No tests ran." in clean:
         raise RuntimeError("`flutter test` reported `No tests ran.` (0 executed tests).")
@@ -2285,7 +2303,14 @@ def run_flutter_tests_with_floor(
     flutter_args: list[str],
 ) -> int:
     run_anti_dilution_scan(repo_root)
-    rc, output = stream_command_capture(["flutter", "test", *flutter_args], repo_root)
+    has_reporter = any(
+        arg in ("-r", "--reporter")
+        or arg.startswith("-r=")
+        or arg.startswith("--reporter=")
+        for arg in flutter_args
+    )
+    effective_args = flutter_args if has_reporter else ["--reporter=compact", *flutter_args]
+    rc, output = stream_command_capture(["flutter", "test", *effective_args], repo_root)
     if rc != 0:
         return rc
     passed, skipped, failed, status = parse_flutter_test_summary(output)
@@ -2921,6 +2946,8 @@ def run_self_tests(repo_root: Path) -> None:
     assert (p, s, f, status) == (285, 0, 0, "All tests passed!")
     p2, s2, f2, status2 = parse_flutter_test_summary("00:01 +0 ~3: All tests skipped.\r\n")
     assert (p2, s2, f2, status2) == (0, 3, 0, "All tests skipped.")
+    p_gh, s_gh, f_gh, st_gh = parse_flutter_test_summary("✅ Passing tests\n🎉 1 test passed.\n")
+    assert (p_gh, s_gh, f_gh, st_gh) == (1, 0, 0, "All tests passed!")
     for vacuous in ("00:00 +0: loading ...\nNo tests ran.\n", "unrelated output"):
         try:
             parse_flutter_test_summary(vacuous)

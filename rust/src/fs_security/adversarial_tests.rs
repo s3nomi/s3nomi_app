@@ -984,7 +984,9 @@ mod updater_extract_adversarial_tests {
         let mut zw = ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for &(name, data, mode, is_sym) in entries {
             let opts = if (mode & 0o170000) != 0 && !is_sym {
-                SimpleFileOptions::default().external_attributes(mode << 16)
+                SimpleFileOptions::default()
+                    .unix_permissions(0o600)
+                    .external_attributes(mode << 16)
             } else {
                 SimpleFileOptions::default().unix_permissions(mode)
             };

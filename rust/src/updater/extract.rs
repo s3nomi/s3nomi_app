@@ -1172,7 +1172,10 @@ fn extract_zip_from_verified_fd(
                 "Refusing symlink entry inside update ZIP archive",
             ));
         }
-        let unix_mode = zfile.unix_mode();
+        let unix_mode = zfile.unix_mode().or_else(|| {
+            let high = zfile.external_attributes() >> 16;
+            ((high & 0o170000) != 0).then_some(high)
+        });
         if let Some(mode) = unix_mode {
             let file_type_bits = mode & 0o170000;
             if file_type_bits != 0 {
