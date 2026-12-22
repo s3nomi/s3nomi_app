@@ -239,6 +239,21 @@ function parseDynamicBindingContract() {
   const funcIds = {
     initApp: requireId(primaryMap, 'primary', 'crate__api__client__init_app'),
     sessionNew: requireId(syncMap, 'sync', 'crate__api__client__session__S3NomiSession_new'),
+    getObjectPathEncryptionMode: requireId(
+      syncMap,
+      'sync',
+      'crate__api__client__session__S3NomiSession_get_object_path_encryption_mode',
+    ),
+    setObjectPathEncryptionMode: requireId(
+      syncMap,
+      'sync',
+      'crate__api__client__session__S3NomiSession_set_object_path_encryption_mode',
+    ),
+    encodeWireObjectKey: requireId(
+      syncMap,
+      'sync',
+      'crate__api__client__session__S3NomiSession_encode_wire_object_key',
+    ),
     lockVault: requireId(
       syncMap,
       'sync',
@@ -2735,16 +2750,6 @@ async function browserSuiteB(s3Endpoint, contract) {
   }
   const storageAuditStages = [];
 
-  // 2. Create `S3NomiSession`
-  window.__s3nomiSuiteBStage = 'new_session';
-  const session = callSync(
-    funcIds.sessionNew,
-    (w) => w.connConfig(goodCfg),
-    (r) => r.readOpaque(),
-    false,
-  );
-  storageAuditStages.push(await assertZeroSecretWebStorage('after_session_new'));
-
   const borrowSession = (s) => {
     window.wasm_bindgen.rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
       Number(s.ptr),
@@ -2764,11 +2769,34 @@ async function browserSuiteB(s3Endpoint, contract) {
     return dl.ptr;
   };
 
+  // 2. Create `S3NomiSession` (immediately guarded by `try / finally` so `ZeroizeOnDrop` runs on any error)
+  window.__s3nomiSuiteBStage = 'new_session';
+  const session = callSync(
+    funcIds.sessionNew,
+    (w) => w.connConfig(goodCfg),
+    (r) => r.readOpaque(),
+    false,
+  );
+
   let badSession = null;
   let listSource = null;
   let dlSession = null;
   let primaryErr = null;
   try {
+    storageAuditStages.push(await assertZeroSecretWebStorage('after_session_new'));
+
+    const defaultPathMode = callSync(
+      funcIds.getObjectPathEncryptionMode,
+      (w) => w.usize(borrowSession(session)),
+      (r) => r.readI32(),
+      false,
+    );
+    if (defaultPathMode !== 0) {
+      throw new Error(
+        `Expected fresh S3NomiSession default ObjectPathEncryptionMode.encryptedSiv (0), got ${defaultPathMode}`,
+      );
+    }
+
     // 3. Vault Canary Init (`initialize_bucket_vault_canary`)
     trace('init_vault_canary');
     const canaryOk = await callAsync(
@@ -2808,6 +2836,24 @@ async function browserSuiteB(s3Endpoint, contract) {
         `Expected v3 wire size ${plaintextLen + 48}, got ${uploadedMeta.sizeBytes}`,
       );
     }
+    const wireObjectKey = callSync(
+      funcIds.encodeWireObjectKey,
+      (w) => {
+        w.usize(borrowSession(session));
+        w.str('docs/secret-report.bin');
+        w.optStr('e2e-bucket');
+      },
+      (r) => r.readStr(),
+      true,
+    );
+    if (
+      wireObjectKey === 'docs/secret-report.bin' ||
+      !/^[A-Za-z0-9_-]{43}\/[A-Za-z0-9_-]{60}$/.test(wireObjectKey)
+    ) {
+      throw new Error(
+        `Expected 2-segment prefix-preserving SIV wire key for docs/secret-report.bin, got ${wireObjectKey}`,
+      );
+    }
 
     // 5. `ListObjectsV2` via `object_stream_source` + `stream_gateway_objects_with_prefix`
     trace('list_objects');
@@ -2834,6 +2880,49 @@ async function browserSuiteB(s3Endpoint, contract) {
     const listedKeys = pages.flat().map((m) => m.key);
     if (!listedKeys.includes('docs/secret-report.bin')) {
       throw new Error(`ListObjectsV2 missed uploaded object; got ${JSON.stringify(listedKeys)}`);
+    }
+    const prefixPages = await callStream(
+      funcIds.streamGatewayObjectsWithPrefix,
+      (w, sinkChannel) => {
+        w.usize(borrowListSource(listSource));
+        w.optStr('docs/');
+        w.str(sinkChannel);
+      },
+      (r) => {
+        const count = r.readI32();
+        const arr = [];
+        for (let i = 0; i < count; i += 1) arr.push(r.readObjectMetadata());
+        return arr;
+      },
+    );
+    const prefixListedKeys = prefixPages.flat().map((m) => m.key);
+    if (
+      prefixListedKeys.length !== 1 ||
+      prefixListedKeys[0] !== 'docs/secret-report.bin'
+    ) {
+      throw new Error(
+        `Prefix-preserving SIV ListObjectsV2('docs/') mismatch; got ${JSON.stringify(prefixListedKeys)}`,
+      );
+    }
+    const missPages = await callStream(
+      funcIds.streamGatewayObjectsWithPrefix,
+      (w, sinkChannel) => {
+        w.usize(borrowListSource(listSource));
+        w.optStr('unmatched-folder/');
+        w.str(sinkChannel);
+      },
+      (r) => {
+        const count = r.readI32();
+        const arr = [];
+        for (let i = 0; i < count; i += 1) arr.push(r.readObjectMetadata());
+        return arr;
+      },
+    );
+    const missListedKeys = missPages.flat().map((m) => m.key);
+    if (missListedKeys.length !== 0) {
+      throw new Error(
+        `Expected empty SIV ListObjectsV2('unmatched-folder/'), got ${JSON.stringify(missListedKeys)}`,
+      );
     }
 
     // 6. Streaming `Range` (`206 Partial Content`) download & decrypt
@@ -2944,6 +3033,46 @@ async function browserSuiteB(s3Endpoint, contract) {
         downloadRejectedCode !== wrongPassCodeAead
       ) {
         throw new Error(`Expected AEAD/passphrase rejection, got ${err.message}`);
+      }
+    }
+
+    // Also exercise direct `206 Partial Content` `S3N\x03` chunk-0 AEAD authentication failure on
+    // the stored SIV ciphertext itself (switching `badSession` to cleartext path lookup so it
+    // fetches `wireObjectKey` directly instead of 404ing on a wrong SIV-derived path).
+    callSync(
+      funcIds.setObjectPathEncryptionMode,
+      (w) => {
+        w.usize(borrowSession(badSession));
+        w.i32(1);
+      },
+      () => undefined,
+      false,
+    );
+    let directWireAeadRejectedCode = null;
+    try {
+      const badDirectDl = await callAsync(
+        funcIds.beginStreamingDownload,
+        (w) => {
+          w.usize(borrowSession(badSession));
+          w.str(wireObjectKey);
+          w.optStr('e2e-bucket');
+        },
+        (r) => r.readOpaque(),
+        true,
+      );
+      window.wasm_bindgen.rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerStreamingDownloadSession(
+        Number(badDirectDl.ptr),
+      );
+      throw new Error('Wrong passphrase unexpectedly decrypted direct S3N\\x03 wire object');
+    } catch (err) {
+      directWireAeadRejectedCode = err.s3nomiCode;
+      if (
+        directWireAeadRejectedCode !== wrongPassCodeCanary &&
+        directWireAeadRejectedCode !== wrongPassCodeAead
+      ) {
+        throw new Error(
+          `Expected direct S3N\\x03 AEAD/passphrase rejection, got ${err.message}`,
+        );
       }
     }
 
@@ -3138,6 +3267,7 @@ async function browserSuiteB(s3Endpoint, contract) {
           unlockedOk.tenant !== goodCfg.tenant ||
           unlockedOk.bucket !== goodCfg.bucket ||
           unlockedOk.accessKey !== goodCfg.accessKey ||
+          unlockedOk.pathMode !== 0 ||
           unlockedOk.posture !== 1 ||
           unlockedOk.upgradedSecurityEpoch !== false ||
           !unlockedOk.vaultFingerprint
@@ -3248,11 +3378,15 @@ async function browserSuiteB(s3Endpoint, contract) {
       workersSpawned,
       contentHash,
       memoryBytes: pageBytes,
+      defaultPathMode,
+      wireObjectKey,
       uploadedSizeBytes: uploadedMeta.sizeBytes,
       listedKeys,
+      prefixListedKeys,
       decryptedBytes: totalDecrypted,
       canaryRejectedCode,
       downloadRejectedCode,
+      directWireAeadRejectedCode,
       storageAuditStages,
       sealedProfileResult,
     };
@@ -3401,14 +3535,80 @@ async function runSuiteB({ driver, originA, s3Mock, contract }) {
   );
   assert.ok(putCanary, 'Expected PUT /e2e-bucket/.s3nomi-vault-canary.v3');
 
-  const storedObj = s3Mock.buckets.get('e2e-bucket')?.get('docs/secret-report.bin');
-  assert.ok(storedObj, 'Expected uploaded docs/secret-report.bin in mock S3 bucket');
+  assert.equal(
+    result.defaultPathMode,
+    0,
+    'Expected fresh WASM session to default to ObjectPathEncryptionMode.encryptedSiv (0)',
+  );
+  assert.deepEqual(
+    result.listedKeys,
+    ['docs/secret-report.bin'],
+    'Expected ListObjectsV2 stream to decrypt logical object path and omit vault sentinel keys',
+  );
+  assert.deepEqual(
+    result.prefixListedKeys,
+    ['docs/secret-report.bin'],
+    'Expected prefix-preserving SIV ListObjectsV2("docs/") to decrypt logical object path',
+  );
+  assert.equal(typeof result.wireObjectKey, 'string');
+  assert.match(
+    result.wireObjectKey,
+    /^[A-Za-z0-9_-]{43}\/[A-Za-z0-9_-]{60}$/,
+    `Expected deterministic 2-segment base64url SIV wire key, got ${result.wireObjectKey}`,
+  );
+  const [sivDirSegment] = result.wireObjectKey.split('/');
+
+  const bucketMap = s3Mock.buckets.get('e2e-bucket');
+  assert.ok(bucketMap, 'Expected e2e-bucket in mock S3 server');
+  assert.equal(
+    bucketMap.has('docs/secret-report.bin'),
+    false,
+    'Default SIV path encryption must never store cleartext docs/secret-report.bin in S3',
+  );
+  for (const storedKey of bucketMap.keys()) {
+    if (!storedKey.startsWith('.s3nomi-vault-')) {
+      assert.equal(
+        storedKey,
+        result.wireObjectKey,
+        `Unexpected non-sentinel object key in mock S3 bucket: ${storedKey}`,
+      );
+    }
+    const lowerKey = storedKey.toLowerCase();
+    assert.ok(
+      !lowerKey.includes('secret-report') && !lowerKey.includes('docs/'),
+      `Stored S3 object key leaked cleartext path: ${storedKey}`,
+    );
+  }
+  for (const req of s3Mock.recordedRequests) {
+    const rawTarget = `${req.path}?${req.query}`.toLowerCase();
+    assert.ok(
+      !rawTarget.includes('secret-report') &&
+        !rawTarget.includes('docs/') &&
+        !rawTarget.includes('docs%2f') &&
+        !rawTarget.includes('unmatched-folder'),
+      `Recorded S3 HTTP request leaked cleartext path: ${req.method} ${req.path}?${req.query}`,
+    );
+  }
+
+  const storedObj = bucketMap.get(result.wireObjectKey);
+  assert.ok(
+    storedObj,
+    `Expected SIV-encrypted uploaded object ${result.wireObjectKey} in mock S3 bucket`,
+  );
   assert.deepEqual(
     Array.from(storedObj.bytes.subarray(0, 4)),
     [0x53, 0x33, 0x4e, 0x03],
     'Stored S3 object must carry S3N\\x03 v3 envelope header',
   );
   assert.equal(storedObj.bytes.length, 128 * 1024 + 317 + 48);
+
+  const putObj = s3Mock.recordedRequests.find(
+    (r) =>
+      r.method === 'PUT' &&
+      r.path === `/e2e-bucket/${result.wireObjectKey}` &&
+      r.statusCode === 200,
+  );
+  assert.ok(putObj, `Expected PUT /e2e-bucket/${result.wireObjectKey} with HTTP 200`);
 
   const listReq = s3Mock.recordedRequests.find(
     (r) =>
@@ -3418,17 +3618,29 @@ async function runSuiteB({ driver, originA, s3Mock, contract }) {
   );
   assert.ok(listReq, 'Expected ListObjectsV2 GET /e2e-bucket?list-type=2');
 
-  const rangeGet = s3Mock.recordedRequests.find(
+  const prefixListReq = s3Mock.recordedRequests.find(
     (r) =>
       r.method === 'GET' &&
-      r.path === '/e2e-bucket/docs/secret-report.bin' &&
+      r.path === '/e2e-bucket' &&
+      r.query.includes('list-type=2') &&
+      r.query.includes(`prefix=${encodeURIComponent(`${sivDirSegment}/`)}`),
+  );
+  assert.ok(
+    prefixListReq,
+    `Expected prefix-preserving SIV ListObjectsV2 query for prefix=${sivDirSegment}/`,
+  );
+
+  const rangeGets = s3Mock.recordedRequests.filter(
+    (r) =>
+      r.method === 'GET' &&
+      r.path === `/e2e-bucket/${result.wireObjectKey}` &&
       typeof r.headers.range === 'string' &&
       r.headers.range.startsWith('bytes=') &&
       r.statusCode === 206,
   );
   assert.ok(
-    rangeGet,
-    'Expected streaming Range 206 Partial Content GET /e2e-bucket/docs/secret-report.bin',
+    rangeGets.length >= 2,
+    `Expected >= 2 streaming Range 206 Partial Content GETs on /e2e-bucket/${result.wireObjectKey} (valid decrypt + wrong-passphrase S3N\\x03 AEAD rejection), got ${rangeGets.length}`,
   );
 
   assert.ok(
