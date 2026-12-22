@@ -36,19 +36,24 @@ void main() {
           secretKey: 'SECRET_TRUNC',
           passphrase: 'TruncTestPassphrase!2026',
         );
-        mockServer.addFaultRule(
-          S3MockFaultRule(
-            method: 'GET',
-            exactPath: '/trunc-bucket/large_stream.bin',
-            truncateHalfBody: true,
-            remainingUses: 1,
-          ),
-        );
         final session = S3NomiSession(config: cfg);
         addTearDown(() {
           mockServer.reset();
           session.dispose();
         });
+        await session.warmVaultKey();
+        final largeWireKey = session.encodeWireObjectKey(
+          key: 'large_stream.bin',
+          bucket: 'trunc-bucket',
+        );
+        mockServer.addFaultRule(
+          S3MockFaultRule(
+            method: 'GET',
+            exactPath: '/trunc-bucket/$largeWireKey',
+            truncateHalfBody: true,
+            remainingUses: 1,
+          ),
+        );
 
         final plaintext = List<int>.generate(512, (i) => (i * 37 + 11) & 0xFF);
         final uploaded = await session.uploadObjectMode(
@@ -68,8 +73,7 @@ void main() {
         final getAttempts = (await mockServer.getRecordedRequests())
             .where(
               (r) =>
-                  r.method == 'GET' &&
-                  r.path == '/trunc-bucket/large_stream.bin',
+                  r.method == 'GET' && r.path == '/trunc-bucket/$largeWireKey',
             )
             .length;
         expect(getAttempts, equals(2));
@@ -408,13 +412,18 @@ void main() {
           isSync: false,
         );
 
+        final activeWireKey = session.encodeWireObjectKey(
+          key: 'active-in-flight.bin',
+          bucket: 'mpu-cleanup-bucket',
+        );
+
         // Verify prepareActiveMultipartAbortRequests returns signed DELETE without host/content-length or secretKey
         final prepared = session.prepareActiveMultipartAbortRequests();
         expect(prepared.length, equals(1));
         expect(prepared.first.url, startsWith(mockServer.endpoint));
         expect(
           prepared.first.url,
-          contains('/mpu-cleanup-bucket/active-in-flight.bin?uploadId='),
+          contains('/mpu-cleanup-bucket/$activeWireKey?uploadId='),
         );
         expect(prepared.first.url, isNot(contains(cfg.secretKey)));
         for (final (k, v) in prepared.first.headers) {

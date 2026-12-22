@@ -30,9 +30,12 @@ pub(super) fn sample_valid_config() -> ConnectionConfig {
     }
 }
 
-/// Creates a session initialized with the cached [`SAMPLE_TEST_VAULT_KEY`] (`with_derived_key`).
+/// Creates a session initialized with the cached [`SAMPLE_TEST_VAULT_KEY`] (`with_derived_key`)
+/// in explicit `Cleartext` wire-key mode for raw mock-HTTP S3 server assertions.
 pub(super) fn sample_keyed_session(config: ConnectionConfig) -> S3nomiSession {
-    S3nomiSession::with_derived_key(config, *SAMPLE_TEST_VAULT_KEY)
+    let session = S3nomiSession::with_derived_key(config, *SAMPLE_TEST_VAULT_KEY);
+    session.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
+    session
 }
 
 /// Creates a non-worker primary session pre-populated with [`SAMPLE_TEST_VAULT_KEY`] so
@@ -41,6 +44,7 @@ pub(super) fn sample_keyed_session(config: ConnectionConfig) -> S3nomiSession {
 pub(super) fn sample_primary_keyed_session(config: ConnectionConfig) -> S3nomiSession {
     let session = S3nomiSession::new(config);
     session.set_derived_key(*SAMPLE_TEST_VAULT_KEY);
+    session.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
     session
 }
 

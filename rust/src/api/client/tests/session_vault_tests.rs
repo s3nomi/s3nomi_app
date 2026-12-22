@@ -3401,6 +3401,7 @@ fn worker_scoped_coalesced_epoch_verify_and_disposition_session_apis() {
 
     // 1. Coordinator session initializes epoch >= 1 on initial verify + upload.
     let coordinator = S3nomiSession::with_derived_key(cfg.clone(), derived_key);
+    coordinator.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
     coordinator
         .verify_and_connect()
         .expect("coordinator verify_and_connect");
@@ -3420,6 +3421,7 @@ fn worker_scoped_coalesced_epoch_verify_and_disposition_session_apis() {
     //    must NOT advance `.s3nomi-vault-epoch.v3` per file/chunk upload.
     let scoped_a =
         S3nomiSession::with_derived_key_scoped(cfg.clone(), derived_key, "tg-a".to_string());
+    scoped_a.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
     let scoped_b = coordinator
         .derive_scoped_worker_session("tg-b".to_string(), None)
         .expect("derive_scoped_worker_session");
@@ -3836,6 +3838,7 @@ fn cross_device_same_size_overwrite_and_delete_bucket_clears_epoch() {
         });
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, fake_bkt);
         let poll_sess = S3nomiSession::with_derived_key(make_cfg(fake_bkt), derived_key);
+        poll_sess.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
         poll_sess.verify_and_connect().expect("poll_sess connect");
         poll_sess
             .upload_object("poll/victim.bin".to_string(), b"fast-mode-bytes".to_vec())

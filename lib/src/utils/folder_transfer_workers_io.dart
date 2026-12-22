@@ -120,7 +120,7 @@ Future<bool> runDirectoryUploadIsolatePool({
   onMessage,
   bool privacyProxyRead = false,
   bool allowEnterpriseTlsRoots = false,
-  bool encryptedSivPaths = false,
+  bool encryptedSivPaths = true,
 }) async {
   final groupId = nextTransferGroupId('upload_grp');
   final receivePort = ReceivePort();

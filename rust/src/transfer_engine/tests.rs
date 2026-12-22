@@ -32,10 +32,11 @@ fn configured_vault_and_catalog(
             String::new()
         },
     };
-    (
-        VaultAuthState::new(cfg),
-        BucketCatalogStore::new(bucket.to_string()),
-    )
+    let mut vault = VaultAuthState::new(cfg);
+    if with_passphrase {
+        vault.set_derived_key([0x5Au8; 32]);
+    }
+    (vault, BucketCatalogStore::new(bucket.to_string()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2379,6 +2380,9 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             passphrase: passphrase.to_string(),
         });
         session.set_derived_key(TEST_KEY);
+        session.set_object_path_encryption_mode(
+            crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+        );
         session
     }
 

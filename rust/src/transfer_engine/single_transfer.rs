@@ -1903,12 +1903,28 @@ pub(crate) fn download_object_to_memory_payload_with_wire_key(
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
 
-    let (enc_bytes, _etag, resp_s3n_bind) =
-        target.http_client.get_object_with_metadata_and_size_hint(
+    let (enc_bytes, _etag, resp_s3n_bind) = target
+        .http_client
+        .get_object_with_metadata_and_size_hint(
             &target.target_bucket,
             wire_key,
             target.expected_size,
-        )?;
+        )
+        .map_err(|e| {
+            if wire_key != target.clean_key && e.code == S3nomiErrorCode::NotFound {
+                diagnose_object_decryption_error(
+                    &target.http_client,
+                    &target.target_bucket,
+                    &target.clean_key,
+                    effective_tenant,
+                    *key_guard,
+                    e,
+                    false,
+                )
+            } else {
+                e
+            }
+        })?;
     ensure_download_fits_in_memory(enc_bytes.len() as u64)?;
     if !enc_bytes.is_empty()
         && (enc_bytes.len() < ENVELOPE_MAGIC_V3.len()
@@ -2203,8 +2219,23 @@ fn download_first_chunk_preview_with_wire_key(
     derived_key.zeroize();
 
     let end_inclusive = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-    let (range_res, resp_s3n_bind) =
-        http_client.get_object_range_with_bind(target_bucket, wire_key, 0, end_inclusive, None)?;
+    let (range_res, resp_s3n_bind) = http_client
+        .get_object_range_with_bind(target_bucket, wire_key, 0, end_inclusive, None)
+        .map_err(|e| {
+            if wire_key != trimmed_key && e.code == S3nomiErrorCode::NotFound {
+                diagnose_object_decryption_error(
+                    http_client,
+                    target_bucket,
+                    trimmed_key,
+                    effective_tenant,
+                    *key_guard,
+                    e,
+                    false,
+                )
+            } else {
+                e
+            }
+        })?;
     if !range_res.bytes.is_empty()
         && (range_res.bytes.len() < ENVELOPE_MAGIC_V3.len()
             || range_res.bytes[..ENVELOPE_MAGIC_V3.len()] != ENVELOPE_MAGIC_V3)

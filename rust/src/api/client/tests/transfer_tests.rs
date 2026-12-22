@@ -2018,6 +2018,7 @@ fn test_cross_bucket_download_isolation_and_worker_empty_object_list_download() 
     //    yet must still be able to download remote objects from the gateway.
     let derived_key = session.derive_vault_key().unwrap();
     let worker_session = S3nomiSession::with_derived_key(cfg, derived_key);
+    worker_session.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
     assert!(worker_session.list_objects().is_empty());
 
     let worker_payload = worker_session
@@ -2419,10 +2420,12 @@ fn test_v3_multipart_streaming_file_upload_range_download_and_abort_guard() {
         .read_next_streaming_download_chunk(&dl_race)
         .unwrap()
         .unwrap();
+    let wire_clip_key = session
+        .encode_wire_object_key("videos/clip_17mib.bin".into(), Some("mpu-bucket".into()))
+        .expect("encode SIV wire key for 17 MiB multipart object");
     srv.with_store(|s| {
-        s.get_object_mut("mpu-bucket", "videos/clip_17mib.bin")
-            .unwrap()
-            .etag = "overwritten-etag-v2".to_string();
+        s.get_object_mut("mpu-bucket", &wire_clip_key).unwrap().etag =
+            "overwritten-etag-v2".to_string();
     });
     let race_err = session
         .read_next_streaming_download_chunk(&dl_race)

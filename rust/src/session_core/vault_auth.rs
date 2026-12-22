@@ -160,11 +160,7 @@ impl VaultAuthState {
             config.access_key.clone(),
             config.secret_key.clone(),
         );
-        let default_path_mode = if config.passphrase.trim().is_empty() {
-            ProfilePathMode::Siv
-        } else {
-            ProfilePathMode::Cleartext
-        };
+        let default_path_mode = ProfilePathMode::Siv;
         Self {
             config,
             derived_key: None,
@@ -858,12 +854,8 @@ impl VaultAuthState {
         self.explicitly_cancelled = false;
         self.config.zeroize();
         self.config = config;
-        if !self.path_mode_explicit {
-            if !self.config.passphrase.trim().is_empty() {
-                self.path_mode = ProfilePathMode::Cleartext;
-            } else if diff.context_changed && self.derived_key.is_none() {
-                self.path_mode = ProfilePathMode::Siv;
-            }
+        if !self.path_mode_explicit && diff.context_changed && self.derived_key.is_none() {
+            self.path_mode = ProfilePathMode::Siv;
         }
         if diff.context_changed || diff.credentials_changed || !self.is_ready_for_gateway_session()
         {

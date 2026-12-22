@@ -2,24 +2,24 @@
 
 **Software:** S3nomi Client Application (`s3nomi_app`)  
 **Target Networks:** S3nomi Cloud Gateway & Autonomi Decentralized P2P Network  
-**Notice Date:** November 2026  
+**Notice Date:** December 2026  
 
 ---
 
-## 1. Non-Custodial Zero-Knowledge Payload Notice & Cleartext S3 Metadata Warning
+## 1. Non-Custodial Zero-Knowledge Payload Notice & S3 Metadata Scope
 
-`s3nomi_app` is non-custodial client software that encrypts **object payload contents** locally prior to upload.
+`s3nomi_app` is non-custodial client software that encrypts **object payload contents** and (by default under `"pm": "siv"`) **object path segments (filenames and virtual folder names)** locally prior to upload.
 
-1. **No Key Custody (Including Family Guardian `S3G\x01` & Tenant-Blind Shares):** Neither the developers, contributors, S3nomi gateway operators, nor Autonomi network node providers possess custody, copies, or escrow of your master vault passphrase, 256-bit keyless Vault Key (`vk`), `.s3nomi-profile.v3` unlock passphrase, `S3G\x01` `2-of-3` Family Guardian shards (`0` server custody or social-graph rows), `S3S\x01` share `#fragment` keys, derived cryptographic keys, or decrypted object payloads.
+1. **No Key Custody (Including Family Guardian `S3G\x01`):** Neither the developers, contributors, S3nomi gateway operators, nor Autonomi network node providers possess custody, copies, or escrow of your master vault passphrase, 256-bit keyless Vault Key (`vk`), `.s3nomi-profile.v3` unlock passphrase, `S3G\x01` `2-of-3` Family Guardian shards (`0` server custody or social-graph rows), derived cryptographic keys, or decrypted object payloads.
 2. **Permanent Data Loss Warning:**
    > [!CAUTION]
    > **IF YOU LOSE ALL COPIES OF YOUR MASTER VAULT PASSPHRASE, `.s3nomi-kit` / 24-WORD BIP-39 PHRASE, OR `2-OF-3` `S3G\x01` GUARDIAN CARDS, YOUR ENCRYPTED PAYLOADS CANNOT BE RECOVERED BY ANYONE.**
    > There is mathematically and architecturally no "Forgot Password" feature, recovery backdoor, or support override. You are solely and exclusively responsible for securely backing up your recovery material (and knowing your canonical `tenant_id`).
-3. **S3 Metadata Boundary (Cleartext vs. `"pm": "siv"` Path Encryption):**
+3. **S3 Metadata Boundary (Default `"pm": "siv"` Path Encryption vs. Cleartext S3 Routing Fields):**
    > [!WARNING]
-   > **ZERO-KNOWLEDGE `S3N\x03` ENCRYPTION APPLIES TO OBJECT PAYLOAD CONTENTS (AND FILENAMES ONLY WHEN `"pm": "siv"` ENCRYPTED-PATH MODE IS ENABLED).**
-   > Standard S3 routing and catalog metadata — including **S3 bucket names, `tenant_id`, upload/modification timestamps, exact framed ciphertext sizes (`plaintext_len + 48` bytes for single-chunk uploads), and cleartext full object keys / virtual folder paths (filenames) when `"pm": "siv"` is disabled** — are transmitted and stored in **cleartext** on your configured S3nomi gateway. **Never place Regulated Health Information (ePHI), Social Security Numbers, personal names, or confidential identifiers inside bucket names, folder paths, or filenames.**
-4. **P2P Transport IP Exposure Notice:** Direct Out-of-Band Autonomi P2P reads, `Verify-on-Commit` probes, and `https://s3nomi.link/s/<share_id>` browser/native share downloads expose your transport IP address to queried Autonomi swarm nodes unless you use a VPN, proxy, or Tor (or enable the opt-in **Privacy Proxy Read** setting for authenticated vault reads, which routes traffic over HTTPS via your gateway and counts against your egress allowance).
+   > **ZERO-KNOWLEDGE `S3N\x03` ENCRYPTION PROTECTS OBJECT PAYLOAD CONTENTS, AND DEFAULT `"pm": "siv"` PATH ENCRYPTION OBSCURES OBJECT PATH SEGMENTS ON `s3nomi_app` AND `s3nomi-cli`.**
+   > Standard S3 routing and catalog metadata — including **S3 bucket names, `tenant_id`, upload/modification timestamps, exact framed ciphertext sizes (`plaintext_len + 48` bytes for single-chunk uploads), and cleartext full object keys / virtual folder paths (filenames) whenever opt-in `"pm": "cleartext"` (`--path-mode cleartext`) or external S3 tools are used** — are transmitted and stored in **cleartext** on your configured S3nomi gateway. **Never place Regulated Health Information (ePHI), Social Security Numbers, personal names, or confidential identifiers inside bucket names, folder paths, or cleartext filenames.**
+4. **P2P Transport IP Exposure Notice:** Direct Out-of-Band Autonomi P2P reads and `Verify-on-Commit` probes expose your transport IP address to queried Autonomi swarm nodes unless you use a VPN, proxy, or Tor (or enable the opt-in **Privacy Proxy Read** setting for authenticated vault reads, which routes traffic over HTTPS via your gateway and counts against your egress allowance).
 
 ---
 

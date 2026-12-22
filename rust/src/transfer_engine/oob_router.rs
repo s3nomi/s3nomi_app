@@ -1870,6 +1870,9 @@ mod tests {
             secret_key: "SECRET_OOB_TEST_KEY".to_string(),
             passphrase: passphrase.to_string(),
         });
+        session.set_object_path_encryption_mode(
+            crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+        );
         session.set_gateway_session_active(true);
         session
     }

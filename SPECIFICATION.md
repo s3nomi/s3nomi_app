@@ -1,9 +1,9 @@
 # S3nomi App — Complete System, Protocol & Formal Verification Specification
 
 > **Document Version:** `1.0.0+1` (Comprehensive Architectural, Cryptographic, UI & Formal Verification Reference)  
-> **Target Application:** `s3nomi_app` (`lib/` Flutter 3.47+ / Dart `^3.13.0`) + `rust_lib_s3nomi_app` (`v0.1.0`, Rust 2021) + `s3nomi_inspection` (`v0.1.0`, Rust 2024)  
+> **Target Application:** `s3nomi_app` (`lib/` Flutter 3.47+ / Dart `^3.13.0`) + `rust_lib_s3nomi_app` (`v1.0.0`, Rust 2021) + `s3nomi_inspection` (`v1.0.0`, Rust 2024) + `s3nomi_cli` / `s3nomi_loader_verify` / `s3nomi_frb_stub` (`v1.0.0`) + `s3nomi_oob_wasm` (`v1.0.0`)  
 > **Bridge & Concurrency Runtime:** `flutter_rust_bridge` (`v2.13.0`), Native Multi-Isolate Pool (`dart:isolate`) & Cross-Origin Isolated WASM Web Worker Pool (`mini-coi.js` + `Atomics.wait`)  
-> **Cryptographic & Inspection Suite:** `argon2` (`0.6.0`, Argon2id v0x13), `blake3` (`1.8.7` Keyed PRF/MAC), `chacha20poly1305` (`0.10.1` IETF AEAD), `hmac`/`sha2` (`0.12.1`/`0.10.9` AWS SigV4), `zeroize` (`1.9.1`)  
+> **Cryptographic & Inspection Suite:** `argon2` (`0.6.0`, Argon2id v0x13), `blake3` (`1.8.7` Keyed PRF/MAC), `chacha20poly1305` (`0.10.1` IETF AEAD), `hmac`/`sha2` (`0.12.1`/`0.10.9` AWS SigV4), `zeroize` (`1.9.2`)  
 > **Design Systems & Accessibility:** Material 3 (`MaterialShell`), Apple Human Interface Guidelines (`CupertinoShell`), Windows Fluent Design (`FluentShell`), WCAG 2.1 AAA Contrast Palettes, 6-Locale Localization (`en`, `es`, `ar` RTL, `zh`, `ru`, `hi`) with `AppLanguagePreference.system`
 
 ---
@@ -70,7 +70,7 @@ The application is engineered around a strict **Dual-Language Separation of Conc
                    |                               |                               |
                    v (flutter_rust_bridge v2.13.0 Opaque Handles, Structured S3nomiError & Zero-Copy)
 +---------------------------------------------------------------------------------------------------+
-|  RUST CORE ENGINE (rust_lib_s3nomi_app v0.1.0 + s3nomi_inspection v0.1.0)                         |
+|  RUST CORE ENGINE (rust_lib_s3nomi_app v1.0.0 + s3nomi_inspection v1.0.0)                         |
 |  +---------------------------------------------+ +---------------------------------------------+  |
 |  | S3nomiSession (Opaque Handle)               | | crypto_v3/ + S3nomiPayload                  |  |
 |  | - session_core/ Sub-Stores                  | | - Zeroizing<Vec<u8>>                        |  |
@@ -93,9 +93,9 @@ The application is engineered around a strict **Dual-Language Separation of Conc
 1. **Zero-Knowledge v3 Per-Tenant KDF & Chunked 8 MiB STREAM AEAD (`rust/src/crypto_v3/`, `rust/src/api/payload.rs`):**
    In-memory payloads live inside opaque `S3nomiPayload` handles backed by `zeroize::Zeroizing<Vec<u8>>` (capped at `64 MiB`), while local and browser file transfers stream in bounded `8 MiB` frames up to `~80 GiB`. Passphrases derive a 256-bit Master Key via **Argon2id v0x13** (`m_cost = 65_536 KiB` / `64 MiB`, `t_cost = 3`, `p_cost = 1` identically on Native and WASM) salted with a deterministic 16-byte per-tenant BLAKE3 salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank/whitespace `tenant_id` strictly rejected), which in turn derives a unique 256-bit per-object subkey via **BLAKE3 keyed PRF** (`b"s3nomi-v3-envelope-subkey:" || kdf_profile(0x01) || chunk_shift || salt_16B`). Encryption uses IETF **ChaCha20-Poly1305** with a 32-byte v3 header (`b"S3N\x03" || kdf_profile || chunk_shift || reserved[2] || salt[16] || base_nonce[8]`) bound into Poly1305 AAD alongside `(chunk_index, is_final)`, adding `48` bytes for single-frame payloads and preventing truncation, chunk reordering, and cross-tenant rainbow tables.
 2. **Compile-Time Server-Identical Payload Inspection (`rust/s3nomi_inspection/`):**
-   Rather than re-implementing MIME or Shannon entropy heuristics on the client, `rust/s3nomi_inspection/build.rs` directly compiles `s3nomi/src/gateway/inspection.rs` and `s3nomi/patches/mimetype/src` when present alongside the repository, or falls back to a byte-identical snapshot verified by `test_fallback_sources_match_s3nomi_gateway_inspection`. Every pre-flight check in the Payload Studio matches the S3nomi gateway's admission control down to the last floating-point bit.
+   Rather than re-implementing MIME or Shannon entropy heuristics on the client, `rust/s3nomi_inspection/build.rs` hermetically compiles its committed `rust/s3nomi_inspection/fallback/` snapshot (byte-synced with `s3nomi/src/gateway/inspection/` and `s3nomi/patches/mimetype/src` via `tool/sync_inspection_fallback.sh` and verified by opt-in `S3NOMI_VERIFY_UPSTREAM_SYNC=1` `test_fallback_sources_match_s3nomi_gateway_inspection`, without embedding upstream server sources directly). Every pre-flight check in the Payload Studio matches the S3nomi gateway's admission control down to the last floating-point bit.
 3. **Dual-Target Pure-Rust SigV4 Transport & Default Out-of-Band Autonomi P2P Reads (`rust/src/oob_read/`, `rust/s3nomi_oob_wasm/`, `rust/src/transfer_engine/oob_router.rs`, `rust/src/s3_client/`):**
-   All committed object reads across all 6 platforms stream **Out-of-Band directly from the decentralized Autonomi P2P network by default** (multi-peer QUIC via `ant-core` `0.14.0` `native` in `rust/src/oob_read/` on desktop/mobile; certificate-pinned WebRTC Direct via the isolated single-threaded `< 1.4 MiB` `rust/s3nomi_oob_wasm/` sidecar `web/pkg-oob/` on Web, which also powers the standalone Flutter-free `/s/<share_id>#<capsule_key>` drop-page `web/share.html`), falling back to `S3HttpClient` HTTP `Range` + `If-Match` `GetObject` strictly and exclusively when an object is still `"spooled"` (`gateway_spooled_fallbacks`) or when 100% of outbound UDP handshakes fail (`OutOfBandUdpBlocked` / `gateway_udp_blocked_fallbacks`). Default downloads enforce strict `S3N\x03` AEAD (`NonV3BespokeCiphertext` on missing `b"S3N\x03"`), paired with an explicit **`Download Raw Ciphertext`** action/prompt (verifying single-part 64-hex BLAKE3 `ETag` when available) and **Read-Only Gateway-Offline Sovereign Manifest Recovery** (`.s3nomi-manifest.v3` / `.ndjson`). A single pure-Rust AWS Signature Version 4 (`AWS4-HMAC-SHA256`) state machine drives S3 uploads, control-plane requests, and authorized HTTP fallbacks on both native OS builds (`reqwest::blocking::Client`) and WebAssembly builds (synchronous `XMLHttpRequest` inside Web Workers paired with `web/mini-coi.js` Cross-Origin-Isolation and zero-CPU `Atomics.wait` cancellable backoff).
+   All committed object reads across all 6 platforms stream **Out-of-Band directly from the decentralized Autonomi P2P network by default** (multi-peer QUIC via `ant-core` `0.14.0` `native` in `rust/src/oob_read/` on desktop/mobile; certificate-pinned WebRTC Direct via the isolated single-threaded `< 1.4 MiB` `rust/s3nomi_oob_wasm/` sidecar `web/pkg-oob/` on Web), falling back to `S3HttpClient` HTTP `Range` + `If-Match` `GetObject` strictly and exclusively when an object is still `"spooled"` (`gateway_spooled_fallbacks`) or when 100% of outbound UDP handshakes fail (`OutOfBandUdpBlocked` / `gateway_udp_blocked_fallbacks`). Default downloads enforce strict `S3N\x03` AEAD (`NonV3BespokeCiphertext` on missing `b"S3N\x03"`), paired with an explicit **`Download Raw Ciphertext`** action/prompt (verifying single-part 64-hex BLAKE3 `ETag` when available), default `"pm": "siv"` deterministic prefix-preserving path encryption across `s3nomi_app` and `s3nomi-cli` (opt-in `"pm": "cleartext"` / `--path-mode cleartext`), and **Read-Only Gateway-Offline Sovereign Manifest Recovery** (`.s3nomi-manifest.v3` / `.ndjson`). A single pure-Rust AWS Signature Version 4 (`AWS4-HMAC-SHA256`) state machine drives S3 uploads, control-plane requests, and authorized HTTP fallbacks on both native OS builds (`reqwest::blocking::Client`) and WebAssembly builds (synchronous `XMLHttpRequest` inside Web Workers paired with `web/mini-coi.js` Cross-Origin-Isolation and zero-CPU `Atomics.wait` cancellable backoff).
 4. **Adaptive Tri-Shell UI, Exception-Free Accessibility & Multi-Isolate Transfer Engine (`lib/src/`):**
    The user can switch instantaneously at runtime between Light/Dark/System theme modes, 6 WCAG-verified color presets (`AdaptiveShellStyle`, `ThemeColors`), responsive layout modes, and 6 locales (`en`, `es`, `ar` RTL, `zh`, `ru`, `hi`, with `AppLanguagePreference.system` first-start resolution) without losing active transfer state (`IndexedStack`), and can switch between **Material 3**, **Cupertino**, and **Fluent** shells (using decoupled `package:material_ui` and `package:cupertino_ui` packages) while preserving `S3NomiSession` and cleanly aborting in-flight explorer transfers on shell unmount. Directory uploads and downloads are coordinated by `lib/src/transfers/` (with mobile `BackgroundTransferKeepalive` across `TransferForegroundService.kt` and iOS `beginBackgroundTransferTask`) and bounded by a global 4-slot semaphore (`TransferWorkerPoolLimiter`) dispatching work across native `Isolate.spawn` workers (with pre-derived 32-byte master keys so Argon2id runs only once per folder) or asynchronous Web Worker / `Blob.slice` streams, with automatic `SlowDown`/`503`/`429` exponential rate-limit backoff.
 
@@ -136,7 +136,7 @@ flowchart TB
         SessionState["session_core::{VaultAuthState, BucketCatalogStore, QuotaTracker, UiPreferences}<br/>transfer_engine/* + errors::S3nomiError"]
         LocalSrv["local_daemon/* + api/client/local_server.rs<br/>Spawns onboard --db + s3nomi --devnet"]
         CryptoEngine["crypto_v3/* + fs_security.rs + api/payload.rs<br/>Argon2id (64 MiB, t=3, Tenant Salt) + BLAKE3 Subkey<br/>ChaCha20-Poly1305 v3 (32B Header + 8 MiB STREAM)<br/>O_NOFOLLOW + (dev, ino) + AtomicPartFile"]
-        InspectionCrate["s3nomi_inspection v0.1.0<br/>60+ Magic Signatures + Structural Parsers<br/>Size-Scaled Adaptive Entropy Cap (256 KiB Window)"]
+        InspectionCrate["s3nomi_inspection v1.0.0<br/>60+ Magic Signatures + Structural Parsers<br/>Size-Scaled Adaptive Entropy Cap (256 KiB Window)"]
         S3Transport["s3_client/* + s3_utils.rs<br/>AWS4-HMAC-SHA256 Signing (S3HttpClient)<br/>Multipart Upload + HTTP Range/If-Match Streaming<br/>Depth-Tracked quick-xml + /_s3nomi/manifest"]
     end
 
@@ -320,7 +320,7 @@ pub struct S3nomiSession {
 | Sub-Store / Field | Rust Type | Default Value | Purpose & Invariants |
 | :--- | :--- | :--- | :--- |
 | `vault_auth.config` | `ConnectionConfig` | User/env config | `endpoint`, `tenant`, `bucket`, `access_key`, `secret_key`, `passphrase`. Implements `ZeroizeOnDrop` and redacts `secret_key` & `passphrase` as `"***REDACTED***"` in `Debug`. |
-| `vault_auth.derived_key` | `Option<Zeroizing<[u8; 32]>>` | `None` | Cached 32-byte Argon2id (`64 MiB, t=3, p=1`) master key bound to `(config.passphrase, config.tenant.trim())` (or injected via `with_derived_key` / `set_derived_key`). Invalidated whenever either `passphrase` or `tenant` changes, warmed off the UI thread via `warm_vault_key()` / `verify_and_connect()`, and rejects all-zero `[0u8; 32]` keys. |
+| `vault_auth.derived_key` | `Option<MlockedSecret32>` | `None` | Cached 32-byte Argon2id (`64 MiB, t=3, p=1`) or keyless-`vk` master key bound to `(config.passphrase, config.tenant.trim())` (or injected via `with_derived_key` / `set_derived_key`), with `default_path_mode = ProfilePathMode::Siv` (`"pm": "siv"`). Invalidated whenever either `passphrase` or `tenant` changes, warmed off the UI thread via `warm_vault_key()` / `verify_and_connect()`, and rejects all-zero `[0u8; 32]` keys. |
 | `vault_auth.http_client` | `S3HttpClient` | Configured from `config` | Pure-Rust SigV4 HTTP client backed by hierarchical `CancelRegistry` (`endpoint` -> `(endpoint, bucket)` -> `transfer_group_id`) via `S3HttpClient::with_bucket_scope` and `S3nomiSession::{cancel_active_transfers, cancel_bucket_transfers, cancel_transfer_group, release_transfer_group}`. |
 | `vault_auth.metrics_token` | `Option<Zeroizing<String>>` | `None` | Optional Bearer token for `GET /metrics` scraping, zeroized on update/drop. |
 | `catalog` | `BucketCatalogStore` | Empty catalog | Invariant-enforcing multi-bucket catalog (`buckets`, `current_bucket`, `objects`, persistent `active_object_index: HashMap<String, usize>`, `bucket_objects`), inactive-bucket LRU capped at `MAX_CACHED_INACTIVE_BUCKETS = 4` / `MAX_CACHED_INACTIVE_OBJECTS = 50_000` with `EvictedBucketSummary` + `post_eviction_local_keys` quota preservation, streamed/snapshot sync merge & unseen-key pruning, `.s3nomi-vault-canary.v3` filtering, and unverified/pre-metrics pending-upload accounting. |
@@ -493,7 +493,7 @@ Every v3 encrypted object begins with a **32-byte `EnvelopeHeaderV3`** (`b"S3N\x
 
 ### 4.5 Shared Payload Inspection Subcrate (`rust/s3nomi_inspection/`)
 
-`s3nomi_inspection` is a zero-unsafe-code Rust 2024 subcrate whose `build.rs` links directly to the server's `../../../s3nomi/src/gateway/inspection.rs` and `../../../s3nomi/patches/mimetype/src` at compile time (falling back to `rust/s3nomi_inspection/fallback/` when built standalone, verified by `test_fallback_sources_match_s3nomi_gateway_inspection`).
+`s3nomi_inspection` is a zero-unsafe-code Rust 2024 subcrate whose `build.rs` compiles strictly and hermetically from `rust/s3nomi_inspection/fallback/` (`inspection/**` and `mimetype/**`, synced from `s3nomi/src/gateway/inspection/` and `s3nomi/patches/mimetype/src` via `tool/sync_inspection_fallback.sh` and verified under opt-in `S3NOMI_VERIFY_UPSTREAM_SYNC=1` by `test_fallback_sources_match_s3nomi_gateway_inspection`).
 
 #### Size-Scaled Entropy Threshold & Structural Container Inspection (`effective_entropy_threshold_with_cap` & `check_slice_security_status`)
 All inspection functions operate on at most the first **`MAX_INSPECTION_BYTES = 262_144` (256 KiB)** of a payload. Because short ChaCha20-Poly1305 ciphertexts have finite-sample Shannon entropy slightly below the asymptotic `7.9` bits/byte limit, `effective_entropy_threshold_with_cap(eval_len, entropy_threshold)` scales the effective threshold by evaluated payload length:
@@ -519,8 +519,8 @@ All inspection functions operate on at most the first **`MAX_INSPECTION_BYTES = 
 ### 4.6 Post-Quantum Cryptographic Posture, Grover Entropy Guardrails & External/Web-Origin Trust Boundaries
 
 1. **Layered Unstructured 256-Bit Symmetric, Native Hybrid PQ TLS & Autonomi P2P Cryptography:**
-   - **Payload & Envelope Layer (`S3N\x03`, `S3S\x01`, `S3G\x01`, `self_encryption`):** Client object envelopes (`S3N\x03`), sealed share capsules (`S3S\x01`), Family Guardian shards (`S3G\x01`), `BLAKE3-256` keyed subkey/canary/path-bind PRFs, and Autonomi `self_encryption` rely on unstructured 256-bit symmetric primitives (`ChaCha20-Poly1305` + `BLAKE3-256`), maintaining $\ge 128$-bit post-quantum security against Grover's search when paired with a $\ge 256$-bit source key.
-   - **Native HTTPS Transport (`X25519MLKEM768` / `0x11ec`):** Native `reqwest::blocking` / `rustls` transport uses `aws-lc-rs` with `prefer-post-quantum` (`X25519MLKEM768`, `0x11ec`), pinning **both** `s3nomi.net`/`*.s3nomi.net` and `s3nomi.link`/`*.s3nomi.link` strictly to TLS 1.3 + `X25519MLKEM768` + `webpki-roots` (`0` OS enterprise roots by default; failing closed with `TlsPostQuantumDowngraded` on classical downgrade or untrusted proxy CA, and surfacing a persistent WCAG AAA warning *"TLS Inspection Active — Post-Quantum Transport Not End-to-End"* if `allow_enterprise_os_roots` is explicitly enabled).
+   - **Payload & Envelope Layer (`S3N\x03`, `S3G\x01`, `self_encryption`):** Client object envelopes (`S3N\x03`), Family Guardian shards (`S3G\x01`), `BLAKE3-256` keyed subkey/canary/path-bind/path-SIV PRFs (with `"pm": "siv"` enabled by default on `s3nomi_app` and `s3nomi-cli`), and Autonomi `self_encryption` rely on unstructured 256-bit symmetric primitives (`ChaCha20-Poly1305` + `BLAKE3-256`), maintaining $\ge 128$-bit post-quantum security against Grover's search when paired with a $\ge 256$-bit source key.
+   - **Native HTTPS Transport (`X25519MLKEM768` / `0x11ec`):** Native `reqwest::blocking` / `rustls` transport uses `aws-lc-rs` with `prefer-post-quantum` (`X25519MLKEM768`, `0x11ec`), pinning `s3nomi.net` and `*.s3nomi.net` strictly to TLS 1.3 + `X25519MLKEM768` + `webpki-roots` (`0` OS enterprise roots by default; failing closed with `TlsPostQuantumDowngraded` on classical downgrade or untrusted proxy CA, and surfacing a persistent WCAG AAA warning *"TLS Inspection Active — Post-Quantum Transport Not End-to-End"* if `allow_enterprise_os_roots` is explicitly enabled).
    - **Hybrid Cross-Device Pairing (`SLOT4-SAS4-PIN4` `X-Wing`):** `rust/src/claim_pairing/relay.rs` uses hybrid `X25519 + ML-KEM-768` (`"s3nomi-pair-sas-v3"`, `"s3nomi-pair-xwing-seal-v3"`, `aad = b"S3P\x03:" || ...`, `<= 1 MiB` relay boxes on `/api/pair/{init,lookup,seal,consume}`).
    - **Autonomi P2P Transport & Identities:** Decentralized chunk retrieval and peer signaling employ `ML-KEM-768` + `ML-DSA-65`.
 2. **Grover Source-Entropy Guardrails & 256-Bit Generator (`rust/src/crypto_v3/entropy.rs`, `rust/src/api/client/config.rs`, `lib/src/views/connection/`):**
@@ -531,8 +531,8 @@ All inspection functions operate on at most the first **`MAX_INSPECTION_BYTES = 
    - **WebPKI ACME X.509 CA Leaf/Chain Signatures:** Public WebPKI X.509 certificates use classical ECDSA/RSA signatures today; passive HNDL capture is mitigated by `X25519MLKEM768` ephemeral TLS 1.3 key agreement + client-side `S3N\x03` AEAD, while leaf-signature PQ resistance awaits public ACME CA `ML-DSA` adoption.
    - **Arbitrum L2 Settlement Wallet (`secp256k1`):** Gateway-side L2 gas/ANT payment settlement uses `secp256k1` exclusively for on-chain gas/payments and never touches client payload encryption keys.
    - **BYO-CSE External Pre-Encrypted Cipher Choice (`RawCiphertext`):** External CLI pre-encryption (`RawCiphertext` passthrough) relies on the caller's chosen cipher and key schedule (`s3nomi_app` validates `H >= 7.9` / `ETag` integrity rather than inner external key sizes).
-4. **Honest Dual-Origin Browser Trust Boundary (`app.s3nomi.net` vs. `s3nomi.link`):**
-   - Native `s3nomi_app` (desktop/mobile) and `s3nomi-cli` execute locally verified binaries from disk (`-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` compile-time loader verification), whereas the Web Vault (`https://app.s3nomi.net`) and isolated share-drop origin (`https://s3nomi.link`, separate eTLD+1) dynamically load web-origin assets at page load and trust the served web origin unless independently verified out-of-band against the 2-of-2 `Ed25519 + ML-DSA-65` signed `release-manifest.v1.json` + Autonomi `Pointer` witness via default dual-origin `s3nomi-cli audit-web`.
+4. **Honest Browser Web-Vault Trust Boundary (`https://app.s3nomi.net`):**
+   - Native `s3nomi_app` (desktop/mobile) and `s3nomi-cli` execute locally verified binaries from disk (`-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` compile-time loader verification), whereas the Web Vault (`https://app.s3nomi.net`) dynamically loads web-origin assets at page load and trusts the served web origin unless independently verified out-of-band against the 2-of-2 `Ed25519 + ML-DSA-65` signed `release-manifest.v1.json` + Autonomi `Pointer` witness via `s3nomi-cli audit-web`.
 
 ---
 
@@ -543,7 +543,7 @@ All inspection functions operate on at most the first **`MAX_INSPECTION_BYTES = 
 `S3HttpClient` compiles to two target-specific HTTP backends sharing an identical request builder and response interface:
 
 1. **Native OS Targets (`#[cfg(not(target_arch = "wasm32"))]`) — `reqwest::blocking::Client`:**
-   - Configured via `rustls` (`aws-lc-rs` `prefer-post-quantum` with `X25519MLKEM768` / `0x11ec`) and `OnceLock` initialization (never falling back to `.unwrap_or_default()`) with `connect_timeout = Duration::from_secs(5)` (`5s`), `redirect(Policy::none())`, `proxy(reqwest::Proxy::custom(resolve_proxy_for_url))` (unconditionally bypassing proxies for loopback `127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`, `localhost`, `*.localhost` while honoring `NO_PROXY` for remote hosts), strict `webpki-roots` (`0` OS enterprise roots by default on **both** `s3nomi.net`/`*.s3nomi.net` and `s3nomi.link`/`*.s3nomi.link` with TLS 1.3 + `0x11ec` pinning, plus opt-in `allow_enterprise_os_roots` warning for standard/enterprise TLS inspection), `pool_max_idle_per_host = 32`, `pool_idle_timeout = Duration::from_secs(90)`, and `tcp_keepalive = Duration::from_secs(60)`.
+   - Configured via `rustls` (`aws-lc-rs` `prefer-post-quantum` with `X25519MLKEM768` / `0x11ec`) and `OnceLock` initialization (never falling back to `.unwrap_or_default()`) with `connect_timeout = Duration::from_secs(5)` (`5s`), `redirect(Policy::none())`, `proxy(reqwest::Proxy::custom(resolve_proxy_for_url))` (unconditionally bypassing proxies for loopback `127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`, `localhost`, `*.localhost` while honoring `NO_PROXY` for remote hosts), strict `webpki-roots` (`0` OS enterprise roots by default on `s3nomi.net` and `*.s3nomi.net` with TLS 1.3 + `0x11ec` pinning, plus opt-in `allow_enterprise_os_roots` warning for standard/enterprise TLS inspection), `pool_max_idle_per_host = 32`, `pool_idle_timeout = Duration::from_secs(90)`, and `tcp_keepalive = Duration::from_secs(60)`.
    - Every request explicitly sets `.timeout(...)` dynamically based on operation type (`DEFAULT_CONTROL_PLANE_TIMEOUT = 30s`, `DEFAULT_METRICS_TIMEOUT = 5s`, or size-scaled `upload_timeout_for` / `download_timeout_for` anchored at `DEFAULT_DATA_TRANSFER_TIMEOUT = 300s`).
 2. **WebAssembly Target (`#[cfg(target_arch = "wasm32")]`) — `wasm_http::ReqwestClient` / `RequestBuilder::send`:**
    - Uses `XMLHttpRequest` via `js_sys::Reflect` in **synchronous mode** (`open(method, url, false)`) so the synchronous Rust API surface works identically across native threads and WASM contexts.
@@ -556,12 +556,12 @@ All inspection functions operate on at most the first **`MAX_INSPECTION_BYTES = 
 On WebAssembly (`wasm32`), `std::thread::sleep` is unsupported and busy-spinning wastes 100% CPU during retry backoffs. `s3nomi_app` solves this with a two-part browser/WASM architecture:
 
 1. **Service Worker COOP/COEP/CORP Header Injection & Reverse-Proxy Cache Parity (`web/mini-coi.js`, `web/index.html`, `deploy/`):**
-   - `web/index.html` loads `mini-coi.js` before `flutter_bootstrap.js`.
+   - `web/index.html` loads `mini-coi.js` and `coi_bootstrap.js` (zero inline `<script>` blocks).
    - `web/mini-coi.js` (also served as `web/flutter_service_worker.js`) captures `d.currentScript` synchronously (`scriptSrc`, `scriptScope`), exposes `window.__s3nomiCoiRegistration`, registers with `updateViaCache: 'none'`, and intercepts same-origin `fetch` responses to inject:
      - `Cross-Origin-Opener-Policy: same-origin`
      - `Cross-Origin-Embedder-Policy: require-corp`
      - `Cross-Origin-Resource-Policy: same-origin` (if not already present)
-   - `web/index.html` awaits `window.__s3nomiCoiRegistration` + `navigator.serviceWorker.ready` (with a `150ms` post-ready reload window and `COI_SW_FALLBACK_TIMEOUT_MS = 8000`) and renders `#s3nomi-coi-diagnostic` `role="alert"` if `!window.crossOriginIsolated`, unlocking `SharedArrayBuffer` and `Atomics.wait` in the browser.
+   - `web/coi_bootstrap.js` awaits `window.__s3nomiCoiRegistration` + `navigator.serviceWorker.ready` (with a `150ms` post-ready reload window and `COI_SW_FALLBACK_TIMEOUT_MS = 8000`) and renders `#s3nomi-coi-diagnostic` `role="alert"` if `!window.crossOriginIsolated`, unlocking `SharedArrayBuffer` and `Atomics.wait` in the browser before loading `flutter_bootstrap.js`.
    - `deploy/nginx/s3nomi.conf` and `deploy/caddy/Caddyfile` serve un-hashed Dart/WASM entrypoints (`/main.dart.js`, `/main.dart.wasm`, `/main.dart.mjs`, `/pkg/rust_lib_s3nomi_app.js`, `/pkg/rust_lib_s3nomi_app_bg.wasm`, `/pkg-oob/s3nomi_oob_wasm.js`, `/pkg-oob/s3nomi_oob_wasm_bg.wasm`) with `Cache-Control: no-cache, must-revalidate` (with Nginx explicitly re-declaring `always` security headers inside the entrypoint `location` block).
 2. **Cancellable Sleep (`cancellable_sleep` in `rust/src/s3_client/cancel.rs`):**
    - Slices any sleep duration into `20ms` (`Duration::from_millis(20)`) intervals, polling `cancel_flag.load(Ordering::Acquire)` before each slice so `cancel_active_transfers()` aborts retry backoffs within $\le 20\text{ ms}$.
@@ -624,9 +624,8 @@ All S3 XML responses are parsed using zero-DOM streaming `quick_xml::Reader` vis
    - Verifies root `<ListAllMyBucketsResult>`, extracting `<Owner><ID>` at `["Owner", "ID"]` and `<Bucket><Name>` only at `["Buckets", "Bucket", "Name"]`.
 3. **`parse_initiate_multipart_upload_xml`, `parse_complete_multipart_upload_xml` & `parse_s3_error_xml`:**
    - Verifies `<InitiateMultipartUploadResult>` (`<UploadId>`), `<CompleteMultipartUploadResult>` (`<ETag>`), and `<Error>` (`<Code>` / `<Message>`), explicitly detecting and classifying S3 `<Error>` XML bodies returned even with HTTP `200 OK` during `CompleteMultipartUpload`.
-4. **Manifest Paginated/NDJSON Fast-Path & Share Capsules (`fold_bucket_manifest`, `get_bucket_manifest_for_keys`, `rust/src/share_links/`):**
-   - Queries `GET /_s3nomi/manifest/{bucket}?versions=true` (supporting bounded `?limit=10000&cursor=sn1:...` cursor pagination via `x-s3nomi-has-more` / `x-s3nomi-next-cursor` and streaming `?format=ndjson`), stream-filtering `ManifestEntry` records (`key`, `size`, `etag`, `datamap`, `batch_offset`, `file_length`, `standalone`, `created_at`, `version_id`, `is_latest`) via `stream_bounded_json_checked` (`64 KiB` `BufReader`) while intentionally skipping `datamap_json` via `serde::de::IgnoredAny` when polling commit status, and mints/manages `S3S\x01` ChaCha20-Poly1305 sealed share capsules (`/_s3nomi/shares`) strictly on standalone-committed (`is_standalone && batch_offset == 0`) objects opted in via **`Allow Link Sharing (Standalone Sync Commit)`** (`x-s3nomi-sync: true` + `x-s3nomi-standalone: true`).
-   - Native share creation, active share listing (`AdminDisabled` status surfacing), 1-click revocation, and the **`Open Shared Link (Zero-Browser P2P)`** receiver (`rust/src/share_links/native_open.rs`, `OpenSharedLinkCard`) support `https://<origin>/s/<share_id>#<capsule_key>` and `s3nomi://share/<share_id>#<capsule_key>` links with explicit `Raw Ciphertext Share Link` confirmation on `NonV3BespokeCiphertext`, native `oob_read` QUIC streaming via `OobReadMode::StrictV3PayloadKey` / `RawCiphertextPassthrough` (**zero** gateway `GetObject` fallback, **zero** S3 presigned URLs), and `HTTP 451` / `404` / `410` handling.
+4. **Manifest Paginated/NDJSON Fast-Path (`fold_bucket_manifest`, `get_bucket_manifest_for_keys`):**
+   - Queries `GET /_s3nomi/manifest/{bucket}?versions=true` (supporting bounded `?limit=10000&cursor=sn1:...` cursor pagination via `x-s3nomi-has-more` / `x-s3nomi-next-cursor` and streaming `?format=ndjson`), stream-filtering `ManifestEntry` records (`key`, `size`, `etag`, `datamap`, `batch_offset`, `file_length`, `standalone`, `created_at`, `version_id`, `is_latest`) via `stream_bounded_json_checked` (`64 KiB` `BufReader`) while intentionally skipping `datamap_json` via `serde::de::IgnoredAny` when polling commit status.
 
 ---
 
@@ -849,7 +848,7 @@ Every fallible Rust function returns `Result<T, S3nomiError>` (`S3nomiError { co
 | **Cryptographic Vault & Canary (`crypto_v3/`)** | Wrong passphrase, wrong tenant, tampered Poly1305 tag, malformed header, or `.s3nomi-vault-canary.v3` mismatch | `AeadDecryptionFailed` / `VaultPassphraseMismatch` / `VaultTenantMismatch` / `TenantIdMismatch` / `TenantIdCaseMismatch` / `MissingVaultKey` | Preserves original buffer untouched; locks and wipes cached in-memory derived keys on vault/tenant mismatch and surfaces localized error dialog. |
 | **Filesystem & Studio Buffer Guards (`fs_security.rs`, `api/payload.rs`)** | Symlink component, `".."`, NUL, `(dev, ino)` mismatch, existing target when `overwrite == false`, or `> 64 MiB` in-memory studio payload | `FilesystemSecurity` / `AlreadyExists` / `ObjectTooLargeForBuffer` | Immediately aborts unsafe file read/write; `AlreadyExists` preserves sibling `.s3nomi.part` during unique `stem (n).ext` Downloads retries; routes `> 64 MiB` objects to `8 MiB` streaming pipelines. |
 | **S3 Gateway HTTP & Clock Guards (`s3_client/*`)** | HTTP `429` / `503 SlowDown` vs truncated stream / `408 RequestTimeout` vs missing CORS headers vs SigV4 clock skew | `RateLimited` / `StreamInterrupted` / `CorsHeaderMissing` / `NotFound` / `AuthFailed` / `ClockSkewed` | Retries transient `RateLimited` / `StreamInterrupted` in Rust + adaptive isolate backoff (`50..500ms`); downgrades sync-commit timeouts (`400`/`408`) to `"spooled"`; guides user on local clock skew. |
-| **Out-of-Band P2P & `S3S\x01` Share Capsules (`oob_read/`, `share_links/`)** | Uncommitted object, 100%-UDP-blocked network, P2P read/coordinate error, non-v3 bespoke ciphertext, or non-standalone / expired share capsule | `OutOfBandNotCommitted` / `OutOfBandUdpBlocked` / `OutOfBandP2pFailed` / `OutOfBandCoordinateInvalid` / `NonV3BespokeCiphertext` / `ShareRequiresStandaloneCommit` / `ShareLinkExpiredOrRevoked` / `ShareCapsuleInvalid` | Falls back to HTTP `Range` strictly on `"spooled"` or `OutOfBandUdpBlocked`; prompts explicit **Download Raw Ciphertext** on `NonV3BespokeCiphertext`; enforces standalone 1-object commits for `S3S\x01` share links. |
+| **Out-of-Band P2P & Ciphertext Verification (`oob_read/`)** | Uncommitted object, 100%-UDP-blocked network, P2P read/coordinate error, or non-v3 bespoke ciphertext | `OutOfBandNotCommitted` / `OutOfBandUdpBlocked` / `OutOfBandP2pFailed` / `OutOfBandCoordinateInvalid` / `NonV3BespokeCiphertext` | Falls back to HTTP `Range` strictly on `"spooled"` or `OutOfBandUdpBlocked`; prompts explicit **Download Raw Ciphertext** on `NonV3BespokeCiphertext`. |
 | **Local Daemon & Internal Guards (`local_daemon/*`, `errors.rs`)** | `onboard` / `s3nomi --devnet` spawn or port-lock failure, or unexpected protocol/XML invariant violation | `LocalDaemon` / `Internal` | Surfaces redacted error diagnostics in `ConnectionView` / `AppDiagnosticLogger` without exposing secrets. |
 | **Transfer Cancellation (`s3_client/cancel.rs`)** | `cancel_active_transfers()` / bucket switch | `Cancelled` (`TransferCancelledException`) within $\le 20\text{ ms}$ | Unwinds worker threads/isolates cleanly; releases `TransferWorkerPoolLimiter` slots. |
 
@@ -863,13 +862,13 @@ Every fallible Rust function returns `Result<T, S3nomiError>` (`S3nomiError { co
 
 ```mermaid
 flowchart LR
-    subgraph AppCrate["rust_lib_s3nomi_app v0.1.0 (edition = 2021)"]
+    subgraph AppCrate["rust_lib_s3nomi_app v1.0.0 (edition = 2021)"]
         API["api::{client, payload} + errors::S3nomiError"]
-        Core["crypto_v3 + fs_security + session_core + transfer_engine (incl. active_uploads) + local_daemon + utc_time"]
+        Core["crypto_v3 + claim_pairing + guardian_recovery + local_profile + fs_security + session_core + transfer_engine + local_daemon + updater + utc_time"]
         S3["s3_client::{cancel::CancelRegistry, sigv4, retry, types, data_plane, control_plane, wasm_http, xml} + s3_utils"]
     end
 
-    subgraph SubCrate["s3nomi_inspection v0.1.0 (edition = 2024)"]
+    subgraph SubCrate["s3nomi_inspection v1.0.0 (edition = 2024)"]
         Insp["inspection.rs (60+ Magic + Size-Scaled Entropy)"]
         Mime["mimetype (Patched Structural Matcher)"]
     end
@@ -879,7 +878,7 @@ flowchart LR
         Blake3["blake3 1.8.7"]
         ChaCha["chacha20poly1305 0.10.1"]
         HmacSha["hmac 0.12.1 + sha2 0.10.9"]
-        Zeroize["zeroize 1.9.1"]
+        Zeroize["zeroize 1.9.2"]
     end
 
     subgraph NetDeps["Transport & Serialization"]
@@ -887,7 +886,7 @@ flowchart LR
         Reqwest["reqwest 0.12.28 (rustls-tls-no-provider + rustls-native-certs + webpki-roots)"]
         WasmWeb["wasm-bindgen 0.2.129 + js-sys 0.3.106"]
         QuickXml["quick-xml 0.42.0"]
-        SerdeJson["serde 1.0.229 + serde_json 1.0.152"]
+        SerdeJson["serde 1.0.230 + serde_json 1.0.157"]
     end
 
     API --> Core
@@ -904,18 +903,18 @@ flowchart LR
 | Crate | Declared Spec | Locked Version (`Cargo.lock`) | SHA-256 Checksum (`Cargo.lock`) | Target Scope | Primary Call Sites in `s3nomi_app` | Replacement / Verification Complexity |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `flutter_rust_bridge` | `=2.13.0` | `2.13.0` | `24a973d15b8fc7de9fb29cdfbec58a2ac41f6252492d3b882abfdc603e32b34f` | All (`cdylib`, `staticlib`, `wasm32`) | `rust/src/frb_generated.rs`, `#[frb]` macros across `api/*` | **High** — Generates C-ABI / Dart FFI & WebAssembly bindings. |
-| `s3nomi_inspection` | `path = "s3nomi_inspection"` | `0.1.0` | Local workspace subcrate | All | `rust/src/api/payload.rs`, `rust/src/crypto_v3/canary.rs` | **Core Owned** — Shared byte-for-byte with `s3nomi` server gateway. |
+| `s3nomi_inspection` | `path = "s3nomi_inspection"` | `1.0.0` | Local workspace subcrate | All | `rust/src/api/payload.rs`, `rust/src/crypto_v3/canary.rs` | **Core Owned** — Shared byte-for-byte with `s3nomi` server gateway. |
 | `argon2` | `0.6.0` (`alloc`, `zeroize`, no default) | `0.6.0` | `134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c` | All | `rust/src/crypto_v3/kdf.rs` (`derive_argon2id_key`) | **Medium** — RFC 9106 Argon2id v0x13 (`m=65536 KiB / 64 MiB, t=3, p=1`, `[profile.dev.package.argon2] opt-level = 3`). |
 | `blake3` | `1.8.5` (`zeroize`) | `1.8.7` | `6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae` | All (Runtime) | `crypto_v3/kdf.rs` (`derive_tenant_master_salt`, `derive_payload_key_v3`), `crypto_v3/canary.rs`, `api/payload.rs` | **Low** — Keyed PRF (`Hasher::new_keyed`) & domain-separated KDF. |
 | `chacha20poly1305` | `0.10.1` | `0.10.1` | `10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35` | All (Runtime) | `crypto_v3/stream_aead.rs` (`StreamEncryptorV3`, `StreamDecryptorV3`, `seal_single_chunk_v3_in_place`) | **Low** — RFC 8439 IETF AEAD (`96-bit` nonce, `128-bit` Poly1305 tag). |
-| `zeroize` | `1.8` (`derive`) | `1.9.1` | `e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879` | All (Runtime) | `crypto_v3/*`, `api/payload.rs` (`Zeroizing<Vec<u8>>`), `config.rs` (`ConnectionConfig`), `session_core/*` | **Trivial** — Volatile wipe + compiler fence. |
-| `getrandom` | `0.2` (`js`) (transitive `0.4.3` also in `Cargo.lock`) | `0.2.17` (`0.4.3` transitive) | `ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0` (`0.4.3`: `300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099`) | All (Runtime) | `crypto_v3/kdf.rs` (16B salt, 8B base nonce, 12B nonce), `fs_security.rs` (`.part` suffix) | **Trivial** — OS CSPRNG (`getrandom` syscall / WebCrypto `crypto.getRandomValues`). |
+| `zeroize` | `1.8` (`derive`) | `1.9.2` | `85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa` | All (Runtime) | `crypto_v3/*`, `api/payload.rs` (`Zeroizing<Vec<u8>>`), `config.rs` (`ConnectionConfig`), `session_core/*` | **Trivial** — Volatile wipe + compiler fence. |
+| `getrandom` | `0.2` (`js`) (transitive `0.3.4` / `0.4.3` also in `Cargo.lock`) | `0.2.17` (`0.3.4` / `0.4.3` transitive) | `ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0` (`0.4.3`: `300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099`) | All (Runtime) | `crypto_v3/kdf.rs` (16B salt, 8B base nonce, 12B nonce), `fs_security.rs` (`.part` suffix) | **Trivial** — OS CSPRNG (`getrandom` syscall / WebCrypto `crypto.getRandomValues`). |
 | `hmac` | `0.12` | `0.12.1` | `6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e` | All | `rust/src/s3_client/sigv4.rs` (`Hmac<Sha256>` SigV4 signing) | **Trivial** — RFC 2104 HMAC-SHA256. |
 | `sha2` | `0.10` | `0.10.9` | `a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283` | All | `rust/src/s3_utils.rs` (`sha256_hex` payload & canonical hash) | **Trivial** — FIPS 180-4 SHA-256. |
 | `hex` | `0.4` (`[dependencies]` in root; `[dev-dependencies]` in `s3nomi_inspection`) | `0.4.3` | `7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70` | All | `rust/src/s3_utils.rs` (`hex_encode`), `rust/s3nomi_inspection/src/lib.rs` tests | **Trivial** — Base16 lowercase encoding. |
 | `quick-xml` | `0.42` | `0.42.0` | `41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b` | All | `rust/src/s3_client/xml.rs` (`walk_root_scoped_xml`, `parse_list_objects_page_xml`, `parse_list_buckets_xml_with_owner`) | **Low** — Zero-DOM streaming XML pull parser. |
-| `serde` | `1.0` (`derive` in root; `1.0` in `s3nomi_inspection`) | `1.0.229` | `4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba` | All | `rust/src/s3_client/types.rs` (`ManifestEntry` with `IgnoredAny` skipping), `s3nomi_inspection` | **Low** — Used for `/_s3nomi/manifest` stream-filtered JSON deserialization. |
-| `serde_json` | `1.0` | `1.0.152` | `1741ab7a6cc54a03a89b5d563ed60075c277d9e3cfa73ad0c1f23f23974703c6` | All | `rust/src/s3_client/control_plane.rs` (`fold_bucket_manifest`), `s3nomi_inspection` | **Low** — Stream-filtered manifest JSON parsing & inspection validation. |
+| `serde` | `1.0` (`derive` in root; `1.0` in `s3nomi_inspection`) | `1.0.230` | `8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9` | All | `rust/src/s3_client/types.rs` (`ManifestEntry` with `IgnoredAny` skipping), `s3nomi_inspection` | **Low** — Used for `/_s3nomi/manifest` stream-filtered JSON deserialization. |
+| `serde_json` | `1.0` | `1.0.157` | `debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc` | All | `rust/src/s3_client/control_plane.rs` (`fold_bucket_manifest`), `s3nomi_inspection` | **Low** — Stream-filtered manifest JSON parsing & inspection validation. |
 | `url` | `2.5.9` | `2.5.9` | `f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a` | All | `rust/src/s3_utils.rs`, `rust/src/s3_client/*` (`validate_endpoint`, SSRF host extraction) | **Low** — WHATWG URL parsing & SSRF host extraction. |
 | `bytes` | `1.0` | `1.12.1` | `fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04` | All | `rust/src/s3_client/*`, `rust/src/api/payload.rs` (`into_envelope_bytes_with_key` zero-copy retry body) | **Trivial** — Reference-counted byte slice. |
 | `byteorder` | `1` | `1.5.0` | `1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b` | `s3nomi_inspection` | `s3nomi_inspection` (`LittleEndian`/`BigEndian` header readers in `mimetype`) | **Trivial** — Replaced in std by `u32::from_le_bytes`. |
@@ -923,9 +922,9 @@ flowchart LR
 | `rustls` | `0.23` (`std`, `tls12`, `aws_lc_rs`, `prefer-post-quantum`, `default-features = false`) | `0.23.46` | `48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf` | `not(wasm32)` | TLS 1.2/1.3 engine with `X25519MLKEM768` (`0x11ec`) `aws-lc-rs` (`1.18.2`) | **High** — Pure-Rust TLS stack + `aws-lc-rs` PQ KEM. |
 | `rustls-native-certs` | `0.8` | `0.8.5` | `4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4` | `not(wasm32)` | Opt-in OS / corporate enterprise CA roots (off by default on `*.s3nomi.net`) | **Low** — OS trust store adapter. |
 | `webpki-roots` | `1` | `1.0.12` | `7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297` | `not(wasm32)` | Default WebPKI trust anchor bundle (`0` OS enterprise roots on `*.s3nomi.net`) | **Low** — Static root CA bundle. |
-| `rustls-pki-types` | Transitive (`rustls`) | `1.15.1` | `2f4925028c7eb5d1fcdaf196971378ed9d2c1c4efc7dc5d011256f76c99c0a96` | `not(wasm32)` (Transitive) | X.509 / DER certificate & key types | **Low** — Shared PKI type definitions. |
+| `rustls-pki-types` | Transitive (`rustls`) | `1.16.0` | `102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb` | `not(wasm32)` (Transitive) | X.509 / DER certificate & key types | **Low** — Shared PKI type definitions. |
 | `dirs` | `7.0.0` | `7.0.0` | `8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f` | `[dependencies]` (active on `not(wasm32)`) | `rust/src/fs_security/downloads_dir.rs` (`get_platform_downloads_dir`) | **Trivial** — XDG / macOS / Windows `Downloads` directory lookup. |
-| `libc` | `0.2` | `0.2.190` | `ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78` | `unix` | `rust/src/fs_security.rs` (`O_NOFOLLOW \| O_NONBLOCK`), `rust/src/local_daemon/process_tree.rs` (`kill`, `SIGTERM`, `SIGKILL`) | **Trivial** — POSIX syscall constants & process group signaling. |
+| `libc` | `0.2` | `0.2.191` | `65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a` | `unix` | `rust/src/fs_security.rs` (`O_NOFOLLOW \| O_NONBLOCK`), `rust/src/local_daemon/process_tree.rs` (`kill`, `SIGTERM`, `SIGKILL`) | **Trivial** — POSIX syscall constants & process group signaling. |
 | `wasm-bindgen` | `0.2` | `0.2.129` | `9bb54f33acc68fd454578d9820b0bde1a1a3d17aa17bb7b6595806d02886d409` | `wasm32` | `rust/src/s3_client/wasm_http.rs`, `rust/src/transfer_engine/wasm_dom_download.rs` | **Medium** — WASM/JS interface types & `JsCast`. |
 | `js-sys` | `0.3` | `0.3.106` | `7883d941dae510fb2d978fc3fe018c71c9e2892fd38854de3e8b92c2e5ad9cc5` | `wasm32` | `rust/src/s3_client/wasm_http.rs` (`Reflect`, `Uint8Array`, `ArrayBuffer`), `rust/src/s3_client/cancel.rs` (`SharedArrayBuffer`, `Int32Array`, `Atomics.wait`) | **Low** — ECMAScript standard built-in bindings. |
 | `web-sys` | Transitive (`0.3` via FRB) | `0.3.106` | `88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4` | `wasm32` (Transitive) | Transitive browser bindings via `flutter_rust_bridge` | **Low** — Browser DOM & Worker bindings. |
@@ -1008,59 +1007,9 @@ pub fn parse_envelope_v3_frame(buf: &[u8]) -> Result<ParsedEnvelopeV3<'_>, &'sta
 }
 ```
 
-### 11.2 Self-Attested `S3S\x01` Sealed Share Capsule Wire Codec & Tenant-Blind Capability Protocol (`rust/src/share_links/{capsule,mint,native_open}.rs`, `rust/s3nomi_oob_wasm/src/share_capsule.rs`)
+### 11.2 Zero-Custody `S3G\x01` Shamir Guardian Recovery Capsule Wire Codec (`rust/src/guardian_recovery/codec.rs`, `rust/src/guardian_recovery/gf256.rs`)
 
-Outer AEAD envelope (`48..=4096` bytes):
-`[4B magic b"S3S\x01" || 12B CSPRNG nonce || ciphertext || 16B Poly1305 tag]`
-sealed under `blake3::derive_key("s3nomi-v3-share-capsule-key-v1", &capsule_key)` with self-attesting Associated Data `aad = b"S3S\x01:" || share_id.as_bytes()`, where `share_id = format!("sh_{}", encode_base64url_nopad(&blake3::derive_key("s3nomi-v3-share-id-v1", &capsule_id_token_24b)[..24]))`. Child `DataMap` chunks for `> 12 MiB` shares are bound under `b"s3nomi-v3-share-child-datamap-b3-v1:"`.
-
-**Deterministic 16-Slot Tenant-Blind Capability Derivation (`mint.rs`):**
-- Root key: `blake3::derive_key("s3nomi-v3-share-capability-root-v2", &master_key)` (or `blake3::derive_key("s3nomi-v3-raw-share-capability-root-v2", secret_access_key.as_bytes())` for explicit passphrase-less `RawCiphertext` sessions).
-- Per-object `(bucket, raw_s3_key, version_id_or_etag, slot_idx)` (`slot_idx` in `0..16`) derives `capsule_id_token_24B` and `revoke_token_32B` (`revoke_verifier = blake3::derive_key("s3nomi-v3-share-revoke-verifier-v2", &revoke_token_32B)`).
-- `POST /_s3nomi/shares` sends **zero `bucket`, zero `key`, and zero raw `revoke_token`**; `POST /_s3nomi/shares/status` probes capability state (`AdminDisabled` / `HTTP 451` DMCA `§ 512(g)` metadata); `HEAD /_s3nomi/shares/{share_id}` performs non-burning preflight; `DELETE /_s3nomi/shares/{share_id}` authenticates strictly via `X-S3nomi-Share-Revoke-Token` (zero SigV4 headers); and client-side overwrites/deletes cascade-revoke superseded slots. Optional offline hybrid-PQ `sealed_issuer_box` abuse escrow is unreadable in real time by the gateway. Default links format as `https://s3nomi.link/s/<share_id>#<capsule_key>`.
-
-```rust
-pub const SHARE_CAPSULE_MAGIC_V1: [u8; 4] = *b"S3S\x01";
-pub const SHARE_CAPSULE_OVERHEAD_BYTES: usize = 32; // 4B magic + 12B nonce + 16B tag
-pub const SHARE_CAPSULE_MIN_WIRE_BYTES: usize = 48;
-pub const SHARE_CAPSULE_MAX_WIRE_BYTES: usize = 4096;
-
-/// Pure structural outer-envelope & inner binary plaintext view (`batch_offset` strictly `0`).
-/// Inner plaintext v0x01:
-///   [1B ver=0x01][1B mode_tag: 0x01 V3Subkey(32B subkey || 8B plaintext_size_be)
-///                             | 0x02 RawCiphertext(1B has_etag || opt 32B etag)]
-///   [8B file_length_be][1B has_expiry || opt 8B expires_at_unix_ms_be]
-///   [32B datamap_root_blake3][1B has_name || opt (1B name_len || utf8)]
-///   [2B dm_len_be || utf8 normalized DataMap URI]
-pub struct ParsedShareCapsuleFrameV1<'a> {
-    pub nonce: &'a [u8; 12],
-    pub ciphertext: &'a [u8],
-    pub tag: &'a [u8; 16],
-}
-
-pub fn parse_share_capsule_outer_frame_v1(
-    buf: &[u8],
-) -> Result<ParsedShareCapsuleFrameV1<'_>, &'static str> {
-    if buf.len() < SHARE_CAPSULE_MIN_WIRE_BYTES || buf.len() > SHARE_CAPSULE_MAX_WIRE_BYTES {
-        return Err("Sealed share capsule size outside 48..=4096 byte envelope bounds");
-    }
-    if &buf[0..4] != &SHARE_CAPSULE_MAGIC_V1 {
-        return Err("Invalid share capsule magic header (expected S3S\\x01)");
-    }
-    let ct_len = buf.len() - SHARE_CAPSULE_OVERHEAD_BYTES;
-    if ct_len == 0 {
-        return Err("Empty share capsule ciphertext");
-    }
-    let nonce: &[u8; 12] = buf[4..16].try_into().map_err(|_| "slice")?;
-    let ciphertext: &[u8] = &buf[16..16 + ct_len];
-    let tag: &[u8; 16] = buf[16 + ct_len..32 + ct_len].try_into().map_err(|_| "slice")?;
-    Ok(ParsedShareCapsuleFrameV1 { nonce, ciphertext, tag })
-}
-```
-
-### 11.3 Zero-Custody `S3G\x01` Shamir Guardian Share Capsule Wire Codec (`rust/src/guardian_recovery/codec.rs`, `rust/src/guardian_recovery/gf256.rs`)
-
-Each `S3G\x01` `.s3nomi-guardian` binary share (`119..=583` bytes, typical `~311 B`) pairs one $\text{GF}(2^8)$ (`0x11B`) Shamir share coordinate `(share_index, share_y)` of the 32-byte CSPRNG Recovery Encryption Key $K_{\text{rec}}$ with a pre-interpolation `share_mac` and the replicated `ChaCha20-Poly1305` `sealed_claim_ciphertext` (`nonce = [0u8; 12]` under one-time $K_{\text{rec}}$ with `AAD = b"S3G\x01" || set_id_16B || [threshold, total]`). QR codes encode the wire frame in ISO/IEC 18004 45-character Alphanumeric QR mode (`S3NOMI://GUARDIAN/V1/<UPPERCASE_RFC4648_BASE32_NOPAD>`), while decoders also accept `s3nomi://guardian/v1#<base64url_nopad>` and raw binary `.s3nomi-guardian` files. Canonical recovered Guardian claim JSON uses `"m":"guardian_claim"` with post-KDF `"mk"` (and optional pre-KDF keyless `"kvk"`), strictly distinct from Recovery Kit `"m":"claim"` (`"vk"`): Recovery Kit parsers fail closed on `"guardian_claim"` / `"mk"` / `"kd":"master"`, and CLI minting enforces explicit `--master-key-file` / `--master-key-hex` (post-KDF) vs `--keyless-vault-key-file` / `--keyless-vault-key-hex` (pre-KDF) flags, with imports routed via the app's Guardian Claim importer or `s3nomi-cli --guardian-claim <path>`.
+Each `S3G\x01` `.s3nomi-guardian` binary shard (`119..=583` bytes, typical `~311 B`) pairs one $\text{GF}(2^8)$ (`0x11B`) Shamir coordinate `(share_index, share_y)` of the 32-byte CSPRNG Recovery Encryption Key $K_{\text{rec}}$ with a pre-interpolation `share_mac` and the replicated `ChaCha20-Poly1305` `sealed_claim_ciphertext` (`nonce = [0u8; 12]` under one-time $K_{\text{rec}}$ with `AAD = b"S3G\x01" || set_id_16B || [threshold, total]`). QR codes encode the wire frame in ISO/IEC 18004 45-character Alphanumeric QR mode (`S3NOMI://GUARDIAN/V1/<UPPERCASE_RFC4648_BASE32_NOPAD>`, including printable `21:1` high-contrast `180×240 mm` SVG Fridge Safety Cards rendered via `render_guardian_fridge_sheet_svg`), while decoders also accept `s3nomi://guardian/v1#<base64url_nopad>` and raw binary `.s3nomi-guardian` files. Canonical recovered Guardian claim JSON uses `"m":"guardian_claim"` with post-KDF `"mk"` (and optional pre-KDF keyless `"kvk"`), strictly distinct from Recovery Kit `"m":"claim"` (`"vk"`): Recovery Kit parsers fail closed on `"guardian_claim"` / `"mk"` / `"kd":"master"`, and CLI minting enforces explicit `--master-key-file` / `--master-key-hex` (post-KDF) vs `--keyless-vault-key-file` / `--keyless-vault-key-hex` (pre-KDF) flags, with imports routed via the app's Guardian Claim importer or `s3nomi-cli --guardian-claim <path>`.
 
 Wire layout (`71 B` fixed prefix + `48..=512 B` `sealed_claim_ciphertext`):
 - `0..4`: `magic` (`b"S3G\x01"`, `4B`)
@@ -1084,9 +1033,9 @@ pub const GUARDIAN_SHARE_MIN_WIRE_BYTES: usize =
 pub const GUARDIAN_SHARE_MAX_WIRE_BYTES: usize =
     GUARDIAN_SHARE_FIXED_PREFIX_BYTES + GUARDIAN_SEALED_CLAIM_MAX_BYTES; // 583
 
-/// Macro-free zero-copy view over an `S3G\x01` Guardian recovery share capsule.
+/// Macro-free zero-copy view over an `S3G\x01` Guardian recovery shard capsule.
 /// Formally verified in Section 14.4 (`exec_parse_guardian_share_v1_frame`) against
-/// `spec_parse_guardian_share_v1` (Section 13.3).
+/// `spec_parse_guardian_share_v1` (Section 13.2).
 pub struct ParsedGuardianShareFrameV1<'a> {
     pub set_id: &'a [u8; 16],
     pub threshold: u8,
@@ -1149,7 +1098,7 @@ flowchart TB
     end
 
     subgraph TCB["Trusted Cryptographic & Runtime Primitives (Audited TCB)"]
-        T1["RustCrypto AEAD & KDF<br/>argon2 0.6.0 | blake3 1.8.7 | chacha20poly1305 0.10.1 | zeroize 1.9.1"]
+        T1["RustCrypto AEAD & KDF<br/>argon2 0.6.0 | blake3 1.8.7 | chacha20poly1305 0.10.1 | zeroize 1.9.2"]
         T2["OS & Browser Syscall Boundary<br/>O_NOFOLLOW + (dev, ino) | getrandom | reqwest / Sync XHR | Atomics.wait"]
     end
 
@@ -1298,79 +1247,7 @@ pub proof fn theorem_stream_nonce_counter_injective(
 } // verus!
 ```
 
-### 13.2 Formal `S3S\x01` Self-Attested Share Capsule Specification (`SpecShareCapsuleV1`) & Bijection Proof
-
-```rust
-verus! {
-
-pub struct SpecShareCapsuleV1 {
-    pub nonce: Seq<u8>,               // len == 12
-    pub ciphertext: Seq<u8>,          // 16 <= len <= 4064 (outer wire 48..=4096)
-    pub tag: Seq<u8>,                 // len == 16
-    pub share_id: Seq<u8>,            // starts with b"sh_", 4..=128 ASCII [A-Za-z0-9_-]
-    pub expires_at_unix_ms: Option<u64>,
-    pub datamap_root_blake3: Seq<u8>, // len == 32
-}
-
-pub open spec fn spec_encode_share_capsule_outer_v1(c: SpecShareCapsuleV1) -> Seq<u8> {
-    seq![0x53u8, 0x33u8, 0x53u8, 0x01u8] + c.nonce + c.ciphertext + c.tag
-}
-
-pub open spec fn spec_share_capsule_aad_v1(share_id: Seq<u8>) -> Seq<u8> {
-    seq![0x53u8, 0x33u8, 0x53u8, 0x01u8, 0x3au8] + share_id
-}
-
-pub open spec fn spec_valid_share_capsule_outer_v1(buf: Seq<u8>) -> bool {
-    48 <= buf.len() && buf.len() <= 4096
-        && buf[0] == 0x53u8 && buf[1] == 0x33u8 && buf[2] == 0x53u8 && buf[3] == 0x01u8
-}
-
-pub open spec fn spec_parse_share_capsule_outer_v1(buf: Seq<u8>) -> SpecShareCapsuleV1 {
-    let ct_len = (buf.len() - 32) as int;
-    SpecShareCapsuleV1 {
-        nonce: buf.subrange(4, 16),
-        ciphertext: buf.subrange(16, 16 + ct_len),
-        tag: buf.subrange(16 + ct_len, 32 + ct_len),
-        share_id: Seq::empty(),
-        expires_at_unix_ms: Option::None,
-        datamap_root_blake3: Seq::empty(),
-    }
-}
-
-pub proof fn theorem_share_capsule_outer_roundtrip_bijection(c: SpecShareCapsuleV1)
-    requires
-        c.nonce.len() == 12,
-        16 <= c.ciphertext.len() && c.ciphertext.len() <= 4064,
-        c.tag.len() == 16,
-    ensures
-        spec_valid_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)),
-        spec_parse_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)).nonce =~= c.nonce,
-        spec_parse_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)).ciphertext =~= c.ciphertext,
-        spec_parse_share_capsule_outer_v1(spec_encode_share_capsule_outer_v1(c)).tag =~= c.tag,
-{
-    let enc = spec_encode_share_capsule_outer_v1(c);
-    assert(enc.len() == 32 + c.ciphertext.len());
-    assert(enc.subrange(4, 16) =~= c.nonce);
-    assert(enc.subrange(16, 16 + c.ciphertext.len() as int) =~= c.ciphertext);
-    assert(enc.subrange(16 + c.ciphertext.len() as int, 32 + c.ciphertext.len() as int) =~= c.tag);
-}
-
-pub proof fn theorem_share_capsule_aad_injective(id1: Seq<u8>, id2: Seq<u8>)
-    requires
-        id1 != id2,
-    ensures
-        spec_share_capsule_aad_v1(id1) != spec_share_capsule_aad_v1(id2),
-{
-    let a1 = spec_share_capsule_aad_v1(id1);
-    let a2 = spec_share_capsule_aad_v1(id2);
-    assert(a1.subrange(5, a1.len() as int) =~= id1);
-    assert(a2.subrange(5, a2.len() as int) =~= id2);
-}
-
-} // verus!
-```
-
-### 13.3 Formal `S3G\x01` Guardian Share Capsule Specification (`SpecGuardianShareV1`) & Bijection Proof
+### 13.2 Formal `S3G\x01` Guardian Recovery Capsule Specification (`SpecGuardianShareV1`) & Bijection Proof
 
 ```rust
 verus! {
@@ -1637,7 +1514,7 @@ For $\text{GF}(2^8) = \mathbb{F}_2[x] / (x^8 + x^4 + x^3 + x + 1)$ (`0x11B`), Ve
 1. **Field Soundness & Addition-Chain Inversion:** Constant-time bitwise `gf256_mul` and $a^{254}$ addition-chain `gf256_inv` satisfy the finite-field axioms (`a != 0 ==> gf256_mul(a, gf256_inv(a)) == 1`, `gf256_inv(0) == 0`).
 2. **Lagrange Interpolation Soundness (`theorem_gf256_shamir_lagrange_reconstructs_secret`):** For every threshold $T \in 2..=5$, every degree-$< T$ polynomial $f_j(x) = \sum_{k=0}^{T-1} a_k x^k$ with $a_0 = K_{\text{rec}}[j]$, and any $T$ pairwise-distinct non-zero share coordinates $x_0, \dots, x_{T-1} \in \text{GF}(2^8) \setminus \{0\}$, evaluating $\bigoplus_{i=0}^{T-1} f_j(x_i) \cdot L_i(0)$ recovers $K_{\text{rec}}[j]$ identically across all $32$ bytes $j \in 0..32$.
 3. **Information-Theoretic $(T - 1)$-Share Independence (`lemma_shamir_t_minus_1_uniform_independence`):** Given any $T - 1$ shares $(x_i, y_i)_{i=0}^{T-2}$ and *any* candidate secret byte $s' \in \text{GF}(2^8)$, there exists a unique polynomial $f_{s'}$ of degree $< T$ satisfying $f_{s'}(0) = s'$ and $f_{s'}(x_i) = y_i$, proving a 1-to-1 bijection across the $256^{T-1}$ random blinding coefficients $(a_1, \dots, a_{T-1})$ (`0` bits leaked to any $< T$ coalition, regardless of computational power).
-4. **Executable `exec` Codec Refinement (`exec_parse_guardian_share_v1_frame`):** Connects the Part III (`Section 11.3`) macro-free slice parser directly to `spec_parse_guardian_share_v1` (`Section 13.3`) with panic-free slice bounds.
+4. **Executable `exec` Codec Refinement (`exec_parse_guardian_share_v1_frame`):** Connects the Part III (`Section 11.2`) macro-free slice parser directly to `spec_parse_guardian_share_v1` (`Section 13.2`) with panic-free slice bounds.
 
 ```rust
 verus! {
@@ -1988,7 +1865,7 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 
 ## 17. Master Invariant Catalog & Edge-Case Verification Matrix
 
-### 17.1 Master System Invariants (`INV-01` – `INV-36`)
+### 17.1 Master System Invariants (`INV-01` – `INV-34`)
 
 | ID | Category | Formal / Operational Invariant Statement | Primary Enforcement Site |
 | :--- | :--- | :--- | :--- |
@@ -2023,11 +1900,9 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **`INV-29`** | **Tri-Shell Parity** | `MaterialShell`, `CupertinoShell`, and `FluentShell` preserve `IndexedStack` state and active transfers across live theme, color-preset, layout, and locale switches, and preserve `S3NomiSession` across live design-system shell switches (`ShellNavigationMixin`). | `lib/src/shells/{material_shell,cupertino_shell,fluent_shell,shell_navigation_mixin}.dart` |
 | **`INV-30`** | **Focus & Semantics** | Inactive `IndexedStack` tabs are isolated via Flutter `Offstage` semantics/focus gating plus explicit `ExcludeFocus` on `StorageExplorerView`, modals record and restore trigger focus via `AppAccessibility.recordTriggerFocus` / `restoreFocus`, async events fire `SemanticsService.sendAnnouncement`, and zero primary views exclude screen-reader semantics. | `lib/src/utils/accessibility.dart`, `lib/src/views/bucket_explorer_view.dart`, `lib/src/shells/shell_navigation_mixin.dart` |
 | **`INV-31`** | **WCAG AA/AAA Contrast** | Semantic status indicators (`AdaptiveShellStyle`) and shell theme builders (`ThemeColors`) maintain WCAG 2.1 Level AA/AAA contrast ratios across all 6 color presets in both Dark and Light modes. | `lib/src/widgets/adaptive/adaptive_context.dart`, `lib/src/utils/theme_colors.dart` |
-| **`INV-32`** | **Hybrid PQ TLS & Claim Boundaries** | Native `s3nomi.net`/`*.s3nomi.net` and `s3nomi.link`/`*.s3nomi.link` HTTPS defaults to TLS 1.3 + `X25519MLKEM768` (`0x11ec`) + `webpki-roots` (`0` OS enterprise roots; opt-in enterprise roots surface a persistent warning), while docs explicitly state classical ACME X.509 sigs, Arbitrum `secp256k1` gas wallets, BYO-CSE CLI ciphers, and dual-origin browser trust vs. `s3nomi-cli audit-web`. | `rust/src/s3_client.rs`, `THREAT_MODEL.md`, `SECURITY.md`, `PRIVACY.md`, `COMPLIANCE.md`, `SPECIFICATION.md` |
-| **`INV-33`** | **Zero-Custody `S3G\x01` Shamir Guardian Recovery** | Guardian Recovery splits a fresh 32-byte CSPRNG $K_{\text{rec}}$ byte-wise over $\text{GF}(2^8)$ (`0x11B`, zero-lookup-table constant-time Russian-peasant `gf256_mul` and addition-chain `gf256_inv`) with $2 \le T \le N \le 5$, binds each `S3G\x01` card via pre-interpolation keyed BLAKE3 `share_mac`, seals the claim envelope once under $K_{\text{rec}}$ (`nonce = [0u8; 12]`, `AAD = b"S3G\x01" \|\| set_id \|\| [threshold, total]`), encodes QR cards in Alphanumeric `S3NOMI://GUARDIAN/V1/<BASE32_NOPAD>`, and encrypts optional `.s3nomi-manifest.v3` `.s3nomi-guardian-kit` refreshes via `StreamEncryptorV3` with a fresh `16 B` `salt` + `8 B` `base_nonce` per export so any $\le T - 1$ shares reveal strictly `0` bits even against unbounded quantum adversaries. (`0` server custody/social-graph rows; Workflow A `"m":"guardian_share"` phone-call rescue + stolen-device `POST /account/rotate-key` and Workflow B offline 2-card rescue.) | `rust/src/guardian_recovery/mod.rs`, `rust/src/guardian_recovery/gf256.rs`, `rust/src/guardian_recovery/codec.rs`, `rust/src/guardian_recovery/manifest_bundle.rs`, `rust/src/guardian_recovery/qr_sheet.rs`, `rust/s3nomi_cli/src/guardian_cmds.rs`, `rust/s3nomi_cli/src/main.rs` |
-| **`INV-34`** | **Zero OS Keychain, Postures, `S3N` Bind, Epoch & Zero-Email Notices** | Zero secrets are written to OS Keychains (`3` postures: `ColdKit`, `0600` `.s3nomi-profile.v3` with `COMPILED_SECURITY_EPOCH` anti-rollback, `EphemeralAmnesic`). `SLOT4-SAS4-PIN4` `X-Wing` pairing (`1 MiB` `/api/pair/{init,lookup,seal,consume}`, `"s3nomi-pair-sas-v3"`, `"s3nomi-pair-xwing-seal-v3"`), `x-amz-meta-s3n-bind` Verify-on-Commit, `.s3nomi-vault-epoch.v3` monotonic vector clock (`EconomicCoalesced` vs `StrictS3`), `"pm": "siv" \| "cleartext"` + keyless `vk`, zero-email `/_s3nomi/notices` (`x-s3nomi-pending-notices`, `x-s3nomi-deactivation-reason`), and localized `https://s3nomi.net/{es,ar,zh,ru,hi}/...` portal links preserve strict non-custodial zero-email invariants. | `rust/src/local_profile/sealed_profile.rs`, `rust/src/claim_pairing/relay.rs`, `rust/src/crypto_v3/{object_bind,vault_epoch,path_siv}.rs` |
-| **`INV-35`** | **100% Tenant-Blind Capability `/_s3nomi/shares`** | `POST /_s3nomi/shares` sends zero `bucket`, zero `key`, and zero raw `revoke_token` (deterministic 16-slot `s3nomi-v3-share-capability-root-v2` / `s3nomi-v3-raw-share-capability-root-v2`, `s3nomi-v3-share-revoke-verifier-v2`). `POST /_s3nomi/shares/status` and `DELETE /_s3nomi/shares/{share_id}` (`X-S3nomi-Share-Revoke-Token`, zero SigV4) authenticate strictly by capability. Client overwrites/deletes cascade-revoke slots; `S3S\x01` enforces `aad = b"S3S\x01:" \|\| share_id` anti-rebasing and `s3nomi-v3-share-child-datamap-b3-v1:` commitments (`> 12 MiB` shares); `HEAD /_s3nomi/shares/{share_id}` is non-burning; `HTTP 451` surfaces DMCA `§ 512(g)` state alongside optional offline hybrid-PQ `sealed_issuer_box` abuse escrow. | `rust/src/share_links/{capsule,mint,native_open}.rs`, `rust/src/s3_client/control_plane.rs` |
-| **`INV-36`** | **`https://s3nomi.link` Isolation & Dual-Origin Audit** | Default official share links use the separate `https://s3nomi.link` eTLD+1 (`404` on `/index.html` on `s3nomi.link`; `404` on `/s/*`, `/share.{html,js}`, and `/_s3nomi/shares/*` on `app.s3nomi.net`). `is_strict_s3nomi_official_endpoint` pins both `s3nomi.net`/`*.s3nomi.net` and `s3nomi.link`/`*.s3nomi.link` to WebPKI + TLS 1.3 `X25519MLKEM768` (`0x11ec`). Default `s3nomi-cli audit-web` verifies both origins against 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `Pointer` witness; official releases compile with `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON`. | `rust/src/s3_client.rs`, `rust/src/share_links/native_open.rs`, `rust/s3nomi_cli/src/release_cmds.rs`, `deploy/{caddy/Caddyfile,nginx/s3nomi.conf}` |
+| **`INV-32`** | **Hybrid PQ TLS & Claim Boundaries** | Native `s3nomi.net` and `*.s3nomi.net` HTTPS defaults to TLS 1.3 + `X25519MLKEM768` (`0x11ec`) + `webpki-roots` (`0` OS enterprise roots; opt-in enterprise roots surface a persistent warning), while docs explicitly state classical ACME X.509 sigs, Arbitrum `secp256k1` gas wallets, BYO-CSE CLI ciphers, and browser web-origin trust vs. `s3nomi-cli audit-web` (`-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` on official releases). | `rust/src/s3_client.rs`, `rust/s3nomi_cli/src/release_cmds.rs`, `THREAT_MODEL.md`, `SECURITY.md`, `PRIVACY.md`, `COMPLIANCE.md`, `SPECIFICATION.md` |
+| **`INV-33`** | **Zero-Custody `S3G\x01` Shamir Guardian Recovery** | Guardian Recovery splits a fresh 32-byte CSPRNG $K_{\text{rec}}$ byte-wise over $\text{GF}(2^8)$ (`0x11B`, zero-lookup-table constant-time Russian-peasant `gf256_mul` and addition-chain `gf256_inv`) with $2 \le T \le N \le 5$, binds each `S3G\x01` card via pre-interpolation keyed BLAKE3 `share_mac`, seals the claim envelope once under $K_{\text{rec}}$ (`nonce = [0u8; 12]`, `AAD = b"S3G\x01" \|\| set_id \|\| [threshold, total]`), encodes QR cards in Alphanumeric `S3NOMI://GUARDIAN/V1/<BASE32_NOPAD>` (including `21:1` SVG Fridge Safety Cards), and encrypts optional `.s3nomi-manifest.v3` `.s3nomi-guardian-kit` refreshes via `StreamEncryptorV3` with a fresh `16 B` `salt` + `8 B` `base_nonce` per export so any $\le T - 1$ shards reveal strictly `0` bits even against unbounded quantum adversaries. (`0` server custody/social-graph rows; Workflow A `"m":"guardian_share"` phone-call rescue + stolen-device `POST /account/rotate-key` and Workflow B offline 2-card rescue.) | `rust/src/guardian_recovery/mod.rs`, `rust/src/guardian_recovery/gf256.rs`, `rust/src/guardian_recovery/codec.rs`, `rust/src/guardian_recovery/manifest_bundle.rs`, `rust/src/guardian_recovery/qr_sheet.rs`, `rust/s3nomi_cli/src/guardian_cmds.rs`, `rust/s3nomi_cli/src/main.rs` |
+| **`INV-34`** | **Zero OS Keychain, Postures, Default `"pm": "siv"`, `S3N` Bind, Epoch & Zero-Email Notices** | Zero secrets are written to OS Keychains (`3` postures: `ColdKit`, `0600` `.s3nomi-profile.v3` with `COMPILED_SECURITY_EPOCH` anti-rollback, `EphemeralAmnesic`). `SLOT4-SAS4-PIN4` `X-Wing` pairing (`1 MiB` `/api/pair/{init,lookup,seal,consume}`, `"s3nomi-pair-sas-v3"`, `"s3nomi-pair-xwing-seal-v3"`), `x-amz-meta-s3n-bind` Verify-on-Commit, `.s3nomi-vault-epoch.v3` monotonic vector clock (`EconomicCoalesced` vs `StrictS3`), default `"pm": "siv"` across `s3nomi_app` and `s3nomi-cli` (opt-in `"pm": "cleartext"` / `--path-mode cleartext`) + keyless `vk`, zero-email `/_s3nomi/notices` (`x-s3nomi-pending-notices`, `x-s3nomi-deactivation-reason`), and localized `https://s3nomi.net/{es,ar,zh,ru,hi}/...` portal links preserve strict non-custodial zero-email invariants. | `rust/src/local_profile/sealed_profile.rs`, `rust/src/claim_pairing/relay.rs`, `rust/src/crypto_v3/{object_bind,vault_epoch,path_siv}.rs` |
 
 ---
 

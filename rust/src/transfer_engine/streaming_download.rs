@@ -228,13 +228,24 @@ impl StreamingDownloadCore {
 
         let trimmed_key = target.clean_key.as_str();
         let chunk0_max_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-        let (first_range, resp_s3n_bind) = target.http_client.get_object_range_with_bind(
-            &target.target_bucket,
-            wire_key,
-            0,
-            chunk0_max_end,
-            None,
-        )?;
+        let (first_range, resp_s3n_bind) = target
+            .http_client
+            .get_object_range_with_bind(&target.target_bucket, wire_key, 0, chunk0_max_end, None)
+            .map_err(|e| {
+                if wire_key != trimmed_key && e.code == S3nomiErrorCode::NotFound {
+                    diagnose_object_decryption_error(
+                        &target.http_client,
+                        &target.target_bucket,
+                        trimmed_key,
+                        effective_tenant,
+                        *key_guard,
+                        e,
+                        false,
+                    )
+                } else {
+                    e
+                }
+            })?;
         let mut raw_chunk0 = Zeroizing::new(first_range.bytes);
         if !raw_chunk0.is_empty()
             && (raw_chunk0.len() < ENVELOPE_MAGIC_V3.len()

@@ -359,9 +359,10 @@ void main() {
       standalone: true,
       bucket: targetBucket,
     );
+    final wireKey = session.encodeWireObjectKey(key: key, bucket: targetBucket);
     mockServer.updateObjectMetadata(
       bucket: targetBucket,
-      key: key,
+      key: wireKey,
       dataMap: dataMap,
       batchOffset: 0,
       fileLength: uploaded.sizeBytes.toInt(),
@@ -576,6 +577,10 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        final contractWire = session.encodeWireObjectKey(key: 'contract.txt');
+        final subWire = session.encodeWireObjectKey(
+          key: 'shared_folder/sub.txt',
+        );
         final recorded = (await tester.runAsync(
           mockServer.getRecordedRequests,
         ))!;
@@ -583,8 +588,8 @@ void main() {
             .where(
               (r) =>
                   r.method == 'PUT' &&
-                  (r.path.endsWith('/contract.txt') ||
-                      r.path.endsWith('/sub.txt')),
+                  (r.path.endsWith('/$contractWire') ||
+                      r.path.endsWith('/$subWire')),
             )
             .toList();
         expect(objectPuts.length, equals(2));
@@ -693,16 +698,22 @@ void main() {
         await runSafFolder('saf_shareable', true);
         await tester.pumpAndSettleAsync();
 
+        final privateWire = session!.encodeWireObjectKey(
+          key: 'saf_private/doc.txt',
+        );
+        final shareWire = session.encodeWireObjectKey(
+          key: 'saf_shareable/doc.txt',
+        );
         final recorded = (await tester.runAsync(
           mockServer.getRecordedRequests,
         ))!;
         final privatePut = recorded.firstWhere(
-          (r) => r.method == 'PUT' && r.path.endsWith('/saf_private/doc.txt'),
+          (r) => r.method == 'PUT' && r.path.endsWith('/$privateWire'),
         );
         expect(privatePut.headers['x-s3nomi-standalone'], isNot('true'));
 
         final sharePut = recorded.firstWhere(
-          (r) => r.method == 'PUT' && r.path.endsWith('/saf_shareable/doc.txt'),
+          (r) => r.method == 'PUT' && r.path.endsWith('/$shareWire'),
         );
         expect(sharePut.headers['x-s3nomi-sync'], equals('true'));
         expect(sharePut.headers['x-s3nomi-standalone'], equals('true'));

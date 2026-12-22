@@ -1086,18 +1086,26 @@ void main() {
         key: 'obj-b.bin',
         rawBytes: Uint8List.fromList(utf8.encode('beta-secret-body')),
       );
+      final wireKeyA = swapSession.encodeWireObjectKey(
+        key: 'obj-a.bin',
+        bucket: swapBucket,
+      );
+      final wireKeyB = swapSession.encodeWireObjectKey(
+        key: 'obj-b.bin',
+        bucket: swapBucket,
+      );
       final storedA = _postMockControlSync(
         mockServer,
         'get_stored_object',
         <String, Object?>{
           'bucket': swapBucket,
-          'key': 'obj-a.bin',
+          'key': wireKeyA,
           'encodeBase64': true,
         },
       );
       _postMockControlSync(mockServer, 'seed', <String, Object?>{
         'bucket': swapBucket,
-        'key': 'obj-b.bin',
+        'key': wireKeyB,
         'size': storedA['size'] ?? 17,
         'dataMap': 'spooled',
         'batchOffset': 0,

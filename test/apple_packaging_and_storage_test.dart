@@ -953,11 +953,15 @@ void main() {
           // the object download path specifically due to the wrong passphrase.
           // Run in a short-lived isolate so TestWidgetsFlutterBinding's mock
           // HttpOverrides (which returns 400 for Dart HttpClient) is bypassed.
+          final wireBudgetKey = uploadSession.encodeWireObjectKey(
+            key: 'secrets/budget.pdf',
+            bucket: uploadCfg.bucket,
+          );
           final bindTag = await _copyBoundObjectAcrossMockServers(
             uploadEndpoint: uploadServer.endpoint,
             downloadEndpoint: downloadServer.endpoint,
             bucket: uploadCfg.bucket,
-            key: 'secrets/budget.pdf',
+            key: wireBudgetKey,
           );
           expect(bindTag, matches(RegExp(r'^[0-9a-f]{64}$')));
 

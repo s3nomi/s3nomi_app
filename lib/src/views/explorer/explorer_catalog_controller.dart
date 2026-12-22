@@ -473,6 +473,18 @@ class ExplorerCatalogController extends ChangeNotifier {
     }
   }
 
+  Future<void> _ensureSivVaultKeyWarmIfNeeded(
+    S3NomiSession targetSession,
+  ) async {
+    if (!targetSession.isDisposed &&
+        targetSession.getObjectPathEncryptionMode() ==
+            ObjectPathEncryptionMode.encryptedSiv &&
+        targetSession.hasVaultKey() &&
+        !targetSession.hasCachedVaultKey()) {
+      await targetSession.warmVaultKey();
+    }
+  }
+
   /// Loads cached catalog state and optionally runs a full paginated gateway
   /// sync (`fetchGatewayMetadata` -> `verifyBucketVault` -> `streamGatewayObjects`
   /// -> `fetchPendingDatamaps`).
@@ -555,6 +567,14 @@ class ExplorerCatalogController extends ChangeNotifier {
             return;
           }
           unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        }
+        await _ensureSivVaultKeyWarmIfNeeded(capturedSession);
+        if (_isDisposed ||
+            !identical(capturedSession, _session) ||
+            capturedSession.isDisposed ||
+            generation != _syncGeneration ||
+            !isSameBucketGeneration(syncBucket, bucketGen)) {
+          return;
         }
         capturedSession.beginObjectSync();
         var complete = false;
@@ -712,6 +732,14 @@ class ExplorerCatalogController extends ChangeNotifier {
   }) async {
     if (_isDisposed || _session.isDisposed) return const <ObjectMetadata>[];
     final capturedSession = _session;
+    await _ensureSivVaultKeyWarmIfNeeded(capturedSession);
+    if (_isDisposed ||
+        !identical(capturedSession, _session) ||
+        capturedSession.isDisposed ||
+        (shouldContinue != null && !shouldContinue()) ||
+        capturedSession.currentBucket() != expectedBucket) {
+      return const <ObjectMetadata>[];
+    }
     final baseSource = capturedSession.objectStreamSource();
     final GatewayListSource source;
     try {

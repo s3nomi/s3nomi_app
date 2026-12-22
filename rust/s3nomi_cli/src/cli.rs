@@ -91,7 +91,7 @@ pub struct GlobalArgs {
     #[arg(long, global = true, value_name = "PATH")]
     pub guardian_claim: Option<PathBuf>,
 
-    /// Object path obfuscation mode (siv | cleartext); overrides profile/kit default
+    /// Object path obfuscation mode (siv | cleartext; defaults to siv unless overridden by profile/kit)
     #[arg(long, global = true, value_enum, value_name = "MODE")]
     pub path_mode: Option<PathModeArg>,
 

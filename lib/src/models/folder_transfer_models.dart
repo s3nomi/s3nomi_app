@@ -200,7 +200,7 @@ class DirectoryUploadWorkerArgs {
     this.controlAckPort,
     this.privacyProxyRead = false,
     this.allowEnterpriseTlsRoots = false,
-    this.encryptedSivPaths = false,
+    this.encryptedSivPaths = true,
   }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null,
        debugNativeLibPath = !kReleaseMode
            ? (debugNativeLibPath ?? debugActiveExternalLibraryPath)

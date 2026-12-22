@@ -23,11 +23,17 @@ pub(crate) fn session_master_key_if_siv_needed(
 ) -> Result<Option<Zeroizing<[u8; 32]>>, S3nomiError> {
     let (path_mode, cached, has_vk) = {
         let inner = session.read_inner();
-        (
-            inner.vault_auth.path_mode(),
-            inner.vault_auth.cached_derived_key().map(Zeroizing::new),
-            inner.vault_auth.has_vault_key_configured(),
-        )
+        let pm = inner.vault_auth.path_mode();
+        let cached = inner.vault_auth.cached_derived_key().map(Zeroizing::new);
+        let has_vk = inner.vault_auth.has_vault_key_configured();
+        if pm == ProfilePathMode::Siv
+            && cached.is_none()
+            && has_vk
+            && !inner.oob_state.is_recovery_only()
+        {
+            let _ = inner.vault_auth.require_http_client()?;
+        }
+        (pm, cached, has_vk)
     };
     if path_mode != ProfilePathMode::Siv {
         return Ok(None);
@@ -523,7 +529,8 @@ pub fn diagnose_object_decryption_error(
     let key_guard = Zeroizing::new(derived_key);
     derived_key.zeroize();
 
-    if aead_err.code == S3nomiErrorCode::AeadDecryptionFailed
+    let is_not_found = aead_err.code == S3nomiErrorCode::NotFound;
+    if (aead_err.code == S3nomiErrorCode::AeadDecryptionFailed || is_not_found)
         && !target_bucket.trim().is_empty()
         && http_client.is_configured()
     {
@@ -548,7 +555,7 @@ pub fn diagnose_object_decryption_error(
             }
         }
     }
-    if already_prefixed {
+    if already_prefixed || is_not_found {
         aead_err
     } else {
         aead_err.with_prefix(format!("Failed to decrypt '{clean_key}'"))
@@ -680,6 +687,7 @@ where
                         }
                         decoded
                     } else {
+                        wire_overrides.push((wire_key.clone(), Some(wire_key.clone())));
                         wire_key
                     }
                 } else {

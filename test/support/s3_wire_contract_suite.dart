@@ -1091,18 +1091,32 @@ void runSharedS3nomiWireContractSuite(
         rawBytes: utf8.encode('Batch item beta'),
         isSync: false,
       );
+      // Sync the gateway listing first so mixed-bucket SIV override tracking
+      // records raw cleartext `copied/dest.bin` alongside SIV-encoded `batch/*.bin`.
+      session.beginObjectSync();
+      final listSrc = session.objectStreamSource();
+      try {
+        await for (final page in streamGatewayObjects(source: listSrc)) {
+          session.applyObjectPage(page: page);
+        }
+      } finally {
+        listSrc.dispose();
+      }
+      session.finishObjectSync(complete: true, streamCapped: false);
+
+      final expectedDeletedWireKeys = <String>[
+        'copied/dest.bin',
+        session.encodeWireObjectKey(key: 'batch/a.bin', bucket: workBucket),
+        session.encodeWireObjectKey(key: 'batch/b.bin', bucket: workBucket),
+      ];
       await session.deleteRemoteObjects(
         keys: const <String>['copied/dest.bin', 'batch/a.bin', 'batch/b.bin'],
       );
 
-      for (final deletedKey in const <String>[
-        'copied/dest.bin',
-        'batch/a.bin',
-        'batch/b.bin',
-      ]) {
+      for (final deletedWireKey in expectedDeletedWireKeys) {
         final afterBatch = await wire.send(
           method: 'GET',
-          path: '/$workBucket/$deletedKey',
+          path: '/$workBucket/$deletedWireKey',
         );
         expect(afterBatch.status, equals(404));
       }

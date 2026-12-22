@@ -5118,7 +5118,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       );
     });
 
-    test('Root documentation stays aligned on pricing, tenant-blind shares, s3nomi.link isolation, zero OS Keychain posture, and path-style S3 CLI configuration', () {
+    test('Root documentation stays aligned on pricing, zero link-sharing advertisement, default pm: siv, zero OS Keychain posture, and path-style S3 CLI configuration', () {
       final repoRoot = Directory.current;
       const allRootDocs = <String>[
         'AGENT.md',
@@ -5137,6 +5137,17 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         'SCALING.md',
         'TERMS_OF_SERVICE.md',
       ];
+      const forbiddenShareTokens = <String>[
+        's3nomi.link',
+        's3nomi-v3-share-capability-root-v2',
+        'X-S3nomi-Share-Revoke-Token',
+        '/_s3nomi/shares',
+        'open-share',
+        r'S3S\x01',
+        'share.html',
+        'share.js',
+        'sealed_issuer_box',
+      ];
       for (final doc in allRootDocs) {
         final content = File('${repoRoot.path}/$doc').readAsStringSync();
         expect(
@@ -5144,35 +5155,13 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
           isNot(contains(r'$89')),
           reason: '$doc must not reference retired \$89 annual pricing',
         );
-      }
-
-      for (final doc in const <String>[
-        'SPECIFICATION.md',
-        'SECURITY.md',
-        'PRIVACY.md',
-        'LAW_ENFORCEMENT.md',
-        'TERMS_OF_SERVICE.md',
-        'README.md',
-        'AGENT.md',
-      ]) {
-        final content = File('${repoRoot.path}/$doc').readAsStringSync();
-        expect(
-          content,
-          contains('s3nomi-v3-share-capability-root-v2'),
-          reason: '$doc must document tenant-blind share capability derivation',
-        );
-        expect(
-          content,
-          contains('X-S3nomi-Share-Revoke-Token'),
-          reason:
-              '$doc must document capability-authenticated share revocation header',
-        );
-        expect(
-          content,
-          contains('s3nomi.link'),
-          reason:
-              '$doc must document isolated https://s3nomi.link share origin',
-        );
+        for (final forbidden in forbiddenShareTokens) {
+          expect(
+            content,
+            isNot(contains(forbidden)),
+            reason: '$doc must not advertise link-sharing token "$forbidden"',
+          );
+        }
       }
 
       final setupDoc = File('${repoRoot.path}/SETUP.md').readAsStringSync();
@@ -5191,7 +5180,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(agentDoc, contains('COMPILED_SECURITY_EPOCH'));
       expect(agentDoc, contains('SLOT4-SAS4-PIN4'));
       expect(agentDoc, contains(r'S3G\x01'));
-      expect(agentDoc, contains('s3nomi.link'));
+      expect(agentDoc, contains('"pm": "siv"'));
       expect(agentDoc, contains('s3nomi-cli audit-web'));
     });
 

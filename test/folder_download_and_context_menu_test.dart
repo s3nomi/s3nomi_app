@@ -629,6 +629,8 @@ void main() {
             passphrase: 'DeleteTestPass!2026',
           ),
         );
+        addTearDown(session.dispose);
+        await tester.runAsync(() => session.warmVaultKey());
         session.addObject(
           item: ObjectMetadata(
             key: 'keep_file.txt',

@@ -436,10 +436,22 @@ void main() {
     );
     expect(guiMeta.isStandalone, isTrue);
 
+    final passFile = File('${tmp.path}/passphrase.txt')
+      ..writeAsStringSync('$_kVerbatimPassphrase\n');
+    if (!Platform.isWindows) {
+      await Process.run('chmod', <String>['0600', passFile.path]);
+    }
+
     final lsJson = _decodeJsonStdout(
       await _runCli(
         cliBinPath,
-        <String>[...commonArgs, 'ls', 's3://$bucket/gui/'],
+        <String>[
+          ...commonArgs,
+          '--passphrase-file',
+          passFile.path,
+          'ls',
+          's3://$bucket/gui/',
+        ],
         extraEnv: <String, String>{'S3NOMI_SECRET_KEY': _kCliTestSecretKey},
       ),
       'cli ls',
@@ -450,11 +462,6 @@ void main() {
         .toList();
     expect(listedKeys, contains('gui/from-gui.bin'));
 
-    final passFile = File('${tmp.path}/passphrase.txt')
-      ..writeAsStringSync('$_kVerbatimPassphrase\n');
-    if (!Platform.isWindows) {
-      await Process.run('chmod', <String>['0600', passFile.path]);
-    }
     final cliOutPath = '${tmp.path}/cli_downloaded_from_gui.bin';
     final getJson = _decodeJsonStdout(
       await _runCli(

@@ -1383,18 +1383,25 @@ void main() {
         addTearDown(unsetDefaultManual.dispose);
         expect(
           unsetDefaultManual.getObjectPathEncryptionMode(),
-          equals(ObjectPathEncryptionMode.cleartext),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
         );
 
         // When prefKeyObjectPathEncryptionMode is absent in SharedPreferences,
-        // restorePreferencesIntoSession leaves an explicit Cleartext mode untouched
-        // as well as the default keyless EncryptedSiv mode.
-        unsetDefaultManual.setObjectPathEncryptionMode(
+        // restorePreferencesIntoSession leaves both default EncryptedSiv sessions
+        // and an explicit Cleartext session untouched.
+        final explicitCleartextManual = S3NomiSession(
+          config: mockServer.config(passphrase: 'ManualPassphrase!2026'),
+        );
+        addTearDown(explicitCleartextManual.dispose);
+        explicitCleartextManual.setObjectPathEncryptionMode(
           mode: ObjectPathEncryptionMode.cleartext,
         );
         await tester.runAsync(() async {
           await persistence.restorePreferencesIntoSession(unsetDefaultKeyless);
           await persistence.restorePreferencesIntoSession(unsetDefaultManual);
+          await persistence.restorePreferencesIntoSession(
+            explicitCleartextManual,
+          );
         });
         expect(
           unsetDefaultKeyless.getObjectPathEncryptionMode(),
@@ -1402,6 +1409,10 @@ void main() {
         );
         expect(
           unsetDefaultManual.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.encryptedSiv),
+        );
+        expect(
+          explicitCleartextManual.getObjectPathEncryptionMode(),
           equals(ObjectPathEncryptionMode.cleartext),
         );
 
@@ -1506,7 +1517,35 @@ void main() {
           equals(ObjectPathEncryptionMode.encryptedSiv),
         );
 
-        // Persisted 'siv' overrides a manual-passphrase session on restorePreferencesIntoSession.
+        // Persisted 'cleartext' and 'siv' override session defaults on restorePreferencesIntoSession.
+        await tester.runAsync(
+          () => persistence.persistObjectPathEncryptionMode(
+            ObjectPathEncryptionMode.cleartext,
+          ),
+        );
+        final restoredCleartextSession = S3NomiSession(
+          config: mockServer.config(
+            bucket: sivBucket,
+            passphrase: 'ManualPassphrase!2026',
+            reset: false,
+          ),
+        );
+        addTearDown(restoredCleartextSession.dispose);
+        await tester.runAsync(
+          () => persistence.restorePreferencesIntoSession(
+            restoredCleartextSession,
+          ),
+        );
+        expect(
+          restoredCleartextSession.getObjectPathEncryptionMode(),
+          equals(ObjectPathEncryptionMode.cleartext),
+        );
+
+        await tester.runAsync(
+          () => persistence.persistObjectPathEncryptionMode(
+            ObjectPathEncryptionMode.encryptedSiv,
+          ),
+        );
         final restoredSivSession = S3NomiSession(
           config: mockServer.config(
             bucket: sivBucket,
@@ -1515,6 +1554,9 @@ void main() {
           ),
         );
         addTearDown(restoredSivSession.dispose);
+        restoredSivSession.setObjectPathEncryptionMode(
+          mode: ObjectPathEncryptionMode.cleartext,
+        );
         await tester.runAsync(
           () => persistence.restorePreferencesIntoSession(restoredSivSession),
         );

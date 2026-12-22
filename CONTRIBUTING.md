@@ -7,7 +7,7 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
 ## 1. Core Architectural & Code Hygiene Mandates
 
 1. **Thin FRB Facade & Pure-Rust Domain Core:**
-   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{crypto_v3,fs_security,oob_read,s3_client,session_core,share_links,transfer_engine,local_daemon}/` and `rust/src/utc_time.rs` (plus `rust/s3nomi_inspection/` and `rust/s3nomi_oob_wasm/`).
+   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{claim_pairing,crypto_v3,fs_security,guardian_recovery,local_daemon,local_profile,oob_read,s3_client,session_core,transfer_engine,updater}/` and `rust/src/utc_time.rs` (plus `rust/s3nomi_inspection/`, `rust/s3nomi_cli/`, `rust/s3nomi_loader_verify/`, `rust/s3nomi_frb_stub/`, and `rust/s3nomi_oob_wasm/`).
    - **Never** hand-edit generated files (`rust/src/frb_generated.rs`, `lib/src/rust/**`, or `lib/src/l10n/app_localizations*.dart`). Regenerate them via `./tool/dev.sh codegen` (and `./tool/dev.sh wasm` whenever `rust/src/api/*` changes).
 2. **Decoupled UI Package Imports (Enforced by CI):**
    - Hand-written Dart files in `lib/`, `test/`, `integration_test/`, and `test_driver/` must import `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` (plus `package:fluent_ui/fluent_ui.dart` where needed) — **never** `package:flutter/material.dart` or `package:flutter/cupertino.dart` (enforced by [`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)).
@@ -16,8 +16,8 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
    - **Widget Keys:** Declare all widget and semantic keys in [`lib/src/constants/widget_keys.dart`](lib/src/constants/widget_keys.dart) (`AppKeys`); raw `Key('...')` / `ValueKey('...')` literals in `lib/` fail [`test/widget_keys_hygiene_test.dart`](test/widget_keys_hygiene_test.dart).
    - **Localization (6 locales):** Add every user-facing string (`771` keys) across all 6 ARB bundles: [`lib/src/l10n/app_en.arb`](lib/src/l10n/app_en.arb) (with `@key.description` metadata) plus `lib/src/l10n/app_{es,ar,zh,ru,hi}.arb` (enforced by [`test/localization_hygiene_test.dart`](test/localization_hygiene_test.dart)).
 4. **Zero-Knowledge v3 Security, Transport & Filesystem Guards:**
-   - Preserve v3 `S3N\x03` `8 MiB` STREAM ChaCha20-Poly1305 framing (`32B` header with `16B` CSPRNG salt + `8B` CSPRNG base nonce, `12B` derived per-chunk nonces, and `37B` per-chunk Poly1305 AAD), `64 MiB` (`65,536 KiB, t = 3, p = 1`) per-tenant Argon2id key derivation, verbatim non-empty passphrases, `.s3nomi-vault-canary.v3` / `.s3nomi-vault-epoch.v3` checks, `x-amz-meta-s3n-bind` Verify-on-Commit, zero OS Keychain escrow (`ColdKit`, `0600` `.s3nomi-profile.v3` with `COMPILED_SECURITY_EPOCH`, `EphemeralAmnesic`), tenant-blind `/_s3nomi/shares` (`s3nomi-v3-share-capability-root-v2` / `https://s3nomi.link`), and `zeroize::Zeroize` / `ZeroizeOnDrop` memory scrubbing.
-   - Enforce `https://` for all non-loopback endpoints, strict WebPKI + TLS 1.3 `X25519MLKEM768` (`0x11ec`) pinning on both `s3nomi.net`/`*.s3nomi.net` and `s3nomi.link`/`*.s3nomi.link`, SSRF/IMDS/redirect blocking (`Policy::none()`), and `rust/src/fs_security.rs` `O_NOFOLLOW` + `(dev, ino)` + sibling `.s3nomi.part` (`AtomicPartFile`) guards.
+   - Preserve v3 `S3N\x03` `8 MiB` STREAM ChaCha20-Poly1305 framing (`32B` header with `16B` CSPRNG salt + `8B` CSPRNG base nonce, `12B` derived per-chunk nonces, and `37B` per-chunk Poly1305 AAD), `64 MiB` (`65,536 KiB, t = 3, p = 1`) per-tenant Argon2id key derivation, verbatim non-empty passphrases, default `"pm": "siv"` deterministic prefix-preserving path encryption across `s3nomi_app` and `s3nomi-cli` (opt-in `"pm": "cleartext"` / `--path-mode cleartext`), `.s3nomi-vault-canary.v3` / `.s3nomi-vault-epoch.v3` checks, `x-amz-meta-s3n-bind` Verify-on-Commit, zero OS Keychain escrow (`ColdKit`, `0600` `.s3nomi-profile.v3` with `COMPILED_SECURITY_EPOCH`, `EphemeralAmnesic`), `S3G\x01` `2-of-3` Family Guardian Recovery, and `zeroize::Zeroize` / `ZeroizeOnDrop` (`MlockedSecret32`) memory scrubbing.
+   - Enforce `https://` for all non-loopback endpoints, strict WebPKI + TLS 1.3 `X25519MLKEM768` (`0x11ec`) pinning on `s3nomi.net` and `*.s3nomi.net`, SSRF/IMDS/redirect blocking (`Policy::none()`), and `rust/src/fs_security.rs` `O_NOFOLLOW` + `(dev, ino)` + sibling `.s3nomi.part` (`AtomicPartFile`) guards.
 5. **Behavior-Named Tests Only:** Name every Rust `#[test]` function, Dart `group()`/`test()` description, Node `.mjs` test, and test file strictly for the behavior or invariant verified—never embed `TODO.md` numbers, ticket IDs, or audit-pass labels.
 6. **Tri-Shell Parity & WCAG 2.1 AAA Accessibility:**
    - Maintain parity across `MaterialShell`, `CupertinoShell`, and `FluentShell` (`lib/src/shells/*` and `lib/src/widgets/adaptive/*`).
@@ -49,13 +49,13 @@ Use [`./tool/dev.sh`](tool/dev.sh) for fast cone-scoped checks during developmen
 # 5. Full pre-PR CI gate (use --skip-wasm only when rust/src/api/* and web/ are untouched)
 ./tool/dev.sh ci
 
-# 6. Adversarial verification gates: headless browser COI/share E2E, wire differential & Linux runner smoke
+# 6. Adversarial verification gates: headless browser COI E2E, wire differential & Linux runner smoke
 ./tool/dev.sh web-e2e
 ./tool/dev.sh linux-smoke
 flutter test --no-pub test/s3_wire_differential_mock_test.dart
 ```
 
-> **Note:** Rust workspace tests run `proptest` suites covering `crypto_v3` (`S3N\x03` / `path_siv`), `guardian_recovery` ($\text{GF}(2^8)$ `0x11B` field axioms and $\binom{N}{T}$ Lagrange recovery), `share_links`, `s3_client`, and `fs_security` TOCTOU/fault invariants. `test/support/s3_wire_contract_suite.dart` verifies dual-target parity between `S3MockEngine` and live `s3nomi --devnet` (`flutter test --preset live-daemon`).
+> **Note:** Rust workspace tests run `proptest` suites covering `crypto_v3` (`S3N\x03` / `path_siv`), `guardian_recovery` ($\text{GF}(2^8)$ `0x11B` field axioms and $\binom{N}{T}$ Lagrange recovery), `s3_client`, and `fs_security` TOCTOU/fault invariants. `test/support/s3_wire_contract_suite.dart` verifies dual-target parity between `S3MockEngine` and live `s3nomi --devnet` (`flutter test --preset live-daemon`).
 
 ### Desktop & Browser Integration Driver Suites (`integration_test/`)
 

@@ -1369,12 +1369,32 @@ void main() {
       );
       expect(rloDownloadedPath, isNot(contains('\u202e')));
       expect(File(rloDownloadedPath).readAsBytesSync(), equals(rloBytes));
+      final rloWireKey = session.encodeWireObjectKey(key: rloKey);
       final reqs = await mockServer.getRecordedRequests();
+      expect(reqs.last.rawPath, equals('/sanitized-err-bkt/$rloWireKey'));
+      expect(reqs.last.rawPath, isNot(contains('invoice')));
+      expect(session.getObjectMetadata(key: rloKey)?.key, equals(rloKey));
+
+      // Also verify opt-in Cleartext path mode percent-encodes raw RLO in wire SigV4 URI.
+      session.setObjectPathEncryptionMode(
+        mode: ObjectPathEncryptionMode.cleartext,
+      );
+      mockServer.clearRecordedRequests();
+      await session.uploadObject(key: rloKey, rawBytes: rloBytes);
+      final clearReqs = await mockServer.getRecordedRequests();
+      final clearObjectPut = clearReqs.lastWhere(
+        (r) =>
+            r.method == 'PUT' &&
+            !r.rawPath.endsWith('/.s3nomi-vault-epoch.v3') &&
+            !r.rawPath.endsWith('/.s3nomi-vault-canary.v3'),
+      );
       expect(
-        reqs.last.rawPath,
+        clearObjectPut.rawPath,
         equals('/sanitized-err-bkt/docs/invoice_%E2%80%AEfdp.exe'),
       );
-      expect(session.getObjectMetadata(key: rloKey)?.key, equals(rloKey));
+      session.setObjectPathEncryptionMode(
+        mode: ObjectPathEncryptionMode.encryptedSiv,
+      );
 
       // 2. Explicit downloadObjectToPath rejects raw bidi-spoofed targetPath with filesystemSecurity.
       Object? fsErr;

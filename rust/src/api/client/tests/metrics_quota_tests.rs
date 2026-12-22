@@ -1517,6 +1517,7 @@ fn test_missing_last_modified_preserves_existing_timestamp_and_manifest_prefers_
     let mut cfg = sample_valid_config();
     cfg.bucket = "bucket-ts".to_string();
     let session = S3nomiSession::new(cfg);
+    session.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
 
     session.add_object(ObjectMetadata {
         key: "doc.bin".to_string(),
@@ -1703,6 +1704,7 @@ fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_
         secret_key: "sk".into(),
         passphrase: "VaultPassphrase!2026".into(),
     });
+    session.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
 
     session.add_object(ObjectMetadata {
         key: "deleted_remotely_before_metrics.bin".into(),
@@ -1847,6 +1849,7 @@ fn test_same_size_overwrite_ignores_stale_previous_datamap_across_manifest_head_
         secret_key: "sk".into(),
         passphrase: "VaultPassphrase!2026".into(),
     });
+    session.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
 
     // 1. Seed v1 committed object (256 bytes)
     session.add_object(ObjectMetadata {

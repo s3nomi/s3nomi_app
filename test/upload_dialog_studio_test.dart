@@ -1149,6 +1149,18 @@ void main() {
           isNull,
         );
         expect(
+          await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(
+              'mismatched-canary-bucket',
+              session.encodeWireObjectKey(
+                key: 'confidential_document.txt',
+                bucket: 'mismatched-canary-bucket',
+              ),
+            ),
+          ),
+          isNull,
+        );
+        expect(
           session.listObjects(bucket: 'mismatched-canary-bucket'),
           isEmpty,
         );
@@ -1196,6 +1208,18 @@ void main() {
             () => mockServer.getStoredObjectBytes(
               'lazy-studio-bucket',
               'confidential_document.txt',
+            ),
+          ),
+          isNull,
+        );
+        expect(
+          await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(
+              'lazy-studio-bucket',
+              session.encodeWireObjectKey(
+                key: 'confidential_document.txt',
+                bucket: 'lazy-studio-bucket',
+              ),
             ),
           ),
           isNotNull,

@@ -825,20 +825,37 @@ void main() {
         await tester.tap(find.byKey(AppKeys.btnPickFolder));
         await tester.pumpAndSettleAsync();
 
-        final doc1Stored = await tester.runAsync(
+        // Because manual-passphrase sessions default to "pm": "siv" (EncryptedSiv),
+        // raw cleartext keys are never exposed on the wire; verify round-trip
+        // decryption through `session` while confirming cleartext keys are absent.
+        final rawCleartextLeak = await tester.runAsync(
           () => mockServer.getStoredObjectBytes(
             'sync-bucket',
             'picked_pkg/doc1.txt',
           ),
         );
-        final doc2Stored = await tester.runAsync(
-          () => mockServer.getStoredObjectBytes(
-            'sync-bucket',
-            'picked_pkg/doc2.txt',
-          ),
+        expect(rawCleartextLeak, isNull);
+        final doc1Payload = await tester.runAsync(
+          () => session.downloadObjectToPayload(key: 'picked_pkg/doc1.txt'),
         );
-        expect(doc1Stored, isNotNull);
-        expect(doc2Stored, isNotNull);
+        final doc2Payload = await tester.runAsync(
+          () => session.downloadObjectToPayload(key: 'picked_pkg/doc2.txt'),
+        );
+        try {
+          expect(doc1Payload, isNotNull);
+          expect(doc2Payload, isNotNull);
+          expect(
+            String.fromCharCodes(doc1Payload!.intoBytes()),
+            equals('Doc 1 payload'),
+          );
+          expect(
+            String.fromCharCodes(doc2Payload!.intoBytes()),
+            equals('Doc 2 payload'),
+          );
+        } finally {
+          doc1Payload?.dispose();
+          doc2Payload?.dispose();
+        }
 
         final postUploadReqs = await tester.runAsync(
           () => mockServer.getRecordedRequests(),

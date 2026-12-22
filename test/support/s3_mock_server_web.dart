@@ -148,9 +148,23 @@ class MockS3Server {
         bytesBase64 = _envelopeBase64ForSession(session);
       } catch (_) {}
     }
+    var wireKey = item.key;
+    if (session.hasVaultKey() &&
+        session.getObjectPathEncryptionMode() ==
+            ObjectPathEncryptionMode.encryptedSiv) {
+      try {
+        if (!session.hasCachedVaultKey()) {
+          session.deriveVaultKey();
+        }
+        wireKey = session.encodeWireObjectKey(
+          key: item.key,
+          bucket: targetBucket,
+        );
+      } catch (_) {}
+    }
     WebTestControlClient.sendPortCommand(port, 'seed', <String, Object?>{
       'bucket': targetBucket,
-      'key': item.key,
+      'key': wireKey,
       'size': item.sizeBytes.toInt(),
       'dataMap': item.dataMap,
       'batchOffset': item.batchOffset.toInt(),

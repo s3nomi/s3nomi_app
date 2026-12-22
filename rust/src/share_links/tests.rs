@@ -781,6 +781,9 @@ fn standalone_upload_headers_catalog_reconciliation_and_shares_transport_lifecyc
         secret_key: "sk-share".to_string(),
         passphrase: "  ShareVaultPassphrase!2026  ".to_string(),
     });
+    session.set_object_path_encryption_mode(
+        crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+    );
     let _ = session.verify_and_connect().expect("connect session");
 
     // 1. Standalone single-part upload sets `x-s3nomi-standalone: true` + `x-s3nomi-sync: true`.
@@ -1596,6 +1599,9 @@ fn native_share_open_roundtrip_handles_v3_raw_takedown_and_status_probe() {
         secret_key: "SECRET_SHARE_TEST".to_string(),
         passphrase: pass.to_string(),
     });
+    session.set_object_path_encryption_mode(
+        crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+    );
     assert!(session.verify_and_connect().unwrap().is_connected);
 
     // 1. Upload standalone S3N\x03 object via session options and mint share link (including filename).
@@ -2151,6 +2157,9 @@ fn share_mint_rejects_swapped_v3_header_from_gateway_range_before_subkey_derivat
         secret_key: "SECRET_SWAP_TEST".to_string(),
         passphrase: "SwapDetectPass!2026".to_string(),
     });
+    session.set_object_path_encryption_mode(
+        crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+    );
     assert!(session.verify_and_connect().unwrap().is_connected);
 
     let brochure_plain = b"public brochure plaintext contents for share swap test".repeat(8);
@@ -2261,6 +2270,9 @@ fn share_mint_rejects_missing_s3n_bind_on_v3_object_even_at_zero_epoch_clock() {
         secret_key: "SECRET_ZERO_EPOCH".to_string(),
         passphrase: pass.to_string(),
     });
+    uploader.set_object_path_encryption_mode(
+        crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+    );
     assert!(uploader.verify_and_connect().unwrap().is_connected);
 
     let payload = b"standalone object whose s3n-bind gets stripped at epoch 0".repeat(8);
@@ -2301,6 +2313,9 @@ fn share_mint_rejects_missing_s3n_bind_on_v3_object_even_at_zero_epoch_clock() {
         secret_key: "SECRET_ZERO_EPOCH".to_string(),
         passphrase: pass.to_string(),
     });
+    fresh_session.set_object_path_encryption_mode(
+        crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+    );
     assert!(fresh_session.verify_and_connect().unwrap().is_connected);
 
     server.take_requests();
@@ -2338,6 +2353,9 @@ fn share_mint_retains_oob_header_bytes_without_gateway_range_fallback() {
         secret_key: "SECRET_OOB_RETAIN".to_string(),
         passphrase: "OobRetainPass!2026".to_string(),
     });
+    session.set_object_path_encryption_mode(
+        crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+    );
     assert!(session.verify_and_connect().unwrap().is_connected);
 
     let plain_payload = b"authentic OOB header retained without gateway Range fallback!".repeat(16);
@@ -2461,6 +2479,9 @@ fn mint_share_link_falls_back_to_created_day_utc_when_created_at_ms_zero() {
             secret_key: "SECRET_SHARE_DAY".to_string(),
             passphrase: "ShareDayFallbackPass!2026".to_string(),
         });
+        session.set_object_path_encryption_mode(
+            crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+        );
         assert!(session.verify_and_connect().unwrap().is_connected);
 
         let plain_payload = b"Object-blind share created_day_utc fallback payload!".repeat(8);

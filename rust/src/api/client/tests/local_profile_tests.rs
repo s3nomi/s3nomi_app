@@ -830,8 +830,8 @@ fn test_vault_path_mode_defaults_encode_sync_and_encrypted_siv_end_to_end() {
     });
 
     // 1. Default initialization contract:
-    //    - empty passphrase -> EncryptedSiv
-    //    - non-empty passphrase -> Cleartext unless explicitly overridden
+    //    - both empty-passphrase and manual-passphrase sessions default to EncryptedSiv (`pm: "siv"`)
+    //      unless explicitly overridden to Cleartext
     let empty_sess = S3nomiSession::new(ConnectionConfig::default_config());
     assert_eq!(
         empty_sess.get_object_path_encryption_mode(),
@@ -855,9 +855,21 @@ fn test_vault_path_mode_defaults_encode_sync_and_encrypted_siv_end_to_end() {
     });
     assert_eq!(
         pw_sess.get_object_path_encryption_mode(),
-        ObjectPathEncryptionMode::Cleartext
+        ObjectPathEncryptionMode::EncryptedSiv
     );
     assert!(!pw_sess.has_cached_vault_key());
+    assert_eq!(
+        pw_sess
+            .encode_wire_object_key("/docs/tax.pdf".to_string(), Some(bucket.to_string()))
+            .expect_err("encode_wire_object_key must fail without Argon2id when key uncached")
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+    pw_sess.set_object_path_encryption_mode(ObjectPathEncryptionMode::Cleartext);
+    assert_eq!(
+        pw_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::Cleartext
+    );
     assert_eq!(
         pw_sess
             .encode_wire_object_key("/docs/tax.pdf".to_string(), Some(bucket.to_string()))
@@ -3651,4 +3663,91 @@ fn unlock_with_guardian_shares_accepts_fridge_svg_and_mounts_offline_manifest_si
         recovered.has_pending_guardian_offline_manifest(),
         "unlock_with_guardian_shares must preserve K_rec-sealed offline manifest sidecar"
     );
+}
+
+#[test]
+fn manual_passphrase_and_derived_key_worker_sessions_default_to_encrypted_siv_paths() {
+    use crate::s3_utils::is_reserved_vault_sentinel_key;
+
+    let srv = TestS3Server::start_permissive();
+    let tenant = "default-siv-tenant";
+    let bucket = "default-siv-bucket";
+    srv.with_store(|st| {
+        st.buckets.insert(bucket.to_string());
+    });
+
+    let cfg = ConnectionConfig {
+        endpoint: srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_DEFAULT_SIV".to_string(),
+        secret_key: "SK_DEFAULT_SIV".to_string(),
+        passphrase: "ManualVaultPassphrase!2026".to_string(),
+    };
+    let primary = S3nomiSession::new(cfg.clone());
+    assert_eq!(
+        primary.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+
+    // Updating config with a rotated manual passphrase keeps non-explicit default EncryptedSiv.
+    let mut rotated_cfg = cfg.clone();
+    rotated_cfg.passphrase = "RotatedManualVaultPassphrase!2026".to_string();
+    primary.update_config(rotated_cfg.clone());
+    assert_eq!(
+        primary.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+
+    let derived = primary.derive_vault_key().expect("derive manual vault key");
+    let mut worker_cfg = rotated_cfg.clone();
+    worker_cfg.passphrase.clear();
+    let worker = S3nomiSession::with_derived_key(worker_cfg.clone(), derived);
+    let scoped_worker = S3nomiSession::with_derived_key_scoped(
+        worker_cfg,
+        derived,
+        "folder-upload-group-1".to_string(),
+    );
+    assert_eq!(
+        worker.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    assert_eq!(
+        scoped_worker.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+
+    let uploaded = scoped_worker
+        .upload_object(
+            "reports/2026/audit.pdf".to_string(),
+            b"default-siv-worker-payload".to_vec(),
+        )
+        .expect("upload via scoped worker with default EncryptedSiv");
+    assert_eq!(uploaded.key, "reports/2026/audit.pdf");
+
+    srv.with_store(|st| {
+        let non_sentinel_keys: Vec<&String> = st
+            .objects
+            .keys()
+            .filter_map(|(b, k)| {
+                if b == bucket && !is_reserved_vault_sentinel_key(k) {
+                    Some(k)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(non_sentinel_keys.len(), 1);
+        assert_ne!(
+            non_sentinel_keys[0].as_str(),
+            "reports/2026/audit.pdf",
+            "wire S3 key must be SIV-encrypted by default"
+        );
+        assert!(!non_sentinel_keys[0].contains('.'));
+    });
+
+    let roundtrip = primary
+        .download_object_to_payload("reports/2026/audit.pdf".to_string())
+        .expect("download default-SIV object from primary manual-passphrase session");
+    assert_eq!(roundtrip.get_data(), b"default-siv-worker-payload");
 }

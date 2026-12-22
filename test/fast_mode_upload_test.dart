@@ -703,10 +703,23 @@ void main() {
         mockServer.reset();
         session.dispose();
       });
+      await session.warmVaultKey();
+      final docsWireKey = session.encodeWireObjectKey(
+        key: 'docs/',
+        bucket: 'sync-bucket',
+      );
+      final slow400WireKey = session.encodeWireObjectKey(
+        key: 'slow_commit_400.bin',
+        bucket: 'sync-bucket',
+      );
+      final slow408WireKey = session.encodeWireObjectKey(
+        key: 'slow_commit_408.bin',
+        bucket: 'sync-bucket',
+      );
       mockServer.addFaultRule(
         S3MockFaultRule(
           method: 'PUT',
-          pathSuffix: 'docs/',
+          pathSuffix: docsWireKey,
           statusCode: 200,
           responseHeaders: const <String, String>{'etag': '"folder-etag"'},
         ),
@@ -714,7 +727,7 @@ void main() {
       mockServer.addFaultRule(
         S3MockFaultRule(
           method: 'PUT',
-          pathSuffix: 'slow_commit_400.bin',
+          pathSuffix: slow400WireKey,
           statusCode: 400,
           s3ErrorCode: 'RequestTimeout',
           s3ErrorMessage: 'Upload spooled but timed out waiting for decentralized Autonomi commit',
@@ -723,7 +736,7 @@ void main() {
       mockServer.addFaultRule(
         S3MockFaultRule(
           method: 'PUT',
-          pathSuffix: 'slow_commit_408.bin',
+          pathSuffix: slow408WireKey,
           statusCode: 408,
           s3ErrorCode: 'RequestTimeout',
           s3ErrorMessage: 'Upload spooled but timed out waiting for decentralized Autonomi commit',
@@ -778,7 +791,7 @@ void main() {
         'sync-bucket',
         jsonEncode([
           {
-            'key': 'docs/',
+            'key': docsWireKey,
             'size': 0,
             'etag': 'folder-etag',
             'datamap': committedDm,
@@ -790,7 +803,7 @@ void main() {
             'created_at': '2026-10-12 00:00:00',
           },
           {
-            'key': 'slow_commit_400.bin',
+            'key': slow400WireKey,
             'size': 512,
             'etag': 'e400',
             'datamap': committedDm,
@@ -802,7 +815,7 @@ void main() {
             'created_at': '2026-10-12 00:00:00',
           },
           {
-            'key': 'slow_commit_408.bin',
+            'key': slow408WireKey,
             'size': 512,
             'etag': 'e408',
             'datamap': committedDm,

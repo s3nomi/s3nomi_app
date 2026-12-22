@@ -266,9 +266,23 @@ class MockS3Server {
         }
       } catch (_) {}
     }
+    var wireKey = item.key;
+    if (session.hasVaultKey() &&
+        session.getObjectPathEncryptionMode() ==
+            ObjectPathEncryptionMode.encryptedSiv) {
+      try {
+        if (!session.hasCachedVaultKey()) {
+          session.deriveVaultKey();
+        }
+        wireKey = session.encodeWireObjectKey(
+          key: item.key,
+          bucket: targetBucket,
+        );
+      } catch (_) {}
+    }
     _sendControlSync('seed', <String, Object?>{
       'bucket': targetBucket,
-      'key': item.key,
+      'key': wireKey,
       'size': item.sizeBytes.toInt(),
       'dataMap': item.dataMap,
       'batchOffset': item.batchOffset.toInt(),

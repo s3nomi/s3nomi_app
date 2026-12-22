@@ -1076,6 +1076,7 @@ pub struct ResolvedCliConfig {
     pub keyless_vault_key: Option<[u8; 32]>,
     #[zeroize(skip)]
     pub path_mode: ProfilePathMode,
+    pub path_mode_explicit: bool,
     #[zeroize(skip)]
     pub unlock_posture: VaultUnlockPosture,
     pub proxy_active: bool,
@@ -1426,17 +1427,22 @@ impl ResolvedCliConfig {
             ));
         }
 
+        let has_vault_material = profile_loaded.prederived_master_key.is_some()
+            || profile_loaded.vault_key.is_some()
+            || !passphrase.trim().is_empty();
+        let path_mode_explicit = args.path_mode.is_some() || profile_loaded.path_mode.is_some();
+        let default_path_mode = if has_vault_material {
+            ProfilePathMode::Siv
+        } else {
+            ProfilePathMode::Cleartext
+        };
         let resolved_path_mode = args
             .path_mode
             .map(|pm| match pm {
                 PathModeArg::Siv => ProfilePathMode::Siv,
                 PathModeArg::Cleartext => ProfilePathMode::Cleartext,
             })
-            .unwrap_or_else(|| {
-                profile_loaded
-                    .path_mode
-                    .unwrap_or(ProfilePathMode::Cleartext)
-            });
+            .unwrap_or_else(|| profile_loaded.path_mode.unwrap_or(default_path_mode));
 
         let proxy_active = args.proxy.as_deref().is_some_and(|s| !s.trim().is_empty())
             || std::env::var("S3NOMI_PROXY").is_ok_and(|s| !s.trim().is_empty());
@@ -1453,6 +1459,7 @@ impl ResolvedCliConfig {
                 prederived_master_key: profile_loaded.prederived_master_key,
                 keyless_vault_key: profile_loaded.vault_key,
                 path_mode: resolved_path_mode,
+                path_mode_explicit,
                 unlock_posture,
                 proxy_active,
                 force_privacy_proxy_read: proxy_active && !args.allow_direct_udp_with_proxy,
@@ -1496,7 +1503,7 @@ impl ResolvedCliConfig {
         if let Some(mk) = self.prederived_master_key.take() {
             let vk = self.keyless_vault_key.take();
             session.install_cli_unlocked_material(mk, vk, mode_api, self.unlock_posture);
-        } else {
+        } else if self.path_mode_explicit || self.path_mode == ProfilePathMode::Cleartext {
             session.set_object_path_encryption_mode(mode_api);
         }
         Ok(session)

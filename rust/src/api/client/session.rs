@@ -933,9 +933,7 @@ impl S3nomiSession {
         {
             let mut inner = session.write_inner();
             inner.vault_auth.mark_as_worker_session();
-            inner
-                .vault_auth
-                .set_path_mode_default(ProfilePathMode::Cleartext);
+            inner.vault_auth.set_path_mode_default(ProfilePathMode::Siv);
         }
         derived_key.zeroize();
         session
@@ -957,9 +955,7 @@ impl S3nomiSession {
             let mut inner = session.write_inner();
             inner.vault_auth.mark_as_worker_scoped_session();
             inner.vault_auth.set_transfer_group_id(transfer_group_id);
-            inner
-                .vault_auth
-                .set_path_mode_default(ProfilePathMode::Cleartext);
+            inner.vault_auth.set_path_mode_default(ProfilePathMode::Siv);
         }
         derived_key.zeroize();
         session
@@ -2302,13 +2298,23 @@ impl S3nomiSession {
     pub fn object_stream_source(&self) -> GatewayListSource {
         let inner = self.read_inner();
         let cfg = inner.vault_auth.config();
+        let cached_mk = inner.vault_auth.cached_derived_key();
+        let effective_path_mode = if inner.vault_auth.path_mode() == ProfilePathMode::Siv
+            && cached_mk.is_none()
+            && !inner.vault_auth.has_vault_key_configured()
+            && !inner.vault_auth.is_path_mode_explicit()
+        {
+            ProfilePathMode::Cleartext
+        } else {
+            inner.vault_auth.path_mode()
+        };
         GatewayListSource::new_with_siv(
             cfg.endpoint.clone(),
             cfg.access_key.clone(),
             cfg.secret_key.clone(),
             inner.catalog.current_bucket().to_string(),
-            inner.vault_auth.path_mode(),
-            inner.vault_auth.cached_derived_key(),
+            effective_path_mode,
+            cached_mk,
             Arc::clone(&inner.pending_list_wire_overrides),
         )
     }

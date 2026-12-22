@@ -836,6 +836,10 @@ void main() {
         ),
       );
 
+      final slowWireKey = session.encodeWireObjectKey(
+        key: 'slow_spooled.bin',
+        bucket: 'poll-guard-bucket',
+      );
       mockServer.clearFaultRules();
       mockServer.addFaultRule(
         S3MockFaultRule(
@@ -846,7 +850,7 @@ void main() {
           delayMs: 260,
           rawBody: jsonEncode([
             <String, Object?>{
-              'key': 'slow_spooled.bin',
+              'key': slowWireKey,
               'size': 256,
               'etag': '"etag-slow"',
               'datamap': 'autonomi://{"chunks":["slow_confirmed_1"]}',

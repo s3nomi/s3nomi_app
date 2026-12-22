@@ -404,9 +404,19 @@ void main() {
         equals(BigInt.from(expectedPayloadBytes.length + 48)),
       );
       expect(metaPayload.dataMap, startsWith('autonomi://'));
+      expect(
+        await mockServer.getStoredObjectBytes(
+          'roundtrip-bucket',
+          'genuine_payload.bin',
+        ),
+        isNull,
+      );
       final storedPayload = await mockServer.getStoredObjectBytes(
         'roundtrip-bucket',
-        'genuine_payload.bin',
+        session.encodeWireObjectKey(
+          key: 'genuine_payload.bin',
+          bucket: 'roundtrip-bucket',
+        ),
       );
       expect(storedPayload?.length, equals(expectedPayloadBytes.length + 48));
 
@@ -443,15 +453,21 @@ void main() {
       );
       expect(metaFile.dataMap, equals('spooled'));
 
+      final payloadWireKey = session.encodeWireObjectKey(
+        key: 'genuine_payload.bin',
+        bucket: 'roundtrip-bucket',
+      );
+      final fileWireKey = session.encodeWireObjectKey(
+        key: 'genuine_file.bin',
+        bucket: 'roundtrip-bucket',
+      );
       final recorded = await mockServer.getRecordedRequests();
       final syncPut = recorded.firstWhere(
         (r) =>
-            r.method == 'PUT' &&
-            r.path == '/roundtrip-bucket/genuine_payload.bin',
+            r.method == 'PUT' && r.path == '/roundtrip-bucket/$payloadWireKey',
       );
       final fastPut = recorded.firstWhere(
-        (r) =>
-            r.method == 'PUT' && r.path == '/roundtrip-bucket/genuine_file.bin',
+        (r) => r.method == 'PUT' && r.path == '/roundtrip-bucket/$fileWireKey',
       );
       expect(syncPut.headers['x-s3nomi-sync'], equals('true'));
       expect(fastPut.headers['x-s3nomi-sync'], isNull);
@@ -792,11 +808,17 @@ void main() {
 
       final stored1 = await mockServer.getStoredObjectBytes(
         'single-alloc-bucket',
-        'borrowed_1.bin',
+        session.encodeWireObjectKey(
+          key: 'borrowed_1.bin',
+          bucket: 'single-alloc-bucket',
+        ),
       );
       final stored2 = await mockServer.getStoredObjectBytes(
         'single-alloc-bucket',
-        'borrowed_2.bin',
+        session.encodeWireObjectKey(
+          key: 'borrowed_2.bin',
+          bucket: 'single-alloc-bucket',
+        ),
       );
       expect(stored1!.length, equals(plaintext.length + 48));
       expect(stored2!.length, equals(plaintext.length + 48));
@@ -814,7 +836,10 @@ void main() {
       expect(mPre.sizeBytes, equals(BigInt.from(plaintext.length + 48)));
       final storedPre = await mockServer.getStoredObjectBytes(
         'single-alloc-bucket',
-        'pre_encrypted.bin',
+        session.encodeWireObjectKey(
+          key: 'pre_encrypted.bin',
+          bucket: 'single-alloc-bucket',
+        ),
       );
       expect(storedPre!.length, equals(plaintext.length + 48));
 
@@ -837,7 +862,10 @@ void main() {
       expect(mDisk.sizeBytes, equals(BigInt.from(plaintext.length + 48)));
       final storedDisk = await mockServer.getStoredObjectBytes(
         'single-alloc-bucket',
-        'disk_in_place.bin',
+        session.encodeWireObjectKey(
+          key: 'disk_in_place.bin',
+          bucket: 'single-alloc-bucket',
+        ),
       );
       expect(storedDisk!.length, equals(plaintext.length + 48));
 

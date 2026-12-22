@@ -1710,6 +1710,7 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
     );
     env_secret.clear();
     args.credentials_file = Some(cred_file);
+    args.path_mode = Some(crate::cli::PathModeArg::Cleartext);
 
     let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
 
@@ -4043,6 +4044,7 @@ fn share_create_raw_ciphertext_reupload_standalone_preserves_verified_s3n_bind_a
     let args = GlobalArgs {
         bucket: Some("vault-raw-bind".to_string()),
         credentials_file: Some(cred_file),
+        path_mode: Some(crate::cli::PathModeArg::Cleartext),
         ..test_global_args(&srv.url(), &state_dir)
     };
     let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
@@ -4235,6 +4237,18 @@ fn share_create_raw_ciphertext_reupload_standalone_rejects_locked_vault_for_v3_e
         &state,
     )
     .expect("put non-standalone v3 object");
+    let wire_key = {
+        let store = srv.store.lock().expect("lock store");
+        store
+            .objects
+            .keys()
+            .find_map(|(b, k)| {
+                (b == "vault-raw-locked"
+                    && !rust_lib_s3nomi_app::s3_utils::is_reserved_vault_sentinel_key(k))
+                .then(|| k.clone())
+            })
+            .expect("stored SIV wire key")
+    };
 
     let locked_args = GlobalArgs {
         bucket: Some("vault-raw-locked".to_string()),
@@ -4244,7 +4258,7 @@ fn share_create_raw_ciphertext_reupload_standalone_rejects_locked_vault_for_v3_e
     let locked_err = crate::share_cmds::cmd_share(
         &locked_args,
         &crate::cli::ShareCommands::Create {
-            target: "s3://vault-raw-locked/docs/doc.txt".to_string(),
+            target: format!("s3://vault-raw-locked/{wire_key}"),
             ttl: Some("1h".to_string()),
             max_opens: Some(2),
             include_filename: false,
@@ -4413,4 +4427,147 @@ fn persists_stable_device_id_across_cli_state_store_opens() {
     let _second = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open second");
     let second_id = rust_lib_s3nomi_app::transfer_engine::current_vault_epoch_client_instance_id();
     assert_eq!(second_id, first_id);
+}
+
+#[test]
+fn passphrase_cli_defaults_to_siv_path_mode_supports_unkeyed_raw_ciphertext_and_explicit_cleartext()
+{
+    use rust_lib_s3nomi_app::local_profile::ProfilePathMode;
+    use rust_lib_s3nomi_app::s3_utils::is_reserved_vault_sentinel_key;
+
+    let tmp = TempDirGuard::new("cli_default_siv_mode");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec![
+            "default-siv-bkt".to_string(),
+            "explicit-clear-bkt".to_string(),
+        ],
+        ..Default::default()
+    });
+
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_DEFAULT_SIV_SK"
+        })
+        .to_string(),
+    );
+    let pass_file = tmp.path().join("pass.txt");
+    write_test_secret_file(&pass_file, "CliDefaultSivPassphrase!2026\n");
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.bucket = Some("default-siv-bkt".to_string());
+    args.credentials_file = Some(creds_file.clone());
+    args.passphrase_file = Some(pass_file);
+    args.path_mode = None;
+
+    let resolved =
+        crate::auth::ResolvedCliConfig::resolve_with_state(&args, Some(&state), true, true)
+            .expect("resolve default");
+    assert_eq!(resolved.path_mode, ProfilePathMode::Siv);
+    assert!(!resolved.path_mode_explicit);
+
+    let src_file = tmp.path().join("ledger.csv");
+    std::fs::write(&src_file, b"id,amount\n1,100\n").expect("write ledger");
+    crate::vault_cmds::cmd_put(
+        &args,
+        &src_file,
+        "s3://default-siv-bkt/finance/2026/ledger.csv",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("put with default SIV path mode");
+
+    let wire_key = {
+        let store = srv.store.lock().expect("lock store");
+        let keys: Vec<String> = store
+            .objects
+            .keys()
+            .filter_map(|(b, k)| {
+                if b == "default-siv-bkt" && !is_reserved_vault_sentinel_key(k) {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert_ne!(keys[0], "finance/2026/ledger.csv");
+        assert!(!keys[0].contains('.'));
+        keys[0].clone()
+    };
+
+    // Unkeyed `ls` and `get --raw-ciphertext` without `--path-mode` must fall back to raw wire keys cleanly,
+    // while explicit `--path-mode siv` without a vault key fails closed with `MissingVaultKey`.
+    let mut raw_args = test_global_args(&srv.url(), &state_dir);
+    raw_args.bucket = Some("default-siv-bkt".to_string());
+    raw_args.credentials_file = Some(creds_file.clone());
+    raw_args.passphrase_file = None;
+    raw_args.path_mode = None;
+    let unkeyed_resolved =
+        crate::auth::ResolvedCliConfig::resolve_with_state(&raw_args, Some(&state), false, false)
+            .expect("resolve unkeyed default");
+    assert_eq!(unkeyed_resolved.path_mode, ProfilePathMode::Cleartext);
+    assert!(!unkeyed_resolved.path_mode_explicit);
+    crate::vault_cmds::cmd_ls(&raw_args, Some("s3://default-siv-bkt/"), false)
+        .expect("unkeyed ls must succeed with default path_mode");
+
+    let mut explicit_unkeyed_siv_args = raw_args.clone();
+    explicit_unkeyed_siv_args.path_mode = Some(crate::cli::PathModeArg::Siv);
+    let err = crate::vault_cmds::cmd_ls(
+        &explicit_unkeyed_siv_args,
+        Some("s3://default-siv-bkt/"),
+        false,
+    )
+    .expect_err("explicit --path-mode siv without vault key must fail closed");
+    assert_eq!(
+        err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::MissingVaultKey
+    );
+
+    let raw_out = tmp.path().join("raw_cipher.s3n");
+    crate::vault_cmds::cmd_get(
+        &raw_args,
+        &format!("s3://default-siv-bkt/{wire_key}"),
+        &raw_out,
+        true,
+        false,
+        false,
+        &state,
+    )
+    .expect("unkeyed get --raw-ciphertext must succeed with default path_mode");
+    let raw_bytes = std::fs::read(&raw_out).expect("read raw ciphertext");
+    assert!(raw_bytes.starts_with(b"S3N\x03"));
+
+    // Explicit `--path-mode cleartext` remains opt-in for third-party bucket layouts.
+    let mut clear_args = args.clone();
+    clear_args.bucket = Some("explicit-clear-bkt".to_string());
+    clear_args.path_mode = Some(crate::cli::PathModeArg::Cleartext);
+    crate::vault_cmds::cmd_put(
+        &clear_args,
+        &src_file,
+        "s3://explicit-clear-bkt/finance/2026/ledger.csv",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+        },
+        &state,
+    )
+    .expect("put with explicit --path-mode cleartext");
+    let store = srv.store.lock().expect("lock store");
+    assert!(store.objects.contains_key(&(
+        "explicit-clear-bkt".to_string(),
+        "finance/2026/ledger.csv".to_string()
+    )));
 }

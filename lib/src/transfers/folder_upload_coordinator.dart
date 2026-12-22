@@ -68,12 +68,12 @@ String? findFirstOversizedSivKey(Iterable<String> keys) {
 }
 
 bool _resolveSessionEncryptedSivPaths(S3NomiSession session) {
-  if (session.isDisposed) return false;
+  if (session.isDisposed) return true;
   try {
     return session.getObjectPathEncryptionMode() ==
         ObjectPathEncryptionMode.encryptedSiv;
   } on NoSuchMethodError {
-    return false;
+    return true;
   }
 }
 

@@ -49,7 +49,7 @@ Future<void> _runWebUploadWorkerSlice({
   required bool Function() shouldStop,
   bool privacyProxyRead = false,
   bool allowEnterpriseTlsRoots = false,
-  bool encryptedSivPaths = false,
+  bool encryptedSivPaths = true,
 }) {
   return runUploadWorkerBatchSlice(
     sendMessage: sendMessage,
@@ -148,7 +148,7 @@ Future<bool> runDirectoryUploadIsolatePool({
   onMessage,
   bool privacyProxyRead = false,
   bool allowEnterpriseTlsRoots = false,
-  bool encryptedSivPaths = false,
+  bool encryptedSivPaths = true,
 }) {
   final controller = StreamController<Map<dynamic, dynamic>>();
   final groupId = nextTransferGroupId('web_upload_grp');

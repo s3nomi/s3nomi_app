@@ -212,6 +212,10 @@ void main() {
         mockServer.reset();
         session.dispose();
       });
+      // Exercise explicit opt-in Cleartext URI percent-encoding and normalization on the wire.
+      session.setObjectPathEncryptionMode(
+        mode: ObjectPathEncryptionMode.cleartext,
+      );
       expect(session.currentBucket(), equals('vault_shared'));
 
       expect(
@@ -513,12 +517,24 @@ void main() {
         ),
         isNotNull,
       );
+      final obj1Wire = alignSession.encodeWireObjectKey(
+        key: 'obj1.bin',
+        bucket: 'vault_1',
+      );
+      final obj2Wire = alignSession.encodeWireObjectKey(
+        key: 'obj2.bin',
+        bucket: 'vault_1',
+      );
       expect(
         await mockServer.getStoredObjectBytes('vault_1', 'obj1.bin'),
+        isNull,
+      );
+      expect(
+        await mockServer.getStoredObjectBytes('vault_1', obj1Wire),
         isNotNull,
       );
       expect(
-        await mockServer.getStoredObjectBytes('vault_1', 'obj2.bin'),
+        await mockServer.getStoredObjectBytes('vault_1', obj2Wire),
         isNotNull,
       );
       expect(
@@ -529,7 +545,7 @@ void main() {
       expect(await alignSession.deleteBucket(name: 'vault_1'), isTrue);
       expect(alignSession.currentBucket(), equals('b_test'));
       expect(
-        await mockServer.getStoredObjectBytes('vault_1', 'obj1.bin'),
+        await mockServer.getStoredObjectBytes('vault_1', obj1Wire),
         isNull,
       );
     });
@@ -542,11 +558,21 @@ void main() {
         secretKey: 'SECRET_OW',
         passphrase: 'OverwritePass!2026',
       );
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        mockServer.reset();
+        session.dispose();
+      });
+      await session.warmVaultKey();
+      final docWireKey = session.encodeWireObjectKey(
+        key: 'doc.bin',
+        bucket: 'overwrite-vault',
+      );
       mockServer.setManifestOverride(
         'overwrite-vault',
         jsonEncode([
           {
-            'key': 'doc.bin',
+            'key': docWireKey,
             'version_id': 'v1',
             'is_latest': false,
             'size': 56,
@@ -558,12 +584,6 @@ void main() {
           },
         ]),
       );
-
-      final session = S3NomiSession(config: cfg);
-      addTearDown(() {
-        mockServer.reset();
-        session.dispose();
-      });
 
       session.applyGatewaySnapshot(
         snapshot: GatewaySnapshot(
@@ -617,7 +637,7 @@ void main() {
         'overwrite-vault',
         jsonEncode([
           {
-            'key': 'doc.bin',
+            'key': docWireKey,
             'version_id': 'v2',
             'is_latest': true,
             'size': 68,
@@ -628,7 +648,7 @@ void main() {
             'created_at': '2026-11-11 00:01:00',
           },
           {
-            'key': 'doc.bin',
+            'key': docWireKey,
             'version_id': 'v1',
             'is_latest': false,
             'size': 56,
@@ -1025,7 +1045,10 @@ void main() {
       // Simulate Autonomi commit on bucket-alpha/pending.rs while manifest returns 501 (forcing HEAD fallback)
       mockServer.updateObjectMetadata(
         bucket: 'bucket-alpha',
-        key: 'pending.rs',
+        key: session.encodeWireObjectKey(
+          key: 'pending.rs',
+          bucket: 'bucket-alpha',
+        ),
         dataMap: 'autonomi://confirmed-alpha-datamap',
         batchOffset: 32,
         fileLength: 96,
@@ -1169,10 +1192,20 @@ void main() {
       mockServer.setPersistentBuckets(const ['cursor-manifest-vault']);
       mockServer.setManifestPageSize(2);
 
+      final session = S3NomiSession(config: cfg);
+      addTearDown(() {
+        mockServer.reset();
+        session.dispose();
+      });
+      await session.warmVaultKey();
+
       for (int i = 0; i < 5; i++) {
         mockServer.seedRawObject(
           bucket: 'cursor-manifest-vault',
-          key: 'item_$i.bin',
+          key: session.encodeWireObjectKey(
+            key: 'item_$i.bin',
+            bucket: 'cursor-manifest-vault',
+          ),
           size: 1024 + i,
           dataMap: 'autonomi://{"chunks":["c$i"]}',
           batchOffset: i == 0 ? 0 : i * 128,
@@ -1181,12 +1214,6 @@ void main() {
         );
       }
       mockServer.clearRecordedRequests();
-
-      final session = S3NomiSession(config: cfg);
-      addTearDown(() {
-        mockServer.reset();
-        session.dispose();
-      });
 
       for (int i = 0; i < 5; i++) {
         session.addObject(

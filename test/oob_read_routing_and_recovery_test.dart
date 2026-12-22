@@ -486,8 +486,8 @@ void main() {
           await tester.pumpUntilWidgetFound(find.byType(SnackBar));
           await tester.pumpAndSettleAsync();
           ScaffoldMessenger.of(tester.element(find.byType(SettingsView)))
-              .clearSnackBars();
-          await tester.pump();
+              .removeCurrentSnackBar();
+          await tester.pumpAndSettleAsync();
 
           await tester.ensureVisible(
             find.byKey(AppKeys.btnExportNdjsonRecoveryManifest),
@@ -496,6 +496,10 @@ void main() {
           await tester.pumpUntilWidgetFound(find.byType(SnackBar));
           await tester.pumpAndSettleAsync();
 
+          final wireDocKey = session.encodeWireObjectKey(
+            key: 'vault/doc.txt',
+            bucket: 'settings-vault',
+          );
           expect(exportedPaths.length, equals(2));
           expect(exportedPaths[1], endsWith('settings-vault.manifest.ndjson'));
           expect(File(exportedPaths[0]).existsSync(), isTrue);
@@ -504,10 +508,9 @@ void main() {
             equals(<int>[0x53, 0x33, 0x4E, 0x03]),
           );
           expect(File(exportedPaths[1]).existsSync(), isTrue);
-          expect(
-            File(exportedPaths[1]).readAsStringSync(),
-            contains('"key":"vault/doc.txt"'),
-          );
+          final ndjsonText = File(exportedPaths[1]).readAsStringSync();
+          expect(ndjsonText, contains('"key":"$wireDocKey"'));
+          expect(ndjsonText, isNot(contains('"key":"vault/doc.txt"')));
 
           // Re-exporting to an existing target path must prompt overwrite confirmation (never clobber silently!).
           final existingTarget = exportedPaths[1];
@@ -539,12 +542,11 @@ void main() {
           await tester.pumpUntilWidgetFound(find.byType(SnackBar));
           await tester.pumpAndSettleAsync();
           ScaffoldMessenger.of(tester.element(find.byType(SettingsView)))
-              .clearSnackBars();
-          await tester.pump();
-          expect(
-            File(existingTarget).readAsStringSync(),
-            contains('"key":"vault/doc.txt"'),
-          );
+              .removeCurrentSnackBar();
+          await tester.pumpAndSettleAsync();
+          final overwrittenNdjson = File(existingTarget).readAsStringSync();
+          expect(overwrittenNdjson, contains('"key":"$wireDocKey"'));
+          expect(overwrittenNdjson, isNot(contains('"key":"vault/doc.txt"')));
 
           await tester.ensureVisible(
             find.byKey(AppKeys.inputCustomOobBootstrapSeeds),
