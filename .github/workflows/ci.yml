@@ -12,6 +12,12 @@ on:
       - main
       - master
   workflow_dispatch:
+    inputs:
+      clobber_release:
+        description: "Overwrite existing GitHub Release assets for current version"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -279,7 +285,7 @@ jobs:
         if: matrix.target == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev squashfs-tools libzstd-dev zlib1g-dev
 
       - name: Set up Java 21 for Android Gradle build
         if: matrix.target == 'apk'
@@ -386,7 +392,20 @@ jobs:
         if: matrix.target == 'linux' || matrix.target == 'macos' || matrix.target == 'windows'
         shell: bash
         run: |
-          cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli
+          if [[ "${{ matrix.target }}" == "macos" ]]; then
+            MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli --target x86_64-apple-darwin
+            MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli --target aarch64-apple-darwin
+            mkdir -p ./rust/target/release
+            lipo -create -output ./rust/target/release/s3nomi-cli \
+              ./rust/target/x86_64-apple-darwin/release/s3nomi-cli \
+              ./rust/target/aarch64-apple-darwin/release/s3nomi-cli
+            ARCHS="$(lipo -archs ./rust/target/release/s3nomi-cli)"
+            echo "macOS universal s3nomi-cli archs: ${ARCHS}"
+            printf '%s\n' "${ARCHS}" | grep -qw "x86_64"
+            printf '%s\n' "${ARCHS}" | grep -qw "arm64"
+          else
+            cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli
+          fi
           CLI_BIN="./rust/target/release/s3nomi-cli"
           if [[ "${{ matrix.target }}" == "windows" ]]; then
             CLI_BIN="./rust/target/release/s3nomi-cli.exe"
@@ -534,3 +553,226 @@ jobs:
         if: matrix.target == 'web'
         shell: bash
         run: node test/web/browser_e2e_harness.mjs --root=build/web
+
+      - name: Package distributable release artifacts (${{ matrix.target }})
+        if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos' || matrix.target == 'apk'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+            PY="python"
+          else
+            PY="python3"
+          fi
+          VER="$("${PY}" -c 'import pathlib,re,sys; txt=pathlib.Path("rust/Cargo.toml").read_text("utf-8"); m=re.search(r"(?ms)^\[package\]\s+.*?^version\s*=\s*\"([^\"]+)\"", txt); sys.exit(1) if not m else print(m.group(1))')"
+          test -n "${VER}"
+          rm -rf dist/release
+          mkdir -p dist/release
+          STAGE_TMP="$(mktemp -d)"
+          trap 'rm -rf "${STAGE_TMP}"' EXIT
+
+          case "${{ matrix.target }}" in
+            linux)
+              APPIMAGE="dist/release/s3nomi-app-${VER}-linux-x86_64.AppImage"
+              "${PY}" ./tool/package_linux_appimage.py \
+                --bundle-dir build/linux/x64/release/bundle \
+                --output "${APPIMAGE}"
+              OFFSET="$("./${APPIMAGE}" --appimage-offset)"
+              LISTING="$(unsquashfs -o "${OFFSET}" -l "${APPIMAGE}")"
+              for req in AppRun com.s3nomi.app.desktop com.s3nomi.app.png com.s3nomi.app.svg usr/bundle/s3nomi_app; do
+                printf '%s\n' "${LISTING}" | grep -Fq "${req}" || {
+                  echo "Missing ${req} inside ${APPIMAGE}" >&2
+                  exit 1
+                }
+              done
+              env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND "./${APPIMAGE}" --s3nomi-self-test
+              if env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND S3NOMI_REQUIRE_SIGNED_LIBS=1 "./${APPIMAGE}" --s3nomi-self-test; then
+                echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 on ${APPIMAGE}" >&2
+                exit 1
+              fi
+              mkdir -p "${STAGE_TMP}/cli/bin"
+              cp -f ./rust/target/release/s3nomi-cli "${STAGE_TMP}/cli/bin/s3nomi-cli"
+              chmod 0755 "${STAGE_TMP}/cli/bin/s3nomi-cli"
+              tar -C "${STAGE_TMP}/cli" -czf "dist/release/s3nomi-cli-${VER}-linux-x86_64.tar.gz" bin/s3nomi-cli
+              ;;
+            windows)
+              PORTABLE_EXE="dist/release/s3nomi-app-${VER}-windows-x86_64.exe"
+              ./build/windows/x64/runner/Release/s3nomi_pack_portable_exe.exe \
+                ./build/windows/x64/runner/Release \
+                ./build/windows/x64/runner/Release/s3nomi_portable_stub.exe \
+                "${PORTABLE_EXE}"
+              OUT="$("./${PORTABLE_EXE}" --s3nomi-self-test)"
+              echo "${OUT}"
+              printf '%s\n' "${OUT}" | grep -Fq "mitigations=ok"
+              printf '%s\n' "${OUT}" | grep -Fq "image_load_policy=strict"
+              if S3NOMI_REQUIRE_SIGNED_LIBS=1 "./${PORTABLE_EXE}" --s3nomi-self-test; then
+                echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 on ${PORTABLE_EXE}" >&2
+                exit 1
+              fi
+              "${PY}" - "${VER}" <<'PY'
+          import sys, zipfile
+          ver = sys.argv[1]
+          out_zip = f"dist/release/s3nomi-cli-{ver}-windows-x86_64.zip"
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.write("rust/target/release/s3nomi-cli.exe", arcname="bin/s3nomi-cli.exe")
+          PY
+              ;;
+            macos)
+              APP_ARCHS="$(lipo -archs build/macos/Build/Products/Release/s3nomi_app.app/Contents/MacOS/s3nomi_app)"
+              echo "macOS universal s3nomi_app archs: ${APP_ARCHS}"
+              printf '%s\n' "${APP_ARCHS}" | grep -qw "x86_64"
+              printf '%s\n' "${APP_ARCHS}" | grep -qw "arm64"
+              DMG_STAGE="${STAGE_TMP}/dmg"
+              mkdir -p "${DMG_STAGE}"
+              ditto build/macos/Build/Products/Release/s3nomi_app.app "${DMG_STAGE}/S3nomi.app"
+              ln -s /Applications "${DMG_STAGE}/Applications"
+              hdiutil create -volname "S3nomi" -srcfolder "${DMG_STAGE}" -ov -format UDZO \
+                "dist/release/s3nomi-app-${VER}-macos-universal.dmg"
+              mkdir -p "${STAGE_TMP}/cli/bin"
+              cp -f ./rust/target/release/s3nomi-cli "${STAGE_TMP}/cli/bin/s3nomi-cli"
+              chmod 0755 "${STAGE_TMP}/cli/bin/s3nomi-cli"
+              tar -C "${STAGE_TMP}/cli" -czf "dist/release/s3nomi-cli-${VER}-macos-universal.tar.gz" bin/s3nomi-cli
+              ;;
+            apk)
+              cp -f build/app/outputs/flutter-apk/app-release.apk \
+                "dist/release/s3nomi-app-${VER}-android-universal.apk"
+              ;;
+          esac
+
+          echo "Packaged release artifact SHA-256 digests (${{ matrix.target }}):"
+          for f in dist/release/*; do
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${f}"
+            else
+              shasum -a 256 "${f}"
+            fi
+          done
+
+      - name: Upload packaged release artifact (${{ matrix.target }})
+        if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos' || matrix.target == 'apk'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dist-${{ matrix.target }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-github-release:
+    name: Publish GitHub Release
+    needs: [release-smoke-builds]
+    if: >-
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/main' ||
+        startsWith(github.ref, 'refs/tags/v'))) ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download packaged release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-dist-*
+          path: dist/release
+          merge-multiple: true
+
+      - name: Verify version parity, generate SHA256SUMS, and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOBBER_RELEASE: ${{ inputs.clobber_release || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(python3 -c 'import pathlib,re,sys; txt=pathlib.Path("rust/Cargo.toml").read_text("utf-8"); m=re.search(r"(?ms)^\[package\]\s+.*?^version\s*=\s*\"([^\"]+)\"", txt); sys.exit(1) if not m else print(m.group(1))')"
+          PUBSPEC_VER="$(python3 -c 'import re; text=open("pubspec.yaml",encoding="utf-8").read(); m=re.search(r"^version:\s*([^+\s]+)(?:\+\d+)?\s*$",text,re.M); assert m, "Missing pubspec version"; print(m.group(1))')"
+          if [[ "${VER}" != "${PUBSPEC_VER}" ]]; then
+            echo "Version mismatch: rust/Cargo.toml=${VER} != pubspec.yaml=${PUBSPEC_VER}" >&2
+            exit 1
+          fi
+          TAG="v${VER}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* && "${GITHUB_REF_NAME}" != "${TAG}" ]]; then
+            echo "Tag mismatch: GITHUB_REF_NAME=${GITHUB_REF_NAME} != expected ${TAG}" >&2
+            exit 1
+          fi
+
+          EXPECTED_FILES=(
+            "s3nomi-app-${VER}-linux-x86_64.AppImage"
+            "s3nomi-app-${VER}-windows-x86_64.exe"
+            "s3nomi-app-${VER}-macos-universal.dmg"
+            "s3nomi-app-${VER}-android-universal.apk"
+            "s3nomi-cli-${VER}-linux-x86_64.tar.gz"
+            "s3nomi-cli-${VER}-macos-universal.tar.gz"
+            "s3nomi-cli-${VER}-windows-x86_64.zip"
+          )
+
+          cd dist/release
+          for f in "${EXPECTED_FILES[@]}"; do
+            test -f "${f}" || { echo "Missing expected release asset: ${f}" >&2; exit 1; }
+          done
+
+          LC_ALL=C sha256sum "${EXPECTED_FILES[@]}" | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+          SHA_LINUX="$(sha256sum "s3nomi-app-${VER}-linux-x86_64.AppImage" | awk '{print $1}')"
+          SHA_WINDOWS="$(sha256sum "s3nomi-app-${VER}-windows-x86_64.exe" | awk '{print $1}')"
+          SHA_MACOS="$(sha256sum "s3nomi-app-${VER}-macos-universal.dmg" | awk '{print $1}')"
+          SHA_ANDROID="$(sha256sum "s3nomi-app-${VER}-android-universal.apk" | awk '{print $1}')"
+          SHA_CLI="$(sha256sum "s3nomi-cli-${VER}-linux-x86_64.tar.gz" | awk '{print $1}')"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          cat > release-notes.md <<EOF
+          ## S3nomi ${TAG}
+
+          Self-contained zero-knowledge client binaries for all desktop and Android platforms, plus \`s3nomi-cli\`.
+
+          ### Downloads
+          - Linux (Type-2 AppImage): ${BASE_URL}/s3nomi-app-${VER}-linux-x86_64.AppImage
+          - Windows (Single-File Portable EXE): ${BASE_URL}/s3nomi-app-${VER}-windows-x86_64.exe
+          - macOS (Universal DMG): ${BASE_URL}/s3nomi-app-${VER}-macos-universal.dmg
+          - Android (Universal APK): ${BASE_URL}/s3nomi-app-${VER}-android-universal.apk
+          - CLI (Linux x86_64): ${BASE_URL}/s3nomi-cli-${VER}-linux-x86_64.tar.gz
+          - CLI (macOS Universal): ${BASE_URL}/s3nomi-cli-${VER}-macos-universal.tar.gz
+          - CLI (Windows x86_64): ${BASE_URL}/s3nomi-cli-${VER}-windows-x86_64.zip
+
+          ### \`s3nomi_site\` Release Configuration
+          \`\`\`bash
+          S3NOMI_APP_VERSION="${VER}"
+          S3NOMI_RELEASES_BASE_URL="${BASE_URL}"
+          S3NOMI_SHA256_LINUX="${SHA_LINUX}"
+          S3NOMI_SHA256_MACOS="${SHA_MACOS}"
+          S3NOMI_SHA256_WINDOWS="${SHA_WINDOWS}"
+          S3NOMI_SHA256_ANDROID="${SHA_ANDROID}"
+          S3NOMI_SHA256_CLI="${SHA_CLI}"
+          \`\`\`
+
+          ### SHA-256 Checksums
+          \`\`\`
+          $(cat SHA256SUMS)
+          \`\`\`
+          EOF
+
+          cat release-notes.md
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat release-notes.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            if [[ "${CLOBBER_RELEASE}" == "true" ]]; then
+              gh release upload "${TAG}" --clobber "${EXPECTED_FILES[@]}" SHA256SUMS
+              gh release edit "${TAG}" --notes-file release-notes.md
+              echo "Updated assets and release notes on existing GitHub Release ${TAG}."
+            else
+              echo "GitHub Release ${TAG} already exists; bump version in rust/Cargo.toml + pubspec.yaml (or trigger workflow_dispatch with clobber_release=true) to publish a new release."
+            fi
+          else
+            gh release create "${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "S3nomi ${TAG}" \
+              --notes-file release-notes.md \
+              "${EXPECTED_FILES[@]}" SHA256SUMS
+            echo "Created GitHub Release ${TAG} with all packaged binaries and SHA256SUMS."
+          fi

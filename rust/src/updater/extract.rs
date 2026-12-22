@@ -50,11 +50,12 @@ const MAX_TAR_STREAM_OVERHEAD_BYTES: u64 = 4 * 1024 * 1024;
 
 const IO_COPY_CHUNK_BYTES: usize = 64 * 1024;
 
-/// Supported pure-Rust update archive formats.
+/// Supported pure-Rust update archive and standalone binary formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateArchiveFormat {
     TarGz,
     Zip,
+    StandaloneBinary,
 }
 
 /// Verified staged update bundle ready for explicit user-confirmed installation.
@@ -141,7 +142,12 @@ impl<R: Read> Read for BoundedTarStreamReader<R> {
     }
 }
 
-/// Infers archive format strictly from a manifest target filename (`.tar.gz`, `.tgz`, or `.zip`).
+/// Infers update package format strictly from a manifest target filename
+/// (`.tar.gz`, `.tgz`, `.zip`, `.appimage`, or `.exe`).
+///
+/// Note: `.dmg` (macOS disk image) and `.apk` (Android package) are intentionally
+/// excluded here because they are OS-mounted / package-installer artifacts signed
+/// by `s3nomi-cli` for download manifests rather than in-place desktop self-extraction targets.
 pub fn infer_archive_format_from_filename(
     filename: &str,
 ) -> Result<UpdateArchiveFormat, S3nomiError> {
@@ -150,6 +156,8 @@ pub fn infer_archive_format_from_filename(
         Ok(UpdateArchiveFormat::TarGz)
     } else if lower.ends_with(".zip") {
         Ok(UpdateArchiveFormat::Zip)
+    } else if lower.ends_with(".appimage") || lower.ends_with(".exe") {
+        Ok(UpdateArchiveFormat::StandaloneBinary)
     } else {
         Err(S3nomiError::update_archive_tampered(format!(
             "Unsupported update archive extension in target filename '{filename}'"
@@ -1222,9 +1230,168 @@ fn extract_zip_from_verified_fd(
     Ok(())
 }
 
-/// Stages an update archive from `reader` into an app-private `0700` directory under `staging_root`
-/// via `AtomicPartFile` (`O_NOFOLLOW`, `0600`), verifies `size + SHA-256 + BLAKE3` on the `fsync`ed
-/// FD without re-opening by path, extracts strictly in pure Rust, re-verifies any declared
+fn stage_standalone_binary_from_verified_fd(
+    mut verified_fd: std::fs::File,
+    extract_dir: &Path,
+    target: &ReleaseTargetEntry,
+    allowed_rel_paths: Option<&[&str]>,
+) -> Result<ExtractedFilesSummary, S3nomiError> {
+    let norm = normalize_archive_relative_path(&target.filename, false)?.ok_or_else(|| {
+        S3nomiError::update_archive_tampered("Standalone binary filename cannot be '.'")
+    })?;
+    if norm.components().count() != 1 {
+        return Err(S3nomiError::update_archive_tampered(format!(
+            "Standalone binary filename '{}' must be a single path component",
+            target.filename
+        )));
+    }
+    let canonical_name = rel_path_to_canonical_slash(&norm);
+
+    if let Some(raw_list) = allowed_rel_paths {
+        let mut permitted = false;
+        for item in raw_list {
+            let allow_norm = normalize_archive_relative_path(item, false)?.ok_or_else(|| {
+                S3nomiError::update_archive_tampered("Allowlist entry cannot be '.'")
+            })?;
+            if rel_path_to_canonical_slash(&allow_norm) == canonical_name {
+                permitted = true;
+                break;
+            }
+        }
+        if !permitted {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Standalone binary '{canonical_name}' is not permitted by allowlist"
+            )));
+        }
+    }
+
+    if let Some(ref inner_rel) = target.inner_binary_rel_path {
+        let norm_inner = normalize_archive_relative_path(inner_rel, false)?.ok_or_else(|| {
+            S3nomiError::update_archive_tampered("Manifest inner_binary_rel_path cannot be '.'")
+        })?;
+        if rel_path_to_canonical_slash(&norm_inner) != canonical_name {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Manifest inner_binary_rel_path '{inner_rel}' does not match standalone binary '{canonical_name}'"
+            )));
+        }
+    }
+
+    let expected_b3 = decode_fixed_lower_hex::<32>(&target.blake3, "target.blake3")
+        .map_err(|e| S3nomiError::update_archive_tampered(e.message))?;
+    if let Some(ref inner_b3_hex) = target.inner_binary_blake3 {
+        let inner_b3 = decode_fixed_lower_hex::<32>(inner_b3_hex, "inner_binary_blake3")
+            .map_err(|e| S3nomiError::update_archive_tampered(e.message))?;
+        if verify_slices_are_equal(&inner_b3, &expected_b3).is_err() {
+            return Err(S3nomiError::update_archive_tampered(
+                "Manifest inner_binary_blake3 does not match standalone binary target.blake3",
+            ));
+        }
+    }
+
+    let dest_path = extract_dir.join(&norm);
+    let mut part = AtomicPartFile::create_sibling(extract_dir, &dest_path)?;
+
+    verified_fd.seek(SeekFrom::Start(0)).map_err(|e| {
+        S3nomiError::update_archive_tampered(format!("Failed rewinding verified binary FD: {e}"))
+    })?;
+    let mut buf = [0u8; IO_COPY_CHUNK_BYTES];
+    let mut copied = 0u64;
+    let mut limited = (&mut verified_fd).take(target.size.saturating_add(1));
+    loop {
+        let n = limited.read(&mut buf).map_err(|e| {
+            S3nomiError::update_archive_tampered(format!(
+                "Failed reading verified standalone binary FD: {e}"
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        copied = copied.saturating_add(n as u64);
+        if copied > target.size {
+            return Err(S3nomiError::update_archive_tampered(
+                "Standalone binary exceeded declared manifest size",
+            ));
+        }
+        part.file_mut()?.write_all(&buf[..n]).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed writing staged standalone binary '{canonical_name}': {e}"
+            ))
+        })?;
+    }
+    if copied != target.size {
+        return Err(S3nomiError::update_archive_tampered(format!(
+            "Standalone binary size {copied} differs from manifest size {}",
+            target.size
+        )));
+    }
+
+    let mut staged_read =
+        sync_and_open_verified_read_same_inode(&mut part, MAX_UPDATE_EXTRACTED_BYTES)?;
+    staged_read.seek(SeekFrom::Start(0)).map_err(|e| {
+        S3nomiError::update_archive_tampered(format!(
+            "Failed seeking staged standalone binary FD: {e}"
+        ))
+    })?;
+    let mut b3_hasher = blake3::Hasher::new();
+    let mut re_read = 0u64;
+    let mut verify_limited = (&mut staged_read).take(target.size.saturating_add(1));
+    loop {
+        let n = verify_limited.read(&mut buf).map_err(|e| {
+            S3nomiError::update_archive_tampered(format!(
+                "Failed re-reading staged standalone binary FD: {e}"
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        re_read = re_read.saturating_add(n as u64);
+        b3_hasher.update(&buf[..n]);
+    }
+    if re_read != target.size {
+        return Err(S3nomiError::update_archive_tampered(
+            "Staged standalone binary size changed before commit",
+        ));
+    }
+    let actual_b3 = b3_hasher.finalize();
+    if verify_slices_are_equal(actual_b3.as_bytes(), &expected_b3).is_err() {
+        return Err(S3nomiError::update_archive_tampered(format!(
+            "Staged standalone binary '{canonical_name}' BLAKE3 mismatch against signed manifest"
+        )));
+    }
+    drop(staged_read);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        part.file_mut()?
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed setting 0755 executable mode on '{canonical_name}': {e}"
+                ))
+            })?;
+    }
+
+    part.commit_to_target(&dest_path, &dest_path, false)?;
+    #[cfg(windows)]
+    let _ = win32_security::apply_win32_owner_only_dacl_to_path(
+        &dest_path,
+        false,
+        true,
+        &dest_path.display().to_string(),
+    )?;
+
+    Ok(ExtractedFilesSummary {
+        extracted_files: vec![dest_path.clone()],
+        inner_binary_path: Some(dest_path),
+        inner_binary_blake3_hex: Some(target.blake3.clone()),
+    })
+}
+
+/// Stages an update archive or standalone binary from `reader` into an app-private `0700` directory
+/// under `staging_root` via `AtomicPartFile` (`O_NOFOLLOW`, `0600`), verifies `size + SHA-256 + BLAKE3`
+/// on the `fsync`ed FD without re-opening by path, extracts strictly in pure Rust (or verifies and
+/// commits `.AppImage` / `.exe` standalone binaries directly), re-verifies any declared
 /// `inner_binary_rel_path` FD BLAKE3 before atomic commit, and returns [`StagedUpdateBundle`].
 pub fn stage_and_extract_verified_update_from_reader<R: Read>(
     reader: R,
@@ -1255,6 +1422,17 @@ pub fn stage_and_extract_verified_update_from_reader<R: Read>(
         )));
     }
     let format = infer_archive_format_from_filename(&target.filename)?;
+    if format == UpdateArchiveFormat::StandaloneBinary {
+        let norm = normalize_archive_relative_path(&target.filename, false)?.ok_or_else(|| {
+            S3nomiError::update_archive_tampered("Standalone binary filename cannot be '.'")
+        })?;
+        if norm.components().count() != 1 {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Standalone binary filename '{}' must be a single path component",
+                target.filename
+            )));
+        }
+    }
 
     let clean_root = prepare_private_staging_dir(staging_root)?;
     let mut rand_bytes = [0u8; 8];
@@ -1312,15 +1490,26 @@ pub fn stage_and_extract_verified_update_from_reader<R: Read>(
     let extract_dir = verified_bundle_dir.join("extracted");
     let verified_extract_dir = prepare_private_staging_dir(&extract_dir)?;
 
-    let mut tracker =
-        ExtractionTracker::new(verified_extract_dir.clone(), target, allowed_rel_paths)?;
-    match format {
-        UpdateArchiveFormat::TarGz => extract_tar_gz_from_verified_fd(verified_fd, &mut tracker)?,
-        UpdateArchiveFormat::Zip => {
-            extract_zip_from_verified_fd(verified_fd, target.size, &mut tracker)?;
+    let summary = match format {
+        UpdateArchiveFormat::TarGz => {
+            let mut tracker =
+                ExtractionTracker::new(verified_extract_dir.clone(), target, allowed_rel_paths)?;
+            extract_tar_gz_from_verified_fd(verified_fd, &mut tracker)?;
+            tracker.finish()?
         }
-    }
-    let summary = tracker.finish()?;
+        UpdateArchiveFormat::Zip => {
+            let mut tracker =
+                ExtractionTracker::new(verified_extract_dir.clone(), target, allowed_rel_paths)?;
+            extract_zip_from_verified_fd(verified_fd, target.size, &mut tracker)?;
+            tracker.finish()?
+        }
+        UpdateArchiveFormat::StandaloneBinary => stage_standalone_binary_from_verified_fd(
+            verified_fd,
+            &verified_extract_dir,
+            target,
+            allowed_rel_paths,
+        )?,
+    };
 
     archive_part.commit_to_target(&archive_dest_path, &archive_dest_path, false)?;
     bundle_guard.disarm();

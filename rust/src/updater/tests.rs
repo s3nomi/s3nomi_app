@@ -867,3 +867,349 @@ fn test_stage_and_extract_valid_tar_gz_and_zip_and_reject_tampered_payloads() {
 
     let _ = std::fs::remove_dir_all(&staging_root);
 }
+
+#[test]
+fn stages_and_verifies_standalone_appimage_and_exe_binaries_with_rename_aside_swap() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let staging_root = unique_test_staging_dir("standalone_bin");
+
+    // 1. Standalone Linux .AppImage staging + executable mode + rename-aside swap.
+    let appimage_v2 = b"\x7fELF\x02\x01\x01\x00AI\x02\x00mock-appimage-v2-payload".to_vec();
+    let appimage_entry = digest_target_entry(
+        "s3nomi-app-1.0.1-linux-x86_64.AppImage",
+        &appimage_v2,
+        None,
+        None,
+    );
+    let (_, raw_appimage_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            10,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_LINUX_X86_64,
+            appimage_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign appimage manifest");
+    let verified_appimage = verify_release_manifest_bytes_with_root(
+        &raw_appimage_manifest,
+        &root,
+        0,
+        1_750_000_100,
+        true,
+    )
+    .expect("verify appimage manifest");
+
+    let staged_appimage = stage_and_extract_verified_update_bytes(
+        &appimage_v2,
+        &verified_appimage,
+        TARGET_LINUX_X86_64,
+        &staging_root,
+        Some(&["s3nomi-app-1.0.1-linux-x86_64.AppImage"]),
+    )
+    .expect("standalone AppImage staging must succeed");
+    let staged_path = staged_appimage
+        .inner_binary_path
+        .as_ref()
+        .expect("standalone inner_binary_path");
+    assert_eq!(staged_appimage.extracted_files.len(), 1);
+    assert_eq!(
+        staged_appimage.inner_binary_blake3_hex.as_deref(),
+        Some(hex::encode(blake3::hash(&appimage_v2).as_bytes()).as_str())
+    );
+    assert_eq!(
+        std::fs::read(staged_path).expect("read staged appimage"),
+        appimage_v2
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = std::fs::symlink_metadata(staged_path)
+            .expect("stat staged appimage")
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+    }
+
+    let install_dir = staging_root.join("install");
+    std::fs::create_dir_all(&install_dir).expect("mkdir install");
+    let live_appimage = install_dir.join("S3nomi.AppImage");
+    std::fs::write(&live_appimage, b"old-appimage-v1").expect("write v1");
+    let aside = install_verified_binary_with_rename_aside(staged_path, &live_appimage)
+        .expect("rename-aside swap succeeds")
+        .expect("old appimage moved aside");
+    assert_eq!(std::fs::read(&live_appimage).expect("read v2"), appimage_v2);
+    assert_eq!(
+        std::fs::read(&aside).expect("read aside"),
+        b"old-appimage-v1"
+    );
+
+    // 2. Standalone Windows portable .exe staging + matching inner_binary_blake3.
+    let exe_bytes = b"MZ\x90\x00mock-windows-portable-exe-v2".to_vec();
+    let exe_entry = digest_target_entry(
+        "s3nomi-app-1.0.1-windows-x86_64.exe",
+        &exe_bytes,
+        Some("s3nomi-app-1.0.1-windows-x86_64.exe"),
+        Some(&exe_bytes),
+    );
+    let (_, raw_exe_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            11,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_WINDOWS_X86_64,
+            exe_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign exe manifest");
+    let verified_exe =
+        verify_release_manifest_bytes_with_root(&raw_exe_manifest, &root, 0, 1_750_000_100, true)
+            .expect("verify exe manifest");
+    let staged_exe = stage_and_extract_verified_update_bytes(
+        &exe_bytes,
+        &verified_exe,
+        TARGET_WINDOWS_X86_64,
+        &staging_root,
+        None,
+    )
+    .expect("standalone .exe staging must succeed");
+    assert_eq!(
+        std::fs::read(staged_exe.inner_binary_path.as_ref().expect("exe path")).expect("read exe"),
+        exe_bytes
+    );
+
+    let _ = std::fs::remove_dir_all(&staging_root);
+}
+
+#[test]
+fn rejects_tampered_standalone_binary_and_mismatched_inner_digest() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let staging_root = unique_test_staging_dir("standalone_tamper");
+
+    let exe_bytes = b"MZ\x90\x00authentic-portable-exe".to_vec();
+    let entry = digest_target_entry(
+        "s3nomi-app-1.0.2-windows-x86_64.exe",
+        &exe_bytes,
+        None,
+        None,
+    );
+    let (_, raw_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            12,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_WINDOWS_X86_64,
+            entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign manifest");
+    let verified =
+        verify_release_manifest_bytes_with_root(&raw_manifest, &root, 0, 1_750_000_100, true)
+            .expect("verify manifest");
+
+    let mut tampered = exe_bytes.clone();
+    tampered[0] ^= 0xFF;
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &tampered,
+            &verified,
+            TARGET_WINDOWS_X86_64,
+            &staging_root,
+            None,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Reject standalone binary when manifest supplies conflicting inner_binary_blake3.
+    let bad_inner = digest_target_entry(
+        "s3nomi-app-1.0.2-linux-x86_64.AppImage",
+        &exe_bytes,
+        Some("s3nomi-app-1.0.2-linux-x86_64.AppImage"),
+        Some(b"different-digest-bytes"),
+    );
+    let (_, raw_bad_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            13,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_LINUX_X86_64,
+            bad_inner,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign bad inner manifest");
+    let verified_bad =
+        verify_release_manifest_bytes_with_root(&raw_bad_manifest, &root, 0, 1_750_000_100, true)
+            .expect("verify bad inner manifest");
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &exe_bytes,
+            &verified_bad,
+            TARGET_LINUX_X86_64,
+            &staging_root,
+            None,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Allowlist rejects unexpected standalone binary filename.
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &exe_bytes,
+            &verified,
+            TARGET_WINDOWS_X86_64,
+            &staging_root,
+            Some(&["other-name.exe"]),
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    let _ = std::fs::remove_dir_all(&staging_root);
+}
+
+#[test]
+fn rejects_standalone_binary_with_traversal_or_mismatched_inner_rel_path() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let staging_root = unique_test_staging_dir("standalone_paths");
+    let bin_bytes = b"\x7fELF\x02\x01\x01\x00AI\x02\x00mock-bin".to_vec();
+
+    // 1. Multi-component / path-traversal target.filename is rejected at both
+    // manifest signing and extractor staging (defense-in-depth).
+    for bad_name in [
+        "sub/s3nomi-app-1.0.3-linux-x86_64.AppImage",
+        "../s3nomi-app-1.0.3-windows-x86_64.exe",
+    ] {
+        let bad_entry = digest_target_entry(bad_name, &bin_bytes, None, None);
+        assert_eq!(
+            sign_release_manifest_v1(
+                build_sample_unsigned_manifest(
+                    14,
+                    1,
+                    1_750_000_000,
+                    1_750_000_000 + 30 * 86_400,
+                    TARGET_LINUX_X86_64,
+                    bad_entry,
+                ),
+                &ed_seed,
+                &ml_sk,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateSignatureInvalid,
+            "expected manifest signing rejection for bad standalone filename {bad_name}"
+        );
+
+        let valid_entry = digest_target_entry(
+            "s3nomi-app-1.0.3-linux-x86_64.AppImage",
+            &bin_bytes,
+            None,
+            None,
+        );
+        let (_, raw_manifest, _) = sign_release_manifest_v1(
+            build_sample_unsigned_manifest(
+                14,
+                1,
+                1_750_000_000,
+                1_750_000_000 + 30 * 86_400,
+                TARGET_LINUX_X86_64,
+                valid_entry,
+            ),
+            &ed_seed,
+            &ml_sk,
+        )
+        .expect("sign valid manifest");
+        let mut mutated =
+            verify_release_manifest_bytes_with_root(&raw_manifest, &root, 0, 1_750_000_100, true)
+                .expect("verify valid manifest");
+        mutated
+            .manifest
+            .targets
+            .get_mut(TARGET_LINUX_X86_64)
+            .expect("target entry")
+            .filename = bad_name.to_string();
+        assert_eq!(
+            stage_and_extract_verified_update_bytes(
+                &bin_bytes,
+                &mutated,
+                TARGET_LINUX_X86_64,
+                &staging_root,
+                None,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered,
+            "expected extractor rejection for bad standalone filename {bad_name}"
+        );
+    }
+
+    // 2. Mismatched inner_binary_rel_path on standalone binary is rejected.
+    let mismatch_entry = digest_target_entry(
+        "s3nomi-app-1.0.3-linux-x86_64.AppImage",
+        &bin_bytes,
+        Some("different-name.AppImage"),
+        Some(&bin_bytes),
+    );
+    let (_, raw_mismatch, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            15,
+            1,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_LINUX_X86_64,
+            mismatch_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign mismatch manifest");
+    let verified_mismatch =
+        verify_release_manifest_bytes_with_root(&raw_mismatch, &root, 0, 1_750_000_100, true)
+            .expect("verify mismatch manifest");
+    assert_eq!(
+        stage_and_extract_verified_update_bytes(
+            &bin_bytes,
+            &verified_mismatch,
+            TARGET_LINUX_X86_64,
+            &staging_root,
+            None,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    let _ = std::fs::remove_dir_all(&staging_root);
+}
+
+#[test]
+fn rejects_dmg_and_apk_installer_artifacts_from_desktop_self_extraction() {
+    for filename in [
+        "s3nomi-app-1.0.0-macos-universal.dmg",
+        "s3nomi-app-1.0.0-android-universal.apk",
+    ] {
+        assert_eq!(
+            infer_archive_format_from_filename(filename)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::UpdateArchiveTampered,
+            "expected desktop extractor format rejection for {filename}"
+        );
+    }
+}

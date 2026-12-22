@@ -1457,10 +1457,19 @@ fn load_signing_keys(
 
 fn infer_target_key_from_archive_name(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
-    if !(lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".zip")) {
+    let is_archive =
+        lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".zip");
+    let is_appimage = lower.ends_with(".appimage");
+    let is_exe = lower.ends_with(".exe");
+    let is_dmg = lower.ends_with(".dmg");
+    let is_apk = lower.ends_with(".apk");
+    if !(is_archive || is_appimage || is_exe || is_dmg || is_apk) {
         return None;
     }
     if lower.contains("s3nomi-cli") {
+        if !is_archive {
+            return None;
+        }
         if lower.contains("linux") {
             Some("s3nomi-cli-linux-x86_64")
         } else if lower.contains("macos") || lower.contains("darwin") {
@@ -1471,16 +1480,86 @@ fn infer_target_key_from_archive_name(name: &str) -> Option<&'static str> {
             None
         }
     } else if lower.contains("linux") {
-        Some("linux-x86_64")
+        if is_appimage || is_archive {
+            Some("linux-x86_64")
+        } else {
+            None
+        }
     } else if lower.contains("macos") || lower.contains("darwin") {
-        Some("macos-universal")
+        if is_dmg || is_archive {
+            Some("macos-universal")
+        } else {
+            None
+        }
     } else if lower.contains("windows") || lower.contains("win64") {
-        Some("windows-x86_64")
+        if is_exe || is_archive {
+            Some("windows-x86_64")
+        } else {
+            None
+        }
     } else if lower.contains("android") {
-        Some("android-arm64")
+        if is_apk || is_archive {
+            Some("android-arm64")
+        } else {
+            None
+        }
     } else {
         None
     }
+}
+
+fn collect_targets_from_artifacts_dir(
+    dir: &Path,
+) -> Result<BTreeMap<String, ReleaseTargetEntry>, S3nomiError> {
+    let entries = std::fs::read_dir(dir).map_err(|e| {
+        S3nomiError::filesystem_security(format!(
+            "Failed reading artifacts dir '{}': {e}",
+            dir.display()
+        ))
+    })?;
+    let mut paths: Vec<(String, PathBuf)> = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| {
+            S3nomiError::filesystem_security(format!("Failed reading artifact entry: {e}"))
+        })?;
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        paths.push((fname.to_string(), path));
+    }
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut targets: BTreeMap<String, ReleaseTargetEntry> = BTreeMap::new();
+    for (fname, path) in paths {
+        if let Some(tkey) = infer_target_key_from_archive_name(&fname) {
+            if let Some(existing) = targets.get(tkey) {
+                return Err(S3nomiError::update_signature_invalid(format!(
+                    "Duplicate release artifacts for target '{tkey}': '{}' and '{}'",
+                    existing.filename, fname
+                )));
+            }
+            let (size, sha256, b3) = hash_verified_file(&path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
+            targets.insert(
+                tkey.to_string(),
+                ReleaseTargetEntry {
+                    filename: fname,
+                    sha256,
+                    blake3: hex::encode(b3),
+                    size,
+                    inner_binary_rel_path: None,
+                    inner_binary_blake3: None,
+                },
+            );
+        }
+    }
+    Ok(targets)
 }
 
 fn parse_target_spec(spec: &str) -> Result<(String, ReleaseTargetEntry, PathBuf), S3nomiError> {
@@ -1667,44 +1746,11 @@ pub fn cmd_sign_release(
     let eff_expires = expires_at
         .unwrap_or_else(|| eff_issued.saturating_add(expires_in_days.unwrap_or(60) * 86_400));
 
-    let mut targets: BTreeMap<String, ReleaseTargetEntry> = BTreeMap::new();
-    if let Some(dir) = artifacts_dir {
-        let entries = std::fs::read_dir(dir).map_err(|e| {
-            S3nomiError::filesystem_security(format!(
-                "Failed reading artifacts dir '{}': {e}",
-                dir.display()
-            ))
-        })?;
-        for entry_res in entries {
-            let entry = entry_res.map_err(|e| {
-                S3nomiError::filesystem_security(format!("Failed reading artifact entry: {e}"))
-            })?;
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                continue;
-            }
-            let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if let Some(tkey) = infer_target_key_from_archive_name(fname) {
-                let (size, sha256, b3) = hash_verified_file(&path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
-                targets.insert(
-                    tkey.to_string(),
-                    ReleaseTargetEntry {
-                        filename: fname.to_string(),
-                        sha256,
-                        blake3: hex::encode(b3),
-                        size,
-                        inner_binary_rel_path: None,
-                        inner_binary_blake3: None,
-                    },
-                );
-            }
-        }
-    }
+    let mut targets: BTreeMap<String, ReleaseTargetEntry> = if let Some(dir) = artifacts_dir {
+        collect_targets_from_artifacts_dir(dir)?
+    } else {
+        BTreeMap::new()
+    };
 
     for spec in targets_specs {
         let (tkey, entry, _) = parse_target_spec(spec)?;
@@ -2424,4 +2470,103 @@ pub fn apply_staged_cli_binary_swap(
         staged_binary,
         live_target,
     )
+}
+
+#[cfg(test)]
+mod release_target_inference_tests {
+    use super::*;
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_cli_release_targets_{label}_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn maps_app_and_cli_release_artifact_names_to_canonical_target_keys() {
+        let cases = [
+            ("s3nomi-app-1.0.0-linux-x86_64.AppImage", "linux-x86_64"),
+            ("s3nomi-app-1.0.0-LINUX-x86_64.appimage", "linux-x86_64"),
+            ("s3nomi-app-1.0.0-windows-x86_64.exe", "windows-x86_64"),
+            ("S3NOMI-APP-1.0.0-WIN64.EXE", "windows-x86_64"),
+            ("s3nomi-app-1.0.0-macos-universal.dmg", "macos-universal"),
+            ("s3nomi-app-1.0.0-darwin-arm64.DMG", "macos-universal"),
+            ("s3nomi-app-1.0.0-android-universal.apk", "android-arm64"),
+            ("s3nomi-app-1.0.0-ANDROID.APK", "android-arm64"),
+            (
+                "s3nomi-cli-1.0.0-linux-x86_64.tar.gz",
+                "s3nomi-cli-linux-x86_64",
+            ),
+            (
+                "s3nomi-cli-1.0.0-macos-universal.tar.gz",
+                "s3nomi-cli-macos-universal",
+            ),
+            (
+                "s3nomi-cli-1.0.0-windows-x86_64.zip",
+                "s3nomi-cli-windows-x86_64",
+            ),
+        ];
+        for (filename, expected) in cases {
+            assert_eq!(
+                infer_target_key_from_archive_name(filename),
+                Some(expected),
+                "unexpected target key for {filename}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_extensions_and_unrecognized_artifact_names() {
+        let rejected = [
+            "s3nomi-app-1.0.0-windows-x86_64.msi",
+            "s3nomi-app-1.0.0-linux-x86_64.deb",
+            "s3nomi-app-1.0.0-linux-x86_64.iso",
+            "s3nomi-app-1.0.0-linux-x86_64.exe",
+            "s3nomi-app-1.0.0-windows-x86_64.dmg",
+            "s3nomi-app-1.0.0-macos-universal.AppImage",
+            "s3nomi-app-1.0.0-linux-x86_64.apk",
+            "s3nomi-app-1.0.0-unknown.tar.gz",
+            "s3nomi-cli-1.0.0-android.apk",
+            "notes.txt",
+            "s3nomi-app",
+        ];
+        for filename in rejected {
+            assert_eq!(
+                infer_target_key_from_archive_name(filename),
+                None,
+                "expected None for {filename}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_artifacts_mapping_to_the_same_release_target_key() {
+        let dir = unique_temp_dir("dup_keys");
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.0-linux-x86_64.AppImage"),
+            b"appimage-bytes",
+        )
+        .expect("write appimage");
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.0-linux-x86_64.tar.gz"),
+            b"tarball-bytes",
+        )
+        .expect("write tarball");
+
+        let err = collect_targets_from_artifacts_dir(&dir)
+            .expect_err("duplicate linux-x86_64 artifacts must fail closed");
+        assert!(
+            err.message.contains("linux-x86_64") && err.message.contains("Duplicate"),
+            "unexpected error: {}",
+            err.message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

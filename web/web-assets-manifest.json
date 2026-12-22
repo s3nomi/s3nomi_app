@@ -8,15 +8,15 @@
       "surface": "vault"
     },
     "favicon.png": {
-      "size": 3405,
-      "sha256": "3bd47f469cfa86a47807881596c6c54dfeb5a587f1c39c9f0e919b5eccd2d4f9",
-      "blake3": "ef7f3a86062c6acb79c7939a833cc021dd014be17275247cc43fabf7bb7ee99b",
+      "size": 3412,
+      "sha256": "fbd0b10dde4cc0d55afdc40301cd476b8b1ab52d141898ee54b85e5e832736d9",
+      "blake3": "ec034551dc04475e1bdd5ac067cbff3b7280280cccc17a7dedb00ab96e8f6d80",
       "surface": "shared"
     },
     "favicon.svg": {
-      "size": 524,
-      "sha256": "b7876169ce89687aa67785f8750e2943af7ed7d13a6cd26a8788109dd917e1a1",
-      "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e",
+      "size": 637,
+      "sha256": "88b439ca5f924ca0794ef1b6bcd480b633bbc6f0eaaae441fb3bc3e01574e822",
+      "blake3": "c11c4e076b0ac14fa7f241b8005e9d97e2de21b6673329b0a10c66c40eb38cf5",
       "surface": "vault"
     },
     "flutter_bootstrap.js": {
@@ -32,27 +32,27 @@
       "surface": "vault"
     },
     "icons/Icon-192.png": {
-      "size": 11873,
-      "sha256": "3014cc28b378c38572c97f08735d5ad1f6790a8bf81a91ba2141107c0e92c121",
-      "blake3": "dcfe9c4a9a911c28fd267ae8f45737420e270c41eb3dd97702cbb03e3085a50a",
+      "size": 11787,
+      "sha256": "4b4981237e00a07fc651aa88a87d8512d47c91acc31eba598dddaffb2e1d4e85",
+      "blake3": "5f163a31b9cf4f6d89b3c2d610e6fbbdf783348f948c8630d114ede68f7dd6b5",
       "surface": "shared"
     },
     "icons/Icon-512.png": {
-      "size": 31823,
-      "sha256": "a33be920d4ce3882272770d04e0950bdd27a5a025ab2c9cbf89ed2ef401e2339",
-      "blake3": "f6086bb7f03696ec668d9cde9da2b82ff8fc3ed731655774db5fccdced34fe80",
+      "size": 33338,
+      "sha256": "79db3794b9efecabcb4225d75afb46143bcccc7d15d2735d4b5a5d3d4ca079d3",
+      "blake3": "0f8e69a41ea9a74b892f4c13b56c45ec084d71378541366e268ec9021c5161d6",
       "surface": "shared"
     },
     "icons/Icon-maskable-192.png": {
-      "size": 11873,
-      "sha256": "3014cc28b378c38572c97f08735d5ad1f6790a8bf81a91ba2141107c0e92c121",
-      "blake3": "dcfe9c4a9a911c28fd267ae8f45737420e270c41eb3dd97702cbb03e3085a50a",
+      "size": 6237,
+      "sha256": "1e1cd448a380b90f7b8dc8c7d02afdbf33dac2f46bf3c58342c4806e5a924771",
+      "blake3": "4a7206e3eafaa8afb2e431426720ef48f3d05660f22d66fd26e30a16f050de82",
       "surface": "shared"
     },
     "icons/Icon-maskable-512.png": {
-      "size": 31823,
-      "sha256": "a33be920d4ce3882272770d04e0950bdd27a5a025ab2c9cbf89ed2ef401e2339",
-      "blake3": "f6086bb7f03696ec668d9cde9da2b82ff8fc3ed731655774db5fccdced34fe80",
+      "size": 17527,
+      "sha256": "423d2a458224ec3f78b5d83dfb27f67cd5d05d398615b76926f568e631863b34",
+      "blake3": "48c4e4f76358b161cc65f170fd0ae17dcf0d240fffebf366f74f4d98b3bbdb20",
       "surface": "shared"
     },
     "index.html": {
@@ -98,9 +98,9 @@
       "surface": "vault"
     },
     "s3nomi_snake_icon.svg": {
-      "size": 524,
-      "sha256": "b7876169ce89687aa67785f8750e2943af7ed7d13a6cd26a8788109dd917e1a1",
-      "blake3": "beab3800b91f2dd3672e83d05945675b590ef1d35d428d52498359a44bb1118e",
+      "size": 525,
+      "sha256": "41e7ffa0e34352cf3e5a14410056736f0c337a2aa9475e89ad889c7bb6454395",
+      "blake3": "aac39bf1c91f2d8efe26894b5a162950037fa272bd7de66b459c340a63bad135",
       "surface": "vault"
     },
     "share.html": {

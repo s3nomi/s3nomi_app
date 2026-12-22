@@ -1,7 +1,9 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <knownfolders.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <wintrust.h>
 #include <softpub.h>
 
@@ -478,6 +480,210 @@ int RunHeadlessSelfTest(bool dll_hardening_ok,
   return flush_and_return(EXIT_SUCCESS);
 }
 
+bool IsAsciiLetter(wchar_t ch) {
+  return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z');
+}
+
+bool IsLowerHex64(const std::wstring& s) {
+  if (s.size() != 64) {
+    return false;
+  }
+  for (wchar_t ch : s) {
+    if (!((ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool StripLocalDosDevicePrefix(const std::wstring& path, std::wstring* out) {
+  if (path.rfind(L"\\\\?\\UNC\\", 0) == 0 ||
+      path.rfind(L"\\\\.\\UNC\\", 0) == 0) {
+    return false;
+  }
+  if ((path.rfind(L"\\\\?\\", 0) == 0 || path.rfind(L"\\\\.\\", 0) == 0) &&
+      path.size() >= 7 && IsAsciiLetter(path[4]) && path[5] == L':' &&
+      path[6] == L'\\') {
+    *out = path.substr(4);
+    return true;
+  }
+  if (path.size() >= 3 && IsAsciiLetter(path[0]) && path[1] == L':' &&
+      path[2] == L'\\') {
+    *out = path;
+    return true;
+  }
+  return false;
+}
+
+bool IsExplicitLocalDrivePath(const std::wstring& path) {
+  if (path.size() < 4 || !IsAsciiLetter(path[0]) || path[1] != L':' ||
+      path[2] != L'\\') {
+    return false;
+  }
+  const wchar_t root[4] = {path[0], L':', L'\\', L'\0'};
+  const UINT dtype = ::GetDriveTypeW(root);
+  if (dtype == DRIVE_REMOTE || dtype == DRIVE_UNKNOWN ||
+      dtype == DRIVE_NO_ROOT_DIR) {
+    return false;
+  }
+  return true;
+}
+
+bool CheckLocalAncestorsNoReparse(const std::wstring& path) {
+  if (!IsExplicitLocalDrivePath(path)) {
+    return false;
+  }
+  const std::size_t last_sep = path.find_last_of(L"\\/");
+  if (last_sep == std::wstring::npos || last_sep < 2) {
+    return false;
+  }
+  std::size_t pos = 3;
+  while (pos <= last_sep) {
+    while (pos <= last_sep && (path[pos] == L'\\' || path[pos] == L'/')) {
+      ++pos;
+    }
+    if (pos > last_sep) {
+      break;
+    }
+    std::size_t end = path.find_first_of(L"\\/", pos);
+    if (end == std::wstring::npos || end > last_sep) {
+      end = last_sep;
+    }
+    const std::wstring prefix = path.substr(0, end);
+    ScopedWinHandle dir_h(::CreateFileW(
+        prefix.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!dir_h.valid()) {
+      return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(dir_h.get(), &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+      return false;
+    }
+    pos = end + 1;
+  }
+  return true;
+}
+
+bool CanonicalizeHandleDosPath(HANDLE h, std::wstring* out_path) {
+  const DWORD needed = ::GetFinalPathNameByHandleW(
+      h, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (needed == 0 || needed >= 32768) {
+    return false;
+  }
+  std::wstring buf(needed, L'\0');
+  const DWORD got = ::GetFinalPathNameByHandleW(
+      h, buf.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (got == 0 || got >= needed) {
+    return false;
+  }
+  buf.resize(got);
+  return StripLocalDosDevicePrefix(buf, out_path);
+}
+
+bool IsRunningFromPortableRuntimeCache(const std::wstring& self_exe) {
+  ScopedWinHandle self_h(::CreateFileW(
+      self_exe.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr));
+  if (!self_h.valid()) {
+    return false;
+  }
+  BY_HANDLE_FILE_INFORMATION self_info{};
+  if (!::GetFileInformationByHandle(self_h.get(), &self_info) ||
+      (self_info.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+    return false;
+  }
+  std::wstring canon_self;
+  if (!CanonicalizeHandleDosPath(self_h.get(), &canon_self)) {
+    return false;
+  }
+  self_h.reset();
+
+  PWSTR local_app_data_raw = nullptr;
+  if (FAILED(::SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr,
+                                    &local_app_data_raw)) ||
+      local_app_data_raw == nullptr) {
+    return false;
+  }
+  const std::wstring runtime_base =
+      std::wstring(local_app_data_raw) + L"\\S3nomi\\portable-runtime";
+  ::CoTaskMemFree(local_app_data_raw);
+
+  ScopedWinHandle base_h(::CreateFileW(
+      runtime_base.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+  if (!base_h.valid()) {
+    return false;
+  }
+  BY_HANDLE_FILE_INFORMATION base_info{};
+  if (!::GetFileInformationByHandle(base_h.get(), &base_info) ||
+      (base_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+      (base_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    return false;
+  }
+  std::wstring canon_base;
+  if (!CanonicalizeHandleDosPath(base_h.get(), &canon_base)) {
+    return false;
+  }
+  base_h.reset();
+
+  if (!canon_base.empty() && canon_base.back() != L'\\') {
+    canon_base.push_back(L'\\');
+  }
+  if (canon_self.size() <= canon_base.size() ||
+      _wcsnicmp(canon_self.c_str(), canon_base.c_str(), canon_base.size()) !=
+          0) {
+    return false;
+  }
+  const std::wstring remainder = canon_self.substr(canon_base.size());
+  const std::size_t sep = remainder.find(L'\\');
+  if (sep != 64 || remainder.find(L'\\', sep + 1) != std::wstring::npos) {
+    return false;
+  }
+  const std::wstring hash_dir = remainder.substr(0, sep);
+  const std::wstring exe_name = remainder.substr(sep + 1);
+  return IsLowerHex64(hash_dir) &&
+         _wcsicmp(exe_name.c_str(), L"s3nomi_app.exe") == 0;
+}
+
+bool CanonicalizeVerifiedLocalExePath(const std::wstring& exe_path,
+                                      std::wstring* out_canon_exe) {
+  if (!IsExplicitLocalDrivePath(exe_path) ||
+      !CheckLocalAncestorsNoReparse(exe_path)) {
+    return false;
+  }
+  ScopedWinHandle exe_h(::CreateFileW(
+      exe_path.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr));
+  if (!exe_h.valid()) {
+    return false;
+  }
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!::GetFileInformationByHandle(exe_h.get(), &info) ||
+      (info.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+    return false;
+  }
+  std::wstring canon;
+  if (!CanonicalizeHandleDosPath(exe_h.get(), &canon) ||
+      !IsExplicitLocalDrivePath(canon)) {
+    return false;
+  }
+  *out_canon_exe = std::move(canon);
+  return true;
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
@@ -516,10 +722,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   // Register per-user s3nomi:// custom URI scheme handler idempotently (HKCU only).
+  // When launched from the portable runtime cache, the portable host stub owns
+  // scheme registration so the cache path never overwrites the single-file .exe.
   {
-    wchar_t exe_path[MAX_PATH] = {};
-    const DWORD path_len = ::GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-    if (path_len > 0 && path_len < MAX_PATH) {
+    std::wstring self_exe_path;
+    std::wstring handler_exe_path;
+    if (ResolveExecutablePath(&self_exe_path) &&
+        !IsRunningFromPortableRuntimeCache(self_exe_path)) {
+      (void)CanonicalizeVerifiedLocalExePath(self_exe_path, &handler_exe_path);
+    }
+    if (!handler_exe_path.empty()) {
       HKEY hkey = nullptr;
       if (::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\s3nomi", 0,
                             nullptr, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
@@ -542,7 +754,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                 REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr, &cmd_key,
                 nullptr) == ERROR_SUCCESS) {
           std::wstring cmd = L"\"";
-          cmd += exe_path;
+          cmd += handler_exe_path;
           cmd += L"\" \"%1\"";
           ::RegSetValueExW(
               cmd_key, nullptr, 0, REG_SZ,

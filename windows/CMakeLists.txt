@@ -55,6 +55,9 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
+# Single-file portable host stub and build-time LZMS packer.
+add_subdirectory("portable_stub")
+
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
