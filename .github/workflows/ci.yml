@@ -293,6 +293,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: "gradle"
 
       - name: Install Rust 1.97.1 toolchain & cross-compilation targets
         if: matrix.target != 'web'
@@ -386,7 +387,25 @@ jobs:
 
       - name: Execute release smoke build (${{ matrix.target }})
         shell: bash
-        run: ${{ matrix.build_cmd }}
+        run: |
+          if [[ "${{ matrix.target }}" == "apk" ]]; then
+            for attempt in 1 2 3; do
+              rc=0
+              ${{ matrix.build_cmd }} || rc=$?
+              if [[ "${rc}" -eq 0 ]]; then
+                exit 0
+              fi
+              if [[ "${attempt}" -eq 3 ]]; then
+                echo "APK release smoke build failed after 3 attempts (exit ${rc})" >&2
+                exit "${rc}"
+              fi
+              backoff=$((15 * attempt))
+              echo "APK release smoke build attempt ${attempt} failed (exit ${rc}); retrying in ${backoff}s (e.g., transient Maven Central HTTP 429)..." >&2
+              sleep "${backoff}"
+            done
+          else
+            ${{ matrix.build_cmd }}
+          fi
 
       - name: Build & smoke-verify deterministic s3nomi-cli release binary (${{ matrix.target }})
         if: matrix.target == 'linux' || matrix.target == 'macos' || matrix.target == 'windows'
@@ -464,7 +483,21 @@ jobs:
       - name: Verify Android Gradle unit tests
         if: matrix.target == 'apk'
         shell: bash
-        run: (cd android && ./gradlew testDebugUnitTest)
+        run: |
+          for attempt in 1 2 3; do
+            rc=0
+            (cd android && ./gradlew testDebugUnitTest) || rc=$?
+            if [[ "${rc}" -eq 0 ]]; then
+              exit 0
+            fi
+            if [[ "${attempt}" -eq 3 ]]; then
+              echo "Android Gradle unit tests failed after 3 attempts (exit ${rc})" >&2
+              exit "${rc}"
+            fi
+            backoff=$((15 * attempt))
+            echo "Android Gradle unit tests attempt ${attempt} failed (exit ${rc}); retrying in ${backoff}s (e.g., transient Maven Central HTTP 429)..." >&2
+            sleep "${backoff}"
+          done
 
       - name: Verify macOS XCTest suite
         if: matrix.target == 'macos'

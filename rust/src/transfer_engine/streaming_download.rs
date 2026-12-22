@@ -9,9 +9,7 @@ use crate::crypto_v3::{
     try_grow_zeroizing_exact, EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout,
     ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, STREAM_CHUNK_PLAIN_LEN, STREAM_FRAME_WIRE_LEN,
 };
-use crate::errors::S3nomiError;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::errors::S3nomiErrorCode;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::oob_read::{ensure_leading_v3_magic, verify_raw_ciphertext_blake3_etag};
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::normalize_etag;
