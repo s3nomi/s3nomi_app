@@ -4890,6 +4890,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Failed to re-upload file for sharing: {error}'**
   String reuploadForShareFailedSnackbar(String error);
+
+  /// Heading of the post-QR/paste banner prompting users to seal their imported credentials into .s3nomi-profile.v3 before closing the app.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Encrypted Local Profile Before Continuing'**
+  String get initialProfileSealPromptTitle;
+
+  /// Explanation shown inside the initial encrypted local profile seal prompt banner after QR scan or pasted setup token import.
+  ///
+  /// In en, this message translates to:
+  /// **'Set a Local Unlock Passphrase to seal your imported credentials into .s3nomi-profile.v3 on this device so closing s3nomi does not erase them.'**
+  String get initialProfileSealPromptDescription;
+
+  /// Primary button that seals .s3nomi-profile.v3 with the entered local unlock passphrase and finishes connecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Seal Local Profile & Continue'**
+  String get initialProfileSealConfirmButton;
+
+  /// Secondary opt-out button letting users skip saving .s3nomi-profile.v3 and continue in ephemeral RAM-only mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue Without Saving (RAM-Only)'**
+  String get initialProfileSealSkipButton;
 }
 
 class _AppLocalizationsDelegate

@@ -784,5 +784,9 @@
   "reuploadForShareDialogMessage": "{fileName} को बैच या स्पूल मोड में अपलोड किया गया था और शेयर लिंक बनाने से पहले इसे स्वतंत्र कमिट ऑब्जेक्ट के रूप में फिर से अपलोड करना होगा। पुनः अपलोड करने से अपलोड कोटा खर्च होगा (अनुमानित कम से कम {estimatedSize})।",
   "reuploadForShareConfirmButton": "पुनः अपलोड और साझा करें",
   "reuploadForShareProgressTitle": "{fileName} को स्वतंत्र रूप से पुनः अपलोड किया जा रहा है…",
-  "reuploadForShareFailedSnackbar": "साझा करने के लिए फ़ाइल पुनः अपलोड करने में विफल: {error}"
+  "reuploadForShareFailedSnackbar": "साझा करने के लिए फ़ाइल पुनः अपलोड करने में विफल: {error}",
+  "initialProfileSealPromptTitle": "आगे बढ़ने से पहले एन्क्रिप्टेड स्थानीय प्रोफ़ाइल सहेजें",
+  "initialProfileSealPromptDescription": "अपने आयात किए गए क्रेडेंशियल को इस डिवाइस पर .s3nomi-profile.v3 में सील करने के लिए एक स्थानीय अनलॉक पासफ़्रेज़ सेट करें ताकि s3nomi बंद करने पर वे मिट न जाएँ।",
+  "initialProfileSealConfirmButton": "स्थानीय प्रोफ़ाइल सील करें और आगे बढ़ें",
+  "initialProfileSealSkipButton": "बिना सहेजे जारी रखें (केवल RAM)"
 }

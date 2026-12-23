@@ -784,5 +784,9 @@
   "reuploadForShareDialogMessage": "تم رفع {fileName} في وضع مجمّع أو مؤقت ويجب إعادة رفعه ككائن مستقل مثبت قبل إنشاء رابط مشاركة. ستستهلك إعادة الرفع من حصة الرفع (يُقدّر بـ {estimatedSize} على الأقل).",
   "reuploadForShareConfirmButton": "إعادة الرفع والمشاركة",
   "reuploadForShareProgressTitle": "جارٍ إعادة رفع {fileName} بشكل مستقل…",
-  "reuploadForShareFailedSnackbar": "فشلت إعادة رفع الملف للمشاركة: {error}"
+  "reuploadForShareFailedSnackbar": "فشلت إعادة رفع الملف للمشاركة: {error}",
+  "initialProfileSealPromptTitle": "احفظ الملف المحلي المشفّر قبل المتابعة",
+  "initialProfileSealPromptDescription": "عيّن عبارة فتح محلية لختم بيانات الاعتماد المستوردة في .s3nomi-profile.v3 على هذا الجهاز حتى لا تُمحى عند إغلاق s3nomi.",
+  "initialProfileSealConfirmButton": "ختم الملف المحلي والمتابعة",
+  "initialProfileSealSkipButton": "المتابعة دون حفظ (في الذاكرة فقط)"
 }

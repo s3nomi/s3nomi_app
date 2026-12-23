@@ -3108,4 +3108,19 @@ class AppLocalizationsAr extends AppLocalizations {
   String reuploadForShareFailedSnackbar(String error) {
     return 'فشلت إعادة رفع الملف للمشاركة: $error';
   }
+
+  @override
+  String get initialProfileSealPromptTitle =>
+      'احفظ الملف المحلي المشفّر قبل المتابعة';
+
+  @override
+  String get initialProfileSealPromptDescription =>
+      'عيّن عبارة فتح محلية لختم بيانات الاعتماد المستوردة في .s3nomi-profile.v3 على هذا الجهاز حتى لا تُمحى عند إغلاق s3nomi.';
+
+  @override
+  String get initialProfileSealConfirmButton => 'ختم الملف المحلي والمتابعة';
+
+  @override
+  String get initialProfileSealSkipButton =>
+      'المتابعة دون حفظ (في الذاكرة فقط)';
 }

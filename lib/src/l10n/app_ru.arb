@@ -784,5 +784,9 @@
   "reuploadForShareDialogMessage": "Файл {fileName} был загружен в пакетном или буферном режиме и должен быть перезагружен как отдельный зафиксированный объект для создания ссылки. Перезагрузка израсходует квоту загрузки (ориентировочно не менее {estimatedSize}).",
   "reuploadForShareConfirmButton": "Перезагрузить и поделиться",
   "reuploadForShareProgressTitle": "Перезагрузка {fileName} как отдельного объекта…",
-  "reuploadForShareFailedSnackbar": "Не удалось перезагрузить файл для ссылки: {error}"
+  "reuploadForShareFailedSnackbar": "Не удалось перезагрузить файл для ссылки: {error}",
+  "initialProfileSealPromptTitle": "Сохраните зашифрованный локальный профиль перед продолжением",
+  "initialProfileSealPromptDescription": "Задайте локальную парольную фразу, чтобы запечатать импортированные учётные данные в .s3nomi-profile.v3 на этом устройстве и не потерять их при закрытии s3nomi.",
+  "initialProfileSealConfirmButton": "Запечатать профиль и продолжить",
+  "initialProfileSealSkipButton": "Продолжить без сохранения (только ОЗУ)"
 }

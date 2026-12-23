@@ -4436,5 +4436,21 @@
         "type": "String"
       }
     }
+  },
+  "initialProfileSealPromptTitle": "Save Encrypted Local Profile Before Continuing",
+  "@initialProfileSealPromptTitle": {
+    "description": "Heading of the post-QR/paste banner prompting users to seal their imported credentials into .s3nomi-profile.v3 before closing the app."
+  },
+  "initialProfileSealPromptDescription": "Set a Local Unlock Passphrase to seal your imported credentials into .s3nomi-profile.v3 on this device so closing s3nomi does not erase them.",
+  "@initialProfileSealPromptDescription": {
+    "description": "Explanation shown inside the initial encrypted local profile seal prompt banner after QR scan or pasted setup token import."
+  },
+  "initialProfileSealConfirmButton": "Seal Local Profile & Continue",
+  "@initialProfileSealConfirmButton": {
+    "description": "Primary button that seals .s3nomi-profile.v3 with the entered local unlock passphrase and finishes connecting."
+  },
+  "initialProfileSealSkipButton": "Continue Without Saving (RAM-Only)",
+  "@initialProfileSealSkipButton": {
+    "description": "Secondary opt-out button letting users skip saving .s3nomi-profile.v3 and continue in ephemeral RAM-only mode."
   }
 }

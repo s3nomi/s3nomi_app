@@ -784,5 +784,9 @@
   "reuploadForShareDialogMessage": "{fileName} 是以批量或暂存模式上传的，必须重新上传为独立提交的对象后才能创建分享链接。重新上传将消耗上传配额（预计至少 {estimatedSize}）。",
   "reuploadForShareConfirmButton": "重新上传并分享",
   "reuploadForShareProgressTitle": "正在以独立模式重新上传 {fileName}…",
-  "reuploadForShareFailedSnackbar": "为分享重新上传文件失败：{error}"
+  "reuploadForShareFailedSnackbar": "为分享重新上传文件失败：{error}",
+  "initialProfileSealPromptTitle": "继续前保存加密本地配置文件",
+  "initialProfileSealPromptDescription": "设置本地解锁口令，将导入的凭据封装到此设备上的 .s3nomi-profile.v3 中，防止关闭 s3nomi 后凭据丢失。",
+  "initialProfileSealConfirmButton": "封装本地配置文件并继续",
+  "initialProfileSealSkipButton": "不保存并继续（仅内存）"
 }

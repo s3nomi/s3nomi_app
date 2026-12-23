@@ -28,6 +28,7 @@ class _InMemoryTestPersistenceService extends AppPersistenceService {
       allowEnterpriseOsRoots: false,
       privacyProxyRead: false,
       vaultUnlockPosture: VaultUnlockPosture.coldKitOrGuardian,
+      hasExplicitVaultUnlockPosture: true,
       maxSeenSecurityEpoch: null,
       securityEpochDowngradeDetected: false,
       webSealedProfileConsent: false,
@@ -38,6 +39,7 @@ class _InMemoryTestPersistenceService extends AppPersistenceService {
   @override
   Future<void> persistConnectionSuccess({
     required S3NomiSession session,
+    bool persistUnlockPosture = true,
   }) async {
     persistConnectionSuccessCalls++;
   }

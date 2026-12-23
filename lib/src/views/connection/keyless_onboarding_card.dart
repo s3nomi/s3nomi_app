@@ -15,6 +15,7 @@ import '../../rust/api/client.dart';
 import '../../transfers/single_file_transfer_service.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
+import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/qr_camera_bridge.dart';
@@ -650,6 +651,429 @@ class _ResealProfileAfterRotationBannerState
   }
 }
 
+/// Adaptive tri-shell prompt surfaced immediately after QR scan or pasted setup token
+/// import (when defaulting to `VaultUnlockPosture.sealedLocalProfile`) so users seal
+/// `.s3nomi-profile.v3` before closing the app, or explicitly opt into RAM-only mode.
+class InitialProfileSealPromptBanner extends StatefulWidget {
+  final S3NomiSession session;
+  final bool isBusy;
+  final bool allowLowEntropyTabletPin;
+  final bool webSealedProfileConsent;
+  final ValueChanged<bool> onAllowLowEntropyTabletPinChanged;
+  final ValueChanged<bool> onWebSealedProfileConsentChanged;
+  final Future<bool> Function(String localPassphrase) onConfirmSeal;
+  final Future<bool> Function() onSkipSeal;
+
+  const InitialProfileSealPromptBanner({
+    super.key,
+    required this.session,
+    required this.isBusy,
+    required this.allowLowEntropyTabletPin,
+    required this.webSealedProfileConsent,
+    required this.onAllowLowEntropyTabletPinChanged,
+    required this.onWebSealedProfileConsentChanged,
+    required this.onConfirmSeal,
+    required this.onSkipSeal,
+  });
+
+  @override
+  State<InitialProfileSealPromptBanner> createState() =>
+      _InitialProfileSealPromptBannerState();
+}
+
+class _InitialProfileSealPromptBannerState
+    extends State<InitialProfileSealPromptBanner> {
+  final TextEditingController _passCtrl = TextEditingController();
+  bool _obscurePass = true;
+
+  @override
+  void dispose() {
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  Widget _buildPassphraseInput({
+    required BuildContext context,
+    required AdaptiveShellStyle style,
+    required bool useFluent,
+    required AppLocalizations l10n,
+  }) {
+    final labelColor = style.isDark
+        ? const Color(0xFFF8FAFC)
+        : const Color(0xFF0F172A);
+    if (style.isCupertino) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            l10n.localUnlockPassphraseLabel,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: labelColor,
+              fontFamily: style.fontFamily,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Semantics(
+            textField: true,
+            obscured: _obscurePass,
+            enabled: !widget.isBusy,
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              l10n.localUnlockPassphraseLabel,
+            ),
+            child: cupertino.CupertinoTextField(
+              key: AppKeys.inputInitialProfileSealPassphrase,
+              controller: _passCtrl,
+              enabled: !widget.isBusy,
+              obscureText: _obscurePass,
+              enableSuggestions: false,
+              autocorrect: false,
+              placeholder: l10n.localUnlockPassphraseHint,
+              style: TextStyle(color: labelColor, fontFamily: style.fontFamily),
+              placeholderStyle: TextStyle(
+                color: style.mutedTextColor,
+                fontFamily: style.fontFamily,
+              ),
+              decoration: BoxDecoration(
+                color: style.isDark ? const Color(0xFF1E293B) : Colors.white,
+                border: Border.all(
+                  color: style.isDark
+                      ? const Color(0xFF475569)
+                      : const Color(0xFF94A3B8),
+                ),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              suffix: cupertino.CupertinoButton(
+                key: AppKeys.btnToggleInitialProfileSealPassphraseVisibility,
+                minimumSize: const Size(48, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                onPressed: widget.isBusy
+                    ? null
+                    : () => setState(() => _obscurePass = !_obscurePass),
+                child: Icon(
+                  _obscurePass
+                      ? cupertino.CupertinoIcons.eye
+                      : cupertino.CupertinoIcons.eye_slash,
+                  size: 18,
+                  color: labelColor,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (useFluent) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            l10n.localUnlockPassphraseLabel,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: labelColor,
+              fontFamily: style.fontFamily,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Semantics(
+            textField: true,
+            obscured: _obscurePass,
+            enabled: !widget.isBusy,
+            attributedLabel: AppAccessibility.attributed(
+              context,
+              l10n.localUnlockPassphraseLabel,
+            ),
+            child: fluent.TextBox(
+              key: AppKeys.inputInitialProfileSealPassphrase,
+              controller: _passCtrl,
+              enabled: !widget.isBusy,
+              obscureText: _obscurePass,
+              enableSuggestions: false,
+              autocorrect: false,
+              placeholder: l10n.localUnlockPassphraseHint,
+              suffix: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: fluent.IconButton(
+                  key: AppKeys.btnToggleInitialProfileSealPassphraseVisibility,
+                  onPressed: widget.isBusy
+                      ? null
+                      : () => setState(() => _obscurePass = !_obscurePass),
+                  icon: Icon(
+                    _obscurePass
+                        ? fluent.FluentIcons.view
+                        : fluent.FluentIcons.hide3,
+                    size: 16,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Stack(
+      alignment: AlignmentDirectional.centerEnd,
+      children: [
+        Semantics(
+          textField: true,
+          obscured: _obscurePass,
+          enabled: !widget.isBusy,
+          attributedLabel: AppAccessibility.attributed(
+            context,
+            l10n.localUnlockPassphraseLabel,
+          ),
+          child: TextField(
+            key: AppKeys.inputInitialProfileSealPassphrase,
+            controller: _passCtrl,
+            enabled: !widget.isBusy,
+            obscureText: _obscurePass,
+            enableSuggestions: false,
+            autocorrect: false,
+            decoration: InputDecoration(
+              labelText: l10n.localUnlockPassphraseLabel,
+              hintText: l10n.localUnlockPassphraseHint,
+              border: const OutlineInputBorder(),
+              prefixIcon: const Icon(Icons.lock_outline),
+              suffixIcon: const SizedBox(width: 48, height: 48),
+            ),
+          ),
+        ),
+        PositionedDirectional(
+          top: 4,
+          end: 4,
+          child: IconButton(
+            key: AppKeys.btnToggleInitialProfileSealPassphraseVisibility,
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            tooltip: _obscurePass
+                ? l10n.showPassphraseTooltip
+                : l10n.hidePassphraseTooltip,
+            icon: Icon(
+              _obscurePass
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined,
+            ),
+            onPressed: widget.isBusy
+                ? null
+                : () => setState(() => _obscurePass = !_obscurePass),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _submitSeal() async {
+    if (widget.isBusy) return;
+    final ok = await widget.onConfirmSeal(_passCtrl.text);
+    if (ok && mounted) {
+      _passCtrl.clear();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final style = context.adaptiveStyleFor(session: widget.session);
+    final useFluent =
+        style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+    final isWebEnv = AppPersistenceService.instance.isWebEnvironment;
+    final accentFg = style.isDark
+        ? const Color(0xFF93C5FD)
+        : const Color(0xFF1D4ED8);
+    final bgColor = style.isDark
+        ? const Color(0xFF0F223D)
+        : const Color(0xFFEFF6FF);
+    final borderColor = style.isDark
+        ? const Color(0xFF60A5FA)
+        : const Color(0xFF2563EB);
+    final warnFg = style.warningForeground;
+    final warnBg = style.isDark
+        ? const Color(0xFF2B210B)
+        : const Color(0xFFFFFBEB);
+    final warnBorder = style.isDark
+        ? const Color(0xFFFBBF24)
+        : const Color(0xFFB45309);
+    final textColor = style.isDark
+        ? const Color(0xFFF8FAFC)
+        : const Color(0xFF0F172A);
+    final iconData = style.isCupertino
+        ? cupertino.CupertinoIcons.lock_shield
+        : (useFluent ? fluent.FluentIcons.shield : Icons.enhanced_encryption);
+
+    return SecretScreenProtectionScope(
+      enabled: !_obscurePass,
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        attributedLabel: AppAccessibility.attributed(
+          context,
+          l10n.initialProfileSealPromptTitle,
+        ),
+        child: buildAdaptivePostureCard(
+          context: context,
+          style: style,
+          useFluent: useFluent,
+          cardKey: AppKeys.bannerInitialProfileSealPrompt,
+          padding: const EdgeInsets.all(14),
+          backgroundColor: bgColor,
+          borderColor: borderColor,
+          borderWidth: 1.5,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(iconData, color: accentFg, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.initialProfileSealPromptTitle,
+                          softWrap: true,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: textColor,
+                            fontFamily: style.fontFamily,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          l10n.initialProfileSealPromptDescription,
+                          softWrap: true,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: textColor,
+                            fontFamily: style.fontFamily,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _buildPassphraseInput(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                l10n: l10n,
+              ),
+              const SizedBox(height: 8),
+              buildAdaptivePostureSwitchRow(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                switchKey: AppKeys.switchInitialProfileSealLowEntropyPin,
+                title: l10n.allowLowEntropyTabletPinSwitchLabel,
+                value: widget.allowLowEntropyTabletPin,
+                onChanged: widget.isBusy
+                    ? null
+                    : widget.onAllowLowEntropyTabletPinChanged,
+              ),
+              if (widget.allowLowEntropyTabletPin) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: warnBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: warnBorder),
+                  ),
+                  child: Text(
+                    l10n.lowEntropyTabletPinWarning,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: warnFg,
+                      fontFamily: style.fontFamily,
+                    ),
+                  ),
+                ),
+              ],
+              if (isWebEnv) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: warnBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: warnBorder),
+                  ),
+                  child: Text(
+                    l10n.webSealedProfileOptInDisclosure,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: warnFg,
+                      fontFamily: style.fontFamily,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                buildAdaptivePostureSwitchRow(
+                  context: context,
+                  style: style,
+                  useFluent: useFluent,
+                  switchKey: AppKeys.switchInitialProfileSealWebOptIn,
+                  title: l10n.webSealedProfileOptInSwitchLabel,
+                  value: widget.webSealedProfileConsent,
+                  onChanged: widget.isBusy
+                      ? null
+                      : widget.onWebSealedProfileConsentChanged,
+                ),
+              ],
+              const SizedBox(height: 12),
+              buildAdaptivePostureButton(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                buttonKey: AppKeys.btnConfirmInitialProfileSeal,
+                label: l10n.initialProfileSealConfirmButton,
+                materialIcon: Icons.save_outlined,
+                cupertinoIcon: cupertino.CupertinoIcons.lock_shield,
+                fluentIcon: fluent.FluentIcons.save,
+                onPressed: widget.isBusy
+                    ? null
+                    : () => unawaited(_submitSeal()),
+                primary: true,
+                fullWidth: true,
+              ),
+              const SizedBox(height: 8),
+              buildAdaptivePostureButton(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                buttonKey: AppKeys.btnSkipInitialProfileSeal,
+                label: l10n.initialProfileSealSkipButton,
+                materialIcon: Icons.memory_outlined,
+                cupertinoIcon: cupertino.CupertinoIcons.bolt,
+                fluentIcon: fluent.FluentIcons.unlock,
+                onPressed: widget.isBusy
+                    ? null
+                    : () => unawaited(widget.onSkipSeal()),
+                primary: false,
+                fullWidth: true,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Primary 3-way Keyless Onboarding & Key Rotation hero card for `ConnectionView` (`33.2.2`).
 class KeylessOnboardingCard extends StatefulWidget {
   @visibleForTesting
@@ -680,6 +1104,7 @@ class KeylessOnboardingCard extends StatefulWidget {
   final Future<void> Function(QrLumaFrame frame)? onImportClaimQrLumaFrame;
   final Future<void> Function(String kitPath) onImportKitPath;
   final Future<void> Function(Uint8List kitBytes) onImportKitBytes;
+  final Future<void> Function(Uint8List tokenBytes)? onPasteSetupTokenBytes;
   final Future<void> Function(Uint8List claimBytes)? onImportGuardianClaimBytes;
   final Future<void> Function(String bip39Phrase) onUnlockWithBip39;
   final Future<void> Function(String siteOrigin) onStartPairingSession;
@@ -723,6 +1148,7 @@ class KeylessOnboardingCard extends StatefulWidget {
     this.onImportClaimQrLumaFrame,
     required this.onImportKitPath,
     required this.onImportKitBytes,
+    this.onPasteSetupTokenBytes,
     this.onImportGuardianClaimBytes,
     required this.onUnlockWithBip39,
     required this.onStartPairingSession,
@@ -1035,7 +1461,9 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
         return;
       }
       bytes = Uint8List.fromList(utf8.encode(trimmed));
-      await widget.onImportKitBytes(bytes);
+      final pasteHandler =
+          widget.onPasteSetupTokenBytes ?? widget.onImportKitBytes;
+      await pasteHandler(bytes);
     } catch (e) {
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
@@ -1132,7 +1560,9 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     }
     final bytes = Uint8List.fromList(utf8.encode(raw));
     try {
-      await widget.onImportKitBytes(bytes);
+      final pasteHandler =
+          widget.onPasteSetupTokenBytes ?? widget.onImportKitBytes;
+      await pasteHandler(bytes);
       if (mounted &&
           !widget.session.isDisposed &&
           widget.session.hasVaultKey()) {

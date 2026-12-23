@@ -3112,4 +3112,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String reuploadForShareFailedSnackbar(String error) {
     return 'Failed to re-upload file for sharing: $error';
   }
+
+  @override
+  String get initialProfileSealPromptTitle =>
+      'Save Encrypted Local Profile Before Continuing';
+
+  @override
+  String get initialProfileSealPromptDescription =>
+      'Set a Local Unlock Passphrase to seal your imported credentials into .s3nomi-profile.v3 on this device so closing s3nomi does not erase them.';
+
+  @override
+  String get initialProfileSealConfirmButton => 'Seal Local Profile & Continue';
+
+  @override
+  String get initialProfileSealSkipButton =>
+      'Continue Without Saving (RAM-Only)';
 }

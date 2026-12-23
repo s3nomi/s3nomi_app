@@ -3178,4 +3178,19 @@ class AppLocalizationsEs extends AppLocalizations {
   String reuploadForShareFailedSnackbar(String error) {
     return 'No se pudo volver a subir el archivo para compartir: $error';
   }
+
+  @override
+  String get initialProfileSealPromptTitle =>
+      'Guardar perfil local cifrado antes de continuar';
+
+  @override
+  String get initialProfileSealPromptDescription =>
+      'Define una frase de desbloqueo local para sellar tus credenciales importadas en .s3nomi-profile.v3 en este dispositivo y evitar que se borren al cerrar s3nomi.';
+
+  @override
+  String get initialProfileSealConfirmButton =>
+      'Sellar perfil local y continuar';
+
+  @override
+  String get initialProfileSealSkipButton => 'Continuar sin guardar (solo RAM)';
 }

@@ -42,6 +42,12 @@ app.s3nomi.example.com {
 		@isolated_share_routes path /s /s/* /share.html /share.js /_s3nomi/shares /_s3nomi/shares/*
 		respond @isolated_share_routes 404
 
+		@vault_robots path /robots.txt
+		handle @vault_robots {
+			header Content-Type "text/plain; charset=utf-8"
+			respond "User-agent: *\nAllow: /\nDisallow: /s/\n" 200
+		}
+
 		try_files {path} /index.html
 		file_server
 	}
@@ -66,6 +72,7 @@ s3nomi.link {
 	header {
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
+		?X-Robots-Tag "noindex, nofollow, noarchive"
 		Referrer-Policy "no-referrer"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -85,6 +92,12 @@ s3nomi.link {
 
 		@share_root path /
 		redir @share_root https://s3nomi.net 308
+
+		@share_robots path /robots.txt
+		handle @share_robots {
+			header Content-Type "text/plain; charset=utf-8"
+			respond "User-agent: *\nDisallow: /\n" 200
+		}
 
 		@share_drop path /s/*
 		handle @share_drop {
@@ -141,6 +154,7 @@ s3.s3nomi.example.com {
 	header {
 		Vary "Origin"
 		Cache-Control "private, no-store"
+		?X-Robots-Tag "noindex, nofollow, noarchive"
 		Cross-Origin-Resource-Policy "cross-origin"
 		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 	}

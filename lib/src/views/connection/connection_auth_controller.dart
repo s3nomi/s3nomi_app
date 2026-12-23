@@ -57,6 +57,7 @@ class ConnectionAuthController extends ChangeNotifier {
   int _persistenceSyncEpoch = 0;
   int _sealedProfileProbeEpoch = 0;
   bool _userModifiedPosture = false;
+  bool _isAdvancedTabActive = false;
   Future<void>? _pendingToggleSync;
 
   String _baselinePassphrase = '';
@@ -89,6 +90,8 @@ class ConnectionAuthController extends ChangeNotifier {
   bool _userModifiedPathEncryptionMode = false;
   bool _clipboardScrubbedNoticeVisible = false;
   bool _resealProfileAfterRotationRecommended = false;
+  bool _awaitingInitialProfileSeal = false;
+  bool _pendingInitialSealAfterConnBackup = false;
   PairingRelayHandle? _pairingHandle;
   StartedPairingCodeInfo? _activePairingInfo;
   int _pairingRemainingSeconds = 0;
@@ -263,12 +266,40 @@ class ConnectionAuthController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  VaultUnlockPosture _defaultPostureForCurrentContext() {
+    if (_persistence.isWebEnvironment || _isAdvancedTabActive) {
+      return VaultUnlockPosture.ephemeralRamOnly;
+    }
+    return VaultUnlockPosture.sealedLocalProfile;
+  }
+
+  /// Updates whether the user is currently viewing the Advanced manual-entry tab.
+  /// While the user has not explicitly picked a posture (and none was loaded from
+  /// preferences), Sign In defaults to `sealedLocalProfile` on Native and Advanced
+  /// defaults to `ephemeralRamOnly`.
+  void setActiveConnectionTabIsAdvanced(bool isAdvanced) {
+    if (_isDisposed || _isAdvancedTabActive == isAdvanced) return;
+    _isAdvancedTabActive = isAdvanced;
+    if (!_userModifiedPosture) {
+      final next = _defaultPostureForCurrentContext();
+      if (_unlockPosture != next) {
+        _unlockPosture = next;
+        if (!_activeSession.isDisposed) {
+          _safeSetUnlockPosture(_activeSession, next);
+        }
+        notifyListeners();
+      }
+    }
+  }
+
   ConnectionAuthController({
     required S3NomiSession session,
     bool Function()? areDevBinariesAvailableOverride,
     this.enableAutoPairingPollTimer = true,
+    bool initialTabIsAdvanced = false,
   }) : _activeSession = session,
-       _devBinariesProbe = areDevBinariesAvailableOverride {
+       _devBinariesProbe = areDevBinariesAvailableOverride,
+       _isAdvancedTabActive = initialTabIsAdvanced {
     _persistence = AppPersistenceService.instance;
     _detectDevBinaries();
     final cfg = _activeSession.getConfig();
@@ -276,9 +307,13 @@ class ConnectionAuthController extends ChangeNotifier {
         ? cfg.bucket
         : _activeSession.currentBucket();
     _baselinePassphrase = cfg.passphrase;
-    _unlockPosture = _safeGetUnlockPosture(_activeSession);
-    if (_unlockPosture != VaultUnlockPosture.ephemeralRamOnly) {
+    final sessionPosture = _safeGetUnlockPosture(_activeSession);
+    if (sessionPosture != VaultUnlockPosture.ephemeralRamOnly) {
+      _unlockPosture = sessionPosture;
       _userModifiedPosture = true;
+    } else {
+      _userModifiedPosture = false;
+      _unlockPosture = _defaultPostureForCurrentContext();
     }
     _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
       _activeSession,
@@ -343,6 +378,7 @@ class ConnectionAuthController extends ChangeNotifier {
   bool get clipboardScrubbedNoticeVisible => _clipboardScrubbedNoticeVisible;
   bool get resealProfileAfterRotationRecommended =>
       _resealProfileAfterRotationRecommended;
+  bool get awaitingInitialProfileSeal => _awaitingInitialProfileSeal;
   StartedPairingCodeInfo? get activePairingInfo => _activePairingInfo;
   int get pairingRemainingSeconds => _pairingRemainingSeconds;
   bool get isStartingPairing => _isStartingPairing;
@@ -623,11 +659,21 @@ class ConnectionAuthController extends ChangeNotifier {
           return;
         }
         var changed = false;
-        if (!_userModifiedPosture &&
-            _unlockPosture != snap.vaultUnlockPosture) {
-          _unlockPosture = snap.vaultUnlockPosture;
-          _safeSetUnlockPosture(_activeSession, snap.vaultUnlockPosture);
-          changed = true;
+        if (!_userModifiedPosture) {
+          if (snap.hasExplicitVaultUnlockPosture) {
+            _userModifiedPosture = true;
+            if (_unlockPosture != snap.vaultUnlockPosture) {
+              _unlockPosture = snap.vaultUnlockPosture;
+              changed = true;
+            }
+            _safeSetUnlockPosture(_activeSession, snap.vaultUnlockPosture);
+          } else {
+            final contextualDefault = _defaultPostureForCurrentContext();
+            if (_unlockPosture != contextualDefault) {
+              _unlockPosture = contextualDefault;
+              changed = true;
+            }
+          }
         }
         if (snap.objectPathEncryptionMode != null &&
             !_userModifiedPathEncryptionMode &&
@@ -695,6 +741,8 @@ class ConnectionAuthController extends ChangeNotifier {
         _userModifiedPathEncryptionMode = false;
         _clipboardScrubbedNoticeVisible = false;
         _resealProfileAfterRotationRecommended = false;
+        _awaitingInitialProfileSeal = false;
+        _pendingInitialSealAfterConnBackup = false;
         _stagedGuardianQuorumProgress = _safeStagedGuardianQuorumProgress(
           _activeSession,
         );
@@ -730,9 +778,12 @@ class ConnectionAuthController extends ChangeNotifier {
       } finally {
         _isApplyingProgrammaticText = false;
       }
-      _unlockPosture = _safeGetUnlockPosture(_activeSession);
-      if (_unlockPosture != VaultUnlockPosture.ephemeralRamOnly) {
+      final sessionPosture = _safeGetUnlockPosture(_activeSession);
+      if (sessionPosture != VaultUnlockPosture.ephemeralRamOnly) {
+        _unlockPosture = sessionPosture;
         _userModifiedPosture = true;
+      } else {
+        _unlockPosture = _defaultPostureForCurrentContext();
       }
       _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
         _activeSession,
@@ -1065,6 +1116,8 @@ class ConnectionAuthController extends ChangeNotifier {
     required S3NomiSession targetSession,
     required int opEpoch,
     bool preserveUnlockPosture = false,
+    bool promptInitialSealIfUnsealed = false,
+    bool isRotationPayload = false,
     required AppLocalizations Function() resolveL10n,
     required bool Function() isMounted,
     required void Function(String message) announce,
@@ -1077,6 +1130,7 @@ class ConnectionAuthController extends ChangeNotifier {
         targetSession.isDisposed) {
       return;
     }
+    final wasExplicitlyModified = _userModifiedPosture;
     _applyUnlockedProfileToControllers(
       summary,
       targetSession,
@@ -1084,7 +1138,14 @@ class ConnectionAuthController extends ChangeNotifier {
     );
 
     final l10n = resolveL10n();
+    final shouldPromptInitialSeal =
+        promptInitialSealIfUnsealed &&
+        !isRotationPayload &&
+        !_resealProfileAfterRotationRecommended &&
+        !_restoredViaGuardianRescue &&
+        summary.posture == VaultUnlockPosture.sealedLocalProfile;
     if (_awaitingRecoveryKitBackup) {
+      _pendingInitialSealAfterConnBackup = shouldPromptInitialSeal;
       _isConnecting = false;
       _isSuccess = false;
       _isConfirmPromptBanner = true;
@@ -1094,12 +1155,24 @@ class ConnectionAuthController extends ChangeNotifier {
       return;
     }
     if (_resealProfileAfterRotationRecommended) {
+      _pendingInitialSealAfterConnBackup = false;
       _isConnecting = false;
       _isSuccess = false;
       _isConfirmPromptBanner = true;
       _statusMessage = l10n.rotationAppliedResealPrompt;
       notifyListeners();
       announce(l10n.rotationAppliedResealPrompt);
+      return;
+    }
+    if (shouldPromptInitialSeal) {
+      _pendingInitialSealAfterConnBackup = false;
+      _awaitingInitialProfileSeal = true;
+      _isConnecting = false;
+      _isSuccess = false;
+      _isConfirmPromptBanner = true;
+      _statusMessage = l10n.initialProfileSealPromptTitle;
+      notifyListeners();
+      announce(l10n.initialProfileSealPromptTitle);
       return;
     }
 
@@ -1114,6 +1187,7 @@ class ConnectionAuthController extends ChangeNotifier {
         announce: announce,
         onConnected: onConnected,
         fallbackToPendingGuardianManifest: fallbackToPendingGuardianManifest,
+        persistUnlockPosture: wasExplicitlyModified,
       );
     } catch (e) {
       if (fallbackToPendingGuardianManifest != null &&
@@ -1134,6 +1208,7 @@ class ConnectionAuthController extends ChangeNotifier {
     required void Function(String message) announce,
     required VoidCallback onConnected,
     Future<void> Function()? fallbackToPendingGuardianManifest,
+    bool persistUnlockPosture = true,
   }) async {
     if (_isDisposed ||
         !isMounted() ||
@@ -1145,6 +1220,7 @@ class ConnectionAuthController extends ChangeNotifier {
       _safeClearPendingGuardianOfflineManifest(targetSession);
       await AppPersistenceService.instance.persistConnectionSuccess(
         session: targetSession,
+        persistUnlockPosture: persistUnlockPosture,
       );
       if (_isDisposed ||
           !isMounted() ||
@@ -1208,6 +1284,7 @@ class ConnectionAuthController extends ChangeNotifier {
     )
     performUnlock,
     required VaultUnlockPosture targetPosture,
+    bool promptInitialSealIfUnsealed = false,
     required AppLocalizations Function() resolveL10n,
     required bool Function() isMounted,
     required void Function(String message) announce,
@@ -1242,12 +1319,8 @@ class ConnectionAuthController extends ChangeNotifier {
           targetSession.isDisposed) {
         return;
       }
-      final wasSealed =
-          prevPosture == VaultUnlockPosture.sealedLocalProfile ||
-          prevSessionPosture == VaultUnlockPosture.sealedLocalProfile;
-      final rotatedUnderSealedPosture =
+      final isRotationPayload =
           prevHasKey &&
-          wasSealed &&
           !summary.requiresRecoveryKitBackup &&
           prevTenant.isNotEmpty &&
           summary.tenant.trim() == prevTenant &&
@@ -1255,13 +1328,18 @@ class ConnectionAuthController extends ChangeNotifier {
           _safeVisualVaultAndBuildFingerprint(targetSession) == prevFp &&
           (summary.accessKey.trim() != prevAk ||
               targetSession.getConfig().secretKey != prevSk);
-      if (rotatedUnderSealedPosture) {
+      final wasSealed =
+          prevPosture == VaultUnlockPosture.sealedLocalProfile ||
+          prevSessionPosture == VaultUnlockPosture.sealedLocalProfile;
+      if (isRotationPayload && wasSealed) {
         _resealProfileAfterRotationRecommended = true;
       }
       await _handlePostUnlockSummary(
         summary: summary,
         targetSession: targetSession,
         opEpoch: opEpoch,
+        promptInitialSealIfUnsealed: promptInitialSealIfUnsealed,
+        isRotationPayload: isRotationPayload,
         resolveL10n: resolveL10n,
         isMounted: isMounted,
         announce: announce,
@@ -1325,8 +1403,9 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
-  /// Imports a claim/conn/rotate QR payload (`s3nomi://claim/v1#...`, SVG, or Guardian QR)
-  /// preserving the active [VaultUnlockPosture] (`33.2.2`).
+  /// Imports a claim/conn/rotate QR payload (`s3nomi://claim/v1#...`, SVG, or Guardian QR),
+  /// defaulting to [VaultUnlockPosture.sealedLocalProfile] when the user has not explicitly
+  /// chosen a posture so credentials are not accidentally lost on first app close.
   Future<void> importOnboardingClaimQr({
     required String rawQrInput,
     required AppLocalizations Function() resolveL10n,
@@ -1334,10 +1413,14 @@ class ConnectionAuthController extends ChangeNotifier {
     required void Function(String message) announce,
     required VoidCallback onConnected,
   }) {
+    final targetPosture = _userModifiedPosture
+        ? _unlockPosture
+        : VaultUnlockPosture.sealedLocalProfile;
     return _runKeylessUnlockFlow(
       performUnlock: (targetSession, posture) => targetSession
           .importClaimQrPayload(rawQrInput: rawQrInput, posture: posture),
-      targetPosture: _unlockPosture,
+      targetPosture: targetPosture,
+      promptInitialSealIfUnsealed: true,
       resolveL10n: resolveL10n,
       isMounted: isMounted,
       announce: announce,
@@ -1346,7 +1429,8 @@ class ConnectionAuthController extends ChangeNotifier {
   }
 
   /// Decodes an 8-bit grayscale camera frame locally in `Zeroizing` Rust memory, zero-fills
-  /// [frame] in `finally`, and unlocks/verifies the vault (`33.2.2`).
+  /// [frame] in `finally`, defaults to [VaultUnlockPosture.sealedLocalProfile] when no
+  /// explicit posture was selected, and surfaces the initial seal prompt before connecting.
   Future<void> importOnboardingClaimQrLumaFrame({
     required QrLumaFrame frame,
     required AppLocalizations Function() resolveL10n,
@@ -1354,6 +1438,9 @@ class ConnectionAuthController extends ChangeNotifier {
     required void Function(String message) announce,
     required VoidCallback onConnected,
   }) {
+    final targetPosture = _userModifiedPosture
+        ? _unlockPosture
+        : VaultUnlockPosture.sealedLocalProfile;
     return _runKeylessUnlockFlow(
       performUnlock: (targetSession, posture) =>
           targetSession.importClaimQrLumaFrame(
@@ -1362,7 +1449,8 @@ class ConnectionAuthController extends ChangeNotifier {
             height: frame.height,
             posture: posture,
           ),
-      targetPosture: _unlockPosture,
+      targetPosture: targetPosture,
+      promptInitialSealIfUnsealed: true,
       resolveL10n: resolveL10n,
       isMounted: isMounted,
       announce: announce,
@@ -1371,7 +1459,9 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
-  /// Imports an onboarding `.s3nomi-kit` file preserving the active [VaultUnlockPosture] (`33.2.2`).
+  /// Imports a picked `.s3nomi-kit` file from disk, defaulting to
+  /// [VaultUnlockPosture.coldKitOrGuardian] when no explicit posture was selected because
+  /// the kit file already persists the vault key on disk.
   Future<void> importOnboardingKitPath({
     required String kitPath,
     required AppLocalizations Function() resolveL10n,
@@ -1379,10 +1469,14 @@ class ConnectionAuthController extends ChangeNotifier {
     required void Function(String message) announce,
     required VoidCallback onConnected,
   }) {
+    final targetPosture = _userModifiedPosture
+        ? _unlockPosture
+        : VaultUnlockPosture.coldKitOrGuardian;
     return _runKeylessUnlockFlow(
       performUnlock: (targetSession, posture) =>
           targetSession.importKitFromPath(kitPath: kitPath, posture: posture),
-      targetPosture: _unlockPosture,
+      targetPosture: targetPosture,
+      promptInitialSealIfUnsealed: false,
       resolveL10n: resolveL10n,
       isMounted: isMounted,
       announce: announce,
@@ -1390,19 +1484,24 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
-  /// Imports onboarding kit/token bytes preserving the active [VaultUnlockPosture] and
-  /// zero-filling [kitBytes] in `finally` (`33.2.2`).
-  Future<void> importOnboardingKitBytes({
+  /// Imports a picked `.s3nomi-kit` file from in-memory bytes (e.g. Web file picker),
+  /// defaulting to [VaultUnlockPosture.coldKitOrGuardian] when no explicit posture was
+  /// selected and zero-filling [kitBytes] in `finally`.
+  Future<void> importOnboardingKitFileBytes({
     required Uint8List kitBytes,
     required AppLocalizations Function() resolveL10n,
     required bool Function() isMounted,
     required void Function(String message) announce,
     required VoidCallback onConnected,
   }) {
+    final targetPosture = _userModifiedPosture
+        ? _unlockPosture
+        : VaultUnlockPosture.coldKitOrGuardian;
     return _runKeylessUnlockFlow(
       performUnlock: (targetSession, posture) => targetSession
           .importKitOrTokenFromBytes(kitBytes: kitBytes, posture: posture),
-      targetPosture: _unlockPosture,
+      targetPosture: targetPosture,
+      promptInitialSealIfUnsealed: false,
       resolveL10n: resolveL10n,
       isMounted: isMounted,
       announce: announce,
@@ -1412,6 +1511,53 @@ class ConnectionAuthController extends ChangeNotifier {
           kitBytes.fillRange(0, kitBytes.length, 0);
         }
       },
+    );
+  }
+
+  /// Imports a pasted setup token (`s3nomi-kit-v1:...` / JSON / URI) from clipboard or text
+  /// entry, defaulting to [VaultUnlockPosture.sealedLocalProfile] when no explicit posture
+  /// was selected and prompting the user to seal `.s3nomi-profile.v3` before connecting.
+  Future<void> importOnboardingPastedTokenBytes({
+    required Uint8List kitBytes,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    final targetPosture = _userModifiedPosture
+        ? _unlockPosture
+        : VaultUnlockPosture.sealedLocalProfile;
+    return _runKeylessUnlockFlow(
+      performUnlock: (targetSession, posture) => targetSession
+          .importKitOrTokenFromBytes(kitBytes: kitBytes, posture: posture),
+      targetPosture: targetPosture,
+      promptInitialSealIfUnsealed: true,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
+      cleanupInFinally: () {
+        if (kitBytes.isNotEmpty) {
+          kitBytes.fillRange(0, kitBytes.length, 0);
+        }
+      },
+    );
+  }
+
+  /// Delegates legacy byte-based onboarding calls to [importOnboardingPastedTokenBytes].
+  Future<void> importOnboardingKitBytes({
+    required Uint8List kitBytes,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) {
+    return importOnboardingPastedTokenBytes(
+      kitBytes: kitBytes,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      onConnected: onConnected,
     );
   }
 
@@ -2303,6 +2449,21 @@ class ConnectionAuthController extends ChangeNotifier {
           return false;
         }
       }
+      if (_pendingInitialSealAfterConnBackup &&
+          _unlockPosture == VaultUnlockPosture.sealedLocalProfile) {
+        _awaitingRecoveryKitBackup = false;
+        _pendingInitialSealAfterConnBackup = false;
+        _awaitingInitialProfileSeal = true;
+        final currentL10n = resolveL10n();
+        _isConnecting = false;
+        _isSuccess = false;
+        _isConfirmPromptBanner = true;
+        _statusMessage = currentL10n.initialProfileSealPromptTitle;
+        _syncDerivedFieldFlags();
+        notifyListeners();
+        announce(currentL10n.initialProfileSealPromptTitle);
+        return true;
+      }
       final status = await targetSession.verifyAndConnect();
       if (_isDisposed ||
           !isMounted() ||
@@ -2313,6 +2474,7 @@ class ConnectionAuthController extends ChangeNotifier {
       if (status.isConnected) {
         await AppPersistenceService.instance.persistConnectionSuccess(
           session: targetSession,
+          persistUnlockPosture: _userModifiedPosture,
         );
         if (_isDisposed ||
             !isMounted() ||
@@ -2352,6 +2514,120 @@ class ConnectionAuthController extends ChangeNotifier {
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final l10n = resolveL10n();
         _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      }
+      return false;
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Seals the newly imported QR/paste session into `.s3nomi-profile.v3` protected
+  /// by [localPassphrase], verifies gateway connectivity, and enters Explorer.
+  Future<bool> confirmInitialProfileSealAndConnect({
+    required String localPassphrase,
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+    String? customPath,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return false;
+    final opEpoch = _sessionEpoch;
+    final sealedOk = await sealAndSaveLocalProfile(
+      localPassphrase: localPassphrase,
+      resolveL10n: resolveL10n,
+      isMounted: isMounted,
+      announce: announce,
+      customPath: customPath,
+    );
+    if (!sealedOk ||
+        _isDisposed ||
+        !isMounted() ||
+        _sessionEpoch != opEpoch ||
+        targetSession.isDisposed) {
+      return false;
+    }
+    _awaitingInitialProfileSeal = false;
+    _pendingInitialSealAfterConnBackup = false;
+    notifyListeners();
+
+    _isConnecting = true;
+    notifyListeners();
+    try {
+      final status = await targetSession.verifyAndConnect();
+      await _applyVerifiedGatewayConnectionStatus(
+        status: status,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+        persistUnlockPosture: false,
+      );
+      return status.isConnected;
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final currentL10n = resolveL10n();
+        _setValidationFailure(
+          S3nomiErrorFormatter.format(e, currentL10n),
+          announce,
+        );
+      }
+      return false;
+    } finally {
+      if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
+        _isConnecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Explicitly skips initial `.s3nomi-profile.v3` sealing, switches to ephemeral
+  /// RAM-only posture, verifies gateway connectivity, and enters Explorer.
+  Future<bool> skipInitialProfileSealAndConnect({
+    required AppLocalizations Function() resolveL10n,
+    required bool Function() isMounted,
+    required void Function(String message) announce,
+    required VoidCallback onConnected,
+  }) async {
+    final targetSession = _activeSession;
+    if (isBusy || _isDisposed || targetSession.isDisposed) return false;
+    final opEpoch = _sessionEpoch;
+    _awaitingInitialProfileSeal = false;
+    _pendingInitialSealAfterConnBackup = false;
+    _userModifiedPosture = true;
+    _unlockPosture = VaultUnlockPosture.ephemeralRamOnly;
+    _safeSetUnlockPosture(targetSession, VaultUnlockPosture.ephemeralRamOnly);
+    _isConnecting = true;
+    _isConfirmPromptBanner = false;
+    _isSuccess = false;
+    _statusMessage = null;
+    notifyListeners();
+    try {
+      final status = await targetSession.verifyAndConnect();
+      await _applyVerifiedGatewayConnectionStatus(
+        status: status,
+        targetSession: targetSession,
+        opEpoch: opEpoch,
+        resolveL10n: resolveL10n,
+        isMounted: isMounted,
+        announce: announce,
+        onConnected: onConnected,
+        persistUnlockPosture: false,
+      );
+      return status.isConnected;
+    } catch (e) {
+      if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
+        final currentL10n = resolveL10n();
+        _setValidationFailure(
+          S3nomiErrorFormatter.format(e, currentL10n),
+          announce,
+        );
       }
       return false;
     } finally {
@@ -2677,6 +2953,10 @@ class ConnectionAuthController extends ChangeNotifier {
 
     _lastSyncedBucket = cfg.bucket;
     targetSession.updateConfig(config: cfg);
+    if (!_userModifiedPosture) {
+      _unlockPosture = VaultUnlockPosture.ephemeralRamOnly;
+      _safeSetUnlockPosture(targetSession, VaultUnlockPosture.ephemeralRamOnly);
+    }
     _safeSetObjectPathEncryptionMode(targetSession, _objectPathEncryptionMode);
     _syncDerivedFieldFlags();
 
@@ -2746,6 +3026,7 @@ class ConnectionAuthController extends ChangeNotifier {
         }
         await AppPersistenceService.instance.persistConnectionSuccess(
           session: targetSession,
+          persistUnlockPosture: _userModifiedPosture,
         );
         if (_isDisposed ||
             !isMounted() ||
@@ -3078,6 +3359,8 @@ class ConnectionAuthController extends ChangeNotifier {
         _lowEntropyPinWarningActive = false;
         _clipboardScrubbedNoticeVisible = false;
         _resealProfileAfterRotationRecommended = false;
+        _awaitingInitialProfileSeal = false;
+        _pendingInitialSealAfterConnBackup = false;
         _stagedGuardianQuorumProgress = null;
         _restoredViaGuardianRescue = false;
         _stolenDeviceAccessDeactivated = false;
@@ -3130,6 +3413,8 @@ class ConnectionAuthController extends ChangeNotifier {
         _lowEntropyPinWarningActive = false;
         _clipboardScrubbedNoticeVisible = false;
         _resealProfileAfterRotationRecommended = false;
+        _awaitingInitialProfileSeal = false;
+        _pendingInitialSealAfterConnBackup = false;
         _stagedGuardianQuorumProgress = null;
         _restoredViaGuardianRescue = false;
         _stolenDeviceAccessDeactivated = false;

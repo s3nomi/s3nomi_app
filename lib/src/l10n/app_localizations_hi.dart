@@ -3135,4 +3135,19 @@ class AppLocalizationsHi extends AppLocalizations {
   String reuploadForShareFailedSnackbar(String error) {
     return 'साझा करने के लिए फ़ाइल पुनः अपलोड करने में विफल: $error';
   }
+
+  @override
+  String get initialProfileSealPromptTitle =>
+      'आगे बढ़ने से पहले एन्क्रिप्टेड स्थानीय प्रोफ़ाइल सहेजें';
+
+  @override
+  String get initialProfileSealPromptDescription =>
+      'अपने आयात किए गए क्रेडेंशियल को इस डिवाइस पर .s3nomi-profile.v3 में सील करने के लिए एक स्थानीय अनलॉक पासफ़्रेज़ सेट करें ताकि s3nomi बंद करने पर वे मिट न जाएँ।';
+
+  @override
+  String get initialProfileSealConfirmButton =>
+      'स्थानीय प्रोफ़ाइल सील करें और आगे बढ़ें';
+
+  @override
+  String get initialProfileSealSkipButton => 'बिना सहेजे जारी रखें (केवल RAM)';
 }

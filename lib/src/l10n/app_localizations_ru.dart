@@ -3150,4 +3150,20 @@ class AppLocalizationsRu extends AppLocalizations {
   String reuploadForShareFailedSnackbar(String error) {
     return 'Не удалось перезагрузить файл для ссылки: $error';
   }
+
+  @override
+  String get initialProfileSealPromptTitle =>
+      'Сохраните зашифрованный локальный профиль перед продолжением';
+
+  @override
+  String get initialProfileSealPromptDescription =>
+      'Задайте локальную парольную фразу, чтобы запечатать импортированные учётные данные в .s3nomi-profile.v3 на этом устройстве и не потерять их при закрытии s3nomi.';
+
+  @override
+  String get initialProfileSealConfirmButton =>
+      'Запечатать профиль и продолжить';
+
+  @override
+  String get initialProfileSealSkipButton =>
+      'Продолжить без сохранения (только ОЗУ)';
 }

@@ -784,5 +784,9 @@
   "reuploadForShareDialogMessage": "{fileName} se subió en modo agrupado o en cola y debe volver a subirse como un objeto independiente confirmado antes de crear un enlace. Volver a subir consumirá cuota de carga (estimado al menos {estimatedSize}).",
   "reuploadForShareConfirmButton": "Volver a subir y compartir",
   "reuploadForShareProgressTitle": "Volviendo a subir {fileName} de forma independiente…",
-  "reuploadForShareFailedSnackbar": "No se pudo volver a subir el archivo para compartir: {error}"
+  "reuploadForShareFailedSnackbar": "No se pudo volver a subir el archivo para compartir: {error}",
+  "initialProfileSealPromptTitle": "Guardar perfil local cifrado antes de continuar",
+  "initialProfileSealPromptDescription": "Define una frase de desbloqueo local para sellar tus credenciales importadas en .s3nomi-profile.v3 en este dispositivo y evitar que se borren al cerrar s3nomi.",
+  "initialProfileSealConfirmButton": "Sellar perfil local y continuar",
+  "initialProfileSealSkipButton": "Continuar sin guardar (solo RAM)"
 }

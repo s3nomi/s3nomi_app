@@ -184,6 +184,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     _auth = ConnectionAuthController(
       session: widget.session,
       enableAutoPairingPollTimer: widget.enableAutoPairingPollTimer,
+      initialTabIsAdvanced: _selectedTab == ConnectionTab.advanced,
     );
     _auth.addListener(_onAuthChangedForErrorScroll);
     DeepLinkBridge.instance.pendingUri.addListener(_onPendingDeepLink);
@@ -287,6 +288,9 @@ class _ConnectionViewState extends State<ConnectionView> {
                 _pendingShareDeepLink == null))) {
       _selectedTab = ConnectionTab.signIn;
     }
+    _auth.setActiveConnectionTabIsAdvanced(
+      _selectedTab == ConnectionTab.advanced,
+    );
   }
 
   @override
@@ -1286,6 +1290,7 @@ class _ConnectionViewState extends State<ConnectionView> {
   void _selectTab(ConnectionTab tab) {
     if (_selectedTab == tab) return;
     setState(() => _selectedTab = tab);
+    _auth.setActiveConnectionTabIsAdvanced(tab == ConnectionTab.advanced);
   }
 
   Widget _buildConnectionTabBar({
@@ -1479,13 +1484,21 @@ class _ConnectionViewState extends State<ConnectionView> {
             announce: _announceIfMounted,
             onConnected: widget.onConnected,
           ),
-          onImportKitBytes: (kitBytes) => _auth.importOnboardingKitBytes(
+          onImportKitBytes: (kitBytes) => _auth.importOnboardingKitFileBytes(
             kitBytes: kitBytes,
             resolveL10n: () => context.l10n,
             isMounted: () => mounted,
             announce: _announceIfMounted,
             onConnected: widget.onConnected,
           ),
+          onPasteSetupTokenBytes: (tokenBytes) =>
+              _auth.importOnboardingPastedTokenBytes(
+                kitBytes: tokenBytes,
+                resolveL10n: () => context.l10n,
+                isMounted: () => mounted,
+                announce: _announceIfMounted,
+                onConnected: widget.onConnected,
+              ),
           onImportGuardianClaimBytes: (claimBytes) =>
               _auth.importGuardianClaimBytes(
                 claimBytes: claimBytes,
@@ -1943,6 +1956,35 @@ class _ConnectionViewState extends State<ConnectionView> {
                         isBusy: _auth.isBusy,
                         onConfirmAndUnlock: () =>
                             _auth.confirmRecoveryKitBackupAndConnect(
+                              resolveL10n: () => context.l10n,
+                              isMounted: () => mounted,
+                              announce: _announceIfMounted,
+                              onConnected: widget.onConnected,
+                            ),
+                      ),
+                      const SizedBox(height: 20),
+                    ],
+                    if (_auth.awaitingInitialProfileSeal) ...[
+                      InitialProfileSealPromptBanner(
+                        session: widget.session,
+                        isBusy: _auth.isBusy,
+                        allowLowEntropyTabletPin:
+                            _auth.allowLowEntropyTabletPin,
+                        webSealedProfileConsent: _auth.webSealedProfileConsent,
+                        onAllowLowEntropyTabletPinChanged:
+                            _auth.setAllowLowEntropyTabletPin,
+                        onWebSealedProfileConsentChanged:
+                            _auth.setWebSealedProfileConsent,
+                        onConfirmSeal: (localPassphrase) =>
+                            _auth.confirmInitialProfileSealAndConnect(
+                              localPassphrase: localPassphrase,
+                              resolveL10n: () => context.l10n,
+                              isMounted: () => mounted,
+                              announce: _announceIfMounted,
+                              onConnected: widget.onConnected,
+                            ),
+                        onSkipSeal: () =>
+                            _auth.skipInitialProfileSealAndConnect(
                               resolveL10n: () => context.l10n,
                               isMounted: () => mounted,
                               announce: _announceIfMounted,

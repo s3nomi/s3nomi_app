@@ -727,6 +727,27 @@ abstract final class AppKeys {
   static const Key btnConfirmResealProfileAfterRotation = Key(
     'btn_confirm_reseal_profile_after_rotation',
   );
+  static const Key bannerInitialProfileSealPrompt = Key(
+    'banner_initial_profile_seal_prompt',
+  );
+  static const Key inputInitialProfileSealPassphrase = Key(
+    'input_initial_profile_seal_passphrase',
+  );
+  static const Key btnToggleInitialProfileSealPassphraseVisibility = Key(
+    'btn_toggle_initial_profile_seal_passphrase_visibility',
+  );
+  static const Key switchInitialProfileSealLowEntropyPin = Key(
+    'switch_initial_profile_seal_low_entropy_pin',
+  );
+  static const Key switchInitialProfileSealWebOptIn = Key(
+    'switch_initial_profile_seal_web_opt_in',
+  );
+  static const Key btnConfirmInitialProfileSeal = Key(
+    'btn_confirm_initial_profile_seal',
+  );
+  static const Key btnSkipInitialProfileSeal = Key(
+    'btn_skip_initial_profile_seal',
+  );
   static const Key btnScanOnboardingQrCamera = Key(
     'btn_scan_onboarding_qr_camera',
   );

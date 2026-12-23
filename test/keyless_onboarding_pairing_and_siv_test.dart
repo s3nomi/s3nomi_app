@@ -628,7 +628,24 @@ void main() {
           Brightness.light,
         );
 
-        // 1. Option A: Unlock from s3nomi://claim/v1# QR URI text
+        // 1. Option A: Unlock from s3nomi://claim/v1# QR URI text -> defaults to sealedLocalProfile
+        //    and prompts to seal .s3nomi-profile.v3 before connecting!
+        final qrSealTmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_qr_initial_seal_'),
+        );
+        final prevProfileOverride =
+            ConnectionAuthController.debugCustomSealedProfilePathOverride;
+        final qrSealedPath = '${qrSealTmpDir!.path}/qr_vault.s3nomi-profile.v3';
+        ConnectionAuthController.debugCustomSealedProfilePathOverride =
+            qrSealedPath;
+        addTearDown(() {
+          ConnectionAuthController.debugCustomSealedProfilePathOverride =
+              prevProfileOverride;
+          if (qrSealTmpDir.existsSync()) {
+            qrSealTmpDir.deleteSync(recursive: true);
+          }
+        });
+
         final qrTextSession = S3NomiSession(
           config: ConnectionConfig.defaultConfig(),
         );
@@ -663,14 +680,52 @@ void main() {
         await tester.tap(find.byKey(AppKeys.btnSubmitOnboardingQr));
         await tester.pumpAndSettleAsync();
 
-        expect(qrTextConnected, equals(1));
+        expect(qrTextConnected, equals(0));
         expect(qrTextSession.hasVaultKey(), isTrue);
+        expect(
+          qrTextSession.getUnlockPosture(),
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
         expect(
           qrTextSession.visualVaultAndBuildFingerprint(),
           equals(senderFp),
         );
         expect(find.byKey(AppKeys.badgeVisualVaultFingerprint), findsOneWidget);
         expect(find.textContaining(senderFp), findsOneWidget);
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsOneWidget,
+        );
+        const qrLocalPass = 'Qr-Initial-Seal-Pass!2026';
+        await tester.enterText(
+          find.byKey(AppKeys.inputInitialProfileSealPassphrase),
+          qrLocalPass,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnConfirmInitialProfileSeal),
+        );
+        await tester.tap(find.byKey(AppKeys.btnConfirmInitialProfileSeal));
+        await tester.pumpAndSettleAsync();
+        expect(qrTextConnected, equals(1));
+        expect(File(qrSealedPath).existsSync(), isTrue);
+        // Verify the sealed file actually survives closing & reopening into a fresh session.
+        final reopenedSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(reopenedSession.dispose);
+        await tester.runAsync(
+          () => reopenedSession.unlockFromNativeSealedProfile(
+            localPassphrase: qrLocalPass,
+            tenantHint: 'keyless-e2e-tenant',
+            customPath: qrSealedPath,
+            verifyOnline: false,
+          ),
+        );
+        expect(reopenedSession.hasVaultKey(), isTrue);
+        expect(
+          reopenedSession.visualVaultAndBuildFingerprint(),
+          equals(senderFp),
+        );
 
         // 2. Option A: Unlock from picked QR SVG file via readVerifiedLocalSecretFile
         final tmpDir = await tester.runAsync(
@@ -713,8 +768,26 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.btnPickOnboardingQrFile));
         await tester.tap(find.byKey(AppKeys.btnPickOnboardingQrFile));
         await tester.pumpAndSettleAsync();
-        expect(qrSvgConnected, equals(1));
+        expect(qrSvgConnected, equals(0));
+        expect(
+          qrSvgSession.getUnlockPosture(),
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsOneWidget,
+        );
         expect(qrSvgSession.visualVaultAndBuildFingerprint(), equals(senderFp));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSkipInitialProfileSeal),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSkipInitialProfileSeal));
+        await tester.pumpAndSettleAsync();
+        expect(qrSvgConnected, equals(1));
+        expect(
+          qrSvgSession.getUnlockPosture(),
+          equals(VaultUnlockPosture.ephemeralRamOnly),
+        );
 
         // 3. Option B: 1-click Paste Setup Token & Scrub Clipboard (immediate overwrite with '')
         final writtenClipboard = <String>[];
@@ -770,8 +843,22 @@ void main() {
           find.byKey(AppKeys.bannerClipboardScrubbedNotice),
           findsOneWidget,
         );
-        expect(clipConnected, equals(1));
+        expect(clipConnected, equals(0));
         expect(clipSession.hasVaultKey(), isTrue);
+        expect(
+          clipSession.getUnlockPosture(),
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsOneWidget,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSkipInitialProfileSeal),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSkipInitialProfileSeal));
+        await tester.pumpAndSettleAsync();
+        expect(clipConnected, equals(1));
 
         // 4. "m": "conn" split-brain canary rejection via Option B clipboard paste
         final splitBrainConnJson = jsonEncode(<String, Object?>{
@@ -901,8 +988,18 @@ void main() {
         await tester.tap(find.byKey(AppKeys.btnConfirmAndUnlockUploads));
         await tester.pumpAndSettleAsync();
 
-        expect(connGateConnected, equals(1));
+        expect(connGateConnected, equals(0));
         expect(connGateSession.isRecoveryKitBackupRequired(), isFalse);
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsOneWidget,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSkipInitialProfileSeal),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSkipInitialProfileSeal));
+        await tester.pumpAndSettleAsync();
+        expect(connGateConnected, equals(1));
         expect(
           await freshConnServer.getStoredObjectBytes(
             freshConnBucket,
@@ -2145,7 +2242,7 @@ void main() {
           findsOneWidget,
         );
 
-        // 2. User grants camera permission -> grayscale frame decoded in Rust Zeroizing RAM and vault connects.
+        // 2. User grants camera permission -> grayscale frame decoded in Rust Zeroizing RAM, defaults to sealedLocalProfile + initial seal prompt, and connects after skip/confirm.
         denyNext = false;
         await tester.ensureVisible(
           find.byKey(AppKeys.btnScanOnboardingQrCamera),
@@ -2154,6 +2251,20 @@ void main() {
         await tester.tap(find.byKey(AppKeys.btnScanOnboardingQrCamera));
         await tester.pumpAndSettleAsync();
         expect(cameraCalls, equals(2));
+        expect(connected, isFalse);
+        expect(
+          targetSess.getUnlockPosture(),
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsOneWidget,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSkipInitialProfileSeal),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSkipInitialProfileSeal));
+        await tester.pumpAndSettleAsync();
         expect(connected, isTrue);
         expect(targetSess.currentBucket(), equals(bucket));
         expect(targetSess.hasVaultKey(), isTrue);
@@ -2186,8 +2297,22 @@ void main() {
             onConnected: () => scrubConnected = true,
           ),
         );
-        expect(scrubConnected, isTrue);
+        expect(scrubConnected, isFalse);
+        expect(authCtrl.awaitingInitialProfileSeal, isTrue);
+        expect(
+          scrubSess.getUnlockPosture(),
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
         expect(receiverLuma.every((b) => b == 0), isTrue);
+        await tester.runAsync(
+          () => authCtrl.skipInitialProfileSealAndConnect(
+            resolveL10n: () => AppLocalizationsEn(),
+            isMounted: () => true,
+            announce: (_) {},
+            onConnected: () => scrubConnected = true,
+          ),
+        );
+        expect(scrubConnected, isTrue);
       },
     );
 
@@ -2302,6 +2427,177 @@ void main() {
         } finally {
           debugDefaultTargetPlatformOverride = prevPlatform;
         }
+      },
+    );
+
+    testWidgets(
+      'picking a recovery kit file defaults to cold-kit posture and connects without initial seal prompt',
+      (tester) async {
+        const kitBucket = 'picked-kit-cold-posture-bkt';
+        final sender = await tester.runAsync(
+          () => _createSeededKeylessClaimSession(mockServer, bucket: kitBucket),
+        );
+        addTearDown(sender!.dispose);
+        final bundle = sender.exportCompleteRecoveryKitBundle();
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_kit_file_posture_'),
+        );
+        final kitFile = File('${tmpDir!.path}/vault.s3nomi-kit')
+          ..writeAsStringSync(bundle.kitJson);
+        final prevKitPicker = KeylessOnboardingCard.debugKitFilePickerOverride;
+        KeylessOnboardingCard.debugKitFilePickerOverride = () async =>
+            PickedColdRecoveryKitFile(
+              fileName: 'vault.s3nomi-kit',
+              filePath: kitFile.path,
+            );
+        addTearDown(() {
+          KeylessOnboardingCard.debugKitFilePickerOverride = prevKitPicker;
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+
+        final kitSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(kitSession.dispose);
+        var connectedCount = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: kitSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => connectedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.pumpAndSettleAsync();
+        // Trigger file picker by tapping the Import Kit button with empty text field.
+        await tester.ensureVisible(
+          find.text('Import .s3nomi-kit / Token').last,
+        );
+        await tester.tap(find.text('Import .s3nomi-kit / Token').last);
+        await tester.pumpAndSettleAsync();
+
+        expect(connectedCount, equals(1));
+        expect(kitSession.hasVaultKey(), isTrue);
+        expect(
+          kitSession.getUnlockPosture(),
+          equals(VaultUnlockPosture.coldKitOrGuardian),
+        );
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'manual credential entry on Advanced tab defaults to ephemeral RAM-only posture without writing a local profile',
+      (tester) async {
+        const manualBucket = 'manual-ephemeral-posture-bkt';
+        mockServer.registerKey('AKIA_MANUAL_EPHEM', 'SK_MANUAL_EPHEM');
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_manual_ephem_'),
+        );
+        final prevOverride =
+            ConnectionAuthController.debugCustomSealedProfilePathOverride;
+        final unusedProfilePath =
+            '${tmpDir!.path}/should_not_exist.s3nomi-profile.v3';
+        ConnectionAuthController.debugCustomSealedProfilePathOverride =
+            unusedProfilePath;
+        addTearDown(() {
+          ConnectionAuthController.debugCustomSealedProfilePathOverride =
+              prevOverride;
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+
+        // Pre-seed bucket canary via setup session.
+        final setup = S3NomiSession(
+          config: mockServer.config(
+            bucket: manualBucket,
+            tenant: 'manual-tenant',
+            accessKey: 'AKIA_MANUAL_EPHEM',
+            secretKey: 'SK_MANUAL_EPHEM',
+            passphrase: 'Manual-Ephemeral-Pass!2026',
+          ),
+        );
+        addTearDown(setup.dispose);
+        await tester.runAsync(() async {
+          await setup.verifyAndConnect();
+          await setup.initializeBucketVaultCanary(bucket: manualBucket);
+        });
+
+        final manualSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(manualSession.dispose);
+        var connectedCount = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: manualSession,
+                enableAutoPairingPollTimer: false,
+                onConnected: () => connectedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputEndpoint),
+          mockServer.endpoint,
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputTenant),
+          'manual-tenant',
+        );
+        await tester.enterText(find.byKey(AppKeys.inputBucket), manualBucket);
+        await tester.enterText(
+          find.byKey(AppKeys.inputAccessKey),
+          'AKIA_MANUAL_EPHEM',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputSecretKey),
+          'SK_MANUAL_EPHEM',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputPassphrase),
+          'Manual-Ephemeral-Pass!2026',
+        );
+        await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+        await tester.tap(find.byKey(AppKeys.btnConnect));
+        await tester.pumpAndSettleAsync();
+
+        expect(connectedCount, equals(1));
+        expect(
+          manualSession.getUnlockPosture(),
+          equals(VaultUnlockPosture.ephemeralRamOnly),
+        );
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsNothing,
+        );
+        expect(File(unusedProfilePath).existsSync(), isFalse);
       },
     );
   });

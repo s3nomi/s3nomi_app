@@ -2936,4 +2936,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String reuploadForShareFailedSnackbar(String error) {
     return '为分享重新上传文件失败：$error';
   }
+
+  @override
+  String get initialProfileSealPromptTitle => '继续前保存加密本地配置文件';
+
+  @override
+  String get initialProfileSealPromptDescription =>
+      '设置本地解锁口令，将导入的凭据封装到此设备上的 .s3nomi-profile.v3 中，防止关闭 s3nomi 后凭据丢失。';
+
+  @override
+  String get initialProfileSealConfirmButton => '封装本地配置文件并继续';
+
+  @override
+  String get initialProfileSealSkipButton => '不保存并继续（仅内存）';
 }

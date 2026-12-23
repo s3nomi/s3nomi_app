@@ -240,6 +240,7 @@ class PersistedPreferenceSnapshot {
   final bool allowEnterpriseOsRoots;
   final bool privacyProxyRead;
   final VaultUnlockPosture vaultUnlockPosture;
+  final bool hasExplicitVaultUnlockPosture;
   final int? maxSeenSecurityEpoch;
   final bool securityEpochDowngradeDetected;
   final bool webSealedProfileConsent;
@@ -261,6 +262,7 @@ class PersistedPreferenceSnapshot {
     this.allowEnterpriseOsRoots = false,
     this.privacyProxyRead = false,
     this.vaultUnlockPosture = VaultUnlockPosture.ephemeralRamOnly,
+    this.hasExplicitVaultUnlockPosture = false,
     this.maxSeenSecurityEpoch,
     this.securityEpochDowngradeDetected = false,
     this.webSealedProfileConsent = false,
@@ -536,9 +538,12 @@ class AppPersistenceService {
         await _prefs.getBool(prefKeyAllowEnterpriseOsRoots) ?? false;
     final privacyProxyRead =
         await _prefs.getBool(prefKeyPrivacyProxyRead) ?? false;
+    final rawPosture = await _prefs.getString(prefKeyVaultUnlockPosture);
+    final hasExplicitVaultUnlockPosture =
+        rawPosture != null && rawPosture.trim().isNotEmpty;
     final vaultUnlockPosture = _parseEnumByName(
       VaultUnlockPosture.values,
-      await _prefs.getString(prefKeyVaultUnlockPosture),
+      rawPosture,
       VaultUnlockPosture.ephemeralRamOnly,
     );
     final rawSecurityEpoch = await _prefs.getString(
@@ -587,6 +592,7 @@ class AppPersistenceService {
       allowEnterpriseOsRoots: allowEnterpriseOsRoots,
       privacyProxyRead: privacyProxyRead,
       vaultUnlockPosture: vaultUnlockPosture,
+      hasExplicitVaultUnlockPosture: hasExplicitVaultUnlockPosture,
       maxSeenSecurityEpoch: maxSeenSecurityEpoch,
       securityEpochDowngradeDetected: securityEpochDowngradeDetected,
       webSealedProfileConsent: webSealedProfileConsent,
@@ -972,6 +978,7 @@ class AppPersistenceService {
   /// authentication (`33.1`, `45.1`).
   Future<void> persistConnectionSuccess({
     required S3NomiSession session,
+    bool persistUnlockPosture = true,
   }) async {
     final cfg = session.getConfig();
     final activeBucket = session.currentBucket().trim().isNotEmpty
@@ -987,8 +994,10 @@ class AppPersistenceService {
       prefKeyBucket,
       _sanitizePersistedBucket(activeBucket),
     );
-    final posture = session.getUnlockPosture();
-    await persistVaultUnlockPosture(posture);
+    if (persistUnlockPosture) {
+      final posture = session.getUnlockPosture();
+      await persistVaultUnlockPosture(posture);
+    }
     await persistUiPreferencesFromSession(session);
     await persistVaultEpochState();
     await updateMaxSeenSecurityEpoch();
