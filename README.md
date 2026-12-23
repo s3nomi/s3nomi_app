@@ -7,7 +7,7 @@
 [![Rust Tests: Passing](https://img.shields.io/badge/Rust%20Tests-Passing-brightgreen)](#1-rust-workspace-unit-tests--clippy)
 [![Flutter Tests: 42 Fast Suites](https://img.shields.io/badge/Flutter%20Tests-42%20Fast%20Suites-brightgreen)](#2-flutter-unit-widget--hygiene-tests)
 
-**`s3nomi_app`** is a high-performance, cross-platform client application for **[s3nomi](https://s3nomi.net)**, an S3-compatible cloud storage gateway backed by the decentralized **Autonomi** peer-to-peer storage network.
+**`s3nomi_app`** is a high-performance, cross-platform client application for **[s3nomi](https://s3nomi.net)**, an S3-compatible cloud storage gateway backed by the decentralized **[Autonomi](https://autonomi.com)** peer-to-peer storage network.
 
 Engineered with a **Pure-Rust domain core** and an **adaptive tri-shell Flutter presentation layer**, `s3nomi_app` enforces zero-knowledge cryptographic privacy, universal accessibility, and native platform integration across Linux, Windows, macOS, Web (`256 MiB` threaded WASM), Android, and iOS.
 
