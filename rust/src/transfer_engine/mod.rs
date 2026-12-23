@@ -1,4 +1,4 @@
-//! Modular S3nomi zero-knowledge transfer engine (`30.12`).
+//! Modular s3nomi zero-knowledge transfer engine (`30.12`).
 //!
 //! Decomposes the former monolithic `api::client::transfers` module into focused domain units:
 //! - [`context`]: shared upload & download pre-flight validators, `MultipartAbortGuard`, canary

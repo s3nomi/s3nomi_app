@@ -12,10 +12,10 @@ class AppLocalizationsHi extends AppLocalizations {
   AppLocalizationsHi([String locale = 'hi']) : super(locale);
 
   @override
-  String get appTitle => 'S3nomi शून्य-ज्ञान क्लाइंट';
+  String get appTitle => 's3nomi शून्य-ज्ञान क्लाइंट';
 
   @override
-  String get appBarTitle => 'S3nomi क्लाइंट';
+  String get appBarTitle => 's3nomi';
 
   @override
   String get componentDisplayNoticeTitle => 'घटक प्रदर्शन सूचना';
@@ -160,7 +160,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get startingLocalServerAnnouncement =>
-      'स्थानीय S3nomi डेमन शुरू किया जा रहा है, उपयोगकर्ता और वॉल्ट सेट हो रहे हैं...';
+      'स्थानीय s3nomi डेमन शुरू किया जा रहा है, उपयोगकर्ता और वॉल्ट सेट हो रहे हैं...';
 
   @override
   String localServerSetupSuccessStatus(
@@ -182,7 +182,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String startLocalServerFailed(String error) {
-    return 'स्थानीय S3nomi सर्वर शुरू करने में विफल: $error';
+    return 'स्थानीय s3nomi सर्वर शुरू करने में विफल: $error';
   }
 
   @override
@@ -210,7 +210,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String connectingToGatewayAnnouncement(String endpoint) {
-    return '$endpoint पर S3nomi गेटवे से कनेक्ट हो रहा है...';
+    return '$endpoint पर s3nomi गेटवे से कनेक्ट हो रहा है...';
   }
 
   @override
@@ -228,17 +228,17 @@ class AppLocalizationsHi extends AppLocalizations {
       'शून्य-ज्ञान सुरक्षा शील्ड आइकन';
 
   @override
-  String get connectionHeaderTitle => 'S3nomi शून्य-ज्ञान वॉल्ट';
+  String get connectionHeaderTitle => 's3nomi शून्य-ज्ञान वॉल्ट';
 
   @override
   String get connectionHeaderSubtitle =>
       'विकेंद्रीकृत Autonomi गेटवे क्लाइंट और क्लाइंट-साइड एन्क्रिप्शन';
 
   @override
-  String get endpointUrlSemantic => 'S3nomi गेटवे एंडपॉइंट URL इनपुट';
+  String get endpointUrlSemantic => 's3nomi गेटवे एंडपॉइंट URL इनपुट';
 
   @override
-  String get endpointUrlLabel => 'S3nomi गेटवे एंडपॉइंट URL';
+  String get endpointUrlLabel => 's3nomi गेटवे एंडपॉइंट URL';
 
   @override
   String get insecureEndpointWarning =>
@@ -302,11 +302,11 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get startingLocalServerSemantic =>
-      'स्थानीय S3nomi सर्वर शुरू हो रहा है और उपयोगकर्ता सेटअप प्रगति पर है';
+      'स्थानीय s3nomi सर्वर शुरू हो रहा है और उपयोगकर्ता सेटअप प्रगति पर है';
 
   @override
   String get startLocalServerSemantic =>
-      'स्थानीय S3nomi सर्वर शुरू करें, उपयोगकर्ता और वॉल्ट सेट करें और फ़ॉर्म स्वतः भरें';
+      'स्थानीय s3nomi सर्वर शुरू करें, उपयोगकर्ता और वॉल्ट सेट करें और फ़ॉर्म स्वतः भरें';
 
   @override
   String get startingLocalServerButton =>
@@ -314,13 +314,13 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get startLocalServerButton =>
-      'स्थानीय S3nomi सर्वर शुरू करें (डेव सैंडबॉक्स)';
+      'स्थानीय s3nomi सर्वर शुरू करें (डेव सैंडबॉक्स)';
 
   @override
   String get connectingToGatewaySemantic => 'गेटवे से कनेक्शन प्रगति पर है';
 
   @override
-  String get connectToGatewaySemantic => 'S3nomi गेटवे से कनेक्ट करें';
+  String get connectToGatewaySemantic => 's3nomi गेटवे से कनेक्ट करें';
 
   @override
   String get connectToGatewayButton => 'गेटवे से कनेक्ट करें';
@@ -595,7 +595,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String generatedRandomPayloadAnnouncement(String entropy) {
-    return '4096 बाइट CSPRNG बाइनरी स्ट्रीम तैयार की गई। शैनन एन्ट्रॉपी $entropy बिट प्रति बाइट है। पेलोड S3nomi नीति के अनुरूप है।';
+    return '4096 बाइट CSPRNG बाइनरी स्ट्रीम तैयार की गई। शैनन एन्ट्रॉपी $entropy बिट प्रति बाइट है। पेलोड s3nomi नीति के अनुरूप है।';
   }
 
   @override
@@ -650,7 +650,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get cannotUploadLowEntropySnackbar =>
-      'अपलोड नहीं हो सकता: S3nomi नीति के अनुसार शैनन एन्ट्रॉपी >= 7.9 अनिवार्य है!';
+      'अपलोड नहीं हो सकता: s3nomi नीति के अनुसार शैनन एन्ट्रॉपी >= 7.9 अनिवार्य है!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -735,11 +735,11 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get entropyCompliantSemanticSuffix =>
-      'पेलोड S3nomi शून्य-ज्ञान नीति के अनुरूप है';
+      'पेलोड s3nomi शून्य-ज्ञान नीति के अनुरूप है';
 
   @override
   String get entropyWarningSemanticSuffix =>
-      'चेतावनी: एन्ट्रॉपी 7.9 से कम है। S3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा';
+      'चेतावनी: एन्ट्रॉपी 7.9 से कम है। s3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा';
 
   @override
   String entropyInspectionSemantic(String entropy, String statusSuffix) {
@@ -759,7 +759,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get entropyBelowThresholdWarning =>
-      'एन्ट्रॉपी 7.9 से कम है! S3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा।';
+      'एन्ट्रॉपी 7.9 से कम है! s3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा।';
 
   @override
   String get entropyCompliantSuccess =>
@@ -804,14 +804,14 @@ class AppLocalizationsHi extends AppLocalizations {
   String get cancelButton => 'रद्द करें';
 
   @override
-  String get commitUploadSemantic => 'S3nomi गेटवे पर अपलोड कमिट करें';
+  String get commitUploadSemantic => 's3nomi गेटवे पर अपलोड कमिट करें';
 
   @override
   String get cannotUploadEntropyBelowThresholdSemantic =>
       'अपलोड नहीं कर सकते: शैनन एन्ट्रॉपी 7.9 से कम है';
 
   @override
-  String get commitUploadButton => 'S3nomi पर अपलोड करें';
+  String get commitUploadButton => 's3nomi पर अपलोड करें';
 
   @override
   String get upToParentFolderTooltip => 'मूल फ़ोल्डर में ऊपर जाएँ';
@@ -1432,7 +1432,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get presetOceanBlueDesc =>
-      'उच्च पठनीयता के साथ S3nomi का विशिष्ट गहरा नीला और सियान रंग';
+      'उच्च पठनीयता के साथ s3nomi का विशिष्ट गहरा नीला और सियान रंग';
 
   @override
   String get presetForestEmeraldName => 'फ़ॉरेस्ट एमराल्ड';
@@ -1782,18 +1782,18 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get errorCorsHeaderMissing =>
-      'रिवर्स प्रॉक्सी द्वारा आवश्यक S3nomi CORS प्रतिक्रिया हेडर उजागर नहीं किए गए हैं';
+      'रिवर्स प्रॉक्सी द्वारा आवश्यक s3nomi CORS प्रतिक्रिया हेडर उजागर नहीं किए गए हैं';
 
   @override
   String get errorFilesystemSecurity =>
       'स्थानीय फ़ाइल-सिस्टम सुरक्षा नीति ने लक्ष्य पथ को अस्वीकार कर दिया';
 
   @override
-  String get errorLocalDaemon => 'स्थानीय S3nomi डेमन संचालन विफल रहा';
+  String get errorLocalDaemon => 'स्थानीय s3nomi डेमन संचालन विफल रहा';
 
   @override
   String get errorOutOfBandNotCommitted =>
-      'ऑब्जेक्ट अभी भी S3nomi गेटवे स्पूल में है और इसका समर्पित Autonomi DataMap अभी उपलब्ध नहीं है';
+      'ऑब्जेक्ट अभी भी s3nomi गेटवे स्पूल में है और इसका समर्पित Autonomi DataMap अभी उपलब्ध नहीं है';
 
   @override
   String get errorOutOfBandUdpBlocked =>
@@ -1809,10 +1809,10 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get errorNonV3BespokeCiphertext =>
-      'ऑब्जेक्ट S3nomi v3 वॉल्ट एनवलप के बजाय बाहरी पूर्व-एन्क्रिप्शन का उपयोग करता है; मूल एन्क्रिप्टेड फ़ाइल सहेजने के लिए रॉ साइफ़रटेक्स्ट डाउनलोड करें का उपयोग करें';
+      'ऑब्जेक्ट s3nomi v3 वॉल्ट एनवलप के बजाय बाहरी पूर्व-एन्क्रिप्शन का उपयोग करता है; मूल एन्क्रिप्टेड फ़ाइल सहेजने के लिए रॉ साइफ़रटेक्स्ट डाउनलोड करें का उपयोग करें';
 
   @override
-  String get errorInternal => 'अप्रत्याशित S3nomi संचालन त्रुटि';
+  String get errorInternal => 'अप्रत्याशित s3nomi संचालन त्रुटि';
 
   @override
   String get languageSectionTitle => 'भाषा';
@@ -1874,15 +1874,15 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get gatewayConnectedSpoolActiveStatus =>
-      'S3nomi गेटवे से कनेक्ट हो गया! स्पूल कैश सक्रिय है।';
+      's3nomi गेटवे से कनेक्ट हो गया! स्पूल कैश सक्रिय है।';
 
   @override
   String get gatewayConnectedCredentialsVerifiedStatus =>
-      'S3nomi गेटवे से कनेक्ट हो गया! S3 क्रेडेंशियल सत्यापित हुए।';
+      's3nomi गेटवे से कनेक्ट हो गया! S3 क्रेडेंशियल सत्यापित हुए।';
 
   @override
   String get gatewayConnectedMetricsRestrictedStatus =>
-      'S3nomi गेटवे से कनेक्ट हो गया! S3 क्रेडेंशियल सत्यापित (मेट्रिक्स टेलीमेट्री प्रतिबंधित)।';
+      's3nomi गेटवे से कनेक्ट हो गया! S3 क्रेडेंशियल सत्यापित (मेट्रिक्स टेलीमेट्री प्रतिबंधित)।';
 
   @override
   String gatewayHttpErrorStatusDetail(String statusCode) {
@@ -1891,16 +1891,16 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get gatewayMetricsNotConfirmedDetail =>
-      'होस्ट से कनेक्ट हुआ, लेकिन S3nomi मेट्रिक्स की पुष्टि नहीं हुई।';
+      'होस्ट से कनेक्ट हुआ, लेकिन s3nomi मेट्रिक्स की पुष्टि नहीं हुई।';
 
   @override
   String localServerAlreadyActiveDetail(String port) {
-    return 'पोर्ट $port पर S3nomi सर्वर पहले से सक्रिय है';
+    return 'पोर्ट $port पर s3nomi सर्वर पहले से सक्रिय है';
   }
 
   @override
   String localServerDaemonActiveDetail(String port, String pid) {
-    return 'पोर्ट $port पर S3nomi डेमन सक्रिय है (PID $pid)';
+    return 'पोर्ट $port पर s3nomi डेमन सक्रिय है (PID $pid)';
   }
 
   @override
@@ -2515,7 +2515,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get updateManualConfirmInstallNote =>
-      'मैन्युअल रूप से इंस्टॉल करने से पहले ऊपर दिए गए सत्यापित संस्करण और BLAKE3 डाइजेस्ट की समीक्षा करें। S3nomi कभी भी चुपचाप अपडेट स्वतः इंस्टॉल नहीं करता।';
+      'मैन्युअल रूप से इंस्टॉल करने से पहले ऊपर दिए गए सत्यापित संस्करण और BLAKE3 डाइजेस्ट की समीक्षा करें। s3nomi कभी भी चुपचाप अपडेट स्वतः इंस्टॉल नहीं करता।';
 
   @override
   String get errorGuardianShareCorrupt =>
@@ -2535,7 +2535,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get errorProfileSecurityEpochDowngrade =>
-      'यह सील की गई स्थानीय वॉल्ट प्रोफ़ाइल S3nomi के नए सुरक्षा युग द्वारा बनाई गई थी। डाउनग्रेड हमलों को रोकने के लिए पुराने बाइनरी पर खोलने से अस्वीकार किया जा रहा है—अनलॉक करने के लिए S3nomi अपडेट करें।';
+      'यह सील की गई स्थानीय वॉल्ट प्रोफ़ाइल s3nomi के नए सुरक्षा युग द्वारा बनाई गई थी। डाउनग्रेड हमलों को रोकने के लिए पुराने बाइनरी पर खोलने से अस्वीकार किया जा रहा है—अनलॉक करने के लिए s3nomi अपडेट करें।';
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
@@ -2610,7 +2610,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'आपकी आयातित कनेक्शन फ़ाइल (\"conn\") में कोई एन्क्रिप्शन कुंजी नहीं थी, इसलिए S3nomi ने RAM में एक नई 256-बिट वॉल्ट कुंजी बनाई। अभी अपनी पूर्ण रिकवरी किट डाउनलोड करें या अपना 24-शब्दों का रिकवरी वाक्यांश लिख लें—पुष्टि होने तक अपलोड लॉक रहेंगे।';
+      'आपकी आयातित कनेक्शन फ़ाइल (\"conn\") में कोई एन्क्रिप्शन कुंजी नहीं थी, इसलिए s3nomi ने RAM में एक नई 256-बिट वॉल्ट कुंजी बनाई। अभी अपनी पूर्ण रिकवरी किट डाउनलोड करें या अपना 24-शब्दों का रिकवरी वाक्यांश लिख लें—पुष्टि होने तक अपलोड लॉक रहेंगे।';
 
   @override
   String get downloadCompleteRecoveryKitButton =>
@@ -2887,7 +2887,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get guardianOfflineManifestToggleSubtitle =>
-      'S3nomi गेटवे से संपर्क किए बिना संलग्न K_rec-सील्ड .s3nomi-manifest.v3 को सीधे रीड-ओनली आउट-ऑफ़-बैंड P2P रिकवरी में माउंट करें।';
+      's3nomi गेटवे से संपर्क किए बिना संलग्न K_rec-सील्ड .s3nomi-manifest.v3 को सीधे रीड-ओनली आउट-ऑफ़-बैंड P2P रिकवरी में माउंट करें।';
 
   @override
   String get guardianHelperSelectHeldShareLabel =>

@@ -493,7 +493,7 @@ void main() {
 
         final session = S3NomiSession(config: mockServer.config());
         final readmeBytes = Uint8List.fromList(
-          utf8.encode('# S3nomi Android SAF Folder\n'),
+          utf8.encode('# s3nomi Android SAF Folder\n'),
         );
         final nestedBytes = Uint8List.fromList(
           utf8.encode('export const ok = true;\n'),

@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "S3nomi" "\0"
-            VALUE "FileDescription", "S3nomi Zero-Knowledge Client" "\0"
+            VALUE "CompanyName", "s3nomi" "\0"
+            VALUE "FileDescription", "s3nomi Zero-Knowledge Client" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "s3nomi_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 S3nomi Contributors. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 s3nomi Contributors. All rights reserved." "\0"
             VALUE "OriginalFilename", "s3nomi_app.exe" "\0"
-            VALUE "ProductName", "S3nomi" "\0"
+            VALUE "ProductName", "s3nomi" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

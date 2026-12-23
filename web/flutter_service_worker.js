@@ -1,6 +1,6 @@
 'use strict';
 /*!
- * Custom S3nomi Service Worker overriding Flutter's generated `flutter_service_worker.js`.
+ * Custom s3nomi Service Worker overriding Flutter's generated `flutter_service_worker.js`.
  *
  * Preserves Cross-Origin Isolation (`Cross-Origin-Opener-Policy: same-origin` and
  * `Cross-Origin-Embedder-Policy: require-corp`) across upgrades and subsequent navigations

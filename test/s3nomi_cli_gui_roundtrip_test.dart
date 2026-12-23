@@ -846,7 +846,7 @@ void main() {
     final webDir = Directory('${tmp.path}/web_root')..createSync();
     Directory('${webDir.path}/pkg').createSync();
     final indexBytes = utf8.encode(
-      '<!doctype html><html><title>S3nomi</title></html>',
+      '<!doctype html><html><title>s3nomi</title></html>',
     );
     final wasmBytes = <int>[
       0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, //

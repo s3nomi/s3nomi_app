@@ -117,6 +117,7 @@ class _CupertinoShellState extends State<CupertinoShell>
                   child: ShellBrandAndStatusHeader(
                     designSystem: AppDesignSystem.cupertino,
                     isDesktop: isDesktop,
+                    hasBucketToolbar: widget.session.listBuckets().isNotEmpty,
                     isGatewayActive: isShellGatewayActive,
                     isReadOnlyOobRecovery: isShellReadOnlyOobRecovery,
                     compactBadgeOnly: true,

@@ -970,7 +970,7 @@ pub fn render_guardian_fridge_sheet_svg(card: &GuardianShareCardV1) -> Result<St
         card.share_index, card.total, card.threshold, card.total
     );
     let footer_line1a =
-        "To recover after device loss: Open S3nomi \u{2192} Recover Vault with Family";
+        "To recover after device loss: Open s3nomi \u{2192} Recover Vault with Family";
     let footer_line1b = format!(
         "Scan this card + {} helper card(s) from Set {}.",
         helpers_needed, card.set_badge

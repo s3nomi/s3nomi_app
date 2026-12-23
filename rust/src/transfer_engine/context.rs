@@ -632,11 +632,11 @@ where
     if !http_client.is_configured() {
         if endpoint.trim().is_empty() {
             return Err(S3nomiError::invalid_endpoint(
-                "Not connected to an S3nomi gateway",
+                "Not connected to an s3nomi gateway",
             ));
         }
         return Err(S3nomiError::auth_failed(
-            "Not connected to an S3nomi gateway",
+            "Not connected to an s3nomi gateway",
         ));
     }
     if !is_endpoint_secure(endpoint) {

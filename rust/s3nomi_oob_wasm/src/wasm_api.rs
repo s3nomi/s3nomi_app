@@ -81,7 +81,7 @@ fn to_js_error(err: OobWasmError) -> JsValue {
 }
 
 /// Parses a non-negative integer from a JS `Number` (`0 ..= Number.MAX_SAFE_INTEGER`, covering up
-/// to `8 PiB` >> S3nomi's `80 GiB` ceiling) or JS `BigInt`.
+/// to `8 PiB` >> s3nomi's `80 GiB` ceiling) or JS `BigInt`.
 fn parse_nonneg_safe_u64(val: &JsValue, label: &str) -> Result<u64, OobWasmError> {
     if let Some(n) = val.as_f64() {
         if !n.is_finite() || n < 0.0 || !Number::is_safe_integer(val) {

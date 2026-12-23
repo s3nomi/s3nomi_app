@@ -1,5 +1,5 @@
-# Hardened Production Caddyfile for S3nomi Web Vault, Isolated Share-Drop Origin (`s3nomi.link`),
-# and S3nomi Gateway.
+# Hardened Production Caddyfile for s3nomi Web Vault, Isolated Share-Drop Origin (`s3nomi.link`),
+# and s3nomi Gateway.
 #
 # Replace `app.s3nomi.example.com` and `s3.s3nomi.example.com` with your production domains.
 

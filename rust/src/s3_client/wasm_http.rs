@@ -284,7 +284,7 @@ impl RequestBuilder {
             .and_then(|loc| js_sys::Reflect::get(&loc, &JsValue::from_str("origin")).ok())
             .and_then(|v| v.as_string());
         let cors_hint = if is_cross_origin_request_url(&self.url, page_origin.as_deref()) {
-            " (cross-origin request blocked or gateway unreachable: verify S3nomi reverse-proxy CORS headers Access-Control-Allow-Origin, Access-Control-Allow-Methods, Access-Control-Allow-Headers, and Cross-Origin-Resource-Policy: cross-origin)"
+            " (cross-origin request blocked or gateway unreachable: verify s3nomi reverse-proxy CORS headers Access-Control-Allow-Origin, Access-Control-Allow-Methods, Access-Control-Allow-Headers, and Cross-Origin-Resource-Policy: cross-origin)"
         } else {
             ""
         };

@@ -1,4 +1,4 @@
-# S3nomi App (`s3nomi_app`) — Multi-Path Release & Deployment Runbook
+# s3nomi App (`s3nomi_app`) — Multi-Path Release & Deployment Runbook
 
 Copy-pasteable build, release, signing, and verification runbook for **`s3nomi_app`** (Linux, macOS, Windows, Android, iOS/iPadOS, `s3nomi-cli`, and the WebAssembly Vault at `https://app.s3nomi.net`).
 
@@ -65,7 +65,7 @@ Ensure `rust/Cargo.toml` and `pubspec.yaml` share the exact target version (`1.0
 Push the annotated `v*` tag **by itself** so GitHub Actions triggers one release run instead of parallel branch + tag workflows:
 ```bash
 VER="1.0.0"
-git tag -a "v${VER}" -m "S3nomi v${VER} Alpha"
+git tag -a "v${VER}" -m "s3nomi v${VER} Alpha"
 git push origin "v${VER}"
 ```
 
@@ -182,7 +182,7 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
 
 **macOS Universal (Optional Developer ID Notarization):**
 - Provide `ITSEncryptionExportComplianceCode` (`ITSAppUsesNonExemptEncryption = true` is set in `macos/Runner/Info.plist`).
-- Sign `S3nomi.app` and `s3nomi-cli` with your Developer ID Application certificate (`--options runtime`), create `s3nomi-app-${VER}-macos-universal.dmg`, submit via `xcrun notarytool submit --wait`, and staple with `xcrun stapler staple`.
+- Sign `s3nomi.app` and `s3nomi-cli` with your Developer ID Application certificate (`--options runtime`), create `s3nomi-app-${VER}-macos-universal.dmg`, submit via `xcrun notarytool submit --wait`, and staple with `xcrun stapler staple`.
 
 **Android & iOS Store Builds:**
 - Android: `S3NOMI_REQUIRE_RELEASE_KEYSTORE=1 S3NOMI_STORE_BUILD=1 flutter build appbundle --release` (or `apk --release` for direct sideloading with `S3NOMI_REQUIRE_RELEASE_KEYSTORE=1`).

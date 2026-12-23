@@ -1,6 +1,6 @@
 # Accessibility Conformance Report (VPAT / WCAG 2.1 AA & Selected AAA)
 
-**Product:** S3nomi Client Application (`s3nomi_app`) & WebAssembly Vault (`https://app.s3nomi.net`)  
+**Product:** s3nomi Client Application (`s3nomi_app`) & WebAssembly Vault (`https://app.s3nomi.net`)  
 **Standard:** Web Content Accessibility Guidelines (WCAG) 2.1 Level AA and Selected Level AAA Criteria  
 **Evaluation Target:** Cross-Platform Desktop (Linux, macOS, Windows), Web Vault (`https://app.s3nomi.net`), and Mobile (Android, iOS)  
 **Report Version:** 4.2 (December 2026)  

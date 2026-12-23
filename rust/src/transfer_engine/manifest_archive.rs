@@ -3,7 +3,7 @@
 //!
 //! Enables operators and end users to archive a bucket's committed Autonomi `{ key, size, etag,
 //! datamap, batch_offset, file_length }` coordinates locally and mount a Read-Only Out-of-Band
-//! Recovery catalog even when the S3nomi HTTP gateway is completely unreachable.
+//! Recovery catalog even when the s3nomi HTTP gateway is completely unreachable.
 
 use crate::api::client::metrics::ObjectMetadata;
 use crate::crypto_v3::{

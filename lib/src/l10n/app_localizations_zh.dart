@@ -12,10 +12,10 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
-  String get appTitle => 'S3nomi 零知识客户端';
+  String get appTitle => 's3nomi 零知识客户端';
 
   @override
-  String get appBarTitle => 'S3nomi 客户端';
+  String get appBarTitle => 's3nomi';
 
   @override
   String get componentDisplayNoticeTitle => '组件显示提示';
@@ -157,7 +157,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsAndAppearanceTitle => '设置与外观';
 
   @override
-  String get startingLocalServerAnnouncement => '正在启动本地 S3nomi 守护进程并配置用户与保险库……';
+  String get startingLocalServerAnnouncement => '正在启动本地 s3nomi 守护进程并配置用户与保险库……';
 
   @override
   String localServerSetupSuccessStatus(
@@ -179,7 +179,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String startLocalServerFailed(String error) {
-    return '启动本地 S3nomi 服务器失败：$error';
+    return '启动本地 s3nomi 服务器失败：$error';
   }
 
   @override
@@ -205,7 +205,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String connectingToGatewayAnnouncement(String endpoint) {
-    return '正在连接位于 $endpoint 的 S3nomi 网关……';
+    return '正在连接位于 $endpoint 的 s3nomi 网关……';
   }
 
   @override
@@ -222,16 +222,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get zeroKnowledgeShieldIconSemantic => '零知识安全盾牌图标';
 
   @override
-  String get connectionHeaderTitle => 'S3nomi 零知识保险库';
+  String get connectionHeaderTitle => 's3nomi 零知识保险库';
 
   @override
   String get connectionHeaderSubtitle => '去中心化 Autonomi 网关客户端与端到端本地加密';
 
   @override
-  String get endpointUrlSemantic => 'S3nomi 网关端点 URL 输入框';
+  String get endpointUrlSemantic => 's3nomi 网关端点 URL 输入框';
 
   @override
-  String get endpointUrlLabel => 'S3nomi 网关端点 URL';
+  String get endpointUrlLabel => 's3nomi 网关端点 URL';
 
   @override
   String get insecureEndpointWarning =>
@@ -291,22 +291,22 @@ class AppLocalizationsZh extends AppLocalizations {
       '零知识范围说明：文件内容在本地完成加密；S3 存储桶名称、对象键/路径（文件名）、租户 ID、时间戳及文件大小对网关仍可见（请勿在文件名中包含敏感 PII/PHI 信息）。一旦遗失主口令，任何人都无法找回。';
 
   @override
-  String get startingLocalServerSemantic => '正在启动本地 S3nomi 服务器并配置用户';
+  String get startingLocalServerSemantic => '正在启动本地 s3nomi 服务器并配置用户';
 
   @override
-  String get startLocalServerSemantic => '启动本地 S3nomi 服务器、配置用户与保险库并自动填充表单';
+  String get startLocalServerSemantic => '启动本地 s3nomi 服务器、配置用户与保险库并自动填充表单';
 
   @override
   String get startingLocalServerButton => '正在配置用户并启动开发沙盒……';
 
   @override
-  String get startLocalServerButton => '启动本地 S3nomi 服务器（开发沙盒）';
+  String get startLocalServerButton => '启动本地 s3nomi 服务器（开发沙盒）';
 
   @override
   String get connectingToGatewaySemantic => '正在连接网关';
 
   @override
-  String get connectToGatewaySemantic => '连接到 S3nomi 网关';
+  String get connectToGatewaySemantic => '连接到 s3nomi 网关';
 
   @override
   String get connectToGatewayButton => '连接网关';
@@ -563,7 +563,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String generatedRandomPayloadAnnouncement(String entropy) {
-    return '已生成 4096 字节伪随机 CSPRNG 二进制流。香农熵为 $entropy 比特每字节，载荷符合 S3nomi 策略。';
+    return '已生成 4096 字节伪随机 CSPRNG 二进制流。香农熵为 $entropy 比特每字节，载荷符合 s3nomi 策略。';
   }
 
   @override
@@ -617,7 +617,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get cannotUploadLowEntropySnackbar => '无法上传：S3nomi 策略要求香农熵 >= 7.9！';
+  String get cannotUploadLowEntropySnackbar => '无法上传：s3nomi 策略要求香农熵 >= 7.9！';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -696,11 +696,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get entropyCompliantSemanticSuffix => '载荷符合 S3nomi 零知识安全策略';
+  String get entropyCompliantSemanticSuffix => '载荷符合 s3nomi 零知识安全策略';
 
   @override
   String get entropyWarningSemanticSuffix =>
-      '警告：香农熵低于 7.9，S3nomi 将以 HTTP 403 AccessDenied 拒绝该载荷';
+      '警告：香农熵低于 7.9，s3nomi 将以 HTTP 403 AccessDenied 拒绝该载荷';
 
   @override
   String entropyInspectionSemantic(String entropy, String statusSuffix) {
@@ -720,7 +720,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get entropyBelowThresholdWarning =>
-      '香农熵低于 7.9！S3nomi 将以 HTTP 403 AccessDenied 拒绝此载荷。';
+      '香农熵低于 7.9！s3nomi 将以 HTTP 403 AccessDenied 拒绝此载荷。';
 
   @override
   String get entropyCompliantSuccess => '符合规范！香农熵 >= 7.9 比特/字节，已满足零知识加密要求。';
@@ -760,13 +760,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cancelButton => '取消';
 
   @override
-  String get commitUploadSemantic => '提交上传至 S3nomi 网关';
+  String get commitUploadSemantic => '提交上传至 s3nomi 网关';
 
   @override
   String get cannotUploadEntropyBelowThresholdSemantic => '无法上传：香农熵低于 7.9';
 
   @override
-  String get commitUploadButton => '提交上传至 S3nomi';
+  String get commitUploadButton => '提交上传至 s3nomi';
 
   @override
   String get upToParentFolderTooltip => '返回上级文件夹';
@@ -1365,7 +1365,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get presetOceanBlueName => '深海蔚蓝（Autonomi 默认）';
 
   @override
-  String get presetOceanBlueDesc => 'S3nomi 标志性深蓝与青色搭配，清晰易读';
+  String get presetOceanBlueDesc => 's3nomi 标志性深蓝与青色搭配，清晰易读';
 
   @override
   String get presetForestEmeraldName => '森林翡绿';
@@ -1679,17 +1679,17 @@ class AppLocalizationsZh extends AppLocalizations {
       '系统时间与 S3 网关相差超过 15 分钟。请重新同步设备时钟（NTP）后重试——您的 S3 凭据有效。';
 
   @override
-  String get errorCorsHeaderMissing => '反向代理未暴露必需的 S3nomi CORS 响应头';
+  String get errorCorsHeaderMissing => '反向代理未暴露必需的 s3nomi CORS 响应头';
 
   @override
   String get errorFilesystemSecurity => '本地文件系统安全策略拒绝了目标路径';
 
   @override
-  String get errorLocalDaemon => '本地 S3nomi 守护进程操作失败';
+  String get errorLocalDaemon => '本地 s3nomi 守护进程操作失败';
 
   @override
   String get errorOutOfBandNotCommitted =>
-      '对象仍在 S3nomi 网关暂存队列中，尚未生成已提交的 Autonomi DataMap';
+      '对象仍在 s3nomi 网关暂存队列中，尚未生成已提交的 Autonomi DataMap';
 
   @override
   String get errorOutOfBandUdpBlocked =>
@@ -1704,10 +1704,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorNonV3BespokeCiphertext =>
-      '该对象采用外部自定义预加密而非 S3nomi v3 保险库信封格式；请使用“下载原始密文”保存加密文件并在外部解密';
+      '该对象采用外部自定义预加密而非 s3nomi v3 保险库信封格式；请使用“下载原始密文”保存加密文件并在外部解密';
 
   @override
-  String get errorInternal => 'S3nomi 操作发生意外错误';
+  String get errorInternal => 's3nomi 操作发生意外错误';
 
   @override
   String get languageSectionTitle => '显示语言';
@@ -1768,15 +1768,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get wcagAaaMaximumRating => 'WCAG AAA（最高对比度）';
 
   @override
-  String get gatewayConnectedSpoolActiveStatus => '已连接至 S3nomi 网关！本地暂存缓存已激活。';
+  String get gatewayConnectedSpoolActiveStatus => '已连接至 s3nomi 网关！本地暂存缓存已激活。';
 
   @override
   String get gatewayConnectedCredentialsVerifiedStatus =>
-      '已连接至 S3nomi 网关！S3 凭据已验证。';
+      '已连接至 s3nomi 网关！S3 凭据已验证。';
 
   @override
   String get gatewayConnectedMetricsRestrictedStatus =>
-      '已连接至 S3nomi 网关！S3 凭据已验证（指标遥测受限）。';
+      '已连接至 s3nomi 网关！S3 凭据已验证（指标遥测受限）。';
 
   @override
   String gatewayHttpErrorStatusDetail(String statusCode) {
@@ -1784,16 +1784,16 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get gatewayMetricsNotConfirmedDetail => '已连接至主机，但未能确认 S3nomi 指标接口。';
+  String get gatewayMetricsNotConfirmedDetail => '已连接至主机，但未能确认 s3nomi 指标接口。';
 
   @override
   String localServerAlreadyActiveDetail(String port) {
-    return 'S3nomi 服务器已在端口 $port 上运行';
+    return 's3nomi 服务器已在端口 $port 上运行';
   }
 
   @override
   String localServerDaemonActiveDetail(String port, String pid) {
-    return 'S3nomi 守护进程已在端口 $port 上激活 (PID $pid)';
+    return 's3nomi 守护进程已在端口 $port 上激活 (PID $pid)';
   }
 
   @override
@@ -2370,7 +2370,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get updateManualConfirmInstallNote =>
-      '手动安装前请核对上方的已验证版本与 BLAKE3 摘要。S3nomi 绝不会静默自动安装更新。';
+      '手动安装前请核对上方的已验证版本与 BLAKE3 摘要。s3nomi 绝不会静默自动安装更新。';
 
   @override
   String get errorGuardianShareCorrupt => '守护者恢复分片未通过 MAC 认证或 S3G\\x01 胶囊解密。';
@@ -2386,7 +2386,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorProfileSecurityEpochDowngrade =>
-      '此密封本地保险库配置文件由更新安全纪元的 S3nomi 创建。为阻止降级攻击，拒绝在旧版二进制程序中打开——请更新 S3nomi 后再解锁。';
+      '此密封本地保险库配置文件由更新安全纪元的 s3nomi 创建。为阻止降级攻击，拒绝在旧版二进制程序中打开——请更新 s3nomi 后再解锁。';
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
@@ -2455,7 +2455,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      '您导入的连接文件（\"conn\"）不包含加密密钥，因此 S3nomi 在 RAM 中新生成了一个 256 位保险库密钥。请立即下载完整恢复套件或记录 24 词恢复短语——确认前上传功能将保持锁定。';
+      '您导入的连接文件（\"conn\"）不包含加密密钥，因此 s3nomi 在 RAM 中新生成了一个 256 位保险库密钥。请立即下载完整恢复套件或记录 24 词恢复短语——确认前上传功能将保持锁定。';
 
   @override
   String get downloadCompleteRecoveryKitButton => '下载完整 .s3nomi-kit';
@@ -2707,7 +2707,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get guardianOfflineManifestToggleSubtitle =>
-      '无需联系 S3nomi 网关，直接将随附的 K_rec 密封 .s3nomi-manifest.v3 挂载到只读带外 P2P 恢复模式。';
+      '无需联系 s3nomi 网关，直接将随附的 K_rec 密封 .s3nomi-manifest.v3 挂载到只读带外 P2P 恢复模式。';
 
   @override
   String get guardianHelperSelectHeldShareLabel => '选择保管的家人分片';

@@ -12,10 +12,10 @@ class AppLocalizationsRu extends AppLocalizations {
   AppLocalizationsRu([String locale = 'ru']) : super(locale);
 
   @override
-  String get appTitle => 'Клиент S3nomi с нулевым разглашением';
+  String get appTitle => 'Клиент s3nomi с нулевым разглашением';
 
   @override
-  String get appBarTitle => 'Клиент S3nomi';
+  String get appBarTitle => 's3nomi';
 
   @override
   String get componentDisplayNoticeTitle => 'Уведомление компонента';
@@ -160,7 +160,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get startingLocalServerAnnouncement =>
-      'Запуск локального демона S3nomi, настройка пользователя и сейфа...';
+      'Запуск локального демона s3nomi, настройка пользователя и сейфа...';
 
   @override
   String localServerSetupSuccessStatus(
@@ -182,7 +182,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String startLocalServerFailed(String error) {
-    return 'Не удалось запустить локальный сервер S3nomi: $error';
+    return 'Не удалось запустить локальный сервер s3nomi: $error';
   }
 
   @override
@@ -210,7 +210,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String connectingToGatewayAnnouncement(String endpoint) {
-    return 'Подключение к шлюзу S3nomi по адресу $endpoint...';
+    return 'Подключение к шлюзу s3nomi по адресу $endpoint...';
   }
 
   @override
@@ -228,17 +228,17 @@ class AppLocalizationsRu extends AppLocalizations {
       'Значок защиты с нулевым разглашением';
 
   @override
-  String get connectionHeaderTitle => 'Хранилище S3nomi с нулевым разглашением';
+  String get connectionHeaderTitle => 'Хранилище s3nomi с нулевым разглашением';
 
   @override
   String get connectionHeaderSubtitle =>
       'Клиент децентрализованного шлюза Autonomi и клиентское шифрование';
 
   @override
-  String get endpointUrlSemantic => 'Поле ввода URL шлюза S3nomi';
+  String get endpointUrlSemantic => 'Поле ввода URL шлюза s3nomi';
 
   @override
-  String get endpointUrlLabel => 'URL шлюза S3nomi';
+  String get endpointUrlLabel => 'URL шлюза s3nomi';
 
   @override
   String get insecureEndpointWarning =>
@@ -303,24 +303,24 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get startingLocalServerSemantic =>
-      'Выполняется запуск локального сервера S3nomi и настройка пользователя';
+      'Выполняется запуск локального сервера s3nomi и настройка пользователя';
 
   @override
   String get startLocalServerSemantic =>
-      'Запустить локальный сервер S3nomi, настроить пользователя и сейф и заполнить форму';
+      'Запустить локальный сервер s3nomi, настроить пользователя и сейф и заполнить форму';
 
   @override
   String get startingLocalServerButton => 'Настройка и запуск песочницы...';
 
   @override
   String get startLocalServerButton =>
-      'Запустить локальный сервер S3nomi (песочница)';
+      'Запустить локальный сервер s3nomi (песочница)';
 
   @override
   String get connectingToGatewaySemantic => 'Выполняется подключение к шлюзу';
 
   @override
-  String get connectToGatewaySemantic => 'Подключиться к шлюзу S3nomi';
+  String get connectToGatewaySemantic => 'Подключиться к шлюзу s3nomi';
 
   @override
   String get connectToGatewayButton => 'Подключиться к шлюзу';
@@ -594,7 +594,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String generatedRandomPayloadAnnouncement(String entropy) {
-    return 'Сгенерирован псевдослучайный поток CSPRNG объёмом 4096 байт. Энтропия Шеннона: $entropy бит на байт. Данные соответствуют политике S3nomi.';
+    return 'Сгенерирован псевдослучайный поток CSPRNG объёмом 4096 байт. Энтропия Шеннона: $entropy бит на байт. Данные соответствуют политике s3nomi.';
   }
 
   @override
@@ -649,7 +649,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get cannotUploadLowEntropySnackbar =>
-      'Загрузка невозможна: политика S3nomi требует энтропию Шеннона >= 7.9!';
+      'Загрузка невозможна: политика s3nomi требует энтропию Шеннона >= 7.9!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -735,11 +735,11 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get entropyCompliantSemanticSuffix =>
-      'Данные соответствуют политике нулевого разглашения S3nomi';
+      'Данные соответствуют политике нулевого разглашения s3nomi';
 
   @override
   String get entropyWarningSemanticSuffix =>
-      'Внимание: энтропия ниже 7.9. S3nomi отклонит эти данные с ошибкой HTTP 403 AccessDenied';
+      'Внимание: энтропия ниже 7.9. s3nomi отклонит эти данные с ошибкой HTTP 403 AccessDenied';
 
   @override
   String entropyInspectionSemantic(String entropy, String statusSuffix) {
@@ -759,7 +759,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get entropyBelowThresholdWarning =>
-      'Энтропия ниже 7.9! S3nomi отклонит эти данные с кодом HTTP 403 AccessDenied.';
+      'Энтропия ниже 7.9! s3nomi отклонит эти данные с кодом HTTP 403 AccessDenied.';
 
   @override
   String get entropyCompliantSuccess =>
@@ -803,14 +803,14 @@ class AppLocalizationsRu extends AppLocalizations {
   String get cancelButton => 'Отмена';
 
   @override
-  String get commitUploadSemantic => 'Отправить объект на шлюз S3nomi';
+  String get commitUploadSemantic => 'Отправить объект на шлюз s3nomi';
 
   @override
   String get cannotUploadEntropyBelowThresholdSemantic =>
       'Загрузка недоступна: энтропия Шеннона ниже 7.9';
 
   @override
-  String get commitUploadButton => 'Отправить в S3nomi';
+  String get commitUploadButton => 'Отправить в s3nomi';
 
   @override
   String get upToParentFolderTooltip => 'В родительскую папку';
@@ -1432,7 +1432,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get presetOceanBlueDesc =>
-      'Фирменный глубокий синий и бирюзовый S3nomi с высокой читаемостью';
+      'Фирменный глубокий синий и бирюзовый s3nomi с высокой читаемостью';
 
   @override
   String get presetForestEmeraldName => 'Лесной изумруд';
@@ -1788,18 +1788,18 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get errorCorsHeaderMissing =>
-      'Обратный прокси не передаёт обязательные заголовки CORS S3nomi';
+      'Обратный прокси не передаёт обязательные заголовки CORS s3nomi';
 
   @override
   String get errorFilesystemSecurity =>
       'Политика безопасности локальной файловой системы отклонила указанный путь';
 
   @override
-  String get errorLocalDaemon => 'Сбой операции локального демона S3nomi';
+  String get errorLocalDaemon => 'Сбой операции локального демона s3nomi';
 
   @override
   String get errorOutOfBandNotCommitted =>
-      'Объект ещё находится в буфере шлюза S3nomi и пока не имеет зафиксированного DataMap в Autonomi';
+      'Объект ещё находится в буфере шлюза s3nomi и пока не имеет зафиксированного DataMap в Autonomi';
 
   @override
   String get errorOutOfBandUdpBlocked =>
@@ -1815,10 +1815,10 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get errorNonV3BespokeCiphertext =>
-      'Объект зашифрован внешним пользовательским алгоритмом вместо конверта сейфа S3nomi v3; используйте «Скачать исходный шифротекст» для сохранения зашифрованного файла';
+      'Объект зашифрован внешним пользовательским алгоритмом вместо конверта сейфа s3nomi v3; используйте «Скачать исходный шифротекст» для сохранения зашифрованного файла';
 
   @override
-  String get errorInternal => 'Непредвиденная ошибка операции S3nomi';
+  String get errorInternal => 'Непредвиденная ошибка операции s3nomi';
 
   @override
   String get languageSectionTitle => 'Язык интерфейса';
@@ -1880,15 +1880,15 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get gatewayConnectedSpoolActiveStatus =>
-      'Подключено к шлюзу S3nomi! Локальный кеш spool активен.';
+      'Подключено к шлюзу s3nomi! Локальный кеш spool активен.';
 
   @override
   String get gatewayConnectedCredentialsVerifiedStatus =>
-      'Подключено к шлюзу S3nomi! Учётные данные S3 подтверждены.';
+      'Подключено к шлюзу s3nomi! Учётные данные S3 подтверждены.';
 
   @override
   String get gatewayConnectedMetricsRestrictedStatus =>
-      'Подключено к шлюзу S3nomi! Учётные данные S3 подтверждены (метрики ограничены).';
+      'Подключено к шлюзу s3nomi! Учётные данные S3 подтверждены (метрики ограничены).';
 
   @override
   String gatewayHttpErrorStatusDetail(String statusCode) {
@@ -1897,16 +1897,16 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get gatewayMetricsNotConfirmedDetail =>
-      'Соединение с узлом установлено, но метрики S3nomi не подтверждены.';
+      'Соединение с узлом установлено, но метрики s3nomi не подтверждены.';
 
   @override
   String localServerAlreadyActiveDetail(String port) {
-    return 'Сервер S3nomi уже активен на порту $port';
+    return 'Сервер s3nomi уже активен на порту $port';
   }
 
   @override
   String localServerDaemonActiveDetail(String port, String pid) {
-    return 'Демон S3nomi активен на порту $port (PID $pid)';
+    return 'Демон s3nomi активен на порту $port (PID $pid)';
   }
 
   @override
@@ -2526,7 +2526,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get updateManualConfirmInstallNote =>
-      'Перед ручной установкой проверьте версию и дайджест BLAKE3 выше. S3nomi никогда не устанавливает обновления скрытно.';
+      'Перед ручной установкой проверьте версию и дайджест BLAKE3 выше. s3nomi никогда не устанавливает обновления скрытно.';
 
   @override
   String get errorGuardianShareCorrupt =>
@@ -2546,7 +2546,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get errorProfileSecurityEpochDowngrade =>
-      'Этот запечатанный локальный профиль сейфа создан в более новой эпохе безопасности S3nomi. Открытие в старой версии заблокировано для защиты от атак отката — обновите S3nomi для разблокировки.';
+      'Этот запечатанный локальный профиль сейфа создан в более новой эпохе безопасности s3nomi. Открытие в старой версии заблокировано для защиты от атак отката — обновите s3nomi для разблокировки.';
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
@@ -2620,7 +2620,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'Импортированный файл подключения (\"conn\") не содержал ключа шифрования, поэтому S3nomi сгенерировал новый 256-битный ключ сейфа в RAM. Скачайте полный набор восстановления или запишите фразу из 24 слов сейчас — загрузки заблокированы до подтверждения.';
+      'Импортированный файл подключения (\"conn\") не содержал ключа шифрования, поэтому s3nomi сгенерировал новый 256-битный ключ сейфа в RAM. Скачайте полный набор восстановления или запишите фразу из 24 слов сейчас — загрузки заблокированы до подтверждения.';
 
   @override
   String get downloadCompleteRecoveryKitButton => 'Скачать полный .s3nomi-kit';
@@ -2901,7 +2901,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get guardianOfflineManifestToggleSubtitle =>
-      'Смонтировать прикреплённый .s3nomi-manifest.v3, запечатанный ключом K_rec, напрямую в режим внеполосного P2P-восстановления только для чтения без обращения к шлюзу S3nomi.';
+      'Смонтировать прикреплённый .s3nomi-manifest.v3, запечатанный ключом K_rec, напрямую в режим внеполосного P2P-восстановления только для чтения без обращения к шлюзу s3nomi.';
 
   @override
   String get guardianHelperSelectHeldShareLabel =>

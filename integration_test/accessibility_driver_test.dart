@@ -94,7 +94,7 @@ void main() {
         );
         expect(
           endpointSemantics.label,
-          contains('S3nomi Gateway Endpoint URL'),
+          contains('s3nomi Gateway Endpoint URL'),
         );
         expect(
           endpointSemantics.getSemanticsData().flagsCollection.isTextField,
@@ -128,7 +128,7 @@ void main() {
           );
           expect(
             startServerSemantics.label,
-            contains('Start Local S3nomi Server'),
+            contains('Start Local s3nomi Server'),
           );
           expect(
             startServerSemantics.getSemanticsData().flagsCollection.isButton,
@@ -146,7 +146,7 @@ void main() {
         final connectSemantics = tester.getSemantics(
           find.byKey(AppKeys.btnConnect),
         );
-        expect(connectSemantics.label, contains('Connect to S3nomi Gateway'));
+        expect(connectSemantics.label, contains('Connect to s3nomi Gateway'));
         expect(
           connectSemantics.getSemanticsData().flagsCollection.isButton,
           isTrue,

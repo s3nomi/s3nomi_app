@@ -1348,7 +1348,7 @@ void main() {
       const rloKey = 'docs/invoice_\u{202e}fdp.exe';
       const cleanKey = 'docs/report.pdf';
       final cleanBytes = Uint8List.fromList(
-        utf8.encode('Mock decrypted S3nomi object'),
+        utf8.encode('Mock decrypted s3nomi object'),
       );
       final rloBytes = Uint8List.fromList(
         utf8.encode('Confidential RLO-keyed payload'),

@@ -644,11 +644,11 @@ impl VaultAuthState {
         if !self.http_client.is_configured() {
             if self.config.endpoint.trim().is_empty() {
                 return Err(S3nomiError::invalid_endpoint(
-                    "Not connected to an S3nomi gateway",
+                    "Not connected to an s3nomi gateway",
                 ));
             }
             return Err(S3nomiError::auth_failed(
-                "Not connected to an S3nomi gateway",
+                "Not connected to an s3nomi gateway",
             ));
         }
         if !is_endpoint_secure(&self.config.endpoint) {
@@ -664,11 +664,11 @@ impl VaultAuthState {
         if !self.http_client.is_configured() {
             if self.config.endpoint.trim().is_empty() {
                 return Err(S3nomiError::invalid_endpoint(
-                    "Not connected to an S3nomi gateway",
+                    "Not connected to an s3nomi gateway",
                 ));
             }
             return Err(S3nomiError::auth_failed(
-                "Not connected to an S3nomi gateway",
+                "Not connected to an s3nomi gateway",
             ));
         }
         if !is_endpoint_secure(&self.config.endpoint) {
@@ -891,7 +891,7 @@ impl VaultAuthState {
         }
         if !input.http_client.is_configured() {
             return Err(S3nomiError::auth_failed(
-                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi",
+                "AWS Access Key ID and Secret Access Key are required to authenticate with s3nomi",
             ));
         }
         if !input.has_vault_key {

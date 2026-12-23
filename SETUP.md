@@ -1,6 +1,6 @@
 # Developer & Runtime Setup Guide
 
-This guide documents system prerequisites, hermetic standalone vs sibling-repository (`../s3nomi`) setup, Web/CORS deployment, [`./tool/dev.sh`](tool/dev.sh) verification workflows, and troubleshooting for the **S3nomi Client Application (`s3nomi_app`)**.
+This guide documents system prerequisites, hermetic standalone vs sibling-repository (`../s3nomi`) setup, Web/CORS deployment, [`./tool/dev.sh`](tool/dev.sh) verification workflows, and troubleshooting for the **s3nomi Client Application (`s3nomi_app`)**.
 
 ---
 
@@ -245,11 +245,11 @@ cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js
 
 ---
 
-## 8. Launching a Local S3nomi Devnet Server
+## 8. Launching a Local s3nomi Devnet Server
 
 ### Method A: In-App Developer Sandbox Launcher (Desktop Debug / `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`)
 1. Launch desktop debug mode (`flutter run -d linux` with `../s3nomi` built, or pass `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`; hidden on Web, Android, iOS, and end-user release builds).
-2. On **Connection & Vault**, enter a loopback endpoint (e.g. `http://127.0.0.1:8080`) and click **"Start Local S3nomi Server (Dev Sandbox)"** (`AppKeys.btnStartLocalServer`).
+2. On **Connection & Vault**, enter a loopback endpoint (e.g. `http://127.0.0.1:8080`) and click **"Start Local s3nomi Server (Dev Sandbox)"** (`AppKeys.btnStartLocalServer`).
 3. `rust/src/local_daemon/` provisions or reuses `s3nomi_srv_<port>`, runs `onboard --db ... --quota-gb 20`, spawns `s3nomi --devnet ... --max-spool-gb 20`, polls `/metrics`, and auto-populates the credentials form. Closing the app calls `session.stopSpawnedServer()`, stopping the daemon gracefully while **preserving** `s3nomi.db` and `spool/` across restarts until you click **Reset Dev Sandbox DB** (`shutdownAndCleanupServer`).
 
 ### Method B: Standalone Script Runner

@@ -1,4 +1,4 @@
-# S3nomi App (`s3nomi_app`): Law Enforcement & Technical Architecture Notice
+# s3nomi App (`s3nomi_app`): Law Enforcement & Technical Architecture Notice
 
 **Operator:** s3nomi LLC (`Bremerton, WA` — governed by the laws of the State of Washington and United States federal law, including the Stored Communications Act, `18 U.S.C. §§ 2701–2713`)  
 **Legal Process & Preservation Contact:** `info@s3nomi.net`  
@@ -22,9 +22,9 @@
 
 ---
 
-## 2. Hosted S3nomi Gateway Records & Service of Valid Legal Process
+## 2. Hosted s3nomi Gateway Records & Service of Valid Legal Process
 
-When a subscriber uses `s3nomi_app` with a hosted S3nomi gateway operated by **s3nomi LLC** (`https://s3.s3nomi.net`), any valid United States legal process (`18 U.S.C. § 2703` subpoenas, court orders, search warrants, and `§ 2703(f)` preservation requests — `90` days default, configurable `1..=90` days, extendable once up to `180` days maximum) must be served on **s3nomi LLC** (`info@s3nomi.net`) with an **exact zero-email account selector** (`--tenant-id`, `--access-key`, `--bucket`, or `--payment-ref` `pr1:<64-hex>`) in accordance with `../s3nomi/LAW_ENFORCEMENT.md` (S3nomi operates 100% zero-email infrastructure: zero subscriber emails or email hashes are collected, stored, or accepted as selectors; statutory notices are delivered in-band via `/_s3nomi/notices` and `x-s3nomi-pending-notices`):
+When a subscriber uses `s3nomi_app` with a hosted s3nomi gateway operated by **s3nomi LLC** (`https://s3.s3nomi.net`), any valid United States legal process (`18 U.S.C. § 2703` subpoenas, court orders, search warrants, and `§ 2703(f)` preservation requests — `90` days default, configurable `1..=90` days, extendable once up to `180` days maximum) must be served on **s3nomi LLC** (`info@s3nomi.net`) with an **exact zero-email account selector** (`--tenant-id`, `--access-key`, `--bucket`, or `--payment-ref` `pr1:<64-hex>`) in accordance with `../s3nomi/LAW_ENFORCEMENT.md` (s3nomi operates 100% zero-email infrastructure: zero subscriber emails or email hashes are collected, stored, or accepted as selectors; statutory notices are delivered in-band via `/_s3nomi/notices` and `x-s3nomi-pending-notices`):
 
 - **`--scope basic`** (`18 U.S.C. § 2703(c)(2)` subpoena / `§ 2709` NSL): Basic subscriber status, subscription timestamps, quota/byte counters, public `AKIA...` metadata (never `secret_key`), and matched `pr1:` payment-reference blind digests.
 - **`--scope metadata`** (`18 U.S.C. § 2703(d)` court order): Adds bucket names (e.g., opaque `sn-<16-char-base32>` identifiers) and S3 object catalog headers (`s3_key` — containing opaque `base64url_nopad` SIV ciphertexts by default under `"pm": "siv"`, or cleartext keys only when opt-in `"pm": "cleartext"` / external S3 tools were used — `version_id`, `size`, `etag`, `created_at`, `is_delete_marker`, `standalone`).

@@ -1,4 +1,4 @@
-name: S3nomi Client CI
+name: s3nomi Client CI
 
 on:
   push:
@@ -424,7 +424,7 @@ jobs:
               -validity 10000 \
               -storepass "${ALPHA_PASS}" \
               -keypass "${ALPHA_PASS}" \
-              -dname "CN=S3nomi Alpha Release, O=S3nomi, C=US"
+              -dname "CN=s3nomi Alpha Release, O=s3nomi, C=US"
             echo "S3NOMI_ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
             echo "S3NOMI_ANDROID_KEY_ALIAS=s3nomi-alpha" >> "${GITHUB_ENV}"
             echo "S3NOMI_ANDROID_KEYSTORE_PASSWORD=${ALPHA_PASS}" >> "${GITHUB_ENV}"
@@ -741,11 +741,11 @@ jobs:
               printf '%s\n' "${APP_ARCHS}" | grep -qw "arm64"
               DMG_STAGE="${STAGE_TMP}/dmg"
               mkdir -p "${DMG_STAGE}"
-              ditto build/macos/Build/Products/Release/s3nomi_app.app "${DMG_STAGE}/S3nomi.app"
-              codesign --force --deep --sign - "${DMG_STAGE}/S3nomi.app"
-              codesign --verify --deep --strict --verbose=2 "${DMG_STAGE}/S3nomi.app"
+              ditto build/macos/Build/Products/Release/s3nomi_app.app "${DMG_STAGE}/s3nomi.app"
+              codesign --force --deep --sign - "${DMG_STAGE}/s3nomi.app"
+              codesign --verify --deep --strict --verbose=2 "${DMG_STAGE}/s3nomi.app"
               ln -s /Applications "${DMG_STAGE}/Applications"
-              hdiutil create -volname "S3nomi" -srcfolder "${DMG_STAGE}" -ov -format UDZO \
+              hdiutil create -volname "s3nomi" -srcfolder "${DMG_STAGE}" -ov -format UDZO \
                 "dist/release/s3nomi-app-${VER}-macos-universal.dmg"
               mkdir -p "${STAGE_TMP}/cli/bin"
               cp -f ./rust/target/release/s3nomi-cli "${STAGE_TMP}/cli/bin/s3nomi-cli"
@@ -840,7 +840,7 @@ jobs:
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
 
           cat > release-notes.md <<EOF
-          ## S3nomi ${TAG}
+          ## s3nomi ${TAG}
 
           Self-contained zero-knowledge client binaries for all desktop and Android platforms, plus \`s3nomi-cli\`.
 
@@ -886,7 +886,7 @@ jobs:
           else
             gh release create "${TAG}" \
               --target "${GITHUB_SHA}" \
-              --title "S3nomi ${TAG}" \
+              --title "s3nomi ${TAG}" \
               --notes-file release-notes.md \
               "${EXPECTED_FILES[@]}" SHA256SUMS
             echo "Created GitHub Release ${TAG} with all packaged binaries and SHA256SUMS."

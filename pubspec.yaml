@@ -1,5 +1,5 @@
 name: s3nomi_app
-description: "Zero-knowledge client application for S3nomi and the decentralized Autonomi storage network."
+description: "Zero-knowledge client application for s3nomi and the decentralized Autonomi storage network."
 publish_to: 'none'
 version: 1.0.0+1
 

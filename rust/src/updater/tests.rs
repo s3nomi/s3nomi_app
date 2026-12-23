@@ -697,7 +697,7 @@ fn test_manifest_url_ssrf_redirect_blocking_and_session_check_for_updates() {
 fn test_stage_and_extract_valid_tar_gz_and_zip_and_reject_tampered_payloads() {
     let (root, ed_seed, ml_sk) = generate_test_root_keys();
     let bin_bytes = b"#!/bin/sh\necho verified-binary\n";
-    let readme_bytes = b"S3nomi release notes\n";
+    let readme_bytes = b"s3nomi release notes\n";
 
     // 1. Valid .tar.gz roundtrip
     let tar_bytes = build_sample_tar_gz(&[
@@ -936,7 +936,7 @@ fn stages_and_verifies_standalone_appimage_and_exe_binaries_with_rename_aside_sw
 
     let install_dir = staging_root.join("install");
     std::fs::create_dir_all(&install_dir).expect("mkdir install");
-    let live_appimage = install_dir.join("S3nomi.AppImage");
+    let live_appimage = install_dir.join("s3nomi.AppImage");
     std::fs::write(&live_appimage, b"old-appimage-v1").expect("write v1");
     let aside = install_verified_binary_with_rename_aside(staged_path, &live_appimage)
         .expect("rename-aside swap succeeds")

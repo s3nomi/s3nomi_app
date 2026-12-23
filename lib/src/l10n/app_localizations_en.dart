@@ -12,10 +12,10 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
-  String get appTitle => 'S3nomi Zero-Knowledge Client';
+  String get appTitle => 's3nomi Zero-Knowledge Client';
 
   @override
-  String get appBarTitle => 'S3nomi Client';
+  String get appBarTitle => 's3nomi';
 
   @override
   String get componentDisplayNoticeTitle => 'Component Display Notice';
@@ -160,7 +160,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get startingLocalServerAnnouncement =>
-      'Starting local S3nomi daemon, setting up user and vault...';
+      'Starting local s3nomi daemon, setting up user and vault...';
 
   @override
   String localServerSetupSuccessStatus(
@@ -182,7 +182,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String startLocalServerFailed(String error) {
-    return 'Failed to start local S3nomi server: $error';
+    return 'Failed to start local s3nomi server: $error';
   }
 
   @override
@@ -210,7 +210,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String connectingToGatewayAnnouncement(String endpoint) {
-    return 'Connecting to S3nomi gateway at $endpoint...';
+    return 'Connecting to s3nomi gateway at $endpoint...';
   }
 
   @override
@@ -227,17 +227,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get zeroKnowledgeShieldIconSemantic => 'Zero-knowledge shield icon';
 
   @override
-  String get connectionHeaderTitle => 'S3nomi Zero-Knowledge Vault';
+  String get connectionHeaderTitle => 's3nomi Zero-Knowledge Vault';
 
   @override
   String get connectionHeaderSubtitle =>
       'Decentralized Autonomi Gateway Client & Client-Side Encryption';
 
   @override
-  String get endpointUrlSemantic => 'S3nomi Gateway Endpoint URL input';
+  String get endpointUrlSemantic => 's3nomi Gateway Endpoint URL input';
 
   @override
-  String get endpointUrlLabel => 'S3nomi Gateway Endpoint URL';
+  String get endpointUrlLabel => 's3nomi Gateway Endpoint URL';
 
   @override
   String get insecureEndpointWarning =>
@@ -301,11 +301,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get startingLocalServerSemantic =>
-      'Starting local S3nomi server and setting up user in progress';
+      'Starting local s3nomi server and setting up user in progress';
 
   @override
   String get startLocalServerSemantic =>
-      'Start Local S3nomi Server, setup user and vault, and prepopulate form';
+      'Start Local s3nomi Server, setup user and vault, and prepopulate form';
 
   @override
   String get startingLocalServerButton =>
@@ -313,13 +313,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get startLocalServerButton =>
-      'Start Local S3nomi Server (Dev Sandbox)';
+      'Start Local s3nomi Server (Dev Sandbox)';
 
   @override
   String get connectingToGatewaySemantic => 'Connecting to gateway in progress';
 
   @override
-  String get connectToGatewaySemantic => 'Connect to S3nomi Gateway';
+  String get connectToGatewaySemantic => 'Connect to s3nomi Gateway';
 
   @override
   String get connectToGatewayButton => 'Connect to Gateway';
@@ -594,7 +594,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String generatedRandomPayloadAnnouncement(String entropy) {
-    return 'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is $entropy bits per byte. Payload is compliant with S3nomi policy.';
+    return 'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is $entropy bits per byte. Payload is compliant with s3nomi policy.';
   }
 
   @override
@@ -649,7 +649,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cannotUploadLowEntropySnackbar =>
-      'Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!';
+      'Cannot upload: s3nomi policy mandates Shannon entropy >= 7.9!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -733,11 +733,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get entropyCompliantSemanticSuffix =>
-      'Payload is compliant with S3nomi zero-knowledge policy';
+      'Payload is compliant with s3nomi zero-knowledge policy';
 
   @override
   String get entropyWarningSemanticSuffix =>
-      'Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied';
+      'Warning: Entropy is below 7.9. s3nomi will reject this payload with HTTP 403 AccessDenied';
 
   @override
   String entropyInspectionSemantic(String entropy, String statusSuffix) {
@@ -757,7 +757,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get entropyBelowThresholdWarning =>
-      'Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.';
+      'Entropy is below 7.9! s3nomi will reject this payload with HTTP 403 AccessDenied.';
 
   @override
   String get entropyCompliantSuccess =>
@@ -801,14 +801,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cancelButton => 'Cancel';
 
   @override
-  String get commitUploadSemantic => 'Commit upload to S3nomi gateway';
+  String get commitUploadSemantic => 'Commit upload to s3nomi gateway';
 
   @override
   String get cannotUploadEntropyBelowThresholdSemantic =>
       'Cannot upload: Shannon entropy below 7.9';
 
   @override
-  String get commitUploadButton => 'Commit Upload to S3nomi';
+  String get commitUploadButton => 'Commit Upload to s3nomi';
 
   @override
   String get upToParentFolderTooltip => 'Up to parent folder';
@@ -1428,7 +1428,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get presetOceanBlueDesc =>
-      'S3nomi signature deep blue and cyan with high readability';
+      's3nomi signature deep blue and cyan with high readability';
 
   @override
   String get presetForestEmeraldName => 'Forest Emerald';
@@ -1778,18 +1778,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorCorsHeaderMissing =>
-      'Required S3nomi CORS response headers are not exposed by the reverse proxy';
+      'Required s3nomi CORS response headers are not exposed by the reverse proxy';
 
   @override
   String get errorFilesystemSecurity =>
       'Local filesystem security policy rejected the target path';
 
   @override
-  String get errorLocalDaemon => 'Local S3nomi daemon operation failed';
+  String get errorLocalDaemon => 'Local s3nomi daemon operation failed';
 
   @override
   String get errorOutOfBandNotCommitted =>
-      'Object is still spooled on the S3nomi gateway and has no committed Autonomi DataMap yet';
+      'Object is still spooled on the s3nomi gateway and has no committed Autonomi DataMap yet';
 
   @override
   String get errorOutOfBandUdpBlocked =>
@@ -1805,10 +1805,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorNonV3BespokeCiphertext =>
-      'Object uses bespoke external pre-encryption instead of an S3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file';
+      'Object uses bespoke external pre-encryption instead of an s3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file';
 
   @override
-  String get errorInternal => 'Unexpected S3nomi operation error';
+  String get errorInternal => 'Unexpected s3nomi operation error';
 
   @override
   String get languageSectionTitle => 'Language';
@@ -1870,15 +1870,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get gatewayConnectedSpoolActiveStatus =>
-      'Connected to S3nomi Gateway! Spool cache active.';
+      'Connected to s3nomi Gateway! Spool cache active.';
 
   @override
   String get gatewayConnectedCredentialsVerifiedStatus =>
-      'Connected to S3nomi Gateway! S3 credentials verified.';
+      'Connected to s3nomi Gateway! S3 credentials verified.';
 
   @override
   String get gatewayConnectedMetricsRestrictedStatus =>
-      'Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).';
+      'Connected to s3nomi Gateway! S3 credentials verified (metrics telemetry restricted).';
 
   @override
   String gatewayHttpErrorStatusDetail(String statusCode) {
@@ -1887,16 +1887,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get gatewayMetricsNotConfirmedDetail =>
-      'Connected to host, but S3nomi metrics not confirmed.';
+      'Connected to host, but s3nomi metrics not confirmed.';
 
   @override
   String localServerAlreadyActiveDetail(String port) {
-    return 'S3nomi server is already active on port $port';
+    return 's3nomi server is already active on port $port';
   }
 
   @override
   String localServerDaemonActiveDetail(String port, String pid) {
-    return 'S3nomi daemon active on port $port (PID $pid)';
+    return 's3nomi daemon active on port $port (PID $pid)';
   }
 
   @override
@@ -2507,7 +2507,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateManualConfirmInstallNote =>
-      'Review the verified version and BLAKE3 digest above before installing manually. S3nomi never auto-installs updates silently.';
+      'Review the verified version and BLAKE3 digest above before installing manually. s3nomi never auto-installs updates silently.';
 
   @override
   String get errorGuardianShareCorrupt =>
@@ -2527,7 +2527,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorProfileSecurityEpochDowngrade =>
-      'This sealed local vault profile was created by a newer security epoch of S3nomi. Refusing to open on an older binary to block downgrade attacks—update S3nomi to unlock.';
+      'This sealed local vault profile was created by a newer security epoch of s3nomi. Refusing to open on an older binary to block downgrade attacks—update s3nomi to unlock.';
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
@@ -2600,7 +2600,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'Your imported connection file (\"conn\") contained no encryption key, so S3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.';
+      'Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.';
 
   @override
   String get downloadCompleteRecoveryKitButton =>
@@ -2871,7 +2871,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get guardianOfflineManifestToggleSubtitle =>
-      'Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the S3nomi gateway.';
+      'Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the s3nomi gateway.';
 
   @override
   String get guardianHelperSelectHeldShareLabel => 'Select Held Family Share';

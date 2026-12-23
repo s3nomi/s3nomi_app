@@ -1,6 +1,6 @@
 {
-    "name": "S3nomi",
-    "short_name": "S3nomi",
+    "name": "s3nomi",
+    "short_name": "s3nomi",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0F172A",

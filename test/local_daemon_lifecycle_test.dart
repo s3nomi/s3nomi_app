@@ -11,7 +11,7 @@ void main() {
     await initTestRustLib();
   });
 
-  group('Local S3nomi Daemon Lifecycle & Signal Grace Period Tests', () {
+  group('Local s3nomi Daemon Lifecycle & Signal Grace Period Tests', () {
     test(
       'setSpawnedServer stops previously tracked server on PID or port change without leaving orphans',
       tags: const ['process-signal'],

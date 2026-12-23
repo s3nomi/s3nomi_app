@@ -145,6 +145,7 @@ class _FluentShellState extends State<FluentShell>
                 titleBar: ShellBrandAndStatusHeader(
                   designSystem: AppDesignSystem.fluent,
                   isDesktop: isDesktop,
+                  hasBucketToolbar: widget.session.listBuckets().isNotEmpty,
                   isGatewayActive: isShellGatewayActive,
                   isReadOnlyOobRecovery: isShellReadOnlyOobRecovery,
                   screenWidth: screenWidth,

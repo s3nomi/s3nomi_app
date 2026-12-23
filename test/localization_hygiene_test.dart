@@ -618,7 +618,7 @@ void main() {
         expect(
           ConnectionAuthController.localizeGatewayStatusMessage(
             l10n,
-            'Connected to S3nomi Gateway! Spool cache active.',
+            'Connected to s3nomi Gateway! Spool cache active.',
           ),
           equals(l10n.gatewayConnectedSpoolActiveStatus),
         );
@@ -632,7 +632,7 @@ void main() {
         expect(
           ConnectionAuthController.localizeLocalServerMessage(
             l10n,
-            'S3nomi daemon active on port 9120 (PID 4242)',
+            's3nomi daemon active on port 9120 (PID 4242)',
           ),
           equals(l10n.localServerDaemonActiveDetail('9120', '4242')),
         );

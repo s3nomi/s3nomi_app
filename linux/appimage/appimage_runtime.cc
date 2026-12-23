@@ -1,4 +1,4 @@
-// Self-contained Type-2 AppImage runtime for S3nomi on Linux.
+// Self-contained Type-2 AppImage runtime for s3nomi on Linux.
 //
 // Features:
 //   - Embedded FIPS 180-4 SHA-256 verification of the SquashFS 4.0 payload before
@@ -1747,7 +1747,7 @@ bool TryRunViaFuse(int exe_fd, const std::string& self_exe, uint64_t offset,
 
 void PrintHelp() {
   puts(
-      "S3nomi Type-2 AppImage runtime\n"
+      "s3nomi Type-2 AppImage runtime\n"
       "Supported options:\n"
       "  --appimage-help              Show this help text\n"
       "  --appimage-version           Print runtime identifier\n"

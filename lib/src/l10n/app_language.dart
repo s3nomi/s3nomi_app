@@ -6,7 +6,7 @@ import '../rust/api/client.dart';
 /// platform's preferred locale list on first start, matching `AppThemeMode.system`).
 enum AppLanguagePreference { system, en, es, ar, zh, ru, hi }
 
-/// Canonical supported UI locales across S3nomi (`en`, `es`, `ar`, `zh`, `ru`, `hi`).
+/// Canonical supported UI locales across s3nomi (`en`, `es`, `ar`, `zh`, `ru`, `hi`).
 const List<Locale> s3nomiSupportedLocales = <Locale>[
   Locale('en'),
   Locale('es'),

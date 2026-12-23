@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-/// Default official S3nomi pairing relay & account site origin.
+/// Default official s3nomi pairing relay & account site origin.
 pub const DEFAULT_PAIRING_SITE_ORIGIN: &str = "https://s3nomi.net";
 
 /// Canonical 32-character Crockford Base32 alphabet (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`).

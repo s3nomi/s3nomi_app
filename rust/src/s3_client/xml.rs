@@ -20,7 +20,7 @@ pub struct S3XmlError {
     pub message: String,
 }
 
-/// Maps a standard AWS S3 / S3nomi XML `<Error><Code>` token (plus HTTP status fallback)
+/// Maps a standard AWS S3 / s3nomi XML `<Error><Code>` token (plus HTTP status fallback)
 /// to its corresponding `S3nomiErrorCode`.
 pub(crate) fn classify_s3_xml_error_code(status: u16, s3_code: &str) -> S3nomiErrorCode {
     match s3_code.trim() {

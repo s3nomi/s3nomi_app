@@ -52,7 +52,7 @@ void main() {
     await mockServer?.stop();
   });
 
-  testWidgets('End-to-End S3nomi Zero-Knowledge Vault Functional Walkthrough', (
+  testWidgets('End-to-End s3nomi Zero-Knowledge Vault Functional Walkthrough', (
     WidgetTester tester,
   ) async {
     await binding.setSurfaceSize(const Size(1280, 800));
@@ -72,8 +72,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // 1. ConnectionView: Enter credentials & master passphrase, verify live UI & connect
-    expect(find.textContaining('S3nomi Client'), findsOneWidget);
-    expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
+    expect(find.textContaining('s3nomi Client'), findsOneWidget);
+    expect(find.text('s3nomi Zero-Knowledge Vault'), findsOneWidget);
     expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
     await _expandAdvancedManualEntry(tester);
 

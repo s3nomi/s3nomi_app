@@ -464,7 +464,7 @@ impl MintedGuardianSetHandle {
             let mut svg_guard = crate::claim_pairing::render_claim_qr_svg(
                 &card.qr_uri,
                 &format!(
-                    "S3nomi Guardian {} Share {}/{}",
+                    "s3nomi Guardian {} Share {}/{}",
                     card.set_badge, card.share_index, card.total
                 ),
             )?;
@@ -1601,7 +1601,7 @@ impl S3nomiSession {
                 } else {
                     Ok(ConnectionStatus {
                         is_connected: true,
-                        message: "Connected to S3nomi Gateway! S3 credentials verified."
+                        message: "Connected to s3nomi Gateway! S3 credentials verified."
                             .to_string(),
                         spool_used_bytes: parsed.spool_used_bytes,
                         spool_max_bytes: parsed.spool_max_bytes,
@@ -1617,7 +1617,7 @@ impl S3nomiSession {
                 let restricted = ConnectionStatus {
                     is_connected: true,
                     message:
-                        "Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted)."
+                        "Connected to s3nomi Gateway! S3 credentials verified (metrics telemetry restricted)."
                             .to_string(),
                     spool_used_bytes: None,
                     spool_max_bytes: None,
@@ -3998,7 +3998,7 @@ impl S3nomiSession {
         let bundle = self.build_recovery_kit_bundle_internal()?;
         let mut svg_guard = crate::claim_pairing::render_claim_qr_svg(
             &bundle.claim_qr_uri,
-            "S3nomi Claim QR Code",
+            "s3nomi Claim QR Code",
         )?;
         Ok(std::mem::take(&mut *svg_guard))
     }
@@ -4853,7 +4853,7 @@ fn bucket_has_existing_vault_state(
         .any(|obj| is_vault_canary_key(&obj.key) || is_reserved_vault_sentinel_key(&obj.key));
     if has_sentinel {
         return Ok(Some(format!(
-            "Bucket '{bucket}' already contains S3nomi vault sentinels; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
+            "Bucket '{bucket}' already contains s3nomi vault sentinels; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
         )));
     }
     let has_existing_vault_objects = page.objects.iter().any(|obj| {

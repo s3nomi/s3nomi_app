@@ -534,7 +534,7 @@ std::string BuildDesktopEntryContent(const std::string& handler_exe_path) {
              "[Desktop Entry]\n"
              "Version=1.5\n"
              "Type=Application\n"
-             "Name=S3nomi\n"
+             "Name=s3nomi\n"
              "GenericName=Zero-Knowledge Cloud Storage Client\n"
              "Comment=Zero-knowledge encrypted S3 client for the decentralized Autonomi storage network\n"
              "Exec=") +
@@ -544,7 +544,7 @@ std::string BuildDesktopEntryContent(const std::string& handler_exe_path) {
          "Terminal=false\n"
          "Categories=Network;FileTransfer;Security;Utility;\n"
          "MimeType=x-scheme-handler/s3nomi;\n"
-         "Keywords=S3;S3nomi;Storage;Encryption;Zero-Knowledge;Vault;\n"
+         "Keywords=S3;s3nomi;Storage;Encryption;Zero-Knowledge;Vault;\n"
          "StartupNotify=true\n"
          "StartupWMClass=com.s3nomi.app\n";
 }

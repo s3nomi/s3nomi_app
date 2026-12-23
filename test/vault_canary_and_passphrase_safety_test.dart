@@ -111,7 +111,7 @@ void main() {
         throwsA(
           predicate(
             (e) => e.toString().contains(
-              'reserved for S3nomi vault key verification',
+              'reserved for s3nomi vault key verification',
             ),
           ),
         ),
@@ -121,7 +121,7 @@ void main() {
         throwsA(
           predicate(
             (e) => e.toString().contains(
-              'reserved for S3nomi vault key verification',
+              'reserved for s3nomi vault key verification',
             ),
           ),
         ),

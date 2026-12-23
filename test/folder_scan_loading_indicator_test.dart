@@ -321,7 +321,7 @@ void main() {
         expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
         expect(connectedCount, equals(0));
 
-        // Enter valid mock S3nomi server endpoint & S3 credentials with empty passphrase -> must reject missing vault passphrase
+        // Enter valid mock s3nomi server endpoint & S3 credentials with empty passphrase -> must reject missing vault passphrase
         await tester.enterText(
           find.byKey(AppKeys.inputEndpoint),
           mockServer.endpoint,

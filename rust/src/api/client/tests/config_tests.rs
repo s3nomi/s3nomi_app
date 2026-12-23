@@ -1175,7 +1175,7 @@ fn test_desktop_downloads_dir_fallback_and_windows_path_component_guards() {
     );
 
     // 2. Windows falls back to %USERPROFILE%\Downloads and %HOMEDRIVE%%HOMEPATH%\Downloads
-    //    instead of skipping straight to read-only current_dir (e.g. C:\Program Files\S3nomi\Downloads)
+    //    instead of skipping straight to read-only current_dir (e.g. C:\Program Files\s3nomi\Downloads)
     let resolved_win_up = resolve_desktop_downloads_dir_fallback(
         true,
         None,
@@ -1185,7 +1185,7 @@ fn test_desktop_downloads_dir_fallback_and_windows_path_component_guards() {
         Some("C:"),
         Some(r"\Users\Fallback"),
         None,
-        Some(Path::new(r"C:\Program Files\S3nomi")),
+        Some(Path::new(r"C:\Program Files\s3nomi")),
     );
     assert_eq!(
         resolved_win_up,

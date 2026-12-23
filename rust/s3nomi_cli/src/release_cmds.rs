@@ -609,7 +609,7 @@ pub fn cmd_doctor(
         print_json(&out).map_err(S3nomiError::internal)?;
     } else {
         println!(
-            "S3nomi Doctor ({}) | version={} | seq={} | security_epoch={} | fingerprint={}",
+            "s3nomi Doctor ({}) | version={} | seq={} | security_epoch={} | fingerprint={}",
             if out.offline { "offline" } else { "online" },
             out.compiled_version,
             out.compiled_monotonic_seq,
@@ -2079,7 +2079,7 @@ pub fn cmd_self_verify(
         print_json(&out).map_err(S3nomiError::internal)?;
     } else {
         println!(
-            "S3nomi Self-Verify: v{} (seq={}) | fingerprint={}",
+            "s3nomi Self-Verify: v{} (seq={}) | fingerprint={}",
             out.compiled_version, out.compiled_monotonic_seq, out.binary_fingerprint
         );
         println!("  Ed25519 root:         {}", out.ed25519_pubkey_hex);

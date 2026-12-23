@@ -107,13 +107,13 @@ abstract class AppLocalizations {
   /// Application window title shown to the host operating system and task switcher.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi Zero-Knowledge Client'**
+  /// **'s3nomi Zero-Knowledge Client'**
   String get appTitle;
 
   /// Compact application bar title displayed in top navigation headers.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi Client'**
+  /// **'s3nomi'**
   String get appBarTitle;
 
   /// Heading shown in the safe fallback error widget when a UI subtree fails to build.
@@ -338,10 +338,10 @@ abstract class AppLocalizations {
   /// **'Settings & Appearance'**
   String get settingsAndAppearanceTitle;
 
-  /// Screen-reader announcement spoken when launching the local S3nomi devnet daemon.
+  /// Screen-reader announcement spoken when launching the local s3nomi devnet daemon.
   ///
   /// In en, this message translates to:
-  /// **'Starting local S3nomi daemon, setting up user and vault...'**
+  /// **'Starting local s3nomi daemon, setting up user and vault...'**
   String get startingLocalServerAnnouncement;
 
   /// Status banner message shown after the local devnet daemon provisions a user and vault.
@@ -364,10 +364,10 @@ abstract class AppLocalizations {
     String endpoint,
   );
 
-  /// Error status message displayed when launching the local S3nomi devnet server fails.
+  /// Error status message displayed when launching the local s3nomi devnet server fails.
   ///
   /// In en, this message translates to:
-  /// **'Failed to start local S3nomi server: {error}'**
+  /// **'Failed to start local s3nomi server: {error}'**
   String startLocalServerFailed(String error);
 
   /// Validation error shown when the configured S3 gateway endpoint URL is malformed.
@@ -400,19 +400,19 @@ abstract class AppLocalizations {
   /// **'Vault passphrase is required for zero-knowledge encryption/decryption.'**
   String get missingPassphraseError;
 
-  /// Screen-reader announcement spoken when initiating verification against the S3nomi gateway.
+  /// Screen-reader announcement spoken when initiating verification against the s3nomi gateway.
   ///
   /// In en, this message translates to:
-  /// **'Connecting to S3nomi gateway at {endpoint}...'**
+  /// **'Connecting to s3nomi gateway at {endpoint}...'**
   String connectingToGatewayAnnouncement(String endpoint);
 
-  /// Status banner text displaying an error message returned by the S3nomi gateway.
+  /// Status banner text displaying an error message returned by the s3nomi gateway.
   ///
   /// In en, this message translates to:
   /// **'Gateway error: {message}'**
   String gatewayErrorStatus(String message);
 
-  /// Status banner text shown when verifying the S3nomi gateway connection fails.
+  /// Status banner text shown when verifying the s3nomi gateway connection fails.
   ///
   /// In en, this message translates to:
   /// **'Connection failed: {error}'**
@@ -427,7 +427,7 @@ abstract class AppLocalizations {
   /// Primary hero heading displayed at the top of the Connection and Vault view.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi Zero-Knowledge Vault'**
+  /// **'s3nomi Zero-Knowledge Vault'**
   String get connectionHeaderTitle;
 
   /// Subtitle under the Connection heading describing decentralized Autonomi storage and client-side encryption.
@@ -436,16 +436,16 @@ abstract class AppLocalizations {
   /// **'Decentralized Autonomi Gateway Client & Client-Side Encryption'**
   String get connectionHeaderSubtitle;
 
-  /// Accessibility label for the S3nomi gateway endpoint URL text input.
+  /// Accessibility label for the s3nomi gateway endpoint URL text input.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi Gateway Endpoint URL input'**
+  /// **'s3nomi Gateway Endpoint URL input'**
   String get endpointUrlSemantic;
 
-  /// Visual field label for the S3nomi gateway endpoint URL input.
+  /// Visual field label for the s3nomi gateway endpoint URL input.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi Gateway Endpoint URL'**
+  /// **'s3nomi Gateway Endpoint URL'**
   String get endpointUrlLabel;
 
   /// Inline live security warning shown when typing a non-loopback cleartext HTTP endpoint URL.
@@ -556,28 +556,28 @@ abstract class AppLocalizations {
   /// **'Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.'**
   String get zeroKnowledgeNotice;
 
-  /// Accessibility label on the dev sandbox button while the local S3nomi server is starting.
+  /// Accessibility label on the dev sandbox button while the local s3nomi server is starting.
   ///
   /// In en, this message translates to:
-  /// **'Starting local S3nomi server and setting up user in progress'**
+  /// **'Starting local s3nomi server and setting up user in progress'**
   String get startingLocalServerSemantic;
 
-  /// Accessibility label for the button that starts a local S3nomi devnet server and populates credentials.
+  /// Accessibility label for the button that starts a local s3nomi devnet server and populates credentials.
   ///
   /// In en, this message translates to:
-  /// **'Start Local S3nomi Server, setup user and vault, and prepopulate form'**
+  /// **'Start Local s3nomi Server, setup user and vault, and prepopulate form'**
   String get startLocalServerSemantic;
 
-  /// Button caption displayed while the local S3nomi dev sandbox daemon is initializing.
+  /// Button caption displayed while the local s3nomi dev sandbox daemon is initializing.
   ///
   /// In en, this message translates to:
   /// **'Setting Up User & Starting Dev Sandbox...'**
   String get startingLocalServerButton;
 
-  /// Button caption for launching the local S3nomi developer sandbox server.
+  /// Button caption for launching the local s3nomi developer sandbox server.
   ///
   /// In en, this message translates to:
-  /// **'Start Local S3nomi Server (Dev Sandbox)'**
+  /// **'Start Local s3nomi Server (Dev Sandbox)'**
   String get startLocalServerButton;
 
   /// Accessibility label on the primary Connect button while gateway verification is in progress.
@@ -586,13 +586,13 @@ abstract class AppLocalizations {
   /// **'Connecting to gateway in progress'**
   String get connectingToGatewaySemantic;
 
-  /// Accessibility label for the primary button that verifies and connects to the S3nomi gateway.
+  /// Accessibility label for the primary button that verifies and connects to the s3nomi gateway.
   ///
   /// In en, this message translates to:
-  /// **'Connect to S3nomi Gateway'**
+  /// **'Connect to s3nomi Gateway'**
   String get connectToGatewaySemantic;
 
-  /// Primary button caption for connecting to the configured S3nomi gateway.
+  /// Primary button caption for connecting to the configured s3nomi gateway.
   ///
   /// In en, this message translates to:
   /// **'Connect to Gateway'**
@@ -1001,7 +1001,7 @@ abstract class AppLocalizations {
   /// Screen-reader announcement spoken after generating CSPRNG bytes and computing compliant Shannon entropy.
   ///
   /// In en, this message translates to:
-  /// **'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with S3nomi policy.'**
+  /// **'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with s3nomi policy.'**
   String generatedRandomPayloadAnnouncement(String entropy);
 
   /// Error snackbar shown if Rust CSPRNG random payload generation fails.
@@ -1067,7 +1067,7 @@ abstract class AppLocalizations {
   /// Policy error snackbar shown when attempting to upload unencrypted data with Shannon entropy below 7.9.
   ///
   /// In en, this message translates to:
-  /// **'Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!'**
+  /// **'Cannot upload: s3nomi policy mandates Shannon entropy >= 7.9!'**
   String get cannotUploadLowEntropySnackbar;
 
   /// Validation error snackbar shown in Payload Studio when the target S3 object key is invalid.
@@ -1196,16 +1196,16 @@ abstract class AppLocalizations {
   /// **'File \"{fileName}\" ({sizeMb} MB) exceeds the {maxMb} MB Payload Studio in-memory limit. Use Upload File(s) in Storage Explorer for streaming uploads up to 80 GB.'**
   String payloadStudioFileTooLargeError(String fileName, int sizeMb, int maxMb);
 
-  /// Semantic clause stating the payload satisfies the S3nomi zero-knowledge Shannon entropy threshold.
+  /// Semantic clause stating the payload satisfies the s3nomi zero-knowledge Shannon entropy threshold.
   ///
   /// In en, this message translates to:
-  /// **'Payload is compliant with S3nomi zero-knowledge policy'**
+  /// **'Payload is compliant with s3nomi zero-knowledge policy'**
   String get entropyCompliantSemanticSuffix;
 
   /// Semantic warning clause stating entropy is below 7.9 and will be rejected with HTTP 403 AccessDenied.
   ///
   /// In en, this message translates to:
-  /// **'Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied'**
+  /// **'Warning: Entropy is below 7.9. s3nomi will reject this payload with HTTP 403 AccessDenied'**
   String get entropyWarningSemanticSuffix;
 
   /// Live-region accessibility summary reporting exact Shannon entropy bits per byte and policy compliance.
@@ -1232,10 +1232,10 @@ abstract class AppLocalizations {
   /// **'Shannon entropy progress meter'**
   String get entropyProgressMeterSemantic;
 
-  /// Inline warning message explaining that S3nomi rejects payloads with Shannon entropy below 7.9.
+  /// Inline warning message explaining that s3nomi rejects payloads with Shannon entropy below 7.9.
   ///
   /// In en, this message translates to:
-  /// **'Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.'**
+  /// **'Entropy is below 7.9! s3nomi will reject this payload with HTTP 403 AccessDenied.'**
   String get entropyBelowThresholdWarning;
 
   /// Inline success message confirming that payload Shannon entropy is at least 7.9 bits per byte.
@@ -1307,7 +1307,7 @@ abstract class AppLocalizations {
   /// Accessibility label for the enabled Commit Upload button when entropy policy is satisfied.
   ///
   /// In en, this message translates to:
-  /// **'Commit upload to S3nomi gateway'**
+  /// **'Commit upload to s3nomi gateway'**
   String get commitUploadSemantic;
 
   /// Accessibility label explaining why the Commit Upload button is disabled when entropy is below 7.9.
@@ -1316,10 +1316,10 @@ abstract class AppLocalizations {
   /// **'Cannot upload: Shannon entropy below 7.9'**
   String get cannotUploadEntropyBelowThresholdSemantic;
 
-  /// Primary submit button caption in Payload Studio that commits the encrypted object to S3nomi.
+  /// Primary submit button caption in Payload Studio that commits the encrypted object to s3nomi.
   ///
   /// In en, this message translates to:
-  /// **'Commit Upload to S3nomi'**
+  /// **'Commit Upload to s3nomi'**
   String get commitUploadButton;
 
   /// Tooltip on the Storage Explorer breadcrumb button that navigates up to the parent folder prefix.
@@ -2188,7 +2188,7 @@ abstract class AppLocalizations {
   /// Description of the Ocean Blue color preset highlighting deep blue and cyan contrast.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi signature deep blue and cyan with high readability'**
+  /// **'s3nomi signature deep blue and cyan with high readability'**
   String get presetOceanBlueDesc;
 
   /// Display name of the Forest Emerald WCAG AAA accessible color preset.
@@ -2763,7 +2763,7 @@ abstract class AppLocalizations {
   /// Localized summary for S3nomiErrorCode.corsHeaderMissing when browser CORS headers are not exposed by a proxy.
   ///
   /// In en, this message translates to:
-  /// **'Required S3nomi CORS response headers are not exposed by the reverse proxy'**
+  /// **'Required s3nomi CORS response headers are not exposed by the reverse proxy'**
   String get errorCorsHeaderMissing;
 
   /// Localized summary for S3nomiErrorCode.filesystemSecurity when local path traversal or symlink checks reject a path.
@@ -2775,13 +2775,13 @@ abstract class AppLocalizations {
   /// Localized summary for S3nomiErrorCode.localDaemon when spawning or managing the local s3nomi server fails.
   ///
   /// In en, this message translates to:
-  /// **'Local S3nomi daemon operation failed'**
+  /// **'Local s3nomi daemon operation failed'**
   String get errorLocalDaemon;
 
   /// Localized summary for S3nomiErrorCode.outOfBandNotCommitted when an object has not yet been committed to Autonomi.
   ///
   /// In en, this message translates to:
-  /// **'Object is still spooled on the S3nomi gateway and has no committed Autonomi DataMap yet'**
+  /// **'Object is still spooled on the s3nomi gateway and has no committed Autonomi DataMap yet'**
   String get errorOutOfBandNotCommitted;
 
   /// Localized summary for S3nomiErrorCode.outOfBandUdpBlocked when outbound QUIC or WebRTC Direct UDP handshakes fail across all bootstrap peers.
@@ -2805,13 +2805,13 @@ abstract class AppLocalizations {
   /// Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N\x03 magic header and must be downloaded as raw ciphertext.
   ///
   /// In en, this message translates to:
-  /// **'Object uses bespoke external pre-encryption instead of an S3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file'**
+  /// **'Object uses bespoke external pre-encryption instead of an s3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file'**
   String get errorNonV3BespokeCiphertext;
 
   /// Localized fallback summary for S3nomiErrorCode.internal when an unexpected runtime or FFI error occurs.
   ///
   /// In en, this message translates to:
-  /// **'Unexpected S3nomi operation error'**
+  /// **'Unexpected s3nomi operation error'**
   String get errorInternal;
 
   /// Section header for selecting the application display language in settings.
@@ -2922,46 +2922,46 @@ abstract class AppLocalizations {
   /// **'WCAG AAA (Maximum)'**
   String get wcagAaaMaximumRating;
 
-  /// Success status message when connected to the S3nomi gateway with active spool telemetry.
+  /// Success status message when connected to the s3nomi gateway with active spool telemetry.
   ///
   /// In en, this message translates to:
-  /// **'Connected to S3nomi Gateway! Spool cache active.'**
+  /// **'Connected to s3nomi Gateway! Spool cache active.'**
   String get gatewayConnectedSpoolActiveStatus;
 
   /// Success status message when S3 credentials and gateway connectivity are verified.
   ///
   /// In en, this message translates to:
-  /// **'Connected to S3nomi Gateway! S3 credentials verified.'**
+  /// **'Connected to s3nomi Gateway! S3 credentials verified.'**
   String get gatewayConnectedCredentialsVerifiedStatus;
 
   /// Success status message when S3 credentials succeed while metrics endpoint access is restricted.
   ///
   /// In en, this message translates to:
-  /// **'Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).'**
+  /// **'Connected to s3nomi Gateway! S3 credentials verified (metrics telemetry restricted).'**
   String get gatewayConnectedMetricsRestrictedStatus;
 
-  /// Detail message when the S3nomi gateway responds with an HTTP error status code.
+  /// Detail message when the s3nomi gateway responds with an HTTP error status code.
   ///
   /// In en, this message translates to:
   /// **'Gateway returned HTTP error status: {statusCode}'**
   String gatewayHttpErrorStatusDetail(String statusCode);
 
-  /// Detail message when an HTTP host responds without S3nomi gateway metrics confirmation.
+  /// Detail message when an HTTP host responds without s3nomi gateway metrics confirmation.
   ///
   /// In en, this message translates to:
-  /// **'Connected to host, but S3nomi metrics not confirmed.'**
+  /// **'Connected to host, but s3nomi metrics not confirmed.'**
   String get gatewayMetricsNotConfirmedDetail;
 
-  /// Status detail when the local developer S3nomi daemon is already listening on the target port.
+  /// Status detail when the local developer s3nomi daemon is already listening on the target port.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi server is already active on port {port}'**
+  /// **'s3nomi server is already active on port {port}'**
   String localServerAlreadyActiveDetail(String port);
 
-  /// Status detail when a newly spawned local developer S3nomi daemon becomes active.
+  /// Status detail when a newly spawned local developer s3nomi daemon becomes active.
   ///
   /// In en, this message translates to:
-  /// **'S3nomi daemon active on port {port} (PID {pid})'**
+  /// **'s3nomi daemon active on port {port} (PID {pid})'**
   String localServerDaemonActiveDetail(String port, String pid);
 
   /// Context-menu action on files and folders allowing explicit raw ciphertext download without S3N\x03 v3 decryption.
@@ -3909,7 +3909,7 @@ abstract class AppLocalizations {
   /// Confirmation note reminding the user to review version and BLAKE3 digest before manual installation.
   ///
   /// In en, this message translates to:
-  /// **'Review the verified version and BLAKE3 digest above before installing manually. S3nomi never auto-installs updates silently.'**
+  /// **'Review the verified version and BLAKE3 digest above before installing manually. s3nomi never auto-installs updates silently.'**
   String get updateManualConfirmInstallNote;
 
   /// Error summary when a guardian recovery share fails S3G\x01 parsing, pre-interpolation share_mac authentication, or ChaCha20-Poly1305 claim decryption.
@@ -3936,10 +3936,10 @@ abstract class AppLocalizations {
   /// **'Not enough valid guardian recovery shares to reach the required recovery threshold.'**
   String get errorGuardianInsufficientShares;
 
-  /// Error summary when a sealed .s3nomi-profile.v3 carries a newer COMPILED_SECURITY_EPOCH than the running S3nomi binary.
+  /// Error summary when a sealed .s3nomi-profile.v3 carries a newer COMPILED_SECURITY_EPOCH than the running s3nomi binary.
   ///
   /// In en, this message translates to:
-  /// **'This sealed local vault profile was created by a newer security epoch of S3nomi. Refusing to open on an older binary to block downgrade attacks—update S3nomi to unlock.'**
+  /// **'This sealed local vault profile was created by a newer security epoch of s3nomi. Refusing to open on an older binary to block downgrade attacks—update s3nomi to unlock.'**
   String get errorProfileSecurityEpochDowngrade;
 
   /// Error summary when importing a connection-only "conn" .s3nomi-kit on a bucket that already contains an initialized .s3nomi-vault-canary.v3.
@@ -4059,7 +4059,7 @@ abstract class AppLocalizations {
   /// Explanation inside the recovery-kit backup gate warning that the imported "conn" file lacked an encryption key and uploads remain locked until backed up.
   ///
   /// In en, this message translates to:
-  /// **'Your imported connection file (\"conn\") contained no encryption key, so S3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.'**
+  /// **'Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.'**
   String get saveCompleteRecoveryKitGateBody;
 
   /// Action button label to download the complete "claim" .s3nomi-kit file containing the newly minted Vault Key.
@@ -4499,7 +4499,7 @@ abstract class AppLocalizations {
   /// Switch subtitle explaining direct K_rec-sealed manifest mounting into Read-Only Out-of-Band P2P Recovery.
   ///
   /// In en, this message translates to:
-  /// **'Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the S3nomi gateway.'**
+  /// **'Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the s3nomi gateway.'**
   String get guardianOfflineManifestToggleSubtitle;
 
   /// Dropdown label for choosing one of the locally stored relative Guardian shares to forward.
@@ -4777,7 +4777,7 @@ abstract class AppLocalizations {
   /// **'Recovery'**
   String get connectionTabRecovery;
 
-  /// Connection screen tab label for opening a shared S3nomi link.
+  /// Connection screen tab label for opening a shared s3nomi link.
   ///
   /// In en, this message translates to:
   /// **'Shared Link'**

@@ -2483,11 +2483,11 @@ mod tests {
       expect(coiBootstrapJs.contains('innerHTML'), isFalse);
       expect(coiBootstrapJs.contains('eval('), isFalse);
 
-      expect(indexHtml, contains('<title>S3nomi</title>'));
-      expect(indexHtml, contains('content="S3nomi"'));
+      expect(indexHtml, contains('<title>s3nomi</title>'));
+      expect(indexHtml, contains('content="s3nomi"'));
       expect(indexHtml.contains('A new Flutter project.'), isFalse);
-      expect(manifestJson['name'], equals('S3nomi'));
-      expect(manifestJson['short_name'], equals('S3nomi'));
+      expect(manifestJson['name'], equals('s3nomi'));
+      expect(manifestJson['short_name'], equals('s3nomi'));
       expect(
         '${manifestJson['description']}'.contains('A new Flutter project'),
         isFalse,
@@ -2590,7 +2590,7 @@ mod tests {
       }
     });
 
-    test('Production Nginx, Caddy, Rust S3 types, S3MockEngine, and Web E2E harness expose all 27 required S3nomi CORS headers in lockstep without x-s3nomi-* wildcards', () {
+    test('Production Nginx, Caddy, Rust S3 types, S3MockEngine, and Web E2E harness expose all 27 required s3nomi CORS headers in lockstep without x-s3nomi-* wildcards', () {
       final nginxConf = File('deploy/nginx/s3nomi.conf').readAsStringSync();
       final caddyConf = File('deploy/caddy/Caddyfile').readAsStringSync();
       final rustTypesRs = File('rust/src/s3_client/types.rs')
@@ -3545,13 +3545,13 @@ mod tests {
       expect(linuxCmake, contains('install(FILES "runner/com.s3nomi.app.png"'));
 
       final myAppCc = File('linux/runner/my_application.cc').readAsStringSync();
-      expect(myAppCc, contains('gtk_window_set_title(window, "S3nomi");'));
+      expect(myAppCc, contains('gtk_window_set_title(window, "s3nomi");'));
       expect(
         myAppCc,
         isNot(contains('gtk_window_set_title(window, "s3nomi_app")')),
       );
       expect(myAppCc, contains('g_set_prgname(APPLICATION_ID);'));
-      expect(myAppCc, contains('g_set_application_name("S3nomi");'));
+      expect(myAppCc, contains('g_set_application_name("s3nomi");'));
       expect(
         myAppCc,
         contains('gtk_window_set_default_icon_name(APPLICATION_ID);'),
@@ -3576,7 +3576,7 @@ mod tests {
       final desktopContent = desktopFile.readAsStringSync();
       expect(desktopContent, contains('[Desktop Entry]'));
       expect(desktopContent, contains('Type=Application'));
-      expect(desktopContent, contains('Name=S3nomi'));
+      expect(desktopContent, contains('Name=s3nomi'));
       expect(desktopContent, contains('Exec=s3nomi_app'));
       expect(desktopContent, contains('Icon=com.s3nomi.app'));
       expect(desktopContent, contains('StartupWMClass=com.s3nomi.app'));
@@ -3614,20 +3614,20 @@ mod tests {
       final runnerRc = File('windows/runner/Runner.rc').readAsStringSync();
       expect(runnerRc, isNot(contains('com.example')));
       expect(runnerRc, isNot(contains('Autonomi')));
-      expect(runnerRc, contains('VALUE "CompanyName", "S3nomi" "\\0"'));
+      expect(runnerRc, contains('VALUE "CompanyName", "s3nomi" "\\0"'));
       expect(
         runnerRc,
         contains(
-          'VALUE "FileDescription", "S3nomi Zero-Knowledge Client" "\\0"',
+          'VALUE "FileDescription", "s3nomi Zero-Knowledge Client" "\\0"',
         ),
       );
       expect(
         runnerRc,
         contains(
-          'VALUE "LegalCopyright", "Copyright (C) 2026 S3nomi Contributors. All rights reserved." "\\0"',
+          'VALUE "LegalCopyright", "Copyright (C) 2026 s3nomi Contributors. All rights reserved." "\\0"',
         ),
       );
-      expect(runnerRc, contains('VALUE "ProductName", "S3nomi" "\\0"'));
+      expect(runnerRc, contains('VALUE "ProductName", "s3nomi" "\\0"'));
       expect(
         runnerRc,
         contains('VALUE "OriginalFilename", "s3nomi_app.exe" "\\0"'),
@@ -3639,7 +3639,7 @@ mod tests {
       );
 
       final winMain = File('windows/runner/main.cpp').readAsStringSync();
-      expect(winMain, contains('window.Create(L"S3nomi", origin, size)'));
+      expect(winMain, contains('window.Create(L"s3nomi", origin, size)'));
       expect(winMain, isNot(contains('window.Create(L"s3nomi_app"')));
 
       final win32Window = File('windows/runner/win32_window.cpp')
@@ -3713,7 +3713,7 @@ mod tests {
       expect(File('lib/src/utils/keychain_bridge.dart').existsSync(), isFalse);
 
       final licenseMit = File('LICENSE-MIT').readAsStringSync();
-      expect(licenseMit, contains('Copyright (c) 2026 S3nomi Contributors'));
+      expect(licenseMit, contains('Copyright (c) 2026 s3nomi Contributors'));
       expect(licenseMit, isNot(contains('Autonomi')));
 
       final securityMd = File('SECURITY.md').readAsStringSync();
@@ -3875,7 +3875,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       final appInfo = File('macos/Runner/Configs/AppInfo.xcconfig')
           .readAsStringSync();
       expect(appInfo, contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app'));
-      expect(appInfo, contains('S3nomi Contributors'));
+      expect(appInfo, contains('s3nomi Contributors'));
       expect(appInfo, isNot(contains('com.example')));
       expect(appInfo, isNot(contains('com.autonomi')));
       expect(appInfo, isNot(contains('s3nomiApp')));
@@ -3888,7 +3888,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         macPbx,
         contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app.RunnerTests;'),
       );
-      expect(macPbx, contains('ORGANIZATIONNAME = "S3nomi";'));
+      expect(macPbx, contains('ORGANIZATIONNAME = "s3nomi";'));
       expect(macPbx, isNot(contains('ORGANIZATIONNAME = "Autonomi"')));
       expect(macPbx, isNot(contains('s3nomiApp')));
       expect(iosPbx, contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app;'));
@@ -3896,7 +3896,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         iosPbx,
         contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app.RunnerTests;'),
       );
-      expect(iosPbx, contains('ORGANIZATIONNAME = "S3nomi";'));
+      expect(iosPbx, contains('ORGANIZATIONNAME = "s3nomi";'));
       expect(iosPbx, isNot(contains('ORGANIZATIONNAME = "Autonomi"')));
       expect(iosPbx, isNot(contains('s3nomiApp')));
       expect(macPbx, contains('PrivacyInfo.xcprivacy in Resources'));
@@ -3906,8 +3906,8 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
 
       final iosPlist = File('ios/Runner/Info.plist').readAsStringSync();
       final macPlist = File('macos/Runner/Info.plist').readAsStringSync();
-      expect(iosPlist, contains('<string>S3nomi</string>'));
-      expect(macPlist, contains('<string>S3nomi</string>'));
+      expect(iosPlist, contains('<string>s3nomi</string>'));
+      expect(macPlist, contains('<string>s3nomi</string>'));
       expect(
         RegExp(r'<key>ITSAppUsesNonExemptEncryption</key>\s*<true/>')
             .hasMatch(iosPlist),
@@ -4039,7 +4039,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
           'android:networkSecurityConfig="@xml/network_security_config"',
         ),
       );
-      expect(androidManifest, contains('android:label="S3nomi"'));
+      expect(androidManifest, contains('android:label="s3nomi"'));
       expect(
         androidManifest,
         contains('android.intent.action.OPEN_DOCUMENT_TREE'),
@@ -5254,7 +5254,7 @@ Inline paths: `lib/main.dart`, `lib/src/l10n/app_{en,es}.arb`, `rust/src/{api/{m
 `rust_builder/cargokit/LICENSE`, ```flutter test test/repo_hygiene_test.dart```, `<img src="nonexistent_in_code.png">`,
 wrapped code span: `flutter test
 test/repo_hygiene_test.dart [not_a_link](fake.md)`, escaped tick \\` and [![badge](web/favicon.png)](https://s3nomi.net).
-Allowed external/ephemeral: [S3nomi](https://s3nomi.net), `../s3nomi/Cargo.toml`, `build/web/`, `rust/target/dev-ffi/librust_lib_s3nomi_app.so`.
+Allowed external/ephemeral: [s3nomi](https://s3nomi.net), `../s3nomi/Cargo.toml`, `build/web/`, `rust/target/dev-ffi/librust_lib_s3nomi_app.so`.
 
 [contributing-ref]: CONTRIBUTING.md 'Contributing Rules'
 [readme-multiline-ref]:

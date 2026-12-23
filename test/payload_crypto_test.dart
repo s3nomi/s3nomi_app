@@ -21,7 +21,7 @@ void main() {
   });
 
   group('S3NomiPayload RustAutoOpaque & v3 Crypto Tests', () {
-    test('low entropy plaintext fails S3nomi validation', () {
+    test('low entropy plaintext fails s3nomi validation', () {
       final plaintext = Uint8List(2048)..fillRange(0, 2048, 65);
       final payload = S3NomiPayload(data: plaintext);
       addTearDown(payload.dispose);
@@ -36,7 +36,7 @@ void main() {
       expect(isValid, isFalse);
     });
 
-    test('random bytes satisfy S3nomi entropy >= 7.9', () {
+    test('random bytes satisfy s3nomi entropy >= 7.9', () {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
       addTearDown(payload.dispose);
 
@@ -201,7 +201,7 @@ void main() {
         ),
         throwsA(
           predicate(
-            (e) => e.toString().contains('Not connected to an S3nomi gateway'),
+            (e) => e.toString().contains('Not connected to an s3nomi gateway'),
           ),
         ),
       );
@@ -209,7 +209,7 @@ void main() {
         () => unconfiguredSession.createFolder(folderPath: 'rejected/'),
         throwsA(
           predicate(
-            (e) => e.toString().contains('Not connected to an S3nomi gateway'),
+            (e) => e.toString().contains('Not connected to an s3nomi gateway'),
           ),
         ),
       );
@@ -227,7 +227,7 @@ void main() {
         () => unconfiguredSession.removeObject(key: 'rejected.bin'),
         throwsA(
           predicate(
-            (e) => e.toString().contains('Not connected to an S3nomi gateway'),
+            (e) => e.toString().contains('Not connected to an s3nomi gateway'),
           ),
         ),
       );
@@ -235,7 +235,7 @@ void main() {
         () => unconfiguredSession.deleteFolder(folderPrefix: 'rejected/'),
         throwsA(
           predicate(
-            (e) => e.toString().contains('Not connected to an S3nomi gateway'),
+            (e) => e.toString().contains('Not connected to an s3nomi gateway'),
           ),
         ),
       );
@@ -243,7 +243,7 @@ void main() {
         () => unconfiguredSession.deleteBucket(name: 'rejected-bucket'),
         throwsA(
           predicate(
-            (e) => e.toString().contains('Not connected to an S3nomi gateway'),
+            (e) => e.toString().contains('Not connected to an s3nomi gateway'),
           ),
         ),
       );
@@ -503,7 +503,7 @@ void main() {
       }
 
       const sentence =
-          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA.\n';
+          'The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA.\n';
       for (final len in [70, 120, 255, 300, 500]) {
         final repeated = (sentence * ((len ~/ sentence.length) + 2)).substring(
           0,

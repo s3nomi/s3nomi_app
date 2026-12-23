@@ -3,7 +3,7 @@ set -eo pipefail
 
 # ==============================================================================
 #  s3nomi Test Server Launcher
-#  Spawns an isolated local S3nomi daemon with local devnet Autonomi nodes
+#  Spawns an isolated local s3nomi daemon with local devnet Autonomi nodes
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +30,7 @@ if ! [[ "$TENANT" =~ ^[A-Za-z0-9._-]{1,63}$ ]] || [[ "$TENANT" == -* ]] || [[ "$
     exit 1
 fi
 if ! [[ "$BUCKET" =~ ^[A-Za-z0-9._-]{1,63}$ ]] || [[ "$BUCKET" == "." ]] || [[ "$BUCKET" == *".."* ]] || [[ "$BUCKET" == "__batch__" ]] || [[ "$BUCKET" == "__system__" ]]; then
-    echo "Error: BUCKET must be a valid S3nomi bucket name (1-63 alphanumeric/dot/underscore/hyphen chars, not '.', '..', or reserved), got '$BUCKET'" >&2
+    echo "Error: BUCKET must be a valid s3nomi bucket name (1-63 alphanumeric/dot/underscore/hyphen chars, not '.', '..', or reserved), got '$BUCKET'" >&2
     exit 1
 fi
 if ! [[ "$QUOTA_GB" =~ ^[1-9][0-9]*$ ]]; then

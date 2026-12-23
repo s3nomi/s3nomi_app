@@ -3185,10 +3185,10 @@ class ConnectionAuthController extends ChangeNotifier {
     r'^Gateway returned HTTP error status:\s*(\d+)\s*$',
   );
   static final RegExp _serverAlreadyActiveRe = RegExp(
-    r'^S3nomi server is already active on port\s+(\d+)\s*$',
+    r'^s3nomi server is already active on port\s+(\d+)\s*$',
   );
   static final RegExp _daemonActiveRe = RegExp(
-    r'^S3nomi daemon active on port\s+(\d+)\s+\(PID\s+(\d+)\)\s*$',
+    r'^s3nomi daemon active on port\s+(\d+)\s+\(PID\s+(\d+)\)\s*$',
   );
 
   /// Maps canonical Rust gateway status messages to localized [AppLocalizations]
@@ -3198,17 +3198,17 @@ class ConnectionAuthController extends ChangeNotifier {
     String rawMessage,
   ) {
     final trimmed = rawMessage.trim();
-    if (trimmed == 'Connected to S3nomi Gateway! Spool cache active.') {
+    if (trimmed == 'Connected to s3nomi Gateway! Spool cache active.') {
       return l10n.gatewayConnectedSpoolActiveStatus;
     }
-    if (trimmed == 'Connected to S3nomi Gateway! S3 credentials verified.') {
+    if (trimmed == 'Connected to s3nomi Gateway! S3 credentials verified.') {
       return l10n.gatewayConnectedCredentialsVerifiedStatus;
     }
     if (trimmed ==
-        'Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).') {
+        'Connected to s3nomi Gateway! S3 credentials verified (metrics telemetry restricted).') {
       return l10n.gatewayConnectedMetricsRestrictedStatus;
     }
-    if (trimmed == 'Connected to host, but S3nomi metrics not confirmed.') {
+    if (trimmed == 'Connected to host, but s3nomi metrics not confirmed.') {
       return l10n.gatewayMetricsNotConfirmedDetail;
     }
     final httpMatch = _httpStatusRe.firstMatch(trimmed);

@@ -1,4 +1,4 @@
-//! Reusable, deterministic in-process HTTP/1.1 S3 & S3nomi mock gateway (`30.13`).
+//! Reusable, deterministic in-process HTTP/1.1 S3 & s3nomi mock gateway (`30.13`).
 //!
 //! Replaces ad-hoc `TcpListener::bind` loops across unit tests with a stateful + programmable
 //! server featuring bounded shutdown on `Drop`, request recording, S3 XML/manifest/metrics routes,
@@ -1526,7 +1526,7 @@ impl MockS3Store {
                 return MockHttpResponse::s3_error(
                     501,
                     "NotImplemented",
-                    "Bucket lifecycle operation is not implemented on S3nomi",
+                    "Bucket lifecycle operation is not implemented on s3nomi",
                 );
             }
             return MockHttpResponse::status(404);
@@ -1988,7 +1988,7 @@ impl MockS3Store {
 /// Legacy `(status, headers, body)` tuple used by `spawn_mock_s3_server` tests.
 pub type QueuedResponseTuple = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);
 
-/// Deterministic, RAII-managed local S3/S3nomi HTTP/1.1 test server.
+/// Deterministic, RAII-managed local S3/s3nomi HTTP/1.1 test server.
 ///
 /// Automatically wakes `listener.accept()` and joins its background thread on `Drop` so
 /// unit tests never leak background threads or ephemeral ports.
@@ -2003,12 +2003,12 @@ pub struct TestS3Server {
 }
 
 impl TestS3Server {
-    /// Starts a stateful S3nomi mock server (lazy bucket materialization enabled).
+    /// Starts a stateful s3nomi mock server (lazy bucket materialization enabled).
     pub fn start() -> Self {
         Self::start_with_store_and_hook(MockS3Store::default(), None)
     }
 
-    /// Starts a stateful S3nomi mock server that allows listing any unmaterialized bucket
+    /// Starts a stateful s3nomi mock server that allows listing any unmaterialized bucket
     /// as empty `200 OK` (replacing legacy `sample_connected_config()`).
     pub fn start_permissive() -> Self {
         let store = MockS3Store {

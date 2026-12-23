@@ -1089,7 +1089,7 @@ mod updater_extract_adversarial_tests {
             (
                 "case_colliding_path",
                 build_raw_ustar_tar_gz(&[
-                    (b"bin/S3nomi", b'0', 0o755, b"one", None),
+                    (b"bin/s3nomi", b'0', 0o755, b"one", None),
                     (b"bin/s3nomi", b'0', 0o755, b"two", None),
                 ]),
             ),

@@ -23,6 +23,7 @@ typedef ShellBucketSelectorBuilder = Widget Function(
 class ShellBrandHeaderTitle extends StatelessWidget {
   final AppDesignSystem designSystem;
   final bool isDesktop;
+  final bool hasBucketToolbar;
   final double fallbackWidth;
   final Widget Function(BuildContext context, double availableWidth)
   bucketToolbarBuilder;
@@ -31,6 +32,7 @@ class ShellBrandHeaderTitle extends StatelessWidget {
     super.key,
     required this.designSystem,
     required this.isDesktop,
+    this.hasBucketToolbar = true,
     required this.fallbackWidth,
     required this.bucketToolbarBuilder,
   });
@@ -55,13 +57,18 @@ class ShellBrandHeaderTitle extends StatelessWidget {
         final double iconGap = isMaterial
             ? (isDesktop ? 10.0 : 6.0)
             : (isDesktop ? 8.0 : 4.0);
-        final double bucketGap = ultraCompact
-            ? 4.0
-            : (isCupertino
-                  ? (isDesktop ? 12.0 : 4.0)
-                  : (isDesktop ? 14.0 : 6.0));
+        final double bucketGap = !hasBucketToolbar
+            ? 0.0
+            : (ultraCompact
+                  ? 4.0
+                  : (isCupertino
+                        ? (isDesktop ? 12.0 : 4.0)
+                        : (isDesktop ? 14.0 : 6.0)));
+        final double reservedBucketWidth = !hasBucketToolbar
+            ? 0.0
+            : (isDesktop ? 160.0 : 90.0);
         final maxTitleWidth =
-            availWidth - snakeSize - iconGap - bucketGap - 160.0;
+            availWidth - snakeSize - iconGap - bucketGap - reservedBucketWidth;
         final showTitleText = maxTitleWidth >= 48.0;
 
         return Row(
@@ -89,8 +96,14 @@ class ShellBrandHeaderTitle extends StatelessWidget {
                       child: Text(
                         l10n.appBarTitle,
                         style: isCupertino
-                            ? const TextStyle(height: 1.15)
-                            : const TextStyle(fontWeight: FontWeight.bold),
+                            ? TextStyle(
+                                height: 1.15,
+                                fontSize: isDesktop ? null : 14.5,
+                              )
+                            : TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: isDesktop ? null : 14.5,
+                              ),
                         overflow: TextOverflow.ellipsis,
                         maxLines: 1,
                       ),
@@ -99,8 +112,10 @@ class ShellBrandHeaderTitle extends StatelessWidget {
                 ],
               ),
             ),
-            SizedBox(width: bucketGap),
-            Flexible(child: bucketToolbarBuilder(titleCtx, availWidth)),
+            if (hasBucketToolbar) ...[
+              SizedBox(width: bucketGap),
+              Flexible(child: bucketToolbarBuilder(titleCtx, availWidth)),
+            ],
           ],
         );
       },
@@ -399,6 +414,7 @@ class ShellCupertinoNavigationBar extends StatelessWidget
 class ShellBrandAndStatusHeader extends StatelessWidget {
   final AppDesignSystem designSystem;
   final bool isDesktop;
+  final bool hasBucketToolbar;
   final bool isGatewayActive;
   final bool isReadOnlyOobRecovery;
   final bool compactBadgeOnly;
@@ -412,6 +428,7 @@ class ShellBrandAndStatusHeader extends StatelessWidget {
     super.key,
     required this.designSystem,
     required this.isDesktop,
+    this.hasBucketToolbar = true,
     required this.isGatewayActive,
     this.isReadOnlyOobRecovery = false,
     this.compactBadgeOnly = false,
@@ -432,6 +449,7 @@ class ShellBrandAndStatusHeader extends StatelessWidget {
             child: ShellBrandHeaderTitle(
               designSystem: designSystem,
               isDesktop: isDesktop,
+              hasBucketToolbar: hasBucketToolbar,
               fallbackWidth: screenWidth,
               bucketToolbarBuilder: bucketToolbarBuilder,
             ),

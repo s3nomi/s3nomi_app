@@ -5,14 +5,14 @@
 Pod::Spec.new do |s|
   s.name             = 'rust_lib_s3nomi_app'
   s.version          = '0.1.0'
-  s.summary          = 'Pure-Rust zero-knowledge cryptography and S3nomi transport bridge for S3nomi.'
+  s.summary          = 'Pure-Rust zero-knowledge cryptography and s3nomi transport bridge for s3nomi.'
   s.description      = <<-DESC
 Pure-Rust FFI library providing Argon2id key derivation, v3 STREAM ChaCha20-Poly1305 AEAD,
-AWS SigV4 transport, and DRM viewport rendering for the S3nomi macOS application.
+AWS SigV4 transport, and DRM viewport rendering for the s3nomi macOS application.
                        DESC
   s.homepage         = 'https://s3nomi.net'
   s.license          = { :file => '../cargokit/LICENSE' }
-  s.author           = { 'S3nomi Contributors' => 'info@s3nomi.net' }
+  s.author           = { 's3nomi Contributors' => 'info@s3nomi.net' }
 
   # This will ensure the source files in Classes/ are included in the native
   # builds of apps using this FFI plugin. Podspec does not support relative

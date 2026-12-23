@@ -17,7 +17,7 @@ pub fn set_privacy_proxy_read_global(enabled: bool) {
     PRIVACY_PROXY_READ_ENABLED.store(enabled, Ordering::Release);
 }
 
-/// Canonical datamap sentinel for objects spooled on the S3nomi gateway awaiting
+/// Canonical datamap sentinel for objects spooled on the s3nomi gateway awaiting
 /// decentralized Autonomi P2P commit.
 pub const SPOOLED_DATAMAP: &str = "spooled";
 
@@ -30,10 +30,10 @@ pub const VAULT_CANARY_OBJECT_KEY: &str = ".s3nomi-vault-canary.v3";
 /// Reserved per-bucket `S3N\x03`-encrypted multi-device monotonic vector-clock sentinel (`38.1`).
 pub const VAULT_EPOCH_OBJECT_KEY: &str = ".s3nomi-vault-epoch.v3";
 
-/// Canonical default tenant identifier for local S3nomi daemon provisioning (`29.6`).
+/// Canonical default tenant identifier for local s3nomi daemon provisioning (`29.6`).
 pub const DEFAULT_LOCAL_SERVER_TENANT: &str = "dev-tenant";
 
-/// Canonical default bucket name for local S3nomi daemon provisioning (`29.6`).
+/// Canonical default bucket name for local s3nomi daemon provisioning (`29.6`).
 pub const DEFAULT_LOCAL_SERVER_BUCKET: &str = "dev-bucket";
 
 /// Canonical error message returned when a non-loopback `http://` gateway endpoint is rejected.
@@ -537,7 +537,7 @@ fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, S3nomiError> 
     }
 }
 
-/// Validates an S3nomi gateway endpoint URL against SSRF, cloud metadata IPs/hosts,
+/// Validates an s3nomi gateway endpoint URL against SSRF, cloud metadata IPs/hosts,
 /// non-canonical IPv4 encodings, userinfo, and path/query/fragment injection (`3.4`, `30.10`).
 pub fn validate_endpoint(endpoint: &str) -> Result<(), S3nomiError> {
     parse_and_validate_endpoint(endpoint).map(|_| ())
@@ -592,12 +592,12 @@ pub fn reject_reserved_vault_sentinel_key(key: &str) -> Result<(), S3nomiError> 
     let clean = normalize_object_key(key);
     if clean == VAULT_CANARY_OBJECT_KEY {
         return Err(S3nomiError::invalid_object_key(format!(
-            "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
+            "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for s3nomi vault key verification"
         )));
     }
     if clean == VAULT_EPOCH_OBJECT_KEY {
         return Err(S3nomiError::invalid_object_key(format!(
-            "Object key '{VAULT_EPOCH_OBJECT_KEY}' is reserved for S3nomi vault anti-rollback epoch tracking"
+            "Object key '{VAULT_EPOCH_OBJECT_KEY}' is reserved for s3nomi vault anti-rollback epoch tracking"
         )));
     }
     Ok(())
@@ -686,7 +686,7 @@ pub fn normalize_etag(etag: &str) -> String {
     etag.trim().trim_matches('"').to_string()
 }
 
-/// Computes the S3nomi gateway's composite multipart `ETag` identity for the exact part list
+/// Computes the s3nomi gateway's composite multipart `ETag` identity for the exact part list
 /// the client submitted to `CompleteMultipartUpload` (`32.3`). Mirrors the gateway's
 /// `compute_composite_multipart_etag` byte-for-byte: parts sorted by `part_number` ascending,
 /// each part `ETag` trimmed of surrounding double quotes, hex-decoded when valid hex (raw
@@ -914,7 +914,7 @@ pub fn bucket_list_path(bucket: &str) -> String {
     format!("/{}", uri_encode(normalize_bucket_name(bucket), false))
 }
 
-/// Builds the canonical S3nomi bucket manifest path `/_s3nomi/manifest/{bucket}`.
+/// Builds the canonical s3nomi bucket manifest path `/_s3nomi/manifest/{bucket}`.
 pub fn bucket_manifest_path(bucket: &str) -> String {
     format!(
         "/_s3nomi/manifest/{}",
@@ -932,7 +932,7 @@ pub fn validate_bucket_name(name: &str) -> Result<(), S3nomiError> {
     }
     if trimmed == "__batch__" || trimmed == "__system__" {
         return Err(S3nomiError::invalid_bucket_name(format!(
-            "Bucket name '{trimmed}' is reserved by S3nomi"
+            "Bucket name '{trimmed}' is reserved by s3nomi"
         )));
     }
     if trimmed == "." || trimmed.contains("..") {
@@ -966,7 +966,7 @@ pub fn validate_tenant_name(name: &str) -> Result<(), S3nomiError> {
     }
     if trimmed == "__batch__" || trimmed == "__system__" || trimmed == "__autonomi_batch__" {
         return Err(S3nomiError::invalid_tenant_name(format!(
-            "Tenant name '{trimmed}' is reserved by S3nomi"
+            "Tenant name '{trimmed}' is reserved by s3nomi"
         )));
     }
     if trimmed == "." || trimmed.contains("..") {

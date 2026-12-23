@@ -577,7 +577,7 @@ void main() {
     _activeFixture = null;
   });
 
-  group('Real S3nomi Backend Integration', skip: liveSkip, () {
+  group('Real s3nomi Backend Integration', skip: liveSkip, () {
     test('s3nomi daemon health metrics check and bearer-token gate', () async {
       final client = HttpClient();
       addTearDown(client.close);

@@ -16,7 +16,7 @@
 		<string>hi</string>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>S3nomi</string>
+	<string>s3nomi</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -24,7 +24,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>s3nomi_app</string>
+	<string>s3nomi</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -53,7 +53,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>S3nomi uses the camera only on demand when you choose to scan a Claim or Guardian QR code. Frames remain in memory and are never written to disk.</string>
+	<string>s3nomi uses the camera only on demand when you choose to scan a Claim or Guardian QR code. Frames remain in memory and are never written to disk.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

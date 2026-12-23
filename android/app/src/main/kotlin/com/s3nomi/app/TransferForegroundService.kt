@@ -18,7 +18,7 @@ import android.util.Log
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Foreground `dataSync` service keeping active encrypted S3nomi transfers alive across
+ * Foreground `dataSync` service keeping active encrypted s3nomi transfers alive across
  * screen locks and app switches. Always promotes via `startForeground` before checking
  * whether active leases remain so Android 8+ never throws `ForegroundServiceDidNotStartInTimeException`.
  */
@@ -295,7 +295,7 @@ class TransferForegroundService : Service() {
             "Encrypted Transfers",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps active encrypted S3nomi transfers running in the background"
+            description = "Keeps active encrypted s3nomi transfers running in the background"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
@@ -324,7 +324,7 @@ class TransferForegroundService : Service() {
             legacyNotificationBuilder()
         }
         return builder
-            .setContentTitle("S3nomi transfer in progress")
+            .setContentTitle("s3nomi transfer in progress")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)

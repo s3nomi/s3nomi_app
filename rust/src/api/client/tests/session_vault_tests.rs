@@ -1035,31 +1035,31 @@ fn test_unconfigured_session_rejects_all_remote_s3_operations() {
         session
             .upload_object("new.bin".into(), vec![1, 2, 3])
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .upload_object_mode("new.bin".into(), vec![1, 2, 3], false)
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .upload_object_sync("new.bin".into(), vec![1, 2, 3])
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .upload_payload("new.bin".into(), &payload)
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .upload_payload_mode("folder/".into(), &empty_payload, true)
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
 
     let unconf_sandbox = TempTestDir::new("unconf_upload");
@@ -1072,66 +1072,66 @@ fn test_unconfigured_session_rejects_all_remote_s3_operations() {
         session
             .upload_file_from_path("disk.bin".into(), tmp_file.clone())
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .upload_file_from_path_mode("disk.bin".into(), tmp_file, true)
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
 
     assert_eq!(
         session.create_folder("new_folder".into()).unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session.remove_object("docs/file.txt".into()).unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session.delete_bucket("vault-2".into()).unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .delete_remote_objects(vec!["docs/file.txt".into()])
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .delete_objects_batch(vec!["docs/file.txt".into()])
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session.delete_folder_remote("docs".into()).unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session.delete_folder("docs".into()).unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .download_object_to_payload("docs/file.txt".into())
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session
             .download_object_to_path("docs/file.txt".into(), "/tmp/s3nomi_never.bin".into(), true)
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session.fetch_gateway_metadata().unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert_eq!(
         session.sync_from_gateway().unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
 
     // Local state must be completely untouched by rejected remote calls.
@@ -1393,7 +1393,7 @@ fn test_s3nomi_server_alignment_full_lifecycle_and_validation_suite() {
         assert!(p.is_entropy_valid());
     }
     let sample_ascii =
-        b"The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA.\n";
+        b"The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA.\n";
     for ascii_len in [70usize, 140, 260, 500] {
         let buf: Vec<u8> = sample_ascii
             .iter()
@@ -2230,12 +2230,12 @@ fn test_vault_canary_v3_codec_cross_bucket_binding_and_entropy() {
     let key_a = [0x42u8; 32];
     let key_b = [0x99u8; 32];
 
-    // 1. Canary wire bytes must satisfy S3nomi zero-knowledge entropy inspection
+    // 1. Canary wire bytes must satisfy s3nomi zero-knowledge entropy inspection
     let canary = build_vault_canary_v3(key_a, "vault-alpha", "tenant-1").unwrap();
     let inspect_payload = S3nomiPayload::new(canary.to_vec());
     assert!(
         inspect_payload.is_entropy_valid(),
-        "vault canary v3 ciphertext must pass S3nomi inspection"
+        "vault canary v3 ciphertext must pass s3nomi inspection"
     );
 
     // 2. Valid key + matching bucket + matching tenant succeeds

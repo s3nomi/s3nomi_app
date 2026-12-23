@@ -154,13 +154,13 @@ String s3ValidateUploadFileKey(String key) {
   if (clean == '.s3nomi-vault-canary.v3') {
     throw const S3nomiError(
       code: S3nomiErrorCode.invalidObjectKey,
-      message: "Object key '.s3nomi-vault-canary.v3' is reserved for S3nomi vault key verification",
+      message: "Object key '.s3nomi-vault-canary.v3' is reserved for s3nomi vault key verification",
     );
   }
   if (clean == '.s3nomi-vault-epoch.v3') {
     throw const S3nomiError(
       code: S3nomiErrorCode.invalidObjectKey,
-      message: "Object key '.s3nomi-vault-epoch.v3' is reserved for S3nomi vault anti-rollback epoch tracking",
+      message: "Object key '.s3nomi-vault-epoch.v3' is reserved for s3nomi vault anti-rollback epoch tracking",
     );
   }
   return clean;

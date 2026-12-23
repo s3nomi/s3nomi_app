@@ -1,4 +1,4 @@
-# S3nomi App — Complete System, Protocol & Formal Verification Specification
+# s3nomi App — Complete System, Protocol & Formal Verification Specification
 
 > **Document Version:** `1.0.0+1` (Comprehensive Architectural, Cryptographic, UI & Formal Verification Reference)  
 > **Target Application:** `s3nomi_app` (`lib/` Flutter 3.47+ / Dart `^3.13.0`) + `rust_lib_s3nomi_app` (`v1.0.0`, Rust 2021) + `s3nomi_inspection` (`v1.0.0`, Rust 2024) + `s3nomi_cli` / `s3nomi_loader_verify` / `s3nomi_frb_stub` (`v1.0.0`) + `s3nomi_oob_wasm` (`v1.0.0`)  
@@ -40,7 +40,7 @@
 
 ## 1. Executive Summary & Architectural Philosophy
 
-**S3nomi App** (`s3nomi_app`) is the zero-knowledge cross-platform client, cryptographic payload studio, parallel S3 transfer orchestrator, and durability telemetry inspector for the **S3nomi** decentralized Autonomi storage gateway.
+**s3nomi App** (`s3nomi_app`) is the zero-knowledge cross-platform client, cryptographic payload studio, parallel S3 transfer orchestrator, and durability telemetry inspector for the **s3nomi** decentralized Autonomi storage gateway.
 
 The application is engineered around a strict **Dual-Language Separation of Concerns**:
 1. **Presentation, Adaptive Shells, Accessibility & Isolate Coordination (`lib/` — Dart / Flutter):**
@@ -93,7 +93,7 @@ The application is engineered around a strict **Dual-Language Separation of Conc
 1. **Zero-Knowledge v3 Per-Tenant KDF & Chunked 8 MiB STREAM AEAD (`rust/src/crypto_v3/`, `rust/src/api/payload.rs`):**
    In-memory payloads live inside opaque `S3nomiPayload` handles backed by `zeroize::Zeroizing<Vec<u8>>` (capped at `64 MiB`), while local and browser file transfers stream in bounded `8 MiB` frames up to `~80 GiB`. Passphrases derive a 256-bit Master Key via **Argon2id v0x13** (`m_cost = 65_536 KiB` / `64 MiB`, `t_cost = 3`, `p_cost = 1` identically on Native and WASM) salted with a deterministic 16-byte per-tenant BLAKE3 salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank/whitespace `tenant_id` strictly rejected), which in turn derives a unique 256-bit per-object subkey via **BLAKE3 keyed PRF** (`b"s3nomi-v3-envelope-subkey:" || kdf_profile(0x01) || chunk_shift || salt_16B`). Encryption uses IETF **ChaCha20-Poly1305** with a 32-byte v3 header (`b"S3N\x03" || kdf_profile || chunk_shift || reserved[2] || salt[16] || base_nonce[8]`) bound into Poly1305 AAD alongside `(chunk_index, is_final)`, adding `48` bytes for single-frame payloads and preventing truncation, chunk reordering, and cross-tenant rainbow tables.
 2. **Compile-Time Server-Identical Payload Inspection (`rust/s3nomi_inspection/`):**
-   Rather than re-implementing MIME or Shannon entropy heuristics on the client, `rust/s3nomi_inspection/build.rs` hermetically compiles its committed `rust/s3nomi_inspection/fallback/` snapshot (byte-synced with `s3nomi/src/gateway/inspection/` and `s3nomi/patches/mimetype/src` via `tool/sync_inspection_fallback.sh` and verified by opt-in `S3NOMI_VERIFY_UPSTREAM_SYNC=1` `test_fallback_sources_match_s3nomi_gateway_inspection`, without embedding upstream server sources directly). Every pre-flight check in the Payload Studio matches the S3nomi gateway's admission control down to the last floating-point bit.
+   Rather than re-implementing MIME or Shannon entropy heuristics on the client, `rust/s3nomi_inspection/build.rs` hermetically compiles its committed `rust/s3nomi_inspection/fallback/` snapshot (byte-synced with `s3nomi/src/gateway/inspection/` and `s3nomi/patches/mimetype/src` via `tool/sync_inspection_fallback.sh` and verified by opt-in `S3NOMI_VERIFY_UPSTREAM_SYNC=1` `test_fallback_sources_match_s3nomi_gateway_inspection`, without embedding upstream server sources directly). Every pre-flight check in the Payload Studio matches the s3nomi gateway's admission control down to the last floating-point bit.
 3. **Dual-Target Pure-Rust SigV4 Transport & Default Out-of-Band Autonomi P2P Reads (`rust/src/oob_read/`, `rust/s3nomi_oob_wasm/`, `rust/src/transfer_engine/oob_router.rs`, `rust/src/s3_client/`):**
    All committed object reads across all 6 platforms stream **Out-of-Band directly from the decentralized Autonomi P2P network by default** (multi-peer QUIC via `ant-core` `0.14.0` `native` in `rust/src/oob_read/` on desktop/mobile; certificate-pinned WebRTC Direct via the isolated single-threaded `< 1.4 MiB` `rust/s3nomi_oob_wasm/` sidecar `web/pkg-oob/` on Web), falling back to `S3HttpClient` HTTP `Range` + `If-Match` `GetObject` strictly and exclusively when an object is still `"spooled"` (`gateway_spooled_fallbacks`) or when 100% of outbound UDP handshakes fail (`OutOfBandUdpBlocked` / `gateway_udp_blocked_fallbacks`). Default downloads enforce strict `S3N\x03` AEAD (`NonV3BespokeCiphertext` on missing `b"S3N\x03"`), paired with an explicit **`Download Raw Ciphertext`** action/prompt (verifying single-part 64-hex BLAKE3 `ETag` when available), default `"pm": "siv"` deterministic prefix-preserving path encryption across `s3nomi_app` and `s3nomi-cli` (opt-in `"pm": "cleartext"` / `--path-mode cleartext`), and **Read-Only Gateway-Offline Sovereign Manifest Recovery** (`.s3nomi-manifest.v3` / `.ndjson`). A single pure-Rust AWS Signature Version 4 (`AWS4-HMAC-SHA256`) state machine drives S3 uploads, control-plane requests, and authorized HTTP fallbacks on both native OS builds (`reqwest::blocking::Client`) and WebAssembly builds (synchronous `XMLHttpRequest` inside Web Workers paired with `web/mini-coi.js` Cross-Origin-Isolation and zero-CPU `Atomics.wait` cancellable backoff).
 4. **Adaptive Tri-Shell UI, Exception-Free Accessibility & Multi-Isolate Transfer Engine (`lib/src/`):**
@@ -140,8 +140,8 @@ flowchart TB
         S3Transport["s3_client/* + s3_utils.rs<br/>AWS4-HMAC-SHA256 Signing (S3HttpClient)<br/>Multipart Upload + HTTP Range/If-Match Streaming<br/>Depth-Tracked quick-xml + /_s3nomi/manifest"]
     end
 
-    subgraph Gateway["S3nomi Gateway & Autonomi Network"]
-        S3Server["S3nomi Daemon (HTTP S3 + /metrics + /_s3nomi/manifest)"]
+    subgraph Gateway["s3nomi Gateway & Autonomi Network"]
+        S3Server["s3nomi Daemon (HTTP S3 + /metrics + /_s3nomi/manifest)"]
     end
 
     ConnView --> ClientApi
@@ -174,7 +174,7 @@ sequenceDiagram
     participant Inspect as s3nomi_inspection (Rust)
     participant Session as S3nomiSession (Rust)
     participant S3 as S3HttpClient / SigV4 (Rust)
-    participant Gateway as S3nomi Gateway
+    participant Gateway as s3nomi Gateway
 
     User->>Studio: Select local file or generate random payload
     alt Native Studio File Path (<= 64 MiB)
@@ -437,7 +437,7 @@ $$\text{SubKey}_{32\text{B}} = \text{BLAKE3-KeyedPRF}_{\text{MasterKey}}\!\left(
 
 - **Passphrase & Tenant Policy:** Strictly rejects empty or whitespace-only passphrases (`!passphrase.trim().is_empty()`) AND empty or whitespace-only tenant IDs (`!tenant_id.trim().is_empty()`) so key derivation can never fall back to a shared global salt, while hashing non-empty passphrases **verbatim** (`passphrase.as_bytes()`, preserving significant leading or trailing whitespace). Under Grover's $\mathcal{O}(2^{H/2})$ quantum search, achieving an unconditional $\ge 128$-bit post-quantum confidentiality margin requires $\ge 256$ bits of classical source entropy (`generate_quantum_safe_passphrase` and `estimate_passphrase_pq_bits` in `rust/src/crypto_v3/entropy.rs`).
 
-### 4.3 S3nomi v3 Authenticated Header & Chunked 8 MiB STREAM AEAD (`rust/src/crypto_v3/`, `rust/src/api/payload.rs`)
+### 4.3 s3nomi v3 Authenticated Header & Chunked 8 MiB STREAM AEAD (`rust/src/crypto_v3/`, `rust/src/api/payload.rs`)
 
 Every v3 encrypted object begins with a **32-byte `EnvelopeHeaderV3`** (`b"S3N\x03"`), followed by $K \ge 1$ authenticated **ChaCha20-Poly1305 STREAM frames** of up to $2^{\text{chunk\_shift}}$ plaintext bytes each (`DEFAULT_STREAM_CHUNK_SHIFT = 23`, i.e. **`8 MiB` = `8,388,608` bytes**; single-frame payloads add **`ENVELOPE_OVERHEAD_LEN = 48` bytes** = `32B header + 16B tag`):
 
@@ -727,7 +727,7 @@ Both datamap polling and bulk object deletions bypass single-request serializati
 
 | Constant / Domain Identifier | Defined In | Exact Value | Purpose & Enforcement Boundary |
 | :--- | :--- | :--- | :--- |
-| `ENVELOPE_MAGIC_V3` | `rust/src/crypto_v3/header.rs` | `b"S3N\x03"` (4B) | Versioned magic prefix at offset `[0..4)` of every S3nomi v3 envelope header. |
+| `ENVELOPE_MAGIC_V3` | `rust/src/crypto_v3/header.rs` | `b"S3N\x03"` (4B) | Versioned magic prefix at offset `[0..4)` of every s3nomi v3 envelope header. |
 | `KDF_PROFILE_ARGON2ID_64MIB` | `rust/src/crypto_v3/header.rs` | `0x01` (1B) | Cross-platform Argon2id profile (`m = 65,536 KiB`, `t = 3`, `p = 1`) at header offset `4`. |
 | `derive_tenant_master_salt` context | `rust/src/crypto_v3/kdf.rs` | `"s3nomi-v3-argon2id-tenant-salt"` | BLAKE3 `derive_key` context deriving the 16B per-tenant Argon2id salt from `tenant_id.trim()`. |
 | `ARGON2ID_M_COST_KIB` / `ARGON2ID_T_COST` / `ARGON2ID_P_COST` | `rust/src/crypto_v3/header.rs` | `65_536` KiB (`64 MiB`), `t = 3`, `p = 1` | Unified Native & WASM Argon2id memory, iteration, and parallelism parameters. |
@@ -973,7 +973,7 @@ pub const ENVELOPE_TAG_LEN: usize = 16;
 pub const ENVELOPE_OVERHEAD_LEN: usize = ENVELOPE_HEADER_LEN + ENVELOPE_TAG_LEN; // 48
 pub const MAX_PAYLOAD_BUFFER_BYTES: usize = 67_108_864; // 64 MiB
 
-/// Pure structural parser for an S3nomi v3 Single-Frame Envelope.
+/// Pure structural parser for an s3nomi v3 Single-Frame Envelope.
 /// Wire layout: [b"S3N\x03": 4B][kdf_profile: 1B][chunk_shift: 1B][reserved: 2B]
 ///              [salt: 16B][base_nonce: 8B][ciphertext: N bytes][tag: 16B]
 /// Formally verified in Section 14.3 (`exec_parse_envelope_v3_frame`) against `spec_parse_envelope_v3` (Section 13.1).
@@ -988,7 +988,7 @@ pub struct ParsedEnvelopeV3<'a> {
 
 pub fn parse_envelope_v3_frame(buf: &[u8]) -> Result<ParsedEnvelopeV3<'_>, &'static str> {
     if buf.len() < ENVELOPE_OVERHEAD_LEN || buf.len() > MAX_PAYLOAD_BUFFER_BYTES + ENVELOPE_OVERHEAD_LEN {
-        return Err("Ciphertext length out of bounds for an in-memory S3nomi v3 envelope");
+        return Err("Ciphertext length out of bounds for an in-memory s3nomi v3 envelope");
     }
     if &buf[0..4] != &ENVELOPE_MAGIC_V3 {
         return Err("Envelope magic mismatch (expected S3N\\x03)");
@@ -996,7 +996,7 @@ pub fn parse_envelope_v3_frame(buf: &[u8]) -> Result<ParsedEnvelopeV3<'_>, &'sta
     let kdf_profile = buf[4];
     let chunk_shift = buf[5];
     if kdf_profile != KDF_PROFILE_ARGON2ID_64MIB || !(16..=24).contains(&chunk_shift) || buf[6] != 0 || buf[7] != 0 {
-        return Err("Invalid or unsupported S3nomi v3 header parameters");
+        return Err("Invalid or unsupported s3nomi v3 header parameters");
     }
     let ct_len = buf.len() - ENVELOPE_OVERHEAD_LEN;
     let salt: &[u8; 16] = buf[8..24].try_into().unwrap();
@@ -1093,7 +1093,7 @@ To model high-assurance mathematical guarantees over client-side cryptography, w
 ```mermaid
 flowchart TB
     subgraph VerifiedCore["Formally Modeled Pure-Rust Core (Verus — Zero I/O, Panic-Free)"]
-        V1["Wire Frame Specifications & Bijection Proofs<br/>- S3nomi v3 32B-Header / 48B Envelope & STREAM Nonce (13.1)"]
+        V1["Wire Frame Specifications & Bijection Proofs<br/>- s3nomi v3 32B-Header / 48B Envelope & STREAM Nonce (13.1)"]
         V2["Verus Functional & Executable Codec Proofs<br/>- In-Place copy_within(0..N, 32) v3 Shift Preservation (14.1)<br/>- Prefix Overlap & Exec Codec Refinement (14.2, 14.3)"]
     end
 
@@ -1115,7 +1115,7 @@ flowchart TB
 
 ## 13. Bidirectional Wire Frame Specifications in Verus
 
-We specify the **32-Byte Header / 48-Byte Overhead S3nomi v3 Envelope & STREAM Nonce Counter** (`rust/src/crypto_v3/header.rs`) as Verus `Seq<u8>` slice specifications, proving:
+We specify the **32-Byte Header / 48-Byte Overhead s3nomi v3 Envelope & STREAM Nonce Counter** (`rust/src/crypto_v3/header.rs`) as Verus `Seq<u8>` slice specifications, proving:
 1. **Parse-Serialize Round-Trip Identity:** $\forall \text{msg}.\; \text{parse}(\text{serialize}(\text{msg})) == \text{Some}(\text{msg})$.
 2. **Canonical Unambiguous Serialization (Non-Malleability):** $\forall b.\; \text{parse}(b) == \text{Some}(\text{msg}) \implies \text{serialize}(\text{msg}) == b$.
 3. **STREAM Nonce Counter Injectivity:** Distinct `(chunk_index, is_final)` pairs in `[0..=0x7FFF_FFFF] x {0, 1}` never collide under `(chunk_index << 1) | is_final`.
@@ -1127,7 +1127,7 @@ use vstd::prelude::*;
 verus! {
 
 // ============================================================================
-// 13.1 S3nomi v3 Envelope Combinator:
+// 13.1 s3nomi v3 Envelope Combinator:
 //      Header (32B): [Magic "S3N\x03": 4B][kdf_profile: 1B (0x01)][chunk_shift: 1B (16..=24)]
 //                    [reserved: 2B (0, 0)][salt: 16B][base_nonce: 8B]
 //      Frame 0 Wire: [Header: 32B][Ciphertext: N][Tag: 16B]  (total >= 48B)

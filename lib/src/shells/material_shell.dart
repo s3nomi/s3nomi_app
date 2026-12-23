@@ -108,6 +108,7 @@ class _MaterialShellState extends State<MaterialShell>
               title: ShellBrandHeaderTitle(
                 designSystem: AppDesignSystem.material,
                 isDesktop: isDesktop,
+                hasBucketToolbar: widget.session.listBuckets().isNotEmpty,
                 fallbackWidth: screenWidth,
                 bucketToolbarBuilder: (_, availWidth) =>
                     _buildBucketDropdown(homeContext, availWidth),

@@ -128,7 +128,7 @@ impl ReleaseRootPubkey {
     }
 }
 
-/// Compiled-in S3nomi offline release-signing root public key (`Ed25519 + FIPS 204 ML-DSA-65`).
+/// Compiled-in s3nomi offline release-signing root public key (`Ed25519 + FIPS 204 ML-DSA-65`).
 ///
 /// Private key material is NEVER stored in the repository.
 pub const RELEASE_ROOT_PUBKEY: ReleaseRootPubkey = ReleaseRootPubkey {

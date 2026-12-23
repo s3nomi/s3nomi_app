@@ -1,5 +1,5 @@
 /*!
- * Unified S3nomi Cross-Origin Isolation Service Worker
+ * Unified s3nomi Cross-Origin Isolation Service Worker
  * Derived from mini-coi (MIT, Andrea Giammarchi) & coi-serviceworker (MIT, Guido Zuidhof).
  *
  * Served as both `mini-coi.js` and `flutter_service_worker.js` so Flutter Web bootstrap

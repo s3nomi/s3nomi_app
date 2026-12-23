@@ -1,7 +1,7 @@
 {
   "name": "s3nomi_oob_wasm",
   "type": "module",
-  "description": "Standalone single-threaded WebRTC Direct Autonomi out-of-band range reader sidecar for S3nomi Web Vault (34.3)",
+  "description": "Standalone single-threaded WebRTC Direct Autonomi out-of-band range reader sidecar for s3nomi Web Vault (34.3)",
   "version": "1.0.0",
   "license": "MIT OR Apache-2.0",
   "files": [

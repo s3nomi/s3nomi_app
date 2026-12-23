@@ -66,7 +66,7 @@ void main() {
       final rawBytes = readLocalFileBytesSync(testFilePath);
       expect(rawBytes, isNotEmpty);
 
-      // Verify S3nomi HTTP 400 Bad Request: RequestTimeout is raised
+      // Verify s3nomi HTTP 400 Bad Request: RequestTimeout is raised
       await expectLater(
         () => session.uploadObject(
           key: 'no-std-http/Cargo.toml',
@@ -169,7 +169,7 @@ void main() {
         );
 
         // Step 4: Advance timer and frames during recursive upload
-        // S3nomi returns 400 Bad Request: RequestTimeout for PUT
+        // s3nomi returns 400 Bad Request: RequestTimeout for PUT
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pump(const Duration(milliseconds: 500));

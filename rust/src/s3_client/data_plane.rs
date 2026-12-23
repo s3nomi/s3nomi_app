@@ -418,7 +418,7 @@ impl S3HttpClient {
         )
     }
 
-    /// Initiates an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`) carrying S3nomi CSE metadata.
+    /// Initiates an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`) carrying s3nomi CSE metadata.
     pub fn create_multipart_upload(&self, bucket: &str, key: &str) -> Result<String, S3nomiError> {
         self.create_multipart_upload_with_options(bucket, key, false)
     }
@@ -573,7 +573,7 @@ impl S3HttpClient {
                     if etag.is_empty() {
                         return RetryDecision::Fail(S3nomiError::cors_header_missing(format!(
                             "S3 UploadPart succeeded without an ETag header \
-                             (on Web, ensure your S3nomi reverse proxy exposes ETag via \
+                             (on Web, ensure your s3nomi reverse proxy exposes ETag via \
                              Access-Control-Expose-Headers: {S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS})"
                         )));
                     }
@@ -606,7 +606,7 @@ impl S3HttpClient {
     }
 
     /// Finalizes a multipart upload (`POST /{bucket}/{key}?uploadId=ID`), honoring `is_sync`
-    /// (`x-s3nomi-sync: true`) and returning committed or spooled S3nomi durability metadata.
+    /// (`x-s3nomi-sync: true`) and returning committed or spooled s3nomi durability metadata.
     pub fn complete_multipart_upload(
         &self,
         bucket: &str,

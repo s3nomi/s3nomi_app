@@ -35,7 +35,7 @@ pub enum AuditSurfaceArg {
 
 #[derive(Args, Debug, Clone)]
 pub struct GlobalArgs {
-    /// S3nomi gateway endpoint URL (env: S3NOMI_ENDPOINT)
+    /// s3nomi gateway endpoint URL (env: S3NOMI_ENDPOINT)
     #[arg(long, global = true, value_name = "URL")]
     pub endpoint: Option<String>,
 

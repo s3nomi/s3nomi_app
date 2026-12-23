@@ -1,17 +1,17 @@
 # Security Policy & Cryptographic Architecture
 
-**Product:** S3nomi Client Application (`s3nomi_app`)  
-**Parent Gateway:** [S3nomi (`../s3nomi`)](https://s3nomi.net)  
+**Product:** s3nomi Client Application (`s3nomi_app`)  
+**Parent Gateway:** [s3nomi (`../s3nomi`)](https://s3nomi.net)  
 **Storage Layer:** Autonomi Decentralized P2P Network  
 
 ---
 
 ## 1. Zero-Knowledge Payload Model & Cleartext S3 Metadata Scope
 
-`s3nomi_app` enforces a **Zero-Knowledge (ZK) Object Payload** architecture: all object payload contents are encrypted and authenticated locally on the client before transmission, and neither the S3nomi gateway nor the Autonomi P2P network ever receives plaintext payload bytes, vault passphrases, or derived AEAD keys.
+`s3nomi_app` enforces a **Zero-Knowledge (ZK) Object Payload** architecture: all object payload contents are encrypted and authenticated locally on the client before transmission, and neither the s3nomi gateway nor the Autonomi P2P network ever receives plaintext payload bytes, vault passphrases, or derived AEAD keys.
 
 ### Cleartext S3 Metadata Boundary (What the Gateway Can See)
-Because `s3nomi_app` communicates over the standard path-style AWS S3 REST protocol (`/{bucket}/{key}`) with AWS Signature Version 4 authentication, **S3 routing and catalog metadata are transmitted in cleartext** to the configured S3nomi gateway operator (while object path segments—filenames and virtual folder hierarchies—are deterministically encrypted on-device by default under `"pm": "siv"` across `s3nomi_app` and `s3nomi-cli`):
+Because `s3nomi_app` communicates over the standard path-style AWS S3 REST protocol (`/{bucket}/{key}`) with AWS Signature Version 4 authentication, **S3 routing and catalog metadata are transmitted in cleartext** to the configured s3nomi gateway operator (while object path segments—filenames and virtual folder hierarchies—are deterministically encrypted on-device by default under `"pm": "siv"` across `s3nomi_app` and `s3nomi-cli`):
 - **S3 Bucket Names (`bucket`)** — always visible in cleartext, plus **Full Object Keys / Virtual Folder Prefixes (`key`, i.e., filenames and directory paths)** whenever opt-in `"pm": "cleartext"` (`--path-mode cleartext`) or external S3 tools are used (under default `"pm": "siv"`, `key` segments appear on the gateway only as opaque `base64url_nopad` SIV ciphertexts expanding by `+28` raw bytes per segment).
 - **Authenticated Tenant Identifier (`tenant_id`)** and AWS Access Key ID (`access_key`).
 - **Request & Object Modification Timestamps** (`x-amz-date`, `LastModified`, `created_at`).
@@ -33,7 +33,7 @@ Because `s3nomi_app` communicates over the standard path-style AWS S3 REST proto
    - **Memory Zeroization & Page Locking (`MlockedSecret32`):** All derived cryptographic keys, passphrase entropy buffers, streaming frame buffers, and payload handles are held in zeroize-protected memory (`zeroize::Zeroize`, `zeroize::Zeroizing`) and scrubbed immediately on drop or via explicit `lock_vault()` / `forget_credentials()` controls. Dedicated 256-bit secret containers (`MlockedSecret32` in `rust/src/crypto_v3/mlock_secret.rs`) use anonymous private `mmap` + `mlock` + `MADV_DONTDUMP` on Unix and `VirtualAlloc` + `VirtualLock` (volatile byte-by-byte wipe + compiler fence before `VirtualUnlock` / `VirtualFree`) on Windows, while secret-bearing UI screens (BIP-39 recovery phrases, pairing codes, kits, and `S3G\x01` Guardian QR/cards) engage reference-counted `SecretScreenProtection` (`WindowManager.LayoutParams.FLAG_SECURE` on Android, resign-active `UIBlurEffect` on iOS, `NSWindow.SharingType.none` on macOS).
    - **Post-Quantum Grover Entropy Margin & 256-Bit Generator (`rust/src/crypto_v3/entropy.rs`):** Layered unstructured 256-bit symmetric primitives (`S3N\x03` / `S3G\x01` `ChaCha20-Poly1305` + `BLAKE3-256` + `self_encryption`) retain $\ge 128$-bit post-quantum security against Grover's $\mathcal{O}(2^{H/2})$ quantum search when backed by $\ge 256$ bits of source entropy. `ConnectionView` provides a 1-click CSPRNG `256`-bit passphrase generator (`generate_quantum_safe_passphrase`, 52 grouped Crockford Base32 symbols) and a non-blocking live Grover margin indicator (`estimate_passphrase_pq_bits`, `< 80` / `80..127` / `>= 128` bits; never trimming non-empty passphrases). Classical shorter passphrases rely on Argon2id (`65,536 KiB`) offline slowdown and remain non-blocking for existing vaults.
 2. **Shannon Entropy & Magic-Byte Enforcement ($H \ge 7.9$ bits/byte):**
-   - The S3nomi gateway strictly rejects spoofed or unencrypted payloads.
+   - The s3nomi gateway strictly rejects spoofed or unencrypted payloads.
    - `s3nomi_app` runs server-identical pre-flight MIME magic-byte inspection and computes size-scaled Shannon entropy $H$ over the leading `256 KiB` window in pure Rust (`s3nomi_inspection`) prior to transmission:
      $$H = -\sum_{i=0}^{255} p_i \log_2(p_i)$$
    - Payloads failing inspection are encrypted locally via v3 ChaCha20-Poly1305 before upload or locked out in the UI with an explicit security warning badge.

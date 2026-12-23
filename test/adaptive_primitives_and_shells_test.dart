@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/main.dart';
@@ -1145,6 +1146,66 @@ void main() {
           await tester.pumpAndSettleAsync();
           expect(session.listBuckets().contains(newBucket), isFalse);
         }
+      },
+    );
+
+    testWidgets(
+      'MaterialShell displays full brand title without truncation or overflow at narrow phone portrait width when disconnected and connected',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        // 1. Disconnected (no buckets): full "s3nomi" brand text renders untruncated.
+        final disconnectedSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(disconnectedSession.dispose);
+        disconnectedSession.setDesignSystem(system: AppDesignSystem.material);
+        await tester.pumpWidget(
+          S3nomiApp(
+            key: const ValueKey('phone_portrait_disconnected'),
+            session: disconnectedSession,
+            locale: const Locale('en'),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+        final disconnectedTitleFinder = find.text('s3nomi');
+        expect(disconnectedTitleFinder, findsOneWidget);
+        final disconnectedParagraph = tester.renderObject<RenderParagraph>(
+          disconnectedTitleFinder,
+        );
+        expect(disconnectedParagraph.didExceedMaxLines, isFalse);
+
+        // 2. Connected with active gateway badge and bucket selector: "s3nomi" still fits untruncated.
+        final connectedSession = S3NomiSession(
+          config: mockServer.config(bucket: 'primary-vault'),
+        );
+        addTearDown(connectedSession.dispose);
+        connectedSession.setDesignSystem(system: AppDesignSystem.material);
+        connectedSession.setGatewaySessionActive(active: true);
+        addTearDown(
+          () => connectedSession.setGatewaySessionActive(active: false),
+        );
+        await tester.pumpWidget(
+          S3nomiApp(
+            key: const ValueKey('phone_portrait_connected'),
+            session: connectedSession,
+            locale: const Locale('en'),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+        final connectedTitleFinder = find.text('s3nomi');
+        expect(connectedTitleFinder, findsOneWidget);
+        final connectedParagraph = tester.renderObject<RenderParagraph>(
+          connectedTitleFinder,
+        );
+        expect(connectedParagraph.didExceedMaxLines, isFalse);
       },
     );
   });

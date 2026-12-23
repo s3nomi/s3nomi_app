@@ -510,7 +510,7 @@ pub fn parse_metrics_response_for_tenant(
     {
         return ConnectionStatus {
             is_connected: false,
-            message: "Connected to host, but S3nomi metrics not confirmed.".to_string(),
+            message: "Connected to host, but s3nomi metrics not confirmed.".to_string(),
             spool_used_bytes: None,
             spool_max_bytes: None,
             pending_uploads: None,
@@ -545,7 +545,7 @@ pub fn parse_metrics_response_for_tenant(
 
     ConnectionStatus {
         is_connected: true,
-        message: "Connected to S3nomi Gateway! Spool cache active.".to_string(),
+        message: "Connected to s3nomi Gateway! Spool cache active.".to_string(),
         spool_used_bytes: spool_used,
         spool_max_bytes: spool_max,
         pending_uploads,

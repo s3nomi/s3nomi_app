@@ -815,7 +815,7 @@ fn test_decode_qr_from_grayscale_frame_byte_alphanum_noisy_scaled_tilted_and_rej
         .expect("decode 180-deg rotated setup token QR");
     assert_eq!(dec_tok.as_str(), setup_token.as_str());
 
-    // 7. Reject invalid dimensions, length mismatch, flat zero-contrast frame, and non-S3nomi QR.
+    // 7. Reject invalid dimensions, length mismatch, flat zero-contrast frame, and non-s3nomi QR.
     assert!(decode_qr_from_grayscale_frame(&[0u8; 20 * 20], 20, 20).is_err());
     assert!(decode_qr_from_grayscale_frame(&[], 4097, 64).is_err());
     assert!(decode_qr_from_grayscale_frame(&[0u8; 100], 32, 32).is_err());

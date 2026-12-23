@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 
-/// Canonical SVG markup for the S3nomi 'S' snake brand mark with its pink forked tongue.
+/// Canonical SVG markup for the s3nomi 'S' snake brand mark with its pink forked tongue.
 /// Keep in sync with `s3nomi_site/public/favicon.svg`, `s3nomi_site/public/s3nomi_snake_icon.svg`,
 /// and `S3nomiSnakeIcon` in `s3nomi_site/src/app.rs`.
 const String kS3nomiSnakeIconSvg =
@@ -12,7 +12,7 @@ const String kS3nomiSnakeIconSvg =
 
 typedef S3nomiBrandMark = S3nomiSnakeIcon;
 
-/// S3nomi 'S' snake brand mark icon with a pink forked tongue, used in the main view's app bar.
+/// s3nomi 'S' snake brand mark icon with a pink forked tongue, used in the main view's app bar.
 /// Naming and vector geometry are aligned with `S3nomiSnakeIcon` in `s3nomi_site`.
 class S3nomiSnakeIcon extends StatelessWidget {
   final double size;

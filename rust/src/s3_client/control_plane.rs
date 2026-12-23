@@ -2070,7 +2070,7 @@ impl S3HttpClient {
     }
 
     /// Registers a self-attested, **object-blind** sealed `S3S\x01` share capsule (`48..=4096 B`)
-    /// on the S3nomi gateway via SigV4-authenticated `POST /_s3nomi/shares` (`42.2`).
+    /// on the s3nomi gateway via SigV4-authenticated `POST /_s3nomi/shares` (`42.2`).
     ///
     /// Sends **only** `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }`
     /// with **zero** `bucket`, **zero** `key`, and **zero** raw `revoke_token` fields on the wire.

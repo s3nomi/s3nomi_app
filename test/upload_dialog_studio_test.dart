@@ -113,7 +113,7 @@ void main() {
         ObjectMetadata? smallUploadedItem;
         const smallText = 'tiny_secret_123';
         const diverseAscii =
-            'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.';
+            'The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA-99.';
         await tester.pumpWidget(
           MaterialApp(
             key: const ValueKey('small_app'),

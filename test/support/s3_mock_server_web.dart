@@ -97,7 +97,7 @@ class MockS3Server {
       return existing;
     }
     final payload = S3NomiPayload(
-      data: Uint8List.fromList(utf8.encode('Mock decrypted S3nomi object')),
+      data: Uint8List.fromList(utf8.encode('Mock decrypted s3nomi object')),
     );
     try {
       if (session.hasVaultKey()) {

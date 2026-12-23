@@ -613,7 +613,7 @@ bool IsRunningFromPortableRuntimeCache(const std::wstring& self_exe) {
     return false;
   }
   const std::wstring runtime_base =
-      std::wstring(local_app_data_raw) + L"\\S3nomi\\portable-runtime";
+      std::wstring(local_app_data_raw) + L"\\s3nomi\\portable-runtime";
   ::CoTaskMemFree(local_app_data_raw);
 
   ScopedWinHandle base_h(::CreateFileW(
@@ -736,7 +736,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       if (::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\s3nomi", 0,
                             nullptr, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
                             nullptr, &hkey, nullptr) == ERROR_SUCCESS) {
-        const wchar_t* desc = L"URL:S3nomi Protocol";
+        const wchar_t* desc = L"URL:s3nomi Protocol";
         ::RegSetValueExW(
             hkey, nullptr, 0, REG_SZ,
             reinterpret_cast<const BYTE*>(desc),
@@ -776,7 +776,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"S3nomi", origin, size)) {
+  if (!window.Create(L"s3nomi", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

@@ -375,7 +375,7 @@ void _expectShareExpiredOrRevoked(_RawHttpResponse resp) {
 /// live `../s3nomi`.
 void runSharedS3nomiWireContractSuite(
   Future<S3WireContractTarget> Function() resolveTarget, {
-  String suiteLabel = 'S3nomi Wire Contract Suite',
+  String suiteLabel = 's3nomi Wire Contract Suite',
 }) {
   var bucketCounter = 0;
   final runToken = DateTime.now().toUtc().millisecondsSinceEpoch;

@@ -24,7 +24,7 @@ void main() {
     await initTestRustLib();
   });
 
-  group('S3nomi Gateway Contracts, Session Downloads Isolation & Standalone Launcher Script', () {
+  group('s3nomi Gateway Contracts, Session Downloads Isolation & Standalone Launcher Script', () {
     test('high entropy payload meets s3nomi zero-knowledge requirement', () {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(65536));
       addTearDown(payload.dispose);
@@ -117,7 +117,7 @@ void main() {
       // 4. Unencrypted ASCII fails entropy check while tiny v3 encrypted envelope passes
       final unencryptedAscii = S3NomiPayload(
         data: utf8.encode(
-          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.\n',
+          'The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA-99.\n',
         ),
       );
       addTearDown(unencryptedAscii.dispose);

@@ -207,13 +207,13 @@ pub fn try_reuse_running_gateway(
             access_key,
             secret_key,
             is_running: true,
-            message: format!("S3nomi server is already active on port {}", req.port),
+            message: format!("s3nomi server is already active on port {}", req.port),
         }));
     }
 
     if !has_fjall_db && !saw_any_valid_creds {
         return Err(S3nomiError::local_daemon(format!(
-            "S3nomi server is already active on port {}, but valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY were not found in {}",
+            "s3nomi server is already active on port {}, but valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY were not found in {}",
             req.port,
             req.env_path.display()
         )));
@@ -488,12 +488,12 @@ pub fn await_gateway_ready_or_reap(
         let log_display = req.log_path.to_string_lossy();
         if let Some(status) = exited_early {
             return Err(S3nomiError::local_daemon(format!(
-                "S3nomi server exited prematurely with status {} on port {}. See log at {}",
+                "s3nomi server exited prematurely with status {} on port {}. See log at {}",
                 status, req.port, log_display
             )));
         }
         return Err(S3nomiError::local_daemon(format!(
-            "S3nomi server failed health check on port {} within 35 seconds. See log at {}",
+            "s3nomi server failed health check on port {} within 35 seconds. See log at {}",
             req.port, log_display
         )));
     }
@@ -511,7 +511,7 @@ pub fn await_gateway_ready_or_reap(
         access_key,
         secret_key,
         is_running: true,
-        message: format!("S3nomi daemon active on port {} (PID {})", req.port, pid),
+        message: format!("s3nomi daemon active on port {} (PID {})", req.port, pid),
     })
 }
 
@@ -526,14 +526,14 @@ pub fn start_local_s3nomi_gateway_with_env(
     {
         let _ = (port, tenant, bucket, env);
         Err(S3nomiError::local_daemon(
-            "Local S3nomi server cannot be spawned from a web browser. Connect to a running S3nomi gateway endpoint instead.",
+            "Local s3nomi server cannot be spawned from a web browser. Connect to a running s3nomi gateway endpoint instead.",
         ))
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = (port, tenant, bucket, env);
         return Err(S3nomiError::local_daemon(
-            "Local S3nomi server cannot be spawned on mobile devices (Android/iOS). Connect to a running S3nomi gateway endpoint instead.",
+            "Local s3nomi server cannot be spawned on mobile devices (Android/iOS). Connect to a running s3nomi gateway endpoint instead.",
         ));
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]

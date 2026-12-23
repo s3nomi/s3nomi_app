@@ -1553,7 +1553,7 @@ pub fn open_verified_file_write_nofollow(
     Ok(file)
 }
 
-/// Securely creates/replaces a local S3nomi daemon state file (`credentials.env`, `server.pid`,
+/// Securely creates/replaces a local s3nomi daemon state file (`credentials.env`, `server.pid`,
 /// `server.log`) with `0600` (or Protected Owner-Only NTFS DACL) permissions, rejecting symlinks,
 /// non-regular files, and foreign UIDs/owners.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1616,7 +1616,7 @@ pub fn open_secure_daemon_file_write(path: &std::path::Path) -> Result<std::fs::
     })
 }
 
-/// Securely reads up to `max_bytes` of a local S3nomi daemon state file (`credentials.env`,
+/// Securely reads up to `max_bytes` of a local s3nomi daemon state file (`credentials.env`,
 /// `server.pid`) using `O_NOFOLLOW` + `(dev, ino)` / 128-bit `FileIdInfo` + owner + `0o022`/NTFS
 /// DACL + bounded pre-allocation size verification.
 #[cfg(not(target_arch = "wasm32"))]

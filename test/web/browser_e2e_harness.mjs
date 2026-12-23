@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real Headless Browser E2E Harness for S3nomi Web Vault (TODO 41.3 Pre-Flight).
+ * Real Headless Browser E2E Harness for s3nomi Web Vault (TODO 41.3 Pre-Flight).
  *
  * Drives either local `/usr/bin/firefox --headless` (via built-in Marionette TCP)
  * or headless Chromium / Google Chrome (via WebSocket CDP with zero-dep RFC 6455
@@ -907,7 +907,7 @@ const WASM_E2E_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>S3nomi WASM + OOB Browser E2E Harness</title>
+  <title>s3nomi WASM + OOB Browser E2E Harness</title>
   <script src="/__e2e_probe.js"></script>
   <script src="/pkg/rust_lib_s3nomi_app.js"></script>
   <script src="/__wasm_e2e_runner.js"></script>

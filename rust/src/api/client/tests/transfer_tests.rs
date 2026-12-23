@@ -43,7 +43,7 @@ fn test_session_download_object_success_and_error_branches() {
     assert!(unconf_res.is_err());
     assert!(unconf_res
         .unwrap_err()
-        .contains("Not connected to an S3nomi gateway"));
+        .contains("Not connected to an s3nomi gateway"));
 
     // Test live download from mock S3 gateway with genuine envelope decryption
     let raw_payload = b"Authentic decrypted content for live download test!";
@@ -463,7 +463,7 @@ fn test_zero_copy_payload_and_file_uploads_and_downloads() {
         session
             .download_object_to_payload("payload_test.txt".into())
             .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
 }
 
@@ -644,7 +644,7 @@ fn test_endpoint_authority_and_download_delete_normalization() {
         .download_object_to_payload("/docs/readme.txt".into())
         .unwrap_err();
     assert!(
-        dl_err.contains("Not connected to an S3nomi gateway"),
+        dl_err.contains("Not connected to an s3nomi gateway"),
         "Expected gateway error after matching normalized key, got: {dl_err}"
     );
 
@@ -1024,7 +1024,7 @@ fn test_download_object_to_path_symlink_and_toctou_protection() {
     let victim_initial = b"DO_NOT_OVERWRITE_HOST_FILE_2026";
     std::fs::write(&victim_file, victim_initial).unwrap();
 
-    let raw_payload = b"Decrypted S3nomi object payload bytes";
+    let raw_payload = b"Decrypted s3nomi object payload bytes";
     let enc_bytes = encrypt_sample_v3_envelope(raw_payload);
 
     // Spawn a mock S3 server that also simulates mid-flight TOCTOU symlink swaps on specific paths

@@ -371,7 +371,7 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
     let dll_path = out_dir.join("rust_lib_s3nomi_app.dll");
     std::fs::write(&dll_path, b"MZ-dummy-shared-library-43.4").expect("write dummy dll");
 
-    let index_bytes = b"<!doctype html><html><title>S3nomi</title></html>".to_vec();
+    let index_bytes = b"<!doctype html><html><title>s3nomi</title></html>".to_vec();
     let wasm_bytes = b"\x00asm\x01\x00\x00\x00verified-wasm-bytes".to_vec();
     let digest_entry = |bytes: &[u8]| ReleaseAssetDigest {
         size: bytes.len() as u64,

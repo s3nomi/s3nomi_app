@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.5
 Type=Application
-Name=S3nomi
+Name=s3nomi
 GenericName=Zero-Knowledge Cloud Storage Client
 Comment=Zero-knowledge encrypted S3 client for the decentralized Autonomi storage network
 Exec=s3nomi_app %u
@@ -9,6 +9,6 @@ Icon=com.s3nomi.app
 Terminal=false
 Categories=Network;FileTransfer;Security;Utility;
 MimeType=x-scheme-handler/s3nomi;
-Keywords=S3;S3nomi;Storage;Encryption;Zero-Knowledge;Vault;
+Keywords=S3;s3nomi;Storage;Encryption;Zero-Knowledge;Vault;
 StartupNotify=true
 StartupWMClass=com.s3nomi.app

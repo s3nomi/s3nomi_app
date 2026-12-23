@@ -67,7 +67,7 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
   ]);
 }
 
-/// Isolate-backed S3nomi mock gateway powered by [S3MockEngine].
+/// Isolate-backed s3nomi mock gateway powered by [S3MockEngine].
 /// Runs in its own Dart Isolate outside `FakeAsync`, and executes all control
 /// commands synchronously over a loopback `RawSynchronousSocket` to
 /// `/__test_control/<action>` so mutations strictly happen-before subsequent
@@ -103,7 +103,7 @@ class MockS3Server {
     Uint8List defaultEnvelopeBytes = Uint8List(0);
     if (defaultPassphrase.isNotEmpty) {
       final defaultPayload = S3NomiPayload(
-        data: Uint8List.fromList(utf8.encode('Mock decrypted S3nomi object')),
+        data: Uint8List.fromList(utf8.encode('Mock decrypted s3nomi object')),
       );
       try {
         await defaultPayload.encryptEnvelope(
@@ -254,7 +254,7 @@ class MockS3Server {
         if (session.hasVaultKey()) {
           final p = S3NomiPayload(
             data: Uint8List.fromList(
-              utf8.encode('Mock decrypted S3nomi object'),
+              utf8.encode('Mock decrypted s3nomi object'),
             ),
           );
           try {

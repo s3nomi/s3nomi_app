@@ -594,7 +594,7 @@ void main() {
         // MaterialShell in Spanish
         await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettle();
-        expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+        expect(find.text('Bóveda de Conocimiento Cero s3nomi'), findsOneWidget);
 
         await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.pumpAndSettle();

@@ -1,6 +1,6 @@
 # Threat Model & Vulnerability Analysis (STRIDE / DREAD)
 
-**System:** S3nomi Client Application (`s3nomi_app`)  
+**System:** s3nomi Client Application (`s3nomi_app`)  
 **Methodology:** STRIDE (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege) & DREAD Risk Scoring  
 **Date:** December 2026  
 
@@ -25,7 +25,7 @@
                                │ Network Boundary
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Trust Zone 2: S3nomi Gateway (Untrusted Payload Host)       │
+│ Trust Zone 2: s3nomi Gateway (Untrusted Payload Host)       │
 │  ├─ Ciphertext Ingestion, Spooling Cache & Quota Enforcer   │
 │  └─ Cleartext S3 Catalog (tenant_id, bucket, key, size, ts) │
 └──────────────────────────────┬──────────────────────────────┘
@@ -42,7 +42,7 @@
 ## 2. STRIDE Threat Analysis
 
 ### 1. Spoofing
-- **Threat S1:** Attacker impersonates the S3nomi gateway, downgrades transport to cleartext HTTP or classical-only TLS key exchange (Harvest-Now-Decrypt-Later / OS enterprise-CA MITM), or redirects S3 requests to internal/metadata hosts.
+- **Threat S1:** Attacker impersonates the s3nomi gateway, downgrades transport to cleartext HTTP or classical-only TLS key exchange (Harvest-Now-Decrypt-Later / OS enterprise-CA MITM), or redirects S3 requests to internal/metadata hosts.
   - **Mitigation:** `ensure_endpoint_secure_transport()` enforces `https://` for all non-loopback endpoints before any socket, SigV4 header, or Argon2id derivation runs; native HTTPS transport upgrades to `X25519MLKEM768` (`0x11ec`) hybrid post-quantum TLS 1.3 (`rustls` with `aws-lc-rs` `prefer-post-quantum`), strictly pinning `s3nomi.net` and `*.s3nomi.net` to TLS 1.3 + `X25519MLKEM768` + `webpki-roots` (`0` OS enterprise roots by default, rejecting classical/CA downgrades with `TlsPostQuantumDowngraded`, while explicit opt-in `allow_enterprise_os_roots` displays *"TLS Inspection Active — Post-Quantum Transport Not End-to-End"*); `reqwest::redirect::Policy::none()` and WASM `validate_xhr_response_url()` block all HTTP `3xx` redirects; `resolve_and_verify_gateway_tenant()` + CSPRNG-salted `.s3nomi-vault-canary.v3` (`tenant_tag` + `key_tag`) + `.s3nomi-vault-epoch.v3` monotonic vector clock detect gateway tenant mismatches and snapshot rollbacks.
   - **DREAD Score:** 3.4 (Low).
 - **Threat S2 (Browser Web-Origin Trust Boundary vs. Native Signed Binaries):** Browser users loading `https://app.s3nomi.net` (Web Vault) receive dynamic HTML/JS/WASM assets (`web/pkg/`, `web/pkg-oob/`) at load time, unlike native `s3nomi_app` / `s3nomi-cli` binaries verified locally on disk.
@@ -78,8 +78,8 @@
 - **Threat I3:** Cross-tenant dictionary precomputation, two-time pad key/nonce reuse, and quantum offline passphrase search (Grover's $\mathcal{O}(2^{H/2})$ algorithm).
   - **Mitigation:** Vault master keys are stretched via Argon2id v0x13 (`m = 64 MiB, t = 3, p = 1` across Native and WASM) salted with a domain-separated per-tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank tenants rejected), defeating global rainbow tables. Each object generates a fresh 16B CSPRNG salt (`b"s3nomi-v3-envelope-subkey:"` keyed BLAKE3 PRF) and 8B CSPRNG STREAM base nonce combined with `(chunk_index << 1) | is_final`. Unstructured 256-bit symmetric cryptography (`S3N\x03` / `S3G\x01` `ChaCha20-Poly1305` + `BLAKE3-256` + `self_encryption`) retains $\ge 128$-bit post-quantum confidentiality whenever the vault key carries $\ge 256$ bits of uniform source entropy (`generate_quantum_safe_passphrase` 52-char grouped Base32 CSPRNG generator + live non-blocking `estimate_passphrase_pq_bits` Grover guardrail).
   - **DREAD Score:** 1.3 (Mitigated with $\ge 256$-bit source entropy).
-- **Threat I4:** Cleartext S3 metadata disclosure (`bucket`, `tenant_id`, upload timestamps, exact framed wire sizes `plaintext_len + 48`, and opt-in `"pm": "cleartext"` / external S3 CLI `key`/filename strings) to the S3nomi gateway operator.
-  - **Mitigation & Residual Scope:** `s3nomi_app` and `s3nomi-cli` enable deterministic prefix-preserving SIV path encryption (`"pm": "siv"`) **by default**, encrypting path segments into opaque `base64url_nopad` ciphertext tokens on-device (`+28` raw bytes per segment). However, S3 REST routing still transmits cleartext bucket names, `tenant_id`, timestamps, and content lengths (`plaintext_len + 48`) to Trust Zone 2 (`S3nomi Gateway`), and opting into `"pm": "cleartext"` (`--path-mode cleartext`) or using third-party S3 tools exposes cleartext filenames/paths. `ConnectionView`, `UploadDialog`, and legal/security docs explicitly warn users never to place sensitive PII, ePHI, or confidential identifiers in bucket names, folder prefixes, or cleartext filenames.
+- **Threat I4:** Cleartext S3 metadata disclosure (`bucket`, `tenant_id`, upload timestamps, exact framed wire sizes `plaintext_len + 48`, and opt-in `"pm": "cleartext"` / external S3 CLI `key`/filename strings) to the s3nomi gateway operator.
+  - **Mitigation & Residual Scope:** `s3nomi_app` and `s3nomi-cli` enable deterministic prefix-preserving SIV path encryption (`"pm": "siv"`) **by default**, encrypting path segments into opaque `base64url_nopad` ciphertext tokens on-device (`+28` raw bytes per segment). However, S3 REST routing still transmits cleartext bucket names, `tenant_id`, timestamps, and content lengths (`plaintext_len + 48`) to Trust Zone 2 (`s3nomi Gateway`), and opting into `"pm": "cleartext"` (`--path-mode cleartext`) or using third-party S3 tools exposes cleartext filenames/paths. `ConnectionView`, `UploadDialog`, and legal/security docs explicitly warn users never to place sensitive PII, ePHI, or confidential identifiers in bucket names, folder prefixes, or cleartext filenames.
   - **DREAD Score:** 3.2 (Default `"pm": "siv"` Path Encryption + Accepted Routing Metadata Boundary).
 
 ### 5. Denial of Service (DoS)
@@ -99,7 +99,7 @@
 
 ## 3. Residual Risks, Post-Quantum Boundaries & Operational Recommendations
 
-1. **Cleartext S3 Metadata Hygiene:** Although `"pm": "siv"` encrypts object path segments by default across `s3nomi_app` and `s3nomi-cli`, S3 bucket names, `tenant_id`, timestamps, exact framed sizes (`plaintext_len + 48` for single-chunk objects), and any opt-in `"pm": "cleartext"` object keys remain visible to the S3nomi gateway in cleartext; never place patient names, ePHI, SSNs, or secret project codenames inside bucket names or cleartext filenames.
+1. **Cleartext S3 Metadata Hygiene:** Although `"pm": "siv"` encrypts object path segments by default across `s3nomi_app` and `s3nomi-cli`, S3 bucket names, `tenant_id`, timestamps, exact framed sizes (`plaintext_len + 48` for single-chunk objects), and any opt-in `"pm": "cleartext"` object keys remain visible to the s3nomi gateway in cleartext; never place patient names, ePHI, SSNs, or secret project codenames inside bucket names or cleartext filenames.
 2. **Remote TLS Certificate Hygiene & Enterprise Inspection:** All non-loopback gateways are enforced over `https://`; native clients negotiate `X25519MLKEM768` (`0x11ec`) hybrid post-quantum TLS 1.3 and pin `s3nomi.net` and `*.s3nomi.net` strictly to `webpki-roots` (`0` OS enterprise roots by default). Opting into `allow_enterprise_os_roots` disables `0x11ec` pinning and triggers a persistent warning (*"TLS Inspection Active — Post-Quantum Transport Not End-to-End"*). Loopback endpoints bypass proxies unconditionally, while operators should deploy valid CA-signed TLS certificates (and hardened CORS headers from `deploy/nginx/s3nomi.conf` or `deploy/caddy/Caddyfile` for Web clients).
 3. **Passphrase Entropy (Classical Argon2id vs. Grover Post-Quantum Margin) & Backup:** Classical offline brute-force resistance against captured `.s3nomi-vault-canary.v3` / `S3N\x03` envelopes relies on Argon2id (`64 MiB, t = 3, p = 1`) plus passphrase entropy (`~50–72+` classical bits for shorter mixed passphrases); however, under Grover's quadratic quantum search ($\mathcal{O}(2^{H/2})$), achieving an unconditional **$\ge 128$-bit post-quantum security margin** requires **$\ge 256$ bits of uniform classical source entropy**. Use the 1-click **`Generate 256-Bit Quantum-Safe Passphrase`** generator (`generate_quantum_safe_passphrase` in `rust/src/crypto_v3/entropy.rs`) or an equivalent $\ge 256$-bit secret, monitor the non-blocking Grover margin badge (`estimate_passphrase_pq_bits`), and back passphrases up securely offline.
 4. **Three External Post-Quantum Protocol Boundaries:**

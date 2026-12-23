@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the cross-platform S3nomi snake icon suite for all 6 platforms.
+"""Generate the cross-platform s3nomi snake icon suite for all 6 platforms.
 
 Matches the canonical website header snake SVG (`s3nomi_site/public/favicon.svg`):
   - viewBox: 0 0 32 32
@@ -413,7 +413,7 @@ def _generate_android_adaptive_xml() -> None:
 
 def main() -> None:
     renderer = "numpy-sdf" if np is not None else "pillow-supersampled"
-    print(f"Rendering S3nomi snake icon masters ({MASTER_SIZE}x{MASTER_SIZE}, {renderer})...")
+    print(f"Rendering s3nomi snake icon masters ({MASTER_SIZE}x{MASTER_SIZE}, {renderer})...")
 
     standard_master = render_master(rounded=True, snake_scale=1.0)
     ios_master = render_master(rounded=False, snake_scale=1.0)
@@ -476,7 +476,7 @@ def main() -> None:
     _save_png(maskable_master, 192, REPO_ROOT / "web/icons/Icon-maskable-192.png", rgb_only=True)
     _save_png(maskable_master, 512, REPO_ROOT / "web/icons/Icon-maskable-512.png", rgb_only=True)
 
-    print("Generated cross-platform S3nomi snake icon suite successfully.")
+    print("Generated cross-platform s3nomi snake icon suite successfully.")
 
 
 if __name__ == "__main__":

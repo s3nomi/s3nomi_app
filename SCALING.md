@@ -1,4 +1,4 @@
-# S3nomi App (`s3nomi_app`) — Client, P2P Swarm & Web-Vault Scaling Guide (`SCALING.md`)
+# s3nomi App (`s3nomi_app`) — Client, P2P Swarm & Web-Vault Scaling Guide (`SCALING.md`)
 
 Architectural scaling properties and operational tuning guide for **`s3nomi_app`** across millions of client downloads, 100k+ object bucket catalogs, multi-ten-gigabyte streaming transfers, and zero-state `app.s3nomi.net` hosting.
 

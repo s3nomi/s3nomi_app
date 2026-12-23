@@ -78,7 +78,7 @@ void main() {
           throwsA(
             predicate(
               (e) =>
-                  e.toString().contains('Not connected to an S3nomi gateway'),
+                  e.toString().contains('Not connected to an s3nomi gateway'),
             ),
           ),
         );
@@ -87,7 +87,7 @@ void main() {
           throwsA(
             predicate(
               (e) =>
-                  e.toString().contains('Not connected to an S3nomi gateway'),
+                  e.toString().contains('Not connected to an s3nomi gateway'),
             ),
           ),
         );
@@ -96,7 +96,7 @@ void main() {
           throwsA(
             predicate(
               (e) =>
-                  e.toString().contains('Not connected to an S3nomi gateway'),
+                  e.toString().contains('Not connected to an s3nomi gateway'),
             ),
           ),
         );
@@ -105,7 +105,7 @@ void main() {
           throwsA(
             predicate(
               (e) =>
-                  e.toString().contains('Not connected to an S3nomi gateway'),
+                  e.toString().contains('Not connected to an s3nomi gateway'),
             ),
           ),
         );
@@ -199,7 +199,7 @@ void main() {
         expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
         expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
 
-        // Connect to live local mock S3nomi server to transition into BucketExplorerView
+        // Connect to live local mock s3nomi server to transition into BucketExplorerView
         await tester.ensureVisible(endpointField);
         await tester.enterText(endpointField, mockServer.endpoint);
         await tester.ensureVisible(connectBtn);
@@ -255,7 +255,7 @@ void main() {
         // Verify 70..500B unencrypted ASCII text with 20+ distinct characters still fails entropy check
         await tester.enterText(
           find.byKey(AppKeys.inputPayloadContent),
-          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.',
+          'The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA-99.',
         );
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);

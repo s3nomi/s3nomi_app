@@ -208,7 +208,7 @@ pub const DEFAULT_CONTROL_PLANE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_DATA_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Additional wall-clock allowance for synchronous `PutObject` (`x-s3nomi-sync: true`)
-/// while waiting for the S3nomi gateway's decentralized Autonomi commit window.
+/// while waiting for the s3nomi gateway's decentralized Autonomi commit window.
 pub const DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Message marker prefixing a `CompleteMultipartUpload` failure whose outcome is INDETERMINATE:
@@ -969,7 +969,7 @@ impl S3HttpClient {
     /// `408 Request Timeout` / `502 Bad Gateway` / `504 Gateway Time-out` / Cloudflare
     /// `520 Web Server Returns an Unknown Error`, `522 Connection Timed Out` and `524 A Timeout
     /// Occurred` (`100s` origin response timeout) returned by an intermediate reverse proxy or
-    /// load balancer while the S3nomi gateway is still assembling parts and committing to
+    /// load balancer while the s3nomi gateway is still assembling parts and committing to
     /// Autonomi P2P + EVM settlement: the `POST ?uploadId=` was delivered, so the commit outcome
     /// is INDETERMINATE and MUST be reconciled via `HeadObject` before any abort (`32.3`, `32.13`).
     pub(crate) fn is_indeterminate_commit_status(status: u16) -> bool {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a self-contained Linux Type-2 .AppImage for S3nomi.
+"""Build a self-contained Linux Type-2 .AppImage for s3nomi.
 
 Uses `mksquashfs` (zstd, -noI -noF -noX -no-fragments -root-owned) when
 available on PATH, and falls back to a built-in spec-compliant SquashFS 4.0
@@ -496,7 +496,7 @@ def package_appimage(bundle_dir: Path, output_path: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Package S3nomi Linux Type-2 AppImage")
+    parser = argparse.ArgumentParser(description="Package s3nomi Linux Type-2 AppImage")
     parser.add_argument(
         "--bundle-dir",
         type=Path,

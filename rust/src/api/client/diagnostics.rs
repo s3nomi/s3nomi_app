@@ -1007,7 +1007,7 @@ pub fn export_diagnostic_report_scoped(
         try_reserve_capacity(&mut out, 512)?;
         try_push_str(
             &mut out,
-            "=== S3nomi Local Diagnostic Report (Zero-Telemetry / Secrets Redacted) ===\n",
+            "=== s3nomi Local Diagnostic Report (Zero-Telemetry / Secrets Redacted) ===\n",
         )?;
         let ts_now = UtcDateTime::now().format_rfc3339_secs();
         let header_extra = ver.len() + plat.len() + ts_now.len() + 64;

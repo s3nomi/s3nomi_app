@@ -459,7 +459,7 @@ void RegisterPortableHostUriScheme(const std::wstring& self_exe_path) {
                         nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
     return;
   }
-  const wchar_t* desc = L"URL:S3nomi Protocol";
+  const wchar_t* desc = L"URL:s3nomi Protocol";
   (void)::RegSetValueExW(
       hkey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(desc),
       static_cast<DWORD>((std::wcslen(desc) + 1) * sizeof(wchar_t)));
@@ -1477,7 +1477,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ wchar_t*,
     return EXIT_FAILURE;
   }
 
-  const std::wstring s3nomi_root = local_app_data + L"\\S3nomi";
+  const std::wstring s3nomi_root = local_app_data + L"\\s3nomi";
   const std::wstring runtime_parent = s3nomi_root + L"\\portable-runtime";
   const std::wstring bundle_hex = s3nomi_portable::BytesToLowerHexW(
       actual_bundle_sha, s3nomi_portable::kSha256Len);

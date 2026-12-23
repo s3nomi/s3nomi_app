@@ -952,7 +952,7 @@ fn make_test_root_keys() -> (
 #[test]
 fn test_in_process_audit_web_with_p2p_pointer_witness() {
     let tmp = TempDirGuard::new("audit_p2p");
-    let index_bytes = b"<!doctype html><html><title>S3nomi</title></html>".to_vec();
+    let index_bytes = b"<!doctype html><html><title>s3nomi</title></html>".to_vec();
     let digest_entry = |bytes: &[u8]| ReleaseAssetDigest {
         size: bytes.len() as u64,
         sha256: hex::encode(Sha256::digest(bytes)),

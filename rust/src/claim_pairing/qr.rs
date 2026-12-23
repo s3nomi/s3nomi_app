@@ -94,7 +94,7 @@ pub fn encode_qr_matrix(text: &str) -> Result<QrCodeMatrix, S3nomiError> {
 /// a single compound `<path d="..." fill="#000000" />` with a 4-module quiet zone (`33.2.2`).
 pub fn render_qr_svg_from_matrix(qr: &QrCodeMatrix, aria_label: &str) -> String {
     let label = if aria_label.trim().is_empty() {
-        "S3nomi Pairing QR Code"
+        "s3nomi Pairing QR Code"
     } else {
         aria_label.trim()
     };
@@ -1727,6 +1727,6 @@ fn try_decode_binary_grid(
     }
 
     Err(S3nomiError::internal(
-        "Detected QR finder patterns but failed to decode valid S3nomi Claim or Guardian payload",
+        "Detected QR finder patterns but failed to decode valid s3nomi Claim or Guardian payload",
     ))
 }

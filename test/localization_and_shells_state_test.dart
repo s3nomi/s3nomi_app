@@ -162,13 +162,13 @@ void main() {
       final en = lookupAppLocalizations(const Locale('en'));
       final es = lookupAppLocalizations(const Locale('es'));
 
-      expect(en.appTitle, equals('S3nomi Zero-Knowledge Client'));
-      expect(es.appTitle, equals('Cliente S3nomi de Conocimiento Cero'));
+      expect(en.appTitle, equals('s3nomi Zero-Knowledge Client'));
+      expect(es.appTitle, equals('Cliente s3nomi de Conocimiento Cero'));
 
-      expect(en.connectionHeaderTitle, equals('S3nomi Zero-Knowledge Vault'));
+      expect(en.connectionHeaderTitle, equals('s3nomi Zero-Knowledge Vault'));
       expect(
         es.connectionHeaderTitle,
-        equals('Bóveda de Conocimiento Cero S3nomi'),
+        equals('Bóveda de Conocimiento Cero s3nomi'),
       );
 
       expect(
@@ -232,7 +232,7 @@ void main() {
         });
         await tester.pumpAndSettleAsync();
 
-        expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+        expect(find.text('Bóveda de Conocimiento Cero s3nomi'), findsOneWidget);
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.pumpAndSettleAsync();
@@ -257,7 +257,7 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         expect(find.byKey(AppKeys.cupertinoShell), findsOneWidget);
-        expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+        expect(find.text('Bóveda de Conocimiento Cero s3nomi'), findsOneWidget);
 
         session.setDesignSystem(system: AppDesignSystem.fluent);
         await tester.pumpWidget(
@@ -273,7 +273,7 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         expect(find.byKey(AppKeys.fluentShell), findsOneWidget);
-        expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+        expect(find.text('Bóveda de Conocimiento Cero s3nomi'), findsOneWidget);
 
         await tester.pumpWidget(
           MaterialApp(
@@ -318,7 +318,7 @@ void main() {
         });
         await tester.pumpAndSettleAsync();
 
-        expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
+        expect(find.text('s3nomi Zero-Knowledge Vault'), findsOneWidget);
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.pumpAndSettleAsync();

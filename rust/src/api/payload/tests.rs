@@ -15,7 +15,7 @@ const WRONG_PAYLOAD_TEST_KEY: [u8; 32] = [0xA7u8; 32];
 
 #[test]
 fn test_plaintext_entropy_rejection() {
-    // Uniform plaintext has 0.0 entropy - S3nomi will reject this
+    // Uniform plaintext has 0.0 entropy - s3nomi will reject this
     let low_entropy = vec![b'A'; 2048];
     let payload = S3nomiPayload::new(low_entropy);
     assert_eq!(payload.compute_entropy(), 0.0);
@@ -47,7 +47,7 @@ fn test_encryption_roundtrip_and_entropy_transformation() {
     // Encrypt in-place
     payload.encrypt_chacha20(key, nonce).expect("encrypt");
 
-    // Encrypted ciphertext must now pass S3nomi's Shannon entropy check
+    // Encrypted ciphertext must now pass s3nomi's Shannon entropy check
     assert!(
         payload.is_entropy_valid(),
         "Entropy was {}",
@@ -148,7 +148,7 @@ fn test_allocation_cap_and_safe_slicing() {
 #[test]
 fn test_passphrase_encryption_and_csprng_nonce() {
     let plaintext =
-        b"Confidential customer records to be stored zero-knowledge on Autonomi via S3nomi";
+        b"Confidential customer records to be stored zero-knowledge on Autonomi via s3nomi";
     let mut payload = S3nomiPayload::new(plaintext.to_vec());
     let passphrase = "CorrectHorseBatteryStaple!2026";
     let tenant = "test-tenant";
@@ -540,7 +540,7 @@ fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
     // 2. 70..=500 byte (and up to 4095 byte) unencrypted ASCII plaintexts with 19+ distinct
     //    characters (slice entropy >= 4.2) must NOT be inflated by BLAKE3 XOF and must be rejected.
     let sample_sentence =
-        b"The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA.\n";
+        b"The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA.\n";
     for target_len in [70usize, 85, 128, 255, 256, 384, 500, 1024, 2048, 4000] {
         let ascii_plaintext: Vec<u8> = sample_sentence
             .iter()

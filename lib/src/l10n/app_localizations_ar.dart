@@ -12,10 +12,10 @@ class AppLocalizationsAr extends AppLocalizations {
   AppLocalizationsAr([String locale = 'ar']) : super(locale);
 
   @override
-  String get appTitle => 'عميل S3nomi عديم المعرفة';
+  String get appTitle => 'عميل s3nomi عديم المعرفة';
 
   @override
-  String get appBarTitle => 'عميل S3nomi';
+  String get appBarTitle => 's3nomi';
 
   @override
   String get componentDisplayNoticeTitle => 'تنبيه عرض المكوّن';
@@ -160,7 +160,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get startingLocalServerAnnouncement =>
-      'جارٍ تشغيل خادم S3nomi المحلي وإعداد المستخدم والخزنة...';
+      'جارٍ تشغيل خادم s3nomi المحلي وإعداد المستخدم والخزنة...';
 
   @override
   String localServerSetupSuccessStatus(
@@ -182,7 +182,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String startLocalServerFailed(String error) {
-    return 'تعذر تشغيل خادم S3nomi المحلي: $error';
+    return 'تعذر تشغيل خادم s3nomi المحلي: $error';
   }
 
   @override
@@ -210,7 +210,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String connectingToGatewayAnnouncement(String endpoint) {
-    return 'جارٍ الاتصال ببوابة S3nomi على $endpoint...';
+    return 'جارٍ الاتصال ببوابة s3nomi على $endpoint...';
   }
 
   @override
@@ -228,17 +228,17 @@ class AppLocalizationsAr extends AppLocalizations {
       'أيقونة درع التعمية عديمة المعرفة';
 
   @override
-  String get connectionHeaderTitle => 'خزنة S3nomi عديمة المعرفة';
+  String get connectionHeaderTitle => 'خزنة s3nomi عديمة المعرفة';
 
   @override
   String get connectionHeaderSubtitle =>
       'عميل بوابة Autonomi اللامركزية والتعمية من جانب العميل';
 
   @override
-  String get endpointUrlSemantic => 'حقل عنوان URL لنقطة نهاية بوابة S3nomi';
+  String get endpointUrlSemantic => 'حقل عنوان URL لنقطة نهاية بوابة s3nomi';
 
   @override
-  String get endpointUrlLabel => 'عنوان URL لبوابة S3nomi';
+  String get endpointUrlLabel => 'عنوان URL لبوابة s3nomi';
 
   @override
   String get insecureEndpointWarning =>
@@ -302,24 +302,24 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get startingLocalServerSemantic =>
-      'جارٍ تشغيل خادم S3nomi المحلي وإعداد المستخدم';
+      'جارٍ تشغيل خادم s3nomi المحلي وإعداد المستخدم';
 
   @override
   String get startLocalServerSemantic =>
-      'تشغيل خادم S3nomi المحلي وإعداد المستخدم والخزنة وملء النموذج تلقائياً';
+      'تشغيل خادم s3nomi المحلي وإعداد المستخدم والخزنة وملء النموذج تلقائياً';
 
   @override
   String get startingLocalServerButton =>
       'جارٍ إعداد المستخدم وتشغيل بيئة التطوير...';
 
   @override
-  String get startLocalServerButton => 'تشغيل خادم S3nomi المحلي (بيئة تطوير)';
+  String get startLocalServerButton => 'تشغيل خادم s3nomi المحلي (بيئة تطوير)';
 
   @override
   String get connectingToGatewaySemantic => 'جارٍ الاتصال بالبوابة';
 
   @override
-  String get connectToGatewaySemantic => 'الاتصال ببوابة S3nomi';
+  String get connectToGatewaySemantic => 'الاتصال ببوابة s3nomi';
 
   @override
   String get connectToGatewayButton => 'الاتصال بالبوابة';
@@ -591,7 +591,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String generatedRandomPayloadAnnouncement(String entropy) {
-    return 'تم توليد تدفق ثنائي عشوائي CSPRNG بحجم 4096 بايت. إنتروبيا شانون $entropy بت لكل بايت. الحمولة متوافقة مع سياسة S3nomi.';
+    return 'تم توليد تدفق ثنائي عشوائي CSPRNG بحجم 4096 بايت. إنتروبيا شانون $entropy بت لكل بايت. الحمولة متوافقة مع سياسة s3nomi.';
   }
 
   @override
@@ -646,7 +646,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get cannotUploadLowEntropySnackbar =>
-      'يتعذر الرفع: تشترط سياسة S3nomi أن تكون إنتروبيا شانون >= 7.9!';
+      'يتعذر الرفع: تشترط سياسة s3nomi أن تكون إنتروبيا شانون >= 7.9!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -730,11 +730,11 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get entropyCompliantSemanticSuffix =>
-      'الحمولة متوافقة مع سياسة S3nomi لانعدام المعرفة';
+      'الحمولة متوافقة مع سياسة s3nomi لانعدام المعرفة';
 
   @override
   String get entropyWarningSemanticSuffix =>
-      'تحذير: الإنتروبيا أقل من 7.9. سترفض S3nomi هذه الحمولة بخطأ HTTP 403 AccessDenied';
+      'تحذير: الإنتروبيا أقل من 7.9. سترفض s3nomi هذه الحمولة بخطأ HTTP 403 AccessDenied';
 
   @override
   String entropyInspectionSemantic(String entropy, String statusSuffix) {
@@ -754,7 +754,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get entropyBelowThresholdWarning =>
-      'الإنتروبيا أقل من 7.9! سترفض بوابة S3nomi هذه الحمولة برمز HTTP 403 AccessDenied.';
+      'الإنتروبيا أقل من 7.9! سترفض بوابة s3nomi هذه الحمولة برمز HTTP 403 AccessDenied.';
 
   @override
   String get entropyCompliantSuccess =>
@@ -798,14 +798,14 @@ class AppLocalizationsAr extends AppLocalizations {
   String get cancelButton => 'إلغاء';
 
   @override
-  String get commitUploadSemantic => 'اعتماد الرفع إلى بوابة S3nomi';
+  String get commitUploadSemantic => 'اعتماد الرفع إلى بوابة s3nomi';
 
   @override
   String get cannotUploadEntropyBelowThresholdSemantic =>
       'يتعذر الرفع: إنتروبيا شانون أقل من 7.9';
 
   @override
-  String get commitUploadButton => 'اعتماد الرفع إلى S3nomi';
+  String get commitUploadButton => 'اعتماد الرفع إلى s3nomi';
 
   @override
   String get upToParentFolderTooltip => 'الصعود إلى المجلد الأب';
@@ -1422,7 +1422,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get presetOceanBlueDesc =>
-      'الأزرق العميق والسماوي المميز لـ S3nomi بوضوح قراءة عالٍ';
+      'الأزرق العميق والسماوي المميز لـ s3nomi بوضوح قراءة عالٍ';
 
   @override
   String get presetForestEmeraldName => 'زمرد الغابة';
@@ -1768,18 +1768,18 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get errorCorsHeaderMissing =>
-      'ترويسات استجابة CORS المطلوبة لـ S3nomi غير مكشوفة من الخادم الوكيل العكسي';
+      'ترويسات استجابة CORS المطلوبة لـ s3nomi غير مكشوفة من الخادم الوكيل العكسي';
 
   @override
   String get errorFilesystemSecurity =>
       'رفضت سياسة أمان نظام الملفات المحلي المسار المستهدف';
 
   @override
-  String get errorLocalDaemon => 'فشلت عملية الخادم المحلي S3nomi';
+  String get errorLocalDaemon => 'فشلت عملية الخادم المحلي s3nomi';
 
   @override
   String get errorOutOfBandNotCommitted =>
-      'لا يزال الكائن قيد التخزين المؤقت في بوابة S3nomi وليس له DataMap مؤكد على Autonomi بعد';
+      'لا يزال الكائن قيد التخزين المؤقت في بوابة s3nomi وليس له DataMap مؤكد على Autonomi بعد';
 
   @override
   String get errorOutOfBandUdpBlocked =>
@@ -1795,10 +1795,10 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get errorNonV3BespokeCiphertext =>
-      'يستخدم الكائن تعمية مسبقة خارجية مخصصة بدلاً من مغلف خزنة S3nomi v3؛ استخدم تنزيل النص المعمّى الخام لحفظ الملف المعمّى كما هو';
+      'يستخدم الكائن تعمية مسبقة خارجية مخصصة بدلاً من مغلف خزنة s3nomi v3؛ استخدم تنزيل النص المعمّى الخام لحفظ الملف المعمّى كما هو';
 
   @override
-  String get errorInternal => 'خطأ غير متوقع في عملية S3nomi';
+  String get errorInternal => 'خطأ غير متوقع في عملية s3nomi';
 
   @override
   String get languageSectionTitle => 'اللغة';
@@ -1860,15 +1860,15 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get gatewayConnectedSpoolActiveStatus =>
-      'تم الاتصال ببوابة S3nomi! ذاكرة التخزين المؤقت نشطة.';
+      'تم الاتصال ببوابة s3nomi! ذاكرة التخزين المؤقت نشطة.';
 
   @override
   String get gatewayConnectedCredentialsVerifiedStatus =>
-      'تم الاتصال ببوابة S3nomi! تم التحقق من بيانات اعتماد S3.';
+      'تم الاتصال ببوابة s3nomi! تم التحقق من بيانات اعتماد S3.';
 
   @override
   String get gatewayConnectedMetricsRestrictedStatus =>
-      'تم الاتصال ببوابة S3nomi! تم التحقق من بيانات اعتماد S3 (مقاييس البوابة مقيدة).';
+      'تم الاتصال ببوابة s3nomi! تم التحقق من بيانات اعتماد S3 (مقاييس البوابة مقيدة).';
 
   @override
   String gatewayHttpErrorStatusDetail(String statusCode) {
@@ -1877,16 +1877,16 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get gatewayMetricsNotConfirmedDetail =>
-      'تم الاتصال بالمضيف، لكن لم يتم تأكيد مقاييس S3nomi.';
+      'تم الاتصال بالمضيف، لكن لم يتم تأكيد مقاييس s3nomi.';
 
   @override
   String localServerAlreadyActiveDetail(String port) {
-    return 'خادم S3nomi نشط بالفعل على المنفذ $port';
+    return 'خادم s3nomi نشط بالفعل على المنفذ $port';
   }
 
   @override
   String localServerDaemonActiveDetail(String port, String pid) {
-    return 'خادم S3nomi الخلفي نشط على المنفذ $port (معرّف العملية $pid)';
+    return 'خادم s3nomi الخلفي نشط على المنفذ $port (معرّف العملية $pid)';
   }
 
   @override
@@ -2499,7 +2499,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get updateManualConfirmInstallNote =>
-      'راجع الإصدار الموثّق وبصمة BLAKE3 أعلاه قبل التثبيت يدوياً. لا يثبّت S3nomi التحديثات بصمت أبداً.';
+      'راجع الإصدار الموثّق وبصمة BLAKE3 أعلاه قبل التثبيت يدوياً. لا يثبّت s3nomi التحديثات بصمت أبداً.';
 
   @override
   String get errorGuardianShareCorrupt =>
@@ -2519,7 +2519,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get errorProfileSecurityEpochDowngrade =>
-      'تم إنشاء ملف تعريف الخزنة المحلي المختوم هذا بواسطة حقبة أمان أحدث من S3nomi. تم رفض الفتح على ملف تنفيذي أقدم لمنع هجمات الرجوع لإصدار أقدم — حدّث S3nomi لفتح القفل.';
+      'تم إنشاء ملف تعريف الخزنة المحلي المختوم هذا بواسطة حقبة أمان أحدث من s3nomi. تم رفض الفتح على ملف تنفيذي أقدم لمنع هجمات الرجوع لإصدار أقدم — حدّث s3nomi لفتح القفل.';
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
@@ -2593,7 +2593,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'لم يحتوِ ملف الاتصال المستورد (\"conn\") على مفتاح تشفير، لذا أنشأ S3nomi مفتاح خزنة جديدًا بقدرة 256 بت في RAM. نزّل حزمة الاسترداد الكاملة أو سجّل عبارة الاسترداد المكونة من 24 كلمة الآن — تبقى عمليات الرفع مقفلة حتى التأكيد.';
+      'لم يحتوِ ملف الاتصال المستورد (\"conn\") على مفتاح تشفير، لذا أنشأ s3nomi مفتاح خزنة جديدًا بقدرة 256 بت في RAM. نزّل حزمة الاسترداد الكاملة أو سجّل عبارة الاسترداد المكونة من 24 كلمة الآن — تبقى عمليات الرفع مقفلة حتى التأكيد.';
 
   @override
   String get downloadCompleteRecoveryKitButton => 'تنزيل .s3nomi-kit الكامل';
@@ -2866,7 +2866,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get guardianOfflineManifestToggleSubtitle =>
-      'ركّب ملف .s3nomi-manifest.v3 مرفقًا ومختومًا بمفتاح K_rec مباشرة في الاسترداد P2P خارج النطاق للقراءة فقط دون الاتصال ببوابة S3nomi.';
+      'ركّب ملف .s3nomi-manifest.v3 مرفقًا ومختومًا بمفتاح K_rec مباشرة في الاسترداد P2P خارج النطاق للقراءة فقط دون الاتصال ببوابة s3nomi.';
 
   @override
   String get guardianHelperSelectHeldShareLabel => 'اختر حصة عائلية محفوظة';

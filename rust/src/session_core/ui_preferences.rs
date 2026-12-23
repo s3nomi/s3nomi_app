@@ -120,7 +120,7 @@ pub fn preset_details(preset: AppColorPreset) -> ColorPresetDetails {
         AppColorPreset::OceanBlue => ColorPresetDetails {
             preset,
             name: "Ocean Blue (Autonomi Default)".to_string(),
-            description: "S3nomi signature deep blue and cyan with high readability".to_string(),
+            description: "s3nomi signature deep blue and cyan with high readability".to_string(),
             primary_hex_light: "#1565C0".to_string(),
             primary_hex_dark: "#90CAF9".to_string(),
             accent_hex: "#00ACC1".to_string(),

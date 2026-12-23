@@ -1,10 +1,10 @@
 {
   "@@locale": "en",
-  "appTitle": "S3nomi Zero-Knowledge Client",
+  "appTitle": "s3nomi Zero-Knowledge Client",
   "@appTitle": {
     "description": "Application window title shown to the host operating system and task switcher."
   },
-  "appBarTitle": "S3nomi Client",
+  "appBarTitle": "s3nomi",
   "@appBarTitle": {
     "description": "Compact application bar title displayed in top navigation headers."
   },
@@ -232,9 +232,9 @@
   "@settingsAndAppearanceTitle": {
     "description": "Header title of the Settings and Appearance configuration modal."
   },
-  "startingLocalServerAnnouncement": "Starting local S3nomi daemon, setting up user and vault...",
+  "startingLocalServerAnnouncement": "Starting local s3nomi daemon, setting up user and vault...",
   "@startingLocalServerAnnouncement": {
-    "description": "Screen-reader announcement spoken when launching the local S3nomi devnet daemon."
+    "description": "Screen-reader announcement spoken when launching the local s3nomi devnet daemon."
   },
   "localServerSetupSuccessStatus": "{message}. User \"{tenant}\" and vault \"{bucket}\" setup complete. Live details prepopulated.",
   "@localServerSetupSuccessStatus": {
@@ -266,9 +266,9 @@
       }
     }
   },
-  "startLocalServerFailed": "Failed to start local S3nomi server: {error}",
+  "startLocalServerFailed": "Failed to start local s3nomi server: {error}",
   "@startLocalServerFailed": {
-    "description": "Error status message displayed when launching the local S3nomi devnet server fails.",
+    "description": "Error status message displayed when launching the local s3nomi devnet server fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -310,9 +310,9 @@
   "@missingPassphraseError": {
     "description": "Validation error shown when attempting zero-knowledge operations without a vault passphrase."
   },
-  "connectingToGatewayAnnouncement": "Connecting to S3nomi gateway at {endpoint}...",
+  "connectingToGatewayAnnouncement": "Connecting to s3nomi gateway at {endpoint}...",
   "@connectingToGatewayAnnouncement": {
-    "description": "Screen-reader announcement spoken when initiating verification against the S3nomi gateway.",
+    "description": "Screen-reader announcement spoken when initiating verification against the s3nomi gateway.",
     "placeholders": {
       "endpoint": {
         "type": "String"
@@ -321,7 +321,7 @@
   },
   "gatewayErrorStatus": "Gateway error: {message}",
   "@gatewayErrorStatus": {
-    "description": "Status banner text displaying an error message returned by the S3nomi gateway.",
+    "description": "Status banner text displaying an error message returned by the s3nomi gateway.",
     "placeholders": {
       "message": {
         "type": "String"
@@ -330,7 +330,7 @@
   },
   "connectionFailedStatus": "Connection failed: {error}",
   "@connectionFailedStatus": {
-    "description": "Status banner text shown when verifying the S3nomi gateway connection fails.",
+    "description": "Status banner text shown when verifying the s3nomi gateway connection fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -341,7 +341,7 @@
   "@zeroKnowledgeShieldIconSemantic": {
     "description": "Accessibility description for the decorative shield icon atop the Connection view."
   },
-  "connectionHeaderTitle": "S3nomi Zero-Knowledge Vault",
+  "connectionHeaderTitle": "s3nomi Zero-Knowledge Vault",
   "@connectionHeaderTitle": {
     "description": "Primary hero heading displayed at the top of the Connection and Vault view."
   },
@@ -349,13 +349,13 @@
   "@connectionHeaderSubtitle": {
     "description": "Subtitle under the Connection heading describing decentralized Autonomi storage and client-side encryption."
   },
-  "endpointUrlSemantic": "S3nomi Gateway Endpoint URL input",
+  "endpointUrlSemantic": "s3nomi Gateway Endpoint URL input",
   "@endpointUrlSemantic": {
-    "description": "Accessibility label for the S3nomi gateway endpoint URL text input."
+    "description": "Accessibility label for the s3nomi gateway endpoint URL text input."
   },
-  "endpointUrlLabel": "S3nomi Gateway Endpoint URL",
+  "endpointUrlLabel": "s3nomi Gateway Endpoint URL",
   "@endpointUrlLabel": {
-    "description": "Visual field label for the S3nomi gateway endpoint URL input."
+    "description": "Visual field label for the s3nomi gateway endpoint URL input."
   },
   "insecureEndpointWarning": "Remote cleartext HTTP endpoint blocked. Use HTTPS (or loopback http://127.0.0.1, http://[::1], or http://localhost) to protect credentials.",
   "@insecureEndpointWarning": {
@@ -429,33 +429,33 @@
   "@zeroKnowledgeNotice": {
     "description": "Security disclosure explaining what metadata remains visible to the S3 gateway and warning against PII/PHI in keys."
   },
-  "startingLocalServerSemantic": "Starting local S3nomi server and setting up user in progress",
+  "startingLocalServerSemantic": "Starting local s3nomi server and setting up user in progress",
   "@startingLocalServerSemantic": {
-    "description": "Accessibility label on the dev sandbox button while the local S3nomi server is starting."
+    "description": "Accessibility label on the dev sandbox button while the local s3nomi server is starting."
   },
-  "startLocalServerSemantic": "Start Local S3nomi Server, setup user and vault, and prepopulate form",
+  "startLocalServerSemantic": "Start Local s3nomi Server, setup user and vault, and prepopulate form",
   "@startLocalServerSemantic": {
-    "description": "Accessibility label for the button that starts a local S3nomi devnet server and populates credentials."
+    "description": "Accessibility label for the button that starts a local s3nomi devnet server and populates credentials."
   },
   "startingLocalServerButton": "Setting Up User & Starting Dev Sandbox...",
   "@startingLocalServerButton": {
-    "description": "Button caption displayed while the local S3nomi dev sandbox daemon is initializing."
+    "description": "Button caption displayed while the local s3nomi dev sandbox daemon is initializing."
   },
-  "startLocalServerButton": "Start Local S3nomi Server (Dev Sandbox)",
+  "startLocalServerButton": "Start Local s3nomi Server (Dev Sandbox)",
   "@startLocalServerButton": {
-    "description": "Button caption for launching the local S3nomi developer sandbox server."
+    "description": "Button caption for launching the local s3nomi developer sandbox server."
   },
   "connectingToGatewaySemantic": "Connecting to gateway in progress",
   "@connectingToGatewaySemantic": {
     "description": "Accessibility label on the primary Connect button while gateway verification is in progress."
   },
-  "connectToGatewaySemantic": "Connect to S3nomi Gateway",
+  "connectToGatewaySemantic": "Connect to s3nomi Gateway",
   "@connectToGatewaySemantic": {
-    "description": "Accessibility label for the primary button that verifies and connects to the S3nomi gateway."
+    "description": "Accessibility label for the primary button that verifies and connects to the s3nomi gateway."
   },
   "connectToGatewayButton": "Connect to Gateway",
   "@connectToGatewayButton": {
-    "description": "Primary button caption for connecting to the configured S3nomi gateway."
+    "description": "Primary button caption for connecting to the configured s3nomi gateway."
   },
   "gatewayConnectionStatusSemantic": "Gateway connection status: {message}",
   "@gatewayConnectionStatusSemantic": {
@@ -859,7 +859,7 @@
   "@randomPayloadPlaceholder": {
     "description": "Read-only text field placeholder shown after generating a 4096-byte CSPRNG binary stream in Payload Studio."
   },
-  "generatedRandomPayloadAnnouncement": "Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with S3nomi policy.",
+  "generatedRandomPayloadAnnouncement": "Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with s3nomi policy.",
   "@generatedRandomPayloadAnnouncement": {
     "description": "Screen-reader announcement spoken after generating CSPRNG bytes and computing compliant Shannon entropy.",
     "placeholders": {
@@ -970,7 +970,7 @@
       }
     }
   },
-  "cannotUploadLowEntropySnackbar": "Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!",
+  "cannotUploadLowEntropySnackbar": "Cannot upload: s3nomi policy mandates Shannon entropy >= 7.9!",
   "@cannotUploadLowEntropySnackbar": {
     "description": "Policy error snackbar shown when attempting to upload unencrypted data with Shannon entropy below 7.9."
   },
@@ -1084,11 +1084,11 @@
       }
     }
   },
-  "entropyCompliantSemanticSuffix": "Payload is compliant with S3nomi zero-knowledge policy",
+  "entropyCompliantSemanticSuffix": "Payload is compliant with s3nomi zero-knowledge policy",
   "@entropyCompliantSemanticSuffix": {
-    "description": "Semantic clause stating the payload satisfies the S3nomi zero-knowledge Shannon entropy threshold."
+    "description": "Semantic clause stating the payload satisfies the s3nomi zero-knowledge Shannon entropy threshold."
   },
-  "entropyWarningSemanticSuffix": "Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied",
+  "entropyWarningSemanticSuffix": "Warning: Entropy is below 7.9. s3nomi will reject this payload with HTTP 403 AccessDenied",
   "@entropyWarningSemanticSuffix": {
     "description": "Semantic warning clause stating entropy is below 7.9 and will be rejected with HTTP 403 AccessDenied."
   },
@@ -1121,9 +1121,9 @@
   "@entropyProgressMeterSemantic": {
     "description": "Accessibility label for the linear progress meter visualizing Shannon entropy."
   },
-  "entropyBelowThresholdWarning": "Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.",
+  "entropyBelowThresholdWarning": "Entropy is below 7.9! s3nomi will reject this payload with HTTP 403 AccessDenied.",
   "@entropyBelowThresholdWarning": {
-    "description": "Inline warning message explaining that S3nomi rejects payloads with Shannon entropy below 7.9."
+    "description": "Inline warning message explaining that s3nomi rejects payloads with Shannon entropy below 7.9."
   },
   "entropyCompliantSuccess": "Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.",
   "@entropyCompliantSuccess": {
@@ -1179,7 +1179,7 @@
   "@cancelButton": {
     "description": "Standard Cancel button label used across confirmation and input dialogs."
   },
-  "commitUploadSemantic": "Commit upload to S3nomi gateway",
+  "commitUploadSemantic": "Commit upload to s3nomi gateway",
   "@commitUploadSemantic": {
     "description": "Accessibility label for the enabled Commit Upload button when entropy policy is satisfied."
   },
@@ -1187,9 +1187,9 @@
   "@cannotUploadEntropyBelowThresholdSemantic": {
     "description": "Accessibility label explaining why the Commit Upload button is disabled when entropy is below 7.9."
   },
-  "commitUploadButton": "Commit Upload to S3nomi",
+  "commitUploadButton": "Commit Upload to s3nomi",
   "@commitUploadButton": {
-    "description": "Primary submit button caption in Payload Studio that commits the encrypted object to S3nomi."
+    "description": "Primary submit button caption in Payload Studio that commits the encrypted object to s3nomi."
   },
   "upToParentFolderTooltip": "Up to parent folder",
   "@upToParentFolderTooltip": {
@@ -2261,7 +2261,7 @@
   "@presetOceanBlueName": {
     "description": "Display name of the default Ocean Blue WCAG AAA accessible color preset."
   },
-  "presetOceanBlueDesc": "S3nomi signature deep blue and cyan with high readability",
+  "presetOceanBlueDesc": "s3nomi signature deep blue and cyan with high readability",
   "@presetOceanBlueDesc": {
     "description": "Description of the Ocean Blue color preset highlighting deep blue and cyan contrast."
   },
@@ -2696,7 +2696,7 @@
   "@errorClockSkewed": {
     "description": "Localized summary for S3nomiErrorCode.clockSkewed when the gateway rejects SigV4 requests with RequestTimeTooSkewed due to device clock drift."
   },
-  "errorCorsHeaderMissing": "Required S3nomi CORS response headers are not exposed by the reverse proxy",
+  "errorCorsHeaderMissing": "Required s3nomi CORS response headers are not exposed by the reverse proxy",
   "@errorCorsHeaderMissing": {
     "description": "Localized summary for S3nomiErrorCode.corsHeaderMissing when browser CORS headers are not exposed by a proxy."
   },
@@ -2704,11 +2704,11 @@
   "@errorFilesystemSecurity": {
     "description": "Localized summary for S3nomiErrorCode.filesystemSecurity when local path traversal or symlink checks reject a path."
   },
-  "errorLocalDaemon": "Local S3nomi daemon operation failed",
+  "errorLocalDaemon": "Local s3nomi daemon operation failed",
   "@errorLocalDaemon": {
     "description": "Localized summary for S3nomiErrorCode.localDaemon when spawning or managing the local s3nomi server fails."
   },
-  "errorOutOfBandNotCommitted": "Object is still spooled on the S3nomi gateway and has no committed Autonomi DataMap yet",
+  "errorOutOfBandNotCommitted": "Object is still spooled on the s3nomi gateway and has no committed Autonomi DataMap yet",
   "@errorOutOfBandNotCommitted": {
     "description": "Localized summary for S3nomiErrorCode.outOfBandNotCommitted when an object has not yet been committed to Autonomi."
   },
@@ -2724,11 +2724,11 @@
   "@errorOutOfBandCoordinateInvalid": {
     "description": "Localized summary for S3nomiErrorCode.outOfBandCoordinateInvalid when a DataMap URI, batch_offset, or file_length fails validation."
   },
-  "errorNonV3BespokeCiphertext": "Object uses bespoke external pre-encryption instead of an S3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file",
+  "errorNonV3BespokeCiphertext": "Object uses bespoke external pre-encryption instead of an s3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file",
   "@errorNonV3BespokeCiphertext": {
     "description": "Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N\\x03 magic header and must be downloaded as raw ciphertext."
   },
-  "errorInternal": "Unexpected S3nomi operation error",
+  "errorInternal": "Unexpected s3nomi operation error",
   "@errorInternal": {
     "description": "Localized fallback summary for S3nomiErrorCode.internal when an unexpected runtime or FFI error occurs."
   },
@@ -2814,43 +2814,43 @@
   "@wcagAaaMaximumRating": {
     "description": "Contrast compliance badge label for the maximum-contrast monochrome color preset."
   },
-  "gatewayConnectedSpoolActiveStatus": "Connected to S3nomi Gateway! Spool cache active.",
+  "gatewayConnectedSpoolActiveStatus": "Connected to s3nomi Gateway! Spool cache active.",
   "@gatewayConnectedSpoolActiveStatus": {
-    "description": "Success status message when connected to the S3nomi gateway with active spool telemetry."
+    "description": "Success status message when connected to the s3nomi gateway with active spool telemetry."
   },
-  "gatewayConnectedCredentialsVerifiedStatus": "Connected to S3nomi Gateway! S3 credentials verified.",
+  "gatewayConnectedCredentialsVerifiedStatus": "Connected to s3nomi Gateway! S3 credentials verified.",
   "@gatewayConnectedCredentialsVerifiedStatus": {
     "description": "Success status message when S3 credentials and gateway connectivity are verified."
   },
-  "gatewayConnectedMetricsRestrictedStatus": "Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted).",
+  "gatewayConnectedMetricsRestrictedStatus": "Connected to s3nomi Gateway! S3 credentials verified (metrics telemetry restricted).",
   "@gatewayConnectedMetricsRestrictedStatus": {
     "description": "Success status message when S3 credentials succeed while metrics endpoint access is restricted."
   },
   "gatewayHttpErrorStatusDetail": "Gateway returned HTTP error status: {statusCode}",
   "@gatewayHttpErrorStatusDetail": {
-    "description": "Detail message when the S3nomi gateway responds with an HTTP error status code.",
+    "description": "Detail message when the s3nomi gateway responds with an HTTP error status code.",
     "placeholders": {
       "statusCode": {
         "type": "String"
       }
     }
   },
-  "gatewayMetricsNotConfirmedDetail": "Connected to host, but S3nomi metrics not confirmed.",
+  "gatewayMetricsNotConfirmedDetail": "Connected to host, but s3nomi metrics not confirmed.",
   "@gatewayMetricsNotConfirmedDetail": {
-    "description": "Detail message when an HTTP host responds without S3nomi gateway metrics confirmation."
+    "description": "Detail message when an HTTP host responds without s3nomi gateway metrics confirmation."
   },
-  "localServerAlreadyActiveDetail": "S3nomi server is already active on port {port}",
+  "localServerAlreadyActiveDetail": "s3nomi server is already active on port {port}",
   "@localServerAlreadyActiveDetail": {
-    "description": "Status detail when the local developer S3nomi daemon is already listening on the target port.",
+    "description": "Status detail when the local developer s3nomi daemon is already listening on the target port.",
     "placeholders": {
       "port": {
         "type": "String"
       }
     }
   },
-  "localServerDaemonActiveDetail": "S3nomi daemon active on port {port} (PID {pid})",
+  "localServerDaemonActiveDetail": "s3nomi daemon active on port {port} (PID {pid})",
   "@localServerDaemonActiveDetail": {
-    "description": "Status detail when a newly spawned local developer S3nomi daemon becomes active.",
+    "description": "Status detail when a newly spawned local developer s3nomi daemon becomes active.",
     "placeholders": {
       "port": {
         "type": "String"
@@ -3676,7 +3676,7 @@
       }
     }
   },
-  "updateManualConfirmInstallNote": "Review the verified version and BLAKE3 digest above before installing manually. S3nomi never auto-installs updates silently.",
+  "updateManualConfirmInstallNote": "Review the verified version and BLAKE3 digest above before installing manually. s3nomi never auto-installs updates silently.",
   "@updateManualConfirmInstallNote": {
     "description": "Confirmation note reminding the user to review version and BLAKE3 digest before manual installation."
   },
@@ -3696,9 +3696,9 @@
   "@errorGuardianInsufficientShares": {
     "description": "Error summary when fewer distinct valid guardian recovery shares than the set threshold are provided for Shamir secret reconstruction."
   },
-  "errorProfileSecurityEpochDowngrade": "This sealed local vault profile was created by a newer security epoch of S3nomi. Refusing to open on an older binary to block downgrade attacks—update S3nomi to unlock.",
+  "errorProfileSecurityEpochDowngrade": "This sealed local vault profile was created by a newer security epoch of s3nomi. Refusing to open on an older binary to block downgrade attacks—update s3nomi to unlock.",
   "@errorProfileSecurityEpochDowngrade": {
-    "description": "Error summary when a sealed .s3nomi-profile.v3 carries a newer COMPILED_SECURITY_EPOCH than the running S3nomi binary."
+    "description": "Error summary when a sealed .s3nomi-profile.v3 carries a newer COMPILED_SECURITY_EPOCH than the running s3nomi binary."
   },
   "errorConnKitCanaryAlreadyExists": "This vault bucket is already initialized with an encryption key, and a connection-only (.s3nomi-kit \"conn\") file carries no Vault Key. Import your full Recovery Kit, 24-word recovery phrase, 2-of-3 Family Guardian cards, or Master Passphrase.",
   "@errorConnKitCanaryAlreadyExists": {
@@ -3776,7 +3776,7 @@
   "@saveCompleteRecoveryKitGateTitle": {
     "description": "Blocking modal/card title requiring backup of a newly minted Vault Key after importing a connection-only \"conn\" kit."
   },
-  "saveCompleteRecoveryKitGateBody": "Your imported connection file (\"conn\") contained no encryption key, so S3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.",
+  "saveCompleteRecoveryKitGateBody": "Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.",
   "@saveCompleteRecoveryKitGateBody": {
     "description": "Explanation inside the recovery-kit backup gate warning that the imported \"conn\" file lacked an encryption key and uploads remain locked until backed up."
   },
@@ -4111,7 +4111,7 @@
   "@guardianOfflineManifestToggleTitle": {
     "description": "Switch title enabling direct Out-of-Band P2P manifest mounting from an attached Guardian manifest snapshot."
   },
-  "guardianOfflineManifestToggleSubtitle": "Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the S3nomi gateway.",
+  "guardianOfflineManifestToggleSubtitle": "Mount an attached K_rec-sealed .s3nomi-manifest.v3 directly into Read-Only Out-of-Band P2P Recovery without contacting the s3nomi gateway.",
   "@guardianOfflineManifestToggleSubtitle": {
     "description": "Switch subtitle explaining direct K_rec-sealed manifest mounting into Read-Only Out-of-Band P2P Recovery."
   },
@@ -4345,7 +4345,7 @@
   },
   "connectionTabSharedLink": "Shared Link",
   "@connectionTabSharedLink": {
-    "description": "Connection screen tab label for opening a shared S3nomi link."
+    "description": "Connection screen tab label for opening a shared s3nomi link."
   },
   "advancedGatewayCredentialsTitle": "Gateway & Credentials",
   "@advancedGatewayCredentialsTitle": {

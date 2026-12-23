@@ -2492,10 +2492,10 @@ int main(int argc, char** argv) {
   // 3. Ephemeral & dev path detection.
   assert(s3nomi_xdg::IsEphemeralAppImageMountOrCache("/tmp/.mount_s3nomiXYZ/usr/bin/s3nomi_app"));
   assert(s3nomi_xdg::IsEphemeralAppImageMountOrCache("/run/user/1000/s3nomi-appimage-1000/mounts/abc/AppRun"));
-  assert(!s3nomi_xdg::IsEphemeralAppImageMountOrCache("/home/alice/Applications/S3nomi.AppImage"));
+  assert(!s3nomi_xdg::IsEphemeralAppImageMountOrCache("/home/alice/Applications/s3nomi.AppImage"));
   assert(s3nomi_xdg::IsDevBuildOrTempPath("/home/alice/s3nomi_app/build/linux/x64/release/bundle/s3nomi_app"));
   assert(s3nomi_xdg::IsDevBuildOrTempPath("/tmp/s3nomi_app"));
-  assert(!s3nomi_xdg::IsDevBuildOrTempPath("/home/alice/Applications/S3nomi.AppImage"));
+  assert(!s3nomi_xdg::IsDevBuildOrTempPath("/home/alice/Applications/s3nomi.AppImage"));
 
   // 4. mimeapps.list parsing and upsert preserving unrelated sections.
   assert(!s3nomi_xdg::MimeAppsMapsSchemeToDesktop(
@@ -2532,7 +2532,7 @@ int main(int argc, char** argv) {
   // 5. End-to-end registration into temp XDG_DATA_HOME / XDG_CONFIG_HOME.
   const std::string data_home = root + "/data_home";
   const std::string config_home = root + "/config_home";
-  const std::string fake_app = root + "/My S3nomi 100%.AppImage";
+  const std::string fake_app = root + "/My s3nomi 100%.AppImage";
   const std::string fake_icon = root + "/source_icon.png";
   WriteAll(fake_app, "#!/bin/sh\n");
   assert(::chmod(fake_app.c_str(), 0755) == 0);
@@ -2546,7 +2546,7 @@ int main(int argc, char** argv) {
   const std::string icon_path = data_home + "/icons/hicolor/256x256/apps/com.s3nomi.app.png";
 
   const std::string desktop_body = ReadAll(desktop_path);
-  assert(desktop_body.find("Exec=\"" + root + "/My S3nomi 100%%.AppImage\" %u\n") !=
+  assert(desktop_body.find("Exec=\"" + root + "/My s3nomi 100%%.AppImage\" %u\n") !=
          std::string::npos);
   assert(desktop_body.find("MimeType=x-scheme-handler/s3nomi;\n") != std::string::npos);
   assert(desktop_body.find("Icon=com.s3nomi.app\n") != std::string::npos);

@@ -319,7 +319,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
     ).trim();
     final buf = StringBuffer()
       ..writeln(
-        '=== S3nomi Local Diagnostic Report (Zero-Telemetry / Secrets Redacted) ===',
+        '=== s3nomi Local Diagnostic Report (Zero-Telemetry / Secrets Redacted) ===',
       )
       ..writeln('Version: ${cleanVer.isEmpty ? '1.0.0' : cleanVer}')
       ..writeln('Platform: ${cleanPlat.isEmpty ? 'unknown' : cleanPlat}')
@@ -354,13 +354,13 @@ class AppDiagnosticLogger extends ChangeNotifier {
       }
       final safeSummary =
           recorded?.summary ?? redact(details.exceptionAsString());
-      debugPrint('S3nomi App Global FlutterError: $safeSummary');
+      debugPrint('s3nomi App Global FlutterError: $safeSummary');
     };
 
     PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
       final recorded = recordAsyncError(error, stack);
       debugPrint(
-        'S3nomi App Global Async Error: ${recorded.summary}\n${recorded.details}',
+        's3nomi App Global Async Error: ${recorded.summary}\n${recorded.details}',
       );
       return true;
     };

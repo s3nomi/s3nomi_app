@@ -1,4 +1,4 @@
-# TERMS OF SERVICE (`s3nomi_app` Client & Hosted S3nomi Service)
+# TERMS OF SERVICE (`s3nomi_app` Client & Hosted s3nomi Service)
 
 **Last Updated: December 21, 2026**  
 **Operator:** **s3nomi LLC** (`Bremerton, WA`, governed by the laws of **the State of Washington**)  
@@ -7,10 +7,10 @@
 
 ---
 
-## 1. Scope: Open-Source Client Software vs. Hosted S3nomi Storage Service
+## 1. Scope: Open-Source Client Software vs. Hosted s3nomi Storage Service
 
 1. **Open-Source Client Software (`s3nomi_app` & `s3nomi-cli`):** The `s3nomi_app` source code and compiled client binaries are licensed under your choice of the MIT License ([`LICENSE-MIT`](LICENSE-MIT)) or Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), provided **"AS IS"** without warranty of any kind.
-2. **Hosted S3nomi Gateway & Onboarding Service (`https://s3.s3nomi.net`, `https://app.s3nomi.net`, `https://s3nomi.net`):** When you connect `s3nomi_app` (or any S3 client) to a storage gateway, WebAssembly Vault, or ephemeral pairing endpoint operated by **s3nomi LLC**, your use of the hosted Service is governed by these Terms of Service and `../s3nomi/TERMS_OF_SERVICE.md`. Localized portal links are published under `https://s3nomi.net/{es,ar,zh,ru,hi}/...`.
+2. **Hosted s3nomi Gateway & Onboarding Service (`https://s3.s3nomi.net`, `https://app.s3nomi.net`, `https://s3nomi.net`):** When you connect `s3nomi_app` (or any S3 client) to a storage gateway, WebAssembly Vault, or ephemeral pairing endpoint operated by **s3nomi LLC**, your use of the hosted Service is governed by these Terms of Service and `../s3nomi/TERMS_OF_SERVICE.md`. Localized portal links are published under `https://s3nomi.net/{es,ar,zh,ru,hi}/...`.
 
 ---
 
@@ -19,7 +19,7 @@
 1. **Client-Side Encryption & Zero OS Keychain Escrow:** `s3nomi_app` derives your 256-bit vault master key locally on your device—either in `< 1 µs` from your 256-bit keyless Vault Key (`vk`, `b"s3nomi-v3-keyless-master-v1:"`) or via `64 MiB` Argon2id v0x13 (`s3nomi-v3-argon2id-tenant-salt`) from a manual Master Passphrase—writes **zero** secrets to cloud-synced OS Keychains (supporting 3 explicit local postures: `ColdKit`, sealed `0600` `.s3nomi-profile.v3` with `COMPILED_SECURITY_EPOCH` anti-rollback, and `EphemeralAmnesic`), and encrypts payload contents in `8 MiB` `S3N\x03` STREAM ChaCha20-Poly1305 frames before upload.
 2. **Zero Key Custody & Family Guardian (`S3G\x01`) — Permanent Data Loss on Lost Keys:** **s3nomi LLC never receives, stores, escrows, or has access to your 256-bit Vault Key (`vk`), `.s3nomi-kit` Recovery Kit, 24-word BIP-39 phrase, `.s3nomi-profile.v3` unlock passphrase, `S3G\x01` Family Guardian shards, manual Master Passphrase, or derived vault keys.** Optional `2-of-3` $\text{GF}(2^8)$ Shamir Family Guardian Recovery (including printable `21:1` high-contrast SVG Fridge Safety Cards) stores zero custody or social-graph rows on `s3nomi` / `s3nomi_site` (supporting Workflow A phone-call rescue with stolen-device `POST /account/rotate-key` and Workflow B 100% offline 2-card rescue). If you lose all copies of your recovery material or case-sensitive `Tenant ID`, **s3nomi LLC cannot decrypt or recover your stored files under any circumstances.**
 3. **Keyless Recovery Kit Envelopes & Default Encrypted Path Mode (`"pm": "siv"`):** Keyless onboarding and `12`-character `SLOT4-SAS4-PIN4` `X-Wing` device-pairing envelopes (`{"v": 1, "m": "claim" | "conn" | "rotate" | "guardian_share" | "guardian_claim", ...}`) carry key material strictly inside end-to-end encrypted claims (where `"m": "claim"` installs credentials + keyless `vk`, `"m": "conn"` connects an existing vault without overwriting keys, and `"m": "rotate"` rotates S3 credentials in-place while preserving `vk`). Encrypted path mode (`"pm": "siv"`) is **enabled by default** across `s3nomi_app` and `s3nomi-cli`, deterministically encrypting object path segments on-device into opaque `base64url_nopad` ciphertext tokens before transmission so filenames and virtual folder paths remain opaque to the gateway (`"pm": "cleartext"` / `--path-mode cleartext` is an explicit opt-in for external S3 tool interoperability).
-4. **S3 Metadata Boundary:** Zero-knowledge v3 encryption protects **object payload contents** (and filenames under default `"pm": "siv"` path encryption). Standard S3 routing and catalog fields (`bucket`, `tenant_id`, timestamps, framed ciphertext wire sizes, and cleartext object `key`s whenever opt-in `"pm": "cleartext"` or external S3 tools are used) are transmitted in cleartext to your configured S3nomi gateway. Do not place sensitive PII, patient identifiers, or `ePHI` in bucket names, folder paths, or cleartext filenames.
+4. **S3 Metadata Boundary:** Zero-knowledge v3 encryption protects **object payload contents** (and filenames under default `"pm": "siv"` path encryption). Standard S3 routing and catalog fields (`bucket`, `tenant_id`, timestamps, framed ciphertext wire sizes, and cleartext object `key`s whenever opt-in `"pm": "cleartext"` or external S3 tools are used) are transmitted in cleartext to your configured s3nomi gateway. Do not place sensitive PII, patient identifiers, or `ePHI` in bucket names, folder paths, or cleartext filenames.
 
 ---
 

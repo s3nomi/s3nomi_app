@@ -248,11 +248,11 @@ fn test_fetch_gateway_metadata_and_stream_source() {
     assert_eq!(src.endpoint, ep);
     assert_eq!(src.bucket, "test-bucket");
 
-    // Unconfigured session returns Err("Not connected to an S3nomi gateway").
+    // Unconfigured session returns Err("Not connected to an s3nomi gateway").
     let unconfigured = S3nomiSession::new(ConnectionConfig::default_config());
     assert_eq!(
         unconfigured.fetch_gateway_metadata().unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
 }
 
@@ -841,7 +841,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             |_| Ok(())
         )
         .unwrap_err(),
-        "Not connected to an S3nomi gateway"
+        "Not connected to an s3nomi gateway"
     );
     assert!(for_each_gateway_object_page(
         &GatewayListSource::new(

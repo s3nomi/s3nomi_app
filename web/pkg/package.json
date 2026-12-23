@@ -1,7 +1,7 @@
 {
   "name": "rust_lib_s3nomi_app",
   "collaborators": [
-    "S3nomi Contributors <info@s3nomi.net>"
+    "s3nomi Contributors <info@s3nomi.net>"
   ],
   "version": "1.0.0",
   "license": "MIT OR Apache-2.0",

@@ -71,7 +71,7 @@ include!(concat!(env!("OUT_DIR"), "/inspection.rs"));
 /// matching `s3nomi::gateway::MAX_INSPECTION_BYTES` (`HEAD_INSPECTION_BYTES` = 256 KiB).
 pub const MAX_INSPECTION_BYTES: usize = 262_144;
 
-/// Default S3nomi gateway Shannon entropy threshold (in bits/byte) for payloads >= 8 KiB.
+/// Default s3nomi gateway Shannon entropy threshold (in bits/byte) for payloads >= 8 KiB.
 pub const DEFAULT_ENTROPY_THRESHOLD: f64 = 7.9;
 
 /// Computes the size-scaled effective Shannon entropy threshold (in bits/byte) capped by
@@ -222,7 +222,7 @@ pub fn check_slice_security_status(slice: &[u8], entropy_threshold: f64) -> Payl
     evaluate_slice_security_status(slice, None, entropy_threshold)
 }
 
-/// Returns `true` if `slice` satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
+/// Returns `true` if `slice` satisfies s3nomi's zero-knowledge encryption and entropy inspection rules.
 #[inline]
 pub fn is_slice_entropy_valid(slice: &[u8]) -> bool {
     matches!(
@@ -231,7 +231,7 @@ pub fn is_slice_entropy_valid(slice: &[u8]) -> bool {
     )
 }
 
-/// Returns `true` if `slice` satisfies S3nomi's zero-knowledge encryption and entropy inspection rules
+/// Returns `true` if `slice` satisfies s3nomi's zero-knowledge encryption and entropy inspection rules
 /// using a pre-computed `entropy` value.
 #[inline]
 pub fn is_slice_entropy_valid_for_entropy(slice: &[u8], entropy: f64) -> bool {

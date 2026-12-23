@@ -230,7 +230,7 @@ pub fn validate_standalone_share_eligibility(
         .trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("spooled") {
         return Err(S3nomiError::out_of_band_not_committed(
-            "Object is still spooled on the S3nomi gateway and must finish committing to Autonomi before a share link can be created",
+            "Object is still spooled on the s3nomi gateway and must finish committing to Autonomi before a share link can be created",
         ));
     }
     let normalized_dm = normalize_manifest_datamap(trimmed);

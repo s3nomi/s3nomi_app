@@ -120,7 +120,7 @@ pub struct RangeObjectResult {
     pub etag: String,
 }
 
-/// Parsed S3nomi commit coordinates and normalized ETag extracted from `PutObject`,
+/// Parsed s3nomi commit coordinates and normalized ETag extracted from `PutObject`,
 /// `CompleteMultipartUpload`, or `HeadObject` HTTP response headers (`30.10`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct S3nomiCommitHeaders {
@@ -310,7 +310,7 @@ pub(crate) fn resolve_206_total_object_size(
         if raw_cr.is_empty() {
             return Err(S3nomiError::cors_header_missing(format!(
                 "S3 GET Range received 206 Partial Content without an exposed Content-Range header \
-                 (CORS configuration error: configure your S3nomi reverse proxy to include \
+                 (CORS configuration error: configure your s3nomi reverse proxy to include \
                  {S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS} in Access-Control-Expose-Headers)"
             )));
         }
