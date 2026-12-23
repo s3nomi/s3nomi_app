@@ -19298,7 +19298,7 @@ class S3NomiPayloadImpl extends RustOpaque implements S3NomiPayload {
   bool isEmpty() =>
       RustLib.instance.api.crateApiPayloadS3NomiPayloadIsEmpty(that: this);
 
-  /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules,
+  /// Returns whether this payload satisfies s3nomi's zero-knowledge encryption and entropy inspection rules,
   /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid` and running a full-stream
   /// `64 KiB` `TailEntropyScanner` pass across every payload (`43.1`).
   bool isEntropyValid() => RustLib.instance.api
